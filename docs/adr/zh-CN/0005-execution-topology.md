@@ -33,6 +33,8 @@
 
 提交点优先于可用性：响应头或首个 SSE 字节到达客户端后，失败只关闭流，不再发送第二个 JSON 终态，也不重试客户端可能已经持有的输出。提交前仍遵循普通两级重试。客户端离场逐腿检测、合成 499（nginx 惯例）记录、永不上游发送；迭代器提前退出会取消 body，正常中继排空则保留计费所需终态 usage。MITM 中不匹配 surface 表的流量走裸双向 splice（跳逐头双向剥离；ADR-0008）。资源上限、fallback 语义与可执行 12+12+48+9 转换／posture 矩阵见 ADR-0033 和 `docs/design/protocol-matrix.zh-CN.md`。
 
+插件 wire 自带传输，核心无法把 buffered／streamed／idle 三档时限压到它身上：插件收到的 `host.constants.providerTimeoutMs` 被用作**单步**的整段墙钟，且不再随进度续期。该值取**流式**档（1 小时），绝不取更小的缓冲档（30 分钟）——一个真正思考或跑工具超过半小时的步骤是健康的，掐断它只会得到一个 504，并连带把整个 tier 冷却掉。在插件契约带上 `AbortSignal` 之前，核心侧的空闲看门狗不是安全的替代品（它会掐掉它本意要救的那段健康静默）。
+
 ### 6. Token-saver 压缩族——三段，全部 fail-open
 
 路由前 `applyCompression`（`compression/index.ts:36-75`）：① **rtk** 工具输出压缩（git/grep/ls/logs/build 形态；确定性 ⇒ 同内容同字节同缓存键）；② **headroom** sidecar（`POST /v1/compress`，按网关**自家** sessionId 会话粘连 ⇒ 重放前缀字节稳定；fail-open）；③ **caveman** 输出风格注入（幂等 system-message 追加；`lite|full|ultra|wenyan-*` 档；约束：代码/路径/命令/URL/报错逐字保留、安全告警临时恢复全句、保持用户主导语言）。**压缩前指纹原则**闭环：客户端永远重发**未压缩**字节，故会话锚索引压缩前快照（`orchestrator.ts:491-505`；身份见 ADR-0002），而上游压缩前缀靠压缩器确定性 + 会话模式保持字节稳定。

@@ -388,9 +388,11 @@ export const FORWARD_PROXY_HANG_TIMEOUT_MS = 60_000;
  * none of them, so the same slow or half-open client holds a socket forever on one
  * runtime and is reaped on the other. That is the same class of bug as the original
  * 413 — an invisible runtime default deciding gateway policy (here: which clients
- * get served) — so the values are named, and they match Node's shipped numbers
- * deliberately: on Node this changes nothing, it makes the behavior on Bun the
- * behavior on Node instead of undefined.
+ * get served) — so the values are named and SET, never inherited. They align with
+ * Node's raw `http` defaults (requestTimeout 300s / headersTimeout 60s /
+ * keepAliveTimeout 5s), but Fastify's own init defaults differ (requestTimeout 0,
+ * headersTimeout 60s, keepAliveTimeout 72s) — so assigning them is an explicit
+ * behavior change on BOTH runtimes, not a no-op on either.
  *
  * `REQUEST_BODY_IDLE_TIMEOUT_MS` is the bound the server-level timeouts cannot
  * express: `requestTimeout` measures the WHOLE request, so a client that trickles

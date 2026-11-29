@@ -5,7 +5,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { UpstreamError } from '../resilience/error-classifier.js';
-import { DEFAULT_PROVIDER_TIMEOUT_MS } from '../config/defaults.js';
+import { DEFAULT_STREAM_TIMEOUT_MS } from '../config/defaults.js';
 import { getRuntimeConfigRef } from '../config/runtime.js';
 import {
   emitUpstreamRequestOnce,
@@ -144,7 +144,11 @@ function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePlugin
       failureOnce: emitUpstreamFailureOnce,
       failureGuard: withUpstreamFailureGuard,
     },
-    constants: { providerTimeoutMs: DEFAULT_PROVIDER_TIMEOUT_MS },
+    // A plugin wire enforces this as a per-STEP wall clock with no progress
+    // renewal, so it must clear the largest legitimate step. Reuse the streamed
+    // leg's cap (60 min), NOT the smaller buffered one (30 min) — 30 min kills a
+    // healthy long tool loop, and its 504 cools the whole tier (ADR-0005 §5).
+    constants: { providerTimeoutMs: DEFAULT_STREAM_TIMEOUT_MS },
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
     ocrHome: () => getOcrHomeDir(),
     pluginDir: () => dir,

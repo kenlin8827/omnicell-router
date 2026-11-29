@@ -459,7 +459,9 @@ export interface ModelServicePluginHost {
     failureGuard(ctx: unknown, exchangeId: string | undefined, url: string, method: string, fn: () => Promise<unknown>, model?: string): Promise<unknown>;
   };
   constants: {
-    /** Per-attempt upstream wall-clock cap (config default). */
+    /** Per-STEP upstream wall-clock cap for plugin wires (config default). The
+     *  plugin enforces it with no progress renewal, so it tracks the streamed
+     *  leg cap (60 min), never the smaller buffered one. */
     providerTimeoutMs: number;
   };
   /** Operator configuration, merged (defaults ← stored artifact, validated).

@@ -13,8 +13,9 @@ import {
  * quietly re-pick its own timeouts. Leaving these to the runtime is not neutral:
  * Node ships 300s / 60s / 5s, Bun ships none, so the same slow client holds a
  * socket open forever on one runtime and is reaped on the other. These values
- * match Node's shipped numbers deliberately — on Node this changes nothing, it
- * makes Bun behave like Node instead of behaving undefined.
+ * align with Node's raw `http` defaults, but Fastify's init defaults differ
+ * (requestTimeout 0, headersTimeout 60s, keepAliveTimeout 72s) - so assigning
+ * them is a real behavior change on both runtimes, not a no-op on Node.
  *
  * Per-chunk body progress is a DIFFERENT bound that a server-level clock cannot
  * express (`requestTimeout` measures the whole request, so a trickling client never
