@@ -66,8 +66,7 @@ import {
 } from './session/session-row.js';
 import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
-
-const TIER_RANK: Record<string, number> = { lite: 1, plus: 2, pro: 3, ultra: 4 };
+import { TIER_RANK } from './types/router.js';
 
 /**
  * Live inbound grace-wait sleepers (see MAX_GRACE_SLEEPERS). Bun is

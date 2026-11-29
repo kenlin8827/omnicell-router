@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent, InputItem, MessageItem } from '../ir/types.js';
-import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TIER_RANK, TierLevel, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TIER_RANK, TierLevel, COST_MODE_TIER_CEILING, clampTierToCeiling, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
@@ -24,6 +24,7 @@ import { FallbackContextBuilder } from '../validator/parser.js';
 import { ProviderRegistry, type AttemptEgress } from '../providers/registry.js';
 import { pickDialWire } from '../providers/dial-wire.js';
 import { applyEffortMap } from '../providers/member-match.js';
+import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
 import { protocolForWire } from '../providers/vocabulary.js';
 import { capabilitiesFor } from '../ir/capabilities.js';
@@ -473,19 +474,20 @@ export class PipelineOrchestrator {
   /**
    * Auto-request routing with the experience table in front of the decision layer
    * (ADR-0011): an entry hit short-circuits L2 entirely — the table IS a
-   * prior judgment. Explicit request tiers (`forceTier`, incl. the
-   * mode-forced ones resolved in 1B) skip the table: an explicit choice is a
-   * layer0 decision by definition. On an L2 judgment the router behaves
-   * exactly as before (decision layer → plus baseline).
+   * prior judgment. Explicit request tiers (`forceTier`) and the global
+   * routing mode's tier pin (`modeTier`) skip the table: both are layer0
+   * decisions by definition. On an L2 judgment the router behaves exactly as
+   * before (decision layer → plus baseline).
    */
   private async routeAutoDecision(
     request: CanonicalRequest,
     decisionCapture: UpstreamEventContext | undefined,
     sessionId: string,
-    promptHash: string | undefined
+    promptHash: string | undefined,
+    modeTier?: TierLevel
   ): Promise<RoutingDecision> {
     const gate = routeEntriesGate();
-    if (gate.enabled !== false && promptHash && !request.routerOptions?.forceTier) {
+    if (gate.enabled !== false && promptHash && !request.routerOptions?.forceTier && !modeTier) {
       const entry = getRouteEntryStore().hit(promptHash, sessionId);
       if (entry) {
         // The entry's effort is part of the experience; a client-explicit
@@ -521,7 +523,8 @@ export class PipelineOrchestrator {
       decisionCapture,
       // Failure attribution: decision layer wire failures land in the failure_events
       // ledger tagged with THIS conversation, whatever the capture switch.
-      sessionId
+      sessionId,
+      modeTier
     );
   }
 
@@ -883,16 +886,31 @@ export class PipelineOrchestrator {
 
     const { explicitModel, variantUsed, comboId } = addressed;
 
-    // 1B. Global routing mode (config.routing.mode) — cost/quality force the tier
-    // for auto/tier-alias requests; explicit client choices always win.
+    // 1B. Global routing mode (config.routing.mode) — cost/quality pin the tier
+    // for auto/tier-alias requests; explicit client choices always win. The pin
+    // rides as a dedicated routing input, NOT `routerOptions.forceTier`:
+    // `forceTier` is the CLIENT-authored contract (never cascaded, never
+    // escaped), while a mode pin is server policy and still gains the
+    // structured-output quality floor (ADR-0001 §1–§2).
     const modeTier = routingModeForceTier(
       normalizedRequest.model,
       normalizedRequest.routerOptions,
       this.config.routing?.mode
     );
-    if (modeTier) {
-      normalizedRequest.routerOptions = { ...normalizedRequest.routerOptions, forceTier: modeTier };
-    }
+    // cost mode's failure policy: 'to_fallback_tier' (default) lets a failing
+    // lite leg escalate, but every escalation target is clamped to the shared
+    // COST_MODE_TIER_CEILING (plus); 'never' is a hard lite pin. Read per
+    // request so the knob hot-applies like the rest of `routing`.
+    const costEscalation =
+      this.config.routing?.costEscalation === 'never' ? 'never' : 'to_fallback_tier';
+    // Cost mode's tier-INTERIOR policy (ADR-0001 §2): inside every pool this
+    // request touches, the cheapest priced member leads and the failover chain
+    // walks ascending price. Smart/quality keep the operator's declared order
+    // (weights ARE the quality statement; price-sorting pro would turn quality
+    // mode into "cheapest pro"). Server policy only: explicit models, client
+    // forceTier and tier aliases resolve modeTier undefined, so a client's
+    // choice is never price-redirected.
+    const costOrder = modeTier === 'lite';
 
     // 2. The admission gate resolved this conversation and allocated its turn.
     // clientRef is read again only so the trace row names the ref that was bound.
@@ -970,11 +988,13 @@ export class PipelineOrchestrator {
         layerUsed: 'layer0',
         needsSchemaValidation: false,
       }
-      : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash);
+      : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier);
 
     // Explicit-model honesty: the engine's 'forced' code here reflects the
-    // forceTier the 1B resolver INJECTED from the named model's registration
+    // forceTier address resolution INJECTED from the named model's registration
     // (full id / variant / bare name) — the client named a model, not a tier.
+    // The global mode pin never writes `forceTier` (it rides `modeTier` and
+    // emits reasonCode 'mode'), so this rename stays client-authored only.
     // A dedicated code keeps the trace truthful: `tier` stays in params for
     // tooltips, but the console template carries no {tier} slot, so no tier
     // badge is ever inferred from a registration-table lookup.
@@ -1041,9 +1061,9 @@ export class PipelineOrchestrator {
     // resolved once here (the unified policy seam for all entry modes):
     // - 'ratchet'  : auto routing — full monotonic ratchet (upgrade allowed,
     //                downgrade intercepted, pin honored)
-    // - 'explicit' : a client-authored choice — a named model OR a forced
-    //                tier (tier aliases / the global mode lever /
-    //                router_options.forceTier). Turn recorded, a higher
+    // - 'explicit' : a client-authored choice — a named model, a forced tier
+    //                (tier aliases / `router_options.forceTier`), or the global
+    //                mode's tier pin (`modeTier`). Turn recorded, a higher
     //                proposal still escalates the ceiling, but the session
     //                NEVER rewrites the proposal and the pin is neither
     //                read nor followed — a forced lite must serve lite even
@@ -1052,7 +1072,7 @@ export class PipelineOrchestrator {
     //                composition IS the decision
     const sessionMode: 'ratchet' | 'explicit' | 'bypass' = comboId
       ? 'bypass'
-      : explicitModel || normalizedRequest.routerOptions?.forceTier
+      : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
         ? 'explicit'
         : 'ratchet';
     let decision: RoutingDecision;
@@ -1082,15 +1102,18 @@ export class PipelineOrchestrator {
         // though the request itself is directly callable by design. Bare
         // `auto` keeps resolving through the pool (its empty-pool throw is
         // the honest "add tier members" answer).
+        // The representative also honours the request's `costOrder`: a cost-mode
+        // session must be BORN on its cheapest member, since the birth pin is
+        // what every later turn follows by KV affinity (ADR-0001 §2).
         (tier) => {
           if (explicitModel) return explicitModel;
           if (!ratchetConsumesPick) {
-            const pool = this.registry.getCandidateModelsForTier(tier, true);
+            const pool = this.registry.getCandidateModelsForTier(tier, true, { costOrder });
             if (pool.length > 0) return pool[0];
-            const anyPool = this.registry.getCandidateModelsForTier(tier, false);
+            const anyPool = this.registry.getCandidateModelsForTier(tier, false, { costOrder });
             if (anyPool.length > 0) return anyPool[0];
           }
-          return this.registry.getModelForTier(tier);
+          return this.registry.getModelForTier(tier, true, costOrder);
         },
         { allowIntercept: sessionMode === 'ratchet' }
       );
@@ -1176,7 +1199,19 @@ export class PipelineOrchestrator {
     // scope). It is also the ONLY legal automatic-path downgrade. Explicit
     // client choices (named model / forced tier / combo) outrank a directive —
     // the client already decided — and say so in the ledger.
-    const directivesApplicable = sessionMode === 'ratchet';
+    // A directive is a per-turn USER override. It outranks SERVER policy (the
+    // global mode tier pin) but never a client-authored choice (named model /
+    // forced tier / combo). A mode-pin turn stays classified `explicit` for
+    // ratchet/pin purposes (a cost pin must not be dragged up by the session
+    // high-water mark, ADR-0014), yet its directive axes still apply —
+    // otherwise cost/quality mode silently swallows the user's tier/effort
+    // directives (ADR-0011).
+    const modePinnedTurn =
+      modeTier !== undefined &&
+      !explicitModel &&
+      !comboId &&
+      normalizedRequest.routerOptions?.forceTier === undefined;
+    const directivesApplicable = sessionMode === 'ratchet' || modePinnedTurn;
     if (!directivesApplicable && directiveScan.effective.length > 0) {
       appendRoutingLedger({
         kind: 'directive_ignored',
@@ -1304,7 +1339,7 @@ export class PipelineOrchestrator {
           !this.poolOfHomedModel(preferredModel).some((m) => m.id === pinnedId));
       const healthEvicted = preferredModel !== null && this.registry.modelHealthView(preferredModel) === 'unavailable';
       if (pinnedId && (configEvicted || healthEvicted)) {
-        const healthyReplacement = this.registry.getModelForTier(actualTier, true);
+        const healthyReplacement = this.registry.getModelForTier(actualTier, true, costOrder);
         // Guard: getModelForTier degrades across tiers when the whole tier is
         // down — a cross-tier landing is legitimate (the registry logs it with
         // reason=empty-pool) and repinModel moves the model pin only, never
@@ -1339,7 +1374,7 @@ export class PipelineOrchestrator {
           // would pick an credential the model was never verified against.
         }
       }
-    } else if (sessionMode === 'explicit' && !explicitModel && normalizedRequest.routerOptions?.forceTier) {
+    } else if (sessionMode === 'explicit' && !explicitModel && (normalizedRequest.routerOptions?.forceTier || modeTier)) {
       // Forced-tier turn (ADR-0014): the session pin is followed ONLY when it
       // lives in the forced tier — then following is pure KV affinity (the
       // pin IS a model of the tier the client forced, so serving it cannot
@@ -1361,7 +1396,7 @@ export class PipelineOrchestrator {
       const degradeLanding =
         preferredModel !== null &&
         tierPool.length === 0 &&
-        this.registry.getModelForTier(actualTier).id === preferredModel.id;
+        this.registry.getModelForTier(actualTier, true, costOrder).id === preferredModel.id;
       const unhomed =
         preferredModel !== null && preferredModel.tier === undefined;
       if (
@@ -1377,7 +1412,7 @@ export class PipelineOrchestrator {
         const healthEvicted =
           preferredModel !== null && this.registry.modelHealthView(preferredModel) === 'unavailable';
         if (configEvicted || healthEvicted) {
-          const healthyReplacement = this.registry.getModelForTier(actualTier, true);
+          const healthyReplacement = this.registry.getModelForTier(actualTier, true, costOrder);
           if (
             healthyReplacement &&
             healthyReplacement.id !== pinnedId &&
@@ -1428,11 +1463,16 @@ export class PipelineOrchestrator {
       !request.routerOptions?.disableFallback &&
       !explicitModel &&
       !comboId &&
-      !normalizedRequest.routerOptions?.forceTier;
+      !normalizedRequest.routerOptions?.forceTier &&
+      // A mode pin may gain the structured-output floor only from the lite
+      // lead: quality mode is pinned to pro, and a lite-first cascade would
+      // downgrade it. Smart (no modeTier) keeps the original behaviour. A
+      // 'never' cost-escalation policy refuses the escalation outright.
+      (modeTier === undefined || (modeTier === 'lite' && costEscalation !== 'never'));
     const autoLeader: ModelRegistration | null =
       preferredModel || comboId || explicitModel || cascadeEligible
         ? null
-        : this.registry.getModelForTier(actualTier, true);
+        : this.registry.getModelForTier(actualTier, true, costOrder);
     let actualModel: ModelRegistration =
       preferredModel ||
       (comboId ? this.registry.resolveCombo(comboId)[0] : undefined) ||
@@ -1444,11 +1484,12 @@ export class PipelineOrchestrator {
       // then the all-health head: `getModelForTier` is only reached when the
       // tier pool is empty at every health level, where it resolves a cross-tier
       // representative without touching a cursor. Reaching a `pickPrimary` draw
-      // here would advance the same `${tier}:${strategy}` key the cascade then
-      // draws on (double advance for one request).
-      this.registry.getCandidateModelsForTier(actualTier, true)[0] ||
-      this.registry.getCandidateModelsForTier(actualTier, false)[0] ||
-      this.registry.getModelForTier(actualTier, true);
+      // here would advance the same projection cursor (`${tier}:${strategy}`,
+      // `:cost`-suffixed under a price projection) the cascade then draws on
+      // (double advance for one request).
+      this.registry.getCandidateModelsForTier(actualTier, true, { costOrder })[0] ||
+      this.registry.getCandidateModelsForTier(actualTier, false, { costOrder })[0] ||
+      this.registry.getModelForTier(actualTier, true, costOrder);
     // Reasoning-effort matching. `requestedEffort` is the
     // literal value the client sent (undefined if the field was omitted —
     // distinct from `'none'`, which is the client EXPLICITLY asking for no
@@ -1573,6 +1614,14 @@ export class PipelineOrchestrator {
     const requestedEffort: ReasoningEffort | undefined = effortOf(normalizedRequest);
     let actualEffort: ReasoningEffort | undefined;
     let reasoningDegraded = false;
+    // Tier-cross policy, resolved here (before the effort pick) so a
+    // `same_tier_only` deployment OR a client-forced tier forbids the
+    // effort-aware pick from leaving its tier. Reused verbatim below for the
+    // cross-tier escalation tail.
+    const tierCrossPolicy = this.config.retry?.failover?.tierCrossPolicy ?? 'allow_escalate';
+    const sameTierEffortPick =
+      tierCrossPolicy !== 'allow_escalate' ||
+      normalizedRequest.routerOptions?.forceTier !== undefined;
     const effortPick = (() => {
       // Skip effort-based pick when the request is an explicit model choice
       // OR a combo — both are pinned by the caller and must not be re-routed
@@ -1586,10 +1635,24 @@ export class PipelineOrchestrator {
         // No explicit level asked — still engage when a member rule
         // maps `none` to a real level (e.g. none→high) — the pick becomes
         // effort-aware. Otherwise leave the default tier pick alone.
-        const mapped = this.registry.pickModelForEffort(actualTier, 'none', true);
+        const mapped = this.registry.pickModelForEffort(
+          actualTier,
+          'none',
+          true,
+          costOrder,
+          modeTier === 'lite' ? COST_MODE_TIER_CEILING : undefined,
+          sameTierEffortPick
+        );
         return mapped && mapped.actualEffort !== 'none' ? mapped : null;
       }
-      return this.registry.pickModelForEffort(actualTier, requestedEffort, true);
+      return this.registry.pickModelForEffort(
+        actualTier,
+        requestedEffort,
+        true,
+        costOrder,
+        modeTier === 'lite' ? COST_MODE_TIER_CEILING : undefined,
+        sameTierEffortPick
+      );
     })();
     if (effortPick) {
       actualModel = effortPick.model;
@@ -1662,27 +1725,40 @@ export class PipelineOrchestrator {
 
     // 5. Execution with Cascading Fallback & Schema Assertion
     // (lite-lead cascade is skipped for explicit model choices, combos AND
-    // forced tiers — the client named exactly what to run. A forced tier is
-    // a contract in BOTH directions: no lite-lead downgrade of a forced
-    // plus/pro/ultra, no plus escape of a forced lite. A session pin does
-    // NOT skip the cascade: the structured-output probe is a cost decision
-    // and each leg it serves draws its own leader. ADR-0014.)
+    // client-forced tiers — the client named exactly what to run. A forced
+    // tier is a contract in BOTH directions: no lite-lead downgrade of a
+    // forced plus/pro/ultra, no plus escape of a forced lite. A MODE pin is
+    // server policy, not a client contract: cost mode (lite) still earns the
+    // structured-output floor, while quality mode (pro) never takes a lite
+    // lead. A session pin does NOT skip the cascade: the structured-output
+    // probe is a cost decision and each leg it serves draws its own leader.
+    // ADR-0014.)
     const retryConfig = this.config.retry;
     const failoverEnabled = retryConfig?.enabled !== false && retryConfig?.failover?.enabled !== false;
     const maxFailoverCandidates = failoverEnabled ? (retryConfig?.failover?.maxAttempts ?? 2) : 1;
-    const tierCrossPolicy = retryConfig?.failover?.tierCrossPolicy ?? 'allow_escalate';
+    // `tierCrossPolicy` was resolved above (the effort pick needs it).
+    // Where a failing lite leg escalates to: the operator's configured target
+    // in smart/quality, clamped to the shared ceiling in cost mode. ONE value
+    // feeds the 5A lite-lead tail, the 5B escalation and the direct path's
+    // cross-tier tail, so none of them invents its own 'plus' (S3 drift twin).
+    const configuredEscalateTier = this.config.fallback?.escalateTier || 'plus';
+    const escalateTier =
+      modeTier === 'lite'
+        ? clampTierToCeiling(configuredEscalateTier, COST_MODE_TIER_CEILING)
+        : configuredEscalateTier;
 
     if (cascadeEligible) {
       // 5A: Lite Tier lead - Deploy Lite Tier first with resilience
-      const litePool = this.registry.getCandidateModelsForTier('lite', true);
+      const litePool = this.registry.getCandidateModelsForTier('lite', true, { costOrder });
       const liteCandidates =
-        litePool.length > 0 ? litePool : this.registry.getCandidateModelsForTier('lite', false);
+        litePool.length > 0 ? litePool : this.registry.getCandidateModelsForTier('lite', false, { costOrder });
       const liteResult = await this.executeCandidatePool(
         normalizedRequest,
         {
-          chain: this.registry.orderChain('lite', liteCandidates),
+          chain: this.registry.orderChain('lite', liteCandidates, costOrder),
           tier: 'lite',
           allowEscalate: tierCrossPolicy === 'allow_escalate',
+          escalateTier,
           attemptCap: maxFailoverCandidates,
           modelAccess: context?.modelAccess,
           requestedEffort,
@@ -1732,8 +1808,9 @@ export class PipelineOrchestrator {
       if (!assertionPassed) {
         fallbackOccurred = true;
         fallbackReason = assertionError;
-        const escalateTier = this.config.fallback.escalateTier || 'plus';
-
+        // Cost mode never spends above its ceiling; other modes honor the
+        // operator's configured target unchanged. `escalateTier` was resolved
+        // above from `fallback.escalateTier` (ceiling-clamped in cost mode).
         const failedContent = responseMessageText(liteRes);
         const fallbackReq = FallbackContextBuilder.buildEscalationRequest(
           normalizedRequest,
@@ -1747,7 +1824,8 @@ export class PipelineOrchestrator {
           {
             chain: this.registry.orderChain(
               escalateTier,
-              this.registry.getCandidateModelsForTier(escalateTier, true)
+              this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder }),
+              costOrder
             ),
             tier: escalateTier,
             allowEscalate: false,
@@ -1783,7 +1861,7 @@ export class PipelineOrchestrator {
           if (escErr instanceof IrUnsupportedError) throw escErr;
           const accessPolicy = context?.modelAccess;
           const escRemaining = this.registry
-            .getCandidateModelsForTier(escalateTier, true)
+            .getCandidateModelsForTier(escalateTier, true, { costOrder })
             .filter(
               (m) =>
                 !plusResult.failoverPath.includes(m.id) &&
@@ -1857,8 +1935,8 @@ export class PipelineOrchestrator {
           // to the full pool when everything is tripped — the loop force-tries
           // the last candidate) follows the head, so KV-cache affinity is
           // preserved on the first candidate.
-          let pool = this.registry.getCandidateModelsForTier(actualTier, true);
-          if (pool.length === 0) pool = this.registry.getCandidateModelsForTier(actualTier, false);
+          let pool = this.registry.getCandidateModelsForTier(actualTier, true, { costOrder });
+          if (pool.length === 0) pool = this.registry.getCandidateModelsForTier(actualTier, false, { costOrder });
           // Bare-auto under a model-access policy: the classifier may land in a
           // tier that holds no admissible model (allow: none whitelisted in that
           // tier; deny: every model of that tier tier-denied) — widen the pool
@@ -1882,6 +1960,10 @@ export class PipelineOrchestrator {
               .filter((m) => isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m)))
               .sort(
                 (a, b) =>
+                  // Cost mode: the cheapest allowed model leads regardless of
+                  // tier proximity (ADR-0001 §2) — otherwise widening would be
+                  // the one cost-mode path that ignores price.
+                  (costOrder ? comparePriceBucket(a, b) : 0) ||
                   Math.abs(rankOf(a) - (rank[actualTier] ?? 9)) - Math.abs(rankOf(b) - (rank[actualTier] ?? 9)) ||
                   rankOf(a) - rankOf(b)
               );
@@ -1898,10 +1980,21 @@ export class PipelineOrchestrator {
             // pool still holds it; otherwise draw exactly one replacement
             // from the pool this chain will actually walk.
             const early = autoLeader;
+            // The effort-aware pick OUTRANKS the tier leader. `pickModelForEffort`
+            // already resolved (and, in cost mode, ceiling-clamped) the model that
+            // can serve the requested level — it may live in another tier than the
+            // one this chain is built for. Leading with the tier leader would send
+            // the request to a model that cannot serve the level at all and throw
+            // the pick away (the pick is metadata until a candidate actually runs).
+            // A pick that matches the early leader adds nothing, so keep the
+            // early leader then (it already advanced the rotation cursor once).
+            const effortHead =
+              effortPick && effortPick.model.id !== early?.id ? effortPick.model : undefined;
             const leader =
-              early && pool.some(m => m.id === early.id)
+              effortHead ??
+              (early && pool.some(m => m.id === early.id)
                 ? early
-                : this.registry.pickLeader(actualTier, pool);
+                : this.registry.pickLeader(actualTier, pool, costOrder));
             chain = [leader, ...pool.filter(m => m.id !== leader.id)];
           }
           // Auto keeps the configured failover budget; an explicit opt-in is
@@ -1913,6 +2006,7 @@ export class PipelineOrchestrator {
         allowEscalate =
           !explicitModel &&
           !normalizedRequest.routerOptions?.forceTier &&
+          (modeTier === undefined || (modeTier === 'lite' && costEscalation !== 'never')) &&
           tierCrossPolicy === 'allow_escalate' &&
           actualTier === 'lite';
       }
@@ -1926,6 +2020,8 @@ export class PipelineOrchestrator {
           accessTierMode,
           comboEffortMaps: comboId ? this.registry.comboEffortMaps(comboId) : undefined,
           allowEscalate,
+          escalateTier,
+          costOrder,
           attemptCap,
           label: poolLabel,
           modelAccess: context?.modelAccess,
@@ -2434,9 +2530,9 @@ export class PipelineOrchestrator {
    *
    * Chain contract: chain[0] is the leader (pinned model / explicit model /
    * combo leader), the rest follow failover order. When `allowEscalate` is
-   * set (auto lite-tier only), healthy plus-tier models are appended as a
-   * cross-tier escalation tail — Strict Anti-Downgrade: plus chains never
-   * get lite models appended.
+   * set (auto lite-tier only), the resolved escalation-tier models (see
+   * `escalateTier`) are appended as a cross-tier escalation tail — Strict
+   * Anti-Downgrade: plus chains never get lite models appended.
    *
    * Two-Tier Cost-Aware Resilience Architecture:
    * 1. In-Place Retry (Preserve Upstream KV Prompt Cache, Prevent 10x Cost Invalidation):
@@ -2485,7 +2581,23 @@ export class PipelineOrchestrator {
        * chain — never a block-wide table.
        */
       comboEffortMaps?: ReadonlyMap<string, EffortMap>;
+      /**
+       * The tier the cross-tier escalation tail appends when `allowEscalate`
+       * is set (default COST_MODE_TIER_CEILING). The caller resolves it once —
+       * `fallback.escalateTier` in smart/quality, clamped to the ceiling in
+       * cost mode — so the tail never hardcodes 'plus' (ADR-0001 §2).
+       */
+      escalateTier?: TierLevel;
       allowEscalate: boolean;
+      /**
+       * Cost mode's tier-INTERIOR policy for the cross-tier escalation tail
+       * below (ADR-0001 §2): the tail walks ascending price instead of the
+       * operator's declared weight order. Only the server-side cost pin sets
+       * it — an explicit model, a client `forceTier` or a tier alias never
+       * reaches this pool with it, so a client's choice is never
+       * price-redirected. Absent = declared order (smart / quality).
+       */
+      costOrder?: boolean;
       attemptCap: number;
       label?: string;
       /** Per-key model access policy — candidates outside it are dropped before the loop. */
@@ -2597,9 +2709,14 @@ export class PipelineOrchestrator {
       effortMap: opts.comboEffortMaps?.get(m.id) ?? this.registry.effortMapFor(m, accessTierOf(m)),
     }));
     if (allowEscalate) {
-      for (const m of this.registry.getCandidateModelsForTier('plus', true)) {
+      // The escalation target is resolved by the caller (`fallback.escalateTier`
+      // in smart/quality, clamped to COST_MODE_TIER_CEILING in cost mode); the
+      // ceiling is only the default. `accessTier` and the effort translation
+      // follow the tier the model is actually being tried from.
+      const tailTier = opts.escalateTier ?? COST_MODE_TIER_CEILING;
+      for (const m of this.registry.getCandidateModelsForTier(tailTier, true, { costOrder: opts.costOrder === true })) {
         if (!candidateList.some(c => c.model.id === m.id))
-          candidateList.push({ model: m, accessTier: 'plus' as TierLevel, effortMap: this.registry.effortMapFor(m, 'plus') });
+          candidateList.push({ model: m, accessTier: tailTier, effortMap: this.registry.effortMapFor(m, tailTier) });
       }
     }
     if (opts.modelAccess) {

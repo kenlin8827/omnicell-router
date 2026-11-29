@@ -7,6 +7,7 @@ import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
 import { Combobox } from '../components/Combobox';
 import { sortModelOptions } from '../lib/model-options';
+import { DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
 
 /**
  * /auto — Auto virtual-model routing (decision layer).
@@ -128,6 +129,29 @@ export const AutoPage: React.FC = () => {
               ))}
             </div>
             <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.modeHint')}</div>
+            {/* Cost-mode failure policy (ADR-0001 §2): only meaningful under the
+                cost pin, so it renders only then. The soft default lets a
+                failing Lite answer rise to Plus after the failure — capped at
+                Plus, never preemptively; 'never' is a hard Lite pin. Hot knob. */}
+            {(config.routing?.mode ?? 'smart') === 'cost' && (
+              <div style={{ marginTop: '4px' }}>
+                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px' }}>{t('auto.costEscalationLabel')}</div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  {(['to_fallback_tier', 'never'] as const).map(v => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={(config.routing?.costEscalation ?? DEFAULT_ROUTING_COST_ESCALATION) === v ? 'btn btn-primary' : 'btn'}
+                      style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                      onClick={() => setConfig({ ...config, routing: { ...(config.routing || {}), costEscalation: v } })}
+                    >
+                      {t(v === 'never' ? 'auto.costEscalationNever' : 'auto.costEscalationFallback')}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.costEscalationHint')}</div>
+              </div>
+            )}
           </div>
 
           {/* Card B: Layer 2 Decision + decision cache */}

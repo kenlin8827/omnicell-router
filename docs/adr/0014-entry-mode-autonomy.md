@@ -38,9 +38,14 @@ corrected matrix as a contract.
   moves (lite-lead serves BELOW a forced plus; the escalation leg serves ABOVE a forced lite).
   Cascade eligibility skips the pre-execution auto draw, so each served leg draws exactly
   once, never for a model the request discards. A session pin does not suppress the cascade.
+  Under a `cost` mode pin the escalation target is clamped DOWN to
+  `COST_MODE_TIER_CEILING` (`plus`, ADR-0001 §2), and `routing.costEscalation: 'never'`
+  refuses the lite lead outright.
 - **Cross-tier pool escalation tail** — `executeCandidatePool({ allowEscalate })` appends plus
   candidates behind an exhausted lite chain. Arms only for the auto family
   (`!explicitModel ∧ !force_tier ∧ tierCrossPolicy='allow_escalate' ∧ tier='lite'`).
+  Under a cost pin its append target is the clamped `plus` ceiling, and
+  `routing.costEscalation: 'never'` suppresses the tail entirely (ADR-0001 §2).
 
 ### What is NOT autonomy (applies in every mode)
 

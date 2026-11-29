@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { RouterConfig, SessionConfig, TierMemberRule } from '../../src/config/types.js';
+import type { RouterConfig, RoutingMode, SessionConfig, TierMemberRule } from '../../src/config/types.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
@@ -56,14 +56,26 @@ function seedEntry(prompt: string, tier: 'lite' | 'plus'): void {
   getRouteEntryStore().upsert({ promptHash: promptHashOf(prompt), tier, source: 'human', confidence: 1.0 });
 }
 
-const makeConfig = (session?: SessionConfig): RouterConfig => ({
+const makeConfig = (
+  session?: SessionConfig,
+  routingMode?: RoutingMode,
+  opts?: { costEscalation?: 'to_fallback_tier' | 'never'; escalateTier?: 'plus' | 'pro' | 'ultra' },
+): RouterConfig => ({
   port: 3000,
   host: '127.0.0.1',
   baselineModel: 'plus-1',
+  ...(routingMode || opts?.costEscalation
+    ? {
+        routing: {
+          ...(routingMode ? { mode: routingMode } : {}),
+          ...(opts?.costEscalation ? { costEscalation: opts.costEscalation } : {}),
+        },
+      }
+    : {}),
   fallback: {
     enabled: true,
     maxRetries: 1,
-    escalateTier: 'plus',
+    escalateTier: opts?.escalateTier ?? 'plus',
     injectErrorContext: false,
   },
   circuitBreaker: {
@@ -111,6 +123,15 @@ const makeConfig = (session?: SessionConfig): RouterConfig => ({
       priority: 2,
       pricing: { input: 3.0, cacheRead: 0.3, output: 15.0 },
     },
+    {
+      id: 'pro-1',
+      provider: 'mock',
+      upstreamModel: 'pro-1',
+      tier: 'pro',
+      priority: 1,
+      isDefaultInTier: true,
+      pricing: { input: 15.0, cacheRead: 1.5, output: 75.0 },
+    },
   ],
   tiers: {
     lite: {
@@ -121,11 +142,19 @@ const makeConfig = (session?: SessionConfig): RouterConfig => ({
       selection: 'round_robin',
       members: [{ pattern: 'plus-1' }, { pattern: 'plus-2' }] as TierMemberRule[],
     },
+    pro: {
+      selection: 'round_robin',
+      members: [{ pattern: 'pro-1' }] as TierMemberRule[],
+    },
   },
 });
 
-function makeOrchestrator(session?: SessionConfig): { registry: ProviderRegistry; orchestrator: PipelineOrchestrator } {
-  const config = makeConfig(session);
+function makeOrchestrator(
+  session?: SessionConfig,
+  routingMode?: RoutingMode,
+  opts?: { costEscalation?: 'to_fallback_tier' | 'never'; escalateTier?: 'plus' | 'pro' | 'ultra' },
+): { registry: ProviderRegistry; orchestrator: PipelineOrchestrator } {
+  const config = makeConfig(session, routingMode, opts);
   const registry = new ProviderRegistry(config, true);
   // Hermetic: the lazy disk replay would replace the member pools with the
   // developer's config.yaml and drop this test's strategy/members.
@@ -179,5 +208,69 @@ describe('lite-lead cascade — one draw per served leg', () => {
     // Same skip-draw contract on the lite leg: without it the pre-draw and the
     // cascade draw paired up and lite-2 served every turn (lite-1 never did).
     assert.deepEqual(served, ['lite-1', 'lite-2', 'lite-1', 'lite-2']);
+  });
+});
+
+/**
+ * `routing.mode` is SERVER policy, not a client contract (ADR-0001 §1): the
+ * pin rides `modeTier` (reasonCode `mode`), never `routerOptions.forceTier`,
+ * so the `!forceTier` guards (route-entry table, cascade, cross-tier
+ * escalation) stay open to it. These pin the two behaviour differences that
+ * buys: cost (lite) keeps a quality floor by escalating a failing JSON
+ * contract; quality (pro) never takes a downgrading lite lead.
+ */
+describe('routing.mode pin — server policy through the real orchestrator', () => {
+  it('cost mode pins lite but still escalates a failing JSON contract', async () => {
+    const { orchestrator } = makeOrchestrator(undefined, 'cost');
+    const r = await runAuto(orchestrator, 'cost mode escalation probe', {
+      sessionId: 'mode-cost-escalate',
+      json: true,
+      malformed: true,
+    });
+    assert.equal(r.tierUsed, 'plus', 'the lite lead failed its assertion and escalated');
+  });
+
+  it('cost mode serves the lite leg when the JSON contract passes', async () => {
+    const { orchestrator } = makeOrchestrator(undefined, 'cost');
+    const r = await runAuto(orchestrator, 'cost mode pass probe', {
+      sessionId: 'mode-cost-pass',
+      json: true,
+    });
+    assert.equal(r.tierUsed, 'lite');
+    const trace = orchestrator.getTraceTracker().getRecentTraces().data[0];
+    const params = trace.routing.reasonParams as Record<string, unknown> | undefined;
+    assert.equal(trace.routing.reasonCode, 'mode');
+    assert.equal(params?.mode, 'cost');
+    assert.equal(params?.tier, 'lite');
+  });
+
+  it('quality mode pins pro and never takes a lite lead', async () => {
+    const { orchestrator } = makeOrchestrator(undefined, 'quality');
+    const r = await runAuto(orchestrator, 'quality mode probe', {
+      sessionId: 'mode-quality',
+      json: true,
+      malformed: true,
+    });
+    assert.equal(r.tierUsed, 'pro', 'a lite lead would downgrade the quality pin');
+  });
+
+  it('cost escalation is clamped to plus even when fallback.escalateTier is pro', async () => {
+    const { orchestrator } = makeOrchestrator(undefined, 'cost', { escalateTier: 'pro' });
+    const r = await runAuto(orchestrator, 'cost mode ceiling probe', {
+      sessionId: 'mode-cost-ceiling',
+      json: true,
+      malformed: true,
+    });
+    assert.equal(r.tierUsed, 'plus', 'a cost pin must never spend pro money on escalation');
+  });
+
+  it("costEscalation: 'never' hard-pins lite and refuses the failing-contract escalation", async () => {
+    const { orchestrator } = makeOrchestrator(undefined, 'cost', { costEscalation: 'never' });
+    const r = await runAuto(orchestrator, 'cost mode never probe', {
+      sessionId: 'mode-cost-never',
+      json: true,
+      malformed: true,
+    });
+    assert.equal(r.tierUsed, 'lite', 'the hard pin keeps the lite answer even when the contract fails');
   });
 });

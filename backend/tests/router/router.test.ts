@@ -71,6 +71,56 @@ describe('Zero-Hardcoding Model-Driven Semantic Router', () => {
   });
 });
 
+describe('global routing mode pin', () => {
+  const routeWithMode = (
+    request: ChatCompletionRequest,
+    modeTier: 'lite' | 'plus' | 'pro' | 'ultra',
+  ) =>
+    RouterEngine.routeAsync(
+      toIR(request),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      modeTier,
+    );
+
+  it('pins to the mode tier and tags the decision as mode policy', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const decision = await routeWithMode(req, 'lite');
+    assert.strictEqual(decision.targetTier, 'lite');
+    assert.strictEqual(decision.reasonCode, 'mode');
+    assert.deepStrictEqual(decision.reasonParams, { mode: 'cost', tier: 'lite' });
+    assert.strictEqual(decision.layerUsed, 'layer0');
+    assert.strictEqual(decision.confidence, 1);
+  });
+
+  it('maps a pro mode pin to the quality label', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const decision = await routeWithMode(req, 'pro');
+    assert.strictEqual(decision.targetTier, 'pro');
+    assert.deepStrictEqual(decision.reasonParams, { mode: 'quality', tier: 'pro' });
+  });
+
+  it('lets a client force_tier outrank the mode pin', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'hello' }],
+      router_options: { force_tier: 'plus' },
+    };
+    const decision = await routeWithMode(req, 'lite');
+    assert.strictEqual(decision.targetTier, 'plus');
+    assert.strictEqual(decision.reasonCode, 'forced');
+  });
+});
+
 describe('thinking budget → effort translation', () => {
   it('maps budget thresholds onto the ladder', () => {
     assert.strictEqual(effortFromThinkingBudget(0), 'none');

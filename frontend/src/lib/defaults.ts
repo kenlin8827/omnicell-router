@@ -160,3 +160,9 @@ export const BODY_LIMIT_MAX_BYTES = 536_870_912;
  *  rotation share never diverges from the effective one. Update both in the
  *  same commit. */
 export const MEMBER_WEIGHT_MAX = 1_000_000;
+
+/** `routing.costEscalation` backend default (ADR-0001 §2) — under a cost-mode
+ *  pin, a failing lite answer may escalate after the failure (capped at plus)
+ *  unless this is `'never'`. Mirrors backend `DEFAULT_CONFIG.routing`. Update
+ *  both in the same commit. */
+export const DEFAULT_ROUTING_COST_ESCALATION = 'to_fallback_tier';

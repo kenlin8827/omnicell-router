@@ -390,6 +390,20 @@ describe('ProviderRegistry.pickModelForEffort — cross-tier search order', () =
     assert.ok(pick);
     assert.strictEqual(pick!.model.id, 'plus-1');
   });
+
+  it('sameTierOnly refuses the cross-tier walk (hard tier bound)', () => {
+    // tierCrossPolicy 'same_tier_only' / a client-forced tier: the pro pool
+    // cannot serve the ask, and ultra must NOT be reached — null is returned so
+    // the caller falls back within its own tier.
+    const cfg = configWithModels([
+      { id: 'ultra-1', tier: 'ultra', supportedReasoningEfforts: ['xhigh'] },
+    ]);
+    const reg = new ProviderRegistry(cfg, true);
+    assert.strictEqual(reg.pickModelForEffort('pro', 'xhigh', true, false, undefined, true), null);
+    // Without the flag the same setup crosses tiers, proving the flag is what
+    // suppresses it.
+    assert.strictEqual(reg.pickModelForEffort('pro', 'xhigh')!.model.id, 'ultra-1');
+  });
 });
 
 // ---------------------------------------------------------------------------

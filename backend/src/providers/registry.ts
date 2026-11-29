@@ -6,7 +6,7 @@ import { OpenAIResponsesProvider } from './executors/openai-responses.js';
 import { GoogleGeminiProvider } from './executors/google-gemini.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { ModelRegistration, ModelVariant, ProviderConfig, RouterConfig, TiersConfig, TierMemberRule, ComboConfig, ComboModelRef } from '../config/types.js';
-import { PoolMembership, ReasoningEffort, TierLevel, EFFORT_LADDER, downgradeReasoning, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, downgradeReasoning, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
@@ -24,6 +24,7 @@ import { loadConfig } from '../config/index.js';
 import { redactProxyUrl, resolveProxyUrl } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
+import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
 
 /**
  * Normalize a client-supplied upstream host for provider matching: lowercase,
@@ -440,15 +441,12 @@ export class ProviderRegistry {
     // Locale-independent tiebreak: strict code-unit order, not localeCompare.
     // Unpriced models sort last: an unknown price cannot claim to be the
     // cheapest, and `Infinity` keeps that ordering without inventing a number.
-    const byPrice = (a: ModelRegistration, b: ModelRegistration) =>
-      (a.pricing?.input ?? Infinity) - (b.pricing?.input ?? Infinity) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const host = normalizeHostHeader(upstreamHost);
     if (host) {
       const scoped = hits.filter((m) => this.providerHosts.get(m.provider) === host);
-      if (scoped.length > 0) return scoped.sort(byPrice);
+      if (scoped.length > 0) return scoped.sort(comparePriceThenId);
     }
-    return hits.sort(byPrice);
+    return hits.sort(comparePriceThenId);
   }
 
   /** Raw provider config (any type) — used for provider baseUrl/apiKey
@@ -513,15 +511,32 @@ export class ProviderRegistry {
    * The failover chain order is strategy-independent (buildTierPoolEntries:
    * rule weight desc, then rule list order).
    */
-  private pickPrimary(models: ModelRegistration[], tier: TierLevel): ModelRegistration {
+  private pickPrimary(models: ModelRegistration[], tier: TierLevel, costOrder = false): ModelRegistration {
     const strategy = this.selectionStrategy(tier);
+    // Cost mode (ADR-0001 §2): restrict the pool to the CHEAPEST price bucket
+    // BEFORE the strategy runs, so a pricier member is never selected ahead of
+    // a cheaper one — under `priority` too. `priority` returns a head, and a
+    // caller list (widened access pool, model-access expansion) is not
+    // guaranteed to be price-sorted, so the bucket anchor is the
+    // lexicographically CHEAPEST member rather than `models[0]`. Equal-priced
+    // members keep sharing turns (rotation draws inside the bucket).
+    let pool = models;
+    if (costOrder && models.length > 1) {
+      const cheapest = models.reduce((best, m) => (comparePriceBucket(m, best) < 0 ? m : best), models[0]);
+      const bucket = models.filter((m) => samePriceBucket(m, cheapest));
+      if (bucket.length > 0) pool = bucket;
+    }
     // `priority` never touches a cursor. The rotation strategies ALWAYS go
     // through the core — including a single-member pool, whose identity check
     // resets a stale vector after a shrink (a short-circuit here would strand
     // credit accumulated before it).
-    if (strategy === 'priority') return models[0];
+    if (strategy === 'priority') return pool[0];
     const weightOf = strategy === 'weighted_round_robin' ? (m: ModelRegistration) => this.weightFor(tier, m.id) : () => 1;
-    return this.tierRr.pick(`${tier}:${strategy}`, models, (m) => m.id, weightOf);
+    // The price projection keeps its OWN cursor: `routing.mode` is hot-reloaded
+    // (config/runtime.ts `syncRuntimeAuthView`), so a cost bucket draw and a
+    // full-pool draw of this tier can alternate inside one process. A shared
+    // key would reset the other projection's credit vector on every toggle.
+    return this.tierRr.pick(`${tier}:${strategy}${costOrder ? ':cost' : ''}`, pool, (m) => m.id, weightOf);
   }
 
   /**
@@ -530,8 +545,8 @@ export class ProviderRegistry {
    * this is the pure pick for a chain whose pool was filtered elsewhere
    * (model access, widening) — the serving chain must lead with this model.
    */
-  public pickLeader(tier: TierLevel, candidates: ModelRegistration[]): ModelRegistration {
-    return this.pickPrimary(candidates, tier);
+  public pickLeader(tier: TierLevel, candidates: ModelRegistration[], costOrder = false): ModelRegistration {
+    return this.pickPrimary(candidates, tier, costOrder);
   }
 
   /**
@@ -540,9 +555,9 @@ export class ProviderRegistry {
    * list untouched (its head already leads); only the rotation strategies
    * reorder, and the failover walk after the head is unchanged.
    */
-  public orderChain(tier: TierLevel, candidates: ModelRegistration[]): ModelRegistration[] {
+  public orderChain(tier: TierLevel, candidates: ModelRegistration[], costOrder = false): ModelRegistration[] {
     if (candidates.length === 0) return candidates;
-    const leader = this.pickPrimary(candidates, tier);
+    const leader = this.pickPrimary(candidates, tier, costOrder);
     return [leader, ...candidates.filter((m) => m.id !== leader.id)];
   }
 
@@ -562,6 +577,7 @@ export class ProviderRegistry {
   private buildTierPoolEntries(
     tier: TierLevel,
     members: Record<TierLevel, TierMemberRule[]>,
+    order: 'declared' | 'cheapest' = 'declared',
   ): { model: ModelRegistration; weight: number; effortMap?: EffortMap; rank: number }[] {
     const entries: { model: ModelRegistration; weight: number; effortMap?: EffortMap; rank: number }[] = [];
     for (const m of this.models.values()) {
@@ -586,7 +602,15 @@ export class ProviderRegistry {
         rank: claim.index,
       });
     }
-    entries.sort((a, b) => b.weight - a.weight || a.rank - b.rank);
+    // `declared` = weight desc then rule-list order (the operator's own chain).
+    // `cheapest` = price first, then the declared order INSIDE a price bucket
+    // (cost mode only, ADR-0001 §2; see providers/price-order.ts).
+    entries.sort(
+      (a, b) =>
+        (order === 'cheapest' ? comparePriceBucket(a.model, b.model) : 0) ||
+        b.weight - a.weight ||
+        a.rank - b.rank
+    );
     return entries;
   }
 
@@ -751,7 +775,7 @@ export class ProviderRegistry {
   public getCandidateModelsForTier(
     tier: TierLevel,
     healthyOnly = true,
-    opts?: { decisionSurface?: boolean }
+    opts?: { decisionSurface?: boolean; costOrder?: boolean }
   ): ModelRegistration[] {
     this.maybeRefreshMembers();
     return this.tierPoolEntries(tier, healthyOnly, opts).map(({ model }) => model);
@@ -779,17 +803,31 @@ export class ProviderRegistry {
    *     pool (one whose supported set sits above the requested level) is
    *     NOT a valid match — we'd rather let the orchestrator pick a
    *     different route than silently drop to `none`.
+   *
+   * `maxTier` bounds Pass 2 (the cross-tier search): no tier ranked above it
+   * may serve. Cost mode passes COST_MODE_TIER_CEILING so an effort the lite
+   * pool cannot satisfy can never spend a pro/ultra model (ADR-0001 §28).
+   * Defaulting to undefined keeps the unrestricted cross-tier search for
+   * smart/quality and for direct registry callers.
+   *
+   * `sameTierOnly` disables Pass 2 entirely: the request is served from THIS
+   * tier or not at all. A `same_tier_only` failover policy and a client-forced
+   * tier both demand it — a forced lite must never be widened onto a plus/pro
+   * model by an effort-aware pick (ADR-0014).
    */
   public pickModelForEffort(
     tier: TierLevel,
     requested: ReasoningEffort,
     healthyOnly = true,
+    costOrder = false,
+    maxTier?: TierLevel,
+    sameTierOnly = false,
   ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean } | null {
     if (requested === 'none') {
       // No thinking requested. Legacy pass-through (any model) UNLESS a
       // member rule maps `none` to a real level (e.g. none→high):
       // then the mapped candidates compete and the mapped level is served.
-      const entries = this.tierPoolEntries(tier, healthyOnly);
+      const entries = this.tierPoolEntries(tier, healthyOnly, { costOrder });
       if (entries.some((e) => applyEffortMap(e.effortMap, 'none') !== 'none')) {
         const mapped = this.bestEffortMatch(entries, requested);
         if (mapped) return mapped;
@@ -800,29 +838,40 @@ export class ProviderRegistry {
       // head (all health levels, never drawn) is the same model the chain
       // would lead with.
       const head =
-        entries[0]?.model ?? this.getCandidateModelsForTier(tier, false)[0];
+        entries[0]?.model ?? this.getCandidateModelsForTier(tier, false, { costOrder })[0];
       if (head) return { model: head, actualEffort: 'none', degraded: false };
       // Pool empty at every health level: keep the getter's cross-tier /
       // throw contract. No rotation draw can happen here — a pool with no
       // candidate has nothing for pickPrimary to advance.
-      const m = this.getModelForTier(tier, healthyOnly);
+      const m = this.getModelForTier(tier, healthyOnly, costOrder);
       if (m) return { model: m, actualEffort: 'none', degraded: false };
       return null;
     }
 
     // Pass 1: pick from the requested tier (each candidate is first translated
     // by ITS pool's effortMap, then capability-clamped — see bestEffortMatch).
-    const tierPick = this.bestEffortMatch(this.tierPoolEntries(tier, healthyOnly), requested);
+    const tierPick = this.bestEffortMatch(
+      this.tierPoolEntries(tier, healthyOnly, { costOrder }),
+      requested
+    );
     if (tierPick) return tierPick;
 
     // Pass 2: cross-tier fallback — search all tiers in tier-rank order
     // (highest first) for any healthy thinking-capable model. Per design
     // decision 2026-10: cross-tier mixing is allowed; the actual model is
-    // still reported in the response so the caller sees the truth.
+    // still reported in the response so the caller sees the truth. `maxTier`
+    // caps that walk (cost mode must never spend above its ceiling).
+    // `sameTierOnly` refuses the walk outright — the tier is a hard bound, not
+    // a preference (same_tier_only policy / a client-forced tier).
+    if (sameTierOnly) return null;
     const tierOrder = TIER_DESCENDING_ORDER;
     for (const t of tierOrder) {
       if (t === tier) continue;
-      const pick = this.bestEffortMatch(this.tierPoolEntries(t, healthyOnly), requested);
+      if (maxTier !== undefined && TIER_RANK[t] > TIER_RANK[maxTier]) continue;
+      const pick = this.bestEffortMatch(
+        this.tierPoolEntries(t, healthyOnly, { costOrder }),
+        requested
+      );
       if (pick) return pick;
     }
     return null;
@@ -839,9 +888,9 @@ export class ProviderRegistry {
   private tierPoolEntries(
     tier: TierLevel,
     healthyOnly: boolean,
-    opts?: { decisionSurface?: boolean }
+    opts?: { decisionSurface?: boolean; costOrder?: boolean }
   ) {
-    return this.buildTierPoolEntries(tier, this.committedMembers)
+    return this.buildTierPoolEntries(tier, this.committedMembers, opts?.costOrder ? 'cheapest' : 'declared')
       .filter(({ model }) => opts?.decisionSurface === true || model.wire !== 'systemone')
       .filter(({ model }) => !this.policyRejectionReason(this.tierPolicies, model))
       .filter(({ model }) => !healthyOnly || this.modelAvailable(model).available);
@@ -890,33 +939,58 @@ export class ProviderRegistry {
     return { model: best.model, actualEffort: best.actualEffort, degraded: best.gap > 0 };
   }
 
-  public getModelForTier(tier: TierLevel, healthyOnly = true): ModelRegistration {
-    const candidates = this.getCandidateModelsForTier(tier, healthyOnly);
+  public getModelForTier(tier: TierLevel, healthyOnly = true, costOrder = false): ModelRegistration {
+    const candidates = this.getCandidateModelsForTier(tier, healthyOnly, { costOrder });
     if (candidates.length > 0) {
-      return this.pickPrimary(candidates, tier);
+      return this.pickPrimary(candidates, tier, costOrder);
     }
     // If healthyOnly was true and no healthy models found, fallback to any model in tier
     if (healthyOnly) {
-      const anyCandidate = this.getCandidateModelsForTier(tier, false);
+      const anyCandidate = this.getCandidateModelsForTier(tier, false, { costOrder });
       if (anyCandidate.length > 0) {
-        return this.pickPrimary(anyCandidate, tier);
+        return this.pickPrimary(anyCandidate, tier, costOrder);
       }
     }
     // the requested tier is EMPTY (a real possibility now that there
     // is no residual catch-all). Degradation is still possible — routing must
     // not hard-fail on a config the user can legitimately write — but it is
     // NEVER silent: the cross-tier step is logged with the reason.
-    const escalate = (this.tierPolicies ? loadConfig().fallback?.escalateTier : undefined) ?? 'plus';
+    //
+    // COST MODE (ADR-0001 §2) bounds the walk: `costOrder` clamps every
+    // landing to COST_MODE_TIER_CEILING, and a 'never' costEscalation policy
+    // pins the walk to tiers at or below the requested one — a cost pin must
+    // never be repaired onto pro/ultra money just because lite is empty.
+    const cfg = this.tierPolicies ? loadConfig() : undefined;
+    const escalate = cfg?.fallback?.escalateTier ?? 'plus';
+    const hardPin = costOrder && cfg?.routing?.costEscalation === 'never';
+    const maxRank = !costOrder
+      ? Number.POSITIVE_INFINITY
+      : hardPin
+        ? TIER_RANK[tier]
+        : TIER_RANK[COST_MODE_TIER_CEILING];
     const order: TierLevel[] = [escalate, 'plus', 'lite', 'pro', 'ultra'];
-    const chain = order.filter((t, i, all) => t !== tier && all.indexOf(t) === i);
+    const chain = order.filter(
+      (t, i, all) => t !== tier && all.indexOf(t) === i && TIER_RANK[t] <= maxRank
+    );
     for (const step of chain) {
-      const rep = this.tierDefaults.get(step);
+      // Cost mode prefers the step's CHEAPEST pool head (a peek — never a
+      // rotation draw) over the declared-order representative, so the degraded
+      // landing honours the price axis the rest of the cost-mode primitives
+      // sort by (the tierDefaults table is built in declared order).
+      const rep = costOrder
+        ? this.getCandidateModelsForTier(step, true, { costOrder })[0] ?? this.tierDefaults.get(step)
+        : this.tierDefaults.get(step);
       if (rep && rep.tier !== undefined) {
         console.warn(`[Registry] Tier '${tier}' has no candidate model — falling back to '${step}' (${rep.id}), reason=empty-pool`);
         return rep;
       }
     }
-    const any = Array.from(this.models.values()).find((m) => m.tier !== undefined);
+    // Last resort: prefer an in-budget model before a model that would breach
+    // the cost ceiling / a hard pin.
+    const any =
+      Array.from(this.models.values()).find(
+        (m) => m.tier !== undefined && TIER_RANK[m.tier] <= maxRank
+      ) ?? Array.from(this.models.values()).find((m) => m.tier !== undefined);
     if (!any) {
       throw new Error(`No routable models registered (no model's tier membership is claimed by any pool).`);
     }

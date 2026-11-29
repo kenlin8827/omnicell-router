@@ -309,8 +309,19 @@ export interface TiersConfig {
 
 export type RoutingMode = 'smart' | 'cost' | 'quality';
 
+/**
+ * cost mode's escalation policy after a lite failure (ADR-0001 §1).
+ * - 'to_fallback_tier' (default) — cost = cheapest tier that WORKS: a failing
+ *   JSON contract / retry failover may escalate to the fallback tier, capped
+ *   at `plus` (never pro/ultra). Never upgrades preemptively.
+ * - 'never' — hard lite pin: a failing request stays at lite.
+ * Client `router_options.forceTier` always wins over either value.
+ */
+export type CostEscalation = 'to_fallback_tier' | 'never';
+
 export interface RoutingConfig {
-  mode: RoutingMode; // smart = rules/Layer2 decision layer cascade (default); cost = always lite; quality = always pro
+  mode: RoutingMode; // smart = rules/Layer2 decision layer cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
+  costEscalation?: CostEscalation; // cost-mode failure escalation; missing = 'to_fallback_tier'
 }
 
 export interface OpenCodeConfig {

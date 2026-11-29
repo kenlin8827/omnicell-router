@@ -33,6 +33,19 @@ export const TIER_RANK: Record<TierLevel, number> = {
 };
 
 /**
+ * Cost mode means "the cheapest tier that still WORKS", so a lite-lead
+ * request may escalate after a failure but never above this ceiling. One
+ * constant shared by every escalation site keeps a cost pin from silently
+ * spending pro/ultra money (ADR-0001 §1).
+ */
+export const COST_MODE_TIER_CEILING: TierLevel = 'plus';
+
+/** The lower of `tier` and `cap` by TIER_RANK — a ceiling applied to a tier. */
+export function clampTierToCeiling(tier: TierLevel, cap: TierLevel): TierLevel {
+  return TIER_RANK[tier] <= TIER_RANK[cap] ? tier : cap;
+}
+
+/**
  * Thinking-effort vocabulary, aligned with OpenCode's 7-level ladder
  * (lowest → highest). `EFFORT_LADDER.indexOf(effort)` IS the rank —
  * weaker levels have smaller index.
@@ -240,9 +253,10 @@ export type SessionLookupType =
 /**
  * Machine-readable routing-reason vocabulary carried alongside the English
  * `reason` on every decision and trace. Producers emit a code from the locked
- * set ('forced', 'default', 'combo', 'l2.*', 'session.*') plus the params
- * needed to render it; the console localizes from code+params and falls back
- * to the raw `reason` for unknown or legacy values.
+ * set ('forced', 'mode', 'default', 'combo', 'l2.*', 'session.*') plus the
+ * params needed to render it; the console localizes from code+params and falls
+ * back to the raw `reason` for unknown or legacy values. `mode` marks a tier
+ * pinned by the global `routing.mode` lever; `forced` stays client-authored.
  */
 export type ReasonParams = Record<string, string | number | boolean>;
 

@@ -52,8 +52,13 @@ and moves nothing. Schema v8 (ADR-0003) adds `routing.combos[].models[].effortMa
 is a pure identity (`migrate` returns the raw object) because a nested key
 already round-trips through the runtime flatten/unflatten, and materialising
 empty maps would break migrate-idempotence. No section moves either, so
-`SECTION_MOVES_V8` is the v7 table verbatim. The current layout is therefore
-`migrations/v7-to-v8.ts`.
+`SECTION_MOVES_V8` is the v7 table verbatim. Schema v9 (ADR-0001 §2) adds the
+`routing.costEscalation` disk row — another pure identity (`migrate` returns the
+raw object): the step exists ONLY so the layout table carries the row, because
+`toDiskConfigWith` / `toRuntimeConfigWith` iterate whitelisted paths and a
+row-less key is silently dropped in both directions (never saved, never loaded).
+No section moves, so `SECTION_MOVES_V9` is the v8 table plus that one row. The
+current layout is therefore `migrations/v8-to-v9.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping

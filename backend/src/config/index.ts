@@ -104,7 +104,7 @@ const DEFAULT_CONFIG: RouterConfig = {
     pro: {},
     ultra: {},
   },
-  routing: { mode: 'smart' },
+  routing: { mode: 'smart', costEscalation: 'to_fallback_tier' },
   fallback: {
     enabled: true,
     maxRetries: 1,
