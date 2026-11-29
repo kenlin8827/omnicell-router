@@ -716,6 +716,9 @@ function forwardSecureViaProxy(
     let originSecure = false;
     let pumping = false;
     let sentBytes = 0;
+    // Assigned once the request leg exists (below); the relay's connection
+    // handler reads it to start the pump when the origin answers the handshake.
+    let startPump: () => void = () => {};
     const countingTap: AccessTap = {
       onReqChunk: (chunk: Buffer) => {
         if (originSecure) sentBytes += chunk.length;
@@ -746,6 +749,13 @@ function forwardSecureViaProxy(
           c.on('error', () => c.destroy());
           c.pipe(pipeSock);
           pipeSock.pipe(c);
+          // A TLS server speaks first (ServerHello), so the first byte back
+          // through the tunnel proves the origin leg is live. This is the only
+          // liveness signal Bun offers — see the pump comment below.
+          pipeSock.once('data', (d: Buffer) => {
+            originSecure = true;
+            startPump();
+          });
         });
         const cleanup = (): void => {
           try {
@@ -787,10 +797,16 @@ function forwardSecureViaProxy(
               });
             }
           );
-          // Nothing is read from `req` until the origin TLS leg is live (see
-          // the pump comment above): `secureConnect` never fires on a tunnel
-          // that died at open, so a retry sees the request untouched. A socket
-          // reused from the keep-alive pool is already secure.
+          // Nothing is read from `req` until the origin TLS leg is LIVE, so a
+          // retry sees the request untouched. Bun cannot prove liveness from
+          // the socket: it hands `https.request` a plain net.Socket that reports
+          // `connecting === false` on a brand-new connection and never emits
+          // `secureConnect` (verified on 1.3.14), so a socket-state gate always
+          // takes its eager branch and consumes the client body into a tunnel
+          // that never completed the handshake — the exact mis-replay the retry
+          // exists to prevent. The loopback relay sees the tunnel's raw bytes
+          // instead: a TLS server always speaks first (ServerHello), so the
+          // first byte back through `pipeSock` proves the leg is live.
           // `req` has no listener until then; an inbound abort in that window
           // must not surface as an unhandled 'error'.
           req.on('error', () => {
@@ -798,23 +814,38 @@ function forwardSecureViaProxy(
               upstream.destroy();
             } catch {}
           });
-          const startPump = (): void => {
+          startPump = (): void => {
             if (pumping) return;
             pumping = true;
             pumpRequestBody(req, upstream, countingTap, t.preface);
           };
           upstream.on('socket', (sock) => {
+            // Node: a fresh connection exposes `connecting` + `secureConnect`;
+            // a socket reused from the keep-alive pool is already secure.
             if (sock.connecting) {
               sock.once('secureConnect', () => {
                 originSecure = true;
                 startPump();
               });
-            } else {
+            } else if (sock instanceof tls.TLSSocket) {
               originSecure = true;
               startPump();
             }
+            // Bun's plain net.Socket matches neither branch; the relay's
+            // first-byte gate (above) is its liveness signal.
           });
           armUpstreamKeepalive(upstream);
+          // Bun's https.request does NOT open the connection (or send the TLS
+          // ClientHello) until the request stream is written — it only emits
+          // 'socket'. With the pump deferred until the handshake is live that is
+          // a deadlock: no bytes written → no handshake → no first byte back → the
+          // pump never starts. flushHeaders() kicks the connection WITHOUT
+          // consuming `req`, so the pump can stay deferred (replay-safe) and Bun
+          // still starts TLS. Node connects at request creation anyway, so this is
+          // a no-op there beyond writing the head it was about to write.
+          try {
+            upstream.flushHeaders();
+          } catch {}
           upstream.setTimeout(FORWARD_PROXY_HANG_TIMEOUT_MS, () => {
             upstream.destroy(hangGuardError());
           });

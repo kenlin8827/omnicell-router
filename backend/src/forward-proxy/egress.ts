@@ -304,6 +304,16 @@ const RETRYABLE_ORIGIN_CODES: Record<string, true> = {
   ERR_SOCKET_CLOSED: true,
   ECONNRESET: true,
   EPIPE: true,
+  // Bun surfaces a tunnel that dies MID-TLS-HANDSHAKE as this code (verified on
+  // 1.3.14, with `rejectUnauthorized: false`): the outbound proxy (mihomo/Clash)
+  // accepts the CONNECT, the ClientHello goes out, then the tunnel is dropped —
+  // the socket error Bun raises is "unknown certificate verification error",
+  // not ECONNRESET. Without this entry the retry the drop exists for never
+  // fires, and a single freshly-closed tunnel reads as an unretryable 502. A
+  // genuine trust failure carries a specific code (UNABLE_TO_VERIFY_LEAF_*
+  // etc.); replaying it is harmless anyway (the predicate only fires when
+  // nothing left the client).
+  UNKNOWN_CERTIFICATE_VERIFICATION_ERROR: true,
 };
 
 /** Human label for a failed origin leg: the socket code when it has one. */

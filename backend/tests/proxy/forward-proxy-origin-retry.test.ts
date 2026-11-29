@@ -37,6 +37,16 @@ describe('shouldRetryOriginLeg', () => {
     assert.equal(shouldRetryOriginLeg({ code: 'ECONNRESET' }, { headersSent: false, sentBytes: 0, attempts: 0 }), true);
   });
 
+  it('retries the Bun tunnel-drop-mid-handshake code (misclassified as a cert error)', () => {
+    // Bun 1.3.14 reports a tunnel dropped after the ClientHello as
+    // UNKNOWN_CERTIFICATE_VERIFICATION_ERROR even under rejectUnauthorized:false;
+    // it is a transport failure and the replay-safe retry must still fire.
+    assert.equal(
+      shouldRetryOriginLeg({ code: 'UNKNOWN_CERTIFICATE_VERIFICATION_ERROR' }, { headersSent: false, sentBytes: 0, attempts: 0 }),
+      true
+    );
+  });
+
   it('never replays a leg that carried bytes or a response', () => {
     assert.equal(shouldRetryOriginLeg({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: false, sentBytes: 1, attempts: 0 }), false);
     assert.equal(shouldRetryOriginLeg({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: true, sentBytes: 0, attempts: 0 }), false);
