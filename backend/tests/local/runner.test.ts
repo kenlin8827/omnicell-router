@@ -643,6 +643,58 @@ describe('boot sweep', () => {
       resetDeps();
     }
   });
+
+  test('the load-timeout guard does not kill a pid that no longer proves it is ours', async () => {
+    // The same enemy as stop, on the branch the console reaches by itself: the
+    // guard awaits the health probe, so an adopted row whose engine died in that
+    // window has had time to lose its pid to the OS. `taskkill /T` there would
+    // take a stranger's process tree down.
+    //
+    // The child handle is hitched (the exit was never observed), which is
+    // exactly why its presence cannot be trusted as proof of identity.
+    const child = { pid: 55571, exitCode: null as number | null, killed: false, on() {}, stdout: { on() {} }, stderr: { on() {} } };
+    applyRunnerDeps(() => child);
+    const run = await startLocalRun({ modelId, engine: 'llamacpp', options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    const startedPid = child.pid;
+    // The exit nobody saw, then the pid's reuse by something else.
+    child.exitCode = 1;
+    setLocalRunnerDepsForTests({
+      spawnImpl: () => fakeChild(55572),
+      pidAliveImpl: () => true,
+      processCommandLineImpl: () => 'C:\\Windows\\System32\\notepad.exe',
+      healthProbe: async () => false,
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      // Already past the window on the very next poll.
+      readyTimeoutMs: 0,
+      pollIntervalMs: 5,
+    });
+    try {
+      const row = (await listLocalRuns()).find((r) => r.id === run.run.id);
+      expect(row?.status).toBe('failed');
+      expect(row?.lastErrorCode).toBe('load-timeout');
+      expect(killed).not.toContain(startedPid);
+      // The row must not keep pointing at a pid it could not prove.
+      expect(row?.pid ?? null).toBeNull();
+      expect(runLogs(run.run.id).some((line) => line.text.includes('no longer looks like this engine'))).toBe(true);
+    } finally {
+      resetDeps();
+    }
+  });
+});
+
+describe('run logs', () => {
+  test('reading an unknown id mints no ring and answers empty', () => {
+    // The drawer polls whatever id the console holds; an unknown one must not
+    // grow the in-memory ring map until the next sweep.
+    expect(runLogs('run-does-not-exist-0')).toEqual([]);
+    // An id that cannot be a run at all is refused just as quietly.
+    expect(runLogs('../../etc/passwd')).toEqual([]);
+  });
 });
 
 describe('readopt window', () => {

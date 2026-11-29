@@ -810,7 +810,12 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.put('/api/admin/local-models/models/:id/enabled', async (req, reply) => {
     const id = String((req.params as { id?: string }).id ?? '');
     const body = (req.body ?? {}) as { enabled?: unknown };
-    const enabled = body.enabled === true;
+    // Explicit boolean only: a typo (`{enabled: "false"}`, `{}`) must not read
+    // as `false` and silently unregister a model's gateway id.
+    if (typeof body.enabled !== 'boolean') {
+      return reply.status(400).send({ status: 'error', code: 'invalid-body', message: '`enabled` must be true or false' });
+    }
+    const enabled = body.enabled;
     const record = readInstalledModels()[id];
     if (!record) return reply.status(404).send({ status: 'error', message: 'model is not installed' });
     if (!enabled && activeRunFor(id)) {

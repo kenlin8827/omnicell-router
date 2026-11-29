@@ -49,6 +49,12 @@ export const DEFAULT_LOCAL_RUN_PORT = 4800;
  *  copy is never read again. Update both copies in the same commit. */
 export const LOCAL_CTX_LADDER = [8192, 16384, 32768, 65536, 131072] as const;
 
+/** Live poll cadence of the run board — mirrors backend `MACHINE_TICK_MS`
+ *  (backend/src/local/machine-stats.ts), which samples the host on this beat
+ *  precisely so a reading is never older than one refresh. A board that polled
+ *  slower would show a host figure the sampler no longer matches. */
+export const LOCAL_MONITOR_POLL_MS = 2000;
+
 /** `proxy.mihomo.mixedPort` backend default (ADR-0022). */
 export const DEFAULT_MIHOMO_MIXED_PORT = 7890;
 

@@ -68,6 +68,17 @@ describe('run-stats counters', () => {
     expect(row.requests).toBe(0);
   });
 
+  test('a stream that settles inside its wrapper is not counted twice', async () => {
+    // The streamed leg settles in the wrapper AND the caller rethrows into a
+    // second settle; only the first may count, or every streaming failure
+    // inflates the monitor's error total.
+    const mark = beginRequest(RUN_ID);
+    failRequest(RUN_ID, mark, new Error('upstream died'));
+    failRequest(RUN_ID, mark, new Error('upstream died'));
+    expect(statsFor(RUN_ID).errors).toBe(1);
+    expect(statsFor(RUN_ID).inFlight).toBe(0);
+  });
+
   test('token totals accumulate across requests', () => {
     completeRequest(RUN_ID, beginRequest(RUN_ID), { inputTokens: 100, outputTokens: 50, cachedInputTokens: 20 }, { streamed: true });
     completeRequest(RUN_ID, beginRequest(RUN_ID), { inputTokens: 200, outputTokens: 70, cachedInputTokens: 0 }, { streamed: true });

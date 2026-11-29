@@ -146,6 +146,23 @@ afterAll(() => {
 const auth = (): Record<string, string> => ({ authorization: `Bearer ${TEST_KEY}` });
 
 describe('a live run makes the row refuse destruction', () => {
+  test('a malformed enable body is refused instead of disabling the model', async () => {
+    // `{enabled: "false"}` (a string), `{}`, or a typo used to read as `false`
+    // and silently unregister the model's gateway id.
+    for (const payload of [{}, { enabled: 'false' }, { enabled: 0 }, { enabled: null }]) {
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/admin/local-models/models/${encodeURIComponent(modelId)}/enabled`,
+        headers: auth(),
+        payload,
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).code).toBe('invalid-body');
+    }
+    // Nothing changed: the model is still registered and enabled.
+    expect(readInstalledModels()[modelId].enabled).toBeUndefined();
+  });
+
   test('DELETE is refused while the engine serves, and the files survive', async () => {
     const started = await startLocalRun({ modelId, engine: STUB_ID, options: { ...DEFAULT_RUN_OPTIONS } });
     expect(started.ok).toBe(true);

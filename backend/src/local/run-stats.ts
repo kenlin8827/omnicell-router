@@ -199,6 +199,11 @@ export function completeRequest(
 /** Record a request that threw. The gauge is still released — a leaked slot
  *  would make the in-flight number climb forever and the page lie. */
 export function failRequest(runId: string, mark: PendingMark, error?: unknown): void {
+  // One mark is one request. A streamed leg settles inside its wrapper AND may
+  // rethrow into a second settle at the caller; `release` is idempotent, but
+  // `errors` is not, so a released mark must not count a second failure —
+  // otherwise every streaming failure inflates the monitor's error total.
+  if (mark.released) return;
   const row = rowFor(runId);
   row.errors += 1;
   row.lastRequestAt = Date.now();

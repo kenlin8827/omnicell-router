@@ -63,6 +63,26 @@ const jobs = new Map<string, TuneJob>();
 const cancelled = new Set<string>();
 let seq = 0;
 
+/** Test seams: the readiness beat is 2 s in production (a model load is
+ *  minutes), and the stop wait is a 1 s tick — both would make every test of
+ *  this module take half a minute. */
+export interface TuneDeps {
+  waitPollMs?: number;
+  stopPollMs?: number;
+}
+
+let deps: TuneDeps = {};
+
+export function setTuneDepsForTests(next: TuneDeps | null): void {
+  deps = next ?? {};
+  jobs.clear();
+  cancelled.clear();
+  seq = 0;
+}
+
+const READY_POLL_MS = 2000;
+const STOP_POLL_MS = 1000;
+
 /** Finished tunes retained in memory. The console lists the newest 20; keeping
  *  every job forever would retain a 200-line transcript per tune for the life
  *  of the process, so the registry is trimmed on a job transition (never on a
@@ -139,7 +159,7 @@ async function waitReady(runId: string, job: TuneJob): Promise<{ ok: true; ctx: 
   const deadline = Date.now() + LOCAL_RUN_READY_TIMEOUT_MS;
   for (;;) {
     if (cancelled.has(job.id)) return { ok: false, error: 'cancelled' };
-    await sleep(2000);
+    await sleep(deps.waitPollMs ?? READY_POLL_MS);
     const run = await getLocalRun(runId);
     if (!run) return { ok: false, error: 'the run disappeared' };
     if (run.status === 'ready') return { ok: true, ctx: run.ctx };
@@ -156,8 +176,9 @@ async function stopActive(modelId: string, job: TuneJob): Promise<void> {
   if (!existing) return;
   log(job, `stopping the running launch (${existing.id})`);
   stopLocalRun(existing.id);
-  for (let waited = 0; waited < 60_000; waited += 1000) {
-    await sleep(1000);
+  const poll = deps.stopPollMs ?? STOP_POLL_MS;
+  for (let waited = 0; waited < 60_000; waited += poll) {
+    await sleep(poll);
     if (!activeRunFor(modelId)) return;
   }
 }
@@ -166,8 +187,12 @@ async function stopActive(modelId: string, job: TuneJob): Promise<void> {
  * End a tune that will NOT keep its launch. A cancelled or failed tune leaves a
  * run behind that was started with a CANDIDATE's ctx / resource mode — numbers
  * the operator never saved. Letting it keep serving would present a temporary
- * config as the model's real one (and hold the VRAM), so the run is stopped and
- * the model goes back to the state the tune found it in.
+ * config as the model's real one (and hold the VRAM), so the run is stopped.
+ *
+ * The launch that served BEFORE the tune is not restarted: the first candidate's
+ * `stopActive` already ended it, and re-launching it here would start a full
+ * model load at the moment the operator asked to stop. The job ends stopped;
+ * Start brings the model back with its SAVED settings.
  */
 async function endWithoutSaving(job: TuneJob, state: 'cancelled' | 'failed', error?: string): Promise<void> {
   job.state = state;

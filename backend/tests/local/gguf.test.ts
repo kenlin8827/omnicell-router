@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { engineSupportFor } from '../../src/local/engines.js';
 import { readGgufMeta, type GgufMeta } from '../../src/local/gguf.js';
-import { listInstalledModels, modelsRoot } from '../../src/local/model-store.js';
+import { listInstalledModels, META_SCAN_VERSION, modelsRoot } from '../../src/local/model-store.js';
 import { buildGguf, type GgufKv } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace } from './strata-fixture.js';
 
@@ -232,7 +232,10 @@ describe('engineSupportFor', () => {
         downloadedAt: 1,
         meta: {
           at: 1,
-          scanVersion: 5,
+          // The CURRENT generation on purpose: the only thing that can make this
+          // row stale is the disk check (`strataDiskStale`), so the test fails if
+          // that check is ever dropped.
+          scanVersion: META_SCAN_VERSION,
           arch: 'qwen3moe',
           runnable: ['llamacpp'],
           moe: true,

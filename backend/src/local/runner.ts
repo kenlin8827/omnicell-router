@@ -38,7 +38,7 @@
  * disk. The run RECORD survives the sweep — it is the console's history, and
  * a transcript that aged out simply reads as empty.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -462,7 +462,18 @@ export function appendRunLog(id: string, stream: LocalRunLogLine['stream'], raw:
 }
 
 export function runLogs(id: string, limit = 300): LocalRunLogLine[] {
-  const rows = ringFor(id).rows();
+  let ring = logs.get(id);
+  if (!ring) {
+    // A READ must not mint a ring: the drawer polls whatever id the console
+    // holds, and an unknown one would grow `logs` until the next sweep. Only a
+    // snapshot on disk (an ended run from an earlier process) replays, and it
+    // replays into a throwaway ring rather than being registered.
+    const file = runLogFile(id);
+    if (!file || !fs.existsSync(file)) return [];
+    ring = new EventRing<LocalRunLogLine>(undefined, MIHOMO_LOG_RING_CAPACITY);
+    replayRunLog(id, ring);
+  }
+  const rows = ring.rows();
   return limit >= rows.length ? rows : rows.slice(rows.length - limit);
 }
 
@@ -564,6 +575,55 @@ function pidLooksLikeOurEngine(pid: number): boolean | null {
   const commandLine = processCommandLine(pid);
   if (commandLine == null) return null;
   return ENGINE_PROCESS_HINT.test(commandLine);
+}
+
+/**
+ * The same question WITHOUT blocking the event loop. The re-adoption window
+ * runs on the console's runs-list poll (every 2 s while the page is open), and
+ * the sync probe is a `powershell`/`ps` process creation: blocking there would
+ * stall every in-flight inference request the gateway is proxying. Only the
+ * operator-driven paths (stop, the boot sweep) may block, because their answer
+ * is needed before an irrecoverable `taskkill /T`.
+ */
+function processCommandLineAsync(pid: number): Promise<string | null> {
+  const impl = dep('processCommandLineImpl');
+  if (impl) return Promise.resolve(impl(pid));
+  const [cmd, args] = process.platform === 'win32'
+    ? ['powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]]
+    : ['ps', ['-p', String(pid), '-o', 'command=']];
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd!, args!, { timeout: 5000, windowsHide: true, encoding: 'utf8' }, (err, stdout) => {
+        const text = (typeof stdout === 'string' ? stdout : '').trim();
+        resolve(!err && text ? text : null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function pidLooksLikeOurEngineAsync(pid: number): Promise<boolean | null> {
+  const commandLine = await processCommandLineAsync(pid);
+  if (commandLine == null) return null;
+  return ENGINE_PROCESS_HINT.test(commandLine);
+}
+
+/**
+ * May this gateway act on `pid`? `'ours'` when a child handle we hold still
+ * reports RUNNING (a live child holds its pid, so it cannot have been recycled)
+ * or when the command line proves it is our engine; `'stranger'` when the line
+ * proves otherwise; `'unverifiable'` when the OS could not answer.
+ *
+ * ONE gate for every kill: stop, the load-timeout hang guard and adopted aux
+ * legs all route through here, so no path can `taskkill /T` a recycled pid by
+ * accident (AGENTS.md: a recorded pid is not an identity).
+ */
+function pidVerdict(run: { id: string }, pid: number): 'ours' | 'stranger' | 'unverifiable' {
+  const child = children.get(run.id) as { exitCode?: number | null; killed?: boolean } | undefined;
+  if (child != null && child.exitCode == null && child.killed !== true) return 'ours';
+  const looks = pidLooksLikeOurEngine(pid);
+  return looks === true ? 'ours' : looks === false ? 'stranger' : 'unverifiable';
 }
 
 /* ------------------------------------------------------------------------- *
@@ -917,15 +977,23 @@ async function spawnFor(run: LocalRun, modelPath: string): Promise<{ ok: true } 
       appendRunLog(record.id, 'gateway', record.lastError);
       setTimeout(() => {
         if (record.status !== 'starting') return;
-        void spawnFor(record, modelPathOf(record) ?? modelPath).then((spawned) => {
-          if (spawned.ok || record.status !== 'starting') return;
+        const fail = (error: string): void => {
+          if (record.status !== 'starting') return;
           record.status = 'failed';
           record.lastErrorCode = 'spawn-failed';
-          record.lastError = spawned.error;
+          record.lastError = error;
           record.stoppedAt = Date.now();
           persist(record);
           releaseRun(record);
-        });
+        };
+        // `legs()` is engine code and may throw. An unhandled rejection here is
+        // fatal under Node's default policy, so the respawn always settles the
+        // row instead of leaving it `starting` until the hang guard fires.
+        void spawnFor(record, modelPathOf(record) ?? modelPath)
+          .then((spawned) => {
+            if (!spawned.ok) fail(spawned.error);
+          })
+          .catch((err: unknown) => fail(err instanceof Error ? err.message : 'restart failed'));
       }, 2000);
       return;
     }
@@ -966,17 +1034,21 @@ function spawnAuxLeg(run: LocalRun, leg: EngineLeg, spawnImpl: LocalRunSpawnLike
   persist(run);
   appendRunLog(run.id, 'gateway', `${label} leg started (pid ${child.pid ?? '?'}, port ${leg.port ?? run.port})`);
   attachPipes(run, child, label);
+  // Keyed by `${runId}#${label}`, the SAME key `stopLocalRun` looks up: the
+  // handle is what proves a recorded aux pid is still ours, so both sides must
+  // agree on where it lives.
+  const childKey = `${run.id}#${label}`;
   child.on?.('error', (err: Error) => {
     appendRunLog(run.id, 'gateway', `${label} leg error: ${err.message}`);
-    children.delete(leg.key);
+    children.delete(childKey);
   });
   child.on?.('exit', (code: number | null) => {
-    children.delete(leg.key);
+    children.delete(childKey);
     appendRunLog(run.id, 'gateway', `${label} leg exited (code ${code ?? 'null'}) — the engine keeps serving`);
     run.aux = (run.aux ?? []).map((aux) => (aux.name === label ? { ...aux, pid: null } : aux));
     persist(run);
   });
-  if (child.pid) children.set(leg.key, child);
+  if (child.pid) children.set(childKey, child);
 }
 
 /** The model path a restart respawns with (the registry is re-read — a
@@ -1003,8 +1075,9 @@ export function stopLocalRun(id: string): { ok: boolean; error?: string } {
   for (const aux of run.aux ?? []) {
     if (aux.pid == null) continue;
     // An adopted leg's pid may have been recycled by an unrelated process since
-    // the previous boot: kill only what the command line still proves is ours.
-    if (pidAlive(aux.pid) && pidLooksLikeOurEngine(aux.pid) === true) killTree(aux.pid);
+    // the previous boot: kill only what a live child handle or the command line
+    // still proves is ours.
+    if (pidAlive(aux.pid) && pidVerdict(run, aux.pid) === 'ours') killTree(aux.pid);
     children.delete(`${run.id}#${aux.name}`);
   }
   if (run.aux?.length) {
@@ -1018,17 +1091,15 @@ export function stopLocalRun(id: string): { ok: boolean; error?: string } {
   // its command line verified before `taskkill /T` acts: killing a stranger's
   // whole tree is unrecoverable, while closing the row without killing merely
   // leaves a process the operator can still see in the OS.
-  const child = children.get(id) as { exitCode?: number | null; killed?: boolean } | undefined;
-  const childRunning = child != null && child.exitCode == null && child.killed !== true;
   if (pid != null && pidAlive(pid)) {
-    const ours = childRunning ? true : pidLooksLikeOurEngine(pid);
-    if (ours === false) {
+    const verdict = pidVerdict(run, pid);
+    if (verdict === 'stranger') {
       appendRunLog(
         run.id,
         'gateway',
         `pid ${pid} no longer looks like this engine (the pid was reused by another process); the record is closed without killing it`,
       );
-    } else if (ours === null) {
+    } else if (verdict === 'unverifiable') {
       appendRunLog(
         run.id,
         'gateway',
@@ -1068,9 +1139,11 @@ async function maybeReadoptClosedRun(record: LocalRun): Promise<LocalRun | null>
   // Same identity rule as the boot sweep: a recycled pid answers another
   // process's port, so a healthy dial alone must not make this row claim it.
   // A pid that is provably NOT ours is dropped here, not kept: otherwise every
-  // interval pays a process-table probe (a blocking `powershell` on Windows) for
-  // a row that can never be adopted, and a later stop could still target it.
-  if (pidLooksLikeOurEngine(record.pid) !== true) {
+  // interval pays a process-table probe for a row that can never be adopted, and
+  // a later stop could still target it. The probe is ASYNC on purpose — this
+  // runs on the console's 2 s runs poll, and a blocking `powershell` there would
+  // stall every request the gateway is proxying.
+  if ((await pidLooksLikeOurEngineAsync(record.pid)) !== true) {
     record.pid = null;
     persist(record);
     return null;
@@ -1128,10 +1201,29 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
         persist(run);
         releaseRun(run);
       } else if (run.status === 'starting' && alive && Date.now() - run.startedAt > (dep('readyTimeoutMs') ?? LOCAL_RUN_READY_TIMEOUT_MS)) {
-        // Still loading past the hang guard: kill it rather than leave a
-        // silent weight-loader holding RAM forever.
+        // Still loading past the hang guard: stop it rather than leave a silent
+        // weight-loader holding RAM forever — but through the SAME identity gate
+        // as the stop button. The health probe above awaited, so an adopted row
+        // whose engine died in that window has had time to lose its pid to the
+        // OS; `taskkill /T` on it would take a stranger's tree down.
         appendRunLog(run.id, 'gateway', 'load timed out; stopping the engine');
-        if (run.pid != null) killTree(run.pid);
+        if (run.pid != null) {
+          const verdict = pidVerdict(run, run.pid);
+          if (verdict === 'ours') {
+            killTree(run.pid);
+          } else {
+            appendRunLog(
+              run.id,
+              'gateway',
+              verdict === 'stranger'
+                ? `pid ${run.pid} no longer looks like this engine (the pid was reused); the run is closed without killing it`
+                : 'could not read the process command line to confirm pid identity; leaving the process alone',
+            );
+          }
+          // Nothing may act on the pid from here: the row is closed, and a stale
+          // pointer is what a later boot sweep would try to adopt.
+          run.pid = null;
+        }
         run.status = 'failed';
         run.lastErrorCode = 'load-timeout';
         run.lastError = `the engine did not become ready within ${Math.round((dep('readyTimeoutMs') ?? LOCAL_RUN_READY_TIMEOUT_MS) / 60000)} min`;

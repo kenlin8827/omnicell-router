@@ -33,13 +33,15 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { LocalRunLogPane } from '../components/LocalRunLogPane';
 import { fmtDur, fmtGiB, fmtLatency, formatSpeed } from '../lib/format';
+import { LOCAL_MONITOR_POLL_MS } from '../lib/defaults';
 
 /** Spinner keyframes (the launcher's own constant; a delete in flight uses it). */
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
-/** Poll cadence while any run is live (the launcher's own 2s cadence, settled
- *  by the same reasoning: fast enough to watch a request land). */
-const LIVE_POLL_MS = 2000;
+/** Poll cadence while any run is live — the host sampler's own beat
+ *  (`LOCAL_MONITOR_POLL_MS`, mirroring backend `MACHINE_TICK_MS`), so a reading
+ *  is never older than one refresh. */
+const LIVE_POLL_MS = LOCAL_MONITOR_POLL_MS;
 /** Idle cadence: a board with nothing running still notices the first launch. */
 const IDLE_POLL_MS = 10_000;
 

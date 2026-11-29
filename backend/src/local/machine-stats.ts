@@ -224,10 +224,13 @@ async function probeNvidia(nowMs: number): Promise<MachineVram | null> {
     const used = Number(usedRaw);
     const total = Number(totalRaw);
     if (!Number.isFinite(total) || total <= 0) continue;
-    // A full card reports 0 free but still reports a real total; only a card
-    // the driver hid entirely is skipped.
+    // A total with no readable `used` is a reading that could not be taken; a 0
+    // there draws "the card is empty", the most misleading answer possible
+    // (ADR-0040: null, never 0), so the card is skipped exactly like one the
+    // driver hid.
+    if (!Number.isFinite(used) || used < 0) continue;
     gpus.push(name ?? 'GPU');
-    usedBytes += Number.isFinite(used) ? used : 0;
+    usedBytes += used;
     totalBytes += total;
     const util = Number(utilRaw);
     if (Number.isFinite(util) && util >= 0) {

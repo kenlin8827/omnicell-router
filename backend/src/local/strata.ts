@@ -217,8 +217,9 @@ function resolveWorkspaceParts(): { ok: true; parts: StrataWorkspaceParts } | { 
   const missing: string[] = [];
   const workspace = findWorkspace();
   if (!workspace) missing.push(`serve/server.py in ${strataRuntimeDir()}`);
+  // `findWorkspace()` only answers when `serve/server.py` is inside it, so this
+  // is a join, never a second check.
   const entry = workspace ? path.join(workspace, SERVE_ENTRY) : undefined;
-  if (workspace && !entry) missing.push('serve/server.py');
   const python = workspace ? findPython(workspace) : undefined;
   if (workspace && !python) missing.push(`a Python interpreter for the front-end (${pythonCandidates(workspace)[0]})`);
   const dataRoot = findDataRoot();

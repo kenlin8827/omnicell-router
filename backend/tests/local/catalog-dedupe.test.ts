@@ -65,6 +65,23 @@ describe('catalog content index (shared files across models)', () => {
     }
   });
 
+  test('an anchor that is not one of the pinned files is refused, not replaced', async () => {
+    // The anchor IS the launch argument (`--native` / `--pack`). Falling back to
+    // `files[0]` would hand the engine a different file than the catalog chose.
+    requests = 0;
+    const result = await downloadCatalogModel({
+      repo: 'owner/bad-anchor',
+      anchor: 'missing.gguf',
+      files: [{ path: 'present.gguf', size: 10, sha256: 'c'.repeat(64) }],
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('invalid-file');
+    expect(result.error).toContain('missing.gguf');
+    // Refused before any transfer started.
+    expect(requests).toBe(0);
+  });
+
   test('a digest with no index entry still downloads', async () => {
     const other = new TextEncoder().encode('a different weight file');
     const sha = new Bun.CryptoHasher('sha256').update(other).digest('hex');

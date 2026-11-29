@@ -215,7 +215,7 @@ function strataDiskStale(row: InstalledModel): boolean {
     // list call for every runnable Strata model.
     return strataDraftLayerPresent(profileFor(row, 'strata'));
   }
-  const again = resolveStrataLayout({ modelPath: row.filePath, profile: profileFor(row, 'strata') });
+  const again = resolveStrataLayout({ modelPath: row.filePath, profile: profileFor(row, 'strata'), ...(row.meta?.arch ? { arch: row.meta.arch } : {}) });
   if (again.ok) return true;
   if (Boolean(again.buildable) !== Boolean(verdict.buildable)) return true;
   return again.reason !== verdict.reason;
@@ -824,6 +824,13 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
   if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
   const files = opts.files.filter((file) => validRepoFile(file.path));
   if (files.length === 0) return { ok: false, code: 'invalid-file', error: 'the catalog entry names no downloadable file' };
+  // The declared anchor IS the launch argument (`--native` / `--pack`), so a
+  // value that is not one of the pinned files is refused — falling back to
+  // `files[0]` would hand the engine a different file than the catalog chose.
+  const declaredAnchor = opts.anchor?.replace(/\\/g, '/');
+  if (declaredAnchor && !files.some((file) => file.path.replace(/\\/g, '/') === declaredAnchor)) {
+    return { ok: false, code: 'invalid-file', error: `the declared anchor '${opts.anchor}' is not one of the pinned files` };
+  }
   const wanted = opts.mmproj && validRepoFile(opts.mmproj.path) ? [...files, opts.mmproj] : files;
   const total = wanted.reduce((sum, file) => sum + (file.size ?? 0), 0);
   // A 129 GB install on a fuller disk fails at 90% and leaves the operator with
@@ -845,7 +852,16 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
       // not on disk
     }
     if (file.sha256 && contentHit(file.sha256, file.size)) return sum;
-    return sum + file.size;
+    // A resumed install already holds part of the file: count only the tail, or
+    // a 129 GB download stopped at 90% is refused on a volume that has room for
+    // the last 13 GB.
+    let resumedBytes = 0;
+    try {
+      resumedBytes = fs.statSync(`${finalPath}.part`).size;
+    } catch {
+      resumedBytes = 0;
+    }
+    return sum + Math.max(0, file.size - Math.max(0, resumedBytes));
   }, 0);
   if (stillNeeded > 0) {
     const free = freeDiskBytes(modelsRoot());
@@ -887,7 +903,7 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
     doneFiles.push(result);
   }
 
-  const primary = (opts.anchor && validRepoFile(opts.anchor) ? opts.anchor.replace(/\\/g, '/') : files[0].path.replace(/\\/g, '/'));
+  const primary = declaredAnchor ?? files[0].path.replace(/\\/g, '/');
   const anchorIndex = Math.max(0, files.findIndex((file) => file.path.replace(/\\/g, '/') === primary));
   const size = doneFiles.slice(0, files.length).reduce((sum, done) => sum + done.size, 0);
   const resumedFrom = doneFiles.reduce((sum, done) => sum + done.resumedFrom, 0);
