@@ -19,7 +19,7 @@ auto 路由决策层此前只决定提示词「去哪」（tier），从不决�
 
 ### 1. 决策层在一次调用中回答两个问题
 
-System One 的 `questions` 是 map（`protocols/systemone/types.ts`）：决策层现在于同一次决策调用中询问 `tier`（现有）与 `effort`（覆盖完整 6 级 `EFFORT_LADDER` 的 `choice`，含 `none`——「不思考」是合法判断）——零额外上游延迟，原生与转换两条路径本就会遍历整个 map。effort 问题**仅在客户端省略 `reasoning_effort` 时**提出：客户端显式值永不被复核，省略问题也保持了答案空间最小。effort 解析失败绝不拖垮一个好的 tier 答案（部分成功：保留 tier，丢弃 effort）。
+System One 的 `questions` 是 map（`protocols/systemone/types.ts`）：决策层现在于同一次决策调用中询问 `tier`（现有）与 `effort`（覆盖完整 7 级 `EFFORT_LADDER` 的 `choice`，含 `none`——「不思考」是合法判断）——零额外上游延迟，原生与转换两条路径本就会遍历整个 map。effort 问题**仅在客户端省略 `reasoning_effort` 时**提出：客户端显式值永不被复核，省略问题也保持了答案空间最小。effort 解析失败绝不拖垮一个好的 tier 答案（部分成功：保留 tier，丢弃 effort）。
 
 ### 2. `effortSource`——所求的来源是一等事实
 

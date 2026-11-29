@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent, InputItem, MessageItem } from '../ir/types.js';
-import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TIER_RANK, TierLevel, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts } from '../types/router.js';
+import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TIER_RANK, TierLevel, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
@@ -1924,6 +1924,7 @@ export class PipelineOrchestrator {
           chain,
           tier: actualTier,
           accessTierMode,
+          comboEffortMaps: comboId ? this.registry.comboEffortMaps(comboId) : undefined,
           allowEscalate,
           attemptCap,
           label: poolLabel,
@@ -2017,10 +2018,14 @@ export class PipelineOrchestrator {
       // one `pickModelForEffort` originally picked, with a different effort
       // translation/ceiling. The header / ExecutionResult must reflect reality.
       {
-        const r = this.resolveServedEffort(actualModel, requestedEffort, actualTier, budgetTokens);
+        const r = this.resolveServedEffort(actualModel, requestedEffort, actualTier, budgetTokens, execResult.effortMap);
         actualEffort = r.actualEffort;
         reasoningDegraded = r.degraded;
       }
+      // The pool owns the failover verdict: a leader that was attempted and
+      // rejected shifts the served model, and the direct path must report that
+      // exactly like the cascade legs do (gate-skipped candidates are NOT
+      // failovers — they were never attempted).
       failoverOccurred = execResult.failoverOccurred;
       failoverAttempts = execResult.failoverAttempts;
       failoverPath = execResult.failoverPath;
@@ -2383,6 +2388,11 @@ export class PipelineOrchestrator {
     requestedEffort: ReasoningEffort | undefined,
     servedTier: TierLevel,
     budgetTokens?: number,
+    /** Execution-time translation (e.g. a served member's own table) — when the
+     *  serving path already resolved one, it MUST be reused rather than
+     *  re-derived from the pool, because a directly-addressed combo has no
+     *  pool to re-derive from (ADR-0003). */
+    effortMapOverride?: EffortMap,
   ): { actualEffort: ReasoningEffort | undefined; degraded: boolean } {
     const effectiveRequested =
       requestedEffort ??
@@ -2390,7 +2400,7 @@ export class PipelineOrchestrator {
         ? effortFromThinkingBudget(budgetTokens)
         : undefined);
     const ask = effectiveRequested ?? 'none';
-    const target = applyEffortMap(this.registry.effortMapFor(model, servedTier), ask);
+    const target = applyEffortMap(effortMapOverride ?? this.registry.effortMapFor(model, servedTier), ask);
     const supported = modelSupportsEfforts(model.supportedReasoningEfforts, model.supportsReasoningEffort, model.reasoningDisableable) ?? [];
     const alwaysThink = model.reasoningDisableable === false;
     // ADR-0035 absolute withholding: an always-think model with a declared
@@ -2467,6 +2477,14 @@ export class PipelineOrchestrator {
        * the composition spans tiers by design).
        */
       accessTierMode?: 'pool' | 'member-home';
+      /**
+       * The directly-addressed combo's PER-MEMBER effort tables, keyed by
+       * member model id (ADR-0003). Each candidate looks up its OWN table;
+       * a member with no table falls back to the per-candidate translation
+       * from `accessTierMode` (its home tier). Only meaningful on a combo
+       * chain — never a block-wide table.
+       */
+      comboEffortMaps?: ReadonlyMap<string, EffortMap>;
       allowEscalate: boolean;
       attemptCap: number;
       label?: string;
@@ -2537,6 +2555,14 @@ export class PipelineOrchestrator {
      * report a dial base (plugin executor) or nothing was dialed (mock).
      */
     egress?: AttemptEgress;
+    /**
+     * The thinking-level translation that ACTUALLY applied to the served
+     * candidate (a served member's own table, or the serving pool's claiming-rule
+     * table). Post-execution effort accounting MUST reuse this instead of
+     * re-deriving it — a directly-addressed combo has no pool to re-derive
+     * from (ADR-0003).
+     */
+    effortMap?: EffortMap;
   }> {
     const { tier, allowEscalate, attemptCap, label } = opts;
     const cbManager = this.registry.getCircuitBreakerManager();
@@ -2565,7 +2591,10 @@ export class PipelineOrchestrator {
     let candidateList = opts.chain.map((m) => ({
       model: m,
       accessTier: accessTierOf(m),
-      effortMap: this.registry.effortMapFor(m, accessTierOf(m)),
+      // A directly-addressed combo's PER-MEMBER table wins for its own member;
+      // a member with no table (or a non-combo chain) falls back to its home
+      // tier's translation.
+      effortMap: opts.comboEffortMaps?.get(m.id) ?? this.registry.effortMapFor(m, accessTierOf(m)),
     }));
     if (allowEscalate) {
       for (const m of this.registry.getCandidateModelsForTier('plus', true)) {
@@ -3082,6 +3111,8 @@ export class PipelineOrchestrator {
           transport: opts.relay ? transport : 'buffered',
           // Served-attempt egress, resolved at the dial by this pool.
           egress: attemptEgress,
+          // The translation that actually applied to the served candidate.
+          effortMap: candidateEffortMap,
         };
       }
     }

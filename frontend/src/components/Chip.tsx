@@ -45,7 +45,7 @@ export type EffortChipsProps = {
 };
 
 /**
- * The 6-level thinking-effort ladder as a Chip row. Reads the ladder from
+ * The 7-level thinking-effort ladder as a Chip row. Reads the ladder from
  * `lib/effort` (single source of truth, mirrored from the backend
  * `EFFORT_LADDER`) and labels each chip `wire — localized` in its tooltip,
  * so every model editor renders the identical control.

@@ -1,4 +1,5 @@
 import type { Lang } from '../i18n/types';
+import type { ReasoningEffort } from './effort';
 import type { SelectionStrategy } from './selection';
 
 /** Credential methods a plugin's connect card may offer (backend PluginAuthType). */
@@ -1534,6 +1535,8 @@ export interface ComboMemberView {
   inputPrice?: number;
   outputPrice?: number;
   breakerState?: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | string;
+  /** thinking-level translation for THIS member (client requested → upstream); missing level = passthrough */
+  effortMap?: Partial<Record<ReasoningEffort, ReasoningEffort>>;
 }
 
 export interface ComboView {

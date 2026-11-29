@@ -159,7 +159,7 @@ export class Layer2Decision {
     };
     if (askEffort) {
       // ADR-0012 §1: the SAME call also decides the thinking depth — a
-      // choice over the full 6-level ladder, 'none' included (a legitimate
+      // choice over the full 7-level ladder, 'none' included (a legitimate
       // "do not think" judgment). Asked only for client-omitted requests.
       questions!.effort = {
         type: 'choice',
@@ -180,7 +180,7 @@ export class Layer2Decision {
   }
 
   /**
-   * Tolerant effort-answer parse: anything outside the 6-level ladder
+   * Tolerant effort-answer parse: anything outside the 7-level ladder
    * (garbled choice, missing answer object) yields undefined — never an
    * error. A bad effort answer must not sink a good tier decision.
    */

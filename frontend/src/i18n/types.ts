@@ -767,6 +767,7 @@ export interface TranslationDict {
     pmVariants: string;
     pmUnset: string;
     pmEffortNone: string;
+    pmEffortMinimal: string;
     pmEffortLow: string;
     pmEffortMedium: string;
     pmEffortHigh: string;
@@ -1803,6 +1804,7 @@ hiddenBadge: string;
     glossTierPro: string;
     glossTierUltra: string;
     glossEffortNone: string;
+    glossEffortMinimal: string;
     glossEffortLow: string;
     glossEffortMedium: string;
     glossEffortHigh: string;

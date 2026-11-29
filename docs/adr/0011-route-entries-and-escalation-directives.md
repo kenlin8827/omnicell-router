@@ -84,7 +84,7 @@ Two forms per axis, one configurable namespace (`<prefix><suffix>`):
 | `@ocr-effort-up` | effort + 1 for this turn |
 | `@ocr-effort-down` | effort − 1 for this turn |
 | `@ocr-tier-lite` / `@ocr-tier-plus` / `@ocr-tier-pro` / `@ocr-tier-ultra` | PIN the turn to that tier |
-| `@ocr-effort-none` … `@ocr-effort-max` (6 levels) | PIN the turn to that thinking level |
+| `@ocr-effort-none` … `@ocr-effort-max` (7 levels) | PIN the turn to that thinking level |
 | `@ocr-continue` | NO axis effect — continue the previous reply |
 
 STEP is relative to what the turn would otherwise have served. PIN names the destination

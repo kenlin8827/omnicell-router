@@ -19,7 +19,7 @@ Design constraints surfaced in review:
 
 ### 1. The decision layer answers TWO questions in ONE call
 
-System One `questions` is a map (`protocols/systemone/types.ts`): the decision layer now asks `tier` (existing) plus `effort` (a `choice` over the full 6-level `EFFORT_LADDER`, `none` included — "no thinking" is a legitimate judgment) in a single decision call — zero extra upstream latency, both native and converted paths iterate the whole map already. The effort question is asked ONLY when the client omitted `reasoning_effort`: an explicit client value is never second-guessed, and omitting the question keeps the answer space minimal. Effort-parse failure never sinks a good tier answer (partial success: tier kept, effort dropped).
+System One `questions` is a map (`protocols/systemone/types.ts`): the decision layer now asks `tier` (existing) plus `effort` (a `choice` over the full 7-level `EFFORT_LADDER`, `none` included — "no thinking" is a legitimate judgment) in a single decision call — zero extra upstream latency, both native and converted paths iterate the whole map already. The effort question is asked ONLY when the client omitted `reasoning_effort`: an explicit client value is never second-guessed, and omitting the question keeps the answer space minimal. Effort-parse failure never sinks a good tier answer (partial success: tier kept, effort dropped).
 
 ### 2. `effortSource` — the ask's provenance is a first-class fact
 

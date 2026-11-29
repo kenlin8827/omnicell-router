@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../forward-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
 import { EFFORT_LADDER } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
-import { MEMBER_TIER_ORDER } from '../providers/member-match.js';
+import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
 import { missingNodeCredential, sanitizeTypedNode } from '../proxy/manual-node-spec.js';
 import { ensureEnvScaffold, getEnvPaths, resolveEnvName } from './env.js';
 import {
@@ -282,6 +282,35 @@ export function sanitizeWebAuthInput(input: unknown): WebAuthConfig | undefined 
   const wa = { ...(input as WebAuthConfig) };
   delete (wa as { password?: unknown }).password;
   return wa;
+}
+
+/**
+ * Combos sanitizer: each member ref may carry its OWN `effortMap` (per-model
+ * translation, ADR-0003), so every member table gets the same trust-boundary
+ * clamp as a tier member rule — only EFFORT_LADDER → EFFORT_LADDER pairs
+ * survive and an empty result is dropped (`undefined` = passthrough, never
+ * `{}`). A combo-level `effortMap` is dropped so the redefined-away
+ * block-wide shape never re-persists. Everything else passes through
+ * untouched; the registry validates member refs when the combo is applied.
+ */
+function sanitizeCombos(input: unknown): ComboConfig[] {
+  if (!Array.isArray(input)) return [];
+  return input.map((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry as ComboConfig;
+    const combo = { ...(entry as ComboConfig) } as ComboConfig & { effortMap?: unknown };
+    delete combo.effortMap;
+    if (Array.isArray(combo.models)) {
+      combo.models = combo.models.map((m) => {
+        if (m === null || typeof m !== 'object' || Array.isArray(m)) return m;
+        const ref = { ...(m as ComboModelRef) } as ComboModelRef & { effortMap?: unknown };
+        const map = sanitizeEffortMap(ref.effortMap);
+        if (map) ref.effortMap = map;
+        else delete ref.effortMap;
+        return ref as ComboModelRef;
+      });
+    }
+    return combo as ComboConfig;
+  });
 }
 
 /**
@@ -1228,7 +1257,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         // RUNTIME carrier only — the disk value never maps; index.ts
         // assigns boot.models over this before registry construction.
         models: DEFAULT_CONFIG.models,
-        combos: flat.combos || [],
+        combos: sanitizeCombos(flat.combos),
         clientProfileMemory: flat.clientProfileMemory || {},
         catalog: flat.catalog,
       };
@@ -1524,6 +1553,12 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
       }
       merged.tiers = nextTiers;
     }
+    // A combo member's `effortMap` is the same trust boundary as a tier
+    // member rule's table: a hand-built PUT / stale console tab must never
+    // persist an out-of-ladder translation (or an empty `{}` that would read
+    // as a table rather than passthrough). Mirrors the load-path
+    // `sanitizeCombos` (per member) and drops any stale combo-level table.
+    merged.combos = sanitizeCombos(merged.combos);
     // One-step undo for EVERY save, not just the raw-page editor: a sanitizer
     // regression once dropped a whole section and the console save persisted
     // the loss with no previous file to restore. Best effort — an absent file

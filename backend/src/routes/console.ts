@@ -52,7 +52,7 @@ import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, del
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
 import { getSystemProxyStatus, enableSystemProxy, disableSystemProxy, buildOverride, lanBypassHosts } from '../forward-proxy/system-proxy.js';
 import { pacUrlFor } from '../proxy/mihomo-pac.js';
-import { RouterConfig, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
+import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
 
 import type { CredentialMeta, CredentialStore, RawCred } from '../opencode/credentials/types.js';
 import { keyHashPrefix } from '../opencode/credentials/types.js';
@@ -3162,13 +3162,18 @@ export function registerConsoleRoutes(
       // Operator takedown flag (hidden from catalogs, calls rejected).
       disabled: c.disabled === true,
       selection: normalizeSelectionStrategy(c.selection),
-      members: (c.models || []).map((entry: any) => {
+      // Per-member thinking-level tables (ADR-0003) live on each member ref;
+      // the console edits them per model, never a block-wide table.
+      members: (c.models || []).map((entry: string | ComboModelRef) => {
         const ref =
-          typeof entry === 'string' ? { id: entry, weight: 1 } : { id: entry.id, weight: entry.weight ?? 1 };
+          typeof entry === 'string'
+            ? { id: entry, weight: 1, effortMap: undefined }
+            : { id: entry.id, weight: entry.weight ?? 1, effortMap: entry.effortMap };
         const model = registry.getModel(ref.id);
         return {
           id: ref.id,
           weight: ref.weight,
+          effortMap: ref.effortMap,
           registered: Boolean(model),
           provider: model?.provider,
           tier: model?.tier,

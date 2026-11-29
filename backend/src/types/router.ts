@@ -33,11 +33,12 @@ export const TIER_RANK: Record<TierLevel, number> = {
 };
 
 /**
- * Thinking-effort vocabulary, aligned with OpenCode's 6-level ladder
+ * Thinking-effort vocabulary, aligned with OpenCode's 7-level ladder
  * (lowest → highest). `EFFORT_LADDER.indexOf(effort)` IS the rank —
  * weaker levels have smaller index.
  *   none     — no reasoning (the lowest tier; client sends this
  *             explicitly to mean "do not think", not as a default)
+ *   minimal  — the lightest active reasoning level (above none)
  *   low / medium / high   — shared by every wire (OpenAI, Anthropic,
  *                           Google, OpenAI Responses)
  *   xhigh    — OpenAI / OpenAI-compatible top tier (GPT-5+)
@@ -51,7 +52,7 @@ export const TIER_RANK: Record<TierLevel, number> = {
  * served.
  *
  * Default `supportedReasoningEfforts` for a thinking-capable model is
- * the full 6-level ladder — there is no 5-level "thinking subset".
+ * the full 7-level ladder — there is no reduced "thinking" subset.
  */
 export const EFFORT_LADDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ReasoningEffort = (typeof EFFORT_LADDER)[number];
@@ -361,7 +362,7 @@ export interface ExecutionResult {
    * client sent (or undefined if the client omitted the field).
    * `actualEffort` is what the gateway actually served (may be lower
    * after registry-level downgrade); `reasoningDegraded` flags the
-   * discrepancy. Both are full 6-level `ReasoningEffort` values.
+   * discrepancy. Both are full 7-level `ReasoningEffort` values.
    */
   requestedEffort?: ReasoningEffort;
   actualEffort?: ReasoningEffort;

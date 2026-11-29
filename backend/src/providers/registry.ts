@@ -22,7 +22,7 @@ import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type Mode
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
 import { redactProxyUrl, resolveProxyUrl } from '../utils/proxy.js';
-import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ExpandedMembers } from './member-match.js';
+import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
 
 /**
@@ -656,12 +656,24 @@ export class ProviderRegistry {
   }
 
   /** Registered member refs of one combo (config order, deduped, unregistered
-      dropped) — null when the ref is dead: unknown id, operator-disabled, or
-      shadowed by a registered model. */
-  private comboMemberRefs(comboId: string): { id: string; weight: number }[] | null {
+      dropped), each carrying its OWN effortMap — null when the ref is dead:
+      unknown id, operator-disabled, or shadowed by a registered model. */
+  private comboMemberRefs(comboId: string): ComboRefHit | null {
     const combo = this.combos.get(comboId);
     if (!combo || combo.disabled === true || this.models.has(comboId)) return null;
-    return comboMemberRefsOf(combo, (id) => this.models.has(id));
+    return { members: comboMemberRefsOf(combo, (id) => this.models.has(id)) };
+  }
+
+  /** Per-member thinking-level translations of one combo, keyed by member id
+      (ADR-0003). Consumed by the directly-addressed combo path, which has no
+      pool context to re-derive from. Empty when the combo is unknown/dead or
+      declares no member tables. */
+  public comboEffortMaps(comboId: string): Map<string, EffortMap> {
+    const out = new Map<string, EffortMap>();
+    for (const member of this.comboMemberRefs(comboId)?.members ?? []) {
+      if (member.effortMap) out.set(member.id, member.effortMap);
+    }
+    return out;
   }
 
   /**

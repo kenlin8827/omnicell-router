@@ -15,7 +15,7 @@ import { Dialog } from '../components/Dialog';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
-import { effortOptionList, EFFORT_UNSET, EFFORT_I18N_KEY } from '../lib/effort';
+import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
 import { memberRuleMatch } from '../lib/glob';
 import { fmtLatency } from '../lib/format';
 import { sortModelOptions } from '../lib/model-options';
@@ -27,13 +27,8 @@ import { type SelectionStrategy, normalizeSelection } from '../lib/selection';
 import { FONT_MONO } from '../lib/fonts';
 type Tier = 'lite' | 'plus' | 'pro' | 'ultra';
 
-/** thinking-level vocabulary (mirrors backend EFFORT_LADDER). */
-const EFFORT_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-/** Shared column template for the effort-map dialog's header + data rows:
- * [level label] [arrow] [mapped-level combobox]. Keeping both on the same
- * grid is what makes the dialog read as a table. */
-const EFFORT_MAP_GRID = '78px 14px minmax(0, 1fr)';
+/** thinking-level vocabulary — the shared ladder (mirrors backend EFFORT_LADDER). */
+const EFFORT_LEVELS = EFFORT_LADDER;
 
 /** One member rule row. `effortMap` values: '' / missing = passthrough. */
 interface MemberRow {
@@ -70,18 +65,6 @@ const splitPatterns = (s: string): string[] =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-/** Normalize a raw effortMap from config into the 6-key form shape (unknown levels dropped). */
-const normalizeEffortMap = (raw: unknown): Record<string, string> => {
-  const out: Record<string, string> = {};
-  if (raw && typeof raw === 'object') {
-    for (const k of EFFORT_LEVELS) {
-      const v = (raw as Record<string, unknown>)[k];
-      if (typeof v === 'string' && (EFFORT_LEVELS as readonly string[]).includes(v)) out[k] = v;
-    }
-  }
-  return out;
-};
-
 const memberRowFromRaw = (raw: unknown): MemberRow | null => {
   if (!raw || typeof raw !== 'object') return null;
   const pattern = typeof (raw as any).pattern === 'string' ? (raw as any).pattern.trim() : '';
@@ -114,8 +97,7 @@ const buildTierPolicy = (f: TierPolicyForm): Record<string, unknown> => {
     .map((m) => {
       const rule: Record<string, unknown> = { pattern: m.pattern.trim() };
       if (m.weight != null) rule.weight = Math.max(1, Math.round(m.weight));
-      const map: Record<string, string> = {};
-      for (const k of EFFORT_LEVELS) if (m.effortMap[k]) map[k] = m.effortMap[k];
+      const map = serializeEffortMap(m.effortMap);
       if (Object.keys(map).length) rule.effortMap = map;
       return rule;
     })
@@ -809,10 +791,7 @@ export const RulesPage: React.FC = () => {
     patchDraftMembers(tier, (members) => {
       if (!members[index]) return members;
       const next = [...members];
-      const effortMap = { ...next[index].effortMap };
-      if (value) effortMap[level] = value;
-      else delete effortMap[level];
-      next[index] = { ...next[index], effortMap };
+      next[index] = { ...next[index], effortMap: setMappedLevel(next[index].effortMap, level, value) };
       return next;
     });
 

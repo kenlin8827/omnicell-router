@@ -105,7 +105,7 @@ export interface ModelRegistration {
    */
   supportedReasoningEfforts?: readonly ReasoningEffort[];
   /** Legacy boolean; if true and `supportedReasoningEfforts` is unset, the model
-   *  is treated as supporting the FULL `EFFORT_LADDER` (all 6 levels, `none`
+   *  is treated as supporting the FULL `EFFORT_LADDER` (all 7 levels, `none`
    *  included) — see `modelSupportsEfforts` in types/router.ts. */
   supportsReasoningEffort?: boolean;
   /** The vendor's on/off fact (ADR-0035): `false` = the model ALWAYS thinks;
@@ -199,6 +199,18 @@ export interface ModelVariant {
 export interface ComboModelRef {
   id: string;
   weight?: number; // >= 1, default 1
+  /**
+   * Per-model thinking-level translation (client-requested → upstream value),
+   * e.g. `{ none: 'high', low: 'high' }`. Missing key = passthrough. Each
+   * combo model carries ITS OWN table — one composition may mix models with
+   * different ladders, so a single block-wide table would flatten them.
+   * Resolution (ADR-0003): a `combo:<id>` ref rule's own `effortMap` wins
+   * block-wide and this member table fills in when the rule declares none;
+   * a directly-addressed combo uses this member table and falls back to the
+   * serving model's home-tier translation. Never a key-wise merge, and it
+   * never influences WHICH member serves.
+   */
+  effortMap?: EffortMap;
 }
 
 /**
@@ -221,7 +233,7 @@ export interface ComboConfig {
    *  weighted rotation) / `round_robin` (equal rotation, weights ignored).
    *  Any other or absent value resolves to `priority`. */
   selection?: 'priority' | 'weighted_round_robin' | 'round_robin'; // default 'priority'
-  models: (string | ComboModelRef)[]; // ordered: first = preferred leader
+  models: (string | ComboModelRef)[]; // ordered: first = preferred leader; object form carries weight + per-model effortMap
   note?: string; // free-form remark, console-display only (never routed)
 }
 
@@ -767,7 +779,7 @@ export interface Layer2DecisionConfig {
   collectEnabled?: boolean;
   /**
    * L2-decided thinking level (ADR-0012): the decision layer's System One call
-   * also asks for an effort level (6-level ladder) for requests that omit
+   * also asks for an effort level (7-level ladder) for requests that omit
    * `reasoning_effort`. Default FALSE — a decision model-decided level spends
    * thinking tokens nobody explicitly ordered, so it is opt-in. The
    * decision cache namespaces on this flag, so toggling never resurrects

@@ -69,7 +69,7 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 | `@ocr-effort-up` | 当轮 effort + 1 |
 | `@ocr-effort-down` | 当轮 effort − 1 |
 | `@ocr-tier-lite` / `plus` / `pro` / `ultra` | 当轮 tier **钉到**该档 |
-| `@ocr-effort-none` … `@ocr-effort-max`（6 档） | 当轮思考档**钉到**该档 |
+| `@ocr-effort-none` … `@ocr-effort-max`（7 档） | 当轮思考档**钉到**该档 |
 | `@ocr-continue` | 不作用任何轴——续写上一条回复 |
 
 步进形式是相对「当轮本来会服务什么」；钉住形式直接命名目的地——而这正是会话天花板所必需的：

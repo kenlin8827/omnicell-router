@@ -47,8 +47,13 @@ is the v3 table verbatim. Schema v5 (ADR-0008) materializes
 old weighted selection VALUES into `weighted_round_robin` (the weighted RANDOM
 draw and the bursty weighted-slot `round_robin` are both retired for smooth
 weighted round-robin; the new equal-turn `round_robin` is an explicit choice)
-and moves nothing. The current layout is therefore `SECTION_MOVES_V7` in
-`migrations/v6-to-v7.ts`.
+and moves nothing. Schema v8 (ADR-0003) adds `routing.combos[].models[].effortMap`
+— each combo member may declare its own thinking-level translation; the step
+is a pure identity (`migrate` returns the raw object) because a nested key
+already round-trips through the runtime flatten/unflatten, and materialising
+empty maps would break migrate-idempotence. No section moves either, so
+`SECTION_MOVES_V8` is the v7 table verbatim. The current layout is therefore
+`migrations/v7-to-v8.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping

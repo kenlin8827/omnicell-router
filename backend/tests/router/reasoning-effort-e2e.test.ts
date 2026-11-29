@@ -178,6 +178,61 @@ describe('End-to-End: orchestrator surfaces the resolved thinking effort', () =>
     assert.strictEqual(result.actualEffort, 'high', 'but actual effort reflects what was served');
     assert.strictEqual(result.reasoningDegraded, true);
   });
+
+  it("a directly-addressed combo applies EACH member's OWN effortMap (ADR-0003)", async () => {
+    // Each member of a composition carries its own thinking-level table —
+    // different members may map the same rung differently. When the request
+    // names the combo directly there is no tier `combo:<id>` ref rule to
+    // inherit a table from, so the served member's own table is the one
+    // applied — BEFORE the capability clamp, and it never influences choice.
+    const cfg = configWithEffortTiers([
+      { id: 'combo-a', tier: 'plus', supportedReasoningEfforts: ['medium', 'high'] },
+      { id: 'combo-b', tier: 'plus', supportedReasoningEfforts: ['medium', 'high'] },
+    ]);
+    cfg.combos = [
+      {
+        id: 'my-combo',
+        selection: 'priority',
+        models: [{ id: 'combo-a', effortMap: { none: 'high', max: 'medium' } }, 'combo-b'],
+      },
+    ];
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+
+    // none → high: the served member's own table maps it above the ask, so NOT a degradation.
+    const up = await processIR(orch, {
+      model: 'my-combo',
+      messages: [{ role: 'user', content: 'think hard' }],
+      reasoning_effort: 'none',
+    } as ChatCompletionRequest);
+    assert.strictEqual(up.modelUsed, 'combo-a', 'the table never reorders the composition');
+    assert.strictEqual(up.requestedEffort, 'none');
+    assert.strictEqual(up.actualEffort, 'high');
+    assert.strictEqual(up.reasoningDegraded, false);
+
+    // max → medium: a real step down, reported truthfully.
+    const down = await processIR(orch, {
+      model: 'my-combo',
+      messages: [{ role: 'user', content: 'think hard' }],
+      reasoning_effort: 'max',
+    } as ChatCompletionRequest);
+    assert.strictEqual(down.modelUsed, 'combo-a');
+    assert.strictEqual(down.requestedEffort, 'max');
+    assert.strictEqual(down.actualEffort, 'medium');
+    assert.strictEqual(down.reasoningDegraded, true);
+
+    // A member WITHOUT its own table is pure passthrough (then capability-clamped).
+    cfg.combos = [{ id: 'plain-combo', selection: 'priority', models: ['combo-a'] }];
+    const plainReg = new ProviderRegistry(cfg, true);
+    const plainOrch = new PipelineOrchestrator(cfg, plainReg, new FinOpsTracker());
+    const plain = await processIR(plainOrch, {
+      model: 'plain-combo',
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoning_effort: 'high',
+    } as ChatCompletionRequest);
+    assert.strictEqual(plain.actualEffort, 'high');
+    assert.strictEqual(plain.reasoningDegraded, false);
+  });
 });
 
 describe('End-to-End: always-think withholding survives an explicit none ask (ADR-0035)', () => {

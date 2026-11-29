@@ -271,4 +271,39 @@ describe('config schema evolution (ADR-0016)', () => {
     const empty = migrateConfig({ schemaVersion: 6, client: { port: 4700 } }).disk as Record<string, unknown>;
     assert.equal('routing' in empty, false);
   });
+
+  it('v7 → v8: a combo member `effortMap` round-trips untouched (identity step), nothing else moves', () => {
+    const combos = [
+      { id: 'c1', models: [{ id: 'p/a', effortMap: { none: 'high', max: 'medium' } }] },
+      { id: 'c2', models: ['p/b'] },
+    ];
+    const before = {
+      schemaVersion: 7,
+      routing: { tiers: { lite: { members: ['p/a'] } }, combos },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(before));
+    assert.equal(fromVersion, 7);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing;
+    // Per-member key survives verbatim; no combo-level key is materialised
+    // (identity, never a rewrite).
+    assert.deepEqual(routing.combos, combos);
+    assert.equal('effortMap' in (routing.combos as Array<Record<string, unknown>>)[1], false);
+    assert.deepEqual((routing.tiers as Record<string, unknown>).lite, { members: ['p/a'] });
+    assert.ok(warnings.some((w) => w.includes('routing.combos[].models[].effortMap')));
+
+    // Runtime view carries it through, so the registry/console read it.
+    const flat = toRuntimeConfig(disk) as unknown as RouterConfig;
+    const member0 = flat.combos?.[0].models[0];
+    assert.deepEqual(member0 && typeof member0 === 'object' ? member0.effortMap : undefined, { none: 'high', max: 'medium' });
+    assert.equal(typeof flat.combos?.[1].models[0], 'string');
+  });
+
+  it('v7 → v8 is idempotent and never creates a routing tree', () => {
+    const raw = { schemaVersion: 7, client: { port: 4700 } };
+    const once = migrateConfig(structuredClone(raw)).disk as Record<string, unknown>;
+    assert.equal('routing' in once, false);
+    const twice = migrateConfig(structuredClone(once)).disk as Record<string, unknown>;
+    assert.deepEqual(twice, once);
+  });
 });

@@ -98,7 +98,7 @@ const translateDiskPath = (diskPath: string): string => {
   if (segs[0] === 'retry' && segs[1] === 'escalation') return 'fallback.' + segs.slice(2).join('.');
   let key = segs.join('.');
   if (segs[0] === 'tiers' && segs.length >= 2) key = 'tiers.*' + (segs.length > 2 ? '.' + segs.slice(2).join('.') : '');
-  if (segs[0] === 'combos' && segs.length >= 2) key = 'combos.*' + (segs.length > 2 ? '.' + segs.slice(2).join('.') : '');
+  if (segs[0] === 'combos' && segs.length >= 2) key = 'combos.*.' + segs.slice(1).join('.');
   if (segs[0] === 'credentials' && segs.length >= 2) key = 'credentials.*';
   if (segs[0] === 'catalog' && segs[1] === 'autoPullPatterns' && segs.length >= 3) key = 'catalog.autoPullPatterns.*';
   return key;

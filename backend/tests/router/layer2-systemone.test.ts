@@ -861,7 +861,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
 // ---------------------------------------------------------------------------
 // ADR-0012: L2-emitted thinking effort. With classifier.layer2.
 // effortDecision ON and a client-omitted reasoning_effort, the decision layer's ONE
-// System One call asks tier AND effort (6-level ladder). Pinned here:
+// System One call asks tier AND effort (7-level ladder). Pinned here:
 // the question shape on the wire, client-explicit suppression, tolerant
 // parse (a garbled effort never sinks a good tier), the cache-namespace
 // split on the gate, and the full chain (injection → serving payload →

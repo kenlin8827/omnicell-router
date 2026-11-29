@@ -9,6 +9,7 @@ import { Pagination } from '../components/Pagination';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { EFFORT_LADDER } from '../lib/effort';
 /**
  * Route-entry experience table (ADR-0011) — every prompt the gateway has
  * learned to route. Human edits land as immutable `human` rows (confidence
@@ -18,7 +19,7 @@ import { copyToClipboard } from '../lib/clipboard';
  */
 
 const TIERS = ['lite', 'plus', 'pro', 'ultra'];
-const EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORTS = EFFORT_LADDER;
 type SortKey = 'updatedAt' | 'hitCount' | 'sessionCount';
 
 // Per-page options for the experience table (the server hard-caps limit at 500).
@@ -136,17 +137,19 @@ export const RouteEntriesPage: React.FC = () => {
     const gloss =
       v === 'none'
         ? t('routeEntries.glossEffortNone')
-        : v === 'low'
-          ? t('routeEntries.glossEffortLow')
-          : v === 'medium'
-            ? t('routeEntries.glossEffortMedium')
-            : v === 'high'
-              ? t('routeEntries.glossEffortHigh')
-              : v === 'xhigh'
-                ? t('routeEntries.glossEffortXhigh')
-                : v === 'max'
-                  ? t('routeEntries.glossEffortMax')
-                  : '';
+        : v === 'minimal'
+          ? t('routeEntries.glossEffortMinimal')
+          : v === 'low'
+            ? t('routeEntries.glossEffortLow')
+            : v === 'medium'
+              ? t('routeEntries.glossEffortMedium')
+              : v === 'high'
+                ? t('routeEntries.glossEffortHigh')
+                : v === 'xhigh'
+                  ? t('routeEntries.glossEffortXhigh')
+                  : v === 'max'
+                    ? t('routeEntries.glossEffortMax')
+                    : '';
     return gloss ? `${v} · ${gloss}` : v;
   };
   const handleClearAll = async () => {

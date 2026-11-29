@@ -1,7 +1,7 @@
 /**
- * Frontend mirror of the OpenCode 6-level thinking-effort ladder
+ * Frontend mirror of the backend 7-level thinking-effort ladder
  * (backend/src/types/router.ts `EFFORT_LADDER`). The wire value is
- * always one of these 6 strings; `none` is a real effort value meaning
+ * always one of these 7 strings; `none` is a real effort value meaning
  * "do not think", NOT a default or an omitted-field placeholder.
  *
  * Components import this constant rather than restating the array
@@ -9,7 +9,7 @@
  * formatter all share a single source of truth.
  */
 export const EFFORT_LADDER = [
-  'none', 'low', 'medium', 'high', 'xhigh', 'max',
+  'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
 ] as const;
 export type ReasoningEffort = (typeof EFFORT_LADDER)[number];
 
@@ -19,16 +19,51 @@ export type ReasoningEffort = (typeof EFFORT_LADDER)[number];
 export const EFFORT_UNSET = '' as const;
 export type EffortValue = ReasoningEffort | typeof EFFORT_UNSET;
 
+/** Shared column template for the effort-map dialog's header + data rows:
+ * [level label] [arrow] [mapped-level combobox]. ONE declaration — both the
+ * tier page and the combos page render the same table. */
+export const EFFORT_MAP_GRID = '78px 14px minmax(0, 1fr)';
+
 /** i18n key for each reasoning-effort level. The label rendering is
  * `<wire> <localized>` so the protocol token the client will send
  * stays in view. */
 export const EFFORT_I18N_KEY: Record<ReasoningEffort, string> = {
   none: 'pmEffortNone',
+  minimal: 'pmEffortMinimal',
   low: 'pmEffortLow',
   medium: 'pmEffortMedium',
   high: 'pmEffortHigh',
   xhigh: 'pmEffortXhigh',
   max: 'pmEffortMax',
+};
+
+/** Normalize a raw config `effortMap` into the ladder-keyed form shape:
+ *  unknown keys/values dropped; a missing key = passthrough. */
+export const normalizeEffortMap = (raw: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (raw && typeof raw === 'object') {
+    for (const k of EFFORT_LADDER) {
+      const v = (raw as Record<string, unknown>)[k];
+      if (typeof v === 'string' && (EFFORT_LADDER as readonly string[]).includes(v)) out[k] = v;
+    }
+  }
+  return out;
+};
+
+/** Compact a form map to its ladder-known, non-empty entries before a write.
+ *  Returns a fresh object; an empty result means "omit the key", never `{}`. */
+export const serializeEffortMap = (map: Record<string, string>): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const k of EFFORT_LADDER) if (map[k]) out[k] = map[k];
+  return out;
+};
+
+/** Write/erase ONE mapped level; '' = passthrough (the key is dropped, never `''`). */
+export const setMappedLevel = (map: Record<string, string>, level: string, value: string): Record<string, string> => {
+  const next = { ...map };
+  if (value) next[level] = value;
+  else delete next[level];
+  return next;
 };
 
 /** Build the dropdown option list for a Combobox. Returns

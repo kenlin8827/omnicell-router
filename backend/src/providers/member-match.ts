@@ -102,23 +102,35 @@ export const isComboRef = (pattern: string): boolean => pattern.startsWith(COMBO
     expansion treats them as dead refs everywhere (commit AND boot views). */
 export const RESERVED_IDS = new Set(['auto', 'lite', 'plus', 'pro', 'ultra']);
 
-/** Registered member refs of one combo id, config order, deduped; empty = nothing live. */
-export type ComboRefLookup = (comboId: string) => { id: string; weight: number }[] | null;
+/** Registered member refs of one combo id, config order, deduped; empty = nothing live.
+    Each member carries its OWN `effortMap` so expansion can apply the
+    per-model translation (ADR-0003). */
+export interface ComboRefHit {
+  members: { id: string; weight: number; effortMap?: EffortMap }[];
+}
+
+export type ComboRefLookup = (comboId: string) => ComboRefHit | null;
 
 /** Normalized registered member refs of one combo definition (bare string |
-    {id, weight} entries → {id, weight>=1}; unregistered dropped, duplicates
-    collapse to first). Shared by the registry lookup and the boot lookup. */
+    {id, weight, effortMap?} entries → {id, weight>=1, effortMap?};
+    unregistered dropped, duplicates collapse to first). Shared by the
+    registry lookup and the boot lookup. */
 export function comboMemberRefsOf(
   combo: ComboConfig,
   isRegistered: (modelId: string) => boolean,
-): { id: string; weight: number }[] {
+): { id: string; weight: number; effortMap?: EffortMap }[] {
   const seen = new Set<string>();
-  const refs: { id: string; weight: number }[] = [];
+  const refs: { id: string; weight: number; effortMap?: EffortMap }[] = [];
   for (const entry of combo.models || []) {
-    const ref = typeof entry === 'string' ? { id: entry, weight: 1 } : { id: entry.id, weight: normalizeMemberWeight(entry.weight) };
+    const ref =
+      typeof entry === 'string'
+        ? { id: entry, weight: 1, effortMap: undefined }
+        : { id: entry.id, weight: normalizeMemberWeight(entry.weight), effortMap: entry.effortMap };
     if (!ref.id || seen.has(ref.id) || !isRegistered(ref.id)) continue;
     seen.add(ref.id);
-    refs.push(ref);
+    const out: { id: string; weight: number; effortMap?: EffortMap } = { id: ref.id, weight: ref.weight };
+    if (ref.effortMap) out.effortMap = ref.effortMap;
+    refs.push(out);
   }
   return refs;
 }
@@ -129,13 +141,13 @@ export function comboRefLookupFromConfig(
   combos: ComboConfig[] | undefined,
   isRegistered: (modelId: string) => boolean,
 ): ComboRefLookup {
-  const map = new Map<string, { id: string; weight: number }[]>();
+  const map = new Map<string, ComboRefHit>();
   for (const combo of combos || []) {
     // disabled = operator takedown; a model registered over the combo id
     // shadows it; reserved ids were never registered as combos —
     // all three leave the combo unable to serve, so all are dead refs.
     if (!combo?.id || combo.disabled === true || isRegistered(combo.id) || RESERVED_IDS.has(combo.id)) continue;
-    map.set(combo.id, comboMemberRefsOf(combo, isRegistered));
+    map.set(combo.id, { members: comboMemberRefsOf(combo, isRegistered) });
   }
   return (comboId) => map.get(comboId) ?? null;
 }
@@ -149,8 +161,11 @@ export interface ExpandedMembers {
 /**
  * Replace `combo:<id>` member rules IN PLACE with the combo's registered
  * members: config order preserved (the ref's list position decides chain
- * order), per-member weight carried, the ref rule's effortMap applied
- * block-wide to every expanded member. Duplicate/unregistered ids are dropped;
+ * order), per-member weight carried, and each member's OWN `effortMap`
+ * applied — the ref rule's own table wins block-wide when it declares one,
+ * otherwise the member's table fills in (whole-table step-down — never a
+ * key-wise merge).
+ * Duplicate/unregistered ids are dropped;
  * a ref that yields nothing is reported dead. Pools stay physical-model lists
  * — the request path never sees a ref. Exact-id claims from earlier rules in
  * the SAME tier dedupe the expansion (per-tier hygiene; cross-tier overlap is
@@ -169,20 +184,24 @@ export function expandComboRefs(tiers: Record<TierLevel, TierMemberRule[]>, look
         if (!/[*?]/.test(rule.pattern)) claimed.add(rule.pattern.toLowerCase());
         continue;
       }
-      const members = lookup(rule.pattern.slice(COMBO_REF_PREFIX.length));
-      if (!members || members.length === 0) {
+      const hit = lookup(rule.pattern.slice(COMBO_REF_PREFIX.length));
+      if (!hit || hit.members.length === 0) {
         dead.push({ tier, ref: rule.pattern });
         continue;
       }
       let added = 0;
-      for (const { id, weight } of members) {
-        if (claimed.has(id.toLowerCase())) continue;
-        claimed.add(id.toLowerCase());
+      for (const member of hit.members) {
+        if (claimed.has(member.id.toLowerCase())) continue;
+        claimed.add(member.id.toLowerCase());
         // exact pin: a member's full id must not substring-claim longer
         // sibling ids (p/v4 vs p/v4-pro)
-        const expanded: TierMemberRule = { pattern: id, exact: true };
-        if (weight > 1) expanded.weight = weight;
-        if (rule.effortMap) expanded.effortMap = { ...rule.effortMap };
+        const expanded: TierMemberRule = { pattern: member.id, exact: true };
+        if (member.weight > 1) expanded.weight = member.weight;
+        // Whole-table step-down per member: the ref rule's own table wins;
+        // the member's own table only fills the gap. Never a key-wise merge
+        // (ADR-0003).
+        const effortMap = rule.effortMap ?? member.effortMap;
+        if (effortMap) expanded.effortMap = { ...effortMap };
         out[tier].push(expanded);
         added++;
       }

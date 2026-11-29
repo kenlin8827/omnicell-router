@@ -121,7 +121,7 @@ const headerControlStyle: React.CSSProperties = {
 };
 
 // Effort dropdown options come from lib/effort.ts (single source of truth):
-// 6-level ladder + a UI "unset" sentinel, labels rendered as
+// 7-level ladder + a UI "unset" sentinel, labels rendered as
 // `<wire> (<localized>)` so users see the protocol token they will send
 // on the wire, with a short hint in their language.
 

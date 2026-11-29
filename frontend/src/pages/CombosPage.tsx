@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Layers, Plus, Trash2, ArrowUp, ArrowDown, AlertTriangle, Pencil, X, Wand2, GripVertical, Power, Zap, Loader2 } from 'lucide-react';
+import { Layers, Plus, Trash2, ArrowUp, ArrowDown, ArrowRightLeft, AlertTriangle, Pencil, X, Wand2, GripVertical, Power, Zap, Loader2 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { api, opencodeApi, type ComboView, type ComboMemberView, type ComboTestResult } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
@@ -7,6 +7,7 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 import { Combobox } from '../components/Combobox';
+import { Dialog } from '../components/Dialog';
 import {
   DROPDOWN_PANEL_Z,
   dropdownSurfaceStyle,
@@ -17,6 +18,7 @@ import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 import { sortModelOptions } from '../lib/model-options';
 import { memberRuleMatch } from '../lib/glob';
+import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
 
 import { FONT_MONO } from '../lib/fonts';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
@@ -35,9 +37,17 @@ const COMBOS_PAGE_SIZES = [12, 24, 48];
 /** Combo cards show at most this many member chips; longer chains collapse into a "+N more" row. */
 const COMBO_PREVIEW_MEMBERS = 6;
 
+/** Thinking-level vocabulary (mirrors backend EFFORT_LADDER via lib/effort). */
+const EFFORT_LEVELS = EFFORT_LADDER;
+
 interface MemberDraft {
   id: string;
   weight: number;
+  /** This member's OWN thinking-level translation ('' / missing = passthrough).
+   *  Each member carries its own table because one combo may mix models with
+   *  different ladders — a block-wide table would flatten them. The gateway
+   *  decides precedence; the console only edits the table. */
+  effortMap: Record<string, string>;
 }
 
 interface ComboDraft {
@@ -53,18 +63,29 @@ const toDraft = (c: ComboView): ComboDraft => ({
   id: c.id,
   selection: normalizeSelection(c.selection),
   disabled: c.disabled === true,
-  models: (c.members || []).map((m: ComboMemberView) => ({ id: m.id, weight: m.weight ?? 1 })),
+  models: (c.members || []).map((m: ComboMemberView) => ({ id: m.id, weight: m.weight ?? 1, effortMap: normalizeEffortMap(m.effortMap) })),
   note: c.note || '',
 });
 
-/** Draft → config payload; weight 1 members serialize as bare strings for readable YAML. */
-const toPayload = (d: ComboDraft) => ({
-  id: d.id.trim(),
-  selection: d.selection,
-  ...(d.disabled ? { disabled: true } : {}),
-  ...(d.note.trim() ? { note: d.note.trim() } : {}),
-  models: d.models.map(m => (m.weight > 1 ? { id: m.id, weight: m.weight } : m.id)),
-});
+/** Draft → config payload; a weight-1, map-less member serializes as a bare string for readable YAML. */
+const toPayload = (d: ComboDraft) => {
+  return {
+    id: d.id.trim(),
+    selection: d.selection,
+    ...(d.disabled ? { disabled: true } : {}),
+    ...(d.note.trim() ? { note: d.note.trim() } : {}),
+    // An empty member table is OMITTED, never `{}`: on the read side `undefined`
+    // means passthrough, and the config sanitizer drops an empty map for the same reason.
+    models: d.models.map(m => {
+      const effortMap = serializeEffortMap(m.effortMap);
+      const hasMap = Object.keys(effortMap).length > 0;
+      if (m.weight > 1 || hasMap) {
+        return { id: m.id, ...(m.weight > 1 ? { weight: m.weight } : {}), ...(hasMap ? { effortMap } : {}) };
+      }
+      return m.id;
+    }),
+  };
+};
 
 /** Draft-level validation ('' = valid). Kept in sync between the drawer and card badges. */
 const validateDraft = (draft: ComboDraft, all: ComboDraft[], selfIndex: number, modelIds: ReadonlySet<string>): string => {
@@ -112,7 +133,7 @@ const HealthDot: React.FC<{ member?: ComboMemberView }> = ({ member }) => {
  * through `realMembers`, so config.yaml can never receive an empty member and the
  * cards/counts on the page never see the phantom row.
  */
-const BLANK_MEMBER = (): MemberDraft => ({ id: '', weight: 1 });
+const BLANK_MEMBER = (): MemberDraft => ({ id: '', weight: 1, effortMap: {} });
 /**
  * The add-row and the real rows must share one leading gutter and one trailing
  * action cell, otherwise their pickers and weight boxes sit a few px off each
@@ -137,9 +158,11 @@ const ComboDialog: React.FC<{
   modelOptions: { value: string; label: string }[];
   /** Every registered physical model id (incl. unconnected providers). */
   registeredIds: ReadonlySet<string>;
+  /** Declared thinking levels per registered model id (catalog `efforts`). */
+  modelEfforts: Readonly<Record<string, readonly string[]>>;
   onClose: () => void;
   onSave: (draft: ComboDraft) => Promise<boolean>;
-}> = ({ draft, isNew, all, selfIndex, modelOptions, registeredIds, onClose, onSave }) => {
+}> = ({ draft, isNew, all, selfIndex, modelOptions, registeredIds, modelEfforts, onClose, onSave }) => {
   const { t } = useI18n();
   const toast = useToast();
   const [work, setWork] = useState<ComboDraft>(() => ({ ...draft, models: asEditorList(draft.models) }));
@@ -178,6 +201,8 @@ const ComboDialog: React.FC<{
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
   const [armedIdx, setArmedIdx] = useState<number | null>(null);
+  // Index (into the real member list) whose per-member map dialog is open.
+  const [mapIdx, setMapIdx] = useState<number | null>(null);
   useBodyScrollLock(true);
 
   useEffect(() => {
@@ -188,11 +213,17 @@ const ComboDialog: React.FC<{
         closeQuick();
         return;
       }
+      // The per-member map dialog owns Escape while it is open — closing it must
+      // not also throw away the whole combo draft.
+      if (mapIdx !== null) {
+        setMapIdx(null);
+        return;
+      }
       onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, quickOpen, closeQuick]);
+  }, [onClose, quickOpen, closeQuick, mapIdx]);
 
   // Re-anchor while the dialog scrolls, and dismiss on pointerdown outside
   // trigger + panel (the same pair of rules Combobox applies to its own panel).
@@ -245,6 +276,19 @@ const ComboDialog: React.FC<{
 
   const members = realMembers(work.models);
   const warn = validateDraft({ ...work, models: members }, all, selfIndex, registeredIds);
+  /**
+   * Target levels for ONE member's map: the levels THAT member declares — a
+   * level it does not serve would be clamped straight back by
+   * `downgradeReasoning`. Falls back to the full ladder while the member id is
+   * still unresolved (typed but not yet registered) so the operator is never
+   * locked out. Each member carries its OWN table, so this is per-member, never
+   * a union across the chain.
+   */
+  const levelsForMember = (id: string): readonly string[] => {
+    const declared = new Set(modelEfforts[id] ?? []);
+    const own = EFFORT_LEVELS.filter(l => declared.has(l));
+    return own.length ? own : EFFORT_LEVELS;
+  };
   const patch = (p: Partial<ComboDraft>) => setWork(prev => ({ ...prev, ...p }));
 
   /**
@@ -316,7 +360,7 @@ const ComboDialog: React.FC<{
   }, [pattern, modelOptions, memberIds, registeredIds]);
   const commitPattern = () => {
     if (!patternMatch || patternMatch.fresh.length === 0) return;
-    const add = patternMatch.fresh.map(o => ({ id: o.value, weight: 1 }));
+    const add = patternMatch.fresh.map(o => ({ id: o.value, weight: 1, effortMap: {} }));
     setWork(prev => ({ ...prev, models: withAddRow([...realMembers(prev.models), ...add]) }));
     setPattern('');
     toast.success(t('combos.patternAdded', { count: add.length }));
@@ -567,6 +611,21 @@ const ComboDialog: React.FC<{
                         />
                       </label>
                     )}
+                    {!isAddRow && member.id && (() => {
+                      const mapped = Object.values(member.effortMap).filter(Boolean).length;
+                      return (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ padding: '2px 8px', fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                          data-tip={t('tierPolicy.effortMapHint')}
+                          onClick={() => setMapIdx(mIdx)}
+                        >
+                          <ArrowRightLeft size={10} />
+                          <span style={{ marginLeft: 4 }}>{mapped > 0 ? `${t('tierPolicy.effortMapBtn')} ${mapped}` : t('tierPolicy.effortMapBtn')}</span>
+                        </button>
+                      );
+                    })()}
                     {!isAddRow && (
                       <div
                         style={{
@@ -808,6 +867,91 @@ const ComboDialog: React.FC<{
           </button>
         </div>
       </div>
+      {/* Per-member thinking-level table (ADR-0003): ONE table per model, so a
+          chain may mix models with different ladders without flattening them. */}
+      {mapIdx !== null && members[mapIdx] && (() => {
+        const member = members[mapIdx];
+        const targetOptions = [
+          { value: '', label: t('tierPolicy.effortPassthrough') },
+          ...effortOptionList(t, levelsForMember(member.id)).filter(o => o.value !== EFFORT_UNSET),
+        ];
+        const mapped = Object.values(member.effortMap).filter(Boolean).length;
+        return (
+          <Dialog
+            title={t('tierPolicy.effortMapEditTitle')}
+            subtitle={t('tierPolicy.effortMapHint')}
+            onClose={() => setMapIdx(null)}
+            closeLabel={t('common.close')}
+            width={460}
+            footerLeft={
+              <button
+                className="btn"
+                style={{ padding: '5px 12px', fontSize: 'var(--text-xs)' }}
+                onClick={() => patchMember(mapIdx, { effortMap: {} })}
+                disabled={mapped === 0}
+              >
+                <X size={11} />
+                <span style={{ marginLeft: 4 }}>{t('tierPolicy.clearEffortMap')}</span>
+              </button>
+            }
+            footerRight={
+              <button className="btn btn-primary" style={{ padding: '5px 14px', fontSize: 'var(--text-xs)' }} onClick={() => setMapIdx(null)}>
+                {t('common.confirm')}
+              </button>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {/* Context band: which member this table belongs to. */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: EFFORT_MAP_GRID,
+                  columnGap: '10px',
+                  alignItems: 'center',
+                  paddingBottom: '6px',
+                  borderBottom: '1px solid var(--divider)',
+                }}
+              >
+                <span
+                  data-tip={member.id}
+                  style={{
+                    gridColumn: '1 / -1',
+                    fontFamily: FONT_MONO,
+                    fontSize: 'var(--text-xs)',
+                    color: 'var(--text-muted)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {member.id}
+                </span>
+              </div>
+              {EFFORT_LEVELS.map(lvl => (
+                <div key={lvl} style={{ display: 'grid', gridTemplateColumns: EFFORT_MAP_GRID, columnGap: '10px', alignItems: 'center' }}>
+                  <span
+                    data-tip={t(`op.${EFFORT_I18N_KEY[lvl]}`)}
+                    style={{ width: '78px', flexShrink: 0, display: 'flex', alignItems: 'baseline', gap: '4px', overflow: 'hidden' }}
+                  >
+                    <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-sm)', color: 'var(--text-muted)', flexShrink: 0 }}>{lvl}</span>
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {t(`op.${EFFORT_I18N_KEY[lvl]}`)}
+                    </span>
+                  </span>
+                  <span style={{ color: 'var(--text-dim)', textAlign: 'center' }}>→</span>
+                  <Combobox
+                    value={member.effortMap[lvl] ?? ''}
+                    onChange={v => patchMember(mapIdx, { effortMap: setMappedLevel(member.effortMap, lvl, v) })}
+                    options={targetOptions}
+                    style={{ width: '100%', fontSize: 'var(--text-sm)', padding: '5px 10px' }}
+                    panelMinWidth={170}
+                  />
+                </div>
+              ))}
+            </div>
+          </Dialog>
+        );
+      })()}
     </div>,
     document.body
   );
@@ -825,6 +969,9 @@ export const CombosPage: React.FC = () => {
   // Every registered physical model id (incl. unconnected providers) — used to
   // tell "unregistered" apart from "provider offline" for existing members.
   const [registeredIds, setRegisteredIds] = useState<ReadonlySet<string>>(new Set());
+  // Declared thinking levels per registered model id — the per-member map's
+  // target column offers only levels that member can actually serve.
+  const [modelEfforts, setModelEfforts] = useState<Record<string, readonly string[]>>({});
   const [editing, setEditing] = useState<{ draft: ComboDraft; index: number } | null>(null); // index -1 = new
   const [, setSaving] = useState(false);
   const [combosPage, setCombosPage] = useState(1);
@@ -869,6 +1016,9 @@ export const CombosPage: React.FC = () => {
         const registered = models.filter(m => m.owned_by !== 'omnicell-router');
         const connected = new Set((provRes.providers || []).filter(p => p.auth?.connected).map(p => p.id));
         setRegisteredIds(new Set(registered.map(m => m.id)));
+        const efforts: Record<string, readonly string[]> = {};
+        for (const m of registered) if (m.efforts && m.efforts.length) efforts[m.id] = m.efforts;
+        setModelEfforts(efforts);
         setModelOptions(sortModelOptions(registered.filter(m => connected.has(m.owned_by)).map(m => ({ value: m.id, label: m.id }))));
       })
       .catch(err => {
@@ -1012,7 +1162,7 @@ export const CombosPage: React.FC = () => {
         </div>
         <button
           className="btn btn-primary"
-          onClick={() => setEditing({ draft: { id: '', selection: 'priority', disabled: false, models: [{ id: '', weight: 1 }], note: '' }, index: -1 })}
+          onClick={() => setEditing({ draft: { id: '', selection: 'priority', disabled: false, models: [{ id: '', weight: 1, effortMap: {} }], note: '' }, index: -1 })}
         >
           <Plus size={14} />
           <span>{t('combos.addCombo')}</span>
@@ -1298,6 +1448,7 @@ export const CombosPage: React.FC = () => {
           selfIndex={editing.index}
           modelOptions={modelOptions}
           registeredIds={registeredIds}
+          modelEfforts={modelEfforts}
           onClose={() => setEditing(null)}
           onSave={handleDrawerSave}
         />
