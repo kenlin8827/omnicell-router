@@ -11,10 +11,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
 import { writeInstalledEngines } from '../../src/local/engines.js';
-import { modelsRoot, readInstalledModels } from '../../src/local/model-store.js';
+import { modelsRoot, readInstalledModels, listInstalledModels, rescanModelMeta } from '../../src/local/model-store.js';
 import {
   buildLogs,
   getBuildJob,
+  prepareAfterDownload,
   setBuildJobDepsForTests,
   startBuildJob,
 } from '../../src/local/build-jobs.js';
@@ -162,6 +163,41 @@ describe('build jobs', () => {
     expect(second.code).toBe('build-active');
   });
 
+  test('two SIMULTANEOUS starts cannot both spawn a packer', async () => {
+    // The guard used to be read, then the engine was ASKED for its legs (async),
+    // then the job was registered — so two requests that arrived together both
+    // passed the check and both launched a packer into one pack directory.
+    const ws = workspace('race-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    resetSpawn('never');
+
+    const [a, b] = await Promise.all([
+      startBuildJob({ modelId, engine: 'strata' }),
+      startBuildJob({ modelId, engine: 'strata' }),
+    ]);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    // Exactly one packer process, and the refused call left no phantom job.
+    expect(spawnCalls).toHaveLength(1);
+  });
+
+  test('a refusal leaves no job behind (the model stays buildable)', async () => {
+    const ws = workspace('refuse-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    resetSpawn(0);
+    // The workspace's packer is gone: the engine refuses to plan the build.
+    fs.rmSync(path.join(ws.workspace, 'tools', 'iq_pack.py'), { force: true });
+    const refused = await startBuildJob({ modelId, engine: 'strata' });
+    expect(refused.ok).toBe(false);
+    // Nothing to poll: the placeholder job was removed, so no GET can find a
+    // 'building' row with no legs — and the model is not locked out of a later
+    // build once the tool is back.
+    const { listBuildJobs } = await import('../../src/local/build-jobs.js');
+    expect(listBuildJobs().some((job) => job.modelId === modelId)).toBe(false);
+    expect(spawnCalls).toHaveLength(0);
+  });
+
   test('a failed leg marks the job failed with the exit code', async () => {
     const ws = workspace('fail-IQ2_XS');
     const modelId = seedModel(ws);
@@ -175,6 +211,45 @@ describe('build jobs', () => {
     expect(getBuildJob(started.job.id)?.error).toContain('exited (code 1)');
   });
 
+  test('a FAILED build can be retried by hand (the auto-prepare path)', async () => {
+    // The gateway starts the prepare step itself after a download, so a failure
+    // THERE must not strand the model: the failed job releases the
+    // one-active-build slot, and the verdict still says `buildable`, which is
+    // what puts the Pack button back on the installed row.
+    const ws = workspace('retry-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    // A real download registers the row WITH its meta; the seed writes a bare
+    // row, so scan once to put it in the same state the retry path sees.
+    listInstalledModels();
+    expect(readInstalledModels()[modelId].meta?.engines?.strata?.buildable).toBe(true);
+
+    resetSpawn(1);
+    const first = await startBuildJob({ modelId, engine: 'strata' });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    await waitFor(() => getBuildJob(first.job.id)?.status === 'failed');
+
+    // Still buildable — the tool is there, the artefact still is not.
+    listInstalledModels();
+    const record = readInstalledModels()[modelId];
+    expect(record.meta?.engines?.strata?.buildable).toBe(true);
+    expect(record.meta?.engines?.strata?.serves).toBe(false);
+
+    // The slot is free, and the retry can finish.
+    resetSpawn(0, (args) => {
+      const out = args[args.indexOf('--out') + 1];
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, 'dense.bin'), '');
+      fs.writeFileSync(path.join(out, 'native_experts.txt'), '');
+    });
+    const second = await startBuildJob({ modelId, engine: 'strata' });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    await waitFor(() => getBuildJob(second.job.id)?.status === 'done');
+    expect(readInstalledModels()[modelId].meta?.engines?.strata?.serves).toBe(true);
+  });
+
   test('a build for an engine without a build capability is refused by name', async () => {
     const ws = workspace('nobuild-IQ2_XS');
     const modelId = seedModel(ws);
@@ -182,5 +257,207 @@ describe('build jobs', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.code).toBe('engine-cannot-build');
+  });
+
+  test('a step the engine says is already done spawns nothing', async () => {
+    // The vendor's own rule: "nothing that is already prepared is done again".
+    // The first build publishes BOTH artefacts (the pack and the draft layer);
+    // the second must run only what is genuinely missing — the pack — and log
+    // the skips instead of repacking a 60 GB layer for nothing.
+    const ws = workspace('skip-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
+      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
+    }
+    fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
+    const scripts: string[] = [];
+    resetSpawn(0, (args) => {
+      const tool = path.basename(args[0]);
+      scripts.push(tool);
+      if (tool === 'iq_pack.py') {
+        const out = args[args.indexOf('--out') + 1];
+        fs.mkdirSync(out, { recursive: true });
+        fs.writeFileSync(path.join(out, 'dense.bin'), '');
+        fs.writeFileSync(path.join(out, 'native_experts.txt'), '');
+      }
+      if (tool === 'mtp_rt.py') {
+        const out = args[args.indexOf('--out') + 1];
+        fs.mkdirSync(out, { recursive: true });
+        fs.writeFileSync(path.join(out, 'experts.bin'), '');
+      }
+      if (tool === 'mtp_pack.py') fs.writeFileSync(args[args.indexOf('--out') + 1], '');
+    });
+
+    const first = await startBuildJob({ modelId, engine: 'strata' });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    await waitFor(() => getBuildJob(first.job.id)?.status === 'done');
+    expect(scripts).toEqual(['iq_pack.py', 'mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']);
+
+    // Second pass: the pack is on disk and so is the draft layer, so every leg
+    // must be satisfied — the build says so instead of repacking 60 GB, and the
+    // code lets the caller tell that apart from a real failure.
+    scripts.length = 0;
+    resetSpawn(0, (args) => scripts.push(path.basename(args[0])));
+    const second = await startBuildJob({ modelId, engine: 'strata' });
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.code).toBe('nothing-to-do');
+    expect(second.error).toContain('already complete');
+    expect(scripts).toEqual([]);
+    expect(spawnCalls).toHaveLength(0);
+  });
+});
+
+/**
+ * The download → prepare → run seam. Every branch here is a state the console
+ * can actually reach, and the property that matters is that a FAILED start
+ * leaves the model exactly where the manual Pack button can pick it up.
+ */
+describe('prepare after download', () => {
+  test('a model that only lacks its pack starts the build itself', async () => {
+    const ws = workspace('auto-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    // Meta must be on the row: the seam reads the ENGINE's verdict, not the file.
+    listInstalledModels();
+    resetSpawn('never');
+
+    const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
+    expect(prepare?.status).toBe('started');
+    if (prepare?.status !== 'started') return;
+    // The job the console polls, and its leg is the packer.
+    expect(getBuildJob(prepare.jobId)?.status).toBe('building');
+    expect(spawnCalls).toHaveLength(1);
+    expect(path.basename(spawnCalls[0].args[0])).toBe('iq_pack.py');
+  });
+
+  test('a verify-then-catch-up race reports nothing instead of a false refusal', async () => {
+    // The verdict is read, then the build starts: if a build finished in that
+    // window, every step is satisfied. That is NOT "refused" — the console
+    // would toast "still needs preparing, use Pack" and send the operator to a
+    // button that does nothing.
+    const ws = workspace('caught-up-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
+      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
+    }
+    // Everything the build would produce is ALREADY on disk.
+    fs.mkdirSync(ws.pack, { recursive: true });
+    for (const file of ['dense.bin', 'native_experts.txt']) fs.writeFileSync(path.join(ws.pack, file), '');
+    fs.mkdirSync(path.join(ws.dataRoot, 'mtp', 'rt'), { recursive: true });
+    fs.writeFileSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), '');
+    listInstalledModels();
+    // The stored verdict still says work is left (a row from an earlier scan).
+    const state = readInstalledModels();
+    state[modelId].meta = {
+      ...(state[modelId].meta as object),
+      engines: { strata: { serves: true, family: true, preparable: true } },
+    } as never;
+    fs.writeFileSync(path.join(modelsRoot(), 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+    resetSpawn(0, () => {
+      throw new Error('nothing should spawn');
+    });
+
+    const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
+    expect(prepare).toBeUndefined();
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  test('a stale `preparable` row re-derives once the layer is on disk', async () => {
+    // The draft layer can appear WITHOUT the gateway (the vendor's installer, a
+    // copied folder). `preparable` is a disk fact, so the list must re-derive it
+    // — otherwise the installed row keeps offering a Pack that does nothing.
+    const ws = workspace('stale-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
+      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
+    }
+    fs.mkdirSync(ws.pack, { recursive: true });
+    for (const file of ['dense.bin', 'native_experts.txt']) fs.writeFileSync(path.join(ws.pack, file), '');
+    fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
+    listInstalledModels();
+    expect(readInstalledModels()[modelId].meta?.engines?.strata?.preparable).toBe(true);
+
+    // The layer lands behind the gateway's back.
+    fs.mkdirSync(path.join(ws.dataRoot, 'mtp', 'rt'), { recursive: true });
+    fs.writeFileSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), '');
+    listInstalledModels();
+    const verdict = readInstalledModels()[modelId].meta?.engines?.strata;
+    expect(verdict?.serves).toBe(true);
+    expect(verdict?.preparable).toBeUndefined();
+  });
+
+  test('a model that already runs starts nothing', async () => {    const ws = workspace('done-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    listInstalledModels();
+    // Publish the pack + its completion marker the way a finished build does.
+    fs.mkdirSync(ws.pack, { recursive: true });
+    for (const file of ['dense.bin', 'native_experts.txt']) fs.writeFileSync(path.join(ws.pack, file), '');
+    rescanModelMeta(modelId);
+    resetSpawn('never');
+
+    const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
+    expect(prepare).toBeUndefined();
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  test('a refused start is reported and leaves the model buildable', async () => {
+    const ws = workspace('refuse-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    listInstalledModels();
+    // Hold the slot with an unrelated live job for the same model+engine.
+    resetSpawn('never');
+    const held = await startBuildJob({ modelId, engine: 'strata' });
+    expect(held.ok).toBe(true);
+
+    const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
+    expect(prepare?.status).toBe('refused');
+    if (prepare?.status !== 'refused') return;
+    expect(prepare.code).toBe('build-active');
+    // Nothing changed for the model: the Pack button is still the way in.
+    expect(readInstalledModels()[modelId].meta?.engines?.strata?.buildable).toBe(true);
+  });
+
+  test('an engine with no build capability is not asked to prepare', async () => {
+    const ws = workspace('nocap-IQ2_XS');
+    const modelId = seedModel(ws);
+    listInstalledModels();
+    resetSpawn('never');
+    // llama.cpp serves GGUFs directly, so there is nothing to derive.
+    const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'llamacpp');
+    expect(prepare).toBeUndefined();
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  test('a model that RUNS but lacks its draft layer still starts a build', async () => {
+    // Strata's draft layer is ~2× decode and is derived, not downloaded with
+    // the weights: a catalog install finishes the model it just placed instead
+    // of leaving the operator with a silent difference in speed.
+    const ws = workspace('draft-IQ2_XS');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
+      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
+    }
+    fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
+    // A finished pack: the model SERVES, and only the draft layer is missing.
+    fs.mkdirSync(ws.pack, { recursive: true });
+    for (const file of ['dense.bin', 'native_experts.txt']) fs.writeFileSync(path.join(ws.pack, file), '');
+    rescanModelMeta(modelId);
+    expect(readInstalledModels()[modelId].meta?.engines?.strata?.serves).toBe(true);
+    expect(readInstalledModels()[modelId].meta?.engines?.strata?.preparable).toBe(true);
+    resetSpawn('never');
+
+    const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
+    expect(prepare?.status).toBe('started');
+    // The draft chain, not the packer: nothing needs packing here.
+    expect(spawnCalls).toHaveLength(1);
+    expect(path.basename(spawnCalls[0].args[0])).toBe('mtp_fetch.py');
   });
 });

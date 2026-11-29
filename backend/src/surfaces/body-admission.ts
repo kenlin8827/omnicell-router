@@ -643,6 +643,224 @@ export function isBodyAdmissionError(err: unknown): err is BodyAdmissionError {
   return err instanceof BodyAdmissionError;
 }
 
+/** How long a refusal may wait for the sender to finish before it is delivered
+ *  anyway. Generous on purpose: this is bandwidth on ONE refused request, and the
+ *  alternative is an answer the client never sees. */
+const REFUSAL_DRAIN_BEFORE_ANSWER_MS = 2000;
+/** The idle window a refusal waits for the NEXT chunk before it gives up on the
+ *  sender. Re-armed per chunk, so a continuous upload is read to its end while a
+ *  client that stopped (or never started) is answered promptly — a client with
+ *  `Expect: 100-continue` declares a length and then waits for US. */
+const REFUSAL_DRAIN_IDLE_MS = 250;
+/** How long a refusal already on the wire keeps reading (the raw leg, where the
+ *  answer is flushed first and only the close is deferred). */
+const REFUSAL_DRAIN_AFTER_ANSWER_MS = 2000;
+
+/**
+ * A refusal is an ANSWER, not a reset — the module's own rule (RFC 9110
+ * 15.5.14), and sending only half of it is worse than a bare reset, because the
+ * client cannot tell which one it got.
+ *
+ * The failure this exists for: a client is still uploading when the cap is
+ * crossed. The 413 is written, the socket is closed while unread inbound bytes
+ * remain, and the OS turns that `close()` into RST — the client's pending write
+ * fails, so it never reads the status, the code, or the limit that was named.
+ * (Reproduced on the admin plane: the same 8 MiB upload answered 413 four times
+ * running and then threw `ECONNRESET` three times, with no code change.)
+ *
+ * So the body we just refused is read and discarded first, bounded in BYTES and
+ * TIME: past either bound the drain STOPS READING but never destroys the request
+ * — destroying it before the answer is written makes Bun answer a bare `200 OK`
+ * (see `writeRefusalAnswer`), and a refusal that says "OK" is worse than a reset.
+ * Nothing here admits the request — the refusal is already decided; this only
+ * decides whether the client can hear it.
+ */
+function startRefusalDrain(
+  req: http.IncomingMessage | undefined,
+  opts: { maxBytes: number; maxMs: number }
+): { started: boolean; done: Promise<void> } {
+  const { maxBytes, maxMs } = opts;
+  if (!req || req.destroyed || req.readableEnded || req.complete) {
+    return { started: false, done: Promise.resolve() };
+  }
+  let read = 0;
+  const done = new Promise<void>((resolve) => {
+    const stop = (): void => {
+      clearTimeout(timer);
+      clearTimeout(idle);
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('close', onClose);
+      req.removeListener('error', onClose);
+      // Never destroy: the caller still has an answer to write on this socket.
+      resolve();
+    };
+    const onData = (chunk: Buffer | string): void => {
+      // Bytes are flowing: this client really is mid-upload, so finish reading
+      // its body (bounded) — that is what keeps the refusal readable. The idle
+      // timer is re-armed on every chunk, so a client that STOPS is answered
+      // within one idle window instead of waiting out the whole budget.
+      clearTimeout(idle);
+      idle = setTimeout(() => stop(), REFUSAL_DRAIN_IDLE_MS);
+      idle.unref?.();
+      read += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      if (read >= maxBytes) stop();
+    };
+    const onEnd = (): void => stop();
+    const onClose = (): void => stop();
+    const timer = setTimeout(() => stop(), maxMs);
+    let idle = setTimeout(() => stop(), REFUSAL_DRAIN_IDLE_MS);
+    // Never hold the process open for a client that stopped talking.
+    timer.unref?.();
+    idle.unref?.();
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('close', onClose);
+    req.once('error', onClose);
+    req.resume();
+  });
+  return { started: true, done };
+}
+
+/**
+ * Read what the client still has in flight BEFORE writing the answer, so the
+ * refusal lands in a readable state on a socket the framework will close as soon
+ * as the reply finishes. Used by the Fastify (native) legs and the pre-dispatch
+ * gate — every place that still has to WRITE an answer.
+ *
+ * The budget is TWICE the plane's cap: a body just over the limit (the common
+ * case, and the one a client can actually fix by reading the answer) is consumed
+ * in full, so the sender finishes its write and the answer is read cleanly. A
+ * sender far over the limit is cut there — a server is not obliged to download an
+ * upload it already refused (RFC 9110 15.5.14), and `Expect: 100-continue`, which
+ * this gateway honours, is how a client learns the limit before sending.
+ *
+ * The drain NEVER destroys the request: expiry only stops reading, so the caller
+ * can still write its 413. (Destruction-before-answer is what produced a bare
+ * `200 OK` on Bun.)
+ */
+export async function settleRefusedBody(
+  req: http.IncomingMessage | undefined,
+  capBytes: number = bodyLimitFor('gateway')
+): Promise<void> {
+  const { done } = startRefusalDrain(req, {
+    maxBytes: Math.max(capBytes * 2, 1024 * 1024),
+    maxMs: REFUSAL_DRAIN_BEFORE_ANSWER_MS,
+  });
+  await done;
+}
+
+/**
+ * Same idea AFTER the answer was already flushed (every refusal path). Returns
+ * whether the drain took over the request; when it did not, the caller closes the
+ * transport itself. `whenDone` runs once the client finished (or the budget
+ * expired), so the close still happens exactly once.
+ *
+ * The byte budget is the PLANE'S cap doubled, not a fixed number: a body just
+ * over the limit is the normal case, and cutting the drain short mid-write makes
+ * the client see a reset instead of the answer we already wrote. Measured on the
+ * admin plane: an 8 MiB upload reset ~20% of the time while the budget was a flat
+ * 4 MiB, and stopped resetting once the drain covered the whole body.
+ */
+export function drainRefusedBody(
+  req: http.IncomingMessage | undefined,
+  whenDone?: () => void,
+  capBytes: number = bodyLimitFor('gateway')
+): boolean {
+  const { started, done } = startRefusalDrain(req, {
+    maxBytes: Math.max(capBytes * 2, 1024 * 1024),
+    maxMs: REFUSAL_DRAIN_AFTER_ANSWER_MS,
+  });
+  if (!started) return false;
+  void done.then(() => whenDone?.());
+  return true;
+}
+
+/**
+ * Write ONE refusal, then deal with the socket. WHICH order is used depends on
+ * the leg, and both orders exist for the same reason — the answer must reach a
+ * client that is still uploading:
+ *
+ * - the RAW leg calls this writer only (answer first, then drain). Answering
+ *   before reading is what lets a client that ignores the limit still see the
+ *   413; the bounded drain only prevents the OS from turning the close into a
+ *   reset the client never reads past.
+ * - the FASTIFY legs drain first (`settleRefusedBody`) and then call this with
+ *   `drainBody: false`: the framework closes the socket with the reply, so an
+ *   answer written while the sender is still writing is the reset, and a drain
+ *   that ran AFTER the answer would only add a second budget on a socket that
+ *   is already being torn down.
+ *
+ * Neither path may `destroy()` the request: destroying it before the answer
+ * makes Bun reply with a bare `200 OK` and an empty body — a refusal that tells
+ * the client the request SUCCEEDED (measured: `+3006 ms`, `HTTP/1.1 200 OK`).
+ *
+ * `content-length` is declared because Bun 1.4.x otherwise frames the answer as
+ * chunked, so a raw-socket client reads hex chunk-size lines instead of JSON.
+ * `connection: close` rides only on h1: HTTP/2 forbids connection-specific
+ * fields, and on h2 the response completes normally while flow control stops a
+ * client that keeps uploading (nothing is buffered).
+ */
+export function writeRefusalAnswer(
+  res: http.ServerResponse,
+  status: number,
+  serialized: string,
+  opts: {
+    /** The rejection's own negotiation headers (a 415 names its cause). */
+    headers?: Record<string, string>;
+    /** The plane's cap, so a post-answer drain knows how much it may read. */
+    capBytes?: number;
+    /** Drain the refused body after the answer. The raw leg wants it; the
+     *  Fastify legs already settled the body BEFORE calling this. */
+    drainBody?: boolean;
+  } = {}
+): void {
+  const isH2 = (res as unknown as { stream?: unknown }).stream !== undefined;
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': String(Buffer.byteLength(serialized)),
+    ...(isH2 ? {} : { connection: 'close' }),
+    ...(opts.headers ?? {}),
+  });
+  res.end(serialized);
+  if (isH2) {
+    // A refused request body cannot be drained here without reading it, and
+    // resetting the stream AFTER the response was delivered risks the client
+    // discarding an answer we promised it. Neither is needed: HTTP/2 flow
+    // control bounds the damage — measured on Node 24 and Bun 1.4.5, a client
+    // that keeps uploading after the 413 manages exactly one window (64 KiB)
+    // and then stalls, with the response delivered and RSS flat. (The h2
+    // compatibility response has no `destroySoon`; an earlier revision called
+    // one through an optional chain, which silently did nothing on every
+    // runtime — hence this explicit note.)
+    return;
+  }
+  // h1: the connection is not reusable either way, so close it — after the body
+  // we just refused has been read (bounded), so the sender finishes its write
+  // and sees the answer. `destroySoon` lives on the SOCKET, not on the response
+  // (verified on Node 24 and Bun 1.4.5: `res.destroySoon` is undefined, so
+  // calling it through an optional chain was a no-op that left the close to the
+  // `connection: close` header alone).
+  const close = (): void => {
+    const socket = (res as unknown as { socket?: { destroySoon?: () => void } }).socket;
+    if (socket?.destroySoon) {
+      socket.destroySoon();
+      return;
+    }
+    try {
+      (res as unknown as { destroy?: () => void }).destroy?.();
+    } catch {
+      // The header still closes it on the runtime's own schedule.
+    }
+  };
+  if (opts.drainBody === false) {
+    close();
+    return;
+  }
+  const draining = drainRefusedBody(res.req as http.IncomingMessage | undefined, close, opts.capBytes);
+  if (!draining) close();
+}
+
 /**
  * Fastify codes for the failures the content parser raises BEFORE a handler runs.
  * They must be answered here because at that point no transport and no capture
@@ -694,7 +912,7 @@ export function surfaceBodyAdmissionOptions(surface: EnvelopeOwner): RouteShorth
         done(err as Error);
       }
     },
-    errorHandler(err: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+    async errorHandler(err: FastifyError, request: FastifyRequest, reply: FastifyReply) {
       // One translation call covers the framework's own refusals, including
       // FST_ERR_CTP_INVALID_MEDIA_TYPE: Fastify answers that with its own
       // string-`error` envelope, which Anthropic-style clients cannot parse, so it
@@ -713,10 +931,24 @@ export function surfaceBodyAdmissionOptions(surface: EnvelopeOwner): RouteShorth
         },
         request.log
       );
-      return reply
-        .status(admission.statusCode)
-        .headers(admissionHeaders(admission))
-        .send(surface.errorBody(admission.statusCode, admission.message, admission.code));
+      // Read the refused body FIRST (bounded, never destroying the request),
+      // then answer: Fastify closes the socket with this reply, so an answer
+      // written while the sender is still uploading is the reset it never reads.
+      // The drain stops at 2× this plane's cap or the time budget — a server is
+      // not obliged to download an upload it already refused — and never
+      // destroys, which is what keeps the 413 below on the wire (destroying it
+      // first made Bun answer a bare `200 OK`).
+      await settleRefusedBody(request.raw, capBytes);
+      reply.hijack();
+      writeRefusalAnswer(
+        reply.raw,
+        admission.statusCode,
+        JSON.stringify(surface.errorBody(admission.statusCode, admission.message, admission.code)),
+        // `drainBody: false` — the body was settled above; a second drain would
+        // spend another budget on a socket Fastify is already closing.
+        { headers: admission.headers, capBytes, drainBody: false }
+      );
+      return reply;
     },
   };
 }
@@ -733,7 +965,7 @@ export function surfaceBodyAdmissionOptions(surface: EnvelopeOwner): RouteShorth
  * second, worse error serializer for validation and 5xx paths it knows nothing
  * about, and it never echoes a stack or an upstream body.
  */
-export function adminBodyErrorHandler(err: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+export async function adminBodyErrorHandler(err: FastifyError, request: FastifyRequest, reply: FastifyReply) {
   const capBytes = bodyLimitFor('admin');
   const admission = isBodyAdmissionError(err)
     ? err
@@ -749,20 +981,19 @@ export function adminBodyErrorHandler(err: FastifyError, request: FastifyRequest
     },
     request.log
   );
-  return reply
-    .status(admission.statusCode)
-    .headers(admissionHeaders(admission))
-    .send({ success: false, message: admission.message });
-}
-
-/** Fastify types `reply.headers()` against its known-header union; the admission
- *  headers are a fixed set of literal names built in this file, so widening is
- *  safe and keeps the send sites free of a cast. Returns an empty object when the
- *  rejection advertises nothing (every 413, 400). */
-type ReplyHeaders = Parameters<FastifyReply['headers']>[0];
-
-function admissionHeaders(err: BodyAdmissionError): ReplyHeaders {
-  return (err.headers ?? {}) as ReplyHeaders;
+  // Same order as the inference planes, with THIS plane's cap: drain the
+  // refused body first (never destroying the request), then write the admin
+  // envelope. The cap matters — the post-answer drain used to default to the
+  // inference cap (32 MiB) on a plane whose own limit is 8 MiB.
+  await settleRefusedBody(request.raw, capBytes);
+  reply.hijack();
+  writeRefusalAnswer(
+    reply.raw,
+    admission.statusCode,
+    JSON.stringify({ success: false, message: admission.message }),
+    { headers: admission.headers, capBytes, drainBody: false }
+  );
+  return reply;
 }
 
 /** Translate a framework content-parser failure into this module's error type, so

@@ -7,7 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { engineById, probeEngineAvailability } from '../../src/local/engines.js';
+import { catalogModelGate, compareVersions, engineById, probeEngineAvailability } from '../../src/local/engines.js';
 
 const STRATA = engineById('strata')!;
 const LLAMACPP = engineById('llamacpp')!;
@@ -73,6 +73,57 @@ describe('strata matchAssets (release v0.2.22 shape)', () => {
 
   test('a target with no asset in the release returns null', () => {
     expect(match('win32', 'x64', 'cuda13', STRATA_V0222_ASSETS.filter((a) => !a.includes('cuda-cuda13')))).toBeNull();
+  });
+
+  /**
+   * The real v0.2.23 asset list. Two things in it broke a fresh install and
+   * are pinned here: the Linux CUDA build spells its tail `cuda12` (no
+   * duplicated `cuda-`) and ships ONLY a `-noavx2-experimental` variant, and
+   * the front-end archive was renamed `strata-terminal-` on the 0.1.69 line.
+   */
+  const STRATA_V0223_ASSETS = [
+    'install.ps1',
+    'latest.json',
+    'SHA256SUMS.txt',
+    'strata-control-0.1.70-linux-aarch64.tar.gz',
+    'strata-control-0.1.70-linux-x86_64.tar.gz',
+    'strata-control-0.1.70-macos-arm64.tar.gz',
+    'strata-control-0.1.70-windows-x86_64.zip',
+    'strata-engine-0.1.70-linux-x86_64-cuda12-noavx2-experimental.tar.gz',
+    'strata-engine-0.1.70-macos-arm64-metal.tar.gz',
+    'strata-engine-0.1.70-windows-x86_64-cuda-cuda12.tar.gz',
+    'strata-engine-0.1.70-windows-x86_64-cuda-cuda13.tar.gz',
+    'strata-engine-0.1.70-windows-x86_64-hip-rdna2.tar.gz',
+    'strata-engine-0.1.70-windows-x86_64-hip-rdna3.tar.gz',
+    'strata-engine-0.1.70-windows-x86_64-hip-rx9070.tar.gz',
+    // A second engine family on the same release: never matched as ours.
+    'strata-inkling-0.1.71-linux-x86_64-cuda-cuda13.tar.gz',
+    'strata-inkling-0.1.71-windows-x86_64-cuda-cuda13.tar.gz',
+    'strata-feed.json',
+  ];
+
+  test('the real v0.2.23 layout: a Linux build variant still matches its target', () => {
+    const linux = match('linux', 'x64', 'cuda12', STRATA_V0223_ASSETS);
+    expect(linux?.assets).toEqual(['strata-engine-0.1.70-linux-x86_64-cuda12-noavx2-experimental.tar.gz']);
+    expect(linux?.version).toBe('0.1.70');
+    expect(linux?.companions?.[0]?.asset).toBe('strata-control-0.1.70-linux-x86_64.tar.gz');
+    // The duplicate spelling still matches where the release uses it.
+    expect(match('win32', 'x64', 'cuda13', STRATA_V0223_ASSETS)?.assets).toEqual([
+      'strata-engine-0.1.70-windows-x86_64-cuda-cuda13.tar.gz',
+    ]);
+    // `cuda12` must not match `cuda1`, and another engine's archive is ignored.
+    expect(match('linux', 'x64', 'cuda1', STRATA_V0223_ASSETS)).toBeNull();
+    expect(match('win32', 'x64', 'cuda13', STRATA_V0223_ASSETS)?.assets[0]).not.toContain('inkling');
+  });
+
+  test('the front-end archive is found under either vendor spelling', () => {
+    const legacy = [
+      'strata-terminal-0.1.69-windows-x86_64.zip',
+      ...STRATA_V0222_ASSETS,
+    ];
+    expect(match('win32', 'x64', 'cuda13', legacy)?.companions?.[0]?.asset).toBe(
+      'strata-terminal-0.1.69-windows-x86_64.zip',
+    );
   });
 });
 
@@ -184,5 +235,52 @@ describe('llama.cpp release resolution (pointer-only stable tags)', () => {
     if (process.platform === 'win32') {
       expect(row.targets?.cpu?.available).toBe(true);
     }
+  });
+});
+
+/**
+ * The catalog install gate (ADR-0039 §14): what a size needs is the ENGINE's
+ * declaration, checked against this host before a transfer starts. The failure
+ * it prevents is a 129 GB download an AMD box would refuse only at launch.
+ */
+describe('catalog install gate', () => {
+  const cudaBox = { platform: 'win32', arch: 'x64', nvidia: true, cudaMajor: 13, amdRocm: false, vulkan: false };
+  const amdBox = { platform: 'win32', arch: 'x64', nvidia: false, cudaMajor: 0, amdRocm: true, vulkan: true };
+
+  test('compares dotted versions numerically, not lexically', () => {
+    expect(compareVersions('0.1.69', '0.1.44')).toBe(1);
+    expect(compareVersions('0.1.9', '0.1.44')).toBe(-1);
+    expect(compareVersions('0.2', '0.2.0')).toBe(0);
+    expect(compareVersions('1.0.0', '0.99.99')).toBe(1);
+  });
+
+  test('an NVIDIA-only size is refused on a machine without one', () => {
+    const model = { requires: ['nvidia'] };
+    expect(catalogModelGate(model, { machine: cudaBox }).ok).toBe(true);
+    const gate = catalogModelGate(model, { machine: amdBox });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('needs-nvidia');
+  });
+
+  test('a size is refused when the installed engine is older than its floor', () => {
+    const model = { minEngine: '0.1.44' };
+    expect(catalogModelGate(model, { engineVersion: '0.1.69', machine: cudaBox }).ok).toBe(true);
+    const gate = catalogModelGate(model, { engineVersion: '0.1.40', machine: cudaBox });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('engine-too-old');
+    expect(gate.param).toBe('0.1.44');
+    // No installed engine at all: the floor cannot be met, so it is not a veto
+    // by itself — the install flow must still be able to fetch the engine.
+    expect(catalogModelGate(model, { machine: cudaBox }).ok).toBe(true);
+  });
+
+  test('a requirement this build cannot verify is refused, never assumed', () => {
+    const gate = catalogModelGate({ requires: ['npu'] }, { machine: cudaBox });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('unknown-requirement');
+    expect(gate.param).toBe('npu');
   });
 });

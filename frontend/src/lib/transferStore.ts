@@ -114,11 +114,13 @@ export function getTransferSnapshot(): Record<string, TransferEntry> {
 }
 
 /** Abort one leg because the operator asked; the gateway is told first-class
- *  (aborting only the fetch does not stop its download — see the hook doc). */
+ *  (aborting only the fetch does not stop its download — see the hook doc).
+ *  The `live` entry is NOT removed here: the run's own settle needs it to
+ *  recognise itself as the leg's current owner (see `settleIfCurrent`), and its
+ *  `finally` removes it. A second click just aborts an already-aborted signal. */
 export function cancelTransfer(leg: string): void {
   for (const [key, run] of [...live]) {
     if (key !== leg && !key.startsWith(`${leg}:`)) continue;
-    live.delete(key);
     run.controller.abort(abortReason(key, 'cancelled'));
     run.settled = Promise.resolve(run.cancelRemote()).then(() => undefined, () => undefined);
   }
@@ -143,23 +145,26 @@ export async function startTransfer<T>(
   },
 ): Promise<void> {
   const cancelRemote = opts.cancelRemote ?? (() => api.cancelLocalTransfer(leg));
-  // Supersede a live run of the same leg: abort, tell the gateway, and hand
-  // the new signal over only once the old asset lock is released (bounded —
-  // a lost ack costs a short overlap, never a dead button).
-  const old = live.get(leg);
-  if (old) {
-    live.delete(leg);
-    old.controller.abort(abortReason(leg, 'superseded'));
-    old.settled = Promise.resolve(old.cancelRemote()).then(() => undefined, () => undefined);
-    await Promise.race([old.settled, sleep(ACK_WAIT_MS)]);
-  }
-
   const controller = new AbortController();
   const settled = new Promise<void>((resolve) => {
     if (controller.signal.aborted) resolve();
     else controller.signal.addEventListener('abort', () => resolve(), { once: true });
   });
+  // Supersede a live run of the same leg: abort, tell the gateway, and hand the
+  // new signal over only once the old asset lock is released (bounded — a lost
+  // ack costs a short overlap, never a dead button).
+  //
+  // The leg is claimed by THIS controller BEFORE the wait: the old run settles
+  // asynchronously, and while `live` held no owner it would write its own
+  // `cancelled` over the new run's `active` — the progress bar would disappear
+  // while the replacement streamed on.
+  const old = live.get(leg);
   live.set(leg, { controller, settled, cancelRemote });
+  if (old) {
+    old.controller.abort(abortReason(leg, 'superseded'));
+    old.settled = Promise.resolve(old.cancelRemote()).then(() => undefined, () => undefined);
+    await Promise.race([old.settled, sleep(ACK_WAIT_MS)]);
+  }
 
   entries.set(leg, { phase: 'active', ...(opts.initial ? { run: opts.initial } : {}) });
   commit();
@@ -179,22 +184,35 @@ export async function startTransfer<T>(
     commit();
   };
 
+  /**
+   * Write this run's terminal phase, but never over a REPLACEMENT for the same
+   * leg. A superseded transfer settles after the new one has already written
+   * `active`; an unguarded write there turned a live download into `cancelled`,
+   * and `patch()` ignores a non-active entry — the progress bar vanished while
+   * gigabytes kept streaming (the invisible-download failure this module exists
+   * to prevent). An operator cancel keeps the entry in `live` for exactly this
+   * check, so its own settle still lands.
+   */
+  const settleIfCurrent = (phase: Exclude<TransferPhase, 'active'>, error?: string): void => {
+    const owner = live.get(leg);
+    if (owner && owner.controller !== controller) return;
+    entries.set(leg, { phase, ...(error ? { error } : {}), run: entries.get(leg)?.run });
+    commit();
+  };
+
   try {
     const result = await opts.request(controller.signal, (event) => {
       patch({ stage: event.stage, asset: event.asset, downloaded: event.downloaded, total: event.total, assetIndex: event.assetIndex, assetTotal: event.assetTotal });
     });
-    entries.set(leg, { phase: 'ok', run: entries.get(leg)?.run });
-    commit();
+    settleIfCurrent('ok');
     opts.onOk?.(result);
   } catch (err) {
     if (isAbortError(err)) {
-      entries.set(leg, { phase: 'cancelled', run: entries.get(leg)?.run });
-      commit();
+      settleIfCurrent('cancelled');
       opts.onCancelled?.();
     } else {
       const message = err instanceof Error ? err.message : String(err);
-      entries.set(leg, { phase: 'error', error: message, run: entries.get(leg)?.run });
-      commit();
+      settleIfCurrent('error', message);
       opts.onError?.(message);
     }
   } finally {

@@ -16,6 +16,7 @@
  * the console decides what to offer; `recommend()` only proposes.
  */
 import { execFile } from 'node:child_process';
+import os from 'node:os';
 import type { EngineDetectSummary } from './engines.js';
 
 export interface DepCheck {
@@ -38,6 +39,9 @@ export interface DetectReport {
   /** Currently FREE discrete VRAM in MiB (NVIDIA only) — the machine panel's
    *  "available" readout. */
   vramFreeMb?: number;
+  /** Physical system RAM in MiB — the fit a catalog model's RAM figure is
+   *  checked against (an engine that keeps experts in RAM is bounded by it). */
+  ramMb: number;
   checks: DepCheck[];
 }
 
@@ -144,6 +148,7 @@ export async function detectDependencies(): Promise<DetectReport> {
     ...(nvidia.cudaVersion ? { cudaVersion: nvidia.cudaVersion } : {}),
     ...(nvidia.vramMb != null ? { vramMb: nvidia.vramMb } : {}),
     ...(nvidia.vramFreeMb != null ? { vramFreeMb: nvidia.vramFreeMb } : {}),
+    ramMb: Math.round(os.totalmem() / 1_048_576),
     checks,
   };
 }

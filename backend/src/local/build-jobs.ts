@@ -18,6 +18,7 @@ import { EventRing, MIHOMO_LOG_RING_CAPACITY, nextRingEventId } from '../utils/e
 import type { EngineLeg } from './engine-runtime.js';
 import { engineById, readInstalledEngines } from './engines.js';
 import { profileFor, readInstalledModels, rescanModelMeta } from './model-store.js';
+import { readGgufMeta } from './gguf.js';
 import {
   pipeChildLines,
   sanitizeRunLogText,
@@ -78,13 +79,22 @@ export function buildLogs(id: string, limit = 300): LocalRunLogLine[] {
 
 /** Newest first; finished history is capped, building jobs are always listed. */
 export function listBuildJobs(): BuildJob[] {
-  const all = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
-  let finished = 0;
-  return all.filter((job) => {
-    if (job.status === 'building') return true;
-    finished += 1;
-    return finished <= FINISHED_JOBS_KEPT;
-  });
+  return [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/**
+ * Drop the finished jobs (and their rings) beyond the retention cap. Applied
+ * when a job finishes, so the cap is enforced on a job transition rather than
+ * on the console's poll — a read path never mutates the registry.
+ */
+function trimFinishedJobs(): void {
+  const finished = [...jobs.values()]
+    .filter((job) => job.status !== 'building')
+    .sort((a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt));
+  for (const job of finished.slice(FINISHED_JOBS_KEPT)) {
+    jobs.delete(job.id);
+    logs.delete(job.id);
+  }
 }
 
 export function getBuildJob(id: string): BuildJob | null {
@@ -120,18 +130,37 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
     status: 'building',
     startedAt: Date.now(),
   };
+  // Register BEFORE asking the engine for its legs: `build()` is async, so two
+  // near-simultaneous requests (two tabs, a double click, a retry) both passed
+  // the active-build guard above and both spawned a packer into the same output
+  // directory — exactly the interleaving the guard exists to prevent. A refusal
+  // or a throw must remove the placeholder again, or the model stays locked out
+  // of every later build.
+  jobs.set(job.id, job);
+  const abandon = (): void => {
+    jobs.delete(job.id);
+    logs.delete(job.id);
+  };
   // The installed binary is only a discovery fallback (a workspace that ships
   // its tooling beside the engine); the model path anchors everything else.
   const install = Object.values(readInstalledEngines()).find((row) => row.engine === engine.id);
-  const legs = await build({
-    jobId: job.id,
-    modelPath: model.filePath,
-    profile: profileFor(model, engine.id),
-    ...(install?.binaries[0] ? { binary: install.binaries[0] } : {}),
-  });
-  if (!Array.isArray(legs)) return { ok: false, code: 'build-refused', error: legs.error };
+  let legs: Awaited<ReturnType<typeof build>>;
+  try {
+    legs = await build({
+      jobId: job.id,
+      modelPath: model.filePath,
+      profile: profileFor(model, engine.id),
+      ...(install?.binaries[0] ? { binary: install.binaries[0] } : {}),
+    });
+  } catch (err) {
+    abandon();
+    return { ok: false, code: 'build-refused', error: err instanceof Error ? err.message : `${engine.name} could not plan this build` };
+  }
+  if (!Array.isArray(legs)) {
+    abandon();
+    return { ok: false, code: legs.code ?? 'build-refused', error: legs.error };
+  }
 
-  jobs.set(job.id, job);
   appendBuildLog(job.id, 'gateway', `building the ${engine.name} launch input for ${model.filePath}`);
   void executeLegs(job, legs);
   return { ok: true, job };
@@ -139,6 +168,13 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
 
 async function executeLegs(job: BuildJob, legs: EngineLeg[]): Promise<void> {
   for (const leg of legs) {
+    // A step already satisfied needs no process: the engine declares the test
+    // (`skipIf`), so a restart mid-chain resumes where it stopped instead of
+    // repacking finished work.
+    if (leg.skipIf?.()) {
+      appendBuildLog(job.id, 'gateway', `${leg.name ?? 'step'} already present, skipped`);
+      continue;
+    }
     const code = await spawnLeg(job, leg);
     if (code !== 0) {
       job.status = 'failed';
@@ -146,6 +182,7 @@ async function executeLegs(job: BuildJob, legs: EngineLeg[]): Promise<void> {
       job.error = `${leg.name ?? 'build'} exited (code ${code ?? 'null'})`;
       job.finishedAt = Date.now();
       appendBuildLog(job.id, 'gateway', job.error);
+      trimFinishedJobs();
       return;
     }
   }
@@ -156,6 +193,52 @@ async function executeLegs(job: BuildJob, legs: EngineLeg[]): Promise<void> {
   // the model's cached verdicts are stale: re-derive them, and the console's
   // next list flips the engine to runnable with no restart (ADR-0039 §9).
   rescanModelMeta(job.modelId);
+  trimFinishedJobs();
+}
+
+/**
+ * What a catalog download does next, once its files are on disk.
+ *
+ * "Downloaded" is not "runnable": a model whose launch input the ENGINE derives
+ * (a pack, or the in-place tokenizer) is still `serves: false` until that input
+ * exists. Asking the engine's own verdict (`buildable`) is what keeps this
+ * engine-agnostic — the gateway never decides by name that a model "needs a
+ * pack". `null` means nothing to do: the model already runs, or no engine can
+ * derive what it is missing (the console's Pack button covers that case).
+ *
+ * A start that fails is returned, not thrown, and it changes nothing about the
+ * model: `startBuildJob` only registers a job on success, so a failure leaves
+ * the model `buildable` and its Pack button in place — that IS the retry path.
+ */
+export async function prepareAfterDownload(
+  model: { id: string; filePath: string },
+  engineId: string,
+): Promise<
+  | { status: 'started'; jobId: string }
+  | { status: 'refused'; code: string; error: string }
+  | undefined
+> {
+  const engine = engineById(engineId);
+  if (!engine?.runtime) return undefined;
+  const row = readInstalledModels()[model.id];
+  const verdict = engine.runtime.serves({
+    modelPath: model.filePath,
+    meta: readGgufMeta(model.filePath),
+    profile: row ? profileFor(row, engineId) : undefined,
+  });
+  // Two ways a build is wanted: the model cannot serve yet and the engine can
+  // derive what it is missing (`buildable`), or it serves but a derived
+  // artefact would make it better (`preparable` — Strata's draft layer).
+  if (verdict.serves ? verdict.preparable !== true : verdict.buildable !== true) return undefined;
+  const started = await startBuildJob({ modelId: model.id, engine: engineId });
+  // `nothing-to-do` is not a refusal to report: the verdict said work was left
+  // and the engine has since caught up (a build that finished between the two
+  // reads). Saying "still needs preparing, use Pack" there would send the
+  // operator to a button that does nothing.
+  if (!started.ok && started.code === 'nothing-to-do') return undefined;
+  return started.ok
+    ? { status: 'started', jobId: started.job.id }
+    : { status: 'refused', code: started.code, error: started.error };
 }
 
 /** Spawn one leg and resolve with its exit code (-1 when the spawn failed). */
@@ -172,6 +255,10 @@ function spawnLeg(job: BuildJob, leg: EngineLeg): Promise<number | null> {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
+        // A tool that reads a mirror or a token from the environment gets the
+        // gateway's own (the same values a model download uses), so a machine
+        // that can fetch the model can also prepare it.
+        ...(leg.env ? { env: { ...process.env, ...leg.env } } : {}),
       });
     } catch (err) {
       appendBuildLog(job.id, 'gateway', `spawn failed: ${err instanceof Error ? err.message : String(err)}`);

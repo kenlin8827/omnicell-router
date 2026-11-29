@@ -18,6 +18,7 @@ import { useLocation } from 'react-router-dom';
 import { ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
+  type DrafterStatus,
   type LocalDepCheck,
   type LocalDetectResponse,
   type LocalEngineAvailabilityRow,
@@ -38,8 +39,93 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
 import { formatTimestamp } from '../lib/format';
+import { isNewerVersion } from '../lib/version';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+/** The optional drafter an engine declares (`EngineRuntimeInfo.drafter`): one
+ *  pack under the engine's data directory, shared by every model. The mirror it
+ *  uses stays on local settings, and the routes are engine-agnostic — which is
+ *  why this row is rendered from the declaration, never from an engine id. */
+const DrafterRow: React.FC = () => {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [drafter, setDrafter] = useState<DrafterStatus | null>(null);
+  const [fetching, setFetching] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setDrafter(await api.getDrafter());
+    } catch {
+      setDrafter(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (drafter?.job?.status !== 'fetching') return;
+    const timer = setInterval(() => void load(), 1500);
+    return () => clearInterval(timer);
+  }, [drafter?.job?.status, load]);
+
+  const cancel = useCallback(async () => {
+    try {
+      await api.cancelDrafterFetch();
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }, [load, toast]);
+
+  const start = useCallback(async () => {
+    setFetching(true);
+    try {
+      await api.startDrafterFetch();
+      await load();
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      toast.error(code === 'runtime-missing' ? t('localModels.drafterNoRuntime') : err instanceof Error ? err.message : String(err));
+    } finally {
+      setFetching(false);
+    }
+  }, [load, t, toast]);
+
+  if (!drafter?.available) return null;
+  const job = drafter.job;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.drafterTitle')}</span>
+        <span className="badge" style={{ fontSize: 'var(--text-2xs)', ...(drafter.present ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}>
+          {drafter.present ? t('localModels.drafterReady') : t('localModels.drafterMissing')}
+        </span>
+        <button className="btn btn-sm" onClick={() => void start()} disabled={fetching || job?.status === 'fetching'}>
+          <Download size={13} />
+          <span>{job?.status === 'fetching' ? t('localModels.drafterFetching') : t('localModels.drafterFetch')}</span>
+        </button>
+        {job?.status === 'fetching' && (
+          <button className="btn btn-sm" onClick={() => void cancel()}>
+            <span>{t('localModels.drafterCancel')}</span>
+          </button>
+        )}
+        {job?.status === 'fetching' && job.total && job.total > 1 && (
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
+            {((job.done ?? 0) / 1e9).toFixed(2)} / {(job.total / 1e9).toFixed(2)} GB
+          </span>
+        )}
+        {job?.status === 'failed' && job.error && job.errorCode !== 'cancelled' && (
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={job.error}>
+            {job.error}
+          </span>
+        )}
+      </div>
+      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('localModels.drafterHint')}</span>
+    </div>
+  );
+};
 
 /** `#engine-setup-<id>` is the local-settings jump target for one installed engine. */
 function engineSetupHash(hash: string): string | null {
@@ -62,7 +148,7 @@ const sectionTitle: React.CSSProperties = {
   alignItems: 'center',
   gap: '6px',
   fontSize: 'var(--text-sm)',
-  fontWeight: 600,
+  fontWeight: 'var(--font-semibold)',
 };
 
 const fmtMB = (bytes: number): string => `${(bytes / 1_048_576).toFixed(1)} MB`;
@@ -281,14 +367,35 @@ export const LocalModelsPage: React.FC = () => {
    *  the card at a build nobody has while the real one sits further along the
    *  chip row, offering an install button for something already installed. */
   const targetFor = (engine: LocalEngineCatalogRow): string => {
+    /** A target the current release can actually install. An absent probe row
+     *  counts as available: an offline machine must be able to try. */
+    const installable = (id: string) => {
+      const row = avail[engine.id]?.targets?.[id];
+      return row == null || row.available;
+    };
+    /** The machine declares this target's runtime. An UNRUN detect is unknown,
+     *  not a refusal (the probe is optional and can fail offline). */
+    const depOk = (requires: string[]) => {
+      if (!detect) return true;
+      const ok = new Set(detect.report.checks.filter((check) => check.ok).map((check) => check.id));
+      return requires.every((dep) => ok.has(dep));
+    };
     const picked = selected[engine.id];
+    // An explicit pick is the operator's, not ours to override.
     if (picked) return picked;
     const backendOf = (id: string) => engine.targets.find((target) => target.id === id)?.backend ?? 'cpu';
     const onDisk = engine.installs.find((item) => backendOf(item.target) !== 'cpu') ?? engine.installs[0];
     if (onDisk && engine.targets.some((target) => target.id === onDisk.target)) return onDisk.target;
     const recommended = detect?.recommended[engine.id] ?? null;
-    if (recommended && engine.targets.some((target) => target.id === recommended)) return recommended;
-    return engine.targets[0]?.id ?? '';
+    if (recommended && engine.targets.some((target) => target.id === recommended)) {
+      // The recommendation is a machine fact, not a release fact: a release
+      // that ships only a build VARIANT of the recommended backend (the Linux
+      // CUDA 12 line ships `cuda12-noavx2-experimental` and no cuda13 at all)
+      // would otherwise point a fresh install at a chip the probe disabled.
+      if (installable(recommended)) return recommended;
+    }
+    const usable = engine.targets.find((target) => installable(target.id) && depOk(target.requires));
+    return usable?.id ?? engine.targets.find((target) => installable(target.id))?.id ?? engine.targets[0]?.id ?? '';
   };
 
   /** Install one engine:target — the target the install button points at, or an
@@ -403,6 +510,14 @@ export const LocalModelsPage: React.FC = () => {
       const row = availabilityOf(picked);
       return row !== null && !row.available;
     })();
+    /** Runtime requirements the machine does not report for one target. An
+     *  UNRUN detect is unknown, never a refusal. */
+    const unmetDeps = (requires: string[]): string[] => {
+      if (!detect) return [];
+      const ok = new Set(detect.report.checks.filter((check) => check.ok).map((check) => check.id));
+      return requires.filter((dep) => !ok.has(dep));
+    };
+    const pickedMissingDeps = unmetDeps(engine.targets.find((target) => target.id === picked)?.requires ?? []);
     const installs = engine.installs;
     const pickedInstall = installs.find((item) => item.target === picked) ?? null;
     // Installed targets lead: once a build is on disk this card is about
@@ -437,7 +552,10 @@ export const LocalModelsPage: React.FC = () => {
     // it: the install button reads "Update" only when the newer build is
     // actually reachable — an offline probe must not promise an update.
     const pickedOffered = pickedInstall ? offeredVersionFor(picked) : null;
-    const pickedOutdated = pickedInstall !== null && pickedOffered !== null && pickedOffered !== pickedInstall.version;
+    // STRICTLY newer only: a release list that points at an older tag than the
+    // build on disk (nightly tags move) must not offer its own downgrade as an
+    // "update" — string inequality would.
+    const pickedOutdated = pickedInstall !== null && pickedOffered !== null && isNewerVersion(pickedOffered, pickedInstall.version);
     return (
       <details
         key={engine.id}
@@ -484,7 +602,7 @@ export const LocalModelsPage: React.FC = () => {
                     opts out of the transform and goes mono. */}
                 {installs.map((item) => {
                   const offered = offeredVersionFor(item.target);
-                  const isOutdated = offered !== null && offered !== item.version;
+                  const isOutdated = offered !== null && isNewerVersion(offered, item.version);
                   return (
                     <span
                       key={item.target}
@@ -537,7 +655,7 @@ export const LocalModelsPage: React.FC = () => {
           {/* Installed facts: where each target lives and which binary serves it. */}
           {installs.map((item) => {
             const offered = offeredVersionFor(item.target);
-            const isOutdated = offered !== null && offered !== item.version;
+            const isOutdated = offered !== null && isNewerVersion(offered, item.version);
             return (
               <div key={item.target} style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -583,7 +701,8 @@ export const LocalModelsPage: React.FC = () => {
                 const isInstalled = installs.some((item) => item.target === target.id);
                 const targetAvail = availabilityOf(target.id);
                 const isUnavailable = targetAvail !== null && !targetAvail.available;
-                const chipDisabled = busyLeg !== null || isUnavailable;
+                const missingDeps = unmetDeps(target.requires);
+                const chipDisabled = busyLeg !== null || isUnavailable || missingDeps.length > 0;
                 return (
                   <button
                     key={target.id}
@@ -595,7 +714,7 @@ export const LocalModelsPage: React.FC = () => {
                       cursor: chipDisabled ? 'not-allowed' : 'pointer',
                       background: isPicked ? undefined : 'var(--chip-bg)',
                       color: isPicked ? undefined : 'var(--text-dim)',
-                      opacity: isUnavailable ? 0.45 : 1,
+                      opacity: isUnavailable || missingDeps.length > 0 ? 0.45 : 1,
                       display: 'inline-flex', alignItems: 'center', gap: '5px',
                       /* One step above the badge tag but below the run page's
                        * md controls: this picker lives inside a dense card, and
@@ -604,7 +723,9 @@ export const LocalModelsPage: React.FC = () => {
                     }}
                     title={isUnavailable
                       ? t('localModels.targetUnavailable', { tag: availability?.tag ?? '' })
-                      : target.requires.join(', ')}
+                      : missingDeps.length > 0
+                        ? t('localModels.targetNeeds', { deps: missingDeps.join(', ') })
+                        : target.requires.join(', ')}
                   >
                     {isRecommended && <Sparkles size={11} style={{ color: 'var(--accent-amber)' }} />}
                     {isInstalled && <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />}
@@ -664,9 +785,13 @@ export const LocalModelsPage: React.FC = () => {
               <>
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={busyLeg !== null || engine.targets.length === 0 || pickedUnavailable}
+                  disabled={busyLeg !== null || engine.targets.length === 0 || pickedUnavailable || pickedMissingDeps.length > 0}
                   onClick={() => install(engine, undefined, pickedOutdated)}
-                  title={pickedOutdated ? t('localModels.updateHint') : undefined}
+                  title={
+                    pickedMissingDeps.length > 0
+                      ? t('localModels.targetNeeds', { deps: pickedMissingDeps.join(', ') })
+                      : pickedOutdated ? t('localModels.updateHint') : undefined
+                  }
                 >
                   {pickedOutdated ? <ArrowUpCircle size={13} /> : <Download size={13} />}
                   <span>
@@ -678,6 +803,11 @@ export const LocalModelsPage: React.FC = () => {
                 {pickedUnavailable && (
                   <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                     {t('localModels.targetUnavailable', { tag: availability?.tag ?? '' })}
+                  </span>
+                )}
+                {!pickedUnavailable && pickedMissingDeps.length > 0 && (
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+                    {t('localModels.targetNeeds', { deps: pickedMissingDeps.join(', ') })}
                   </span>
                 )}
                 {pickedInstall && (
@@ -725,7 +855,7 @@ export const LocalModelsPage: React.FC = () => {
               </div>
               {engine.runtime.setup.fields.map((field) => (
                 <div key={field.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>{t(field.label)}</span>
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t(field.label)}</span>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                       className="input"
@@ -768,6 +898,7 @@ export const LocalModelsPage: React.FC = () => {
               </div>
             </fieldset>
           )}
+          {engine.runtime?.drafter === true && <DrafterRow />}
           {!busyHere && installs.length === 0 && (
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.resumableHint')}</div>
           )}

@@ -16,6 +16,7 @@
  * allocator decides the truth at load time.
  */
 import os from 'node:os';
+import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
 import type { GgufMeta } from './gguf.js';
 
 /** Fraction of detected VRAM the planner may budget — the rest belongs to the
@@ -179,7 +180,7 @@ export const KV_ELEM_Q8_0 = 1.125;
  * CPU/RAM placement, under a tenth of spendable RAM. Always at least 8192.
  */
 export function autoCtx(input: Omit<PlanInput, 'ctx'>): number {
-  const ceiling = input.meta?.maxCtx ?? 32768;
+  const ceiling = input.meta?.maxCtx ?? LOCAL_DEFAULT_CTX;
   const ramReserve = input.headroom === false ? RAM_RESERVE_PERFORMANCE_BYTES : RAM_RESERVE_BYTES;
   const vramRatio = input.headroom === false ? VRAM_BUDGET_RATIO_PERFORMANCE : VRAM_BUDGET_RATIO;
   let pick: number = CTX_LADDER[0];

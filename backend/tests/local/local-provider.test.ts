@@ -19,6 +19,7 @@ import {
   localModelId,
   localModelRegistrations,
 } from '../../src/local/local-provider.js';
+import { setModelEnabled } from '../../src/local/model-store.js';
 import type { ModelRegistration } from '../../src/config/types.js';
 
 const INSTALLED_ID = 'local-import/tiny-llama.gguf';
@@ -112,6 +113,24 @@ describe('localModelRegistrations', () => {
     expect(row?.upstreamModel).toBe(NAMED_NAME);
     // The named record never ALSO registers under its registry id.
     expect(models.find((m) => m.id === `local/${NAMED_ID}`)).toBeUndefined();
+  });
+
+  test('a DISABLED model registers NOTHING, and re-enabling restores it', () => {
+    // Retire the gateway id while the file and the record stay put.
+    const off = setModelEnabled(INSTALLED_ID, false);
+    expect(off.ok).toBe(true);
+    if (!off.ok) return;
+    expect(off.model.enabled).toBe(false);
+    const models = localModelRegistrations();
+    expect(models.find((m) => m.id === REGISTRY_ID)).toBeUndefined();
+    // The other model is untouched by the neighbouring toggle.
+    expect(models.find((m) => m.id === NAMED_REGISTRY_ID)).toBeDefined();
+    // Re-enable: the registration comes back through the same path.
+    const on = setModelEnabled(INSTALLED_ID, true);
+    expect(on.ok).toBe(true);
+    if (!on.ok) return;
+    expect(on.model.enabled).toBeUndefined();
+    expect(localModelRegistrations().find((m) => m.id === REGISTRY_ID)).toBeDefined();
   });
 });
 

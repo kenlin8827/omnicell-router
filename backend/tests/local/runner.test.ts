@@ -13,6 +13,8 @@ import { writeInstalledEngines } from '../../src/local/engines.js';
 import { modelsRoot } from '../../src/local/model-store.js';
 import {
   DEFAULT_RUN_OPTIONS,
+  appendRunLog,
+  deleteLocalRun,
   listLocalRuns,
   llamaServerArgs,
   restoreLocalRuns,
@@ -23,7 +25,9 @@ import {
   stopSpawnedLocalRunsSync,
   type LocalRun,
   type LocalRunChildLike,
+  type LocalRunSpawnLike,
 } from '../../src/local/runner.js';
+import { llamaDraftArgs, normalizeLlamaProfile } from '../../src/local/llamacpp.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
 
@@ -137,26 +141,39 @@ function runsStateFile(): string {
 
 let modelId = '';
 
-beforeAll(() => {
-  const seeded = seedModel();
-  modelId = seeded.id;
-  seedEngines();
-  alivePids.add(FAKE_PID);
+function applyRunnerDeps(spawnImpl?: LocalRunSpawnLike): void {
   setLocalRunnerDepsForTests({
-    spawnImpl: (cmd, args) => {
+    spawnImpl: spawnImpl ?? ((cmd, args) => {
       spawnCalls.push({ cmd, args });
       return fakeChild(FAKE_PID);
-    },
+    }),
     killTreeImpl: (pid) => {
       killed.push(pid);
       alivePids.delete(pid);
       return true;
     },
     pidAliveImpl: (pid) => alivePids.has(pid),
+    // Adoption checks the pid's command line before claiming it: a recycled pid
+    // belongs to a stranger. The fixture pids ARE our engine servers.
+    processCommandLineImpl: () => 'llama-server --port 55501 --model fixture.gguf',
     healthProbe: async () => healthy,
     readyTimeoutMs: 60_000,
     pollIntervalMs: 5,
+    readoptIntervalMs: 30_000,
   });
+}
+
+/** Restore the fixture defaults after a test swapped deps for one scenario. */
+function resetDeps(): void {
+  applyRunnerDeps();
+}
+
+beforeAll(() => {
+  const seeded = seedModel();
+  modelId = seeded.id;
+  seedEngines();
+  alivePids.add(FAKE_PID);
+  applyRunnerDeps();
 });
 
 afterAll(() => {
@@ -193,6 +210,37 @@ describe('llamaServerArgs', () => {
     expect(args).not.toContain('--flash-attn');
     expect(args).not.toContain('--cache-type-k');
   });
+
+  test('a draft type is a flag, and a draft-* type without a file is refused', () => {
+    const ngram = llamaDraftArgs({ specType: 'ngram-simple' });
+    expect(ngram.ok).toBe(true);
+    if (ngram.ok) {
+      expect(llamaServerArgs(
+        { port: 1, host: '127.0.0.1', ctx: 512, ngl: 0, options: { ...DEFAULT_RUN_OPTIONS, flashAttn: false, kvCacheQ8: false, extraArgs: [] }, draftArgs: ngram.args },
+        '/m.gguf',
+      )).toContain('--spec-type');
+    }
+    const mtp = llamaDraftArgs({ specType: 'draft-mtp' });
+    expect(mtp.ok).toBe(true);
+    if (mtp.ok) expect(mtp.args).toEqual(['--spec-type', 'draft-mtp']);
+    const missing = llamaDraftArgs({ specType: 'draft-dflash2' });
+    expect(missing.ok).toBe(false);
+    const named = llamaDraftArgs({ specType: 'draft-simple', draftModel: '/drafts/small.gguf' });
+    expect(named.ok).toBe(true);
+    if (named.ok) expect(named.args).toEqual(['--spec-type', 'draft-simple', '-md', '/drafts/small.gguf']);
+    const dropped = normalizeLlamaProfile({ specType: 'draft-dspine', draftModel: '/x.gguf' });
+    expect(dropped.ok).toBe(true);
+    if (dropped.ok) expect(dropped.profile.specType).toBeUndefined();
+    // A gateway-placement engine's profile keeps only its OWN knobs: ctx /
+    // resourceMode belong to the launch form (ADR-0039 tune amendment), and
+    // `setEngineProfile` would drop them here — which is why a tune reports
+    // `persisted: false` for llama.cpp instead of claiming a save.
+    const tune = normalizeLlamaProfile({ maxContext: 8192, resourceMode: 'work', specType: 'draft-mtp' });
+    expect(tune.ok).toBe(true);
+    if (tune.ok) {
+      expect(tune.profile).toEqual({ specType: 'draft-mtp' });
+    }
+  });
 });
 
 describe('startLocalRun', () => {
@@ -200,6 +248,19 @@ describe('startLocalRun', () => {
     const res = await startLocalRun({ modelId: 'nope/missing.gguf', engine: 'llamacpp' });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.code).toBe('model-missing');
+  });
+
+  test('a DISABLED model is refused by name (the run picker never offers it)', async () => {
+    const { setModelEnabled } = await import('../../src/local/model-store.js');
+    const off = setModelEnabled(modelId, false);
+    expect(off.ok).toBe(true);
+    try {
+      const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.code).toBe('model-disabled');
+    } finally {
+      setModelEnabled(modelId, true);
+    }
   });
 
   test('strata refuses a dense checkpoint and says it is dense', async () => {
@@ -352,50 +413,323 @@ describe('status lifecycle', () => {
     expect(row?.status).toBe('starting');
     expect(row?.restarts).toBe(1);
     expect(row?.lastError).toContain('restart 1/');
+    // Still owned: the monitor must not offer a delete that the backend refuses
+    // with run-live, and a crash mid-restart is not a failed record.
+    const refused = deleteLocalRun(res.run.id);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.code).toBe('run-live');
     // Stop before the 2s respawn timer fires so it no-ops.
     stopLocalRun(res.run.id);
     healthy = true;
   });
+
+  test('a crash-restart re-arms the readiness window (the load-timeout guard must not kill it)', async () => {
+    // The guard in listLocalRuns() measures `Date.now() - startedAt`. A model
+    // that had been serving for hours and then crashed is ALREADY past the
+    // 10-minute budget, so without a fresh window its respawned engine would be
+    // killed on the next poll with "load timed out" — a restart that can never
+    // succeed.
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { autoRestart: true } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const handler = exitHandlers[exitHandlers.length - 1];
+    const before = Date.now();
+    handler(1);
+    alivePids.add(FAKE_PID);
+    healthy = false;
+    const row = (await listLocalRuns()).find((r) => r.id === res.run.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.startedAt).toBeGreaterThanOrEqual(before);
+    expect(row?.readyAt).toBeUndefined();
+    // Not killed as a timeout, even though the ORIGINAL launch is old.
+    expect(row?.lastErrorCode).toBe('crashed-restarting');
+    stopLocalRun(res.run.id);
+    healthy = true;
+  });
+
+  test('a failed start can be deleted, and so can an engine that exited', async () => {
+    applyRunnerDeps(() => {
+      throw new Error('boom');
+    });
+    try {
+      const spawned = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      expect(spawned.ok).toBe(false);
+      const failed = (await listLocalRuns()).find((run) => run.lastErrorCode === 'spawn-failed');
+      expect(failed?.status).toBe('failed');
+      expect(deleteLocalRun(failed!.id)).toEqual({ ok: true });
+      expect((await listLocalRuns()).some((run) => run.id === failed!.id)).toBe(false);
+    } finally {
+      applyRunnerDeps();
+    }
+
+    const exited = await startLocalRun({
+      modelId,
+      engine: 'llamacpp',
+      target: 'cpu',
+      options: { autoRestart: false },
+    });
+    expect(exited.ok).toBe(true);
+    if (!exited.ok) return;
+    exitHandlers[exitHandlers.length - 1]?.(1);
+    const row = (await listLocalRuns()).find((run) => run.id === exited.run.id);
+    expect(row?.status).toBe('failed');
+    expect(row?.lastErrorCode).toBe('engine-exited');
+    expect(deleteLocalRun(exited.run.id)).toEqual({ ok: true });
+  });
+
+  test('a poll during the restart gap does not turn the run into a failed record', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { autoRestart: true } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.delete(FAKE_PID);
+    exitHandlers[exitHandlers.length - 1]?.(1);
+    const row = (await listLocalRuns()).find((run) => run.id === res.run.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.lastErrorCode).toBe('crashed-restarting');
+    const refused = deleteLocalRun(res.run.id);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.code).toBe('run-live');
+    stopLocalRun(res.run.id);
+    alivePids.add(FAKE_PID);
+  });
 });
 
 describe('boot sweep', () => {
-  test('restoreLocalRuns adopts survivors and closes the dead', async () => {
-    const survivor: LocalRun = {
-      id: 'run-restore-alive',
+  const base = (id: string, pid: number, status: LocalRun['status'], port: number): LocalRun => ({
+    id,
+    modelId,
+    engine: 'llamacpp',
+    target: 'cpu',
+    binary: '/x/llama-server.exe',
+    host: '127.0.0.1',
+    port,
+    pid,
+    status,
+    ctx: 8192,
+    ngl: 0,
+    options: { ...DEFAULT_RUN_OPTIONS },
+    startedAt: Date.now() - 60_000,
+    restarts: 0,
+    apiPath: '/v1',
+  });
+
+  function seedRunRecord(record: LocalRun): void {
+    fs.mkdirSync(path.dirname(runsStateFile()), { recursive: true });
+    const existing = JSON.parse(fs.readFileSync(runsStateFile(), 'utf8')) as Record<string, LocalRun>;
+    existing[record.id] = record;
+    fs.writeFileSync(runsStateFile(), `${JSON.stringify(existing, null, 2)}\n`);
+  }
+
+  test('a pid-alive survivor is adopted — even when its endpoint is deaf at boot time', async () => {
+    // The readiness contract: llama-server answers /health 503 while loading,
+    // and Strata's server.py does not bind its port before the engine is
+    // READY (ADR-0039 §12). A boot probe over a cold model previously
+    // tombstoned exactly this row as gateway-restarted.
+    const survivor = base('run-restore-alive', 55501, 'ready', 4990);
+    seedRunRecord(survivor);
+    alivePids.add(55501);
+    healthy = false;
+    await restoreLocalRuns();
+
+    // Adopted on the pid alone: re-enters `starting`, the readiness poll
+    // resumes, and only then does it flip back to ready.
+    let row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('starting');
+    healthy = true;
+    row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('ready');
+    expect(runLogs(survivor.id).some((line) => line.text.includes('adopted'))).toBe(true);
+    // Cleanup: stop the adopted run so the sync teardown leaves it alone.
+    stopLocalRun(survivor.id);
+  });
+
+  test('a survivor closed by the previous lifetime loses its tombstone on adoption', async () => {
+    const survivor = base('run-restore-tombstone', 55521, 'starting', 4991);
+    survivor.lastErrorCode = 'gateway-restarted';
+    survivor.lastError = 'gateway restarted while the engine was running';
+    seedRunRecord(survivor);
+    alivePids.add(55521);
+    healthy = false;
+    await restoreLocalRuns();
+
+    let row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.lastErrorCode).toBeUndefined();
+    healthy = true;
+    row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('ready');
+    stopLocalRun(survivor.id);
+  });
+
+  test('a record whose process is gone is closed, not adopted', async () => {
+    const dead = base('run-restore-dead', 55531, 'starting', 4992);
+    seedRunRecord(dead);
+    await restoreLocalRuns();
+
+    const row = (await listLocalRuns()).find((r) => r.id === dead.id);
+    expect(row?.status).toBe('failed');
+    expect(row?.lastErrorCode).toBe('gateway-restarted');
+    expect(deleteLocalRun(dead.id).ok).toBe(true);
+  });
+
+  test('a RECYCLED pid is not adopted, and the record stops pointing at it', async () => {
+    // The dangerous case: the gateway was killed, the engine died with it, and
+    // the OS reused that pid for an unrelated process. Adopting on "pid is
+    // alive" alone would make the console claim — and a later Stop kill with
+    // `taskkill /T` — a stranger's process tree.
+    const survivor = base('run-restore-recycled', 55551, 'ready', 4994);
+    seedRunRecord(survivor);
+    alivePids.add(55551);
+    setLocalRunnerDepsForTests({
+      pidAliveImpl: (pid) => alivePids.has(pid),
+      processCommandLineImpl: () => 'C:\\Windows\\System32\\notepad.exe',
+      healthProbe: async () => true,
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      readyTimeoutMs: 5_000,
+      pollIntervalMs: 5,
+      readoptIntervalMs: 30_000,
+    });
+    try {
+      await restoreLocalRuns();
+      const row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+      expect(row?.status).toBe('failed');
+      // The pid is DROPPED: a tombstone must not keep a handle on a stranger.
+      expect(row?.pid ?? null).toBeNull();
+      expect(String(row?.lastError)).toContain('another process');
+      // And a stop on that row never reaches taskkill for it.
+      stopLocalRun(survivor.id);
+      expect(killed).not.toContain(55551);
+    } finally {
+      resetDeps();
+    }
+  });
+
+  test('stop leaves a recycled pid alone instead of killing a stranger', async () => {
+    // The same rule on the stop path: the child EXITED but this process never
+    // observed the exit (a hitched handle), so the OS reused its pid. The
+    // `children` entry still exists, which is exactly why its presence cannot
+    // be trusted as proof of identity.
+    const child = { pid: 55561, exitCode: null as number | null, killed: false, on() {}, stdout: { on() {} }, stderr: { on() {} } };
+    applyRunnerDeps(() => child);
+    const run = await startLocalRun({ modelId, engine: 'llamacpp', options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    // The exit nobody saw, then the pid's reuse by something else.
+    child.exitCode = 1;
+    setLocalRunnerDepsForTests({
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      pidAliveImpl: () => true,
+      processCommandLineImpl: () => 'C:\\Windows\\System32\\notepad.exe',
+      healthProbe: async () => true,
+      readyTimeoutMs: 5_000,
+      pollIntervalMs: 5,
+    });
+    try {
+      const stopped = stopLocalRun(run.run.id);
+      expect(stopped.ok).toBe(true);
+      // The record closes, but no process was touched…
+      expect(killed).not.toContain(55561);
+      // …and it no longer holds a pid a later action could act on.
+      const row = (await listLocalRuns()).find((r) => r.id === run.run.id);
+      expect(row?.pid ?? null).toBeNull();
+      expect(runLogs(run.run.id).some((line) => line.text.includes('no longer looks like this engine'))).toBe(true);
+    } finally {
+      resetDeps();
+    }
+  });
+});
+
+describe('readopt window', () => {
+  test('a closed gateway-restarted row re-adopts once its engine answers', async () => {
+    // A row an OLD sweep closed while the engine was still loading: nothing
+    // is alive-serving it, it sits `failed` with the tombstone, and the boot
+    // sweep skips failed rows. The console poll revives it when both the pid
+    // and the endpoint answer again.
+    const newest: LocalRun = {
+      id: 'run-readopt-newest',
       modelId,
       engine: 'llamacpp',
       target: 'cpu',
       binary: '/x/llama-server.exe',
       host: '127.0.0.1',
-      port: 4990,
-      pid: 55501,
-      status: 'ready',
+      port: 4993,
+      pid: 55541,
+      status: 'failed',
+      lastError: 'gateway restarted while the engine was running',
+      lastErrorCode: 'gateway-restarted',
+      stoppedAt: Date.now() - 60_000,
       ctx: 8192,
       ngl: 0,
       options: { ...DEFAULT_RUN_OPTIONS },
-      startedAt: Date.now() - 60_000,
+      startedAt: Date.now() - 120_000,
       restarts: 0,
       apiPath: '/v1',
     };
-    const dead: LocalRun = { ...survivor, id: 'run-restore-dead', port: 4991, pid: 55502, status: 'starting' };
+    const stale = { ...newest, id: 'run-readopt-stale', port: 4994, pid: 55542 };
     fs.mkdirSync(path.dirname(runsStateFile()), { recursive: true });
     const existing = JSON.parse(fs.readFileSync(runsStateFile(), 'utf8')) as Record<string, LocalRun>;
-    existing[survivor.id] = survivor;
-    existing[dead.id] = dead;
+    existing[newest.id] = newest;
+    existing[stale.id] = stale;
     fs.writeFileSync(runsStateFile(), `${JSON.stringify(existing, null, 2)}\n`);
 
-    alivePids.add(55501); // 55502 stays dead
-    healthy = true;
-    await restoreLocalRuns();
+    // Dead pids must never be re-adoptable.
+    alivePids.add(55541);
 
+    // The first poll flips the surviving one to ready and clears its
+    // tombstone; the stale one (dead pid) stays failed.
+    healthy = true;
     const rows = await listLocalRuns();
-    const adoptedRow = rows.find((r) => r.id === survivor.id);
-    const deadRow = rows.find((r) => r.id === dead.id);
-    expect(adoptedRow?.status).toBe('ready');
-    expect(deadRow?.status).toBe('failed');
-    expect(runLogs(survivor.id).some((line) => line.text.includes('adopted'))).toBe(true);
-    // Cleanup: stop the adopted run so the sync teardown leaves it alone.
-    stopLocalRun(survivor.id);
+    const revived = rows.find((r) => r.id === newest.id);
+    expect(revived?.status).toBe('ready');
+    expect(revived?.lastError).toBeUndefined();
+    expect(rows.find((r) => r.id === stale.id)?.status).toBe('failed');
+
+    // A repeat poll runs the same probes again — the row is only ever
+    // returned once.
+    const repeated = (await listLocalRuns()).filter((r) => r.id === newest.id);
+    expect(repeated).toHaveLength(1);
+    expect(runLogs(newest.id).some((line) => line.text.includes('re-adopted'))).toBe(true);
+
+    // Cleanup: stop the re-adopted run so the sync teardown leaves it alone.
+    stopLocalRun(newest.id);
+    alivePids.add(55541);
+    expect(deleteLocalRun(newest.id).ok).toBe(true);
+  });
+});
+
+describe('failed-launch log snapshot', () => {
+  test('the engine lines survive a gateway restart, and deleting the run removes them', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    appendRunLog(res.run.id, 'stderr', 'ggml_cuda: out of memory');
+    // A gateway line is the failure marker (exit, spawn error, timeout) and
+    // flushes the ring immediately — the stderr above is already in it.
+    appendRunLog(res.run.id, 'gateway', 'process exited (code 1)');
+    const file = path.join(getOcrHomeDir(), 'engines', 'run-logs', `${res.run.id}.json`);
+    const disk = JSON.parse(fs.readFileSync(file, 'utf8')) as { text: string }[];
+    expect(disk.some((line) => line.text.includes('out of memory'))).toBe(true);
+
+    // An id this process has never logged replays from the snapshot alone,
+    // which is what the next boot's drawer does.
+    const replayId = 'run-replay-oom';
+    const replayFile = path.join(getOcrHomeDir(), 'engines', 'run-logs', `${replayId}.json`);
+    fs.mkdirSync(path.dirname(replayFile), { recursive: true });
+    fs.writeFileSync(replayFile, JSON.stringify([
+      { id: 'r-1', ts: 1, stream: 'stderr', text: 'ggml_cuda: out of memory' },
+    ]));
+    expect(runLogs(replayId).map((line) => line.text)).toEqual(['ggml_cuda: out of memory']);
+
+    stopLocalRun(res.run.id);
+    alivePids.add(FAKE_PID);
+    expect(deleteLocalRun(res.run.id).ok).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
   });
 });
 

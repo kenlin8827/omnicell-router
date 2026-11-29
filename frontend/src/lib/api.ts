@@ -2763,14 +2763,19 @@ export interface LocalEngineProfileField {
   kind: 'text' | 'number' | 'select' | 'boolean' | 'list';
   /** Choices for `kind: 'select'` (labels are literal — flag values — unless
    *  `labelKey` names an i18n key, which wins). */
-  options?: Array<{ value: string; label: string; labelKey?: string }>;
+  options?: Array<{ value: string; label: string; labelKey?: string; needsModel?: boolean }>;
   /** A select that also accepts a typed value (a path override): the console
    *  appends a "custom…" entry that swaps the dropdown for the text input. */
   customizable?: boolean;
+  /** Literal ghost text (a number, a path example). Not translated. */
   placeholder?: string;
+  /** i18n key of the ghost text. Wins over `placeholder`. */
+  placeholderKey?: string;
   mono?: boolean;
   /** A filesystem path the console can offer a picker for. */
   picker?: 'directory' | 'file';
+  /** The run page renders this field, so the profile drawer hides its copy. */
+  runPageOwned?: boolean;
   /** The resolved value follows another setting: shown as a ghost placeholder,
    *  pinned only when the operator actually edits it. */
   derived?: boolean;
@@ -2792,14 +2797,95 @@ export interface LocalEngineRuntimeInfo {
   /** `engine` = the engine owns ctx/placement (the console prints a declared
    *  summary); `gateway` = the layer planner computes it. */
   placement: 'gateway' | 'engine';
-  /** Which shared run controls this engine's binary actually takes. `spec` /
-   *  `vision` are the auto/off capability switches (draft head, vision leg);
-   *  the engine's profile owns how "off" is expressed. */
-  accepts: { ngl: boolean; threads: boolean; flashAttn: boolean; kv: boolean; reasoning: boolean; spec: boolean; vision: boolean };
+  /** Which shared run controls this engine's binary actually takes. `spec`
+   *  is the draft control: the choices are that engine's profile select. */
+  /** `resources`: the console's leave-room/full-performance switch reaches this
+   *  engine's launch input as real numbers (an engine-owned placement normally
+   *  hides the switch; one that maps it keeps it visible). */
+  accepts: { ngl: boolean; threads: boolean; flashAttn: boolean; kv: boolean; reasoning: boolean; spec: boolean; vision: boolean; resources?: boolean };
   /** Operator profile inputs; null = this engine needs none. */
   profile: { intro: string; groups: LocalEngineProfileGroup[] } | null;
   /** Installation-level setup inputs (ADR-0039 §10); absent = nothing to set up. */
   setup?: { intro: string; fields: LocalEngineProfileField[] };
+  /** This engine ships its own model catalog; the console offers a catalog tab
+   *  fed by `/engines/:id/catalog`. Absent = it does not. */
+  catalog?: boolean;
+  /** This engine runs on an optional drafter the gateway can fetch (the
+   *  engine card's drafter row). Absent = it does not. */
+  drafter?: boolean;
+}
+
+/** One file of an engine-catalog model, exactly as the engine pins it. */
+export interface LocalEngineCatalogFile {
+  path: string;
+  size: number;
+  sha256: string;
+  /** What this file IS to the engine (`pack` / `dense` / `ple` / `embd`). */
+  role?: string;
+}
+
+/** One model an engine's own catalog offers (backend/src/local/strata-catalog.ts). */
+export interface LocalEngineCatalogModel {
+  id: string;
+  about: string;
+  repo: string;
+  revision?: string;
+  files: LocalEngineCatalogFile[];
+  /** The file the registry row anchors at — resolved by the catalog reader, so
+   *  the install route and this console show the same transfer. */
+  anchor?: string;
+  mmproj?: LocalEngineCatalogFile;
+  downloadBytes: number;
+  /** System RAM the ENGINE plans for, GB. */
+  ramGb?: number;
+  /** VRAM this size would occupy on the asking machine, GB (the engine's own
+   *  `gpu_fit` placement). Absent = the console sent no machine facts. */
+  vramGb?: number;
+  /** The engine's fit verdict for that machine. */
+  fit?: 'fits' | 'tight' | 'spills' | 'unknown';
+  minEngine?: string;
+  /** Machine capabilities this size needs (`nvidia`), declared by the engine's
+   *  catalog and resolved by the gateway against this host. */
+  requires?: string[];
+}
+
+/** Why one catalog entry cannot be installed on this machine. */
+export type LocalCatalogGate =
+  | { code: 'engine-too-old'; param?: string }
+  | { code: 'needs-nvidia'; param?: string }
+  | { code: 'unknown-requirement'; param?: string };
+
+/** `familyId → modelId → gate`; only the blocked entries appear. */
+export type LocalCatalogGates = Record<string, Record<string, LocalCatalogGate>>;
+
+/**
+ * How a family's weights become a launch — the engine's own declaration, one
+ * variant per mechanism it implements. The console renders the run attributes
+ * from this and never guesses which families "can" be installed: `gguf-pack`
+ * downloads GGUFs for the packer, `gguf-inplace` downloads the GGUF the engine
+ * reads directly, and `ready-pack` downloads the engine-format files into their
+ * declared roles.
+ */
+export type LocalEngineCatalogLayout =
+  | { kind: 'gguf-pack'; packArgs?: string[]; packProfile?: string }
+  | { kind: 'gguf-inplace'; arch?: string; mtp?: number }
+  | { kind: 'ready-pack'; roles: string[] };
+
+/** One family of an engine catalog. */
+export interface LocalEngineCatalogFamily {
+  id: string;
+  title: string;
+  by: string;
+  about: string;
+  license?: string;
+  /** Declared install + launch mechanism for this family. */
+  layout: LocalEngineCatalogLayout;
+  models: LocalEngineCatalogModel[];
+}
+
+export interface LocalEngineCatalog {
+  version?: string;
+  families: LocalEngineCatalogFamily[];
 }
 
 /** One build target of an engine catalog row (backend/src/local/engines.ts). */
@@ -2878,6 +2964,9 @@ export interface LocalDetectReport {
   cudaVersion?: string;
   /** Total discrete VRAM in MiB (NVIDIA only), for model-fit hints. */
   vramMb?: number;
+  /** Physical system RAM in MiB — the fit a catalog model's RAM figure is
+   *  checked against. */
+  ramMb: number;
   checks: LocalDepCheck[];
 }
 
@@ -2969,6 +3058,9 @@ export interface LocalEngineVerdict {
   /** The missing launch input is one the engine can build itself (ADR-0039
    *  §9) — the console offers a build action instead of a form. */
   buildable?: boolean;
+  /** The model already serves, but the engine can derive something that makes
+   *  it better (Strata: the MTP draft layer, ~2× decode). Same build action. */
+  preparable?: boolean;
   /** Operator-facing refusal text. */
   reason?: string;
 }
@@ -3047,10 +3139,16 @@ export interface LocalInstalledModel {
   resumedFrom?: number;
   downloadedAt: number;
   meta?: LocalInstalledModelMeta;
+  /** Drafters this file can run. Absent until import, download, or Detect. */
+  draftMatch?: { at: number; choices: Record<string, string[]>; files: Record<string, string> };
   /** Operator launch profiles, keyed by engine id (ADR-0039). */
   profiles?: Record<string, unknown>;
   /** Strata's profile, when the operator supplied one (legacy spelling). */
   strata?: LocalStrataProfile;
+  /** Operator enable/disable switch: `false` retires the gateway id but keeps
+   *  the file and the registry row. Absent means enabled (rows written before
+   *  the flag existed). */
+  enabled?: boolean;
 }
 
 export interface LocalModelsListResponse {
@@ -3064,8 +3162,19 @@ export interface LocalModelDownloadResult {
   ok?: boolean;
   code?: string;
   error?: string;
+  /** Refusals answered before the stream starts carry their sentence here
+   *  (`catalog-not-installable` names the gate that refused, e.g. engine
+   *  version or missing NVIDIA). */
+  message?: string;
   installed?: LocalInstalledModel;
   resumedFrom?: number;
+  /** The prepare step the gateway started on its own when the model's launch
+   *  input is one the engine derives (a pack, or the in-place tokenizer). A
+   *  `refused` start is not a failure of the download: the model stays
+   *  `buildable`, so the Pack button is the retry path. */
+  prepare?:
+    | { status: 'started'; jobId: string }
+    | { status: 'refused'; code: string; error: string };
 }
 
 /** Result of importing on-disk .gguf files (repo `local-import`). */
@@ -3099,6 +3208,28 @@ export interface LocalModelSettingsResponse {
   engineSetupResolved: Record<string, Record<string, string>>;
 }
 
+/** DFlash2 drafter fetch started from the Strata engine card. */
+export interface DrafterJob {
+  status: 'fetching' | 'done' | 'failed';
+  startedAt: number;
+  finishedAt?: number;
+  /** Child pid, so a poll can notice the process died without an exit event. */
+  pid?: number;
+  step?: string;
+  done?: number;
+  total?: number;
+  error?: string;
+  errorCode?: string;
+}
+
+export interface DrafterStatus {
+  status: 'ok';
+  available: boolean;
+  present: boolean;
+  dir: string;
+  job: DrafterJob | null;
+}
+
 /** One row of the server-side directory listing. */
 export interface FsEntry {
   name: string;
@@ -3119,6 +3250,34 @@ export interface FsListingResponse {
 export type LocalRunStatus = 'starting' | 'ready' | 'stopping' | 'stopped' | 'failed';
 
 /** Launch options for one run; ctx 0 / ngl -1 = the planner's auto values. */
+/** One candidate's measured launch (backend: local/tune.ts `TuneResult`). */
+export interface LocalTuneResult {
+  ctx: number;
+  headroom: boolean;
+  tokPerSec: number;
+  tokens: number;
+  ms: number;
+}
+
+/** "Tune this model" job (backend: local/tune.ts `TuneJob`). */
+export interface LocalTuneJob {
+  id: string;
+  modelId: string;
+  engine: string;
+  state: 'running' | 'done' | 'failed' | 'cancelled';
+  index: number;
+  total: number;
+  results: LocalTuneResult[];
+  best?: LocalTuneResult;
+  /** Whether the winning numbers reached a profile a normal launch reads.
+   *  `false` = measured only (a gateway-placement engine keeps no such profile). */
+  persisted?: boolean;
+  lines: Array<{ at: number; text: string }>;
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+}
+
 export interface LocalRunOptions {
   ctx: number;
   ngl: number;
@@ -3205,6 +3364,46 @@ export interface LocalMonitorRow {
   stats: LocalRunStats;
 }
 
+/** One GPU process's VRAM footprint, as the driver reported it. */
+export interface LocalMachineVramProcess {
+  pid: number;
+  usedBytes: number;
+}
+
+/** The discrete-GPU half of a host snapshot (mirrors backend `MachineVram`).
+ *  `null` on the snapshot means "no GPU answered" — or, until `vramProbed`
+ *  flips, "not measured yet". */
+export interface LocalMachineVram {
+  usedBytes: number;
+  totalBytes: number;
+  utilizationPct: number | null;
+  temperatureC: number | null;
+  gpus: string[];
+  /** Best effort: a WDDM driver often reports a partial list, so a missing pid
+   *  means "unknown", never "zero". */
+  procs: LocalMachineVramProcess[];
+  /** When this reading was taken — it rides a slower beat than `sampledAt`. */
+  at: number;
+}
+
+/** Host RAM/CPU/VRAM as the gateway host sees them (backend `MachineSnapshot`).
+ *  The model runs on the gateway host, so these ARE the machine serving it. */
+export interface LocalMachineSnapshot {
+  sampledAt: number;
+  platform: string;
+  arch: string;
+  cpuModel: string;
+  cores: number;
+  /** Logical cores busy — "4 / 16 cores" rather than a bare percentage. */
+  cpuBusyCores: number;
+  cpuPct: number;
+  ramTotalBytes: number;
+  ramUsedBytes: number;
+  vram: LocalMachineVram | null;
+  /** A GPU probe has completed, so a null `vram` means "none answered". */
+  vramProbed: boolean;
+}
+
 export interface LocalMonitorResponse {
   status: 'ok';
   runs: LocalMonitorRow[];
@@ -3216,6 +3415,8 @@ export interface LocalMonitorResponse {
     gatewayPort: number;
     now: number;
   };
+  /** Absent on a gateway that predates host sampling. */
+  machine?: LocalMachineSnapshot | null;
 }
 
 export interface LocalRunLogLine {
@@ -5972,6 +6173,35 @@ export const api = {
     return body as { status: string };
   },
 
+  /** Whether the DFlash2 drafter is on disk, and the fetch in progress if any. */
+  async getDrafter(): Promise<DrafterStatus> {
+    const res = await fetch('/api/admin/local-models/settings/drafter');
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as DrafterStatus;
+  },
+
+  /** Run the control bundle's drafter fetch. A fetch already running returns that job. */
+  async startDrafterFetch(): Promise<{ status: string; code?: string; message?: string; job?: DrafterJob }> {
+    const res = await fetch('/api/admin/local-models/settings/drafter', { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = body as { message?: string; code?: string } | null;
+      const error = new Error(err?.message || `HTTP ${res.status}`) as Error & { code?: string };
+      error.code = err?.code;
+      throw error;
+    }
+    return body as { status: string; job?: DrafterJob };
+  },
+
+  /** Stop the drafter fetch. The partial file stays and the next download resumes. */
+  async cancelDrafterFetch(): Promise<{ status: string; job?: DrafterJob | null }> {
+    const res = await fetch('/api/admin/local-models/settings/drafter', { method: 'DELETE' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as { status: string; job?: DrafterJob | null };
+  },
+
   /** Server-side HEAD latency probe for a mirror base URL. */
   async pingHfMirror(url: string): Promise<{ status: string; ok?: boolean; ms?: number; error?: string }> {
     const res = await fetch('/api/admin/local-models/settings/mirrors/ping', {
@@ -5993,6 +6223,14 @@ export const api = {
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as FsListingResponse;
+  },
+
+  /** Re-pair installed models with the drafters currently on disk. */
+  async detectModelDrafts(): Promise<{ status: 'ok'; models: LocalInstalledModel[] }> {
+    const res = await fetch('/api/admin/local-models/models/drafts/detect', { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as { status: 'ok'; models: LocalInstalledModel[] };
   },
 
   /** Import on-disk .gguf files (one file or a folder) into the registry. */
@@ -6050,6 +6288,63 @@ export const api = {
     return readModelDownloadStream(res, opts.onEvent);
   },
 
+  /** An engine's OWN model catalog (Strata: the control bundle's family table).
+   *  `catalog: null` = this engine ships none, or its bundle is not installed.
+   *  The machine facts follow the same rule as every other per-engine fact: the
+   *  ENGINE projects its own VRAM use and fit verdict from them. */
+  async getLocalEngineCatalog(
+    id: LocalEngineId,
+    machine: { ramGb?: number; vramGb?: number } = {},
+  ): Promise<{
+    status: string;
+    catalog: LocalEngineCatalog | null;
+    /** Per-entry installability on THIS machine, only for the entries that
+     *  cannot run (the gateway resolved the catalog's own `minEngine` /
+     *  `requires` declarations). */
+    gates?: LocalCatalogGates;
+    message?: string;
+  }> {
+    const q = new URLSearchParams();
+    if (machine.ramGb != null) q.set('ramGb', machine.ramGb.toFixed(1));
+    if (machine.vramGb != null) q.set('vramGb', machine.vramGb.toFixed(1));
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog${suffix}`);
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as {
+      status: string;
+      catalog: LocalEngineCatalog | null;
+      /** Per-entry installability on THIS machine, only for the entries that
+       *  cannot run (the gateway resolved the catalog's own `minEngine` /
+       *  `requires` declarations). */
+      gates?: LocalCatalogGates;
+      message?: string;
+    };
+  },
+
+  /**
+   * Install one catalog model: the engine's pinned files at the engine's commit,
+   * verified against the engine's digests. Same NDJSON contract as the Hub
+   * download; the leg is `model:<repo>/<shard 1>` so the strip can cancel it.
+   */
+  async downloadLocalCatalogModel(
+    engineId: LocalEngineId,
+    family: string,
+    model: string,
+    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<LocalModelDownloadResult> {
+    const res = await fetch(
+      `/api/admin/local-models/engines/${encodeURIComponent(String(engineId))}/catalog/download`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ family, model }),
+        signal: opts.signal,
+      },
+    );
+    return readModelDownloadStream(res, opts.onEvent);
+  },
+
   /** Stop a live model transfer (or any leg); staged bytes persist. */
   async cancelLocalTransfer(leg: string): Promise<{ status: string; cancelled: boolean }> {
     const res = await fetch('/api/admin/local-models/engines/transfers/cancel', {
@@ -6072,6 +6367,25 @@ export const api = {
   },
 
   /** ---- Engine launch profiles (ADR-0038 §4 → ADR-0039) ----------------- */
+
+  /** Enable / disable one model. `enabled: false` retires the gateway id
+   *  (`local/<…>`) but keeps the file and the registry row. */
+  async setLocalModelEnabled(
+    id: string,
+    enabled: boolean
+  ): Promise<{ status: string; model?: LocalInstalledModel; code?: string; message?: string }> {
+    const res = await fetch(`/api/admin/local-models/models/${encodeURIComponent(id)}/enabled`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    return (await res.json().catch(() => ({ status: 'error', message: `HTTP ${res.status}` }))) as {
+      status: string;
+      model?: LocalInstalledModel;
+      code?: string;
+      message?: string;
+    };
+  },
 
   /** Set (or clear, with '') the operator name of one model (ADR-0038 §7).
    *  The answer carries the new gateway id plus every config spot still
@@ -6172,7 +6486,14 @@ export const api = {
   async getLocalMonitor(): Promise<LocalMonitorResponse> {
     const res = await fetch('/api/admin/local-models/monitor');
     const body = await res.json().catch(() => null);
-    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    // Carry the STATUS too: Fastify's 404 body says "Route GET:… not found" and
+    // never the number, so the page's older-gateway detection needs the field.
+    if (!res.ok) {
+      throw Object.assign(
+        new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`),
+        { status: res.status }
+      );
+    }
     return body as LocalMonitorResponse;
   },
 
@@ -6187,6 +6508,46 @@ export const api = {
     const body = await res.json().catch(() => null);
     if (!res.ok) return { status: 'error', code: (body as { code?: string } | null)?.code, message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
     return body as { status: string; run?: LocalRun };
+  },
+
+  /** Start "tune this model": a few measured candidate launches, the fastest
+   *  kept and saved. Poll `getLocalTune` until `state` leaves `running`. */
+  async startLocalTune(opts: { modelId: string; engine: string; headroom?: boolean }): Promise<{ status: string; job?: LocalTuneJob; code?: string; message?: string }> {
+    const res = await fetch('/api/admin/local-models/tunes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { status: 'error', code: (body as { code?: string } | null)?.code, message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
+    }
+    return body as { status: string; job: LocalTuneJob };
+  },
+
+  async getLocalTune(id: string): Promise<{ status: string; job?: LocalTuneJob; message?: string }> {
+    const res = await fetch(`/api/admin/local-models/tunes/${encodeURIComponent(id)}`);
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return { status: 'error', message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
+    return body as { status: string; job: LocalTuneJob };
+  },
+
+  async cancelLocalTune(id: string): Promise<{ status: string; message?: string }> {
+    const res = await fetch(`/api/admin/local-models/tunes/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return { status: 'error', message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
+    return body as { status: string };
+  },
+
+  /** One fixed-prompt speed reading of a running model (the engine's own
+   *  token count over wall time, not the plan's estimate). */
+  async benchmarkLocalRun(id: string): Promise<{ status: string; result?: { tokens: number; ms: number; tokPerSec: number }; code?: string; message?: string }> {
+    const res = await fetch(`/api/admin/local-models/runs/${encodeURIComponent(id)}/benchmark`, { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { status: 'error', code: (body as { code?: string } | null)?.code, message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
+    }
+    return body as { status: string; result: { tokens: number; ms: number; tokPerSec: number } };
   },
 
   async stopLocalRun(id: string): Promise<{ status: string; message?: string }> {

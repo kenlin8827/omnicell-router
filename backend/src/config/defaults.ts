@@ -301,6 +301,30 @@ export const LOCAL_RUN_READY_TIMEOUT_MS = 10 * 60 * 1000;
 export const LOCAL_RUN_MAX_RESTARTS = 3;
 export const LOCAL_RUN_RESTART_WINDOW_MS = 5 * 60 * 1000;
 
+/** How often the console's runs poll may re-probe a row the boot sweep closed
+ *  as `gateway-restarted` (its engine may still be loading; see the readopt
+ *  window in backend/src/local/runner.ts). */
+export const LOCAL_RUN_READOPT_INTERVAL_MS = 30_000;
+
+/**
+ * Ended local runs whose transcript (resident ring + `run-logs/<id>.json`
+ * snapshot) is retained. A ring is bounded at 500 lines × 2000 chars, so this
+ * caps the transcript side at a few MB of heap / tens of MB on disk however
+ * many times engines are launched; the run RECORD is not counted (tiny, and
+ * it is the console's history, cleared explicitly by prune / delete).
+ */
+export const LOCAL_RUN_LOG_KEEP_RUNS = 30;
+
+/**
+ * The context a launch resolves to when the model's header declares no trained
+ * ceiling AND the engine owns ctx (so the gateway's ladder never runs). Every
+ * engine-owned resolver (`StrataProfile.maxContext` default, the runner's
+ * fallback, the plan preview's, the tuner's) reads THIS one value — four copies
+ * of `32768` is exactly the drift twin AGENTS.md forbids, and the console's ctx
+ * picker would climb past a ceiling no launch honours.
+ */
+export const LOCAL_DEFAULT_CTX = 32768;
+
 /** Headroom call timeout when `compression.headroom.timeoutMs` is unset. */
 export const DEFAULT_HEADROOM_TIMEOUT_MS = 3000;
 

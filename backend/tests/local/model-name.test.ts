@@ -11,6 +11,7 @@ import {
   MODEL_NAME_RE,
   modelsRoot,
   readInstalledModels,
+  refreshDraftMatches,
   setModelName,
 } from '../../src/local/model-store.js';
 
@@ -116,5 +117,50 @@ describe('setModelName', () => {
     const result = setModelName('local-import/ghost.gguf', 'ghost');
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe('model-missing');
+  });
+});
+
+describe('a re-scan keeps the draft choice the operator made', () => {
+  // `refreshDraftMatches` runs on every download/import and on Detect. It used
+  // to prune any `specType` that was not in the on-disk match list — which is
+  // NOT the same set the picker offers. A draft GGUF kept outside the models
+  // root (a shared drafts folder, a hand-typed path) therefore lost its choice
+  // on the next unrelated download, and the launch silently stopped drafting.
+  const CHOICE_ID = 'local-import/choice.gguf';
+
+  beforeAll(() => {
+    const dir = modelsRoot();
+    fs.writeFileSync(path.join(dir, 'choice.gguf'), '');
+    const state = readInstalledModels();
+    state[CHOICE_ID] = {
+      id: CHOICE_ID,
+      repo: 'local-import',
+      filename: 'choice.gguf',
+      filePath: path.join(dir, 'choice.gguf'),
+      size: 0,
+      downloadedAt: Date.now(),
+      profiles: { llamacpp: { specType: 'draft-eagle3', draftModel: 'D:/drafts/eagle.gguf' } },
+      draftMatch: { at: 1, choices: { llamacpp: [], strata: [] }, files: {} },
+    } as never;
+    fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+  });
+
+  test('the outside-the-tree drafter survives', () => {
+    const rows = refreshDraftMatches();
+    const row = rows.find((r) => r.id === CHOICE_ID);
+    const llama = row?.profiles?.llamacpp as { specType?: string; draftModel?: string } | undefined;
+    expect(llama?.specType).toBe('draft-eagle3');
+    expect(llama?.draftModel).toBe('D:/drafts/eagle.gguf');
+    // And it is on DISK, not just in the returned snapshot.
+    const stored = readInstalledModels()[CHOICE_ID]?.profiles?.llamacpp as { specType?: string } | undefined;
+    expect(stored?.specType).toBe('draft-eagle3');
+  });
+
+  test('a type that needs a file and has none is still dropped', () => {
+    const state = readInstalledModels();
+    (state[CHOICE_ID].profiles as Record<string, unknown>).llamacpp = { specType: 'draft-dflash2' };
+    fs.writeFileSync(path.join(modelsRoot(), 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+    const row = refreshDraftMatches().find((r) => r.id === CHOICE_ID);
+    expect((row?.profiles?.llamacpp as { specType?: string } | undefined)?.specType).toBeUndefined();
   });
 });

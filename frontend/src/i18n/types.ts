@@ -3785,6 +3785,7 @@ hiddenBadge: string;
     stageResolve: string;
     latestRelease: string;
     targetUnavailable: string;
+    targetNeeds: string;
     errAssetMissing: string;
     errVersionMissing: string;
     errReleaseLookup: string;
@@ -3813,6 +3814,35 @@ hiddenBadge: string;
     /** Shown (with a spinner) while a market search is in flight. */
     searching: string;
     marketEmpty: string;
+    /** The engine's own catalog tab, labelled with the engine's own name. */
+    tabOfficial: string;
+    catalogHint: string;
+    /** Shown (with a spinner) inside the catalog tab while its table loads. */
+    catalogLoading: string;
+    catalogNoEngine: string;
+    catalogLayoutPack: string;
+    catalogPreparing: string;
+    catalogPrepareManual: string;
+    catalogInstalled: string;
+    catalogReinstall: string;
+    catalogLayoutInplace: string;
+    catalogLayoutReady: string;
+    catalogGateEngineOld: string;
+    catalogGateNeedsNvidia: string;
+    catalogGateRequirement: string;
+    catalogRam: string;
+    catalogRamHint: string;
+    catalogVariants: string;
+    catalogVariantsOne: string;
+    catalogSizeHint: string;
+    catalogDetails: string;
+    catalogDetailsHint: string;
+    catalogVram: string;
+    catalogVramHint: string;
+    catalogFitFits: string;
+    catalogFitTight: string;
+    catalogFitSpills: string;
+    catalogMinEngine: string;
     downloadsLabel: string;
     likesLabel: string;
     filesTitle: string;
@@ -3829,7 +3859,7 @@ hiddenBadge: string;
     detailBack: string;
     /** Title fallback for a GGUF file with no parseable quant tag. */
     quantOther: string;
-    /** Badge on a collapsed split-weight entry (`{{n}}` = shard count). */
+    /** Badge on a collapsed split-weight entry (`{n}` = shard count). */
     shardBadge: string;
     /** Detail-view filter input placeholder. */
     filterVersions: string;
@@ -3861,7 +3891,27 @@ hiddenBadge: string;
     modelNameFailed: string;
     /** The rename landed but config spots still reference the OLD gateway id. */
     modelNameRefsWarning: string;
+    /** Status filter chips on the installed-models list (enable/disable). */
+    statusAll: string;
+    statusEnabled: string;
+    statusDisabled: string;
+    /** Per-row enable/disable switch labels and actions. */
+    modelEnable: string;
+    modelDisable: string;
+    modelEnableAction: string;
+    modelDisableAction: string;
+    /** Pack button label (the model's engine still needs its build). */
+    modelPackAction: string;
+    modelDisabledHint: string;
+    modelDisabledToast: string;
+    modelEnabledToast: string;
+    modelToggleFailed: string;
     installedTitle: string;
+    /** Drafters the installed-models row shows for one file. */
+    installedDrafts: string;
+    installedDraftsNone: string;
+    installedDraftsEmpty: string;
+    installedDraftsDone: string;
     installedNone: string;
     /** Filter box on the installed-models list. */
     installedSearchPlaceholder: string;
@@ -3880,6 +3930,15 @@ hiddenBadge: string;
     /** Settings page (mirror / token / storage dir). */
     settingsTitle: string;
     settingsSubtitle: string;
+    /** DFlash2 drafter fetch on the Strata engine card (ADR-0039 §13). */
+    drafterTitle: string;
+    drafterHint: string;
+    drafterReady: string;
+    drafterMissing: string;
+    drafterFetch: string;
+    drafterFetching: string;
+    drafterCancel: string;
+    drafterNoRuntime: string;
     settingsSave: string;
     savedToast: string;
     mirrorLabel: string;
@@ -3955,7 +4014,20 @@ hiddenBadge: string;
     runSpec: string;
     runSpecAuto: string;
     runSpecOff: string;
+    /** Re-pair this model with the drafters currently on disk. */
+    runSpecDetect: string;
     runSpecHint: string;
+    /** llama.cpp's draft list (`--spec-type`), not Strata's four modes. */
+    runSpecLlamaHint: string;
+    runSpecDraftSimple: string;
+    runSpecNgramSimple: string;
+    runSpecNgramCache: string;
+    runSpecNgramMapK: string;
+    runSpecNgramMapK4v: string;
+    runSpecNgramMod: string;
+    /** Path of the GGUF a llama.cpp `draft-*` type reads. */
+    runDraftModel: string;
+    runDraftModelHint: string;
     /** Vision-leg switch (engines whose `accepts.vision` is true). */
     runVision: string;
     runVisionLabel: string;
@@ -3987,6 +4059,21 @@ hiddenBadge: string;
     runKvQ8Hint: string;
     runAutoRestart: string;
     runEstSpeed: string;
+    /** One fixed-prompt speed reading of the running model. */
+    runBenchmark: string;
+    runBenchmarkDone: string;
+    /** "Tune this model": measured candidate launches, fastest kept. */
+    runTune: string;
+    runTuneHint: string;
+    /** The one-line cost note under the button (before it runs). */
+    runTuneShort: string;
+    /** Shown next to the winning reading after a tune. */
+    runTuneSaved: string;
+    runTuneProgress: string;
+    runTuneDone: string;
+    runTuneNotSaved: string;
+    runTuneMeasuredNote: string;
+    runTuneCancelled: string;
     runFirstLoad: string;
     runFirstLoadValue: string;
     runStart: string;
@@ -4028,6 +4115,8 @@ hiddenBadge: string;
     packDone: string;
     runLogs: string;
     runLogsEmpty: string;
+    /** Enlarge the run or build log preview into a readable dialog. */
+    runLogsExpand: string;
     /** Live runs (ready or starting) listed above the picker. */
     runLiveModels: string;
     /** Title on a live-run name: select that model in the picker below. */
@@ -4046,10 +4135,9 @@ hiddenBadge: string;
     runDeclaredNoVision: string;
     strataProfileSave: string;
     strataProfileIntro: string;
+    llamacppProfileIntro: string;
     strataWorkspace: string;
     strataWorkspaceHint: string;
-    strataMtp: string;
-    strataMtpHint: string;
     strataMmproj: string;
     strataMmprojHint: string;
     strataKv: string;
@@ -4158,13 +4246,49 @@ hiddenBadge: string;
     restarts: string;
     /** Shown on a live run that has served nothing yet. */
     noTraffic: string;
+    /** Summary strip: total decode speed across live runs. */
+    aggregate: string;
+    aggregateHint: string;
     /** The gateway's listen port (summary chip). */
     gatewayPort: string;
     gatewayPortHint: string;
     /** Where clients should point ({port} = the gateway port). */
     clientHint: string;
+    /** Title of the ready-run port link (the engine page on this machine). */
+    openEngine: string;
     /** Counters are process-local — states the window. */
     windowHint: string;
+    /** Host card title. Says "gateway host" so a remote viewer never reads it
+     *  as the browser's own machine. */
+    hostTitle: string;
+    /** Age of the host reading ({age} = a formatted duration). */
+    hostSampled: string;
+    /** Shown before the first reading lands. */
+    hostSampling: string;
+    hostRam: string;
+    hostCpu: string;
+    hostVram: string;
+    hostGpu: string;
+    /** Logical cores busy / total ({busy} and {total} interpolated). */
+    hostCores: string;
+    /** No discrete GPU answered the probe. */
+    hostNoGpu: string;
+    /** GPU utilisation unit ("51% util"). */
+    hostUtil: string;
+    /** Legend entry for VRAM held by processes outside the gateway. */
+    hostOther: string;
+    /** Shown in Details when the driver reports no per-process VRAM. */
+    hostNoAttribution: string;
+    /** Expand the compact host row into gauges. */
+    hostDetails: string;
+    hostHide: string;
+    /** Threshold explanation ({name} run, {size} a formatted VRAM figure). */
+    hostPressureVram: string;
+    /** Same, when no gateway run holds the VRAM ({used} / {total}). */
+    hostPressureVramGeneric: string;
+    /** Threshold explanation ({used} / {total} interpolated). */
+    hostPressureRam: string;
+    hostPressureCpu: string;
     /** Empty board. */
     empty: string;
     /** Gateway predates the monitor route. */

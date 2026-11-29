@@ -63,7 +63,6 @@ interface PendingMark {
   /** Set on the first settle — a mark releases its gauge exactly once. */
   released?: boolean;
 }
-
 const stats = new Map<string, LocalRunStats>();
 /** In-flight marks per run — a run can serve several requests at once. */
 const pending = new Map<string, PendingMark[]>();
@@ -144,6 +143,20 @@ function release(runId: string, mark: PendingMark): void {
 }
 
 /**
+ * The run answered 503 `local_run_inactive` before any dial: an operator's
+ * deliberate stop is NOT a failed request (ADR-0040 §2). The in-flight slot is
+ * released without touching `errors`, and the row a never-answering run created
+ * is dropped again — otherwise every attempt against a stopped model inflates
+ * the monitor's error count and the page blames the engine for a state the
+ * operator chose.
+ */
+export function skipRequest(runId: string, mark: PendingMark): void {
+  release(runId, mark);
+  const row = stats.get(runId);
+  if (row && row.inFlight === 0 && row.requests === 0 && row.errors === 0) stats.delete(runId);
+}
+
+/**
  * Record a completed request. `usage` is the canonical usage the provider
  * returned (or the terminal event of a streamed call) — the single source of
  * token facts, so a leg that forgets to expose usage is visibly a zero here
@@ -199,14 +212,24 @@ export function statsFor(runId: string): LocalRunStats {
   return stats.get(runId) ?? blank(runId);
 }
 
-/** Every run's counters (the monitor's merge source). */
+/** Every run's counters (the monitor's merge source). READ ONLY — the map is
+ *  the module's own state; a caller that prunes must use `pruneStats`, so a
+ *  route never mutates state merely by rendering. */
 export function allStats(): Map<string, LocalRunStats> {
   return stats;
 }
 
-/** Ids that currently hold counters (prune sweeps survivors of a record drop). */
-export function statsRunIds(): string[] {
-  return [...stats.keys()];
+/** Drop counters whose run the registry no longer knows (called by the monitor
+ *  and the prune route). Returns how many rows went. */
+export function pruneStats(known: ReadonlySet<string>): number {
+  let dropped = 0;
+  for (const id of [...stats.keys()]) {
+    if (known.has(id)) continue;
+    stats.delete(id);
+    pending.delete(id);
+    dropped += 1;
+  }
+  return dropped;
 }
 
 /** Drop counters for runs that no longer exist (prune follows `runs.json`). */

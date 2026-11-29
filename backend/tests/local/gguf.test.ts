@@ -3,12 +3,14 @@
  * arch, layers, context, MoE geometry and the KV widths all come from it, and
  * the engine badges derive from the arch (ADR-0037 §3).
  */
+import '../helpers/sandbox-home.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { engineSupportFor } from '../../src/local/engines.js';
 import { readGgufMeta, type GgufMeta } from '../../src/local/gguf.js';
+import { listInstalledModels, modelsRoot } from '../../src/local/model-store.js';
 import { buildGguf, type GgufKv } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace } from './strata-fixture.js';
 
@@ -78,12 +80,49 @@ describe('readGgufMeta', () => {
     expect(meta.layers).toBe(48);
   });
 
+  test('a `nextn` metadata key marks the file as carrying MTP heads', () => {
+    // The MTP drafter (`--spec-type draft-mtp`) reads heads INSIDE the main
+    // file, so the only evidence is a metadata key naming them. Pinned through
+    // the real header reader: a hand-built `GgufMeta` would not catch a broken
+    // key pattern.
+    const withHeads = readGgufMeta(writeGguf('nextn.gguf', [
+      ...QWEN3MOE_KVS,
+      { key: 'qwen3moe.nextn_predict_layers', type: 'uint32', value: 2 },
+    ]));
+    expect(withHeads.ok).toBe(true);
+    expect(withHeads.hasNextn).toBe(true);
+    // A file whose header never names them does not claim a drafter.
+    const plain = readGgufMeta(writeGguf('no-nextn.gguf', QWEN3MOE_KVS));
+    expect(plain.ok).toBe(true);
+    expect(plain.hasNextn).toBeUndefined();
+  });
+
   test('a non-GGUF file is rejected with not-gguf', () => {
     const file = path.join(tmp, 'weights.safetensors');
     fs.writeFileSync(file, Buffer.from('not a gguf at all'));
     const meta = readGgufMeta(file);
     expect(meta.ok).toBe(false);
     expect(meta.reason).toBe('not-gguf');
+  });
+
+  test('an array that declares more elements than the file holds is truncated, not allocated', () => {
+    // `skipArray` is the guard that keeps a hostile/broken header from making
+    // the reader allocate a declared-but-absent payload. A count far past EOF
+    // must fail the parse, never throw and never loop.
+    const file = path.join(tmp, 'lie.gguf');
+    const head = buildGguf([
+      ...QWEN3MOE_KVS,
+      { key: 'qwen3moe.some_list', type: 'array-uint32', value: [1, 2, 3] },
+    ]);
+    // Patch the declared element count (right after the type u32) to 4,000,000.
+    const marker = Buffer.from('qwen3moe.some_list');
+    const at = head.indexOf(marker);
+    const countAt = at + marker.length + 4 /* type */ + 4 /* elem type */;
+    head.writeBigUInt64LE(4_000_000n, countAt);
+    fs.writeFileSync(file, head);
+    const meta = readGgufMeta(file);
+    expect(meta.ok).toBe(false);
+    expect(meta.reason).toBe('truncated');
   });
 
   test('a truncated header is rejected, never throws', () => {
@@ -174,5 +213,44 @@ describe('engineSupportFor', () => {
     const support = engineSupportFor('model.safetensors', null);
     expect(support.runnable).toEqual([]);
     expect(support.moe).toBe(false);
+  });
+
+  test('a family refusal cached before the runtime existed is re-derived once the files are there', () => {
+    const ws = makeStrataWorkspace({ withPack: false, slug: 'stale-pack', modelDir: 'StalePack' });
+    strataRoots.push(ws.root);
+    const filePath = writeGguf('stale-moe.gguf', QWEN3MOE_KVS);
+    const id = 'local-import/stale-moe.gguf';
+    const dir = modelsRoot();
+    fs.mkdirSync(dir, { recursive: true });
+    const state = {
+      [id]: {
+        id,
+        repo: 'local-import',
+        filename: 'stale-moe.gguf',
+        filePath,
+        size: 1,
+        downloadedAt: 1,
+        meta: {
+          at: 1,
+          scanVersion: 5,
+          arch: 'qwen3moe',
+          runnable: ['llamacpp'],
+          moe: true,
+          engines: {
+            llamacpp: { serves: true, family: true },
+            strata: {
+              serves: false,
+              family: true,
+              reason: "Strata's run config is generated here, but its inputs are missing: serve/server.py in somewhere.",
+            },
+          },
+        },
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+    const row = listInstalledModels().find((item) => item.id === id);
+    expect(row?.meta?.engines?.strata?.buildable).toBe(true);
+    expect(row?.meta?.engines?.strata?.reason).toContain('built pack');
+    expect(row?.meta?.engines?.strata?.reason).not.toContain('serve/server.py');
   });
 });

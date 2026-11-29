@@ -26,9 +26,8 @@ import type { CallCredential, LLMProvider, UpstreamEventContext } from '../provi
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../ir/types.js';
 import type { ModelRegistration, ProviderConfig } from '../config/types.js';
 import { activeRunFor, servedNameFor, type LocalRun } from './runner.js';
-import { beginRequest, completeRequest, failRequest, markFirstDelta } from './run-stats.js';
-import { launchableEngines } from './engines.js';
-import { listInstalledModels, profileFor, readInstalledModels, type InstalledModel } from './model-store.js';
+import { beginRequest, completeRequest, failRequest, markFirstDelta, skipRequest } from './run-stats.js';
+import { listInstalledModels, readInstalledModels, type InstalledModel } from './model-store.js';
 
 /** The reserved provider id. Core-owned: never in `providers.json`. */
 export const LOCAL_PROVIDER_ID = 'local';
@@ -172,8 +171,18 @@ export class LocalDialProvider implements LLMProvider {
     // `finally` so a throw can never leak an in-flight slot.
     const runId = this.runIdFor(model);
     const mark = beginRequest(runId);
+    let base: string;
     try {
-      const response = await this.innerAt(this.baseline(model)).createCompletion(
+      base = this.baseline(model);
+    } catch (err) {
+      // `local_run_inactive` is an operator state, not a failure: release the
+      // gauge and count NOTHING (ADR-0040 §2). Any other refusal is a real error.
+      if (err instanceof LocalRunInactiveError) skipRequest(runId, mark);
+      else failRequest(runId, mark, err);
+      throw err;
+    }
+    try {
+      const response = await this.innerAt(base).createCompletion(
         request,
         model,
         upstreamEventContext,
@@ -209,7 +218,15 @@ export class LocalDialProvider implements LLMProvider {
     // `finally`.
     const runId = this.runIdFor(model);
     const mark = beginRequest(runId);
-    return this.innerAt(this.baseline(model))
+    let base: string;
+    try {
+      base = this.baseline(model);
+    } catch (err) {
+      if (err instanceof LocalRunInactiveError) skipRequest(runId, mark);
+      else failRequest(runId, mark, err);
+      throw err;
+    }
+    return this.innerAt(base)
       .createStream(request, model, upstreamEventContext, credential)
       .then((inner) => wrapStream(inner, runId, mark))
       .catch((err: unknown) => {
@@ -283,10 +300,17 @@ async function* wrapStream(
  * `pricing: 0` is a DECLARED fact, not ADR-0035's banned fabrication: local
  * inference's marginal cost is genuinely zero, so cost surfaces read a true
  * number instead of "unknown".
+ *
+ * A DISABLED model (`InstalledModel.enabled === false`) registers NOTHING: it
+ * stays a registry row (re-enableable from the installed-models page) but no
+ * client catalog shows it and no request can address it. Ids therefore never
+ * flap in client configs while a model is off — the same promise ADR-0038 §3
+ * already makes for a stopped run.
  */
 export function localModelRegistrations(): ModelRegistration[] {
   const out: ModelRegistration[] = [];
   for (const model of listInstalledModels()) {
+    if (model.enabled === false) continue;
     out.push(registrationFor(model));
   }
   return out;
@@ -302,20 +326,4 @@ function registrationFor(model: InstalledModel): ModelRegistration {
     pricing: { input: 0, output: 0, cacheRead: 0 },
     wire: 'openai-chat',
   };
-}
-
-/** True when the row can be launched at all (any engine) — the console badge
- *  and the registration share this single answer. */
-export function isRunnableLocal(model: InstalledModel): boolean {
-  return (model.meta?.runnable ?? []).length > 0;
-}
-
-/** True when the row declares a complete profile for any profile-taking engine
- *  (ADR-0039 — was Strata-only, now whatever engines the registry ships). */
-export function hasProfile(model: InstalledModel): boolean {
-  for (const engine of launchableEngines()) {
-    if (!engine.runtime?.profile) continue;
-    if (profileFor(model, engine.id) !== undefined) return true;
-  }
-  return false;
 }

@@ -41,6 +41,16 @@ verifies the staged bytes before the model is registered. A mismatch fails the
 transfer and keeps the partial file out of the registry; import of a local file
 is byte-neutral and skips the check (the operator IS the source).
 
+The two metadata reads (`searchHfModels`, `fetchHfModelFiles`) pass through an
+in-memory read-through window in `backend/src/local/hf.ts`: a search answer
+lives 60 s, a repo tree 10 min, keyed by the full request URL (the mirror in
+effect is part of the key) and bounded to 200 entries with least-recently-read
+eviction. The marketplace probes every curated repo on each visit, so without
+the window that is a dozen Hub requests per navigation against an anonymous
+quota. Only successful reads are cached — saving a token, or retrying after a
+429, reaches the Hub on the very next call. The window is process-local:
+restarting the gateway is the fresh-start contract.
+
 ### 2. One engine, many build targets — the state key is `engine:target`
 
 Engine install state is keyed by `engineInstallKey(engineId, target)` and the
@@ -99,6 +109,15 @@ only wasted disk, never a broken install, since the record already points at the
 new build. The sweep runs before the install result is emitted, so the refresh
 that result triggers can never render a row for a version already gone.
 
+The same rule now guards the EXPLICIT uninstall (`DELETE /engines/:id?target=`):
+a build with a run in `starting` / `ready` / `stopping` is refused with
+`409 engine-in-use` instead of being deleted under a process that is still
+serving from it. The test is liveness, not record existence — a stopped or
+failed record cannot be using the build, and refusing it would dead-end the
+operator ("stop the model, click uninstall, still in use"). The upgrade sweep
+stays stricter on purpose: it keeps a merely recorded build, because a crash
+restart may still want it.
+
 ### 3. Model identity is the GGUF header, cached on the registry row
 
 `readGgufMeta` (`backend/src/local/gguf.ts`) scans at most 16 MB of the file
@@ -150,25 +169,62 @@ restart never loses sight of a live server:
 - A run THIS gateway spawned is bound to the gateway's lifetime —
   `stopSpawnedLocalRunsSync` kills it on `process.on('exit')`, the same
   doctrine as `stopSpawnedMihomoSync`.
-- On boot, `restoreLocalRuns` ADOPTS a survivor whose pid still answers its
-  health endpoint (the record keeps serving; its log ring starts empty) and
-  closes every record whose process is gone.
+- On boot, `restoreLocalRuns` ADOPTS a survivor on the strength of its pid plus
+  the command-line identity check (the 2026-11-29 amendment below): a
+  process-level survivor is a running engine, and a boot-time health
+  probe cannot prove it stopped working. The record re-enters `starting`
+  (the readiness poll resumes, the ready-timeout hang guard watches the
+  window, and the log ring replays the snapshot the previous process flushed
+  — lines still waiting on the debounce are gone, and the adopted process
+  contributes no new engine stdout) and closes every record whose process is
+  gone as `gateway-restarted`. The boot probe used to be the adoption gate,
+  and it was the bug: llama-server answers `/health` 503 while loading and
+  Strata's server.py does not bind its port before the engine is `READY`
+  (ADR-0039 §12), so a gateway that died mid-load tombstoned a server that
+  came up minutes later. Rows an OLDER sweep closed too early stay
+  self-healing: the console's runs-list poll re-probes
+  `gateway-restarted` rows whose pid still answers, throttled per id
+  (`LOCAL_RUN_READOPT_INTERVAL_MS` = 30 s), and re-adopts a healthy one
+  (`re-adopted` log line) instead of leaving it one boot away from being
+  ignored forever.
 - `starting` → `ready` migrates on the first healthy poll (`/health`, 503 =
   still loading, `/v1/models` as fallback); a run still loading after
   `LOCAL_RUN_READY_TIMEOUT_MS` (10 min) is killed and marked failed — a wedged
   load is not a server.
 - Crash auto-restart is bounded (`LOCAL_RUN_MAX_RESTARTS` = 3 per
   `LOCAL_RUN_RESTART_WINDOW_MS` = 5 min, the counter resets after stable
-  serving), and only when the run asked for it.
+  serving), and only when the run asked for it. A restart re-arms the readiness
+  window (`startedAt` = now, `readyAt` cleared): the 10-minute load guard
+  measures from the NEW load, or a model that had served for hours before
+  crashing would be killed as "load timed out" the moment it came back.
 
 Ports allocate from `DEFAULT_LOCAL_RUN_PORT` (4800) upward through a
 `net.createServer` probe — never a fixed port, never a random one the console
-cannot predict. Process output lands in a per-run in-memory ring
-(`MIHOMO_LOG_RING_CAPACITY`) the run-log drawer polls; NOTHING is written to
-disk. Launches pass `-lv 4`: recent llama.cpp builds print the device
-enumeration and the per-device memory breakdown only at that verbosity, and
-those lines are how the log drawer proves the layers actually landed on the
-GPU the plan chose.
+cannot predict. Process output lands in a per-run ring
+(`MIHOMO_LOG_RING_CAPACITY`) the run-log drawer polls. The same ring is
+snapshotted to `<ocrHome>/engines/run-logs/<id>.json` — gateway lines flush
+immediately, engine output flushes on a short debounce and every 25 lines —
+so a failed launch still has its transcript after a gateway restart. Prune
+and delete remove the file with the record. The snapshot is the ring, not an
+archive: still 500 lines, still dropped with the run. Launches pass `-lv 4`:
+recent llama.cpp builds print the device enumeration and the per-device
+memory breakdown only at that verbosity, and those lines are how the log
+drawer proves the layers actually landed on the GPU the plan chose.
+
+Retention is automatic, because none of those bounds is about the number of
+RUNS (amended 2026-11-28). A ring is a few hundred KB at worst and a file under
+a megabyte, but both used to live forever: `logs` held one ring per run id ever
+polled, and the snapshot directory grew with every launch. `sweepRunLogs` now
+keeps the newest `LOCAL_RUN_LOG_KEEP_RUNS` (30) ENDED runs plus every serving
+one, and runs at boot, when a run ends, and on prune; the sweep drops the ring
+and the file TOGETHER, and a file whose record is gone is an orphan and goes
+with them. Only files this module mints are candidates — an unexpected name in
+`run-logs/` is never deleted. The run RECORD is not part of the window: it is
+the console's history (a few hundred bytes, cleared explicitly by prune /
+delete), and a transcript that aged out reads as empty rather than as a lie.
+Build jobs carry the same discipline inside their own registry: finished jobs
+beyond `FINISHED_JOBS_KEPT` lose both the job entry and its ring when the next
+job finishes, instead of being hidden by a list filter that never freed them.
 
 ### 6. llama.cpp is the only *unconditional* run target; Strata needs a profile
 
@@ -226,3 +282,29 @@ the moment the numbers must be true.
   computer" card reads (`gpus`, `vramFreeMb`, `ramFreeBytes`), the
   backend-owned `ctxLadder` the ctx picker renders (no frontend twin), and the
   plan's `ramReserveBytes`, so no detail string hardcodes the reserve figure.
+
+Amendment 2026-11-29: **a pid this process did not observe running is not proof of identity.**
+
+A survivor is adopted on its pid, and `stop` kills by pid (`taskkill /F /T` on Windows).
+Both are unsafe against **pid recycling**: the engine died while the gateway was down
+(or its exit went unobserved — a hitched `children` entry), the OS handed that pid to an
+unrelated program, and the record kept pointing at it. Adopting it makes the console
+claim a stranger's process; stopping it takes the stranger's whole tree down.
+
+The rule is one identity check, used everywhere a recorded pid is acted on
+(`pidLooksLikeOurEngine`):
+
+- The command line must name one of our engines (`llama-server` / `strata` /
+  `serve/server.py`). `true` = act, `false` = do not act, `null` (the OS could not
+  answer) = do not act.
+- The ONLY exemption is a child Node still reports as RUNNING (`exitCode == null` and
+  not killed): a live child holds its pid, so no check is needed. The mere presence of a
+  `children` entry proves nothing — that is precisely the stale-handle case.
+- On refusal the record is closed WITHOUT killing and its `pid` is cleared, so no later
+  action can reach a stranger. The boot sweep/log says why (a reused pid, or an
+  unreadable command line).
+- The readopt window applies the same check before re-adopting a `gateway-restarted`
+  row: a healthy dial alone is not identity (a stranger can answer that port).
+
+Pinned by `backend/tests/local/runner.test.ts` ("a RECYCLED pid is not adopted…",
+"stop leaves a recycled pid alone…"), whose fake children now model the exit nobody saw.

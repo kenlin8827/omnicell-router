@@ -21,10 +21,14 @@
  * hf-mirror.com where the hub is not directly reachable).
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, Download, ExternalLink, HardDriveDownload, Loader2, Search, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Download, ExternalLink, HardDriveDownload, Loader2, MemoryStick, Microchip, Search, Sparkles } from 'lucide-react';
 import {
   api,
+  type LocalCatalogGates,
   type LocalDetectResponse,
+  type LocalEngineCatalog,
+  type LocalEngineCatalogFamily,
+  type LocalEngineCatalogModel,
   type LocalHfFileEntry,
   type LocalHfModelSummary,
   type LocalHfSearchResponse,
@@ -37,6 +41,7 @@ import {
   subscribeTransfers,
 } from '../lib/transferStore';
 import { InfoTip } from '../components/InfoTip';
+import { fmtGiB } from '../lib/format';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { SearchInput } from '../components/SearchInput';
@@ -46,15 +51,25 @@ import { Combobox, type ComboboxOption } from '../components/Combobox';
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
 const fmtSize = (bytes: number): string => {
-  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(1)} GB`;
+  if (bytes >= 1_073_741_824) return fmtGiB(bytes);
   return `${(bytes / 1_048_576).toFixed(0)} MB`;
 };
+
+/**
+ * The file a catalog row anchors at. The catalog reader resolves it once
+ * (`model.anchor`) so the install route and this console register and display
+ * the same transfer; the fallback only covers an older backend answer.
+ */
+const catalogAnchor = (model: LocalEngineCatalogModel) =>
+  model.files.find((file) => file.path === model.anchor) ?? model.files.find((file) => file.role === 'dense') ?? model.files[0];
 
 type CatKey = 'chat' | 'code' | 'vision' | 'reasoning';
 
 /**
- * Curated front-page picks — every repo is probed live for its GGUF tree, so
- * the list stays honest when upstream reuploads. One line of zh/en copy each;
+ * Curated front-page picks — every repo is probed for its GGUF tree, so the
+ * list stays honest when upstream reuploads. The gateway holds each tree read
+ * in a short window (`backend/src/local/hf.ts`), so a revisit re-renders from
+ * that cache instead of re-asking the Hub. One line of zh/en copy each;
  * other locales fall back to en (same policy as the yaml comment panel).
  */
 interface CuratedRepo {
@@ -75,22 +90,11 @@ const CAT_TAG: Record<CatKey, string> = {
   reasoning: 'var(--accent-violet)',
 };
 
-/** Tinted pill tag (bg/border derive from the text color via color-mix). */
+/** Category tag — a plain `.badge` outline whose hue comes from `--badge-tone`.
+ *  Badges here are outline-only by house rule (see `.badge-*` in index.css):
+ *  a tinted block reads as a noise patch on the row surface. */
 const CatTag: React.FC<{ fg: string; label: string }> = ({ fg, label }) => (
-  <span
-    style={{
-      display: 'inline-flex',
-      alignItems: 'center',
-      padding: '1px 8px',
-      borderRadius: 999,
-      fontSize: 'var(--text-2xs)',
-      fontWeight: 600,
-      lineHeight: '1.6',
-      color: fg,
-      background: `color-mix(in srgb, ${fg} 12%, transparent)`,
-      border: `1px solid color-mix(in srgb, ${fg} 30%, transparent)`,
-    }}
-  >
+  <span className="badge badge-tone" style={{ '--badge-tone': fg } as React.CSSProperties}>
     {label}
   </span>
 );
@@ -143,7 +147,23 @@ const activeFraction = (repo: string): number | undefined => {
   return total > 0 && active > 0 && active < total ? active / total : undefined;
 };
 
-type TabId = 'recommended' | 'search';
+type TabId = 'recommended' | 'official' | 'search';
+
+/**
+ * A metric micro-badge: icon + value, with the label in the tooltip. Three of
+ * them (download / RAM / VRAM) column-align by position, so the icons carry the
+ * meaning and the row stays one line tall.
+ */
+const MetricBadge: React.FC<{ icon: React.ReactNode; label: string; title?: string; tone?: 'warn' }> = ({ icon, label, title, tone }) => (
+  <span
+    className={tone === 'warn' ? 'badge badge-warning' : 'badge'}
+    title={title}
+    style={{ fontSize: 'var(--text-xs)', display: 'inline-flex', alignItems: 'center', gap: 4, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
+  >
+    {icon}
+    {label}
+  </span>
+);
 
 /** "Fits my machine" pill — Chip with a disabled posture (`.chip` has no disabled
  *  state; without a VRAM reading the filter cannot be evaluated, so it renders
@@ -164,6 +184,34 @@ const FitChip: React.FC<{ pressed: boolean; disabled: boolean; onToggle: () => v
  * transfer look orphaned.
  */
 let place: { tab: TabId; detailRepo: string | null } = { tab: 'recommended', detailRepo: null };
+
+/**
+ * The machine probe, the engine that ships a catalog and that catalog's table,
+ * remembered at module scope like `place`. The probe shells out to vendor CLIs
+ * (seconds) and the catalog read EXECUTES the engine's bundle (cached in the
+ * gateway by the bundle's signature, but only once something asks). Held here,
+ * a route switch back paints the tab bar, the table and the fit badges on the
+ * first frame; the mount still revalidates in the background, so a reinstalled
+ * engine or a memory upgrade lands without a reload.
+ */
+interface CatalogMemory {
+  detect: LocalDetectResponse | null;
+  engine: { id: string; name: string } | null;
+  /** `/engines` answered at least once: "no catalog engine" is a FACT then,
+   *  not "not asked yet" — the remembered-tab reset depends on the difference. */
+  answered: boolean;
+  /** An engine was named but its table has not landed yet (the operator left
+   *  the page mid-read). Remembered so the revisit shows the spinner, not the
+   *  "this engine ships no catalog" answer it has not earned. */
+  pending: boolean;
+  catalog: LocalEngineCatalog | null;
+  gates: LocalCatalogGates;
+  error: string | null;
+}
+let catalogMemory: CatalogMemory | null = null;
+const rememberCatalog = (patch: Partial<CatalogMemory>): void => {
+  catalogMemory = { detect: null, engine: null, answered: false, pending: false, catalog: null, gates: {}, error: null, ...catalogMemory, ...patch };
+};
 
 export const ModelMarketPage: React.FC = () => {
   const { t, lang } = useI18n();
@@ -194,7 +242,29 @@ export const ModelMarketPage: React.FC = () => {
   /** Version-filter text inside the detail view. */
   const [fileFilter, setFileFilter] = useState('');
   /** Detection runs once on mount, silently: it feeds fit hints + speed estimates. */
-  const [detect, setDetect] = useState<LocalDetectResponse | null>(null);
+  const [detect, setDetect] = useState<LocalDetectResponse | null>(catalogMemory?.detect ?? null);
+  /** The engine whose OWN catalog this console can offer (ADR-0039 §5). The
+   *  market names no engine: it shows the tab when `/engines` reports one, and
+   *  labels it with the engine's own name. */
+  const [catalogEngine, setCatalogEngine] = useState<{ id: string; name: string } | null>(catalogMemory?.engine ?? null);
+  const [catalog, setCatalog] = useState<LocalEngineCatalog | null>(catalogMemory?.catalog ?? null);
+  /** Entries the gateway has already resolved as unrunnable on THIS machine
+   *  (the catalog's own `minEngine` / `requires` checked against the host), so
+   *  a 129 GB download never starts for an engine that will refuse at launch. */
+  const [catalogGates, setCatalogGates] = useState<LocalCatalogGates>(catalogMemory?.gates ?? {});
+  /** Starts true only until `/engines` has answered once (or while a remembered
+   *  read is still owed): the "no engine here" reset below must not fire before
+   *  that answer, or a remembered official-tab visit bounces back. */
+  const [catalogLoading, setCatalogLoading] = useState(!catalogMemory?.answered || catalogMemory?.pending === true);
+  const [catalogError, setCatalogError] = useState<string | null>(catalogMemory?.error ?? null);
+  /** Which catalog families are expanded — independently (several may be open;
+   *  see `toggleFamily`). All collapsed by default: the family list is the
+   *  table of contents, and every state reset returns to it. */
+  const [openFamilies, setOpenFamilies] = useState<Record<string, boolean>>({});
+  /** Per-size copy and provenance, off by default — an expanded family is a
+   *  comparison table, not a document. The detail lines stay one click away
+   *  (`localModels.catalogDetails`) and always in the row tooltip. */
+  const [showCatalogDetails, setShowCatalogDetails] = useState(false);
 
   // Live transfer view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels a download nor loses its progress bar.
@@ -249,17 +319,104 @@ export const ModelMarketPage: React.FC = () => {
 
   const runDetect = useCallback(async () => {
     try {
-      setDetect(await api.detectLocalDependencies());
+      const answer = await api.detectLocalDependencies();
+      setDetect(answer);
+      rememberCatalog({ detect: answer });
+      return answer;
     } catch {
       // Fit hints are optional; a failed probe just hides the badges.
+      return null;
+    }
+  }, []);
+
+  /** WHICH engine ships a catalog — a registry read with no host probing, so
+   *  the tab can render from this answer alone while its table is still
+   *  loading. Returns the engine id, or null when this build offers none. */
+  const resolveCatalogEngine = useCallback(async (): Promise<string | null> => {
+    setCatalogError(null);
+    try {
+      const engines = await api.getLocalEngines();
+      const withCatalog = engines.engines.find((engine) => engine.runtime?.catalog === true);
+      if (!withCatalog) {
+        setCatalogEngine(null);
+        setCatalog(null);
+        setCatalogLoading(false);
+        rememberCatalog({ engine: null, answered: true, pending: false, catalog: null, gates: {}, error: null });
+        return null;
+      }
+      const engine = { id: withCatalog.id, name: withCatalog.name };
+      setCatalogEngine(engine);
+      // A DIFFERENT engine's remembered table is not this engine's answer: drop
+      // it (and say a read is owed) rather than render the wrong families.
+      const sameEngine = catalogMemory?.engine?.id === engine.id;
+      if (!sameEngine) {
+        setCatalog(null);
+        setCatalogGates({});
+      }
+      rememberCatalog(sameEngine
+        ? { engine, answered: true, pending: false }
+        : { engine, answered: true, pending: true, catalog: null, gates: {}, error: null });
+      return withCatalog.id;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setCatalogEngine(null);
+      setCatalog(null);
+      setCatalogGates({});
+      setCatalogError(message);
+      setCatalogLoading(false);
+      rememberCatalog({ engine: null, answered: true, pending: false, catalog: null, gates: {}, error: message });
+      return null;
+    }
+  }, []);
+
+  /** The engine's own catalog table. The detected RAM/VRAM ride along so the
+   *  ENGINE can project its own VRAM use and fit verdict for this host. */
+  const loadCatalog = useCallback(async (engineId: string, report?: LocalDetectResponse['report'] | null) => {
+    setCatalogLoading(true);
+    rememberCatalog({ pending: true });
+    try {
+      const answer = await api.getLocalEngineCatalog(engineId, {
+        ...(report?.ramMb ? { ramGb: report.ramMb / 1024 } : {}),
+        ...(report?.vramMb ? { vramGb: report.vramMb / 1024 } : {}),
+      });
+      const message = answer.catalog ? null : answer.message ?? null;
+      setCatalog(answer.catalog);
+      setCatalogGates(answer.gates ?? {});
+      if (!answer.catalog) setCatalogError(message);
+      rememberCatalog({ catalog: answer.catalog, gates: answer.gates ?? {}, error: message });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setCatalog(null);
+      setCatalogGates({});
+      setCatalogError(message);
+      rememberCatalog({ catalog: null, gates: {}, error: message });
+    } finally {
+      setCatalogLoading(false);
+      rememberCatalog({ pending: false });
     }
   }, []);
 
   useEffect(() => {
-    void runDetect();
-    void runSearch('');
+    // The engine registry answers in-process, the host probe runs vendor CLIs:
+    // they are independent reads, so they fly together. Waiting for the probe
+    // first kept the catalog TAB out of the tab bar for seconds. With a
+    // remembered answer the render is already complete, so this pass is pure
+    // revalidation — it replaces what the server no longer says (a reinstalled
+    // bundle, a different engine) and nothing else.
+    void (async () => {
+      const [answer, engineId] = await Promise.all([runDetect(), resolveCatalogEngine()]);
+      void runSearch('');
+      if (engineId) await loadCatalog(engineId, answer?.report);
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A catalog tab from a previous visit (module-scoped `place`) must not strand
+  // the operator on a tab this build no longer offers.
+  useEffect(() => {
+    if (tab === 'official' && !catalogLoading && !catalogEngine) setTab('recommended');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, catalogLoading, catalogEngine]);
 
   // Recommended tab: probe every curated repo up-front so each card shows its
   // quant dropdown immediately.
@@ -320,26 +477,90 @@ export const ModelMarketPage: React.FC = () => {
       onOk: (result: LocalModelDownloadResult) => {
         if (result.status === 'ok') toast.success(t('localModels.modelDownloadDone'));
         else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
-        else toast.error(result.error || t('localModels.modelDownloadFailed'));
+        else toast.error(result.error || result.message || t('localModels.modelDownloadFailed'));
       },
       onCancelled: () => toast.info(t('localModels.installCancelled')),
       onError: (message) => toast.error(message),
     });
   };
 
+  /** Install one model from the engine's own catalog (its pinned files at its
+   *  pinned commit). Leg `model:<repo>/<shard 1>` — the same strip, the same
+   *  cancel path, the same resumable staged bytes as a Hub download. */
+  const downloadCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel) => {
+    if (!catalogEngine) return;
+    const anchor = catalogAnchor(model);
+    const leg: `model:${string}` = `model:${model.repo}/${anchor.path}`;
+    void startTransfer(leg, {
+      initial: { stage: 'download', asset: anchor.path, downloaded: 0, total: model.downloadBytes, assetIndex: 1, assetTotal: model.files.length },
+      request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, { signal, onEvent }),
+      onOk: (result: LocalModelDownloadResult) => {
+        if (result.status === 'ok') {
+          toast.success(t('localModels.modelDownloadDone'));
+          // "Downloaded" is not "runnable": the prepare step runs on its own now.
+          // Say so, and say what to do when it could NOT start — the Pack button
+          // on the installed row is the retry, and a long pack that dies halfway
+          // is retried from there too.
+          if (result.prepare?.status === 'started') toast.info(t('localModels.catalogPreparing'));
+          else if (result.prepare?.status === 'refused') toast.info(t('localModels.catalogPrepareManual'));
+          // Flip the row now; the tab's poll keeps it current from here.
+          void syncRowStates();
+        } else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
+        else toast.error(result.error || result.message || t('localModels.modelDownloadFailed'));
+      },
+      onCancelled: () => toast.info(t('localModels.installCancelled')),
+      onError: (message) => toast.error(message),
+    });
+  };
+
+  /**
+   * Per-row install state, keyed by the registry id the download registers
+   * (`<repo>/<shard 1>`). "Downloaded" is not "runnable", so the row has three
+   * states and the market must show all of them: while `preparing` the download
+   * button would invite a second click that does nothing useful, and once
+   * `installed` an unqualified "Download" reads as "this never took".
+   */
+  const [rowStates, setRowStates] = useState<Record<string, 'installed' | 'preparing'>>({});
+
+  const syncRowStates = useCallback(async () => {
+    try {
+      const [models, builds] = await Promise.all([api.getLocalModels(), api.listLocalBuilds()]);
+      const next: Record<string, 'installed' | 'preparing'> = {};
+      for (const row of models.models) next[row.id] = 'installed';
+      // A LIVE build wins: the model is on disk, but its launch input is not
+      // finished, and that is the state the operator must not click past.
+      for (const job of builds.jobs) {
+        if (job.status === 'building') next[job.modelId] = 'preparing';
+      }
+      setRowStates(next);
+    } catch {
+      // The badge is advisory; a failed poll keeps the last known state.
+    }
+  }, []);
+
+  // Poll while the catalog tab is on screen. The badge must flip BOTH ways by
+  // itself — `installed` the moment the download lands, `preparing` while a build
+  // runs (which may have been started from the installed page or by the
+  // auto-prepare), and back to `installed` when it finishes or fails. Two local
+  // admin GETs every few seconds is cheaper than a stale badge that tells the
+  // operator a finished model is still busy (or that a busy one is ready).
+  useEffect(() => {
+    if (tab !== 'official') return;
+    void syncRowStates();
+    const timer = setInterval(() => void syncRowStates(), 3000);
+    return () => clearInterval(timer);
+  }, [tab, syncRowStates]);
+
   /** Download / progress column — shared by every row shape. */
-  const renderDownloadCell = (repo: string, file: LocalHfFileEntry) => {
-    const leg: `model:${string}` = `model:${repo}/${file.path}`;
+  /** The progress readout for a leg, or null when nothing is running. Split out
+   *  because a row's ACTION column has to branch on "is a transfer live here"
+   *  BEFORE its installed/preparing state: a re-download from an installed row
+   *  must show its progress, and an `installed` badge that swallows it makes the
+   *  click look like it did nothing. */
+  const renderTransferProgress = (leg: `model:${string}`): React.ReactNode | null => {
     const entry = transfers[leg];
     const run = entry?.phase === 'active' ? entry.run : undefined;
-    if (!run) {
-      return (
-        <button className="btn btn-sm btn-primary" style={{ minWidth: 92, justifyContent: 'center' }} onClick={() => downloadModel(repo, file)}>
-          <Download size={13} />
-          <span>{t('localModels.modelDownload')}</span>
-        </button>
-      );
-    }
+    if (!run) return null;
     const pct = run.total > 0 ? Math.min(100, Math.floor((run.downloaded / run.total) * 100)) : 0;
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 120 }}>
@@ -355,6 +576,16 @@ export const ModelMarketPage: React.FC = () => {
       </div>
     );
   };
+
+  const renderTransferCell = (leg: `model:${string}`, onStart: () => void) => renderTransferProgress(leg) ?? (
+    <button className="btn btn-sm btn-primary" style={{ minWidth: 92, justifyContent: 'center' }} onClick={onStart}>
+      <Download size={13} />
+      <span>{t('localModels.modelDownload')}</span>
+    </button>
+  );
+
+  const renderDownloadCell = (repo: string, file: LocalHfFileEntry) =>
+    renderTransferCell(`model:${repo}/${file.path}`, () => downloadModel(repo, file));
 
   /** Speed column: fit/speed badge + estimate bar + `~N tok/s` readout. */
   const renderSpeedCell = (repo: string, file: LocalHfFileEntry) => {
@@ -502,6 +733,247 @@ export const ModelMarketPage: React.FC = () => {
         {!anyVisible && !tabLoading && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
         )}
+      </>
+    );
+  };
+
+  /**
+   * Families expand INDEPENDENTLY (several may be open). Single-open was tried
+   * and reverted: closing one body while another grows moved every header below
+   * the pointer, and on this page that read as the list "jumping" — the family
+   * list is a reference table, so nothing an operator did not touch should move.
+   * With independent bodies the only thing that changes is the card that was
+   * clicked. Collapsed stays the default; nothing is persisted.
+   */
+  const toggleFamily = (id: string) =>
+    setOpenFamilies((prev) => ({ ...prev, [id]: prev[id] !== true }));
+
+  /**
+   * One size of one catalog family, as a row inside the family's accordion
+   * body. The three numbers an operator compares sit on the name line as
+   * MICRO-BADGES — download, RAM plan, VRAM use — each with its own icon so the
+   * column reads without labels; the engine's own fit verdict (tight / spills)
+   * adds a warning chip only when it is not plain "fits".
+   *
+   * The size's copy and its provenance are NOT shown by default: an expanded
+   * family is a comparison table (pick a size by its numbers), and two extra
+   * prose lines under every row turned twelve sizes into a wall of 10px text
+   * whose own ellipsis hid the end of each sentence. They stay reachable two
+   * ways — the row's tooltip, and the "details" toggle in the toolbar, which
+   * renders them inline for an operator who is reading rather than comparing.
+   */
+  const renderCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel, first: boolean) => {
+    const anchor = catalogAnchor(model);
+    const leg: `model:${string}` = `model:${model.repo}/${anchor.path}`;
+    const fitBad = model.fit === 'spills' || model.fit === 'tight';
+    const fitText = model.fit === 'spills'
+      ? t('localModels.catalogFitSpills')
+      : t('localModels.catalogFitTight');
+    // The gateway's answer, not this page's guess: a size the catalog declares
+    // for another machine (`requires`) or another engine version stays visible
+    // — the catalog is the engine's table of contents — but offers no install
+    // that could only fail at launch.
+    const gate = catalogGates[family.id]?.[model.id];
+    const gateText = gate == null
+      ? null
+      : gate.code === 'engine-too-old'
+        ? t('localModels.catalogGateEngineOld', { version: gate.param ?? '—' })
+        : gate.code === 'needs-nvidia'
+          ? t('localModels.catalogGateNeedsNvidia')
+          : t('localModels.catalogGateRequirement', { requirement: gate.param ?? '—' });
+    const provenance = `${model.repo}${model.revision ? `@${model.revision.slice(0, 8)}` : ''}`;
+    const detailLine = [
+      model.about,
+      provenance,
+      ...(gateText ? [gateText] : []),
+      ...(model.minEngine ? [t('localModels.catalogMinEngine', { version: model.minEngine })] : []),
+      ...(model.files.length > 1 ? [t('localModels.shardBadge', { n: model.files.length })] : []),
+    ].filter(Boolean).join(' · ');
+    return (
+      <div
+        key={`${family.id}:${model.id}`}
+        className="catalog-row"
+        style={{ borderTop: first ? 'none' : '1px solid var(--divider)' }}
+      >
+        <div className="catalog-ident" title={detailLine}>
+          <div className="catalog-name">
+            <span className="catalog-size-name">{model.id}</span>
+            <span className="catalog-metrics">
+              <MetricBadge icon={<Download size={11} />} label={fmtSize(model.downloadBytes)} title={t('localModels.catalogSizeHint')} />
+              {model.ramGb != null && (
+                <MetricBadge icon={<MemoryStick size={11} />} label={t('localModels.catalogRam', { gb: model.ramGb })} title={t('localModels.catalogRamHint')} />
+              )}
+              {model.vramGb != null && (
+                <MetricBadge
+                  icon={<Microchip size={11} />}
+                  label={t('localModels.catalogVram', { gb: model.vramGb })}
+                  title={fitBad ? `${t('localModels.catalogVramHint')} — ${fitText}` : t('localModels.catalogVramHint')}
+                  tone={model.fit === 'spills' ? 'warn' : undefined}
+                />
+              )}
+              {fitBad && (
+                <span className="badge badge-warning catalog-fit-flag" title={fitText}>
+                  <AlertTriangle size={10} aria-hidden />
+                  {fitText}
+                </span>
+              )}
+            </span>
+          </div>
+          {showCatalogDetails && model.about && <div className="catalog-copy">{model.about}</div>}
+          {showCatalogDetails && (
+            <div className="catalog-prov">
+              <span className="mono">{provenance}</span>
+              {model.minEngine && <span> · {t('localModels.catalogMinEngine', { version: model.minEngine })}</span>}
+              {model.files.length > 1 && <span> · {t('localModels.shardBadge', { n: model.files.length })}</span>}
+            </div>
+          )}
+        </div>
+        <div className="catalog-action">
+          {gateText
+            ? <span className="catalog-blocked-note" title={gateText}>{gateText}</span>
+            : renderTransferProgress(leg) ?? (
+              rowStates[`${model.repo}/${anchor.path}`] === 'preparing'
+                ? (
+                  <span className="catalog-preparing" title={t('localModels.catalogPreparing')}>
+                    <Loader2 size={12} style={SPIN} />
+                    <span>{t('localModels.runBuilding')}</span>
+                  </span>
+                )
+                : rowStates[`${model.repo}/${anchor.path}`] === 'installed'
+                  ? (
+                    <span className="catalog-installed">
+                      <span className="badge badge-success">{t('localModels.catalogInstalled')}</span>
+                      <button className="btn btn-sm" onClick={() => downloadCatalogModel(family, model)} title={t('localModels.catalogReinstall')}>
+                        {t('localModels.catalogReinstall')}
+                      </button>
+                    </span>
+                  )
+                  : renderTransferCell(leg, () => downloadCatalogModel(family, model))
+            )}
+        </div>
+      </div>
+    );
+  };
+
+  /**
+   * The engine's own catalog (`localModels.tabOfficial`) as an ACCORDION: one
+   * collapsed header per family (`localModels.catalogVariants` sizes · size
+   * range · readiness), opened to reveal its sizes. Collapsed is the default —
+   * the family list is the operator's table of contents, and 20+ size rows at
+   * once buried the families nobody was scrolling to. The copy, the pins and
+   * the readiness verdicts are ALL the engine's: a family the gateway cannot
+   * install here says so in the header instead of offering a dead action.
+   */
+  const renderOfficial = () => {
+    if (catalogLoading && !catalog) {
+      return (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+          <Loader2 size={12} style={SPIN} />
+          <span>{t('localModels.catalogLoading')}</span>
+        </div>
+      );
+    }
+    if (!catalog) {
+      return (
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+          {catalogError ?? t('localModels.catalogNoEngine')}
+        </div>
+      );
+    }
+    return (
+      <>
+        {/* Toolbar: hint text (may wrap), then the version chip and the Details
+            toggle, all CENTER-aligned on one line — they used to be top-aligned,
+            which put the 27px toggle ~4px below the 18px text's centre. */}
+        <div className="catalog-toolbar">
+          <span className="catalog-toolbar-hint">{t('localModels.catalogHint')}</span>
+          {catalog.version && <span className="badge catalog-toolbar-version">v{catalog.version}</span>}
+          {/* Per-size copy and provenance are hidden by default; this is the
+              only way to bring them back, so it is a labelled control with its
+              pressed state visible — never an unmarked icon. */}
+          <Chip
+            label={t('localModels.catalogDetails')}
+            pressed={showCatalogDetails}
+            onToggle={() => setShowCatalogDetails((value) => !value)}
+            title={t('localModels.catalogDetailsHint')}
+          />
+        </div>
+        <div className="catalog-families">
+          {catalog.families.map((family) => {
+            const open = openFamilies[family.id] === true;
+            // The layout is the engine's declaration of how these weights become
+            // a launch, so it drives the badge — and every layout here has a
+            // path now (pack the GGUFs / read them in place / the files ARE the
+            // pack).
+            const layout = family.layout;
+            const layoutLabel = layout.kind === 'gguf-pack'
+              ? `${t('localModels.catalogLayoutPack')}${(layout.packArgs ?? []).length > 0 ? ` ${(layout.packArgs ?? []).join(' ')}` : ''}`
+              : layout.kind === 'gguf-inplace'
+                ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
+                : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
+            const sizes = family.models.map((model) => model.downloadBytes);
+            const smallest = sizes.length > 0 ? fmtSize(Math.min(...sizes)) : '';
+            const largest = sizes.length > 0 ? fmtSize(Math.max(...sizes)) : '';
+            // A family whose sizes all round to the same figure (NVFP4's two
+            // builds) reads as a broken range: compare the FORMATTED values, so
+            // 119.2 GB – 119.2 GB collapses to one figure.
+            const sizeText = sizes.length === 0 ? '' : smallest === largest ? smallest : `${smallest} – ${largest}`;
+            return (
+              <div key={family.id} data-catalog-family={family.id} className={`form-section form-section-card${open ? '' : ' form-section-card-closed'}`}>
+                {/* One grid for every header: fixed indicator column, the title
+                    truncating first, the count never wrapping. Without the fixed
+                    columns a long title + by-line + refusal chip re-flowed onto a
+                    second line, so some headers were 41px and others 47px. */}
+                <button
+                  type="button"
+                  className="form-section-toggle catalog-family-head"
+                  aria-expanded={open}
+                  onClick={() => toggleFamily(family.id)}
+                  title={[family.about, family.license].filter(Boolean).join('\n') || undefined}
+                >
+                  {/* The indicator leads the row: on a collapsed accordion the
+                      left edge is where the eye looks for "there is more". */}
+                  <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
+                    {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+                  </span>
+                  <span className="catalog-family-title">{family.title}</span>
+                  <span className="catalog-family-by">{family.by}</span>
+                  {/* The layout is a RUN ATTRIBUTE, so it is shown for every
+                      family — it is what the engine will do with these weights
+                      (pack them / read them in place / they are its own format),
+                      not a verdict on whether they may be installed. */}
+                  <span className="badge catalog-layout-badge">
+                    {layoutLabel}
+                  </span>
+                  <span className="catalog-family-count">
+                    {family.models.length > 0 && (
+                      <>
+                        {family.models.length === 1
+                          ? t('localModels.catalogVariantsOne')
+                          : t('localModels.catalogVariants', { n: family.models.length })}
+                        {sizeText && <span> · {sizeText}</span>}
+                      </>
+                    )}
+                  </span>
+                </button>
+                {open && (
+                  <div className="form-section-card-body catalog-family-body">
+                    {/* The family's own copy is one line of context, not a
+                        paragraph: showed in full when the operator asked for
+                        details, otherwise it is the header's tooltip. */}
+                    {showCatalogDetails && (
+                      <div className="catalog-family-about">
+                        {family.about}
+                        {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
+                      </div>
+                    )}
+                    {family.models.map((model, index) => renderCatalogModel(family, model, index === 0))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </>
     );
   };
@@ -699,6 +1171,9 @@ export const ModelMarketPage: React.FC = () => {
 
   const tabs: { id: TabId; label: string }[] = [
     { id: 'recommended', label: t('localModels.tabRecommended') },
+    // The engine's own catalog, labelled with the engine's own name — the
+    // console adds no product name of its own (ADR-0039 §5).
+    ...(catalogEngine ? [{ id: 'official' as const, label: t('localModels.tabOfficial', { engine: catalogEngine.name }) }] : []),
     { id: 'search', label: t('localModels.tabSearch') },
   ];
 
@@ -812,6 +1287,7 @@ export const ModelMarketPage: React.FC = () => {
         </div>
 
         {tab === 'recommended' && renderRecommended()}
+        {tab === 'official' && renderOfficial()}
         {tab === 'search' && renderSearch()}
         </div>
       </div>

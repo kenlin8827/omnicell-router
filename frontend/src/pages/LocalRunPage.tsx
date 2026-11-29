@@ -37,7 +37,7 @@ import {
   type LocalRunsResponse,
 } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
-import { fmtLatency, formatSpeed } from '../lib/format';
+import { fmtGiB, fmtLatency, formatSpeed } from '../lib/format';
 import { engineProfileOf, hasEngineProfile } from '../lib/local-profile';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
 import { localBuildErrorMessage, localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-error';
@@ -46,13 +46,13 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
+import { LocalRunLogPane } from '../components/LocalRunLogPane';
 import { SegGroup } from '../components/SegGroup';
 import { EngineProfileFields } from '../components/EngineProfileFields';
 import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
-const fmtGB = (bytes: number): string => `${(bytes / 1_073_741_824).toFixed(1)} GB`;
 const fmtCtxK = (ctx: number): string => (ctx >= 1024 ? `${Math.round(ctx / 1024)}K` : String(ctx));
 /** Directory half of a model path, for the "model files" readout. */
 const dirOf = (filePath: string): string => filePath.replace(/[\\/][^/\\]+$/, '');
@@ -72,7 +72,7 @@ interface EngineChoice {
 /** Section caption row (mirrors the engines page's sectionTitle). */
 const sectionTitle: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 6,
-  fontSize: 'var(--text-sm)', fontWeight: 600,
+  fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)',
 };
 
 /** One residency bar of the plan panel (GPU / RAM / disk). */
@@ -89,7 +89,7 @@ const PlanBar: React.FC<{
   return (
     <div className={plain ? undefined : 'sub-card'} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: plain ? 0 : '10px 14px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 'var(--text-xs)' }}>
-        <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{label}</span>
+        <span style={{ fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{label}</span>
         <span style={{ color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>{used}</span>
       </div>
       <div style={{ height: 5, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
@@ -112,7 +112,7 @@ const ToggleRow: React.FC<{
 }> = ({ label, hint, on, onChange, disabled }) => (
   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--text-main)' }}>{label}</span>
+      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{label}</span>
       {hint && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{hint}</span>}
     </div>
     <button
@@ -170,13 +170,32 @@ export const LocalRunPage: React.FC = () => {
   const [planNonce, setPlanNonce] = useState(0);
   const [threads, setThreads] = useState(0);
   const [extraArgs, setExtraArgs] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [detectingDrafts, setDetectingDrafts] = useState(false);
+  /** The last measured speed (the engine's reading, not the estimate). */
+  const [benchmarking, setBenchmarking] = useState(false);
+  const [benchSpeed, setBenchSpeed] = useState<number | null>(null);
+  /** Cleared on unmount so the tune poll loop stops calling setState/navigating. */
+  const pageAlive = useRef(true);
+  /** "Tune this model" in flight: the stage line and the winning reading. */
+  const [tuning, setTuning] = useState(false);
+  /** The running tune's id, so the only exit from a multi-minute, GPU-heavy
+   *  job is not "reload the page". */
+  const [tuneJobId, setTuneJobId] = useState<string | null>(null);
+  const [tuneStage, setTuneStage] = useState('');
+  const [tuneNote, setTuneNote] = useState<string | null>(null);
+  /** Whether that reading reached a profile (false = measured only). */
+  const [tunePersisted, setTunePersisted] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(true);
   /** Machine card opens on the free bars; collapsing leaves icon chips. */
   const [showMachine, setShowMachine] = useState(true);
   const [showAccel, setShowAccel] = useState(false);
   /** Gateway usage (model id, cURL, direct endpoint) stays in a dialog. */
   const [showGateway, setShowGateway] = useState(false);
-  const [showLogs, setShowLogs] = useState(false);
+  /** The run-log drawer opens by DEFAULT: while a launch is starting the log is
+   *  the only progress signal there is, and after a failure it is what the
+   *  operator came for. Its polling is gated on the run's status instead, so
+   *  an open drawer over an ended run costs nothing. */
+  const [showLogs, setShowLogs] = useState(true);
   const [logs, setLogs] = useState<LocalRunLogLine[]>([]);
   const [builds, setBuilds] = useState<LocalBuildJob[]>([]);
   const [showBuildLogs, setShowBuildLogs] = useState(false);
@@ -274,9 +293,9 @@ export const LocalRunPage: React.FC = () => {
   );
 
   /** The run the log drawer shows: the live one, else the model's latest run
-   *  whatever its status — a FAILED launch keeps its engine log viewable
-   *  (the in-memory ring survives the failure; only a gateway restart or an
-   *  explicit prune drops it). */
+   *  whatever its status — a FAILED launch keeps its engine log viewable.
+   *  The ring is snapshotted to disk, so a gateway restart replays it; only
+   *  an explicit prune drops it (ADR-0037 §5). */
   const drawerRun: LocalRun | null = useMemo(
     () => activeRun ?? runs.find((r) => r.modelId === modelId) ?? null,
     [runs, modelId, activeRun],
@@ -337,20 +356,26 @@ export const LocalRunPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Poll runs and builds while anything is live; poll logs while a drawer is open.
+  // Poll runs and builds while anything is live. The drawers open by default,
+  // so "open" must NOT be what keeps this timer alive: a log ring stops growing
+  // the moment its run ends, and polling a static ring forever is pure noise.
+  // Each drawer polls only while its target can still write.
   useEffect(() => {
     const anyLive =
       runs.some((r) => r.status === 'starting' || r.status === 'ready') ||
       builds.some((b) => b.status === 'building');
-    if (!anyLive && !showLogs && !showBuildLogs) return;
+    const runLogsLive = showLogs && drawerRun != null
+      && (drawerRun.status === 'starting' || drawerRun.status === 'ready');
+    const buildLogsLive = showBuildLogs && latestBuild?.status === 'building';
+    if (!anyLive && !runLogsLive && !buildLogsLive) return;
     const timer = setInterval(() => {
       void refreshRuns();
       void refreshBuilds();
       void refreshStats();
-      if (showLogs && drawerRun) {
+      if (runLogsLive && drawerRun) {
         void api.getLocalRunLogs(drawerRun.id).then((data) => setLogs(data.lines)).catch(() => undefined);
       }
-      if (showBuildLogs && latestBuild) {
+      if (buildLogsLive && latestBuild) {
         void api.getLocalBuildLogs(latestBuild.id).then((data) => setBuildLogLines(data.lines)).catch(() => undefined);
       }
     }, 2000);
@@ -367,8 +392,10 @@ export const LocalRunPage: React.FC = () => {
       return;
     }
     void api.getLocalRunLogs(drawerRun.id).then((data) => setLogs(data.lines)).catch(() => undefined);
+    // `status` is in the deps because the live→ended handoff keeps the same id:
+    // the final lines (exit code, failure marker) land after the last poll tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showLogs, drawerRun?.id]);
+  }, [showLogs, drawerRun?.id, drawerRun?.status]);
 
   // Default the engine pick to the first LAUNCHABLE choice (GPU-backed sorts
   // first via the install order; the operator overrides explicitly).
@@ -379,10 +406,10 @@ export const LocalRunPage: React.FC = () => {
     }
   }, [launchableChoices, enginePick]);
 
-  // Landing on an engine that takes a launch profile keeps the advanced
-  // drawer CLOSED: since ADR-0039 §8 an empty profile is the normal case (the
-  // engine derives its launch inputs), so there is no form to foreground — a
-  // stored override raises the chip on the toggle, same as every engine.
+  // The advanced drawer opens by DEFAULT: since ADR-0039 §8 an empty profile is
+  // the normal case (the engine derives its launch inputs), so it is the only
+  // place the launch knobs live and the operator should not have to hunt for
+  // them — a stored override still raises the chip on the toggle.
 
   // The placement plan: re-asked whenever a plan input changes (debounced).
   const planTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -452,6 +479,105 @@ export const LocalRunPage: React.FC = () => {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setStarting(false);
+    }
+  };
+
+  /**
+   * "Tune this model": the gateway tries a few (context, resource mode) pairs,
+   * measures each with the same fixed prompt, keeps the fastest and saves it on
+   * the model — then leaves that launch running. Each candidate is a full model
+   * load, so the progress line reports which one it is on.
+   */
+  const tuneModel = async () => {
+    if (!selectedModel || !choice || tuning) return;
+    setTuning(true);
+    setTuneStage('');
+    setTuneNote(null);
+    setTuneJobId(null);
+    try {
+      const started = await api.startLocalTune({ modelId: selectedModel.id, engine: choice.engine, headroom });
+      if (started.status !== 'ok' || !started.job) {
+        toast.error(started.message || t('localModels.runFailed'));
+        return;
+      }
+      if (!pageAlive.current) return;
+      setTuneJobId(started.job.id);
+      let job = started.job;
+      // Poll until the job leaves `running`. A null answer means the job is
+      // GONE (a gateway restart drops the in-memory registry) — that must end
+      // the loop with an error, not leave `job.state === 'running'` true and
+      // re-poll an id the server no longer knows forever.
+      let lost = false;
+      while (job.state === 'running' && pageAlive.current) {
+        const total = job.total || 1;
+        setTuneStage(t('localModels.runTuneProgress', { i: Math.min(job.index + 1, total), n: total }));
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (!pageAlive.current) return;
+        const next = await api.getLocalTune(job.id);
+        if (!next.job) {
+          lost = true;
+          toast.error(next.message || t('localModels.runFailed'));
+          break;
+        }
+        job = next.job;
+      }
+      if (!pageAlive.current) return;
+      if (!lost && job.state !== 'running') {
+        if (job.state === 'done' && job.best) {
+          setTuneNote(`${job.best.tokPerSec} tok/s`);
+          setTunePersisted(job.persisted !== false);
+          toast.success(
+            job.persisted === false
+              ? t('localModels.runTuneNotSaved', { n: job.best.tokPerSec, ctx: job.best.ctx })
+              : t('localModels.runTuneDone', { n: job.best.tokPerSec, ctx: job.best.ctx })
+          );
+        } else if (job.state === 'cancelled') {
+          toast.info(t('localModels.runTuneCancelled'));
+        } else {
+          toast.error(job.error || t('localModels.runFailed'));
+        }
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (pageAlive.current) {
+        setTuning(false);
+        setTuneStage('');
+        setTuneJobId(null);
+        // A tune may have saved a profile and left the winner running: re-read
+        // both, and re-resolve the plan so its ctx chips reflect the saved mode.
+        void api.getLocalModels().then((list) => setModels(list.models)).catch(() => undefined);
+        void refreshRuns();
+        setPlanNonce((n) => n + 1);
+      }
+    }
+  };
+
+  /** Ask the gateway to stop the running tune. The job settles as `cancelled`,
+   *  which the poll loop above reports; the partial run is stopped server-side. */
+  const cancelTune = async () => {
+    if (!tuneJobId) return;
+    const result = await api.cancelLocalTune(tuneJobId);
+    if (result.status !== 'ok') toast.error(result.message || t('localModels.runFailed'));
+  };
+
+  /** The console's "measure speed": one fixed prompt, the engine's own count.
+   *  Distinct from `localModels.runEstSpeed` — that is the plan's estimate. */
+  const measureSpeed = async (run: LocalRun) => {
+    if (benchmarking) return;
+    setBenchmarking(true);
+    try {
+      const result = await api.benchmarkLocalRun(run.id);
+      if (result.status !== 'ok' || !result.result) {
+        toast.error(result.message || t('localModels.runFailed'));
+        return;
+      }
+      setBenchSpeed(result.result.tokPerSec);
+      toast.success(t('localModels.runBenchmarkDone', { n: result.result.tokPerSec, tokens: result.result.tokens }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBenchmarking(false);
     }
   };
 
@@ -529,10 +655,12 @@ export const LocalRunPage: React.FC = () => {
   // tooltip, where a named row keeps its underlying file identifiable. The
   // leading icon is the model FAMILY's mark (combobox renders `icon` in trigger
   // and rows), shared with the Installed page's rows.
-  const modelOptions: ComboboxOption[] = models.map((m) => ({
+  const modelOptions: ComboboxOption[] = models
+    .filter((m) => m.enabled !== false)
+    .map((m) => ({
     value: m.id,
     label: localModelDisplayName(m),
-    meta: `${m.quant ? `${m.quant} · ` : ''}${fmtGB(m.size)}`,
+    meta: `${m.quant ? `${m.quant} · ` : ''}${fmtGiB(m.size)}`,
     tip: m.filename,
     icon: <ModelFamilyLogo repo={m.repo} filename={m.filename} metaName={m.meta?.name} metaArch={m.meta?.arch} size={18} />,
   }));
@@ -553,14 +681,14 @@ export const LocalRunPage: React.FC = () => {
   const machineName = !plan ? '' : (plan.gpus && plan.gpus.length > 0 ? plan.gpus.join(' · ') : t('localModels.runMachineNoGpu'));
   const machineIdentity = !plan ? '' : [
     machineName,
-    plan.vramMb != null && plan.vramMb > 0 ? `${fmtGB(plan.vramMb * 1_048_576)} ${t('localModels.runGpuLabel')}` : '',
-    plan.ramBytes > 0 ? `${fmtGB(plan.ramBytes)} ${t('localModels.runRamLabel')}` : '',
+    plan.vramMb != null && plan.vramMb > 0 ? `${fmtGiB(plan.vramMb * 1_048_576)} ${t('localModels.runGpuLabel')}` : '',
+    plan.ramBytes > 0 ? `${fmtGiB(plan.ramBytes)} ${t('localModels.runRamLabel')}` : '',
   ].filter(Boolean).join(' · ');
   const vramChip = plan != null && plan.vramMb != null && plan.vramMb > 0
-    ? (vramFreeBytes != null ? `${fmtGB(vramFreeBytes)} / ${fmtGB(plan.vramMb * 1_048_576)}` : fmtGB(plan.vramMb * 1_048_576))
+    ? (vramFreeBytes != null ? `${fmtGiB(vramFreeBytes)} / ${fmtGiB(plan.vramMb * 1_048_576)}` : fmtGiB(plan.vramMb * 1_048_576))
     : '';
   const ramChip = plan != null && plan.ramBytes > 0
-    ? (plan.ramFreeBytes != null ? `${fmtGB(plan.ramFreeBytes)} / ${fmtGB(plan.ramBytes)}` : fmtGB(plan.ramBytes))
+    ? (plan.ramFreeBytes != null ? `${fmtGiB(plan.ramFreeBytes)} / ${fmtGiB(plan.ramBytes)}` : fmtGiB(plan.ramBytes))
     : '';
   // Warning only. Recomputing -ngl from free memory would make the preview
   // disagree with the launch the moment another process touches the card.
@@ -582,7 +710,65 @@ export const LocalRunPage: React.FC = () => {
 
   /** The picked engine's stored profile — the capability switches read it. */
   const profileOfChoice = selectedModel && choice ? engineProfileOf(selectedModel, choice.engine) : null;
-  const specOff = profileOfChoice?.mtp === 'off';
+
+  // A tuned model remembers the resource mode that measured fastest for it, so
+  // the switch opens where the measurement ended instead of at the default.
+  useEffect(() => {
+    const mode = profileOfChoice?.resourceMode;
+    if (mode === 'work') setHeadroom(true);
+    else if (mode === 'performance') setHeadroom(false);
+    // Re-seed when the model/engine changes AND when a saved mode arrives (a
+    // tune writes one, and its models refresh lands after this render) — never
+    // on every save, which would fight the operator's own click.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedModel?.id, choice?.engine, profileOfChoice?.resourceMode]);
+
+  // A measured speed belongs to ONE run: switching model or engine must not
+  // leave the previous model's figure beside a different launch.
+  useEffect(() => {
+    setBenchSpeed(null);
+  }, [selectedModel?.id, choice?.engine]);
+
+  // The tune poll loop lives in a handler, not an effect; this is its unmount
+  // gate, so navigating away stops it instead of polling a dead page.
+  useEffect(() => {
+    pageAlive.current = true;
+    return () => {
+      pageAlive.current = false;
+    };
+  }, []);
+
+  // The run page owns the draft select and the vision-projector path (it is
+  // where the paired draft GGUF is picked alongside the choice). The profile
+  // drawer renders everything the ENGINE did not mark `runPageOwned`, so a
+  // second control for one stored value can never be painted — and no field
+  // key or label string is matched here.
+  const profileGroups = (profileEngine?.runtime?.profile?.groups ?? [])
+    .map((group) => ({
+      ...group,
+      fields: group.fields.filter((field) => field.runPageOwned !== true),
+    }))
+    .filter((group) => group.fields.length > 0);
+
+  const specField = activeRuntime?.profile?.groups
+    .flatMap((group) => group.fields)
+    .find((field) => field.runPageOwned === true && field.kind === 'select') ?? null;
+  const specStored = specField ? profileOfChoice?.[specField.key] : undefined;
+  const specValue = specField && specField.options?.some((option) => option.value === specStored)
+    ? String(specStored)
+    : specField?.key === 'drafting' && profileOfChoice?.mtp === 'off'
+      ? 'off'
+      : '';
+  const specNeedsModel = specField?.options?.find((option) => option.value === specValue)?.needsModel === true;
+  const specOptions = specField
+    ? [
+        { value: '', label: t(specField.placeholderKey ?? 'localModels.runSpecOff') },
+        ...(specField.options ?? []).map((option) => ({
+          value: option.value,
+          label: option.labelKey ? t(option.labelKey) : option.label,
+        })),
+      ]
+    : [];
   const visionOff = profileOfChoice?.mmproj === 'off';
 
   /**
@@ -607,6 +793,15 @@ export const LocalRunPage: React.FC = () => {
     }
     setModels((prev) => prev.map((m) => (result.model && m.id === result.model.id ? result.model : m)));
     setPlanNonce((n) => n + 1);
+  };
+  const onSpecChange = (v: string) => {
+    if (!specField) return;
+    const paired = v ? selectedModel?.draftMatch?.files?.[v] : undefined;
+    void saveCapability({
+      [specField.key]: v ? v : null,
+      ...(paired ? { draftModel: paired } : {}),
+      ...(specField.key === 'drafting' && profileOfChoice?.mtp === 'off' ? { mtp: null } : {}),
+    });
   };
   const endpoint = activeRun ? `http://${activeRun.host}:${activeRun.port}${activeRun.apiPath}` : '';
   // The gateway-facing identity of the selected model — what a client actually
@@ -642,7 +837,7 @@ export const LocalRunPage: React.FC = () => {
         ? t('localModels.runPlanCpu')
         : pp.fullGpu
           ? t('localModels.runPlanFullGpu', { layers: pp.layers })
-          : t('localModels.runPlanSplit', { gpu: fmtGB(pp.vramBytes), ram: fmtGB(pp.ramBytes) });
+          : t('localModels.runPlanSplit', { gpu: fmtGiB(pp.vramBytes), ram: fmtGiB(pp.ramBytes) });
 
   const liveRuns = runs.filter((r) => r.status === 'ready' || r.status === 'starting');
 
@@ -762,8 +957,8 @@ export const LocalRunPage: React.FC = () => {
                         plain
                         label={t('localModels.runGpuLabel')}
                         used={t('localModels.runMachineFree', {
-                          free: fmtGB(plan.vramFreeMb * 1_048_576),
-                          total: fmtGB(plan.vramMb * 1_048_576),
+                          free: fmtGiB(plan.vramFreeMb * 1_048_576),
+                          total: fmtGiB(plan.vramMb * 1_048_576),
                         })}
                         ratio={plan.vramFreeMb / plan.vramMb}
                         tone="gpu"
@@ -774,8 +969,8 @@ export const LocalRunPage: React.FC = () => {
                         plain
                         label={t('localModels.runRamLabel')}
                         used={t('localModels.runMachineFree', {
-                          free: fmtGB(plan.ramFreeBytes),
-                          total: fmtGB(plan.ramBytes),
+                          free: fmtGiB(plan.ramFreeBytes),
+                          total: fmtGiB(plan.ramBytes),
                         })}
                         ratio={plan.ramFreeBytes / plan.ramBytes}
                         tone="ram"
@@ -787,8 +982,8 @@ export const LocalRunPage: React.FC = () => {
                 {pp && (
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                     {pp.backend === 'cpu'
-                      ? t('localModels.runMachineUseCpu', { ram: fmtGB(pp.ramBytes) })
-                      : t('localModels.runMachineUse', { vram: fmtGB(pp.vramBytes), ram: fmtGB(pp.ramBytes) })}
+                      ? t('localModels.runMachineUseCpu', { ram: fmtGiB(pp.ramBytes) })
+                      : t('localModels.runMachineUse', { vram: fmtGiB(pp.vramBytes), ram: fmtGiB(pp.ramBytes) })}
                   </span>
                 )}
                 {selectedModel && (
@@ -813,7 +1008,7 @@ export const LocalRunPage: React.FC = () => {
                   {pp.backend !== 'cpu' && pp.vramTotalBytes > 0 && (
                     <PlanBar
                       label={t('localModels.runGpuLabel')}
-                      used={`${fmtGB(pp.vramBytes)} / ${fmtGB(pp.vramTotalBytes)}`}
+                      used={`${fmtGiB(pp.vramBytes)} / ${fmtGiB(pp.vramTotalBytes)}`}
                       detail={pp.fullGpu
                         ? t('localModels.runGpuDetailFull', { layers: pp.layers, ctx: fmtCtxK(pp.ctx) })
                         : t('localModels.runGpuDetailSplit', { gpuLayers: pp.gpuLayers, layers: pp.layers, ctx: fmtCtxK(pp.ctx) })}
@@ -823,18 +1018,18 @@ export const LocalRunPage: React.FC = () => {
                   )}
                   <PlanBar
                     label={t('localModels.runRamLabel')}
-                    used={`${fmtGB(pp.ramBytes)} / ${fmtGB(pp.ramTotalBytes)}`}
+                    used={`${fmtGiB(pp.ramBytes)} / ${fmtGiB(pp.ramTotalBytes)}`}
                     detail={pp.backend === 'cpu'
-                      ? t('localModels.runRamDetailCpu', { reserve: fmtGB(pp.ramReserveBytes) })
+                      ? t('localModels.runRamDetailCpu', { reserve: fmtGiB(pp.ramReserveBytes) })
                       : pp.fullGpu
                         ? t('localModels.runRamDetailIdle')
-                        : t('localModels.runRamDetailSplit', { layers: Math.max(0, pp.layers - pp.gpuLayers), reserve: fmtGB(pp.ramReserveBytes) })}
+                        : t('localModels.runRamDetailSplit', { layers: Math.max(0, pp.layers - pp.gpuLayers), reserve: fmtGiB(pp.ramReserveBytes) })}
                     ratio={pp.ramTotalBytes > 0 ? pp.ramBytes / pp.ramTotalBytes : 0}
                     tone="ram"
                   />
                   <PlanBar
                     label={t('localModels.runDiskLabel')}
-                    used={pp.diskStreamed ? fmtGB(Math.max(0, pp.ramBytes - pp.ramTotalBytes)) : '0.0 GB'
+                    used={pp.diskStreamed ? fmtGiB(Math.max(0, pp.ramBytes - pp.ramTotalBytes)) : '0.0 GB'
                     }
                     detail={pp.diskStreamed ? t('localModels.runDiskStream') : t('localModels.runDiskNone')}
                     ratio={pp.diskStreamed ? 0.35 : 0}
@@ -895,7 +1090,7 @@ export const LocalRunPage: React.FC = () => {
                   {/* The thread knob belongs to the engine that has one. */}
                   {activeRuntime?.accepts.threads !== false && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>{t('localModels.runThreads')}</span>
+                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runThreads')}</span>
                       <input
                         className="input"
                         type="number"
@@ -908,7 +1103,7 @@ export const LocalRunPage: React.FC = () => {
                     </div>
                   )}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>{t('localModels.runExtraArgs')}</span>
+                    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runExtraArgs')}</span>
                     <input
                       className="input"
                       value={extraArgs}
@@ -918,13 +1113,13 @@ export const LocalRunPage: React.FC = () => {
                       style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
                     />
                   </div>
-                  {profileEngine?.runtime?.profile && selectedModel && (
+                  {profileEngine?.runtime?.profile && selectedModel && profileGroups.length > 0 && (
                     <EngineProfileFields
                       model={selectedModel}
                       engine={profileEngine.id}
                       engineName={profileEngine.name}
                       intro={profileEngine.runtime.profile.intro}
-                      groups={profileEngine.runtime.profile.groups}
+                      groups={profileGroups}
                       onSaved={(updated) => {
                         // The saved record carries the re-derived meta (the
                         // engine lands in `runnable`), so picker and plan
@@ -1068,26 +1263,47 @@ export const LocalRunPage: React.FC = () => {
                 <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runCtxHint')}</span>
               </div>
 
-              {/* Speculative draft (the engine capability, never the engine's
-                  name): auto follows discovery, off writes the profile
-                  sentinel. Only an engine that TAKES the switch shows it. */}
-              {activeRuntime?.accepts.spec && (
+              {/* Speculative draft. The options are the engine's own profile
+                  select (label `runSpec`): Strata's four modes, llama.cpp's
+                  `--spec-type` list. Empty is that field's placeholder. */}
+              {specField && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <BrainCircuit size={13} />
                     <span>{t('localModels.runSpec')}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={detectingDrafts}
+                      onClick={() => {
+                        setDetectingDrafts(true);
+                        void api.detectModelDrafts()
+                          .then((result) => setModels(result.models))
+                          .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))
+                          .finally(() => setDetectingDrafts(false));
+                      }}
+                    >
+                      {t('localModels.runSpecDetect')}
+                    </button>
                   </div>
-                  <SegGroup
-                    size="md"
-                    wrap
-                    value={specOff ? 'off' : 'auto'}
-                    onChange={(v) => void saveCapability({ mtp: v === 'off' ? 'off' : null })}
-                    options={[
-                      { value: 'auto', label: t('localModels.runSpecAuto') },
-                      { value: 'off', label: t('localModels.runSpecOff') },
-                    ]}
-                  />
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runSpecHint')}</span>
+                  <Combobox value={specValue} onChange={onSpecChange} options={specOptions} />
+                  {specNeedsModel && (
+                    <input
+                      className="input"
+                      key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : ''}`}
+                      defaultValue={typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : ''}
+                      placeholder={t('localModels.runDraftModel')}
+                      spellCheck={false}
+                      onBlur={(e) => {
+                        const next = e.target.value.trim();
+                        const prev = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
+                        if (next === prev) return;
+                        void saveCapability({ draftModel: next || null });
+                      }}
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+                    />
+                  )}
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(specField.hint ?? 'localModels.runSpecHint')}</span>
                 </div>
               )}
 
@@ -1104,13 +1320,34 @@ export const LocalRunPage: React.FC = () => {
                     on={!visionOff}
                     onChange={(on) => void saveCapability({ mmproj: on ? null : 'off' })}
                   />
+                  {!visionOff && (
+                    <>
+                      <input
+                        className="input"
+                        key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}`}
+                        defaultValue={typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}
+                        placeholder={t('localModels.strataMmproj')}
+                        spellCheck={false}
+                        onBlur={(e) => {
+                          const next = e.target.value.trim();
+                          const prev = typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : '';
+                          if (next === prev) return;
+                          void saveCapability({ mmproj: next || null });
+                        }}
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+                      />
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.strataMmprojHint')}</span>
+                    </>
+                  )}
                 </div>
               )}
 
-              {/* Resource mode — the planner's budget switch. An engine-owned
-                  placement budgets itself, so there is nothing to offer here
+              {/* Resource mode — the planner's budget switch, or an engine that
+                  maps the switch to its own flags (Strata: pool workers / VRAM
+                  reserve / RAM to keep free). An engine-owned placement that
+                  does NOT map it budgets itself, so there is nothing to offer
                   (ADR-0038 §5). */}
-              {activeRuntime?.placement === 'gateway' && (
+              {(activeRuntime?.placement === 'gateway' || activeRuntime?.accepts.resources === true) && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <Gauge size={13} />
@@ -1214,7 +1451,7 @@ export const LocalRunPage: React.FC = () => {
                     style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
                   >
                     <Zap size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
-                    <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
+                    <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
                     {showAccel ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
                   </button>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
@@ -1257,6 +1494,49 @@ export const LocalRunPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Tune: tries a few measured launches and keeps the fastest. A
+                  full-width row, not a chip — it reloads the model per
+                  candidate, so its cost has to be legible before the click. */}
+              {selectedModel && choice && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ flex: 1, justifyContent: 'center', minHeight: 34, padding: '8px 12px', fontSize: 'var(--text-base)', fontWeight: 'var(--font-semibold)' }}
+                      disabled={tuning}
+                      title={t('localModels.runTuneHint')}
+                      onClick={() => void tuneModel()}
+                    >
+                      {tuning ? <Loader2 size={14} style={SPIN} /> : <Gauge size={14} />}
+                      <span>{t('localModels.runTune')}</span>
+                    </button>
+                    {tuning && tuneJobId && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ flexShrink: 0, minHeight: 34 }}
+                        title={t('common.cancel')}
+                        onClick={() => void cancelTune()}
+                      >
+                        <Square size={12} />
+                        <span>{t('common.cancel')}</span>
+                      </button>
+                    )}
+                  </div>
+                  {tuning && tuneStage ? (
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{tuneStage}</span>
+                  ) : tuneNote ? (
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                      <span className="badge badge-success" style={{ fontSize: 'var(--text-2xs)', fontVariantNumeric: 'tabular-nums' }}>{tuneNote}</span>
+                      <span>{tunePersisted ? t('localModels.runTuneSaved') : t('localModels.runTuneMeasuredNote')}</span>
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runTuneShort')}</span>
+                  )}
+                </div>
+              )}
+
               {activeRun ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)' }}>
@@ -1276,6 +1556,24 @@ export const LocalRunPage: React.FC = () => {
                     <span style={{ color: 'var(--text-dim)' }}>
                       {activeRun.engine} · {activeRun.target} · ctx {activeRun.ctx} · ngl {activeRun.ngl}
                     </span>
+                    {activeRun.status === 'ready' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ flexShrink: 0, minHeight: 0, padding: '3px 10px', fontSize: 'var(--text-xs)' }}
+                        disabled={benchmarking}
+                        title={t('localModels.runBenchmark')}
+                        onClick={() => void measureSpeed(activeRun)}
+                      >
+                        {benchmarking ? <Loader2 size={11} style={SPIN} /> : <Gauge size={11} />}
+                        <span>{t('localModels.runBenchmark')}</span>
+                      </button>
+                    )}
+                    {benchSpeed != null && (
+                      <span className="badge badge-success" style={{ fontSize: 'var(--text-2xs)', fontVariantNumeric: 'tabular-nums' }}>
+                        {benchSpeed} tok/s
+                      </span>
+                    )}
                   </div>
                   {activeRun.status === 'ready' && (
                     <button
@@ -1399,27 +1697,15 @@ export const LocalRunPage: React.FC = () => {
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{localBuildErrorMessage(latestBuild, t)}</div>
               )}
               {showBuildLogs && (
-                <div
-                  className="sub-card"
-                  style={{ padding: '8px 12px', maxHeight: 260, overflowY: 'auto', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-                >
-                  {buildLogLines.length === 0 ? (
-                    <span style={{ color: 'var(--text-dim)' }}>{t('localModels.runLogsEmpty')}</span>
-                  ) : (
-                    buildLogLines.map((line) => (
-                      <div key={line.id} style={{ color: line.stream === 'stderr' ? 'var(--accent-amber)' : line.stream === 'gateway' ? 'var(--text-dim)' : 'var(--text-main)' }}>
-                        {line.text}
-                      </div>
-                    ))
-                  )}
-                </div>
+                <LocalRunLogPane lines={buildLogLines} title={t('localModels.runBuildLogs')} />
               )}
             </div>
           )}
 
-          {/* `localModels.runLogs` — the run-log drawer. Its target is
-              `drawerRun`: the live run, else the model's latest ended run, so
-              a failed launch keeps its engine log one click away. */}
+          {/* `localModels.runLogs` — the run-log drawer, open by default. Its
+              target is `drawerRun`: the live run, else the model's latest ended
+              run, so a failed launch keeps its engine log in place. No target
+              yet renders the one-line empty state, not a blank well. */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <button
               type="button"
@@ -1439,20 +1725,7 @@ export const LocalRunPage: React.FC = () => {
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{localRunErrorMessage(drawerRun, t)}</div>
             )}
             {showLogs && (
-              <div
-                className="sub-card"
-                style={{ padding: '8px 12px', maxHeight: 260, overflowY: 'auto', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-              >
-                {!drawerRun || logs.length === 0 ? (
-                  <span style={{ color: 'var(--text-dim)' }}>{t('localModels.runLogsEmpty')}</span>
-                ) : (
-                  logs.map((line) => (
-                    <div key={line.id} style={{ color: line.stream === 'stderr' ? 'var(--accent-amber)' : line.stream === 'gateway' ? 'var(--text-dim)' : 'var(--text-main)' }}>
-                      {line.text}
-                    </div>
-                  ))
-                )}
-              </div>
+              <LocalRunLogPane lines={drawerRun ? logs : []} title={t('localModels.runLogs')} />
             )}
           </div>
         </div>

@@ -40,6 +40,8 @@ provider 的 `baseUrl` 是一个**永不被拨号**的哨兵值。真实的 base
 
 本地模型在**停止时仍然保持注册**。因此 id 不会在客户端配置里闪进闪出，tier 成员列表或 combo 也可以引用一个当前关着的本地模型。健康态读作 `unavailable`（ADR-0004 的词汇），也正是淘汰所依据的信号（ADR-0002）—— 一个停着的 run 不是路由候选，但它仍然是一个地址。
 
+修订 2026-11-28：每个已安装模型带自己的启用/禁用开关（`InstalledModel.enabled`，由 `setModelEnabled` 写入，已安装模型页上的控制台切换）。**禁用的模型是注册表行，不是地址**：`localModelRegistrations` 不为它注册任何东西，所以 `/v1/models` 不列它、任何客户端请求都访问不到它、运行页的模型下拉也不出现它（启动路由还会以 `model-disabled` 拒绝直接 API 调用，作为双保险）。磁盘文件、profiles、run 与注册键全部不动；重新启用走常规 pool 刷新恢复注册，而有存活 run 的模型禁用会被拒绝（`run-live`，与 delete 同一答复），保证被收养的引擎不会被藏到看不见的停止按钮后面。`enabled` 默认缺省——该字段出现之前写入的记录都是启用态，重新启用后字段缺省即"开"的规范拼写。
+
 ### 4. Strata 是真正的运行目标；它的启动输入是生成的，不是手填的
 
 *本节最初的版本把手工填写的 profile 设为启动门槛（"pack / mtp / pleGguf / expertProfile 必填"，外加一条由网关启动的 `vision` 辅助腿）。ADR-0039 §7–§8 把两者都推翻了：工作区布局可以从模型自己的注册路径发现，`writeStrataConfig` 会在 `<home>/strata/configs/` 下生成运行配置，vision 编码器是 `server.py` 自己的子进程，profile 只作为**可选覆盖**存活——空记录是常态，`needsSetup` 永不设置。`strataFamily` 也不复存在：家族结论活在每个引擎的判定里（`engines[id].family`）。本节仍然拥有的是控制台契约：*

@@ -375,24 +375,50 @@ const STRATA: EngineDef = {
   matchAssets: ({ platform, arch, targetId, assets }) => {
     const osTag = platform === 'win32' ? 'windows-x86_64' : platform === 'darwin' ? (arch === 'arm64' ? 'macos-arm64' : null) : arch === 'x64' ? 'linux-x86_64' : arch === 'arm64' ? 'linux-aarch64' : null;
     if (!osTag) return null;
-    // Asset tail is `<backend>[-<variant>]`: CUDA ids carry BOTH (`cuda-cuda13`
-    // for target `cuda13`), hip/sycl/metal ids are already the full tail.
+    // Asset tail is `<backend>[-<variant>][-<build variant>]`: Windows CUDA ids
+    // carry BOTH (`cuda-cuda12` for target `cuda12`), the Linux CUDA build
+    // drops the duplication (`cuda12`), and a release may ship only a build
+    // variant of it (`cuda12-noavx2-experimental`). Matching on the exact
+    // suffix refused releases that ARE installable — the fresh-machine bug
+    // this tolerant match fixes — so the tail is compared by its leading
+    // token and an extra `-<variant>` suffix is accepted, exact spelling first.
     const tail = targetId.startsWith('cuda') ? `cuda-${targetId}` : targetId;
-    const suffix = `-${osTag}-${tail}.tar.gz`;
-    const name = assets.find((asset) => asset.startsWith('strata-engine-') && asset.endsWith(suffix));
-    if (!name) return null;
-    // strata-engine-0.1.67-<os>-<arch>-<backend>[-<variant>].tar.gz → 0.1.67
-    const version = name.slice('strata-engine-'.length, name.length - suffix.length);
+    // A CUDA target has two spellings on the release: `cuda-<id>` (Windows) and
+    // `<id>` (Linux). Both name the same backend.
+    const spellings = targetId.startsWith('cuda') ? [tail, targetId] : [tail];
+    const prefix = 'strata-engine-';
+    const middle = `-${osTag}-`;
+    const candidates: { name: string; version: string; exact: boolean }[] = [];
+    for (const asset of assets) {
+      if (!asset.startsWith(prefix) || !asset.endsWith('.tar.gz')) continue;
+      const at = asset.indexOf(middle, prefix.length);
+      if (at < 0) continue;
+      const version = asset.slice(prefix.length, at);
+      const variant = asset.slice(at + middle.length, -'.tar.gz'.length);
+      const exact = spellings.includes(variant);
+      // `<spelling>`, or `<spelling>-<build variant>` (noavx2-experimental).
+      const buildVariant = !exact && spellings.some((spelling) => variant.startsWith(`${spelling}-`));
+      if (!exact && !buildVariant) continue;
+      candidates.push({ name: asset, version, exact });
+    }
+    if (candidates.length === 0) return null;
+    // Newest engine build wins, then the exact spelling over a build variant.
+    candidates.sort((a, b) => compareVersions(b.version, a.version) || Number(b.exact) - Number(a.exact));
+    const matched = candidates[0];
     // The front-end is a separate archive on the same release, versioned with
-    // the engine (0.1.69 control next to the 0.1.69 engine). Windows ships a
-    // zip; every other target a tar.gz. Absent on a release → the engine
-    // still installs, and launch names the missing front-end.
+    // the engine (0.1.70 control next to the 0.1.70 engine). Windows ships a
+    // zip; every other target a tar.gz. The vendor has shipped it under BOTH
+    // `strata-control-` (current) and `strata-terminal-` (the 0.1.69 line), so
+    // both spellings are probed — a rename must not leave a fresh install with
+    // an engine and no front-end. Absent on a release → the engine still
+    // installs, and launch names the missing front-end.
     const controlExt = osTag.startsWith('windows') ? 'zip' : 'tar.gz';
-    const control = `strata-control-${version}-${osTag}.${controlExt}`;
+    const control = [`strata-control-${matched.version}-${osTag}.${controlExt}`, `strata-terminal-${matched.version}-${osTag}.${controlExt}`]
+      .find((asset) => assets.includes(asset));
     return {
-      assets: [name],
-      version,
-      ...(assets.includes(control) ? { companions: [{ asset: control, dest: strataRuntimeDir() }] } : {}),
+      assets: [matched.name],
+      version: matched.version,
+      ...(control ? { companions: [{ asset: control, dest: strataRuntimeDir() }] } : {}),
     };
   },
   resolveRelease: async (fetchImpl, signal) => {
@@ -523,6 +549,13 @@ export interface EngineRuntimeInfo {
   profile: { intro: string; groups: EngineProfileGroup[] } | null;
   /** Installation-level setup inputs (ADR-0039 §10); absent = nothing to set up. */
   setup?: { intro: string; fields: EngineFieldSpec[] };
+  /** This engine ships its own model catalog (read via `/engines/:id/catalog`);
+   *  absent = it does not, and the console shows no catalog tab. */
+  catalog?: boolean;
+  /** This engine runs on an optional drafter the gateway can fetch (the
+   *  `/local-models/settings/drafter` row). Declared so the console never
+   *  matches an engine id. */
+  drafter?: boolean;
 }
 
 export function engineRuntimeInfo(engine: EngineDef): EngineRuntimeInfo | null {
@@ -533,6 +566,8 @@ export function engineRuntimeInfo(engine: EngineDef): EngineRuntimeInfo | null {
     accepts: runtime.accepts,
     profile: runtime.profile ? { intro: runtime.profile.intro, groups: runtime.profile.groups } : null,
     ...(runtime.setup ? { setup: { intro: runtime.setup.intro, fields: runtime.setup.fields } } : {}),
+    ...(runtime.catalog ? { catalog: true } : {}),
+    ...(runtime.drafter ? { drafter: true } : {}),
   };
 }
 
@@ -543,6 +578,59 @@ export function recommendTargets(detect: EngineDetectSummary): Record<string, st
     out[engine.id] = engine.recommendTarget ? engine.recommendTarget(detect) : null;
   }
   return out;
+}
+
+/**
+ * Why one catalog entry cannot be installed on THIS machine, in the catalog's
+ * own vocabulary — or `ok`. Resolved before the click, because the failure it
+ * prevents is expensive: an NVFP4 size is a 129 GB download that an AMD or
+ * SYCL engine refuses only when it tries to start.
+ *
+ * The tokens are MACHINE facts (the same ones target recommendation reads),
+ * never engine names, and the engine version floor is the catalog's own
+ * `minEngine` — so a new engine participates by declaring its catalog, not by
+ * a branch here.
+ */
+export type CatalogGate =
+  | { ok: true }
+  | { ok: false; code: 'engine-too-old' | 'needs-nvidia' | 'unknown-requirement'; param?: string };
+
+/** `0.1.44` vs `0.1.69`; a missing side is 0, so `0.2` > `0.2.0`. */
+export function compareVersions(left: string, right: string): number {
+  const parts = (value: string) => value.split(/[.+-]/).map((piece) => Number.parseInt(piece, 10) || 0);
+  const a = parts(left);
+  const b = parts(right);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+export function catalogModelGate(
+  model: { minEngine?: string; requires?: string[] },
+  opts: { engineVersion?: string; machine: EngineDetectSummary },
+): CatalogGate {
+  if (model.minEngine && opts.engineVersion && compareVersions(opts.engineVersion, model.minEngine) < 0) {
+    return { ok: false, code: 'engine-too-old', param: model.minEngine };
+  }
+  for (const token of model.requires ?? []) {
+    if (token === 'nvidia') {
+      if (!opts.machine.nvidia) return { ok: false, code: 'needs-nvidia' };
+      continue;
+    }
+    // Fail CLOSED on a token this build cannot verify: the requirement exists
+    // because the model breaks without it, so guessing "probably fine" would
+    // reinstate exactly the silent failure the field prevents.
+    return { ok: false, code: 'unknown-requirement', param: token };
+  }
+  return { ok: true };
+}
+
+/** The version this gateway installed for one engine, when it did. */
+export function installedEngineVersion(engineId: string): string | undefined {
+  const rows = Object.values(readInstalledEngines()).filter((row) => row.engine === engineId);
+  return rows.map((row) => row.version).sort((a, b) => compareVersions(b, a))[0];
 }
 
 /** Availability of one build target in the engine's current release. */

@@ -106,6 +106,16 @@ conflating them is how a 2-hour-old good average hides a just-started thrash.
 The aggregate carries its own sample count so a page can say "3 samples" instead
 of presenting a 1-request average as a trend.
 
+**One measurement sits outside this rule, deliberately:** the console's
+"measure speed" probe (`benchmarkLocalRun`) dials the engine's own OpenAI surface
+directly with one fixed prompt and divides the engine's
+`usage.completion_tokens` by wall time (ADR-0039's measurement section). It is an
+operator-triggered single reading, not traffic — it never reaches the gateway, so
+it is invisible to the counters above and must never be folded into them. The
+two figures therefore answer different questions: the counters say what clients
+actually experienced through the gateway, the probe says what the engine can do
+in isolation. Comparing them is the point.
+
 ### 4. The monitor reads one endpoint; run records grow a counters block
 
 `GET /api/admin/local-models/monitor` returns, per known run, the registry's
@@ -121,19 +131,50 @@ Counters live **beside** the run record, not inside its persisted JSON:
   restart, which is worse than showing nothing.
 - Counters are keyed by run id and pruned together with the run
   (`pruneLocalRuns`, the existing history-hygiene route).
+- The transcript has its OWN retention and is not part of history: the ring and
+  the `run-logs/<id>.json` snapshot survive for the newest
+  `LOCAL_RUN_LOG_KEEP_RUNS` ended runs only (`sweepRunLogs`, ADR-0037 §5). So a
+  record can outlive its log — the board still counts the run, the drawer reads
+  empty — and nothing about counters depends on the snapshot.
 
 The response is additive and version-tolerant, the console convention every
 status endpoint here follows: an older gateway omits the route and the page
 shows the Launcher's own polling as its fallback.
 
-### 5. No GPU sampler in this record
+### 5. Host readings: sampled beside the counters, never on the request path
 
-VRAM utilisation, SM occupancy and power draw were explicitly out of scope when
-this was scoped. They are not a gateway observation — they need a periodic
-external sampler (`nvidia-smi` / `rocm-smi`), a vendor split, and a decision
-about what to show on machines with no discrete GPU. `detect.ts` already reads
-`nvidia-smi` for total/free VRAM at *plan* time; a live time series is a
-separate record and is deliberately not smuggled in here.
+Amended 2026-11-28 — this section previously ruled host sampling out entirely.
+The original reasoning ("not a gateway observation") was about *counters*; it
+does not survive contact with the actual question. A run pinned at 6 tok/s is
+undiagnosable from throughput alone: the operator needs to see that the card is
+full, the RAM is swapping or every core is busy. And because a local model runs
+**on the gateway host**, `os` + `nvidia-smi` read exactly the machine serving
+the request — this is the one place where a host sampler is not an
+approximation of the traffic.
+
+The exclusion still stands for everything it named:
+
+- **No engine surface is read.** `/metrics` remains a llama.cpp fact; Strata and
+  the next engine still would report "unknown". Host readings come from the OS
+  and the DRIVER, which is engine-neutral by construction.
+- **No time series, no power draw, no SM occupancy.** One current snapshot; a
+  trend belongs in a separate record.
+
+What replaced it (`backend/src/local/machine-stats.ts`):
+
+| Rule | Why |
+| --- | --- |
+| Sampling has its own 2 s beat; the monitor route only reads the latest snapshot and touches the sampler | The console polls the endpoint every two seconds while anything is live; a probe that shells out must never sit in that path |
+| The sampler stops itself after 60 s with no reader | An idle gateway pays nothing for a page nobody has open — the same reasoning that stops the board's polling when nothing runs |
+| VRAM rides every third tick, and backs off to a minute after repeated empty probes | On Windows each `nvidia-smi` is a process creation, and a box without one must not pay a failing subprocess forever |
+| RAM/CPU come from `os` (RAM free; CPU from two `os.cpus()` deltas, reported as "busy / total cores") | Free, and "4 / 16 cores" is the actionable form — a bare percentage hides a `--threads` mismatch |
+| A reading that could not be taken is `null`; `vramProbed` separates "no GPU" from "not measured yet" | A zero renders as "nothing is using the card", the most misleading possible answer |
+| Every reading carries its own timestamp, and the page dims a stale one | A stopped run must never read as live; the same rule applies to a stale host figure |
+| Per-process VRAM (`nvidia-smi --query-compute-apps`) is matched to `LocalRun.pid` / `aux[].pid` | This is the one observation a task manager cannot give: which run is holding the card |
+
+Readings are process-local like the counters, so a gateway restart starts them
+over. They are additive on the monitor payload (`machine`), absent on an older
+gateway.
 
 ## Consequences
 
@@ -141,17 +182,29 @@ separate record and is deliberately not smuggled in here.
   placed AFTER the run/registry/settings pages: it answers "what is happening",
   while `/local-run` stays the answer to "start this". It sits last because it
   observes whatever the rows above it configured and launched — an end-of-
-  workflow readout, not a step inside it. The label names RUNS deliberately: the
-  page monitors live runs and their request counters, not the machine (no
-  GPU/VRAM sampling, §5).
+  workflow readout, not a step inside it. The label still names RUNS: the page
+  is about live runs. The host card (§5) sits beside them as their cause, not as
+  a separate machine dashboard — three compact gauges (RAM / CPU / VRAM) whose
+  bar length is the reading, with a cause sentence added only when a resource is
+  near its ceiling and `Details` expanding per-run attribution.
 - A request's accounting happens inside the provider decorator, so it is
   reachable only for models the gateway serves — which is every local call by
   construction (ADR-0038 §4).
 - The counters are process-local. A gateway restart zeroes them while the run
   keeps serving (adopted runs). The page states the window rather than
-  pretending the numbers are lifetime figures.
+  pretending the numbers are lifetime figures. Host readings follow the same
+  rule.
+- Host sampling is reader-driven: no console open means no sampler, and a box
+  with no discrete GPU costs one failed probe every minute rather than one every
+  six seconds.
+- Per-run VRAM attribution is best effort. A driver that reports a partial
+  process list leaves a run's figure blank; it is never shown as 0 GB. Windows
+  WDDM is the known case: `--query-compute-apps` answers `pid, [N/A]` (verified
+  on an RTX 3060 / Win11), so the card shows host-wide VRAM there and the per-run
+  figure appears only where the driver attributes memory.
 - Adding a fourth engine requires no change here: the counters hang off the
-  `local` provider, not off any engine's surface.
+  `local` provider, not off any engine's surface, and the host readings hang off
+  the OS and the driver, not off any engine either.
 
 ## Rejected alternatives
 
@@ -166,3 +219,20 @@ separate record and is deliberately not smuggled in here.
   for one model's launch state; a board needs every run plus aggregates, and
   doubling the poll's payload to serve both would couple two different pages'
   costs.
+Amended 2026-11-29 (local models console): **a destructive row action is refused while a run is live, and a run that never dialled is not a failure.**
+
+- `DELETE /api/admin/local-models/models/:id` now answers `409 run-live` when
+  `activeRunFor(id)` is set, exactly like the enable/disable switch already did.
+  Deleting under a live engine unlinks weights the process is still reading
+  (EBUSY on Windows; on POSIX the run survives on an unlinked inode) and leaves
+  the run record pointing at a model that no longer exists — visible in the
+  monitor, impossible to restart. Pinned by
+  `backend/tests/server/model-removal-guard.test.ts` (stub engine, real route).
+- Removing an installed model deletes EVERY file the install wrote — the row
+  records `InstalledModel.files` (relative to the models root) at download time.
+  Deleting only the launch anchor reclaimed 6 GB of a ready-made pack's 128 GB;
+  the rest became unreachable bytes no console surface could free. A hard-linked
+  file costs nothing to unlink, because a sibling model's path holds the inode.
+- The 503 `local_run_inactive` answer is not counted (ADR-0040 §2): the
+  decorator releases the in-flight gauge and records neither a request nor an
+  error, so a stopped model does not inflate the Run Monitor's error count.

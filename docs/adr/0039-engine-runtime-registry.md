@@ -392,12 +392,41 @@ takes the release's control bundle.
   model's folder name, under our data directory.
 - **The exe is the one this gateway installed.** A binary sitting inside the
   runtime tree is not a second engine and is never preferred.
-- **Cached verdicts rescan.** `META_SCAN_VERSION` is 5. A generation-4 row
-  could say `serves: true` off a checkout beside the model file, and it never
-  carried `buildable` for a pack that now lives under the gateway data
-  directory. The models page reads `family` for compatibility, `buildable`
-  for the Pack button, and `reason` for why a compatible model is not
-  runnable yet.
+- **The front-end adapts the drafter; the gateway only supplies a floor.**
+  The generated config sets `drafting` to the operator's choice — `auto`
+  (the default), `mtp`, `dflash2`, or `off` — and `backend` from the
+  installed build (`rocm` is written `hip`). `off` also sets `mtp: false`.
+  `dflash2` and `off` do not add `--mtp`. At start, `server.py`
+  picks DFlash2, MTP or none from this GPU, this model file and whichever
+  drafter is on disk, and it rewrites `--spec` when it picks DFlash2. A
+  native IQ pack (`native_experts.txt`) still gets `--spec 4` in the
+  generated args, because the engine exits 2 with no window at all. A pack
+  that is not native does not. `--mtp` is added only when the choice is
+  not `dflash2` or `off` and `<ocrHome>/strata/data/mtp/rt` exists. An
+  own-path (`gguf-inplace`) family has no such folder: its depth comes from the
+  catalog's `--mtp N` (drafted from the block inside the file), and `off`
+  withholds it there too — the spec switch answers the same question. "Drafting: MTP (the DFlash2 drafter
+  isn't downloaded yet)" is that choice, not the refusal.
+- **The DFlash2 drafter is fetched from the engines page, never at start.**
+  The Strata card runs the control bundle's `strata drafting fetch` into
+  `<ocrHome>/strata/data`. `HF_ENDPOINT` is the mirror saved on local
+  settings. The same card can stop the fetch; the partial file stays and the
+  next fetch resumes it. The MTP draft layer is a different file and is not
+  this fetch.
+- **Cached verdicts rescan.** `META_SCAN_VERSION` is 7 (the number lives in
+  `model-store.ts`; it has been bumped once per widening of the verdict gates,
+  and the current generation covers: a ready-made pack's dense anchor, the
+  projector scan reaching the catalog download's folders, and the `preparable`
+  flag). A row scanned under an older generation could say `serves: true` off a
+  checkout beside the model file, or never carry `buildable` for a pack that now
+  lives under the gateway data directory. The models page reads `family` for
+  compatibility, `buildable` for the Pack button, and `reason` for why a
+  compatible model is not runnable yet. A generation is not a clock on the
+  runtime directory: a row scanned before the control bundle existed keeps
+  saying `serve/server.py` is missing. The next list re-resolves a family match
+  that does not serve (`strataDiskStale`), and a finished engine install
+  rescans the registry, so the Pack action appears without another generation
+  bump.
 - **The engines page shows those paths.** `setup.resolve` returns
   `runtime`, `data` and the interpreter (`runtime/python/python.exe`, else the
   directory's `.venv`) whether or not the files exist yet. An empty box that
@@ -449,3 +478,344 @@ takes the release's control bundle.
   the typed path input — the common case is a pick, the rare path override
   stays possible. Strata's `maxContext` is a select over `CTX_LADDER` (the
   same ladder the run page's ctx picker shows — one source, one climb).
+
+## Amendment — 2026-11-27: every engine that drafts names its own choices
+
+The run console no longer paints one auto/off switch for every engine. It
+renders the profile select whose label is `localModels.runSpec`, so the
+choices are the engine's. Strata's are `auto` (empty), `mtp`, `dflash2`,
+and `off`. llama.cpp's are the `--spec-type` values its installed build
+prints, minus `none` (the empty choice is off). The console shows the
+names from llama.cpp's speculative doc: small model, EAGLE-3, MTP, DFlash,
+DFlash2, DSpark, LiliCorr, and the n-gram variants. EAGLE-3, DFlash,
+DFlash2, DSpark, LiliCorr and the small model store `draftModel` and the
+launch passes `-md`. MTP reads heads in the main file and does not.
+`draft-dspine` is not in that build's list, so it is not offered. A
+`draft-*` choice with no file is refused before spawn. Import, download,
+and the Detect button (installed-models page and the run page) store `draftMatch` on the model. The installed-models row lists those names. n-gram
+is always usable, MTP only when the file's metadata carries `nextn`, a
+named drafter only when another installed GGUF shares the target's name,
+and Strata's MTP / DFlash2 only when that artefact is already under the
+gateway data directory. The draft select is ONE control: the engine marks that
+field (`runPageOwned`) and the run page renders it (with the paired draft GGUF
+beside it) while the launch drawer skips every field so marked — the console
+filters on the flag, never on a field key or label, so two boxes for one stored
+value cannot appear and a renamed field cannot break the filter. Every choice
+the engine accepts stays in the list. Detect records what is on disk; it does not remove a choice. "No longer usable" is a PROFILE fact, never a scan fact: a `draft-*` type that needs a GGUF but has none on the profile is dropped, and a type this build does not offer is dropped — a draft GGUF kept outside the models root (a shared drafts folder, a hand-typed path) and a Strata mode whose layer has not been fetched yet both survive, because the picker's on-disk list answers what to OFFER, not what to keep. The vision projector path is stored on that model's profile for this engine, edited under the vision switch; empty discovers one beside the model file or under the data models directory. The first time
+exactly one paired GGUF matches, llama.cpp's profile takes it; a later
+Detect refreshes the list and does not overwrite a choice the operator
+already made, except to drop a choice that is no longer usable.
+
+## Amendment — 2026-11-28: the resource switch writes numbers; speed is measured
+
+The run console's resource switch is no longer a preview-only input. It is the
+vendor's own rule (`native-resources.mjs`), applied to the engine that takes it:
+Strata's generated config gets `--vram-reserve-mib` and, in "leave room", the
+`env` key `STRATA_RAM_KEEP_GIB` (the config's `env` block is what `server.py`
+merges into the engine's environment). The floor is 1536 MiB on a display card
+of 16 GB or less and 1024 above it (2048 with a GPU-side vision reader);
+"leave room" additionally asks for a fifth of the card, capped at 1536 below
+16 GB, and for a fifth of the RAM clamped to 5-8 GiB. A machine with no VRAM
+reading counts as a display card, never as headless. The declaration panel
+prints the reserve it will pass, so the switch and its effect are one screen.
+The numbers live in `local/resources.ts`; the engine applies them, the gateway
+invents none.
+
+Beside the plan's ESTIMATE, the console offers a measured reading: one fixed
+prompt (192 tokens) through the running engine's own OpenAI surface, the
+engine's `usage.completion_tokens` over wall time. It is the engine's count,
+not an estimate, and it is deliberately the same prompt for every model so two
+readings compare.
+
+"Tune" is that same reading applied to a small candidate set, not a settings
+search (`local/tune.ts`): the current (ctx, resource mode), the other resource
+mode at the same ctx, and up to two smaller contexts (a smaller KV cache hands
+VRAM back to the expert cache). Each candidate is a full load, so the job is
+cancellable and reports its index. The winner is SAVED where a plain launch
+reads it — `maxContext` on the engine profile plus `resourceMode`, which the
+run page seeds its switch from — and the model is left running with it. That
+save is only real for an engine whose profile DECLARES those keys (Strata):
+`setEngineProfile` runs the engine's own `normalize`, so a gateway-placement
+engine (llama.cpp, whose ctx and resource mode come from the launch form) drops
+them. The job therefore reports `persisted: false` and the console says the
+reading applies to the launch it started, instead of claiming a save the next
+load would contradict. The tuner never edits an engine's own env tuning, never
+downloads, and never writes a run config the vendor wrote.
+
+## Amendment — 2026-11-28: the engine's own catalog is the download list
+
+A "Strata tab" in the model market would have been a curated list, and a curated
+list is the vendor's catalog restated badly: the pins it needs (a commit, a file
+list, a size and a sha256 per file) are machine-readable already. The vendor
+ships two catalogs, and only one of them is useful inside a gateway:
+
+| Catalog | Where | Status |
+|---|---|---|
+| signed feed (`strata-feed.json`, Ed25519 `.sig`) | release assets | models ADDED after a release; the `models` member is EMPTY today |
+| the release's own tables (`FAMILIES`, `OWN_PATH_FAMILIES`, `MODELS`, `HF_REVISIONS`, `REPO_PINS`, `REV_PINS`) | `setup.py` in the installed control bundle | the official list every Strata install offers |
+
+`EngineRuntime.catalog?()` is the extension point (the sixth seam of §5), and
+`backend/src/local/strata-catalog.ts` answers it by EXECUTING the installed
+bundle with the bundle's own interpreter. Nothing is restated in TypeScript:
+file names come from `model_file`/`model_quant`, the shard count from
+`model_shards`, the commit from `model_hf`, the digests from `REPO_PINS` /
+`REV_PINS`. The answer is cached under the bundle's signature (mtime + size of
+`setup.py` / `VERSION`) AND the machine facts the fit verdict was computed from,
+with one asymmetry: a SUCCESS stays valid until the bundle changes, while a
+FAILURE is re-tried after a minute — the extraction has a 60 s ceiling, so one
+timeout on a loaded machine would otherwise pin "no catalog" for that engine
+until the operator reinstalled it.
+in a small bounded map — a single slot thrashed: a launch or pack resolves the
+model's family with no machine (`catalogFamilyFor`) while the console reads with
+this host's numbers, so one slot re-ran the interpreter on every console visit
+that followed an install. A vendor release re-reads; nothing else pays.
+
+`EngineRuntime.drafter?` is the neighbouring declaration: `true` means the
+engine runs on an optional drafter artefact the gateway can fetch for it, so the
+console renders the engine card's drafter row (fed by the engine-agnostic
+`/local-models/settings/drafter` routes) from the DECLARATION. It is not
+`engine.id === '<id>'`: an engine-id branch in the console is the coupling
+`registerEngine()` exists to remove, and a second engine with a drafter would
+otherwise need a console edit.
+
+The console is the other half: the probe (`POST /detect`) shells out to vendor
+CLIs for seconds and WRITES its answer into the gateway's short-lived detect
+cache, so the catalog read that follows reuses those machine facts instead of
+probing a second time. The console remembers the probe, the engine and the table
+at module scope (like its browsing place), paints from them on a revisit and
+revalidates in the background — a tab that only appears after seconds of server
+work is a tab the operator never sees appear.
+
+- `GET /api/admin/local-models/engines/:id/catalog` returns the catalog or
+  `null`. `EngineRuntimeInfo.catalog` tells the console whether to show a tab;
+  the tab is labelled with the engine's own name from `/engines`, so the
+  console still names no engine in code.
+- `POST .../engines/:id/catalog/download` installs one entry:
+  `downloadCatalogModel` fetches every pinned file AT THE PINNED COMMIT (the
+  downloader gained a `revision`), verifies each against the engine's digest,
+  and registers ONE row anchored at shard 1. A model installed this way is the
+  vendor's artifact, not "the same repo name at `main`".
+- A family's WEIGHTS LAYOUT is declared, not inferred, and the gateway carries one
+  path per kind (`EngineCatalogLayout`): `gguf-pack` (the Flash-Next families
+  pack pinned GGUFs with `iq_pack.py`), `gguf-inplace` (the engine reads the GGUF
+  itself — Qwen3.6 — so the prepare step is `strata_tokenizer.py`, the launch is
+  `--native <gguf> --mtp N` with the architecture on the config, and there is NO
+  `--pack`), and `ready-pack` (the weights already ARE the engine's format, with a
+  role per file: `pack` / `dense` / `ple` / `embd`). All three install from the
+  engine's pinned files: a ready-made pack's repository IS its launch layout, so
+  the download places each file at its repo-relative path and the launch names
+  the roles (`--pack <pack> --native <dense> --native-dense-gguf <dense>
+  --ple-gguf <ple> --embd-gguf <embd>`) instead of packing anything. The dense
+  GGUF is the registry anchor, and it is dense BY DESIGN — the routed experts
+  live in `pack/` — so the MoE header gate is bypassed for this layout only; the
+  resolved role files are the assertion. The vision projector is the entry's own
+  pin, resolved from the repo root beside the anchor (a ready pack keeps Qwen's
+  vision tower unquantized, so it reads pictures through the same `mmproj` as
+  every Flash-Next model) — the generic `mmproj-*.gguf` scan, which now also
+  reaches the catalog download's `<owner>/<repo>` folders, is only the fallback
+  for a family that names none. The layout is also a RUN ATTRIBUTE the
+  console shows on every family header (packer argv, or arch + MTP depth, or the
+  ready roles), so the badge names what the engine will do with these weights
+  rather than whether they may be installed.
+The pack args are the finding that made this an ADR amendment rather than a UI
+change. §9's build passed only `--gguf` and `--out`, so packing an Unsloth or
+Gyro set through the gateway produced a pack the vendor never validated:
+`iq_pack.py` needs `--compat-bf16` for those families, and the Coder's launch
+needs its own expert profile (`data/expert-profile-coder.bin`). `build()` now
+appends the matching family's `pack_args`, and layout discovery prefers the
+family's `packProfile` over the generic `data/expert-profile.bin`. Both are
+looked up by the PINNED FILE NAME — a file the catalog does not know gets no
+invented flags.
+
+### The build is a CHAIN, and a catalog install is a decision (2026-11-28)
+
+Three gaps the first catalog release left, each closed at the SEAM rather than
+inside Strata, because each one is a fact about engines in general:
+
+- **A build is a sequence with per-step completion tests.** `EngineLeg` gained
+  `skipIf?: () => boolean` (evaluated immediately before the spawn) and
+  `env?: Record<string, string>`; `executeLegs` runs the chain in order and logs
+  a satisfied step as `already present, skipped`. An engine declares "nothing
+  that is already prepared is done again" per step instead of the gateway
+  guessing from file names — which is what lets a build that only wants one
+  optional artefact skip a 60 GB repack, and what lets a restart resume
+  mid-chain.
+- **"Works, but unfinished" is a first-class verdict.** `EngineServeVerdict`
+  gained `preparable`: the model serves, and the engine can still derive
+  something that makes it better (Strata: the MTP draft layer, ~2× decode, ~5 GB
+  from the original checkpoint via `mtp_fetch.py` → `mtp_pack.py` →
+  `mtp_rt.py`). `prepareAfterDownload` starts a build for `buildable` OR
+  `preparable`, so a catalog install finishes the model it placed instead of
+  leaving a silent difference in speed; the installed row's Pack action reads the
+  same flag. An optional artefact never blocks a required one: a workspace
+  without those tools yields no draft legs at all. The layer belongs to the
+  Flash-Next families only — an own-path family (`qwen36`) drafts from the MTP
+  block inside its own file, so the chain is not offered for it at all (it would
+  spend ~5 GB on a drafter the launch never reads). A build whose every step is
+  already satisfied refuses with `code: 'nothing-to-do'`, which the caller reads
+  as "no work" rather than a failure, so no toast promises a preparation that
+  will not happen.
+- **A catalog entry carries what it NEEDS, and the gateway decides.** A model
+  now declares `requires?: string[]` (the machine vocabulary target
+  recommendation already uses: `nvidia`) and `minEngine` was already declared;
+  `catalogModelGate()` resolves both against this host and the INSTALLED engine,
+  the catalog read annotates the blocked rows (`gates`), and the download route
+  refuses with `409 catalog-not-installable`. An unknown requirement token fails
+  CLOSED — the field exists because the model breaks without it. This is the
+  129 GB download that an AMD box or an outdated engine would otherwise refuse
+  only at launch.
+- **One anchor, resolved once.** `EngineCatalogModel.anchor` is computed by the
+  catalog reader (a ready pack's dense half; shard 1 for everything else), so
+  the install route and the console register and display the same transfer
+  instead of each deriving it (the drift twin §11 warns about).
+- **Shared bytes are linked, not downloaded twice.** An engine catalog routinely
+  pins one file into several models (Strata's two NVFP4 repositories share a
+  51 GB n-gram table and a 1.3 GB embedding; the vendor hard-links them). The
+  gateway keeps a content index (`<modelsRoot>/catalog-files.json`, written only
+  after a digest verified) and places a second copy with `linkSync`, falling
+  back to a download when the filesystem refuses one. Both models stay
+  independently removable — the inode survives either unlink — and an entry
+  whose file vanished falls back to the network.
+
+The regression surface is `backend/tests/local/strata-catalog.test.ts` (pins kept, unpinned files dropped, repeated vendor shard lists collapsed, ready-pack
+roles kept, the anchor and `requires`), `backend/tests/local/strata-runtime.test.ts`
+(a ready pack's role argv, its dense anchor, the draft chain after the pack and
+the per-step skips), `backend/tests/local/build-jobs.test.ts` (a satisfied step
+spawns nothing; a runnable model with no draft layer starts one),
+`backend/tests/local/engines.test.ts` (the catalog gate and the real release
+asset spellings), `backend/tests/local/catalog-dedupe.test.ts` (the content
+index) and `backend/tests/local/fresh-install.test.ts` (a whole engine + front-end
+install from a stubbed release, and the disk guard).
+
+### A fresh machine is the real test (2026-11-28)
+
+Everything above was developed against an installed engine. Auditing it as a
+brand-new machine — empty OCR home, nothing downloaded — found five places where
+the gateway silently depended on state this machine already had:
+
+- **Release asset spellings are the vendor's, not ours.** The Linux CUDA build
+  spells its tail `cuda12` (no duplicated `cuda-`) and may ship only a build
+  variant (`cuda12-noavx2-experimental`); the front-end archive appears as both
+  `strata-control-` (current) and `strata-terminal-` (the 0.1.69 line).
+  `matchAssets` now matches on the leading variant token (accepting a
+  `-<build variant>` suffix, exact spelling first, newest engine build first) and
+  probes both front-end names. A GPU target recommendation that the CURRENT
+  release cannot satisfy falls back to the first installable target instead of
+  pointing the install button at a disabled chip.
+- **The front-end may be wrapped in one folder.** `strata-terminal-` archives
+  are rooted in a single directory (the vendor's own installer hoists exactly
+  that case); the runtime checks `serve/server.py` at the ROOT of
+  `<ocrHome>/strata/runtime`. `hoistSingleRoot()` unwraps a sole directory only
+  when it carries a bundle marker (`serve/`, `BUNDLE.json`, `VERSION`), so an
+  archive that is already rooted is untouched.
+- **Relative symlinks are relative to the LINK.** The shipped Python runtime is
+  reached through `bin/python3 -> python3.12`; resolving that target against the
+  archive root rewrote it to `../../python3.12` and no run could start on Linux
+  or macOS. `extractTarGz` now keeps the link text, refuses absolute targets and
+  any that escape the destination (skipped, never fatal).
+- **Engine first, then catalog.** The catalog is read OUT of the installed
+  engine bundle, so a machine without the engine has nothing to read:
+  `/catalog` answers `catalog: null` with "install <engine> first", and
+  `/catalog/download` answers `409 engine-not-installed` (it used to say "this
+  engine ships no model catalog"). A target whose `requires` the dependency probe
+  reports missing is refused with `409 target-requirements-unmet` before the
+  transfer, and the console disables that chip with the missing runtime named —
+  a probe that never ran stays permissive (offline machines keep working).
+- **Space is checked before bytes move.** `downloadCatalogModel` compares the
+  bytes it still has to write (files already on disk or in the content index are
+  not counted, so a resume is not refused) plus 1 GiB of headroom against the
+  free space of the models volume, and answers `insufficient-disk` naming both
+  numbers. An unpack failure that is really a Windows path-length problem gets
+  the vendor's own advice appended (point `OCR_HOME` at a shorter folder).
+
+`backend/tests/local/fresh-install.test.ts` proves the whole path against a
+stubbed release: asset names in, engine installed, front-end hoisted into
+`<ocrHome>/strata/runtime`, and a launch resolving its workspace + interpreter
+with only the PACK named as missing.
+
+
+The tab lists each family as a COLLAPSED accordion row (title · by · variant
+count · size range · readiness), and families expand INDEPENDENTLY — several may
+be open at once. Single-open was implemented and REVERTED: it is tidier on paper
+(the collapsed headers already carry each family's size range, so an expansion
+only means "I am picking a size in this family"), but the first click under an
+open body collapses it while the clicked one expands, so every header BELOW the
+pointer moves. On this page that read as the list jumping, which is worse than
+the extra height it saved — a reference table must not move under the cursor.
+Collapsed is the default and nothing is persisted. The indicator LEADS the row
+(chevron, accent when open) — on a collapsed accordion the left edge is where the
+eye looks for "there is more" — and the right end carries the numbers instead of
+a second arrow. Expanded bodies are plain rows inside the card, never a second
+nested card: the body already is the container, and a row with its own border
+reads as a floating box.
+
+A size row carries the three figures an operator actually compares as
+MICRO-BADGES on the name line, each with its icon (download · RAM · VRAM) so the
+column reads without labels: download bytes, the engine's planned system RAM,
+and the VRAM this size would occupy on THIS machine. The last one is the
+engine's own placement (`gpu_fit.fit`), not a gateway estimate: the console
+sends the detected `ramGb`/`vramGb`, the bundle computes `vram_use_gb` and its
+`fits` / `tight` / `spills` verdict, and a `spills` verdict (part of the experts
+read from the SSD) adds an amber warning chip. The machine is part of the catalog
+cache key, so a memory upgrade re-reads instead of serving the old verdict. The
+NEED fed to `fit()` is the vendor's memory figure — Gyro's total (`mem_total` +
+`ram_gb`), else the experts' bytes (`arena_gb`), else the plan — never the
+download size: a Flash-Next download carries the 28.8 GB n-gram table that is
+read from the SSD per token and never resident, so the download as the need
+marked every size `spills` on a machine the vendor says fits.
+
+The per-size copy and provenance are **hidden by default**. An expanded family isa comparison table — pick a size by its numbers — and a two-line description
+under every row turned twelve sizes into a wall of 10px text whose own ellipsis
+hid the end of each sentence. They stay reachable twice: the row's tooltip (copy,
+`repo@commit`, engine floor, shard count) and the **`Show details`** toggle in the
+toolbar, which renders them inline for an operator who is reading rather than
+comparing. The label is a verb phrase, not a noun: the control carries a pressed
+state, so "Details" read as a category while "Show details" says what the click
+does. The same rule governs the family's paragraph: hidden by default, in the
+header's tooltip, shown when the toggle is on. A refusal (`not installable here`)
+is NOT detail — it explains why an action is missing, so it always renders.
+
+Alignment is one system, not per-row nudging. The family header is a fixed-column
+layout (indicator · title · by · flag · count) with a 44px floor, so every header
+is the same height and its count is pinned to the card's inner right edge. The
+body is inset by exactly the header's indicator column (10 + 16 + 8), so a size
+row's NAME starts on the same x as the family title — children align with the
+parent's LABEL, never with its disclosure arrow. A size row is a two-column grid
+whose right edge is the header's, so the Download buttons form one column under
+the family's size figures. The by-line is the only field allowed to truncate: it
+is the one whose loss costs the operator nothing.
+
+### Download is not "runnable": the prepare step runs itself (2026-11-28)
+
+"Downloaded" and "can run" are different states, and leaving that gap implicit is
+how a finished download turns into a Pack button nobody expected. A catalog
+download therefore prepares the launch input ITSELF when the engine's verdict says
+it is derivable (`buildable`): the route re-reads the header, asks
+`engineSupportFor` for THIS engine's verdict, and starts the build job. The result
+event carries `prepare: { status: 'started', jobId }` or
+`{ status: 'refused', code, error }` — additive on the existing single result, so
+the stream contract is unchanged.
+
+The RETRY path is the existing one, deliberately: a failed build releases its
+one-active-build slot and does NOT rescan (nothing on disk changed), so the model
+stays `serves:false, buildable:true` — its Pack button is still there, and it
+starts a fresh job. `build-jobs.test.ts` pins exactly that (fail → still
+buildable → retry completes → serves flips true). A long pack that dies halfway is
+therefore retried from the console, never by re-downloading.
+
+Two consequences of the same rule:
+
+- The in-place gate now requires the WHOLE tokenizer one complete run writes
+  (`vocab.json`, `merges.txt`, `token_type.json`, `tokenizer.json`). The vendor's
+  tool writes `vocab.json` FIRST, so an interrupted prepare left a directory that
+  its own presence check accepts while the engine still lacked the rest — the
+  first case where "looks prepared" and "is prepared" diverged.
+- An UNREADABLE header is its own verdict. It used to answer "declares no routed
+  experts (it is dense)", which sends the operator to look for a different model
+  when the real cause is the FILE (shard 2 instead of shard 1, a truncated
+  download). The two verdicts now ask for different fixes.
+
+Auto-prepare is scoped to CATALOG downloads. A Hub-search download is an
+arbitrary GGUF whose pack the vendor never validated, and starting a multi-hour
+pack for one unasked is a different decision from finishing an official install;
+that path keeps the manual Pack button.

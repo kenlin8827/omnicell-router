@@ -178,7 +178,9 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
 
 - **两个目录，都在网关主目录下。** `<ocrHome>/strata/runtime` 是 control bundle（`serve/server.py` 和它自带的 Python）。`<ocrHome>/strata/data` 放 `packs/`、`models/`、`mtp/`，启动需要时创建。生成的配置仍在 `<ocrHome>/strata/configs`。模型文件留在注册表原来的位置。pack 按模型文件夹名，在我们自己的数据目录下匹配。
 - **跑的 exe 是网关装的那一份。** runtime 树里碰巧有的二进制不是第二台引擎，也不会被优先选用。
-- **缓存的判定会重算。** `META_SCAN_VERSION` 是 5。第 4 代缓存可能因为模型文件躺在一份检出里就写成 `serves: true`，也不会给「只缺 pack」带上 `buildable`。已装模型页用 `family` 表示兼容，用 `buildable` 放出「构建 Pack」，用 `reason` 说明为什么还不能启动。
+- **草稿器由前端适配，网关只给底线。** 生成的配置按运维的选择写 `drafting`：`auto`（默认）、`mtp`、`dflash2` 或 `off`，以及这次安装的 `backend`（`rocm` 写成 `hip`）。`off` 同时写 `mtp: false`。`dflash2` 和 `off` 不加 `--mtp`。启动时 `server.py` 按这张显卡、这个模型文件、磁盘上有的草稿器，在 DFlash2、MTP 和无之间选择，选中 DFlash2 时会改写 `--spec`。原生 IQ pack（有 `native_experts.txt`）仍会在生成参数里带 `--spec 4`，因为完全没有窗口时引擎以退出码 2 拒绝。不是原生 pack 的不写。`--mtp` 只在选择不是 `dflash2`/`off` 且 `<ocrHome>/strata/data/mtp/rt` 存在时才加。自有路径（`gguf-inplace`）系列没有这个目录：它的深度来自目录声明的 `--mtp N`（用文件里的 MTP 块做草稿），`off` 同样会把它去掉——草稿开关回答的是同一个问题。「Drafting: MTP (the DFlash2 drafter isn't downloaded yet)」是这次选择，不是拒绝本身。
+- **DFlash2 草稿器在引擎页下载，启动时不下。** Strata 卡片用 control bundle 自带的 Python 跑 `strata drafting fetch`，写到 `<ocrHome>/strata/data`。`HF_ENDPOINT` 取本地设置里已经生效的镜像地址。同一张卡片可以停下这次下载，已下的部分保留，下次接着下。MTP 草稿层是另一份文件，这次不下。
+- **缓存的判定会重算。** `META_SCAN_VERSION` 现在是 7（数字以 `model-store.ts` 为准；判定门每放宽一次就抬一代，当前这一代涵盖：成品 pack 的 dense 锚点、投影器扫描覆盖到目录下载的文件夹、以及 `preparable` 标志）。更早代次扫过的行可能因为模型文件躺在一份检出里就写成 `serves: true`，也不会给「只缺 pack」带上 `buildable`。已装模型页用 `family` 表示兼容，用 `buildable` 放出「构建 Pack」，用 `reason` 说明为什么还不能启动。代次不是运行时目录的时钟：control bundle 落地之前扫过的行会继续说缺 `serve/server.py`。下一次列出已装模型时，会重算「架构匹配但不能启动」的判定（`strataDiskStale`）；引擎安装完成也会整表重扫，所以不用再抬一代版本号，「构建 Pack」就会出现。
 - **引擎页显示这些路径。** `setup.resolve` 返回 `runtime`、`data` 和解释器（`runtime/python/python.exe`，否则该目录的 `.venv`），文件还没落地也照样返回。一个写着「自动发现」的空框会把安装真正用的目录藏起来。手填的 pin 仍然覆盖；一个看起来不像它所命名之物的 pin 会被忽略。清空字段就回到这几个目录。
 - **control bundle 是伴随资源**，不在引擎压缩包里：`strata-control-<引擎版本>-<系统>-<架构>.zip`（Windows）或 `.tar.gz`，解压到 `strata/runtime`。引擎包仍可单独安装；发行里没有这份 bundle 时，启动会点名缺的前端。
 
@@ -202,3 +204,81 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
   label 之外携带 `labelKey`（i18n），`customizable: true` 会追加「自定义…」
   选项，把下拉切换为手填路径输入——常见情况是点选，稀有的路径覆盖依然可行。
   Strata 的 `maxContext` 是 `CTX_LADDER` 上的下拉（与运行页 ctx 阶梯同一来源）。
+
+## 修订 — 2026-11-27：每个会草稿的引擎自己列出选项
+
+运行页不再给所有引擎画同一个「自动/关闭」。它渲染 label 为 `localModels.runSpec` 的 profile 下拉，选项就是该引擎的。Strata 是 `auto`（空）、`mtp`、`dflash2`、`off`。llama.cpp 是当前安装的构建在 `--spec-type` 里打印的值，去掉 `none`（空选项就是关闭）。控制台显示 llama.cpp 投机解码文档里的名字：小模型、EAGLE-3、MTP、DFlash、DFlash2、DSpark、LiliCorr，以及 n-gram 几种。EAGLE-3、DFlash、DFlash2、DSpark、LiliCorr 和小模型另存 `draftModel`，启动时传 `-md`。MTP 读主文件里的头，不另要文件。这一版的列表里没有 `draft-dspine`，所以不提供。`draft-*` 没填文件就在拉起进程之前拒绝。导入、下载，以及本地模型页和运行页的「检测」，会在模型上记下 `draftMatch`。本地模型页的每一行列出这些名字。n-gram 始终可用；MTP 只在文件元数据里有 `nextn` 时可用；带名字的草稿器只在另一份已安装 GGUF 和目标模型同名时可用；Strata 的 MTP / DFlash2 只在网关数据目录里已经有那份文件时可用。预测草稿器只有**一个**控件：引擎把该字段标成 `runPageOwned`，运行页渲染它（连同配套的草稿 GGUF），启动参数抽屉跳过所有带此标记的字段——控制台按这个标记过滤，绝不按字段 key 或 label 匹配，所以同一个已存值不会出现两个按钮，字段改名也不会让过滤失效。引擎接受的选项都留着，检测只记下磁盘上有什么，不把选项拿掉。「已经不能用」是 **profile 的事实，不是扫描的事实**：需要 GGUF 却没在 profile 里填路径的 `draft-*` 会被丢掉，本版本不提供的类型也会被丢掉——而放在 models 根之外的草稿 GGUF（共享草稿目录、手输路径）和尚未下载的 Strata 模式都会保留，因为下拉的磁盘清单回答的是「该提供什么」，不是「该保留什么」。视觉投影器的路径记在这个模型的该引擎配置上，在图片识别开关下面填写；留空则在模型旁边或数据目录的 models 里找一份。第一次恰好配上一个 GGUF 时，llama.cpp 的 profile 会选上它；之后的检测只刷新列表，不覆盖运维已经选过的，除非那个选项已经不能用。
+
+## 修订 — 2026-11-28：资源开关写的是数字，速度是实测的
+
+运行页的资源开关不再只是预览输入。它按厂商自己的规则（`native-resources.mjs`）落到接受它的引擎上：Strata 的生成配置写入 `--vram-reserve-mib`，「留出空间」还写入 `env` 里的 `STRATA_RAM_KEEP_GIB`（配置的 `env` 由 `server.py` 并入引擎环境）。带显示输出的 16 GB 及以下显卡保留 1536 MiB，更大的卡保留 1024 MiB（显卡侧视觉读取器为 2048）；「留出空间」另外要求显卡的五分之一，16 GB 以下封顶 1536，并要求内存的五分之一、夹在 5 到 8 GiB 之间。读不到显存时按显示卡算，绝不当无头卡。声明面板会打印将要写出的预留值，开关和效果在同一屏。数字都在 `local/resources.ts`，由引擎生效，网关不自造。
+
+在计划的「预计速度」旁边，控制台提供一次实测：固定提示（192 个 token）直接打到运行中引擎自己的 OpenAI 接口，用引擎的 `usage.completion_tokens` 除以实际耗时。这是引擎的计数，不是估算；所有模型用同一段提示，两次读数才可比。
+
+「调优」是同一套实测用在几个候选上，不是参数搜索（`local/tune.ts`）：当前的（上下文，资源模式）、同一上下文的另一种资源模式、以及最多两个更小的上下文（KV 变小会把显存还给专家缓存）。每个候选都是一次完整加载，所以任务可取消，并显示进行到第几个。胜出的值存到普通启动会读的地方——引擎配置上的 `maxContext` 加上 `resourceMode`（运行页用它初始化开关）——并让模型继续以它运行。这个「存」只对 profile **声明了**这两个键的引擎成立（Strata）：`setEngineProfile` 走引擎自己的 `normalize`，网关放置的引擎（llama.cpp，上下文和资源模式来自启动表单）会把它们丢掉。所以任务会如实报告 `persisted: false`，控制台明说这组读数只作用于本次启动，而不是宣称一次下一次加载就会打脸的「已保存」。调优不改引擎自己的 env 调参、不下载，也不写厂商写的运行配置。
+
+## 修订 — 2026-11-28：引擎自带的目录就是下载清单
+
+模型市场里加一个「Strata 专区」如果做成人工策展列表，那就是把厂商目录拙劣地复述一遍：它需要的钉子（提交、文件清单、每文件大小与 sha256）本来就可机读。厂商有两份目录，只有一份对网关有用：
+
+| 目录 | 位置 | 状态 |
+|---|---|---|
+| 签名 feed（`strata-feed.json` + Ed25519 `.sig`） | 发布资产 | 只装版本发布之后**新增**的模型，`models` 成员当前为空 |
+| 发布包自己的表（`FAMILIES`、`OWN_PATH_FAMILIES`、`MODELS`、`HF_REVISIONS`、`REPO_PINS`、`REV_PINS`） | 已安装控制包里的 `setup.py` | 每个 Strata 安装都提供的官方清单 |
+
+`EngineRuntime.catalog?()` 是扩展点（§5 的第六个接缝），`backend/src/local/strata-catalog.ts` 用控制包**自己的解释器执行控制包**来回答它。TypeScript 侧不复述任何事实：文件名来自 `model_file`/`model_quant`，分片数来自 `model_shards`，提交来自 `model_hf`，校验和来自 `REPO_PINS` / `REV_PINS`。结果按控制包签名（`setup.py` / `VERSION` 的 mtime + 大小）**和**算出 fit 结论所依据的机器参数缓存，放在一个很小的有界 map 里——单个槽位会来回失效：启动或打包是用**不带机器参数**的方式判定模型属于哪个系列（`catalogFamilyFor`），控制台则带着本机数字读，单槽位会让「装过一次之后的每次控制台访问」都重跑一遍解释器。厂商发新版就重读，其他时候没有代价。
+
+`EngineRuntime.drafter?` 是相邻的那条声明：`true` 表示该引擎依赖网关可以为它获取的可选草稿器文件，于是控制台**按声明**渲染引擎卡片上的草稿器行（由与引擎无关的 `/local-models/settings/drafter` 路由供数）。它不是 `engine.id === '<id>'`：控制台里的引擎 id 分支正是 `registerEngine()` 要消除的耦合，否则第二个带草稿器的引擎又要改一次控制台。
+
+控制台是另一半：探测（`POST /detect`）要跑几秒厂商 CLI，现在会把结果**写进**网关那份短时 detect 缓存，紧接着的目录读取直接复用这些机器参数，不再第二次探测。控制台把探测结果、引擎和目录表记在模块作用域（和它的浏览位置一样），再次进入时先用它们出画面，再在后台校验——要等几秒服务端干活才出现的 tab，操作者根本看不到它出现。
+
+- `GET /api/admin/local-models/engines/:id/catalog` 返回目录或 `null`。`EngineRuntimeInfo.catalog` 告诉控制台要不要显示这个 tab；tab 的名字取 `/engines` 里引擎自己的名字，所以控制台代码里仍然不点名任何引擎。
+- `POST .../engines/:id/catalog/download` 安装一个条目：`downloadCatalogModel` 按**钉住的提交**下载每个钉住的文件（下载器新增 `revision`），逐个按引擎的摘要校验，然后以 shard 1 为锚注册**一行**。这样装进来的是厂商的产物，不是「同一个仓库名在 `main` 上的东西」。
+- 一个系列的**权重落位方式**是声明的，不是猜的，网关对每种都有对应路径（`EngineCatalogLayout`）：`gguf-pack`（Flash-Next 各系列用 `iq_pack.py` 打包钉住的 GGUF）、`gguf-inplace`（引擎直读 GGUF——Qwen3.6——准备步骤是 `strata_tokenizer.py`，启动是 `--native <gguf> --mtp N` 并在配置里写架构，**没有** `--pack`）、`ready-pack`（权重本身就是引擎格式，每个文件带角色：`pack` / `dense` / `ple` / `embd`）。三种都能从引擎钉住的文件安装：成品 pack 的仓库布局**就是**启动布局，所以下载按仓库内相对路径落位，启动时按角色点名（`--pack <pack> --native <dense> --native-dense-gguf <dense> --ple-gguf <ple> --embd-gguf <embd>`），不需要打包。dense GGUF 是注册锚点，它**本来就是 dense**（路由专家在 `pack/` 里），所以只有这种落位绕过 MoE 头部检查——解析出来的角色文件才是断言。视觉投影器用条目自己的钉子，从锚点所在的仓库根解析（成品 pack 保留 Qwen 未量化的视觉塔，所以读图和所有 Flash-Next 模型用的是同一个 `mmproj`）；通用的 `mmproj-*.gguf` 扫描（现在也覆盖目录下载的 `<owner>/<repo>` 目录）只是系列没声明投影器时的回退。落位同时是**运行属性**，控制台在每个系列表头上显示（打包参数，或架构 + MTP 深度，或成品 pack 的角色），徽标说明引擎会怎样使用这些权重，而不是能不能安装。
+
+pack 参数是让这件事变成 ADR 修订而不是纯 UI 改动的原因。§9 的 build 只传 `--gguf` 和 `--out`，所以通过网关打包 Unsloth 或 Gyro 系列，产出的 pack 厂商从未验证过：这两族 `iq_pack.py` 需要 `--compat-bf16`，Coder 的启动还需要它自己的专家档案（`data/expert-profile-coder.bin`）。现在 `build()` 会追加匹配系列的 `pack_args`，布局发现优先使用系列自己的 `packProfile`，而不是通用的 `data/expert-profile.bin`。两者都按**钉住的文件名**查找——目录不认识的文件不会凭空得到参数。
+
+### 构建是一条链，目录安装是一次判断（2026-11-28）
+
+第一版目录留下的三处缺口，全部在**接缝**上补齐（而不是写进 Strata），因为每一条都是关于「引擎」的通用事实：
+
+- **build 是带逐步完成判定的序列**。`EngineLeg` 新增 `skipIf?: () => boolean`（在 spawn 前一刻求值）与 `env?: Record<string, string>`；`executeLegs` 按序执行，已满足的步骤只记一行 `already present, skipped`。「已经准备好的不再做一遍」由引擎逐步声明，而不是网关靠文件名猜——这正是「只想补一个可选产物时跳过 60 GB 重打包」和「重启后从链中间续跑」的依据。
+- **「能跑，但还不完整」是一等结论**。`EngineServeVerdict` 新增 `preparable`：模型能跑，而引擎还能派生让它更好的东西（Strata：MTP 投机解码层，约 2× 解码，~5 GB，来自原版 checkpoint，经 `mtp_fetch.py` → `mtp_pack.py` → `mtp_rt.py`）。`prepareAfterDownload` 在 `buildable` 或 `preparable` 时都会启动构建，所以目录安装会把刚放好的模型做完，而不是留下一个看不见的速度差；已安装行的 Pack 动作读同一个标志。可选产物绝不阻塞必需产物：工作区没有那几个工具时，干脆不产生 draft legs。这一层只属于 Flash-Next 系列——直读系列（`qwen36`）用的是文件自带的 MTP 块，所以根本不为它提供这条链（否则会为启动时读不到的 drafter 花掉 ~5 GB）。当每一步都已经满足时，build 以 `code: 'nothing-to-do'` 拒绝，调用方据此视为「无事可做」而不是失败，因此不会弹出承诺准备的提示。
+- **目录条目声明它需要什么，由网关判断**。模型新增 `requires?: string[]`（与目标推荐同一套机器词汇：`nvidia`），`minEngine` 本来就有；`catalogModelGate()` 用本机事实与**已安装**引擎版本解析两者，目录读取会给被挡住的行走上 `gates`，下载路由以 `409 catalog-not-installable` 拒绝。无法识别的 requirement 词**失败关闭**——这个字段存在就是因为缺了它模型会坏。挡住的正是那种「129 GB 下完、启动时才被 AMD 或旧引擎拒绝」的浪费。
+- **锚点只解析一次**。`EngineCatalogModel.anchor` 由目录读取器算出（成品 pack 用 dense 半，其余用 shard 1），安装路由与控制台注册、展示同一次传输，而不是各自推导（§11 警告的 drift twin）。
+- **共享字节做硬链接，不重复下载**。引擎目录经常把同一个文件钉进多个模型（Strata 的两个 NVFP4 仓库共用 51 GB 的 n-gram 表和 1.3 GB 的 embedding，厂商用硬链接复用）。网关维护内容索引（`<modelsRoot>/catalog-files.json`，只在**摘要校验通过后**写入），第二次落位用 `linkSync`，文件系统拒绝时回退为正常下载。两个模型仍可各自独立删除（inode 在任一侧 unlink 后存活），索引里的文件消失时回退网络。索引命中还要求该文件仍带自己的 `.sha256` 校验标记：索引是便利记录，标记才是「这个路径被校验过」的断言，缺了它（手工拷入、备份还原）的文件绝不作为「已校验字节」硬链接给别的模型。
+- **目录读取的缓存对成功与失败不对称**。成功按 bundle 签名（`setup.py` / `VERSION` 的 mtime+大小）加机器参数缓存，厂商发新版才重读；失败只缓存一分钟——抽取要跑一次 bundle 的解释器、上限 60 秒，机器繁忙时超时一次就把「无目录」钉死到运维重装引擎为止。
+
+回归面是 `backend/tests/local/strata-catalog.test.ts`（保留钉子、丢弃未钉住的文件、折叠厂商重复的分片清单、成品 pack 的角色保留、锚点与 `requires`）与 `backend/tests/local/strata-runtime.test.ts`（成品 pack 的角色 argv、dense 锚点、pack 之后的 draft 链与逐步跳过），`backend/tests/local/build-jobs.test.ts`（已满足的步骤不 spawn；能跑但缺 draft 层会启动构建），`backend/tests/local/engines.test.ts`（目录门与真实的发布资产拼写）、`backend/tests/local/catalog-dedupe.test.ts`（内容索引）以及 `backend/tests/local/fresh-install.test.ts`（用桩化的发布源完成整条引擎 + 前端的安装，以及磁盘门）。
+
+### 全新机器才是真正的测试（2026-11-28）
+
+上面所有内容都是在一台已经装好引擎的机器上开发的。按「空 OCR home、什么都没下载」重新审计，找到五处悄悄依赖本机既有状态的地方：
+
+- **发布资产的拼写是厂商的，不是我们的**。Linux CUDA 构建的尾部写 `cuda12`（没有重复的 `cuda-`），而且可能只提供构建变体（`cuda12-noavx2-experimental`）；前端归档同时以 `strata-control-`（当前）和 `strata-terminal-`（0.1.69 那一代）出现过。`matchAssets` 改为按变体的**前导 token** 匹配（接受 `-<构建变体>` 后缀，精确拼写优先，引擎版本新的优先），并探测两种前端命名。当本机推荐的目标在**当前发布**里没有对应构建时，回退到第一个可安装目标，而不是把安装按钮指向一个被禁用的 chip。
+- **前端归档可能被套在一层目录里**。`strata-terminal-` 归档的树根在一个单独目录下（厂商自己的安装器正是这样 hoist 的），而运行时只在 `<ocrHome>/strata/runtime` 的**根**找 `serve/server.py`。`hoistSingleRoot()` 只在「唯一子目录且带 bundle 标记（`serve/`、`BUNDLE.json`、`VERSION`）」时才上提，已经位于根目录的归档不受影响。
+- **相对符号链接是相对于链接自身目录的**。随包提供的 Python 运行时通过 `bin/python3 -> python3.12` 访问；把该目标当成相对归档根解析会改写成 `../../python3.12`，于是 Linux / macOS 上任何一次启动都失败。`extractTarGz` 现在保留链接原文，拒绝绝对目标与逃出目标的链接（跳过，绝不让整个归档失败）。
+- **先装引擎，再装目录模型**。目录是从**已安装的引擎包**里读出来的，所以没装引擎的机器没有东西可读：`/catalog` 返回 `catalog: null` 并提示「先安装 <引擎>」，`/catalog/download` 返回 `409 engine-not-installed`（以前说「这个引擎没有自带模型目录」）。依赖探测报告缺失的目标，会在传输开始前以 `409 target-requirements-unmet` 拒绝，控制台同时禁用该 chip 并点名缺少的运行时——**从未运行过的探测保持宽松**（离线机器照常可用）。
+- **先查空间，再动手**。`downloadCatalogModel` 用「还要写的字节」（已在磁盘或已在内容索引里的文件不计入，所以续传不会被误拒）加 1 GiB 余量，与模型所在卷的空闲空间比较，不够就返回 `insufficient-disk` 并同时给出两个数字。解包失败若本质是 Windows 路径过长，会附上厂商自己的建议（把 `OCR_HOME` 指到更短的目录）。
+
+`backend/tests/local/fresh-install.test.ts` 用桩化发布源证明了整条路径：资产名进来，引擎装好，前端被上提到 `<ocrHome>/strata/runtime`，启动解析出工作区与解释器，只把 PACK 报为缺失。
+该 tab 把每个系列渲染成一行**默认收缩**的手风琴（标题 · 作者 · 尺寸数 · 大小区间 · 可安装性），并且系列**各自独立展开**——可以同时开多个。单开曾经实现过又**撤销**了：纸面上更整洁（收缩表头已经写了每个系列的大小区间，所以展开只意味着「我要在这个系列里挑尺寸」），但点开位于展开体下方的那一个时，上一个会收起、被点的这一个会展开，于是指针**下方**的所有表头都会移动。在这个页面上那读起来就是列表在跳，比它省下的高度更糟——参照表不该在光标底下移动。收缩是默认值，也不持久化。指示器放在**行首**（折叠时右向箭头，展开时改为下向并染上强调色）——收缩的手风琴里，眼睛正是在左边缘找「后面还有内容」；右端改为放数字，不再放第二个箭头。展开后的内容是该卡片里的普通行，绝不套第二层卡片：body 本身就是容器，自己带边框的行读起来像一个浮空的盒子。
+
+一行尺寸把操作者真正会比较的三个数字做成**微标**放在名字那一行，各带图标（下载 · 内存 · 显存），不用标签也能读：下载字节、引擎规划的系统内存、以及这个尺寸在**本机**上会占用的显存。最后一个是引擎自己的分配结果（`gpu_fit.fit`），不是网关估算：控制台把检测到的 `ramGb`/`vramGb` 传上去，控制包算出 `vram_use_gb` 和 `fits` / `tight` / `spills` 结论；`spills`（部分专家要从 SSD 读）额外加一个琥珀色警示标。机器参数是目录缓存键的一部分，所以加内存后会重读，而不是继续显示旧结论。喂给 `fit()` 的「需求」必须是厂商自己的内存数字——Gyro 的合计（`mem_total` + `ram_gb`），否则取专家字节（`arena_gb`），再否则取规划值——**绝不能用下载量**：Flash-Next 的下载里含 28.8 GB 的 n-gram 表，它每个 token 都从 SSD 读、从不常驻，用下载量当需求会把厂商说「装得下」的机器全标成 `spills`。
+
+每个尺寸的说明与来源信息**默认不显示**。展开的系列是一张对照表——按数字挑尺寸——每行再压两行说明，十二个尺寸就变成一堵 10px 小字墙，而且每行自己的省略号还吃掉了句子后半段。这些信息仍有两条入口：行本身的 tooltip（说明、`repo@commit`、引擎下限、分片数），以及工具条上的 **「显示详情」** 开关——它把同样的行内文本渲染给正在「读」而不是在「比」的操作者。标签用动词短语而不是名词：这个控件带按下状态，写「详情」读起来像一个分类，写「显示详情」才说清了点下去会发生什么。系列说明同理：默认不显示，放在表头 tooltip 里，开关打开时才铺开。但**拒绝理由**（本控制台不可安装）不属于详情——它解释的是一个动作为何缺席，所以永远显示。
+
+对齐是一套系统，不是逐行微调。系列表头是固定列布局（指示器 · 标题 · 作者 · 标记 · 计数）并带 44px 下限，所以每个表头等高，计数钉在卡片的内右缘。展开体按表头的指示器列宽度内缩（10 + 16 + 8），所以尺寸行的**名字**与系列标题同 x——子项对齐父项的**文字**，而不是它的展开箭头。尺寸行是两列栅格，右缘与表头一致，所以下载按钮在系列的尺寸数字下方排成一列。只有作者那一行允许截断：它是唯一一个截掉也不会让操作者损失信息的字段。
+
+### 下载完≠能运行：准备步骤自己会跑（2026-11-28）
+
+「已下载」和「能运行」是两个状态，把这个差距留给操作者自己发现，就会变成一个没人预期的 Pack 按钮。所以目录下载在引擎判定该模型的启动输入「可推导」（`buildable`）时，会**自己完成准备**：路由重读文件头、向 `engineSupportFor` 取**这个引擎**的判定，然后启动构建任务。结果事件带 `prepare: { status: 'started', jobId }` 或 `{ status: 'refused', code, error }`——是在既有单条 result 上追加字段，流契约不变。
+
+**重试**刻意复用已有路径：失败的构建会释放「同一模型只允许一个构建」的槽位，并且**不重扫**（磁盘没变），所以模型仍是 `serves:false, buildable:true`——它的 Pack 按钮还在，点它就是一个新任务。`build-jobs.test.ts` 正好钉住这条（失败 → 仍可构建 → 重试完成 → serves 变 true）。因此跑了几小时中途挂掉的 pack，从控制台重试即可，不需要重新下载。
+
+同一规则带来两个后果：
+
+- 直读族的门控现在要求一次完整运行写出的**整套分词器**（`vocab.json`、`merges.txt`、`token_type.json`、`tokenizer.json`）。厂商工具**先写 `vocab.json`**，所以一次中断的准备会留下一个「它自己的存在性检查也认可」的目录，而引擎还缺其余文件——这是「看起来准备好了」和「真的准备好了」第一次分叉的地方。
+- **头读不出来是独立的一种判定**。它原来会回答「没有路由专家（dense）」，让操作者去找另一个模型，而真因是**文件**（分片 2 当成 1、下载被截断）。两种判定现在要求不同的修法。
+
+自动准备**只作用于目录下载**。Hub 搜索下载的是任意 GGUF，其 pack 厂商从未验证过，替它静默启动一个数小时的打包，和「把一次官方安装收尾」不是同一个决定；那条路径仍保留手动 Pack。

@@ -62,6 +62,10 @@ const SPEED_COMPACT = new Intl.NumberFormat('en-US', { notation: 'compact', maxi
 export const formatSpeed = (rate: number | null): string =>
   rate === null ? '—' : rate >= 1000 ? SPEED_COMPACT.format(rate) : formatRate(rate);
 
+/** GiB with one decimal — the unit every model / VRAM / RAM readout uses.
+ *  One definition: the local pages used to carry private copies. */
+export const fmtGiB = (bytes: number): string => `${(bytes / 1_073_741_824).toFixed(1)} GB`;
+
 /**
  * Recorded-cost display: 2–6 fraction digits with trailing zeros trimmed
  * ($0.000123 per-request precise, $2.50 aggregate-clean). en-US fixed so

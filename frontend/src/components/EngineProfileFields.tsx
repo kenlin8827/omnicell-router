@@ -3,8 +3,11 @@
  * drawer (`localModels.runAdvanced`). ONE launch form; the selected engine
  * decides which rows appear (ADR-0039).
  *
- *   llama.cpp → CPU threads + extra arguments (no profile at all)
- *   Strata    → pack / native / PLE / expert-profile / MTP / spec / vision …
+ *   llama.cpp → CPU threads + extra arguments. Its draft select is NOT here:
+ *               the run page's spec block owns `localModels.runSpec`
+ *               (and the draft-file field) so the list is filtered once.
+ *   Strata    → pack / native / PLE / expert-profile / vision …
+ *               The drafting select is the same run-page block, not a second copy.
  *   <future>  → whatever its descriptor declares; this file needs no edit.
  *
  * The schema (labels, kinds, groups, required flags) comes from the backend's
@@ -31,6 +34,18 @@ import { useToast } from './ToastProvider';
 /** Sentinel option value of a `customizable` select: swaps the dropdown for
  *  the typed input. Never stored — the text input owns the value. */
 const CUSTOM_VALUE = '__custom__';
+
+/** Ghost text for an empty select or an input. A key is product copy; a
+ *  leftover literal `auto` is the same sentinel from a gateway that has not
+ *  started sending `placeholderKey` yet. Anything else stays a literal. */
+function ghostText(
+  field: { placeholder?: string; placeholderKey?: string },
+  t: (key: string) => string,
+): string | undefined {
+  if (field.placeholderKey) return t(field.placeholderKey);
+  if (field.placeholder === 'auto') return t('localModels.runSpecAuto');
+  return field.placeholder;
+}
 
 interface Props {
   model: LocalInstalledModel;
@@ -225,7 +240,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                           <input
                             className="input"
                             value={form[field.key] ?? ''}
-                            placeholder={field.placeholder}
+                            placeholder={ghostText(field, t)}
                             spellCheck={false}
                             onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
                             style={{ ...mono, flex: 1, minWidth: 0 }}
@@ -242,7 +257,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                       ) : (
                         <Combobox
                           options={[
-                            { value: '', label: field.placeholder ?? '—' },
+                            { value: '', label: ghostText(field, t) ?? '—' },
                             ...(field.options ?? []).map((option) => ({
                               value: option.value,
                               label: option.labelKey ? t(option.labelKey) : option.label,
@@ -273,7 +288,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                       <input
                         className="input"
                         value={form[field.key] ?? ''}
-                        placeholder={field.placeholder}
+                        placeholder={ghostText(field, t)}
                         spellCheck={false}
                         onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
                         style={mono}
@@ -283,7 +298,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                         className="input"
                         type={field.kind === 'number' ? 'number' : 'text'}
                         value={form[field.key] ?? ''}
-                        placeholder={field.placeholder}
+                        placeholder={ghostText(field, t)}
                         spellCheck={false}
                         {...(field.kind === 'number'
                           ? {

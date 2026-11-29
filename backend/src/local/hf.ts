@@ -16,6 +16,10 @@
  * parameter count are parsed here so every caller sees the same fields.
  * A repo behind a gate needs a token; `HF_TOKEN` (or `OCR_HF_TOKEN`) in the
  * gateway environment is forwarded as a bearer header when present.
+ *
+ * Both metadata reads pass through a short read-through window (below): the
+ * marketplace probes every curated repo on each visit, and the Hub's anonymous
+ * quota is the scarce resource, not this process's memory.
  */
 
 const USER_AGENT = 'omnicell-router';
@@ -62,7 +66,7 @@ function hfHeaders(): Record<string, string> {
   return headers;
 }
 
-async function hfJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+async function fetchHfJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { headers: hfHeaders(), signal });
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);
@@ -72,6 +76,66 @@ async function hfJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     throw new Error(`HuggingFace request failed (${res.status})`);
   }
   return (await res.json()) as T;
+}
+
+/**
+ * Read-through windows for the public Hub, keyed by the full request URL (so
+ * the mirror in effect is part of the key). The marketplace probes every
+ * curated repo on each page visit; without a window that is a burst of Hub
+ * requests per navigation and a rate-limit risk on an anonymous quota.
+ *
+ * - Search ranks by downloads, which moves over hours: 60 s is plenty.
+ * - A repo tree only changes on an upstream re-upload, and the console's
+ *   "probed live" promise still holds inside 10 minutes.
+ *
+ * Failures are never cached — a 401 fixed by saving a token, or a 429, must
+ * be retryable on the next click. Only the in-memory tier exists: a gateway
+ * restart re-reads the Hub, which is the correct "fresh start" contract.
+ */
+export const HF_SEARCH_TTL_MS = 60_000;
+export const HF_TREE_TTL_MS = 10 * 60_000;
+/** Bounded so an operator searching all day cannot grow the map forever. */
+const HF_CACHE_MAX_ENTRIES = 200;
+
+const hfCache = new Map<string, { at: number; data: unknown }>();
+const hfInFlight = new Map<string, Promise<unknown>>();
+
+/** Drop every cached Hub read (tests). */
+export function resetHfCache(): void {
+  hfCache.clear();
+  hfInFlight.clear();
+}
+
+function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T> {
+  // A caller-supplied abort must not cancel a shareable read, so an aborted
+  // leg stays a direct, uncached fetch.
+  if (signal) return fetchHfJson<T>(url, signal);
+  const now = Date.now();
+  const hit = hfCache.get(url);
+  if (hit && now - hit.at < ttlMs) {
+    // Re-insert so the LRU bound evicts the least recently READ entry.
+    hfCache.delete(url);
+    hfCache.set(url, hit);
+    return Promise.resolve(hit.data as T);
+  }
+  const pending = hfInFlight.get(url);
+  if (pending) return pending as Promise<T>;
+  const request = fetchHfJson<T>(url)
+    .then((data) => {
+      hfCache.delete(url);
+      hfCache.set(url, { at: Date.now(), data });
+      while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
+        const oldest = hfCache.keys().next().value;
+        if (oldest === undefined) break;
+        hfCache.delete(oldest);
+      }
+      return data;
+    })
+    .finally(() => {
+      if (hfInFlight.get(url) === request) hfInFlight.delete(url);
+    });
+  hfInFlight.set(url, request);
+  return request;
 }
 
 /** Search GGUF-serving model cards, most-downloaded first. */
@@ -86,7 +150,7 @@ export async function searchHfModels(query: string, limit = 24, signal?: AbortSi
   url.searchParams.set('filter', 'gguf');
   url.searchParams.set('sort', 'downloads');
   url.searchParams.set('direction', '-1');
-  const raw = await hfJson<Array<Record<string, unknown>>>(url.toString(), signal);
+  const raw = await hfJson<Array<Record<string, unknown>>>(url.toString(), HF_SEARCH_TTL_MS, signal);
   if (!Array.isArray(raw)) return [];
   return raw.map((row) => ({
     id: typeof row.id === 'string' ? row.id : '',
@@ -189,7 +253,7 @@ export function parseParamsB(name: string): number | undefined {
 /** The Hub's tree endpoint, flattened: only files, GGUF entries annotated. */
 export async function fetchHfModelFiles(repo: string, signal?: AbortSignal): Promise<HfFileEntry[]> {
   if (!isValidRepoId(repo)) throw new Error('invalid model id');
-  const raw = await hfJson<Array<Record<string, unknown>>>(`${hfEndpoint()}/api/models/${repo}/tree/main?recursive=true`, signal);
+  const raw = await hfJson<Array<Record<string, unknown>>>(`${hfEndpoint()}/api/models/${repo}/tree/main?recursive=true`, HF_TREE_TTL_MS, signal);
   if (!Array.isArray(raw)) return [];
   const files: HfFileEntry[] = [];
   for (const row of raw) {
@@ -209,9 +273,14 @@ export async function fetchHfModelFiles(repo: string, signal?: AbortSignal): Pro
   return files;
 }
 
-/** Resumable download URL for one repo file (the Hub honors Range). */
-export function hfFileUrl(repo: string, filename: string): string {
-  return `${hfEndpoint()}/${repo}/resolve/main/${filename.split('/').map(encodeURIComponent).join('/')}`;
+/**
+ * Resumable download URL for one repo file (the Hub honors Range). `revision`
+ * is a pinned commit: an engine catalog names one so the bytes installed are
+ * the bytes it validated, not whatever `main` holds today.
+ */
+export function hfFileUrl(repo: string, filename: string, revision?: string): string {
+  const ref = revision && /^[0-9a-f]{7,40}$/i.test(revision) ? revision : 'main';
+  return `${hfEndpoint()}/${repo}/resolve/${ref}/${filename.split('/').map(encodeURIComponent).join('/')}`;
 }
 
 /** Format helpers the console and the marketplace rows share. */

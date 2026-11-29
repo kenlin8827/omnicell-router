@@ -26,7 +26,7 @@
 
 ### 3. MITM 转发代理——全捕获就是要点
 
-默认姿态：每个 HTTPS CONNECT 都 MITM，除 loopback 或规则另有规定（`forwardProxy.rules`，ADR-0018）：SNI peek → `startMitm` → 解密流 splice 进内层 `http.Server`（h1）或先验 h2c `http2` 兼容服务器（h2，由连接 preface 判定，绝不只看 ALPN）；先问网关认领（ADR-0026 修订 2：精确认领 → 已安装通配认领 → 内置通用行，后者的 `match()` 正是“命中 surface 表且 POST”这一判定）⇒ 由接受的网关派发；否则透明转发——h1 裸字节中继（`relay.ts` 带背压；跳逐头集合——connection/keep-alive/TE/trailer/transfer-encoding/upgrade/proxy-*——双向剥离），或 h2 腿上的忠实 h2 重发上游（ADR-0017 §3：trailer、双向流、保留 `te: trailers`；上游拒绝 h2 时回落 h1）。`DEFAULT_MAX_BODY_BYTES`（16 MB）只管存档截断，绝不参与准入（两者共用一个数会把“存储意愿”静默改成“服务意愿”）。准入封顶 `GATEWAY_MAX_BODY_BYTES` = 32 MiB（413）与非法 JSON（400）都发生在捕获/dispatch **之前**——零事件，两条腿都用该 surface 自己的错误信封作答；解不了的 `Content-Encoding`（415）与非 JSON／缺失的 `Content-Type`（415）都在入口作答，不会跑到解析器里退化成一个误人子弟的 400。裸名消歧走 `upstreamHost` = 被拦截请求的 host（`orchestrator.ts:106-124`；原生腿刻意不信 Host——防伪冒，ADR-0003 §1.5）。
+默认姿态：每个 HTTPS CONNECT 都 MITM，除 loopback 或规则另有规定（`forwardProxy.rules`，ADR-0018）：SNI peek → `startMitm` → 解密流 splice 进内层 `http.Server`（h1）或先验 h2c `http2` 兼容服务器（h2，由连接 preface 判定，绝不只看 ALPN）；先问网关认领（ADR-0026 修订 2：精确认领 → 已安装通配认领 → 内置通用行，后者的 `match()` 正是“命中 surface 表且 POST”这一判定）⇒ 由接受的网关派发；否则透明转发——h1 裸字节中继（`relay.ts` 带背压；跳逐头集合——connection/keep-alive/TE/trailer/transfer-encoding/upgrade/proxy-*——双向剥离），或 h2 腿上的忠实 h2 重发上游（ADR-0017 §3：trailer、双向流、保留 `te: trailers`；上游拒绝 h2 时回落 h1）。`DEFAULT_MAX_BODY_BYTES`（16 MB）只管存档截断，绝不参与准入（两者共用一个数会把“存储意愿”静默改成“服务意愿”）。准入封顶 = **配置后的**推理上限（`bodyLimitFor('gateway')`，出厂 `GATEWAY_MAX_BODY_BYTES` = 32 MiB）（413），对带 `Expect: 100-continue` 的请求在读包体**之前**就凭请求头结算——原生路由把这个**同一个**值作为 `bodyLimit`，所以两条腿不会出现一条收、一条拒；非法 JSON（400）、解不了的 `Content-Encoding`（415）与非 JSON／缺失的 `Content-Type`（415）也都在捕获/dispatch **之前**失败——零事件，两条腿都用该 surface 自己的错误信封作答。裸名消歧走 `upstreamHost` = 被拦截请求的 host（`orchestrator.ts:106-124`；原生腿刻意不信 Host——防伪冒，ADR-0003 §1.5）。
 
 **Upgrade / WebSocket 中继。** `Upgrade:` 握手（含 WebSocket）在**解密流**上、进入内层服务器之前就被捕获，逐字节中继——请求头（以及客户端已提前发出的后续字节）→ 源站 socket，随后裸字节双向 splice（`relayUpgrade`）。它不能走运行时自带的 `node:http` upgrade 事件：在 Bun 1.3.14 上，交给该处理器的 socket 会吞掉每一次 write，而解析器继续运行、对客户端随后发送的字节回 505，于是 `wss://` 连接会在握手处直接死掉。握手内容一律不重序列化（子协议、扩展、cookie——任何 upgrade 协议皆然），因为 upgrade 只有一跳。它也不能走普通转发器：`connection` 与 `upgrade` 是跳逐头，`filterHeaders` 恰好会剥掉这两个**构成握手本身**的头。上游 TLS 对 IP 字面量源站**不发** `servername`（`egress.ts` `upstreamServernameOption`）：RFC 6066 禁止 SNI 出现 IP，Node/Bun 会直接抛异常——抛在 socket 的 `data` 监听器里就是未捕获异常、连接静默死亡，所以 IP 判定收在一处，TLS 参数抛错或连不上时向客户端回 502 而不是任其逃逸。客户端网关插件可以**拥有**它声明主机上的握手（`handleUpgrade`，ADR-0017）：返回 `true` 即整条解密 socket 移交——101 由插件自己写、流由插件驱动；返回 `false`（或没有该钩子）则落到下面的透明中继。三个边界是**设计使然**的开放项，不是日后要“修”的 bug：明文代理端口上的非 TLS `ws://`（该腿从不解密，且同一个运行时缺口也卡住它的 upgrade 事件）、HTTP/3/QUIC（根本不代理）、以及需要上游客户端证书（mTLS）的目标（终结器没有客户端证书，源站的 CertificateRequest 无从应答）。
 
@@ -100,3 +100,9 @@
 - 新增一个入站面 = 表里加一行；两种传输自动继承派发、头、捕获、限流行为——逐腿漂移结构性不可能（头模块的注释把旧漂移立为它存在的理由）。
 - 捕获答"什么经过了线路"，trace 答"什么被决定并执行"，数据集答"模型该学什么"——三个平面、三个命名空间、任何一把键都不蕴含另一个。
 - 隐私姿态默认关/字节同一且有测试钉；opt-in 是两级闸且对暴露范围诚实。
+
+修订 2026-11-29：**拒绝必须被送达，而且两个操作的先后顺序按传输腿固定。** 当请求体还在到达时就拒绝、并在仍有未读入站字节的情况下关闭套接字，操作系统会发出 RST；客户端待发的写失败，于是它永远读不到状态码、错误码和上限（undici 报 `ECONNRESET`）。修法不只是「晚点关闭」——真正让它成立的是**顺序**：
+
+- Fastify 两平面（原生推理 + admin）：先 `await settleRefusedBody(...)` 把被拒的体读完丢弃，**然后**才写拒绝。预算是本平面上限 ×2、总时长 2 秒、以及每收到一个 chunk 就重置的 250ms **空闲窗口**，所以只声明长度的拒绝和 `Expect: 100-continue` 仍然是即时的，而持续上传会被读到结束。上限取的是**本平面自己的**（admin 面 8 MiB，不是推理面的 32 MiB），并且写入时传 `drainBody: false`——体已经排空，答复后再开一轮排空只会在 Fastify 正在关闭的套接字上再花一份预算。
+- 原始腿（MITM + pre-dispatch）：**先写答复**，再在读掉请求体之后关闭（`drainRefusedBody`，同样是上限 ×2 的预算）。
+- 两种排空都**不得**用 `destroy()` 提前收尾。在写答复之前销毁请求，会让 Bun 回一个裸的 `200 OK` 空响应——一条告诉客户端「请求成功了」的拒绝（三个平面均实测：`+3006 ms`、`HTTP/1.1 200 OK`）。因此超时只**停止读取**，写答复仍然由调用方负责。`writeRefusalAnswer` 是两条腿唯一的写入者，且它声明 `content-length`（不声明时 Bun 1.4.x 会把答复成帧为 chunked，裸套接字客户端会读到十六进制块长度而不是 JSON）。

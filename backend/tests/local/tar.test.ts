@@ -83,4 +83,45 @@ describe('extractTarGz', () => {
     await expect(extractTarGz(archive, dest)).rejects.toThrow(/unsafe|escapes/);
     expect(fs.existsSync(path.join(dest, '..', 'escape.txt'))).toBe(false);
   });
+
+  test('a relative symlink keeps its own spelling (a shipped python runtime)', async () => {
+    // The control bundle's interpreter is reached through `bin/python3 ->
+    // python3.12`. Resolving that target against the ARCHIVE ROOT (the old
+    // behaviour) rewrote it to `../../python3.12` and the fresh Linux install
+    // could not start a run at all.
+    const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-tar-out-'));
+    const header = tarHeader('python/bin/python3', 0, '2');
+    // linkname lives at offset 157, 100 bytes.
+    header.write('python3.12', 157, 100, 'utf8');
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+    const archive = makeArchive([
+      tarEntry('python/bin/python3.12', Buffer.from('binary')),
+      header,
+    ]);
+    const result = await extractTarGz(archive, dest);
+    if (process.platform === 'win32') {
+      // Windows needs a privilege to create symlinks; the extractor reports it
+      // as skipped rather than failing the archive.
+      expect(result.skipped + result.files).toBeGreaterThan(0);
+      return;
+    }
+    const link = path.join(dest, 'python', 'bin', 'python3');
+    expect(fs.readlinkSync(link)).toBe('python3.12');
+    expect(fs.readFileSync(link, 'utf8')).toBe('binary');
+  });
+
+  test('a symlink that escapes the destination is skipped, not created', async () => {
+    const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-tar-out-'));
+    const header = tarHeader('bin/evil', 0, '2');
+    header.write('../../../etc/passwd', 157, 100, 'utf8');
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+    const archive = makeArchive([header]);
+    const result = await extractTarGz(archive, dest);
+    expect(result.skipped).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(dest, 'bin', 'evil'))).toBe(false);
+  });
 });

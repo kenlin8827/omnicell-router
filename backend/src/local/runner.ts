@@ -2,13 +2,18 @@
  * Local model run supervisor (Local Models console).
  *
  * A RUN is one launched inference server process serving one registry model
- * over its OpenAI-compatible HTTP API. Ownership mirrors the mihomo sidecar
- * doctrine (ADR-0022): a run this gateway spawned is bound to the gateway's
- * lifetime (killed on its exit, reaped when it turns deaf); a survivor of a
- * hard-killed gateway is ADOPTED on boot when its pid still answers its
- * health endpoint, otherwise its record is closed. Runs persist as
- * `<ocrHome>/engines/runs.json` so a restart never loses sight of a live
- * server it started.
+ * over its OpenAI-compatible HTTP API. Ownership follows the mihomo sidecar
+ * doctrine's division (ADR-0022): a run this gateway spawned is bound to the
+ * gateway's lifetime and killed on its exit. A survivor of a hard-killed
+ * gateway is ADOPTED on boot once its pid AND its command line both prove it is
+ * still one of our engines (a recycled pid belongs to a stranger — ADR-0037's
+ * 2026-11-29 amendment), so the record re-enters `starting` and the readiness
+ * poll resumes; deafness is deliberately NOT an adoption or a death gate, since
+ * llama-server answers `/health` 503 while loading and Strata's front-end binds
+ * only after the engine is READY. A row an older sweep closed too early is
+ * re-probed from the runs-list poll (LAST-READOPT probe, throttled per id).
+ * Runs persist as `<ocrHome>/engines/runs.json` so a restart never loses sight
+ * of a live server it started.
  *
  * Today the runner drives llama.cpp's `llama-server` and Strata's engine — and
  * any future engine — through ONE abstraction: each engine ships an
@@ -20,8 +25,18 @@
  * panel previews it. Engines that own their own placement (Strata's
  * `--expert-cache`) are launched with `ngl: -1` and no layer plan at all.
  *
- * Process output lands in a per-run in-memory ring (`runLogs`) the console's
- * run-log drawer polls; nothing is written to disk.
+ * Process output lands in a per-run ring (`runLogs`) the console's run-log
+ * drawer polls. The same ring is snapshotted to
+ * `<ocrHome>/engines/run-logs/<id>.json` so a failed launch still has its
+ * transcript after a gateway restart (ADR-0037 §5). Prune and delete remove
+ * the file with the record.
+ *
+ * Both the resident ring and the snapshot are retained only for the newest
+ * `LOCAL_RUN_LOG_KEEP_RUNS` ENDED runs (`sweepRunLogs`, run at boot, when a
+ * run ends, and on prune): an engine that is launched and stopped a thousand
+ * times must not leave a thousand rings in the heap or a thousand files on
+ * disk. The run RECORD survives the sweep — it is the console's history, and
+ * a transcript that aged out simply reads as empty.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,7 +45,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_LOCAL_RUN_PORT,
+  LOCAL_DEFAULT_CTX,
+  LOCAL_RUN_LOG_KEEP_RUNS,
   LOCAL_RUN_MAX_RESTARTS,
+  LOCAL_RUN_READOPT_INTERVAL_MS,
   LOCAL_RUN_READY_TIMEOUT_MS,
   LOCAL_RUN_RESTART_WINDOW_MS,
 } from '../config/defaults.js';
@@ -52,6 +70,24 @@ import { profileFor, profilesOf, readInstalledModels, type InstalledModel } from
 import { detectDependencies } from './detect.js';
 
 export { llamaServerArgs } from './llamacpp.js';
+
+/**
+ * Detected total VRAM, memoised: the probe shells out to nvidia-smi (seconds),
+ * and an engine-owned placement reads this ONE fact per launch (its resource
+ * rule needs the card size). A probe failure is a reading of "no card", not an
+ * error — an engine that needs no number simply gets none.
+ */
+let vramProbe: { at: number; mb?: number } | null = null;
+async function machineVramMb(): Promise<number | undefined> {
+  if (vramProbe && Date.now() - vramProbe.at < 120_000) return vramProbe.mb;
+  try {
+    const report = await detectDependencies();
+    vramProbe = { at: Date.now(), ...(report.vramMb != null ? { mb: report.vramMb } : {}) };
+  } catch {
+    vramProbe = { at: Date.now() };
+  }
+  return vramProbe.mb;
+}
 
 export type LocalRunStatus = 'starting' | 'ready' | 'stopping' | 'stopped' | 'failed';
 
@@ -155,8 +191,13 @@ export interface LocalRunnerDeps {
   spawnImpl?: LocalRunSpawnLike;
   killTreeImpl?: (pid: number) => boolean;
   pidAliveImpl?: (pid: number) => boolean;
+  /** The OS command line of a pid, for identity checks before adopting/killing
+   *  a pid this process did not spawn (a recycled pid belongs to someone else). */
+  processCommandLineImpl?: (pid: number) => string | null;
   readyTimeoutMs?: number;
   pollIntervalMs?: number;
+  /** Minimum gap between two re-adoption probes of closed rows. */
+  readoptIntervalMs?: number;
   /** Skip the actual health HTTP probe (unit tests drive status directly). */
   healthProbe?: (port: number) => Promise<boolean>;
 }
@@ -232,6 +273,10 @@ const logs = new Map<string, EventRing<LocalRunLogLine>>();
 const ANSI_RE = /\x1b\[?[0-9;?]*[a-zA-Z]/g;
 const LINE_MAX_CHARS = 2000;
 
+/** One re-adoption probe per id per interval; cleared when the row is
+ *  re-adopted, re-closed or deleted. */
+const lastReadoptProbe = new Map<string, number>();
+
 /**
  * One raw child-process line as a log ring stores it; null = nothing to log.
  * Shared with the build supervisor (build-jobs.ts) so run and build logs read
@@ -243,13 +288,164 @@ export function sanitizeRunLogText(raw: string): string | null {
   return text.length > LINE_MAX_CHARS ? `${text.slice(0, LINE_MAX_CHARS)}…` : text;
 }
 
+/** Engine lines batch; a gateway line (exit, spawn error, timeout) flushes the ring immediately. */
+const LOG_FLUSH_MS = 200;
+const LOG_FLUSH_LINES = 25;
+const logFlush = new Map<string, ReturnType<typeof setTimeout>>();
+const dirtyLines = new Map<string, number>();
+
+function runLogFile(id: string): string | null {
+  // Run ids are minted here (`run-<base36>-<base36>`). Anything else must not
+  // become a path.
+  if (!/^run-[a-z0-9-]+$/i.test(id)) return null;
+  return path.join(runsDir(), 'run-logs', `${id}.json`);
+}
+
+function cancelLogFlush(id: string): void {
+  const timer = logFlush.get(id);
+  if (timer) clearTimeout(timer);
+  logFlush.delete(id);
+  dirtyLines.delete(id);
+}
+
+/** Rewrite this run's snapshot from the ring. Fail-open: a missed write only
+ *  costs the transcript across a restart. */
+function writeRunLog(id: string): void {
+  const file = runLogFile(id);
+  const ring = logs.get(id);
+  if (!file || !ring) return;
+  const rows = ring.rows();
+  if (rows.length === 0) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(rows));
+    fs.renameSync(tmp, file);
+  } catch {
+    // See the comment above.
+  }
+}
+
+function noteRunLog(id: string, stream: LocalRunLogLine['stream']): void {
+  if (stream === 'gateway') {
+    cancelLogFlush(id);
+    writeRunLog(id);
+    return;
+  }
+  const n = (dirtyLines.get(id) ?? 0) + 1;
+  if (n >= LOG_FLUSH_LINES) {
+    cancelLogFlush(id);
+    writeRunLog(id);
+    return;
+  }
+  dirtyLines.set(id, n);
+  if (logFlush.has(id)) return;
+  logFlush.set(id, setTimeout(() => {
+    logFlush.delete(id);
+    dirtyLines.delete(id);
+    writeRunLog(id);
+  }, LOG_FLUSH_MS));
+}
+
+/** Drop the ring and its snapshot together (prune, delete). */
+function forgetRunLog(id: string): void {
+  cancelLogFlush(id);
+  logs.delete(id);
+  const file = runLogFile(id);
+  if (!file) return;
+  try { fs.unlinkSync(file); } catch { /* already gone */ }
+  try { fs.unlinkSync(`${file}.tmp`); } catch { /* no partial write */ }
+}
+
+function replayRunLog(id: string, ring: EventRing<LocalRunLogLine>): void {
+  const file = runLogFile(id);
+  if (!file) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed)) return;
+  for (const line of parsed.slice(-MIHOMO_LOG_RING_CAPACITY)) {
+    if (!line || typeof line !== 'object') continue;
+    const row = line as Partial<LocalRunLogLine>;
+    if (typeof row.id !== 'string' || typeof row.text !== 'string') continue;
+    const stream = row.stream === 'stderr' || row.stream === 'gateway' ? row.stream : 'stdout';
+    ring.append({
+      id: row.id,
+      ts: typeof row.ts === 'number' ? row.ts : 0,
+      stream,
+      text: row.text,
+    });
+  }
+}
+
 function ringFor(id: string): EventRing<LocalRunLogLine> {
   let ring = logs.get(id);
-  if (!ring) {
-    ring = new EventRing<LocalRunLogLine>(undefined, MIHOMO_LOG_RING_CAPACITY);
-    logs.set(id, ring);
-  }
+  if (ring) return ring;
+  ring = new EventRing<LocalRunLogLine>(undefined, MIHOMO_LOG_RING_CAPACITY);
+  logs.set(id, ring);
+  replayRunLog(id, ring);
   return ring;
+}
+
+/** Flush every ring. The gateway's exit hook calls this before killing
+ *  children, so a restart still has the lines already captured. */
+function flushAllRunLogsSync(): void {
+  for (const id of logs.keys()) {
+    cancelLogFlush(id);
+    writeRunLog(id);
+  }
+}
+
+/**
+ * Transcript retention (ADR-0037 §5): keep the ring and the snapshot of every
+ * LIVE run plus the newest `LOCAL_RUN_LOG_KEEP_RUNS` ended ones. Returns how
+ * many snapshot FILES were removed.
+ *
+ * The keep-set comes from `runs.json` — the record is the history, the
+ * transcript expires — and a log file whose record is gone is an orphan, so it
+ * goes too. Only files this module mints are considered: an unexpected name in
+ * the directory is not turned into a delete.
+ */
+export function sweepRunLogs(): number {
+  const keep = new Set<string>(live.keys());
+  const records = Object.values(readRunRecords());
+  for (const record of records) {
+    // A serving row keeps its transcript even when this process has not
+    // adopted it yet (the boot sweep adopts from this same file).
+    if (runIsServing(record)) keep.add(record.id);
+  }
+  const ended = records
+    .filter((record) => record.status === 'stopped' || record.status === 'failed')
+    .sort((a, b) => (b.stoppedAt ?? b.startedAt ?? 0) - (a.stoppedAt ?? a.startedAt ?? 0));
+  for (const record of ended.slice(0, LOCAL_RUN_LOG_KEEP_RUNS)) keep.add(record.id);
+  for (const id of logs.keys()) {
+    if (keep.has(id)) continue;
+    cancelLogFlush(id);
+    logs.delete(id);
+  }
+
+  const dir = path.join(runsDir(), 'run-logs');
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let dropped = 0;
+  for (const name of names) {
+    const match = /^(run-[a-z0-9-]+)\.json$/i.exec(name);
+    if (!match || keep.has(match[1])) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+      dropped += 1;
+    } catch {
+      // A locked file is retried by the next sweep.
+    }
+  }
+  return dropped;
 }
 
 export function appendRunLog(id: string, stream: LocalRunLogLine['stream'], raw: string): void {
@@ -262,6 +458,7 @@ export function appendRunLog(id: string, stream: LocalRunLogLine['stream'], raw:
     stream,
     text,
   });
+  noteRunLog(id, stream);
 }
 
 export function runLogs(id: string, limit = 300): LocalRunLogLine[] {
@@ -277,6 +474,24 @@ function persist(run: LocalRun): void {
   } catch {
     // A failed persist only costs the boot-time adoption of this run.
   }
+}
+
+/** `live` means this process still owns the engine. A failed or stopped run
+ *  that stays resident is what made delete answer `run-live` for a start that
+ *  never came up — membership was being treated as "still running". */
+function releaseRun(run: LocalRun): void {
+  if (run.status === 'failed' || run.status === 'stopped') {
+    lastReadoptProbe.delete(run.id);
+    live.delete(run.id);
+    // The transcript of a run that just ended may push an older ended run out
+    // of the retention window (ADR-0037 §5) — its ring and snapshot go now,
+    // not at the next boot.
+    sweepRunLogs();
+  }
+}
+
+function runIsServing(run: LocalRun): boolean {
+  return run.status === 'starting' || run.status === 'ready' || run.status === 'stopping';
 }
 
 function pidAlive(pid: number): boolean {
@@ -303,6 +518,52 @@ function killTree(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** Engine servers this gateway can be running: llama.cpp's binary and Strata's
+ *  two (the front-end `python serve/server.py` and the engine exe). A pid whose
+ *  command line names none of these is somebody else's process. */
+const ENGINE_PROCESS_HINT = /llama-server|llama\.exe|strata|serve[\\/]server\.py/i;
+
+/**
+ * The command line of a pid, or `null` when the OS cannot answer. Used ONLY to
+ * decide whether a pid this process did not spawn is still OUR engine — a
+ * recycled pid must never be adopted (the run would claim a stranger's process)
+ * and must never be killed (`taskkill /T` would take the stranger's children
+ * with it).
+ */
+function processCommandLine(pid: number): string | null {
+  const impl = dep('processCommandLineImpl');
+  if (impl) return impl(pid);
+  try {
+    if (process.platform === 'win32') {
+      // `Get-CimInstance` is the only reliable Windows source; `wmic` is gone on
+      // current builds. -NoProfile keeps it from loading a user profile.
+      const res = spawnSync(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+        { windowsHide: true, encoding: 'utf8', timeout: 5000 },
+      );
+      const text = (res.stdout ?? '').trim();
+      return res.status === 0 && text ? text : null;
+    }
+    const res = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 5000 });
+    const text = (res.stdout ?? '').trim();
+    return res.status === 0 && text ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is `pid` still one of OUR engine servers? `true` when the command line proves
+ * it, `false` when it proves otherwise, and `null` when the OS could not answer —
+ * an unanswerable check must not silently turn into "kill it".
+ */
+function pidLooksLikeOurEngine(pid: number): boolean | null {
+  const commandLine = processCommandLine(pid);
+  if (commandLine == null) return null;
+  return ENGINE_PROCESS_HINT.test(commandLine);
 }
 
 /* ------------------------------------------------------------------------- *
@@ -392,6 +653,9 @@ export async function startLocalRun(opts: {
 }): Promise<StartRunResult> {
   const model: InstalledModel | undefined = readInstalledModels()[opts.modelId];
   if (!model) return { ok: false, code: 'model-missing', error: `model '${opts.modelId}' is not in the registry` };
+  if (model.enabled === false) {
+    return { ok: false, code: 'model-disabled', error: `model '${opts.modelId}' is disabled — enable it on the installed-models page first` };
+  }
   try {
     fs.statSync(model.filePath);
   } catch {
@@ -448,7 +712,7 @@ export async function startLocalRun(opts: {
     // The engine owns placement: the layer planner is BYPASSED rather than
     // faked (ADR-0038 §5). `ngl -1` = not applicable, which is how the
     // console knows not to draw layer bars.
-    const fallback = meta.ok && meta.maxCtx ? Math.min(meta.maxCtx, 32768) : 32768;
+    const fallback = meta.ok && meta.maxCtx ? Math.min(meta.maxCtx, LOCAL_DEFAULT_CTX) : LOCAL_DEFAULT_CTX;
     ctx = runtime.resolveCtx
       ? runtime.resolveCtx({ requested: options.ctx, profile, meta: meta.ok ? meta : null })
       : fallback;
@@ -510,6 +774,7 @@ export async function startLocalRun(opts: {
     run.lastError = spawned.error;
     run.stoppedAt = Date.now();
     persist(run);
+    releaseRun(run);
     return { ok: false, code: 'spawn-failed', error: spawned.error };
   }
   return { ok: true, run };
@@ -524,11 +789,13 @@ export async function startLocalRun(opts: {
 export async function launchLegs(run: LocalRun, modelPath: string, model: InstalledModel | null): Promise<EngineLeg[] | { error: string }> {
   const engine = engineById(run.engine);
   if (!engine?.runtime) return { error: `unknown engine '${run.engine}'` };
+  const vramMb = await machineVramMb();
   return engine.runtime.legs(
     {
       runId: run.id,
       modelPath,
       profile: model ? profileFor(model, run.engine) : undefined,
+      ...(vramMb != null ? { vramMb } : {}),
       // The operator's name, when set — the engine answers as it (ADR-0038 §7).
       ...(model?.name?.trim() ? { servedName: model.name.trim() } : {}),
       port: run.port,
@@ -610,15 +877,21 @@ async function spawnFor(run: LocalRun, modelPath: string): Promise<{ ok: true } 
     run.stoppedAt = Date.now();
     children.delete(record.id);
     persist(run);
+    releaseRun(run);
   });
   child.on?.('exit', (code: number | null) => {
     children.delete(record.id);
     appendRunLog(run.id, 'gateway', `process exited (code ${code ?? 'null'})`);
-    if (record.status === 'stopping') {
-      record.status = 'stopped';
+    // Stop, load-timeout and spawn-error already closed the run. The exit that
+    // follows the kill must not restart it or rewrite a failure as a crash.
+    if (record.status === 'stopping' || record.status === 'stopped' || record.status === 'failed') {
+      if (record.status !== 'failed') {
+        record.status = 'stopped';
+        record.stoppedAt = record.stoppedAt ?? Date.now();
+      }
       record.exitCode = code;
-      record.stoppedAt = Date.now();
       persist(record);
+      releaseRun(record);
       return;
     }
     // Unexpected exit: crash. Restart within budget when asked to. The budget
@@ -631,13 +904,28 @@ async function spawnFor(run: LocalRun, modelPath: string): Promise<{ ok: true } 
     if (restartable && code !== 0) {
       record.restarts += 1;
       record.status = 'starting';
+      // A restart is a NEW load, so the readiness window starts NOW. Without
+      // this the load-timeout guard in `listLocalRuns()` measures from the
+      // ORIGINAL launch: a model that had been serving for hours and then
+      // crashed is already past the 10-minute budget, so its freshly respawned
+      // engine is killed on the very next poll with "load timed out".
+      record.startedAt = Date.now();
+      record.readyAt = undefined;
       record.lastErrorCode = 'crashed-restarting';
       record.lastError = `crashed (exit ${code ?? 'null'}); restart ${record.restarts}/${LOCAL_RUN_MAX_RESTARTS}`;
       persist(record);
       appendRunLog(record.id, 'gateway', record.lastError);
       setTimeout(() => {
         if (record.status !== 'starting') return;
-        void spawnFor(record, modelPathOf(record) ?? modelPath);
+        void spawnFor(record, modelPathOf(record) ?? modelPath).then((spawned) => {
+          if (spawned.ok || record.status !== 'starting') return;
+          record.status = 'failed';
+          record.lastErrorCode = 'spawn-failed';
+          record.lastError = spawned.error;
+          record.stoppedAt = Date.now();
+          persist(record);
+          releaseRun(record);
+        });
       }, 2000);
       return;
     }
@@ -646,6 +934,7 @@ async function spawnFor(run: LocalRun, modelPath: string): Promise<{ ok: true } 
     record.lastError = `engine exited (code ${code ?? 'null'})`;
     record.stoppedAt = Date.now();
     persist(record);
+    releaseRun(record);
   });
   if (child.pid) children.set(record.id, child);
 
@@ -713,29 +1002,104 @@ export function stopLocalRun(id: string): { ok: boolean; error?: string } {
   // hangs, the engine stop still proceeds.
   for (const aux of run.aux ?? []) {
     if (aux.pid == null) continue;
-    if (pidAlive(aux.pid)) killTree(aux.pid);
+    // An adopted leg's pid may have been recycled by an unrelated process since
+    // the previous boot: kill only what the command line still proves is ours.
+    if (pidAlive(aux.pid) && pidLooksLikeOurEngine(aux.pid) === true) killTree(aux.pid);
     children.delete(`${run.id}#${aux.name}`);
   }
   if (run.aux?.length) {
     run.aux = run.aux.map((aux) => ({ ...aux, pid: null }));
   }
   const pid = run.pid;
+  // A pid can be recycled the moment its process EXITS — including a child this
+  // process spawned whose exit was never observed (a hitched handle keeps the
+  // `children` entry). So the entry alone proves nothing; only a child Node still
+  // considers RUNNING does (a live child holds its pid). Anything else must have
+  // its command line verified before `taskkill /T` acts: killing a stranger's
+  // whole tree is unrecoverable, while closing the row without killing merely
+  // leaves a process the operator can still see in the OS.
+  const child = children.get(id) as { exitCode?: number | null; killed?: boolean } | undefined;
+  const childRunning = child != null && child.exitCode == null && child.killed !== true;
   if (pid != null && pidAlive(pid)) {
-    if (!killTree(pid)) {
+    const ours = childRunning ? true : pidLooksLikeOurEngine(pid);
+    if (ours === false) {
+      appendRunLog(
+        run.id,
+        'gateway',
+        `pid ${pid} no longer looks like this engine (the pid was reused by another process); the record is closed without killing it`,
+      );
+    } else if (ours === null) {
+      appendRunLog(
+        run.id,
+        'gateway',
+        'could not read the process command line to confirm pid identity; leaving the process alone',
+      );
+    } else if (!killTree(pid)) {
       run.status = 'ready';
       persist(run);
       return { ok: false, error: `could not terminate pid ${pid}` };
     }
   }
+  run.pid = null;
   run.status = 'stopped';
   run.stoppedAt = Date.now();
   children.delete(id);
   persist(run);
+  releaseRun(run);
   return { ok: true };
 }
 
+/**
+ * Readopt window: re-probe a run the boot sweep CLOSED as
+ * `gateway-restarted` while its engine might still be loading, and re-adopt
+ * it when the process is still alive.
+ *
+ * It is throttled by id — the console's runs list polls every few seconds,
+ * and each probe is an HTTP dial — so the per-id stamp makes one attempt per
+ * interval no matter how many pollers read the list.
+ */
+async function maybeReadoptClosedRun(record: LocalRun): Promise<LocalRun | null> {
+  if (record.status !== 'failed' || record.lastErrorCode !== 'gateway-restarted' || record.pid == null) return null;
+  const at = lastReadoptProbe.get(record.id);
+  if (at !== undefined && Date.now() - at < (dep('readoptIntervalMs') ?? LOCAL_RUN_READOPT_INTERVAL_MS)) return null;
+  lastReadoptProbe.set(record.id, Date.now());
+  const alive = pidAlive(record.pid);
+  if (!alive) return null;
+  // Same identity rule as the boot sweep: a recycled pid answers another
+  // process's port, so a healthy dial alone must not make this row claim it.
+  // A pid that is provably NOT ours is dropped here, not kept: otherwise every
+  // interval pays a process-table probe (a blocking `powershell` on Windows) for
+  // a row that can never be adopted, and a later stop could still target it.
+  if (pidLooksLikeOurEngine(record.pid) !== true) {
+    record.pid = null;
+    persist(record);
+    return null;
+  }
+  const healthy = await healthProbe(record.port);
+  if (!healthy) return null;
+  // The process survived and its endpoint answers — the previous verdict was
+  // wrong, and the row was one boot sweep away from never being looked at
+  // again. Re-adopt it.
+  const fresh: LocalRun = {
+    ...record,
+    status: 'ready',
+    startedAt: Date.now(),
+    readyAt: Date.now(),
+    stoppedAt: undefined,
+    exitCode: undefined,
+    lastErrorCode: undefined,
+    lastError: undefined,
+  };
+  live.set(fresh.id, fresh);
+  persist(fresh);
+  appendRunLog(fresh.id, 'gateway', 're-adopted an engine process the previous boot sweep closed too early; serving again');
+  return fresh;
+}
+
 /** List every run the gateway knows: live rows refreshed, dead ones from the
- *  registry. Health is probed live for active rows (few, bounded timeout). */
+ *  registry. Health is probed live for active rows (few, bounded timeout);
+ *  rows the boot sweep closed as `gateway-restarted` get a throttled
+ *  re-adoption probe (see `maybeReadoptClosedRun`). */
 export async function listLocalRuns(): Promise<LocalRun[]> {
   const records = readRunRecords();
   const out: LocalRun[] = [];
@@ -750,9 +1114,11 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
         run.readyAt = Date.now();
         persist(run);
         appendRunLog(run.id, 'gateway', `ready — http://${run.host}:${run.port}${run.apiPath} (loopback only; clients call the gateway)`);
-      } else if (!alive) {
-        // The exit handler may not have fired yet (adopted rows have none);
-        // a dead pid is a dead run.
+      } else if (!alive && !children.has(run.id) && run.lastErrorCode !== 'crashed-restarting') {
+        // Adopted rows have no exit handler. A spawned child still in
+        // `children` is owned by that handler, and `crashed-restarting` is the
+        // gap before the respawn — closing either would cancel a restart and
+        // leave a failed row that delete treated as still live.
         run.status = run.status === 'starting' ? 'failed' : 'stopped';
         if (run.status === 'failed') {
           run.lastErrorCode = 'engine-died-before-ready';
@@ -760,7 +1126,8 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
         }
         run.stoppedAt = Date.now();
         persist(run);
-      } else if (run.status === 'starting' && Date.now() - run.startedAt > (dep('readyTimeoutMs') ?? LOCAL_RUN_READY_TIMEOUT_MS)) {
+        releaseRun(run);
+      } else if (run.status === 'starting' && alive && Date.now() - run.startedAt > (dep('readyTimeoutMs') ?? LOCAL_RUN_READY_TIMEOUT_MS)) {
         // Still loading past the hang guard: kill it rather than leave a
         // silent weight-loader holding RAM forever.
         appendRunLog(run.id, 'gateway', 'load timed out; stopping the engine');
@@ -770,14 +1137,84 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
         run.lastError = `the engine did not become ready within ${Math.round((dep('readyTimeoutMs') ?? LOCAL_RUN_READY_TIMEOUT_MS) / 60000)} min`;
         run.stoppedAt = Date.now();
         persist(run);
+        releaseRun(run);
       }
     }
     out.push(run);
   }
   for (const record of Object.values(records)) {
-    if (!seen.has(record.id)) out.push(record);
+    const adopted = await maybeReadoptClosedRun(record);
+    if (!seen.has(record.id)) {
+      out.push(adopted ?? record);
+    } else if (adopted) {
+      // The id was already pushed as a stale live row — swap in the fresh
+      // re-adopted view instead of listing the run twice.
+      const idx = out.findIndex((row) => row.id === record.id);
+      if (idx >= 0) out[idx] = adopted;
+    }
   }
   return out.sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/** The fixed ask and answer length of the console's "measure speed" button —
+ *  one shape for every model and engine, so two numbers are comparable. */
+const BENCHMARK_PROMPT = 'Explain how a rainbow forms in clear, simple language.';
+const BENCHMARK_MAX_TOKENS = 192;
+const BENCHMARK_TIMEOUT_MS = 180_000;
+
+export interface LocalBenchmarkResult {
+  /** Completion tokens the engine reported (usage). */
+  tokens: number;
+  /** Wall time of the whole request, prefill included. */
+  ms: number;
+  /** tokens / ms — the number the console shows. */
+  tokPerSec: number;
+}
+
+/**
+ * Measure one running model: a fixed prompt through the engine's own OpenAI
+ * surface, the engine's `usage.completion_tokens` over wall time. The numbers
+ * are the engine's, not an estimate — the plan panel's estimate and this
+ * reading sit side by side on purpose.
+ */
+export async function benchmarkLocalRun(id: string): Promise<{ ok: true; result: LocalBenchmarkResult } | { ok: false; code: string; error: string }> {
+  const run = await getLocalRun(id);
+  if (!run) return { ok: false, code: 'unknown-run', error: `unknown run '${id}'` };
+  if (run.status !== 'ready') return { ok: false, code: 'not-ready', error: 'the run is not ready yet' };
+  const base = `http://${run.host}:${run.port}`;
+  // The engine names its own model (the pack's name or the operator alias);
+  // asking it beats re-deriving that name here.
+  let model = '';
+  try {
+    const listed = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(10_000) });
+    const body = (await listed.json()) as { data?: Array<{ id?: string }> };
+    model = body?.data?.[0]?.id ?? '';
+  } catch {
+    // A server without /v1/models still answers chat with an empty model.
+  }
+  const started = Date.now();
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(BENCHMARK_TIMEOUT_MS),
+      body: JSON.stringify({
+        ...(model ? { model } : {}),
+        messages: [{ role: 'user', content: BENCHMARK_PROMPT }],
+        temperature: 0,
+        max_tokens: BENCHMARK_MAX_TOKENS,
+        stream: false,
+      }),
+    });
+    const ms = Date.now() - started;
+    if (!res.ok) return { ok: false, code: 'engine-error', error: `the engine answered HTTP ${res.status}` };
+    const body = (await res.json()) as { usage?: { completion_tokens?: number } };
+    const tokens = Number(body?.usage?.completion_tokens) || 0;
+    if (tokens <= 0) return { ok: false, code: 'no-tokens', error: 'the engine reported no completion tokens' };
+    return { ok: true, result: { tokens, ms, tokPerSec: Math.round((tokens / Math.max(1, ms)) * 1000 * 10) / 10 } };
+  } catch (err) {
+    return { ok: false, code: 'benchmark-failed', error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** One run's current view (detail polling). */
@@ -787,10 +1224,13 @@ export async function getLocalRun(id: string): Promise<LocalRun | null> {
 }
 
 /**
- * Boot sweep: close records whose process is gone, adopt survivors. A run
- * this gateway shape spawned that still answers its health endpoint becomes
- * `adopted`-flavoured — status polls keep working, the log ring starts empty
- * (the pipes died with the last gateway), and stop still kills by pid.
+ * Boot sweep: close records whose process is gone, adopt survivors only when
+ * their pid AND command line prove they are still our engine (a recycled pid
+ * belongs to a stranger). An adopted run — spawned by us or not — re-enters
+ * `starting`, status polls re-probe readiness through the normal path (and the
+ * ready-timeout hang guard), the log ring replays the snapshot the previous
+ * process flushed (pipes for NEW engine output died with that process), and
+ * stop still kills by pid after the same identity check.
  */
 export async function restoreLocalRuns(): Promise<void> {
   const records = readRunRecords();
@@ -798,9 +1238,33 @@ export async function restoreLocalRuns(): Promise<void> {
   for (const record of Object.values(records)) {
     if (record.status !== 'starting' && record.status !== 'ready' && record.status !== 'stopping') continue;
     const alive = record.pid != null && pidAlive(record.pid);
-    const healthy = alive && (await healthProbe(record.port));
-    if (alive && healthy) {
+    // A pid this process did NOT spawn can have been recycled since the last
+    // boot. Adopting a stranger would make the console claim — and later kill —
+    // a process that is not ours, so the identity is checked before adoption.
+    // `null` (the OS could not answer) is treated as "not provably ours".
+    const identity = alive && record.pid != null ? pidLooksLikeOurEngine(record.pid) : false;
+    if (alive && identity === true) {
+      // ADOPT every surviving process. A process-level survivor is a running
+      // engine; a boot-time health probe cannot prove it stopped working.
+      // The case that previously killed it is a model that was still loading
+      // when the gateway died: llama-server answers /health 503 while loading
+      // and Strata's server.py does not even bind its port before the engine
+      // is READY (ADR-0039 §12), so the endpoint is unreachable for minutes.
+      // A ready row with a transiently deaf endpoint (busy queue, reconnect
+      // hiccup) previously got a FINAL `gateway-restarted` tombstone over a
+      // perfectly good server. In both cases the pid is the whole story: a
+      // healthy survivor is adopted as starting, the readiness poll resumes,
+      // and the ready-timeout hang guard watches the window.
       live.set(record.id, record);
+      const wasReady = record.status === 'ready';
+      record.status = 'starting';
+      record.startedAt = Date.now();
+      record.readyAt = undefined;
+      if (record.lastErrorCode === 'gateway-restarted') {
+        record.lastErrorCode = undefined;
+        record.lastError = undefined;
+      }
+      lastReadoptProbe.delete(record.id);
       // Auxiliary legs have no children entry after a restart — trust the pid
       // probe, never a recorded one: a dead pid is cleared so stop does not
       // chase a recycled pid.
@@ -808,17 +1272,29 @@ export async function restoreLocalRuns(): Promise<void> {
       const deadAux = aux.filter((entry) => entry.pid != null && !pidAlive(entry.pid));
       if (deadAux.length > 0) {
         record.aux = aux.map((entry) => (entry.pid != null && !pidAlive(entry.pid) ? { ...entry, pid: null } : entry));
-        records[record.id] = record;
-        changed = true;
       }
-      appendRunLog(record.id, 'gateway', 'adopted a surviving engine process from the previous gateway run');
+      persist(record);
+      appendRunLog(
+        record.id,
+        'gateway',
+        wasReady
+          ? 'adopted a surviving engine process from the previous gateway run; probing until the endpoint answers'
+          : 'adopted an engine process that survived the previous gateway run; it keeps loading and the run stays in `starting`',
+      );
       continue;
     }
     record.status = record.status === 'stopping' ? 'stopped' : 'failed';
     record.stoppedAt = record.stoppedAt ?? Date.now();
+    // An alive pid that is NOT our engine was recycled by an unrelated process:
+    // the record must not keep pointing at it (that is what a later stop or
+    // restart would act on), so the pid is dropped with the tombstone.
+    if (alive && identity !== true) record.pid = null;
     if (record.status === 'failed' && record.lastError === undefined) {
       record.lastErrorCode = 'gateway-restarted';
-      record.lastError = 'gateway restarted while the engine was running';
+      record.lastError =
+        alive && identity !== true
+          ? 'gateway restarted while the engine was running (its pid now belongs to another process)'
+          : 'gateway restarted while the engine was running';
     }
     records[record.id] = record;
     changed = true;
@@ -830,6 +1306,10 @@ export async function restoreLocalRuns(): Promise<void> {
       // A failed sweep write only leaves stale rows until the next boot.
     }
   }
+  // Transcript retention runs at boot too: an install that was launched and
+  // stopped many times while an old build kept every snapshot gets cleaned up
+  // even if no run ends during this lifetime (ADR-0037 §5).
+  sweepRunLogs();
 }
 
 /**
@@ -871,6 +1351,7 @@ export function servedNameFor(model: InstalledModel): string {
 }
 
 export function stopSpawnedLocalRunsSync(): void {
+  flushAllRunLogsSync();
   for (const [id, child] of children) {
     const pid = child.pid ?? live.get(id)?.pid;
     if (pid == null) continue;
@@ -889,10 +1370,12 @@ export function pruneLocalRuns(): number {
   const records = readRunRecords();
   let dropped = 0;
   for (const [id, record] of Object.entries(records)) {
-    if (live.has(id)) continue;
+    const resident = live.get(id);
+    if (resident && runIsServing(resident)) continue;
     if (record.status === 'stopped' || record.status === 'failed') {
+      live.delete(id);
       delete records[id];
-      logs.delete(id);
+      forgetRunLog(id);
       dropped += 1;
     }
   }
@@ -903,6 +1386,10 @@ export function pruneLocalRuns(): number {
       // Best effort.
     }
   }
+  // Prune is also the operator's "clean the log directory" action: snapshots
+  // whose record was dropped in an earlier session (or by a hand-edited
+  // runs.json) are orphans and go with it.
+  sweepRunLogs();
   return dropped;
 }
 
@@ -916,14 +1403,16 @@ export function pruneLocalRuns(): number {
  * drop a stale row without pretending it deleted something.
  */
 export function deleteLocalRun(id: string): { ok: true } | { ok: false; code: string; error: string } {
-  if (live.has(id)) {
+  const resident = live.get(id);
+  if (resident && runIsServing(resident)) {
     return { ok: false, code: 'run-live', error: 'the run is still live; stop it before deleting the record' };
   }
+  if (resident) live.delete(id);
   const records = readRunRecords();
   const record = records[id];
   if (!record) return { ok: false, code: 'not-found', error: `no run record "${id}"` };
   delete records[id];
-  logs.delete(id);
+  forgetRunLog(id);
   try {
     writeRunRecords(records);
   } catch (err) {

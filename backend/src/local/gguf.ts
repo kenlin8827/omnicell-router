@@ -66,6 +66,8 @@ export interface GgufMeta {
   kvHeads?: number;
   /** Per-head width (`key_length`, falling back to embedding/heads). */
   headDim?: number;
+  /** A metadata key contained `nextn` — the file carries MTP heads. */
+  hasNextn?: boolean;
 }
 
 /** Scalar kv pairs collected during the scan (arrays are skipped). */
@@ -245,9 +247,11 @@ export function readGgufMeta(filePath: string): GgufMeta {
     if (kvCount == null || kvCount > 1_000_000) return { ok: false, reason: 'truncated' };
 
     const scalars: ScalarMap = new Map();
+    let hasNextn = false;
     for (let i = 0; i < kvCount; i++) {
       const key = reader.str();
       if (key == null) return { ok: false, reason: 'truncated' };
+      if (/nextn/i.test(key)) hasNextn = true;
       const type = reader.u32();
       if (type == null) return { ok: false, reason: 'truncated' };
       if (type === T_ARRAY) {
@@ -295,6 +299,7 @@ export function readGgufMeta(filePath: string): GgufMeta {
     const keyLen = arch ? first(`${prefix}attention.key_length`) : undefined;
     if (keyLen != null) meta.headDim = keyLen;
     else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);
+    if (hasNextn) meta.hasNextn = true;
     return meta;
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : 'parse failed' };

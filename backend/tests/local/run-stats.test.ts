@@ -177,4 +177,21 @@ describe('the decorator is the accounting seam', () => {
     expect(row.requests).toBe(0);
     expect(row.inFlight).toBe(0);
   });
+
+  test('a stopped run (503 local_run_inactive) is NOT counted at all', async () => {
+    // ADR-0040 §2: an operator's deliberate stop is a state, not a failure. The
+    // decorator used to run the refusal through `failRequest`, so every attempt
+    // against a stopped model inflated the monitor's error count and the page
+    // blamed the engine for something the operator chose.
+    const provider = new LocalDialProvider();
+    const { LocalRunInactiveError } = await import('../../src/local/local-provider.js');
+    (provider as unknown as { baseline: () => string }).baseline = () => {
+      throw new LocalRunInactiveError(MODEL.id, null);
+    };
+    await expect(
+      provider.createCompletion({ messages: [] } as unknown as CanonicalRequest, MODEL)
+    ).rejects.toBeInstanceOf(LocalRunInactiveError);
+    // No row survives: nothing was served, nothing failed, nothing is in flight.
+    expect([...allStats().values()].filter((row) => row.requests > 0 || row.errors > 0 || row.inFlight > 0)).toHaveLength(0);
+  });
 });

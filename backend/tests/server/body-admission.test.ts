@@ -414,6 +414,53 @@ describe('body-admission policy', () => {
       assert.equal(json.success, false);
       assert.match(String(json.message), /8 MiB/);
     });
+
+    it('answers a NATIVE-leg upload the sender is still writing, with the 413 (not a 200)', async () => {
+      // The gap this pins: the answer used to be drained-for first and written
+      // second, so a client that had already started uploading waited out the
+      // drain budget and then received a BARE `200 OK` with an empty body — a
+      // refusal that told it the request succeeded (measured: +3006 ms on Bun).
+      // A raw socket is used because `fetch` will not let us keep an upload open
+      // while reading the answer.
+      const sock = net.connect(port, '127.0.0.1');
+      await new Promise<void>((resolve, reject) => {
+        sock.once('connect', () => resolve());
+        sock.once('error', reject);
+      });
+      const declared = ADMIN_MAX_BODY_BYTES * 4;
+      sock.write(
+        `POST /api/admin/config/raw HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\n` +
+          `content-type: application/json\r\ncontent-length: ${declared}\r\n\r\n`,
+      );
+      // Start the body but DO NOT finish it: the refusal must arrive anyway.
+      sock.write(Buffer.alloc(1024, 0x61));
+      const head = await new Promise<string>((resolve, reject) => {
+        let buf = '';
+        const timer = setTimeout(() => reject(new Error(`no answer: ${JSON.stringify(buf.slice(0, 120))}`)), 5000);
+        sock.on('data', (d) => {
+          buf += d.toString('latin1');
+          if (buf.includes('\r\n\r\n')) {
+            clearTimeout(timer);
+            resolve(buf);
+          }
+        });
+        sock.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        sock.on('close', () => {
+          clearTimeout(timer);
+          reject(new Error(`closed without answering: ${JSON.stringify(buf.slice(0, 120))}`));
+        });
+      });
+      sock.destroy();
+      const statusLine = head.split('\r\n')[0];
+      assert.ok(statusLine.startsWith('HTTP/1.1 413'), `status line: ${JSON.stringify(statusLine)}`);
+      // Declared length, so no client has to guess the frame (Bun chunks otherwise).
+      assert.match(head, /\r\ncontent-length: \d+\r\n/i);
+      // The limit is named in the body that follows the head.
+      assert.match(head, /8 MiB/, `body: ${JSON.stringify(head.slice(head.indexOf('\r\n\r\n') + 4))}`);
+    });
   });
 
   describe('shared helpers (the MITM leg calls these directly)', () => {
@@ -850,17 +897,77 @@ describe('MITM-leg mid-stream overflow', () => {
     // with no bytes is what the client used to get.
     assert.ok(ended, 'the refused connection must be closed by the gateway');
   });
+  it('answers a Content-Length body the sender is still writing, and lets it read the 413', async () => {
+    // The real-world shape of the intermittent failure: the client declares
+    // the length, sends part of it, and only then reads the answer. Closing
+    // the socket with unread inbound bytes makes the OS send RST, so the
+    // client's read of the 413 is torn down and it reports ECONNRESET — the
+    // refusal exists but the client never sees it.
+    const total = CAP * 4;
+    const sent = CAP + 1024;
+    const sock = net.connect(port, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => {
+      sock.once('connect', () => resolve());
+      sock.once('error', reject);
+    });
+    sock.write(
+      `POST /v1/chat/completions HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\ncontent-type: application/json\r\ncontent-length: ${total}\r\n\r\n`
+    );
+    sock.write(Buffer.alloc(sent, 0x61));
+    const head = await new Promise<string>((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error(`no answer while the upload was open: ${JSON.stringify(buf)}`)), 3000);
+      sock.on('data', (d) => {
+        buf += d.toString('latin1');
+        if (buf.includes('\r\n\r\n')) {
+          clearTimeout(timer);
+          resolve(buf);
+        }
+      });
+      sock.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      sock.on('close', () => {
+        clearTimeout(timer);
+        reject(new Error(`the gateway closed instead of answering: ${JSON.stringify(buf)}`));
+      });
+    });
+    assert.ok(head.startsWith('HTTP/1.1 413 '), `status line: ${JSON.stringify(head)}`);
+    // Finish the declared upload: the gateway keeps reading (bounded) so this
+    // write lands instead of hitting a closed socket.
+    sock.end(Buffer.alloc(total - sent, 0x61));
+    await new Promise<void>((resolve) => (sock.destroyed ? resolve() : sock.once('close', () => resolve())));
+  });
 });
 
 describe('pre-dispatch envelope across transports', () => {
-  /** Minimal stand-in for the two res shapes the MITM leg actually hands us. */
-  const stubRes = (isH2: boolean): { calls: Array<{ status: number; headers: Record<string, string> }>, ended: boolean, destroyed: boolean } => {
+  /**
+   * Minimal stand-in for the two res shapes the MITM leg actually hands us.
+   *
+   * FAITHFUL ON PURPOSE: `destroySoon` lives on the SOCKET, not on the response
+   * — verified on Node 24 and Bun 1.4.5, `res.destroySoon` is `undefined` on
+   * both the h1 response and the h2 compatibility response. An earlier stub put
+   * it on the response, so the suite passed against a mechanism no runtime has.
+   */
+  const stubRes = (isH2: boolean): {
+    calls: Array<{ status: number; headers: Record<string, string> }>;
+    ended: boolean;
+    destroyed: boolean;
+    destroyCalled: boolean;
+  } => {
     const shape: any = {
       calls: [] as Array<{ status: number; headers: Record<string, string> }>,
       ended: false,
       destroyed: false,
+      destroyCalled: false,
       headersSent: false,
       writableEnded: false,
+      socket: {
+        destroySoon() {
+          shape.destroyed = true;
+        },
+      },
       writeHead(status: number, headers: Record<string, string>) {
         this.calls.push({ status, headers });
         this.headersSent = true;
@@ -870,8 +977,8 @@ describe('pre-dispatch envelope across transports', () => {
         this.ended = true;
         this.writableEnded = true;
       },
-      destroySoon() {
-        this.destroyed = true;
+      destroy() {
+        this.destroyCalled = true;
       },
     };
     if (isH2) shape.stream = {};
@@ -883,7 +990,8 @@ describe('pre-dispatch envelope across transports', () => {
     sendPreDispatchError(res as unknown as http.ServerResponse, chatSurface, 413, 'too large', 'payload_too_large');
     assert.equal(res.calls[0]?.headers.connection, 'close');
     assert.ok(res.ended, 'the envelope must be flushed');
-    assert.ok(res.destroyed, 'an unread body makes the connection unusable');
+    assert.ok(res.destroyed, 'the socket close is deferred until the answer is written');
+    assert.ok(!res.destroyCalled, 'a hard destroy would truncate the answer');
   });
 
   it('omits connection-specific fields on the http2 compatibility leg', () => {
@@ -893,7 +1001,11 @@ describe('pre-dispatch envelope across transports', () => {
     // at writeHead, which used to swallow the whole envelope on that leg).
     assert.equal(res.calls[0]?.headers.connection, undefined);
     assert.equal(res.calls[0]?.headers['connection'], undefined);
-    assert.ok(res.ended && res.destroyed);
+    assert.ok(res.ended);
+    // No stream reset and no session teardown: the response is complete, and
+    // flow control already stops a sender that keeps uploading (measured: one
+    // 64 KiB window, then the peer stalls; RSS flat on Node 24 and Bun 1.4.5).
+    assert.ok(!res.destroyed && !res.destroyCalled);
   });
 
   it('carries the refusal reason through the negotiation headers', () => {

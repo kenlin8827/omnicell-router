@@ -145,6 +145,41 @@ function extractAsset(
   return Promise.resolve();
 }
 
+/** Files an extracted engine tree is recognised by, when an archive wraps
+ *  everything in one top-level folder. */
+const BUNDLE_MARKERS = ['serve', 'BUNDLE.json', 'VERSION'] as const;
+
+/**
+ * A release archive may wrap its tree in a single top-level folder
+ * (`strata-terminal-0.1.69/…` — the vendor's own installer hoists exactly that
+ * case). Nothing else in the gateway looks one level down (the front-end is
+ * `serve/server.py` at the root of the runtime dir), so the wrapper is HOISTED
+ * after extraction. Only a directory that is the sole entry AND looks like a
+ * bundle is hoisted — a stray `bin/` from a real archive is left alone, and a
+ * bundle already at the root is untouched.
+ */
+export function hoistSingleRoot(dest: string): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dest, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  if (entries.length !== 1 || !entries[0].isDirectory()) return;
+  const inner = path.join(dest, entries[0].name);
+  let names: string[];
+  try {
+    names = fs.readdirSync(inner);
+  } catch {
+    return;
+  }
+  if (!BUNDLE_MARKERS.some((marker) => names.includes(marker))) return;
+  for (const name of names) {
+    fs.renameSync(path.join(inner, name), path.join(dest, name));
+  }
+  fs.rmdirSync(inner);
+}
+
 /**
  * Download and unpack one companion archive — an asset that belongs somewhere
  * OTHER than the engine install directory (Strata's Python front-end lands in
@@ -187,10 +222,16 @@ async function installCompanion(
     await extractAsset(asset, partPath, dest, (read, total) => {
       emit({ type: 'progress', asset, downloaded: read, total });
     });
+    hoistSingleRoot(dest);
   } catch (err) {
     cleanupAssetPart(partPath);
     const message = err instanceof Error ? err.message : 'unpack failed';
-    return { ok: false, code: 'unpack-failed', error: `${engine.name} ${asset}: ${message}` };
+    // A Windows path over 260 characters fails here without saying why; the
+    // vendor's own installer answers it the same way (move the data folder).
+    const hint = /ENAMETOOLONG|path too long|too long/i.test(message)
+      ? ` — the path is too long for this system; point OCR_HOME at a shorter folder (for example C:\\OmniCellRouter) and install again`
+      : '';
+    return { ok: false, code: 'unpack-failed', error: `${engine.name} ${asset}: ${message}${hint}` };
   }
   cleanupAssetPart(partPath);
   return null;
@@ -234,7 +275,6 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     emit({ type: 'resolve', tag: release.tag, version: matched.version });
 
     const installDir = path.join(engineInstallRoot(), engine.id, `${matched.version}-${target.id}`);
-    const started = Date.now();
     let resumedTotal = 0;
     let extractedOnce = false;
     try {
@@ -346,7 +386,6 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
       const message = err instanceof Error ? err.message : 'state write failed';
       return { ok: false, code: 'install-failed', error: `engine installed but the record write failed (${message})` };
     }
-    void started;
     return {
       ok: true,
       installed,

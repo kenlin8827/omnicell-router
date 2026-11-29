@@ -93,6 +93,20 @@ is currently off. Health reads `unavailable` (ADR-0004's vocabulary), which is
 what eviction keys on (ADR-0002) — a stopped run is not a routing candidate, but
 it is still an address.
 
+Amended 2026-11-28: each installed model carries its own operator enable/disable
+switch (`InstalledModel.enabled`, written by `setModelEnabled`, console toggle on
+the installed-models page). A DISABLED model is a registry row, not an address:
+`localModelRegistrations` registers nothing for it, so `/v1/models` omits it, no
+client request can address it, and the run page's model picker omits it (the
+launch route additionally refuses it with `model-disabled` as a belt-and-braces
+answer to a direct API call). The file on disk, profiles, runs and the registry
+key are untouched; re-enabling restores the registration through the regular
+pool refresh, and disabling a model with a LIVE run is refused (`run-live`, the
+same answer delete gives) so an adopted engine can never be orphaned behind an
+invisible stop control. `enabled` is absent by default — a record written before
+the flag existed is enabled, and the field's absence after re-enabling is the
+canonical "on" spelling.
+
 ### 4. Strata is a real run target; its launch inputs are GENERATED, not typed
 
 *The first version of this section made a hand-filled profile the launch gate

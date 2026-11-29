@@ -175,152 +175,165 @@ export const LocalSettingsPage: React.FC = () => {
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 720 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Settings size={16} style={{ color: 'var(--text-dim)' }} />
-              <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.settingsTitle')}</span>
-            </div>
-            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={() => void save()} disabled={saving || loading}>
-              <Save size={13} />
-              <span>{t('localModels.settingsSave')}</span>
-            </button>
-          </div>
-
-          {installedEngines.length > 0 && (
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: -8 }}>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('localModels.engineSetupTitle')}</span>
-              {installedEngines.map((engine) => (
-                <Link
-                  key={engine.id}
-                  to={`/local-models#engine-setup-${encodeURIComponent(engine.id)}`}
-                  className="btn"
-                  style={{ padding: '2px 8px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', textDecoration: 'none' }}
-                >
-                  {engine.name}
-                </Link>
-              ))}
-            </div>
-          )}
-
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: -10 }}>{t('localModels.settingsSubtitle')}</span>
-
-          <Field
-            label={t('localModels.mirrorLabel')}
-            hint={t('localModels.mirrorHint')}
-            badge={settings ? <SourceBadge source={settings.hfEndpointSource} /> : undefined}
-          >
-            <input
-              className="input"
-              style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
-              value={mirror}
-              onChange={(e) => setMirror(e.target.value)}
-              placeholder="https://hf-mirror.com"
-              spellCheck={false}
-            />
-          </Field>
-
-          {/* Mirror presets: one-click latency probe, one-click apply — the
-              reference product's download-server list, minus the paid part. */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: -10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.mirrorPresets')}</span>
-              <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void testLatencies()} disabled={pinging}>
-                <Gauge size={13} />
-                <span>{pinging ? t('localModels.pinging') : t('localModels.pingAction')}</span>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Settings size={16} style={{ color: 'var(--text-dim)' }} />
+                <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.settingsTitle')}</span>
+              </div>
+              <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={() => void save()} disabled={saving || loading}>
+                <Save size={13} />
+                <span>{t('localModels.settingsSave')}</span>
               </button>
             </div>
-            <div className="sub-card" style={{ padding: '2px 12px' }}>
-              {mirrorTargets.map((preset, index) => {
-                const lat = latencies[preset.url];
-                const inUse = settings?.hfEndpoint === preset.url;
-                return (
-                  <div
-                    key={preset.url}
-                    style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '9px 0', borderTop: index === 0 ? undefined : '1px dashed var(--divider)' }}
+
+            {installedEngines.length > 0 && (
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('localModels.engineSetupTitle')}</span>
+                {installedEngines.map((engine) => (
+                  <Link
+                    key={engine.id}
+                    to={`/local-models#engine-setup-${encodeURIComponent(engine.id)}`}
+                    className="btn"
+                    style={{ padding: '2px 8px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', textDecoration: 'none' }}
                   >
-                    {preset.badgeKey && (
-                      <span className="badge" style={{ fontSize: 'var(--text-2xs)', flexShrink: 0 }}>
-                        {t(`localModels.${preset.badgeKey}`)}
-                      </span>
-                    )}
-                    <span
-                      title={preset.url}
-                      style={{ flex: '1 1 auto', minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    >
-                      {preset.url}
-                    </span>
-                    {lat === 'fail' ? (
-                      <span style={{ flexShrink: 0, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('localModels.pingFailed')}</span>
-                    ) : typeof lat === 'number' ? (
-                      <span style={{ flexShrink: 0, width: 56, textAlign: 'right', fontSize: 'var(--text-xs)', color: 'var(--accent-emerald)', fontVariantNumeric: 'tabular-nums' }}>
-                        {lat} ms
-                      </span>
-                    ) : null}
-                    {inUse ? (
-                      <span className="badge" style={{ flexShrink: 0, fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}>
-                        {t('localModels.mirrorInUse')}
-                      </span>
-                    ) : (
-                      <button className="btn btn-sm" style={{ flexShrink: 0, minWidth: 64, justifyContent: 'center' }} onClick={() => void applyMirror(preset.url)}>
-                        {t('localModels.useMirror')}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                    {engine.name}
+                  </Link>
+                ))}
+              </div>
+            )}
+
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.settingsSubtitle')}</span>
           </div>
 
-          <Field
-            label={t('localModels.tokenLabel')}
-            hint={t('localModels.tokenHint')}
-            badge={settings ? <SourceBadge source={settings.hfTokenSource} /> : undefined}
-          >
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input
-                className="input"
-                type="password"
-                style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder={settings?.hfTokenSet ? `${t('localModels.tokenSetPrefix')} ${settings.hfTokenHint}` : 'hf_...'}
-                autoComplete="new-password"
-              />
-              {settings?.hfTokenSet && (
-                <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void clearToken()} title={t('localModels.tokenClear')}>
-                  <X size={13} />
-                  <span>{t('localModels.tokenClear')}</span>
-                </button>
-              )}
-            </div>
-          </Field>
+          {/* Two clusters, side by side once the card is wide: the download
+              source (URL + the preset list that fills it) and the credentials /
+              storage it authenticates against. Narrow panes stack them. */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(380px, 100%), 1fr))', gap: 24, alignItems: 'start' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <Field
+                label={t('localModels.mirrorLabel')}
+                hint={t('localModels.mirrorHint')}
+                badge={settings ? <SourceBadge source={settings.hfEndpointSource} /> : undefined}
+              >
+                <input
+                  className="input"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
+                  value={mirror}
+                  onChange={(e) => setMirror(e.target.value)}
+                  placeholder="https://hf-mirror.com"
+                  spellCheck={false}
+                />
+              </Field>
 
-          <Field
-            label={t('localModels.dirLabel')}
-            hint={t('localModels.dirHint')}
-            badge={settings ? <SourceBadge source={settings.modelsDirSource} /> : undefined}
-          >
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                className="input"
-                style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
-                value={dir}
-                onChange={(e) => setDir(e.target.value)}
-                placeholder={settings?.defaultModelsDir ?? ''}
-                spellCheck={false}
-              />
-              <button className="btn" style={{ flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
-                {t('localModels.browse')}
-              </button>
+              {/* Mirror presets: one-click latency probe, one-click apply — the
+                  reference product's download-server list, minus the paid part. */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.mirrorPresets')}</span>
+                  <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void testLatencies()} disabled={pinging}>
+                    <Gauge size={13} />
+                    <span>{pinging ? t('localModels.pinging') : t('localModels.pingAction')}</span>
+                  </button>
+                </div>
+                <div className="sub-card" style={{ padding: '2px 12px' }}>
+                  {mirrorTargets.map((preset, index) => {
+                    const lat = latencies[preset.url];
+                    const inUse = settings?.hfEndpoint === preset.url;
+                    return (
+                      <div
+                        key={preset.url}
+                        style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '9px 0', borderTop: index === 0 ? undefined : '1px dashed var(--divider)' }}
+                      >
+                        {preset.badgeKey && (
+                          <span className="badge" style={{ fontSize: 'var(--text-2xs)', flexShrink: 0 }}>
+                            {t(`localModels.${preset.badgeKey}`)}
+                          </span>
+                        )}
+                        <span
+                          title={preset.url}
+                          style={{ flex: '1 1 auto', minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
+                          {preset.url}
+                        </span>
+                        {lat === 'fail' ? (
+                          <span style={{ flexShrink: 0, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('localModels.pingFailed')}</span>
+                        ) : typeof lat === 'number' ? (
+                          <span style={{ flexShrink: 0, width: 56, textAlign: 'right', fontSize: 'var(--text-xs)', color: 'var(--accent-emerald)', fontVariantNumeric: 'tabular-nums' }}>
+                            {lat} ms
+                          </span>
+                        ) : null}
+                        {inUse ? (
+                          <span className="badge" style={{ flexShrink: 0, fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+                            {t('localModels.mirrorInUse')}
+                          </span>
+                        ) : (
+                          <button className="btn btn-sm" style={{ flexShrink: 0, minWidth: 64, justifyContent: 'center' }} onClick={() => void applyMirror(preset.url)}>
+                            {t('localModels.useMirror')}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </Field>
 
-          {settings && settings.modelsDir !== settings.defaultModelsDir && (
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: -12 }}>
-              {t('localModels.dirDefaultPrefix')} <code style={{ fontFamily: 'var(--font-mono)' }}>{settings.defaultModelsDir}</code>
-            </span>
-          )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <Field
+                label={t('localModels.tokenLabel')}
+                hint={t('localModels.tokenHint')}
+                badge={settings ? <SourceBadge source={settings.hfTokenSource} /> : undefined}
+              >
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input
+                    className="input"
+                    type="password"
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    placeholder={settings?.hfTokenSet ? `${t('localModels.tokenSetPrefix')} ${settings.hfTokenHint}` : 'hf_...'}
+                    autoComplete="new-password"
+                  />
+                  {settings?.hfTokenSet && (
+                    <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void clearToken()} title={t('localModels.tokenClear')}>
+                      <X size={13} />
+                      <span>{t('localModels.tokenClear')}</span>
+                    </button>
+                  )}
+                </div>
+              </Field>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <Field
+                  label={t('localModels.dirLabel')}
+                  hint={t('localModels.dirHint')}
+                  badge={settings ? <SourceBadge source={settings.modelsDirSource} /> : undefined}
+                >
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="input"
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
+                      value={dir}
+                      onChange={(e) => setDir(e.target.value)}
+                      placeholder={settings?.defaultModelsDir ?? ''}
+                      spellCheck={false}
+                    />
+                    <button className="btn" style={{ flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
+                      {t('localModels.browse')}
+                    </button>
+                  </div>
+                </Field>
+
+                {settings && settings.modelsDir !== settings.defaultModelsDir && (
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                    {t('localModels.dirDefaultPrefix')} <code style={{ fontFamily: 'var(--font-mono)' }}>{settings.defaultModelsDir}</code>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <FilePickerModal

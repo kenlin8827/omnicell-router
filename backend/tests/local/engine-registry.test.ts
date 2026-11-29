@@ -90,6 +90,32 @@ function registerStub(): void {
         paths: (profile) => [(profile as { root: string }).root],
         describe: (profile, ctx) => ({ argv: [`--root ${(profile as { root: string }).root}`, `--ctx ${ctx}`], features: [] }),
       },
+      // A catalog is optional adapter surface too: the engine declares the
+      // models it officially offers, and the console grows a tab for it without
+      // knowing which engine it is talking to.
+      catalog: () => ({
+        version: 'v0',
+        families: [
+          {
+            id: 'stub-family',
+            title: 'Stub Family',
+            by: 'example',
+            about: 'test double',
+            packArgs: ['--compat-bf16'],
+            models: [
+              {
+                id: 'small',
+                about: 'one shard',
+                repo: 'example/stub-weights',
+                revision: 'a'.repeat(40),
+                files: [{ path: 'small-00001-of-00001.gguf', size: 1024, sha256: 'b'.repeat(64) }],
+                downloadBytes: 1024,
+                ramGb: 8,
+              },
+            ],
+          },
+        ],
+      }),
     },
   });
 }
@@ -169,6 +195,47 @@ describe('a runtime-registered engine', () => {
     expect(fields.map((field) => field.kind)).toEqual(['text', 'select', 'boolean', 'list']);
     // The enum choices travel as data — the console does not know the values.
     expect(fields[1]?.options?.map((option) => option.value)).toEqual(['fast', 'exact']);
+  });
+
+  test('its own catalog reaches the console as data, pins included', () => {
+    const info = engineRuntimeInfo(engineById(STUB_ID)!);
+    expect(info?.catalog).toBe(true);
+    const catalog = engineById(STUB_ID)!.runtime!.catalog?.();
+    expect(catalog?.families[0].packArgs).toEqual(['--compat-bf16']);
+    const model = catalog?.families[0].models[0];
+    expect(model?.revision).toHaveLength(40);
+    expect(model?.files[0].sha256).toHaveLength(64);
+    // An engine without a catalog shows no tab — llama.cpp offers its models
+    // through the Hub market, not through a vendor family table.
+    expect(engineRuntimeInfo(engineById('llamacpp')!)?.catalog).toBeUndefined();
+  });
+
+  test('an optional drafter is declared, never matched by engine id', () => {
+    // Strata's DFlash2 row is rendered from this flag; the console must not
+    // contain `engine.id === 'strata'` (ADR-0039 §5, registerEngine()).
+    expect(engineRuntimeInfo(engineById('strata')!)?.drafter).toBe(true);
+    // An engine without one shows no row — llama.cpp drafts from `--spec-type`
+    // and its own -md file, fetched by nobody.
+    expect(engineRuntimeInfo(engineById('llamacpp')!)?.drafter).toBeUndefined();
+    // A runtime-registered engine that does not declare one gets none either.
+    expect(engineRuntimeInfo(engineById(STUB_ID)!)?.drafter).toBeUndefined();
+  });
+
+  test('the run page owns the draft select by DECLARATION, not by label', () => {
+    // The profile drawer hides every field the engine marks `runPageOwned`, and
+    // the run page's draft picker finds its select the same way. Matching a
+    // label/key string instead would break the day an engine renames its field.
+    for (const id of ['llamacpp', 'strata']) {
+      const info = engineRuntimeInfo(engineById(id)!);
+      const fields = (info?.profile?.groups ?? []).flatMap((group) => group.fields);
+      const owned = fields.filter((field) => field.runPageOwned === true);
+      expect(owned.length).toBeGreaterThan(0);
+      // Exactly one run-page-owned SELECT: the draft choice.
+      expect(owned.filter((field) => field.kind === 'select')).toHaveLength(1);
+    }
+    // A plain engine marks nothing, so its whole profile stays in the drawer.
+    const stubFields = (engineRuntimeInfo(engineById(STUB_ID)!)?.profile?.groups ?? []).flatMap((g) => g.fields);
+    expect(stubFields.some((field) => field.runPageOwned === true)).toBe(false);
   });
 
   test('version-tag listing is optional adapter surface, not a name check', () => {

@@ -1,18 +1,23 @@
+import '../helpers/sandbox-home.js';
 import { describe, expect, test, beforeEach } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 /**
- * History hygiene (ADR-0040 §4) and the `lastErrorCode` backfill.
+ * History hygiene (ADR-0040 §4), transcript retention (ADR-0037 §5) and the
+ * `lastErrorCode` backfill.
  *
- * Two things are pinned here, both of which regress silently:
+ * Three things are pinned here, all of which regress silently:
  *
  *  - `deleteLocalRun` refuses a LIVE run by code, so the console can say why in
  *    the operator's language instead of echoing an English sentence.
  *  - A record written before `lastErrorCode` existed still localizes, because
  *    the reader recovers the code from the sentence it once minted. Without the
  *    backfill an upgraded install keeps showing raw English forever.
+ *  - Run transcripts are RETAINED, not accumulated: only the newest
+ *    `LOCAL_RUN_LOG_KEEP_RUNS` ended runs keep a ring and a snapshot, while the
+ *    record that names them survives.
  */
 
 let home: string;
@@ -23,10 +28,23 @@ beforeEach(() => {
 });
 
 const runsFile = () => path.join(home, 'engines', 'runs.json');
+const logsDir = () => path.join(home, 'engines', 'run-logs');
 
 function seed(records: Record<string, unknown>): void {
   fs.mkdirSync(path.dirname(runsFile()), { recursive: true });
   fs.writeFileSync(runsFile(), JSON.stringify(records, null, 2), 'utf8');
+}
+
+/** One snapshot file per id, shaped the way `writeRunLog` writes it. */
+function seedLogs(ids: string[]): void {
+  fs.mkdirSync(logsDir(), { recursive: true });
+  for (const id of ids) {
+    fs.writeFileSync(
+      path.join(logsDir(), `${id}.json`),
+      JSON.stringify([{ id: `r-${id}`, ts: 1, stream: 'stdout', text: `line ${id}` }]),
+      'utf8',
+    );
+  }
 }
 
 const readAll = () => JSON.parse(fs.readFileSync(runsFile(), 'utf8')) as Record<string, Record<string, unknown>>;
@@ -89,5 +107,58 @@ describe('local run history', () => {
     const { listLocalRuns } = await import('../../src/local/runner.js');
     const runs = await listLocalRuns();
     expect(runs[0].lastErrorCode).toBe('spawn-failed');
+  });
+
+  test('sweepRunLogs keeps the newest ended transcripts and drops the rest', async () => {
+    const { LOCAL_RUN_LOG_KEEP_RUNS } = await import('../../src/config/defaults.js');
+    const total = LOCAL_RUN_LOG_KEEP_RUNS + 5;
+    const records: Record<string, unknown> = {};
+    const ids: string[] = [];
+    for (let i = 0; i < total; i += 1) {
+      const id = `run-${i}`;
+      ids.push(id);
+      // Newest id = highest stoppedAt, so `run-0`…`run-4` are the expired tail.
+      records[id] = { id, status: 'stopped', startedAt: i, stoppedAt: i + 1 };
+    }
+    seed(records);
+    seedLogs(ids);
+
+    const { runLogs, sweepRunLogs } = await import('../../src/local/runner.js');
+    expect(sweepRunLogs()).toBe(5);
+
+    const survivors = fs.readdirSync(logsDir()).sort();
+    expect(survivors).toEqual(ids.slice(5).map((id) => `${id}.json`).sort());
+    // The record is HISTORY and survives; only its transcript expired.
+    expect(Object.keys(readAll()).length).toBe(total);
+    expect(runLogs('run-0')).toEqual([]);
+    expect(runLogs(`run-${total - 1}`).map((line) => line.text)).toEqual([`line run-${total - 1}`]);
+  });
+
+  test('sweepRunLogs never drops a live run transcript, however old', async () => {
+    const { LOCAL_RUN_LOG_KEEP_RUNS } = await import('../../src/config/defaults.js');
+    const records: Record<string, unknown> = {
+      'run-live': { id: 'run-live', status: 'ready', startedAt: 1 },
+      'run-old': { id: 'run-old', status: 'stopped', startedAt: 2, stoppedAt: 3 },
+    };
+    for (let i = 0; i < LOCAL_RUN_LOG_KEEP_RUNS + 5; i += 1) {
+      records[`run-filler-${i}`] = { id: `run-filler-${i}`, status: 'stopped', startedAt: 10 + i, stoppedAt: 10 + i };
+    }
+    seed(records);
+    seedLogs(['run-live', 'run-old']);
+    const { sweepRunLogs } = await import('../../src/local/runner.js');
+    sweepRunLogs();
+    const survivors = fs.readdirSync(logsDir()).sort();
+    expect(survivors).toContain('run-live.json');
+    expect(survivors).not.toContain('run-old.json');
+  });
+
+  test('sweepRunLogs leaves files it did not mint alone', async () => {
+    seed({});
+    fs.mkdirSync(logsDir(), { recursive: true });
+    fs.writeFileSync(path.join(logsDir(), 'notes.txt'), 'keep me', 'utf8');
+    fs.writeFileSync(path.join(logsDir(), 'run-a.json.tmp'), '[]', 'utf8');
+    const { sweepRunLogs } = await import('../../src/local/runner.js');
+    expect(sweepRunLogs()).toBe(0);
+    expect(fs.readdirSync(logsDir()).sort()).toEqual(['notes.txt', 'run-a.json.tmp']);
   });
 });

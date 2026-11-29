@@ -275,11 +275,27 @@ export function extractTarGz(
           }
           if (type === KIND_SYMLINK) {
             buffer = buffer.subarray(padded);
-            // A release archive has no business linking outside itself; the
-            // target is resolved against the install dir, never the host.
+            // A release archive has no business linking outside itself. A
+            // RELATIVE target is relative to the LINK's own directory (a
+            // shipped Python runtime's `bin/python3 -> python3.12`), so it is
+            // kept as written and only checked for containment; resolving it
+            // against the archive root instead re-created a broken link and
+            // the interpreter never ran (the fresh-Linux bug).
             const dest = safeDestFor(name, name);
-            const target = safeDestFor(linkName, linkName);
-            fs.symlink(path.relative(path.dirname(dest), target), dest, () => undefined);
+            if (path.isAbsolute(linkName)) {
+              skipped += 1;
+              continue;
+            }
+            const resolved = path.resolve(path.dirname(dest), linkName);
+            const root = path.resolve(destDir);
+            if (!resolved.startsWith(root + path.sep)) {
+              skipped += 1;
+              continue;
+            }
+            // Best effort: a platform/filesystem that refuses to create a
+            // symlink still gets the rest of the archive.
+            fs.rmSync(dest, { recursive: true, force: true });
+            fs.symlink(linkName, dest, () => undefined);
             files += 1;
             continue;
           }
