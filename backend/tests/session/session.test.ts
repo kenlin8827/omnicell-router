@@ -122,6 +122,58 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     assert.strictEqual(resolve.sessionId, 'custom-enterprise-session-888');
   });
 
+  it('adopts the affinity/underscore spellings pi sends (never a second layer)', () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'Anything' }],
+    };
+
+    // pi's chat leg names the conversation with x-session-affinity; the
+    // openai-format id arrives as underscore session_id. Both are layer 1, not
+    // the vendor rename — a bare/affinity spelling must never read as header_fallback.
+    const affinity = resolveIR(sessionManager, req, {
+      headers: { 'x-session-affinity': 'pi-affinity-1' },
+    });
+    assert.strictEqual(affinity.lookupType, 'explicit_header');
+    assert.strictEqual(affinity.sessionId, 'pi-affinity-1');
+
+    const underscore = resolveIR(sessionManager, req, {
+      headers: { session_id: 'pi-underscore-1' },
+    });
+    assert.strictEqual(underscore.lookupType, 'explicit_header');
+    assert.strictEqual(underscore.sessionId, 'pi-underscore-1');
+
+    // A retry under the same affinity id re-attaches to one session.
+    const resend = resolveIR(sessionManager, req, {
+      headers: { 'x-session-affinity': 'pi-affinity-1' },
+    });
+    assert.strictEqual(resend.sessionId, 'pi-affinity-1', 'Same affinity id must re-attach');
+  });
+
+  it('ignores a bare session-id that is really the per-request id', () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'Anything' }],
+    };
+
+    // pi's Codex Responses websocket leg stamps session-id AND
+    // x-client-request-id with the SAME per-request value. Taking it would
+    // fragment every turn into its own session, so the pair falls through.
+    const perRequest = resolveIR(sessionManager, req, {
+      headers: { 'session-id': 'req-777', 'x-client-request-id': 'req-777' },
+    });
+    assert.notStrictEqual(perRequest.lookupType, 'explicit_header', 'request-id-twin session-id is not a conversation id');
+    assert.notStrictEqual(perRequest.sessionId, 'req-777');
+
+    // A session-id that is NOT the request id stays the client's conversation
+    // name (legacy clients keep working).
+    const conversation = resolveIR(sessionManager, req, {
+      headers: { 'session-id': 'legacy-conv-1', 'x-client-request-id': 'req-778' },
+    });
+    assert.strictEqual(conversation.lookupType, 'explicit_header');
+    assert.strictEqual(conversation.sessionId, 'legacy-conv-1');
+  });
+
   it('renames the cold-start mint with a generic vendor header (header_fallback)', () => {
     const req: ChatCompletionRequest = {
       model: 'auto',

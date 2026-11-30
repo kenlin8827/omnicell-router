@@ -398,9 +398,10 @@ export class SessionManager {
    * is no second namespace to map, while the body channel below covers wires
    * that have no HTTP headers at all). Returns the alphabetically first
    * matching header's value (array header → first entry), or null. The bare
-   * `x-session-id` / `x-conversation-id` / `session-id` / `conversation-id`
-   * forms never match (the app segment must be non-empty) — they are step 1's
-   * explicit_header territory. Two namespace guards bind each value: a value
+   * explicit forms (`x-session-id`, `x-conversation-id`, `x-session-affinity`,
+   * `session_id`, `session-id`, `conversation-id`) never match (the app
+   * segment must be non-empty) — they are step 1's explicit_header territory.
+   * Two namespace guards bind each value: a value
    * claiming the reserved `ocr-internal:` prefix (a gateway-internal row
    * marker — a client must not be able to hide its row from the console) or
    * exceeding `VENDOR_SESSION_ID_MAX` is skipped, falling through to the next
@@ -451,21 +452,57 @@ export class SessionManager {
    * and the session it names can never disagree.
    */
   /**
-   * Caller-supplied conversation id. Reads the four explicit header names and
+   * Header names that carry a client conversation id, in precedence order.
+   * Every entry is conversation-scoped on the clients that emit it, and none
+   * is reachable by the vendor probe: `x-session-id` (explicit contract,
+   * console, billion-context proxy — proven 1:1 in the capture archive),
+   * `x-conversation-id` (same explicit namespace, backward compatibility),
+   * `x-session-affinity` (pi chat on a non-OpenRouter endpoint and the
+   * Anthropic leg — an affinity key only works per-conversation; the probe
+   * regex needs a trailing `-id`, so this spelling is never claimed twice),
+   * `session_id` (pi's openai-format id on the chat and Responses HTTP legs;
+   * underscore, so the hyphen-only probe can never match it), then the legacy
+   * `session-id` / `conversation-id`.
+   */
+  private static readonly EXPLICIT_SESSION_HEADERS = [
+    'x-session-id',
+    'x-conversation-id',
+    'x-session-affinity',
+    'session_id',
+    'session-id',
+    'conversation-id',
+  ] as const;
+
+  /** Trimmed first entry of a possibly-array header value, else ''. */
+  private static headerValue(raw: string | string[] | undefined): string {
+    const id = (Array.isArray(raw) ? raw[0] : raw)?.trim();
+    return id ?? '';
+  }
+
+  /**
+   * Caller-supplied conversation id. Reads the explicit header list and
    * nothing else: no mint, no anchor, no session-manager write. Archive code
    * uses this when it needs a file name and the request is not a conversation.
+   *
+   * A blank value falls through to the next name — a truthy-but-empty header
+   * must never mask a real id later in the list. `session-id` is skipped when
+   * it equals the request's `x-client-request-id`: pi's Codex Responses
+   * websocket leg stamps both with the PER-REQUEST id, so that pair is a
+   * correlation id, not a conversation id (a legitimate client never names a
+   * conversation after its own per-request id).
    */
   public static explicitSessionId(
     headers?: Record<string, string | string[] | undefined>
   ): string | undefined {
-    const raw =
-      headers?.['x-session-id'] ||
-      headers?.['x-conversation-id'] ||
-      headers?.['session-id'] ||
-      headers?.['conversation-id'];
-    if (!raw) return undefined;
-    const id = (Array.isArray(raw) ? raw[0] : raw).trim();
-    return id.length > 0 ? id : undefined;
+    if (!headers) return undefined;
+    const requestId = SessionManager.headerValue(headers['x-client-request-id']);
+    for (const name of SessionManager.EXPLICIT_SESSION_HEADERS) {
+      const id = SessionManager.headerValue(headers[name]);
+      if (!id) continue;
+      if (name === 'session-id' && requestId && id === requestId) continue;
+      return id;
+    }
+    return undefined;
   }
 
   public static clientRefOf(request: CanonicalRequest): ClientConversationRef | null {
