@@ -201,7 +201,7 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
 
 describe('buildChatOcrHeaders — stub tolerance (frozen ?? / || defaults)', () => {
   it('9. partial stub result never throws and lands on contract defaults', () => {
-    // Mirrors forward-proxy test stubs: fields beyond tier/model absent.
+    // Mirrors ingress-proxy test stubs: fields beyond tier/model absent.
     const stub = { response: {}, tierUsed: 'plus', fallbackOccurred: false } as unknown as ExecutionResult;
     const headers = buildChatOcrHeaders(stub, 'stub-fallback');
     assert.equal(headers['X-OCR-Tier'], 'plus');

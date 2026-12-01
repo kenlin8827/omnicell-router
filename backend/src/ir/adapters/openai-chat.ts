@@ -564,6 +564,11 @@ export function usageToIR(usage: ChatCompletionResponse['usage']): Usage {
     ...(usage?.completion_tokens_details?.rejected_prediction_tokens !== undefined
       ? { rejectedPredictionTokens: usage.completion_tokens_details.rejected_prediction_tokens }
       : {}),
+    // Vendor-reported committed cost (plugin extension on the chat usage
+    // frame). Passed through so bookings use the invoice, not a price table.
+    ...(typeof usage?.cost_usd === 'number' && Number.isFinite(usage.cost_usd)
+      ? { vendorCostUsd: usage.cost_usd }
+      : {}),
   };
 }
 

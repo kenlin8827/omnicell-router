@@ -6,6 +6,7 @@ import { strToU8, zipSync } from 'fflate';
 import type { ModelRegistration, ProviderConfig } from '../../src/config/types.js';
 import type { CanonicalRequest } from '../../src/ir/types.js';
 import { isSelfBaseURL } from '../../src/utils/self-url.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import { assertAllowedUpstream, UpstreamUrlError } from '../../src/utils/upstream-url-guard.js';
 import {
   createToolMarkupStreamRecovery,
@@ -540,7 +541,7 @@ describe('Module 2 review fixes', () => {
             id,
             name: 'Preset Norm',
             version: '1.0.0',
-            apiVersion: 1,
+            apiVersion: SUPPORTED_PLUGIN_API,
             type: 'model-service',
             wires: [id],
             presets: [
@@ -715,7 +716,7 @@ describe('Module 2 review fixes', () => {
             id,
             name: 'Core Wire Hijack Test',
             version: '1.0.0',
-            apiVersion: 1,
+            apiVersion: SUPPORTED_PLUGIN_API,
             type: 'model-service',
             wires: ['openai-chat', 'anthropic-messages', id],
           }),

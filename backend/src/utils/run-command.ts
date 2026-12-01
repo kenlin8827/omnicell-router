@@ -43,7 +43,7 @@ export function quoteWindowsArgs(args: string[]): string[] {
  * that prompts for input would otherwise wait on a pipe nobody writes.
  *
  * Lives in `utils/` (not a client adapter) because the CA-trust probe in
- * `forward-proxy/ca-trust.ts` shells out to platform trust tools too; a second
+ * `ingress-proxy/ca-trust.ts` shells out to platform trust tools too; a second
  * runner there would be a drift twin. The packaged JetBrains plugin keeps a
  * local copy of this contract (`plugins/jetbrains-gateway/exec.ts`) because a
  * plugin bundle must not import backend runtime modules.

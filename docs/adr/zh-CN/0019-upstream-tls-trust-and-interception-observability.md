@@ -2,12 +2,12 @@
 
 日期：2026-12
 状态：已接受
-治理对象：`backend/src/forward-proxy/upstream-tls.ts`（解析器）、
-`backend/src/forward-proxy/egress.ts`（`describeUpstreamFailure`）、
-`backend/src/forward-proxy/server.ts`（源站各腿与 terminator 生命周期）、
-`backend/src/forward-proxy/h2-forward.ts`（h2 腿 + 会话池）、
+治理对象：`backend/src/ingress-proxy/upstream-tls.ts`（解析器）、
+`backend/src/ingress-proxy/egress.ts`（`describeUpstreamFailure`）、
+`backend/src/ingress-proxy/server.ts`（源站各腿与 terminator 生命周期）、
+`backend/src/ingress-proxy/h2-forward.ts`（h2 腿 + 会话池）、
 `backend/src/config/index.ts`（`normalizeUpstreamTlsConfig`）、
-`backend/src/config/types.ts`（`ForwardProxyConfig.upstreamTls`）。
+`backend/src/config/types.ts`（`IngressProxyConfig.upstreamTls`）。
 
 ## 背景
 
@@ -25,10 +25,10 @@
 
 ## 决策
 
-### 1. `forwardProxy.upstreamTls` 是信任面
+### 1. `ingressProxy.upstreamTls` 是信任面
 
 ```yaml
-forwardProxy:
+ingressProxy:
   upstreamTls:
     caFile: /etc/corp/root-ca.pem   # 追加到系统信任库
     insecure: false                 # 应急开关，默认 false
@@ -50,7 +50,7 @@ h1 经上游代理、h2 中继、Upgrade 中继）唯一的分类器，返回
 
 - TLS 信任类错误码（`UNABLE_TO_VERIFY_LEAF_SIGNATURE`、`CERT_HAS_EXPIRED`、
   `ERR_TLS_CERT_ALTNAME_INVALID` 等）→ 502，明确说是信任失败并指向
-  `forwardProxy.upstreamTls.caFile`；
+  `ingressProxy.upstreamTls.caFile`；
 - DNS 类错误码 → 502，说明主机无法解析；
 - 其余 → 502 并带上错误码；
 - 代理自己的挂起保护 → 504。
@@ -95,7 +95,7 @@ Terminator 有 LRU 上限（全量抓包会见到客户端访问的每个主机�
 - 每条源站失败在客户端应答和台账里都能自我解释。
 - 被 pin 的客户端从「玄学」变成可见记录。
 - terminator 驱逐不再会静默降低拦截能力。
-- `ForwardProxyDeps.upstreamTls`（测试注入点）现在按字段**合并**到实时选项之上，
+- `IngressProxyDeps.upstreamTls`（测试注入点）现在按字段**合并**到实时选项之上，
   于是测试可以注入 `lookup`，同时仍然走真实的 `caFile` / `insecure` 解析。
 
 ## 非目标

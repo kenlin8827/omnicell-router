@@ -604,8 +604,8 @@ export interface MihomoConfig {
  * 2026-12). A call with no `{ provider, model }` match target (catalog sync,
  * logo fetch, update check) is ALWAYS direct — `*` does not reach it either;
  * the connectivity probe DOES carry a match target and is gated normally.
- * Host-scoped `forwardProxy.rules` rows are a different vocabulary and use
- * `outboundProxyUrl()`, which has no list gate (ADR-0018 §4).
+ * Host-scoped `ingressProxy.rules` rows are a different vocabulary and use
+ * `egressEndpointUrl()`, which has no list gate (ADR-0018 §4).
  */
 export interface ProxyConfig {
   enabled?: boolean; // master switch; default false — arms the allowlist, never routes by itself
@@ -617,7 +617,7 @@ export interface ProxyConfig {
 }
 
 /**
- * What happens at INGRESS for a forward-proxy rule row (ADR-0018, second
+ * What happens at INGRESS for an ingress-proxy rule row (ADR-0018, second
  * revision — the two-field shape):
  *
  *   `intercept`   → MITM the connection (a SPECIFIC row means it; on the
@@ -653,8 +653,8 @@ export type RuleEgress = 'direct' | 'proxy';
 /** The EXIT half of a decision — where the bytes go (`RuleDecision.action`). */
 export type RuleExit = 'direct' | 'proxy' | 'reject';
 
-/** One row of the forward-proxy rule table — ordered, first match wins. */
-export interface ForwardProxyRule {
+/** One row of the ingress-proxy rule table — ordered, first match wins. */
+export interface IngressProxyRule {
   /** Glob over the BARE hostname (port is not matched; `*` crosses dots). */
   match: string;
   /** What happens at ingress (see RuleIngress). */
@@ -664,7 +664,7 @@ export interface ForwardProxyRule {
 }
 
 /**
- * Inbound forward proxy (the HTTP_PROXY / HTTPS_PROXY server).
+ * Inbound ingress proxy (the HTTP_PROXY / HTTPS_PROXY server).
  *
  * INTERCEPTION IS DECIDED (ADR-0018 Revision 4): a proxied TLS connection is
  * MITM'd with a locally generated CA only when a rule row says `intercept`, when
@@ -689,15 +689,30 @@ export interface ForwardProxyRule {
  * Scope: traffic this gateway proxies or relays for a client. The gateway's own
  * upstream calls keep their provider/model-scoped `proxy:` policy, so a reject
  * rule can never silence inference.
+ *
+ * No credential: the inbound proxy authenticates NOBODY (ADR-0008 §3). It is a
+ * loopback-only transport, and the ONLY identity it ever reasons about comes
+ * from the client-gateway plugin's own settings (`accountKeyId`) at the moment
+ * a claimed host's model traffic is dispatched. Proxy admission therefore has
+ * nothing to answer — which is why `host` is pinned to loopback and why the
+ * retired `ingressProxy.requireCredential` switch no longer exists.
  */
-export interface ForwardProxyConfig {
+export interface IngressProxyConfig {
   enabled?: boolean; // master switch; default false (opt-in — full-capture MITM must be enabled consciously)
   port?: number; // listen port; default 4555
-  host?: string; // listen address; default '127.0.0.1' (loopback-only)
+  /**
+   * Listen address; default '127.0.0.1'. MUST be a literal loopback address:
+   * the inbound proxy carries NO credential of its own (ADR-0008 §3), so a
+   * listener reachable from another machine would be an unauthenticated
+   * full-capture MITM proxy. A non-loopback value fails the start with an
+   * explanatory error (the console shows it on the Proxy Access card); reach a
+   * remote client with a tunnel (SSH port-forward / socat), not a wide bind.
+   */
+  host?: string;
   /**
    * Access log for the transparent-forward path: records EVERY non-intercepted
    * HTTP exchange (and CONNECT tunnel decisions) in a memory ring, viewable on
-   * the console /proxy-log page. Bodies are capped per side (a larger body
+   * the console /proxy/ingress-log page. Bodies are capped per side (a larger body
    * spills to a raw body file while persisting); headers pass the shared
    * credential deny-list. Hot-applies on save.
    */
@@ -708,17 +723,17 @@ export interface ForwardProxyConfig {
      *  (`DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES`, 1 MiB), 0 = headers only. An
      *  overflow spills the whole body to a raw file when persisting. */
     bodyBytes?: number;
-    /** Persist events as daily JSONL under <ocrHome>/forward-proxy/access-log/; default true. */
+    /** Persist events as daily JSONL under <ocrHome>/ingress-proxy/access-log/; default true. */
     persist?: boolean;
     /** Day-file retention for auto-cleanup; default 7. */
     persistDays?: number;
   };
   /**
-   * The rule table (see ForwardProxyRule). Absent = every host takes the
+   * The rule table (see IngressProxyRule). Absent = every host takes the
    * unmatched fallback (catch-all egress, blind tunnel unless claimed — see
    * `intercept`). Hot-applies on save.
    */
-  rules?: ForwardProxyRule[];
+  rules?: IngressProxyRule[];
   /**
    * Interception posture (see InterceptPosture; ADR-0018 Revision 4). Default
    * `'claims'`: only plugin-claimed hosts and explicit `ingress: intercept`
@@ -731,17 +746,7 @@ export interface ForwardProxyConfig {
    * are destroyed immediately. Default 512, clamp 16..8192. Hot-applies on save.
    */
   maxConnections?: number;
-  /**
-   * Require an OCR API key on EVERY proxy connection, loopback included
-   * (default false). With this on, identity always travels with the client
-   * (`Proxy-Authorization: Basic <any>:<keySecret>`) and the client-gateway
-   * bound-key fallback (`accountKeyId`) stops applying — no process that can
-   * reach the loopback port can spend a bound key. Hot-applies on save; with
-   * no enabled key every request is refused (407), so the listener never
-   * degrades to open.
-   */
-  requireCredential?: boolean;
-  caDir?: string; // MITM CA dir; default ~/.omnicell-router/forward-proxy
+  caDir?: string; // MITM CA dir; default ~/.omnicell-router/ingress-proxy
   /**
    * Upstream TLS trust for the proxy's ORIGIN legs (ADR-0019).
    *
@@ -760,6 +765,16 @@ export interface ForwardProxyConfig {
     insecure?: boolean;
   };
 }
+
+/**
+ * The pre-rename TYPE name is gone on purpose.
+ *
+ * `v0-to-v1.ts` is frozen against behaviour, not against a type spelling: its
+ * disk shape still names the old KEY `forwardProxy` (that is what an old file
+ * carries), but it types that value with `IngressProxyConfig`, the same
+ * structural type it always was. Keeping a `ForwardProxyConfig` alias would be
+ * a second name for one thing.
+ */
 
 /**
  * Layer 2 decision layer configuration. The decision layer calls a REGISTERED model over the
@@ -1322,7 +1337,7 @@ export interface RouterConfig {
   webAuth?: WebAuthConfig;
   opencode?: OpenCodeConfig;
   proxy?: ProxyConfig;
-  forwardProxy?: ForwardProxyConfig;
+  ingressProxy?: IngressProxyConfig;
   compression?: CompressionConfig;
   /** Request capture (audit log). */
   requestCapture?: RequestCaptureConfig;

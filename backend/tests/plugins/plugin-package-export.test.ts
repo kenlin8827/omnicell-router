@@ -29,7 +29,7 @@ const MANIFEST = {
   id: 'e2e-export',
   name: 'E2E Export',
   version: '1.0.0',
-  apiVersion: 1,
+  apiVersion: SUPPORTED_PLUGIN_API,
   type: 'model-service',
   wires: ['e2e'],
 };

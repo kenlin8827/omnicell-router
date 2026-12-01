@@ -339,6 +339,13 @@ export interface Usage {
   audioOutputTokens?: number;
   acceptedPredictionTokens?: number;
   rejectedPredictionTokens?: number;
+  /**
+   * What the VENDOR says this exchange committed, in USD (stamped by a
+   * model-service plugin from the upstream's own billing). When present it
+   * wins over token-count x catalog pricing for every cost booking — a static
+   * price table is an estimate, this is the invoice.
+   */
+  vendorCostUsd?: number;
 }
 
 export interface AssistantMessageItem {

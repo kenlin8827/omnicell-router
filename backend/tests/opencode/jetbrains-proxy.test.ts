@@ -220,7 +220,7 @@ d?.('jetbrains-proxy config discovery', () => {
   });
 
   it('names the truststore alias teardown removes', () => {
-    assert.equal(JETBRAINS_CA_ALIAS, 'ocr-forward-proxy');
+    assert.equal(JETBRAINS_CA_ALIAS, 'ocr-ingress-proxy');
   });
 });
 

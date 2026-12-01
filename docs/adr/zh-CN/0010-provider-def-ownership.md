@@ -32,7 +32,7 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 
 ### 7. 自动拉取按服务商 opt-in（`catalog.autoPullPatterns`）
 
-2026-12 修订：周期性模型 sweep（`autoPullProviderModels`，由 catalog 仓库的同步定时器驱动）与创建后的机会性拉取，只作用于在 `config.yaml` 的 `catalog.autoPullPatterns` 中声明过的服务商（providerId → 模型 id 的 glob，逗号分隔多模式——与手动拉取路由同一套 DSL）。未出现在映射中的服务商（或映射为空白串）永不被自动拉取；已声明的服务商，其拉取范围受自身 pattern 约束——未声明的聚合网关不再会在每个同步周期被灌入全量上游清单。白名单存放在路由器 config，绝不进定义文件——opencode v2 节点必须保持解码器可读，且拉取行为是路由器行为而非连接定义。`catalog.autoPullModels` 仍是总开关。两道门都是热读取（控制台改后即时生效）。控制台手动拉取不受影响——那里的 pattern 是逐请求参数。sweep 保持 ADD-ONLY：本地维护的定义永不被覆盖。
+2026-12 修订：周期性模型 sweep（`autoPullProviderModels`，由 catalog 仓库的同步定时器驱动）与创建后的机会性拉取，只作用于在 `config.yaml` 的 `catalog.autoPullPatterns` 中声明过的服务商（providerId → 模型 id 的 glob，逗号分隔多模式——与手动拉取路由同一套 DSL）。未出现在映射中的服务商（或映射为空白串）永不被自动拉取；已声明的服务商，其拉取范围受自身 pattern 约束——未声明的聚合网关不再会在每个同步周期被灌入全量上游清单。白名单存放在路由器 config，绝不进定义文件——opencode v2 节点必须保持解码器可读，且拉取行为是路由器行为而非连接定义。`catalog.autoPullModels` 仍是总开关。两道门都是热读取（控制台改后即时生效）。控制台手动拉取不受影响——那里的 pattern 是逐请求参数。sweep 保持 ADD-ONLY：本地维护的定义永不被覆盖。2026-11-30 修订：sweep 与手动拉取、连接时补全一样按 WIRE 分派——插件拥有的 model-service wire 交给插件自己的 `pullModels()`（该类传输面上不存在 `/models` 路由：qoder 的 exchange 主机回 404，其 catalog 在签名的 `/algo` 网关上），条目记为 mode `plugin`；插件缺失按服务商数据上报（`plugin is not installed`），sweep 永不抛出。sweep 还会等待插件宿主首次加载落定（`pluginsReady`）——catalog 启动在 boot 中早于 `loadInstalledPlugins()`，否则开机首轮 sweep 永远读到插件缺失。 2026-11-30 修订（厂商状态）：拉取清单与账号授权无关——厂商的 `enable` 类标记属于账号状态（额度耗尽或套餐到期会把全部对话模型翻成禁用），且拉取绝不把它写入定义：所有行干净入册，`enable` 仅作为 `vendor` 下的观测字段保留；模型能不能用由实际调用证明——测试失败即是信号，而不是预先隐藏。旧版拉取写入的 def 级 `disabled` 标记会在该模型下次被拉取时清除（ADD-ONLY 约束其余所有字段；操作者的隐藏存放在目录 override 存储，仍然优先）；纯清除不新增模型也会触发路由池重同步。
 
 ## Consequences
 

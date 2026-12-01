@@ -11,7 +11,7 @@ import { PipelineOrchestrator } from './pipeline/orchestrator.js';
 
 import { catalogRepository } from './opencode/catalog/repository.js';
 import { initProxyConfig } from './utils/proxy.js';
-import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './proxy/mihomo-sidecar.js';
+import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
 import { openFinOpsStore } from './trace/persist.js';
 import { openRateLimitEventStore, getRateLimitEventLog } from './ratelimit/event-log.js';
@@ -21,7 +21,7 @@ import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS } from './config/index.js';
 import { openQuotaEventStore, getQuotaEventLog } from './quota/events.js';
 import { openFailureEventStore, getFailureEventLog } from './observability/failure-events.js';
 import { QuotaProber, setQuotaProber, getQuotaProber } from './quota/prober.js';
-import { providerUsesCliLogin } from './quota/cli-login.js';
+import { providerMayUseLocalLogin, providerUsesCliLogin } from './quota/cli-login.js';
 import { getQuotaStore } from './quota/store.js';
 import { keyHashPrefix, type CredentialStore } from './opencode/credentials/types.js';
 import { expandEnvTemplate, getProviderNodeById, listConfigProviders } from './opencode/user-config.js';
@@ -29,8 +29,8 @@ import { getEnvPaths, resolveEnvName } from './config/env.js';
 import { getWarnThrottle } from './observability/warn-throttle.js';
 import { closeAllMcpInspectSessions } from './harness/host/mcp-inspector.js';
 import { validateWebAuthStartup } from './auth/web-auth.js';
-import { startForwardProxy } from './forward-proxy/index.js';
-import { setForwardProxyStatus } from './forward-proxy/status.js';
+import { startIngressProxy } from './ingress-proxy/index.js';
+import { setIngressProxyStatus } from './ingress-proxy/status.js';
 import { defaultBreakerStateStore } from './resilience/breaker-state.js';
 import { startHeadroomSidecar } from './compression/headroom-sidecar.js';
 import { wireFor } from './providers/wire.js';
@@ -395,7 +395,8 @@ async function main() {
         // L-d origin containment anchor: a model-less provider has no registry
         // config, so fall back to its provider-defs node (the single def truth).
         getProviderBaseUrl: (name) => registry.getProviderConfig(name)?.baseUrl ?? providerDefBaseUrl(name),
-        credentialless: (name) => providerUsesCliLogin(name),
+        credentialless: (name) => providerMayUseLocalLogin(name),
+        credentiallessOnly: (name) => providerUsesCliLogin(name),
         listStoredCredentials: (name) => {
           if (!credentialStore) return [];
           try {
@@ -449,24 +450,24 @@ async function main() {
     // even before its first refresh. Failures cache like successes.
     void import('./cli/clients/index.js').then(m => m.getAllClientStatuses()).catch(() => {});
 
-    // Inbound forward proxy (HTTP_PROXY / HTTPS_PROXY server) — opt-in.
+    // Inbound ingress proxy (HTTP_PROXY / HTTPS_PROXY server) — opt-in.
     // Fault-tolerance contract: started WITHOUT awaiting the boot path — a
     // failing / slow proxy must never block or crash the gateway. Failures are
     // logged here and surfaced on the Proxy Access page via /api/admin/status.
-    if (config.forwardProxy?.enabled) {
-      const fpCfg = config.forwardProxy;
+    if (config.ingressProxy?.enabled) {
+      const fpCfg = config.ingressProxy;
       const fpHost = fpCfg.host || '127.0.0.1';
-      void startForwardProxy(fpCfg, orchestrator)
+      void startIngressProxy(fpCfg, orchestrator)
         .then((fp) => {
-          setForwardProxyStatus({ running: true, port: fp.port, host: fpHost, startedAt: Date.now() });
+          setIngressProxyStatus({ running: true, port: fp.port, host: fpHost, startedAt: Date.now() });
           console.log(
-            `👉 Forward Proxy    : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
+            `👉 Ingress Proxy     : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
           );
         })
         .catch((fpErr: any) => {
           const message = fpErr?.message || String(fpErr);
-          setForwardProxyStatus({ running: false, error: message });
-          console.warn(`[OCR] Forward proxy failed to start (gateway continues without it): ${message}`);
+          setIngressProxyStatus({ running: false, error: message });
+          console.warn(`[OCR] Ingress proxy failed to start (gateway continues without it): ${message}`);
         });
     }
   } catch (err) {

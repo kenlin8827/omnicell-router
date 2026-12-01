@@ -33,7 +33,7 @@ function packageZip(version: string, marker: string, extra: Record<string, unkno
         id: ID,
         name: 'Route Install',
         version,
-        apiVersion: 1,
+        apiVersion: SUPPORTED_PLUGIN_API,
         type: 'model-service',
         wires: [ID],
         configSchema: [{ key: 'greeting', type: 'string', label: 'Greeting', default: 'hi' }],
@@ -167,24 +167,54 @@ describe('console plugin install route', () => {
     expect(listInstalledPlugins().some((v) => v.id === ID)).toBe(false);
   });
 
-  it('refuses an ENGINE-INCOMPATIBLE upload before anything lands, naming the gateway', async () => {
-    // ADR-0036 §5: `installPluginPackage` runs the engine gate before the first
-    // byte reaches disk, so the operator gets a 400 carrying the core sentence
-    // (which side is behind and what to do) instead of a green toast over a
-    // package that will never load, and nothing half-installed is left behind.
+  it('PARKS an ENGINE-INCOMPATIBLE upload and names which side is behind', async () => {
+    // ADR-0036 §5 (amended): the engine gate no longer refuses an upload. An
+    // incompatible package lands as a DISABLED row that answers no traffic and
+    // registers nothing, so the operator does not have to re-upload it after
+    // the upgrade that fixes the mismatch.
     //
     // The declaration is the contract INTEGER one step ahead of this host: the
     // package was built against a surface this gateway does not implement.
     const res = await install(packageZip('1.0.0', 'V1', { apiVersion: SUPPORTED_PLUGIN_API + 1 }));
-    expect(res.statusCode, res.body).toBe(400);
-    const body = JSON.parse(res.body) as { status?: string; error?: string };
-    expect(body.status).toBe('error');
+    expect(res.statusCode, res.body).toBe(200);
+    const body = JSON.parse(res.body) as {
+      status?: string;
+      incompatible?: boolean;
+      error?: string;
+      plugins: Array<{ id: string; loaded: boolean; disabled?: boolean; incompatible?: boolean }>;
+    };
+    expect(body.status).toBe('ok');
+    // The console keys its toast off this flag: a green "installed" over a dead
+    // row is the reading an operator must not be left with.
+    expect(body.incompatible).toBe(true);
     expect(body.error ?? '').toMatch(/newer than this gateway's/);
     expect(body.error ?? '').toMatch(/update OmniCellRouter/);
 
-    // Nothing landed and no row claims the id: a refused upload is a no-op.
-    expect(fs.existsSync(path.join(pluginsRoot(), `${ID}.zip`))).toBe(false);
-    expect(listInstalledPlugins().some((v) => v.id === ID)).toBe(false);
+    // Stored, listed, and NOT loaded: refused code never reaches the runtime.
+    expect(fs.existsSync(path.join(pluginsRoot(), `${ID}.zip`))).toBe(true);
+    const row = body.plugins.find((p) => p.id === ID);
+    expect(row?.loaded).toBe(false);
+    expect(row?.disabled).toBe(true);
+    expect(row?.incompatible).toBe(true);
+    expect(rows()[0].wires).toEqual([]);
+  });
+
+  it('refuses an incompatible UPGRADE over a working install, leaving it running', async () => {
+    // Install is over-the-top and a parked row is never rolled back, so parking
+    // over a package that WORKS would cost the operator a running plugin with
+    // nothing to restore it from. Uninstall first is the explicit swap.
+    await install(packageZip('1.0.0', 'V1'));
+    expect(rows()[0].loaded).toBe(true);
+
+    const res = await install(packageZip('2.0.0', 'V2', { apiVersion: SUPPORTED_PLUGIN_API + 1 }));
+    expect(res.statusCode, res.body).toBe(400);
+    const body = JSON.parse(res.body) as { status?: string; error?: string };
+    expect(body.status).toBe('error');
+    expect(body.error ?? '').toMatch(/refused to replace the working/);
+
+    const row = rows()[0];
+    expect(row.version).toBe('1.0.0');
+    expect(row.loaded).toBe(true);
   });
 
   it('still discards a failed load of an operator-DISABLED plugin', async () => {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { runLauncherScript, type LauncherRunResult } from '../../src/cli/clients/launcher.js';
 import { testAdapterHost } from '../helpers/adapter-host.js';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { pemBundleContainsCa } from '../../src/forward-proxy/ca-trust.js';
+import { pemBundleContainsCa } from '../../src/ingress-proxy/ca-trust.js';
 import { getEnvPaths } from '../../src/config/env.js';
 import { currentYaml } from '../helpers/current-config.js';
 
@@ -34,7 +34,7 @@ const base = {
   binary: 'C:\\Apps\\Cursor.exe',
   agentBinary: 'C:\\Apps\\cursor-agent.exe',
   port: 4555,
-  caPath: 'C:\\ocr\\forward-proxy\\ca.pem',
+  caPath: 'C:\\ocr\\ingress-proxy\\ca.pem',
 };
 
 const PROXY_URL = `http://127.0.0.1:${base.port}`;
@@ -230,7 +230,7 @@ d?.('Cursor launcher scripts', () => {
   });
 
   it('posix exports the same contract, in BOTH no_proxy spellings', () => {
-    const caPath = '/home/u/.omnicell-router/forward-proxy/ca.pem';
+    const caPath = '/home/u/.omnicell-router/ingress-proxy/ca.pem';
     const { main } = buildCursorLaunchers({ platform: 'linux', binary: '/opt/cursor/cursor', agentBinary: null, port: 4555, caPath });
 
     assertStatementSequence(main, 'linux', POSIX_SEQUENCE);
@@ -247,7 +247,7 @@ d?.('Cursor launcher scripts', () => {
   });
 
   it('posix quotes the values so a path with a space survives', () => {
-    const caPath = '/Users/Jane Doe/.omnicell-router/forward-proxy/ca.pem';
+    const caPath = '/Users/Jane Doe/.omnicell-router/ingress-proxy/ca.pem';
     const { main } = buildCursorLaunchers({
       platform: 'darwin',
       binary: '/Applications/Cursor.app/Contents/MacOS/Cursor',
@@ -264,7 +264,7 @@ d?.('Cursor launcher scripts', () => {
   });
 
   it('darwin carries the same env contract through a .command body', () => {
-    const caPath = '/Users/u/.omnicell-router/forward-proxy/ca.pem';
+    const caPath = '/Users/u/.omnicell-router/ingress-proxy/ca.pem';
     const binary = '/Applications/Cursor.app/Contents/MacOS/Cursor';
     const { main, agent } = buildCursorLaunchers({
       platform: 'darwin',
@@ -362,17 +362,17 @@ d?.('Cursor adapter status', () => {
 
 /**
  * Setup writes real files, so its file-system contract needs a real run: the
- * per-file sandbox OCR_HOME gets a config with `forwardProxy` enabled and a CA
+ * per-file sandbox OCR_HOME gets a config with `ingressProxy` enabled and a CA
  * on disk, and both binaries are pinned through the adapters' env overrides.
  * POSIX only — Windows has no exec bit.
  */
 if (process.platform !== 'win32') {
   d?.('Cursor adapter setup (POSIX)', () => {
-    /** Point the adapter at a sandboxed forward proxy; returns the restore fn. */
+    /** Point the adapter at a sandboxed ingress proxy; returns the restore fn. */
     const armSandbox = (): (() => void) => {
       const configPath = getEnvPaths().configPath;
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-cursor-setup-'));
-      const caDir = path.join(home, 'forward-proxy');
+      const caDir = path.join(home, 'ingress-proxy');
       fs.mkdirSync(caDir, { recursive: true });
       fs.writeFileSync(path.join(caDir, 'ca.pem'), 'test-ca');
       const binary = path.join(home, 'Cursor');
@@ -386,7 +386,7 @@ if (process.platform !== 'win32') {
         currentYaml([
           'schemaVersion: 3',
           'client:',
-          '  forwardProxy:',
+          '  ingressProxy:',
           '    enabled: true',
           `    caDir: ${JSON.stringify(caDir)}`,
           '    rules: [{match: "*", ingress: intercept, egress: proxy}]',

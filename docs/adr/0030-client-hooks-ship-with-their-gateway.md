@@ -6,14 +6,14 @@
 
 ## Context
 
-The Client Hub rendered four forward-proxy rows — Cursor, Qoder, JetBrains IDEs, OpenCode (proxy mode) — from two different places:
+The Client Hub rendered four ingress-proxy rows — Cursor, Qoder, JetBrains IDEs, OpenCode (proxy mode) — from two different places:
 
 - `opencode-gateway` was ONE multi-part package: its ingress hook and its gateway shipped together.
 - Cursor, Qoder and JetBrains were **core adapters** (`cursor-proxy.ts`, `qoder-proxy.ts`, `jetbrains-proxy.ts` + `jetbrains-junie.ts`, ~3.4k lines) while their gateways were packages (`cursor-gateway`, `qoder-gateway`, `jetbrains-gateway`).
 
 That split was not a design decision, it was a migration that stopped halfway. It produced a class of bugs and hardcoding that only exists because of the split:
 
-1. **A row that cannot work.** `cursor-proxy`'s hook writes launchers that send Cursor to the forward proxy, but nothing answers those hosts without `cursor-gateway`. The operator could hook a client that then relayed everything transparently — so the console carried a `GATEWAY_PLUGIN_BY_CLIENT` table to disable the setup button, and a `LAUNCH_COMMANDS` table to know the `ocr cursor` verb.
+1. **A row that cannot work.** `cursor-proxy`'s hook writes launchers that send Cursor to the ingress proxy, but nothing answers those hosts without `cursor-gateway`. The operator could hook a client that then relayed everything transparently — so the console carried a `GATEWAY_PLUGIN_BY_CLIENT` table to disable the setup button, and a `LAUNCH_COMMANDS` table to know the `ocr cursor` verb.
 2. **Client knowledge in core that core cannot use.** `ocr cursor` / `ocr cursor-agent` / `ocr qoder` / `ocr qoder-cli` were hardcoded `CliAction` members dispatching to imported client modules, and the help text listed every client by hand.
 3. **A lifecycle the package could not own.** Uninstalling `cursor-gateway` left the `cursor-proxy` row behind, hooked and useless; the two halves had different upgrade paths.
 4. **`SupportedClient` was a lie in both directions.** It claimed to be "the ids of the hooks present in this build" while listing ids whose gateways were packages.
@@ -22,9 +22,9 @@ ADR-0028 already provided the mechanism (one package, several axes). The missing
 
 ## Decision
 
-### 1. The forward-proxy family ships as ONE package per product
+### 1. The ingress-proxy family ships as ONE package per product
 
-`cursor-gateway`, `qoder-gateway` and `jetbrains-gateway` are now multi-part packages: `parts: [client-adapter, client-gateway]`, one `createPlugin(host)` call returning `{ gateway, clientAdapter }` (ADR-0028). The adapters left core (`cursor-proxy.ts`, `qoder-proxy.ts`, `jetbrains-proxy.ts`, `jetbrains-junie.ts` deleted); `CORE_ADAPTERS` no longer contains a single forward-proxy hook.
+`cursor-gateway`, `qoder-gateway` and `jetbrains-gateway` are now multi-part packages: `parts: [client-adapter, client-gateway]`, one `createPlugin(host)` call returning `{ gateway, clientAdapter }` (ADR-0028). The adapters left core (`cursor-proxy.ts`, `qoder-proxy.ts`, `jetbrains-proxy.ts`, `jetbrains-junie.ts` deleted); `CORE_ADAPTERS` no longer contains a single ingress-proxy hook.
 
 **Client ids are unchanged** (`cursor-proxy`, `qoder-proxy`, `jetbrains-proxy`): they are the public hook ids operators type (`ocr setup cursor-proxy`), the sidecar filenames and the launcher names on machines that are already hooked. The package id and the hook id differ on purpose — the package is "Cursor support", the hook is "the Cursor launcher" — and nothing in the console needs them to be equal any more (see §3).
 
@@ -34,9 +34,9 @@ ADR-0028 already provided the mechanism (one package, several axes). The missing
 
 | seam | replaced | why the package cannot derive it |
 | --- | --- | --- |
-| `forwardProxyStatus()` | `forward-proxy/status.ts` | liveness of the listening proxy is runtime state, not configuration (`forwardProxy()` reports the endpoint, which stays readable when nothing listens) |
-| `caTrust(caPath?, {force})` | `forward-proxy/ca-trust.ts` | the probe shells out to platform trust tools and is TTL-cached process-wide; `force` is what a post-setup advisory needs |
-| `caCommonName()` | `forward-proxy/ca.ts` `CA_CN` | the truststore alias check must match the CA this install mints; a package constant would drift |
+| `ingressProxyStatus()` | `ingress-proxy/status.ts` | liveness of the listening proxy is runtime state, not configuration (`ingressProxy()` reports the endpoint, which stays readable when nothing listens) |
+| `caTrust(caPath?, {force})` | `ingress-proxy/ca-trust.ts` | the probe shells out to platform trust tools and is TTL-cached process-wide; `force` is what a post-setup advisory needs |
+| `caCommonName()` | `ingress-proxy/ca.ts` `CA_CN` | the truststore alias check must match the CA this install mints; a package constant would drift |
 | `probeVersion(cmd)` | `base.ts` `probeClientVersion` | a 10-minute process-wide cache: spawning the CLI from every status poll is the bug this prevents |
 | `gatewayBaseUrl(apiKey?)` | `base.ts` `resolveGatewayBaseUrl` | candidates are probed with an AUTHENTICATED `GET /v1/models`; a client written with a stale port 401s on every turn |
 
@@ -81,11 +81,11 @@ Consequences, all of them deletions:
 
 ### 4. Registration order keeps the "failed package cannot intercept" rule
 
-Unchanged from ADR-0029 and now load-bearing for every forward-proxy package: the adapter half registers FIRST (it is the half that throws), the gateway is staged and only committed for ids with a loaded row (`retainStagedGateways`). A package whose adapter fails is a red console row — never a hook with no gateway behind it.
+Unchanged from ADR-0029 and now load-bearing for every ingress-proxy package: the adapter half registers FIRST (it is the half that throws), the gateway is staged and only committed for ids with a loaded row (`retainStagedGateways`). A package whose adapter fails is a red console row — never a hook with no gateway behind it.
 
 ### 5. Agent provisioning is the hook's job, transport included
 
-A forward-proxy hook that leads to an agent the machine cannot install is a row that cannot work (§ADR-0027 §1 in spirit). `jetbrains-gateway` therefore provisions Junie itself: resolve the version from the IDE's own ACP registry, fetch, verify, extract into `acp-agents/<agent>/<version>/`, and seed `.downloads` so `AcpBinaryManager` promotes instead of re-fetching.
+A ingress-proxy hook that leads to an agent the machine cannot install is a row that cannot work (§ADR-0027 §1 in spirit). `jetbrains-gateway` therefore provisions Junie itself: resolve the version from the IDE's own ACP registry, fetch, verify, extract into `acp-agents/<agent>/<version>/`, and seed `.downloads` so `AcpBinaryManager` promotes instead of re-fetching.
 
 The transport is part of that decision, not an implementation detail underneath it. The artifact is 215 MB behind a GitHub release redirect, and the failure that motivated this section is measured, not hypothetical: one stream on a throttled link ran at 24 KB/s with no resume (2.5 hours, and the previous 30-minute cap made a first install impossible), while six ranges across mirrors reached ~860 KB/s — four minutes, byte-identical to the release API's `sha256` digest. So `downloadFile` probes with a ranged GET, cuts the archive into 4 MiB pieces, resumes from `<dest>.part` offsets recorded in a `<dest>.part.json` provenance sidecar (URL / mode / sha256, so a partial of ANOTHER asset is discarded rather than spliced in), rotates mirrors per attempt, and reports progress.
 

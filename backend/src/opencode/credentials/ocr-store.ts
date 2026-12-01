@@ -18,6 +18,7 @@ import {
   StoreKind,
   StoreProbeResult,
   StoreUnreadableError,
+  isMachineLoginValue,
   keyHashPrefix,
   sha256KeyHash,
 } from './types.js';
@@ -83,6 +84,9 @@ const OCR_CAPABILITIES: StoreCapabilities = {
 };
 
 function toMeta(providerId: string, credential: OcrCredential): CredentialMeta {
+  // The machine-login marker is not a secret: masking it would render `ocr:••••hine`
+  // and invite a "copy key" click. The flag is what lets a view name the row instead.
+  const machineLogin = isMachineLoginValue(credential.key);
   return {
     id: credential.credentialId,
     providerId,
@@ -91,7 +95,7 @@ function toMeta(providerId: string, credential: OcrCredential): CredentialMeta {
     active: credential.active,
     routable: Boolean(credential.key),
     keyHashPrefix: keyHashPrefix(credential.key),
-    maskedKey: maskSecret(credential.key),
+    ...(machineLogin ? { machineLogin: true } : { maskedKey: maskSecret(credential.key) }),
     ...(credential.weight !== undefined ? { weight: credential.weight } : {}),
   };
 }
@@ -203,6 +207,12 @@ export class OcrStore implements CredentialStore {
   }
 
   async connectKey(providerId: string, key: string, label?: string): Promise<CredentialMeta> {
+    // THE READ-MODIFY-WRITE WINDOW MUST STAY AWAIT-FREE. `save()` is
+    // read-file → mutate one provider → atomic rename; Node runs each mutator to
+    // completion before the next starts, which is what makes concurrent console
+    // connects safe. An `await` anywhere between `load()` and `save()` would let
+    // a sibling writer interleave and silently drop this row (pinned by the
+    // concurrency test in credentials-console-routes.test.ts).
     if (!key) throw new Error('connectKey requires a non-empty key');
     if (!providerId || /[^A-Za-z0-9._\-\/]/.test(providerId)) {
       throw new Error(`Invalid provider id: '${providerId}'`);

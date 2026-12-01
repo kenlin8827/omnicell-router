@@ -90,15 +90,19 @@ describe('IR: chat adapter', () => {
       created: 1,
       model: 'm',
       choices: [{ index: 0, message: { role: 'assistant', content: null, reasoning_content: 'r', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'f', arguments: '{}' } }] }, finish_reason: 'tool_calls' }],
-      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, prompt_tokens_details: { cached_tokens: 8 }, completion_tokens_details: { reasoning_tokens: 1 } },
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, prompt_tokens_details: { cached_tokens: 8 }, completion_tokens_details: { reasoning_tokens: 1 }, cost_usd: 0.0123 },
     });
     expect(ir.status).toBe('completed');
     expect(ir.output.map((i) => i.type)).toEqual(['reasoning', 'tool_call']);
     expect(ir.usage.cachedInputTokens).toBe(8);
     expect(ir.usage.reasoningTokens).toBe(1);
+    // Vendor-reported committed cost (plugin extension) reaches the booking
+    // plane as vendorCostUsd and is never re-emitted client-facing.
+    expect(ir.usage.vendorCostUsd).toBe(0.0123);
 
     const back = irToChatResponse(ir, 'r1', 'm');
     expect(back.choices[0].finish_reason).toBe('tool_calls');
     expect(back.usage?.prompt_tokens_details?.cached_tokens).toBe(8);
+    expect((back.usage as Record<string, unknown>).cost_usd).toBeUndefined();
   });
 });

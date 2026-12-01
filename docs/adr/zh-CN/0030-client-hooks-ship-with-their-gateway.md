@@ -13,7 +13,7 @@ Client Hub 里四行代理接入 —— Cursor、Qoder、JetBrains IDEs、OpenCo
 
 这不是设计决策，是迁移做了一半。它制造了一整类只因「拆分」而存在的缺陷与硬编码：
 
-1. **一行点了也没用的卡片。** `cursor-proxy` 的钩子写启动器把 Cursor 指向 forward proxy，但没有 `cursor-gateway` 就没人应答那些 host。操作者可以钩上一个最终只是透明转发的客户端 —— 于是控制台出现了 `GATEWAY_PLUGIN_BY_CLIENT` 表来禁用 setup 按钮，又出现 `LAUNCH_COMMANDS` 表来知道 `ocr cursor` 这个动词。
+1. **一行点了也没用的卡片。** `cursor-proxy` 的钩子写启动器把 Cursor 指向 ingress proxy，但没有 `cursor-gateway` 就没人应答那些 host。操作者可以钩上一个最终只是透明转发的客户端 —— 于是控制台出现了 `GATEWAY_PLUGIN_BY_CLIENT` 表来禁用 setup 按钮，又出现 `LAUNCH_COMMANDS` 表来知道 `ocr cursor` 这个动词。
 2. **核心里的客户端知识，核心自己用不上。** `ocr cursor` / `ocr cursor-agent` / `ocr qoder` / `ocr qoder-cli` 是写死的 `CliAction` 成员，直接 import 客户端模块分发；帮助文本逐行手写。
 3. **包无法拥有的生命周期。** 卸载 `cursor-gateway` 后 `cursor-proxy` 那行仍在、仍是已接管、仍然无用；两半各有各的升级路径。
 4. **`SupportedClient` 两头都不实在。** 它自称「本构建内存在的钩子 id」，却列出了网关在包里的 id。
@@ -34,9 +34,9 @@ Client Hub 里四行代理接入 —— Cursor、Qoder、JetBrains IDEs、OpenCo
 
 | 接缝 | 替换 | 包为何无法自行推导 |
 | --- | --- | --- |
-| `forwardProxyStatus()` | `forward-proxy/status.ts` | 监听中的代理是运行态，不是配置（`forwardProxy()` 报告的端点在没有进程监听时依然可读） |
-| `caTrust(caPath?, {force})` | `forward-proxy/ca-trust.ts` | 探测要调用系统信任工具，且全进程 TTL 缓存；`force` 正是 setup 后提示所需要的 |
-| `caCommonName()` | `forward-proxy/ca.ts` 的 `CA_CN` | 信任库别名校验必须匹配本安装签发的 CA；包里写常量必然漂移 |
+| `ingressProxyStatus()` | `ingress-proxy/status.ts` | 监听中的代理是运行态，不是配置（`ingressProxy()` 报告的端点在没有进程监听时依然可读） |
+| `caTrust(caPath?, {force})` | `ingress-proxy/ca-trust.ts` | 探测要调用系统信任工具，且全进程 TTL 缓存；`force` 正是 setup 后提示所需要的 |
+| `caCommonName()` | `ingress-proxy/ca.ts` 的 `CA_CN` | 信任库别名校验必须匹配本安装签发的 CA；包里写常量必然漂移 |
 | `probeVersion(cmd)` | `base.ts` 的 `probeClientVersion` | 10 分钟进程级缓存：每次状态轮询都起一个 CLI 子进程正是它要防的 |
 | `gatewayBaseUrl(apiKey?)` | `base.ts` 的 `resolveGatewayBaseUrl` | 候选端口要用**带鉴权**的 `GET /v1/models` 探测；写进客户端一个过期端口 = 每轮 401 |
 

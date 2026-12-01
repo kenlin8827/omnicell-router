@@ -2,11 +2,11 @@
 
 Date: 2026-12
 Status: Accepted
-Governs: `backend/src/forward-proxy/server.ts` (the MITM legs, the tunnels, the
-`Upgrade:` relay), `backend/src/forward-proxy/relay.ts` (`splice` + its tap),
-`backend/src/forward-proxy/ws-frames.ts` (the frame observer),
-`backend/src/forward-proxy/access-log.ts` (`recordProxyTunnel`),
-`backend/src/forward-proxy/sni.ts` (`peekClientHello`).
+Governs: `backend/src/ingress-proxy/server.ts` (the MITM legs, the tunnels, the
+`Upgrade:` relay), `backend/src/ingress-proxy/relay.ts` (`splice` + its tap),
+`backend/src/ingress-proxy/ws-frames.ts` (the frame observer),
+`backend/src/ingress-proxy/access-log.ts` (`recordProxyTunnel`),
+`backend/src/ingress-proxy/sni.ts` (`peekClientHello`).
 
 ## Context
 

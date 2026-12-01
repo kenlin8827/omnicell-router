@@ -14,7 +14,7 @@ import { WorkBuddyClientAdapter } from './workbuddy.js';
 /**
  * The hooks this BUILD ships — one instance per client id.
  *
- * The whole forward-proxy family (Cursor, Qoder, JetBrains) is NOT here: those
+ * The whole ingress-proxy family (Cursor, Qoder, JetBrains) is NOT here: those
  * hooks ship INSIDE their gateway packages (`cursor-gateway`, `qoder-gateway`,
  * `jetbrains-gateway`) as a `client-adapter` part, next to the gateway that
  * answers the hosts they point at. Nothing in this file decides that a client

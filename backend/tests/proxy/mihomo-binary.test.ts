@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { zipSync } from 'fflate';
-import { findOnPath, installMihomoBinary, mihomoAssetName, resolveMihomoBinary } from '../../src/proxy/mihomo-binary.js';
+import { findOnPath, installMihomoBinary, mihomoAssetName, resolveMihomoBinary } from '../../src/egress-proxy/mihomo-binary.js';
 
 describe('mihomo binary lookup', () => {
   test('asset names follow the MetaCubeX release spelling', () => {

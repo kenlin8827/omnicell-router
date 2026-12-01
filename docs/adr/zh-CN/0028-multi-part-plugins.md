@@ -20,13 +20,13 @@ interface PluginManifest {
 
 OpenCode 代理模式打破了这个前提。它是一个产品，两个半边，而且分属**不同**两条轴：
 
-- `client-adapter`——入口：把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 写进 OpenCode 的托管服务。没有它，流量根本到不了 forwardProxy（OpenCode 跑在 Bun 上，不读操作系统代理设置）。
+- `client-adapter`——入口：把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 写进 OpenCode 的托管服务。没有它，流量根本到不了 ingressProxy（OpenCode 跑在 Bun 上，不读操作系统代理设置）。
 - `client-gateway`——认领它要打到的模型 host，并接管这些 host 上的请求。
 
 两个半边单独都没有意义。在"一条轴"的规则下只有三种做法：
 
 1. **拆成两个包。** ADR-0027 §5 最初就是这么做的。它能跑，但操作者必须先装 `opencode-proxy`（没有网关时它什么都不做），再装 `opencode-gateway`（没有入口时它一条请求也看不到）；而且前者的 Client Hub 行指向的是后者拥有的产品。
-2. **一个包、假借一种 type。** 做不到：两个半边需要不同的宿主能力面（`forwardProxy`/`caCertPath` 对 `chat`/`relayUpstream`），生命周期调用也不同（注册适配器 vs 暂存网关）。
+2. **一个包、假借一种 type。** 做不到：两个半边需要不同的宿主能力面（`ingressProxy`/`caCertPath` 对 `chat`/`relayUpstream`），生命周期调用也不同（注册适配器 vs 暂存网关）。
 3. **把一条轴折进另一条。** ADR-0027 §5 已否决，理由现在仍然成立：`client-adapter` 没有认领能力，`client-gateway` 没有 setup/teardown，往任一方向折都会让某个 part 拥有其契约明确说它没有的能力。
 
 轴的清单从来不是**包的种类**分类法，而是独立能力的清单；"一条轴一种能力"并不要求"一个包一条轴"。
@@ -38,7 +38,7 @@ OpenCode 代理模式打破了这个前提。它是一个产品，两个半边�
 ```jsonc
 {
   "id": "opencode-gateway",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "parts": [
     { "type": "client-adapter" },
     { "type": "client-gateway", "hosts": ["api.openai.com", "api.anthropic.com"] }

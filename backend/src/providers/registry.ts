@@ -21,7 +21,7 @@ import { canonicalProtocol } from './protocol.js';
 import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
-import { redactProxyUrl, resolveProxyUrl } from '../utils/proxy.js';
+import { resolveEgress } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
 import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
@@ -426,7 +426,7 @@ export class ProviderRegistry {
    * containing `/` are rejected (those are full-id lookups, not bare names).
    *
    * `upstreamHost` (the proxy-interception target host, when the request
-   * arrived through the MITM forward proxy) disambiguates same-name models:
+   * arrived through the MITM ingress proxy) disambiguates same-name models:
    * candidates whose provider baseUrl hostname matches the host win; when
    * nothing matches (hooked clients hit the gateway itself, unknown hosts)
    * the full hit list applies. Empty result = no registered model carries
@@ -1226,20 +1226,21 @@ export class ProviderRegistry {
 
   /**
    * Outbound egress the CORE transport will take for `model`, resolved from
-   * the same `resolveProxyUrl` the executors call at dial time (ADR-0018 /
-   * ADR-0022). Call this IMMEDIATELY before `execute()` and keep the value
-   * with the attempt: the proxy config hot-applies, so a read after a long
-   * stream can describe a different dial.
+   * the same `resolveEgress` the executors dial with (ADR-0018 / ADR-0022).
+   * Call this IMMEDIATELY before `execute()` and keep the value with the
+   * attempt: the proxy config hot-applies, so a read after a long stream can
+   * describe a different dial.
    *
    * `undefined` = UNKNOWN, never direct: nothing was dialed (mock mode) or
-   * the transport does not report its dial base (plugin-owned executors).
+   * the transport does not report its dial base (plugin-owned executors). The
+   * verdict's `origin` is already redacted, so no credential can ride a trace.
    */
   public egressFor(model: ModelRegistration): AttemptEgress | undefined {
     if (this.mockMode) return undefined;
     const base = this.providers.get(model.provider)?.dialBaseFor?.(model);
     if (!base) return undefined;
-    const proxy = resolveProxyUrl(base, { provider: model.provider, model: model.id });
-    return proxy ? { mode: 'proxy', origin: redactProxyUrl(proxy) } : { mode: 'direct' };
+    const verdict = resolveEgress(base, { provider: model.provider, model: model.id });
+    return verdict.mode === 'proxy' ? { mode: 'proxy', origin: verdict.origin } : { mode: 'direct' };
   }
 
   /**

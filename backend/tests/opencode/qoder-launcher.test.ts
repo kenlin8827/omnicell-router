@@ -27,7 +27,7 @@ const d = src ? describe : null;
 const base = {
   binary: 'C:\\Apps\\Qoder.exe',
   port: 4555,
-  caPath: 'C:\\ocr\\forward-proxy\\ca.pem',
+  caPath: 'C:\\ocr\\ingress-proxy\\ca.pem',
 };
 
 const PROXY_URL = `http://127.0.0.1:${base.port}`;
@@ -93,28 +93,26 @@ d?.('qoder launcher — Windows', () => {
   });
 });
 
-d?.('qoder launcher — strict credentials', () => {
+d?.('qoder launcher — no credential in the URL', () => {
   const { buildQoderLauncher, buildQoderCliLauncher } = src!;
-  it('carries the key in Chromium and Node/gRPC proxy URLs', () => {
-    const script = buildQoderLauncher({
-      platform: 'win32',
-      ...base,
-      proxyCredential: 'sk-ocr-key',
-    });
-    assert.match(script, /--proxy-server=http:\/\/ocr:sk-ocr-key@127\.0\.0\.1:4555/);
-    assert.match(script, /grpc_proxy=http:\/\/ocr:sk-ocr-key@127\.0\.0\.1:4555/);
-    assert.match(script, /https_proxy=http:\/\/ocr:sk-ocr-key@127\.0\.0\.1:4555/);
+  it('never embeds a key: the proxy URL is plain loopback (ADR-0008 §3)', () => {
+    const script = buildQoderLauncher({ platform: 'win32', ...base });
+    assert.match(script, /--proxy-server=http:\/\/127\.0\.0\.1:4555/);
+    assert.match(script, /grpc_proxy=http:\/\/127\.0\.0\.1:4555/);
+    assert.match(script, /https_proxy=http:\/\/127\.0\.0\.1:4555/);
+    // No userinfo component anywhere — that is where a key would leak.
+    assert.doesNotMatch(script, /@127\.0\.0\.1/);
   });
 
-  it('percent-encodes the CLI launcher credential', () => {
+  it('the CLI launcher is plain loopback too', () => {
     const text = buildQoderCliLauncher({
       platform: 'linux',
       binary: '/usr/bin/qodercli',
       port: 4556,
-      proxyCredential: 'a b&c',
     });
-    assert.match(text, /https_proxy="?http:\/\/ocr:a%20b%26c@127\.0\.0\.1:4556/);
-    assert.match(text, /grpc_proxy="?http:\/\/ocr:a%20b%26c@127\.0\.0\.1:4556/);
+    assert.match(text, /https_proxy="?http:\/\/127\.0\.0\.1:4556/);
+    assert.match(text, /grpc_proxy="?http:\/\/127\.0\.0\.1:4556/);
+    assert.doesNotMatch(text, /@127\.0\.0\.1/);
   });
 });
 

@@ -63,7 +63,7 @@ function formatClientWarnings(
       case 'ca_trust_unknown':
         return 'CA trust could not be verified on this platform — check the Proxy Access setup wizard if HTTPS fails.';
       case 'proxy_not_running':
-        return `The forward proxy is not running on port ${w.params?.port ?? '?'} — start the gateway before launching.`;
+        return `The ingress proxy is not running on port ${w.params?.port ?? '?'} — start the gateway before launching.`;
       case 'ide_running':
         return 'A JetBrains IDE was running during setup: the hook applies on its next start, and the IDE rewrites proxy.settings.xml from memory when it exits — re-run setup after quitting it.';
       case 'ide_truststore_readonly':

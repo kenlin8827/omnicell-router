@@ -148,3 +148,55 @@ The probe now walks the ENABLED chain (the same `resolveKeyChain` order, minus r
 - **Console**: the provider card names the credential that answered (`model · latency · credential`) and folds a rotation trail into the failure text when the probe never went green; the models dialog's credential picker pins a row (addressed → one key) and otherwise lets the rotation run.
 
 Tests: `credentials-console-routes.test.ts` pins the rotation (dead head → live head-green with `credential`/`triedCredentials` echoes and no raw key on the wire), the all-keys-fail verdict with the full rotation trail, the addressed probe never rotating, the parked head being skipped, and the every-row-disabled 400 no-probe path (which the inline-key case is the documented exception to).
+
+## Amendment — a plugin may run credentialless AND accept a stored credential (2026-11-30)
+
+`pluginDeclinesCredentials` (`backend/src/plugins/host.ts`) asked one all-or-nothing question — "is `none` the ONLY declared auth method?" — and every consumer read the answer as "this provider has no credentials". That made a plugin's own login and an OCR credential mutually exclusive: the moment a plugin added `'key'` to `authTypes`, boot erased any stored row (`boot-direct.ts` set `apiKey = ''` and dropped the chain), the console card reported `connected: false` unless the plugin's own door answered, and quota kept exactly one `cli-login` pair no matter how many credentials the operator added.
+
+Two predicates now answer two questions:
+
+- **`pluginDeclinesCredentials(plugin)`** — "does a stored OCR key mean anything here?" True only when `none` is the sole declared method. Keeps the narrow uses: the quota layer's `providerUsesCliLogin` (a `cli-login` row is that provider's ONLY row) and any copy that must not offer a key box.
+- **`pluginRunsCredentialless(plugin)`** — "may this provider route with no OCR key at all?" True when `none` is AMONG the methods, whether or not `key` or `webLogin` sits beside it. A plugin can answer NO to the first and YES to the second, and that combination is exactly one provider with TWO DOORS.
+
+Consequences at the four consumers:
+
+- **Boot** (`boot-direct.ts`): a two-door provider bakes the store's ACTIVE head (`storeCreds[0]?.key`) like any other provider, and falls back to an empty `apiKey` when nothing is stored — never `no_credential` exclusion, never a wiped chain. The empty string is the plugin's signal to use its own door; the plugin, not core, decides what it means.
+- **Console** (`host.ts` provider view): `connected` asks "may run credentialless", so a login-owning plugin stays connected while the operator also stores keys.
+- **Quota pairs** (`quota/prober.ts#pairsOf`): `credentiallessOnly` still collapses the provider to one `cli-login` pair; a two-door provider yields the machine-login pair BESIDE one pair per stored credential, because both really are separate accounts with separate budgets. The wiring resolves the broad question WIRE-FIRST (`quota/cli-login.ts#providerMayUseLocalLogin`, with the preset lookup as the fallback), so a hand-authored def that names a plugin wire without being one of its presets gets its machine row too.
+- **Pull** (`plugins/types.ts` `pullModels?(id, opts)`): `opts.apiKey` now carries the resolved active key. A plugin pull is a credential-bearing call — a provider authorized only in the console has no terminal login, and without the key it could never fill its own catalog.
+
+The `PluginProbeOptions.apiKey` and `QuotaAdapterContext.key` channels already existed; this amendment only makes boot stop destroying the credential a two-door plugin can now use.
+
+**The `none` door is a verdict, not a note.** `connect-local` substitutes the plugin's own machine login for a credential, so it has nothing to fall back on: a connect-time model fill that fails for a CREDENTIAL reason with an empty book answers `409 local_login_unavailable` and removes the def node that call created — the preset card counts a credentialless plugin as connected when its def exists, so leaving the node behind would paint "connected" beside "login missing". A TRANSPORT-classified failure still connects and rides along as `fillWarning` (the def is usable and the book can be filled later; a wrong refusal costs a working provider with no escape hatch). The classification is a text heuristic over the plugin's own refusal — it errs toward false-negative on purpose. The console asks `GET /providers/:id/local-login` before rendering that door so an unusable login is stated up front; the answer is a HINT (a cheap stat, `ModelServicePlugin.localLogin`), never a gate, and it resolves through the provider's def wire first and the plugin PRESETS second, because the console asks before the connect writes the def.
+
+Tests: `backend/tests/providers/boot-direct-credential-store.test.ts` describe `(d) two doors` pins the predicate truth table, the active-head bake for a two-door provider, the empty-key boot with no exclusion when nothing is stored, and that a `key`-only provider is still dropped without a credential.
+
+## Amendment — a credentialless plugin never drops the baked key at the call site (2026-11-30)
+
+The two-door amendment above said boot must bake the store's active head for a plugin that declares `none` beside `key`. It did not say what the PLUGIN may do with the credential it is handed, and `qoder-cli-models` read only `credential?.key`.
+
+Core passes a credential to `ChatPluginProvider.createCompletion` only when the provider's chain has MORE than one member: `pipeline/credential-selection.ts` degenerates a one-member chain to the no-prefix path (`reason: 'single-credential'`), so `providers/registry.ts` calls the executor with `credential === undefined`. For a two-door plugin that is precisely the case "the operator stored exactly one key", and the plugin then fell back to its own door — a provider authorized only in the console answered `401 not logged in on this machine` at inference, while pull and probe (which carry `opts.apiKey` / `ctx.key` explicitly) worked. Three surfaces reading three different channels made the failure look like a broken login rather than a dropped credential.
+
+Rule: a plugin that accepts stored credentials resolves its key as `credential?.key ?? config.apiKey`, where `config.apiKey` is the boot-baked chain head (the head === baked-key invariant makes it the same key). An EMPTY baked key is meaningful — it is the plugin's signal to use the door it owns — so the fallback must treat `''` as "no OCR credential" rather than as a credential. `qoder-models` and `workbuddy-models` already read this way (`credential?.key ?? this.config.apiKey`); `qoder-cli-models` now does too, and pins it in `plugins/qoder-cli-models/tests/credential-fallback.test.ts`.
+
+Why not fix it core-side instead: making core pass a credential for a one-member chain would create pair breakers none of the pre-P3 degeneracy rules were written for (`credential-selection.ts` documents that the no-prefix path is byte-identical to the old behavior). The plugin-side fallback keeps single-credential providers on exactly that path while still honoring the key they stored.
+
+## Amendment — the machine login is a credential row marked "no auth payload" (2026-11-30)
+
+A plugin that declares `none` beside `key` has two doors, but only one could be open at a time. The plugin reads a NON-EMPTY credential as "use this key", so as soon as an operator stored one, the plugin's own login became unreachable — and the only way back was deleting every stored credential.
+
+The fix is one stored VALUE: `MACHINE_LOGIN_VALUE = 'ocr:machine'`. It is an ordinary credential ROW whose meaning is "hand the CLI no auth payload", so the plugin maps it to its borrowed machine login instead of to an API key. That is the entire execution-line difference: the daemon, its cache key, the chain, the session spread and every credential route are untouched.
+
+Storing it — rather than synthesizing a view of it — is what keeps the rest of the system small. The row is visible in the credential list and can be pinned, disabled, renamed and DELETED through the same routes as any key, so an operator always has an escape hatch. Two earlier designs were rejected for exactly this reason: a chain-member injected by boot had no row to manage, and a console-synthesized row needed its own id, its own refusals for four routes, and a frontend action filter.
+
+Three surfaces would mistake the marker for a secret, and each is a silent bug when missed:
+
+- **Sync** (`credentials/sync.ts`) picks the chain head to push into a client's `auth.json`; a client handed `ocr:machine` as an API key fails every request with no hint why. The head pick skips the marker, so such a provider simply has nothing to share.
+- **Quota** (`quota/prober.ts#pairsOf` and `routes/console.ts#buildQuotaPairRows` — two independent paths) already models this account as the `cli-login` pair (ADR-0009). The marker is that SAME account, so both skip it: otherwise one budget gets two rows, and a probe would send a marker as a token.
+- **Display** (`toMeta`): the row sets `machineLogin: true` and omits `maskedKey`, so the console names it "this machine's login" instead of rendering `ocr:••••hine` and offering "copy key" on a non-secret.
+
+The probe path skips the marker for the same reason (an attempt that can only 401), except when the operator pins that exact row — then it is probed as the empty key, which is the machine door.
+
+The store accepts the marker as the ONE non-secret value (`connectKey`); every other empty key stays refused. `connect-local` records the row on success, best-effort: a sink that refuses it (opencode v2) changes nothing about the connect that already succeeded.
+
+Tests: `backend/tests/credentials/machine-login-marker.test.ts` pins the exact vocabulary, the store's exemption and label, coexistence with a real key, and that the row is fully manageable (activate / rename / disconnect).

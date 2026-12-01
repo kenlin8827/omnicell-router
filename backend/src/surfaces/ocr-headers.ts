@@ -13,7 +13,7 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
  * wire (staged reply.header loop for non-stream, writeHead spread for SSE).
  *
  * NOTE on the `?? / ||` defaults: they are FROZEN contract, not style.
- * Test stubs (forward-proxy.test.ts and friends) return partial
+ * Test stubs (ingress-proxy.test.ts and friends) return partial
  * ExecutionResults, and the builder must apply safe defaults instead of
  * throwing on missing optionals (contract §1.4, risk R-4).
  */

@@ -57,8 +57,15 @@ empty maps would break migrate-idempotence. No section moves either, so
 raw object): the step exists ONLY so the layout table carries the row, because
 `toDiskConfigWith` / `toRuntimeConfigWith` iterate whitelisted paths and a
 row-less key is silently dropped in both directions (never saved, never loaded).
-No section moves, so `SECTION_MOVES_V9` is the v8 table plus that one row. The
-current layout is therefore `migrations/v8-to-v9.ts`.
+No section moves, so `SECTION_MOVES_V9` is the v8 table plus that one row.
+Schema v10 (ADR-0008 §3) RETIRES `ingressProxy.requireCredential` — the inbound
+proxy authenticates nobody — so its step is the first one that is NOT an
+identity: it deletes the key from `forwardProxy` and emits a one-shot warning
+(the absence turns a credential-gated listener into an open one, so it cannot be
+a silent shrink). It adds no disk path, but it RENAMES one: the `forwardProxy`
+section becomes `ingressProxy` (see the amendment below), so `SECTION_MOVES_V10`
+is the v9 table with that one row retargeted. The current layout is therefore
+`migrations/v9-to-v10.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -152,3 +159,36 @@ re-annotate endpoint.
 
 - The console visual pages are unaffected: `saveConfig` still accepts the
   flat runtime shape; grouping is internal to the config module.
+
+## Amendment — the inbound proxy section is renamed to `ingressProxy` (2026-12)
+
+The section that was `client.forwardProxy` on disk (runtime key `forwardProxy`)
+is now `client.ingressProxy` (runtime `ingressProxy`). Nothing about its values
+changed; the name now says which direction the listener faces and pairs with
+the outbound leg vocabulary (`egressProxyFor`, ADR-0022) without either name
+claiming the other's plane (ADR-0027 owns the plane breakdown).
+
+How the chain absorbed it, and why no step was inserted:
+
+- `SECTION_MOVES_V10` in `v9-to-v10.ts` rewrites the ONE row of the v1 table,
+  so the CURRENT layout maps the new disk key. The v0→v1 table stays frozen
+  and still names `client.forwardProxy` — rewriting a shipped step would change
+  what an already-written file migrates to, which is exactly what the "the chain
+  only appends" rule forbids.
+- `migrationV9ToV10.migrate()` performs the move (both the flat pre-v1 spelling
+  and the grouped `client.` one) and still retires `requireCredential` in the
+  same pass. It is idempotent: a re-run finds no old key and returns the tree
+  unchanged.
+- `ForwardProxyConfig` is NOT kept as a type alias: `v0-to-v1.ts` is frozen against
+  the TRANSFORM, not a type spelling, so it types its old disk key with
+  `IngressProxyConfig` directly — keeping a second name for one type would be
+  drift. New code uses `IngressProxyConfig`.
+- `schemaVersion` did not gain a step: version 10 had not been released, so the
+  rename rides in the step that already existed for the `requireCredential`
+  retirement.
+
+The industry term is untouched: "inbound ingress proxy" stays the prose wording
+(as opposed to a reverse proxy), and `backend/src/ingress-proxy/` keeps its name
+because it is the implementation module rather than contract. The console routes
+did move with the rest of the surface — `/api/admin/proxy/ingress/*` — a small
+blast radius (two routes, console-only callers) worth paying for one vocabulary.

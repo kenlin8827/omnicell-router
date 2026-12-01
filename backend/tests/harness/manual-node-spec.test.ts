@@ -4,7 +4,7 @@ import {
   manualNodeFields,
   manualNodeMapping,
   sanitizeTypedNode,
-} from '../../src/proxy/manual-node-spec.js';
+} from '../../src/egress-proxy/manual-node-spec.js';
 import type { MihomoManualNode } from '../../src/config/types.js';
 
 /** Form-owned values round-trip mapping → fields without loss. */

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { OrderedRelay } from '../../src/forward-proxy/ordered-relay.js';
+import { OrderedRelay } from '../../src/ingress-proxy/ordered-relay.js';
 
 /**
  * The MITM leg holds the client's plaintext until its loopback hop is
@@ -9,7 +9,7 @@ import { OrderedRelay } from '../../src/forward-proxy/ordered-relay.js';
  * of the flushed head and the inner parser answers 400 to a request it never
  * assembled ("request failed with empty body (code 400)").
  */
-describe('forward-proxy: ordered relay', () => {
+describe('ingress-proxy: ordered relay', () => {
   it('holds everything until attached, then delivers it in arrival order', () => {
     const relay = new OrderedRelay();
     const got: string[] = [];

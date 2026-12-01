@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach, beforeAll, afterAll } from 'bun:test';
-import { initProxyConfig, isLoopbackUrl, resolveProxyUrl, proxiedFetch } from '../../src/utils/proxy.js';
+import { initProxyConfig, isLoopbackUrl, resolveEgress, resolveProxyUrl, proxiedFetch } from '../../src/utils/proxy.js';
 import { ProxyConfig } from '../../src/config/types.js';
 
 describe('isLoopbackUrl', () => {
@@ -16,6 +16,129 @@ describe('isLoopbackUrl', () => {
     expect(isLoopbackUrl('https://openrouter.ai/api/v1/models')).toBe(false);
     expect(isLoopbackUrl('http://192.168.1.10:11434')).toBe(false);
     expect(isLoopbackUrl('not a url')).toBe(false);
+  });
+});
+
+describe('resolveEgress verdict', () => {
+  const anthropicCall = { provider: 'anthropic', model: 'claude-3-5-haiku-20241022' };
+
+  beforeEach(() => initProxyConfig(undefined));
+
+  test('every direct path names its cause (no silent `undefined`)', () => {
+    expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall)).toEqual({
+      mode: 'direct',
+      reason: 'disabled',
+    });
+    initProxyConfig({ enabled: true, url: 'http://proxy:8080' } as ProxyConfig);
+    expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall)).toEqual({
+      mode: 'direct',
+      reason: 'unlisted',
+    });
+    initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['other/*'] } as ProxyConfig);
+    expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall)).toEqual({
+      mode: 'direct',
+      reason: 'unlisted',
+    });
+    initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['*'] } as ProxyConfig);
+    expect(resolveEgress('https://api.anthropic.com/v1/messages')).toEqual({ mode: 'direct', reason: 'no-target' });
+    expect(resolveEgress('http://127.0.0.1:11434/v1/chat', anthropicCall)).toEqual({
+      mode: 'direct',
+      reason: 'loopback',
+    });
+    initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['*'], excludes: ['anthropic/*'] } as ProxyConfig);
+    expect(
+      resolveEgress('https://api.anthropic.com/v1/messages', { provider: 'anthropic', model: 'claude-opus-4' })
+    ).toEqual({ mode: 'direct', reason: 'exclude' });
+  });
+
+  test('a matched split answers the dialable endpoint and its display origin', () => {
+    initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['anthropic/*'] } as ProxyConfig);
+    expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall)).toEqual({
+      mode: 'proxy',
+      url: 'http://proxy:8080',
+      origin: 'http://proxy:8080',
+      reason: 'include',
+    });
+  });
+
+  test('a credentialed endpoint never hides its credential in origin', () => {
+    initProxyConfig({ enabled: true, url: 'http://user:pw@proxy:8080', includes: ['*'] } as ProxyConfig);
+    const verdict = resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall);
+    expect(verdict.mode).toBe('proxy');
+    if (verdict.mode !== 'proxy') throw new Error('unreachable');
+    expect(verdict.url).toContain('pw');
+    expect(verdict.origin).toBe('http://proxy:8080');
+  });
+
+  test('an unset endpoint is a misconfiguration, not an include verdict', () => {
+    // `enabled` with no URL and no mihomo port: the split matched, but there is
+    // nowhere to dial, so the answer is direct — and it is NOT reported as
+    // `include`, which would tell a caller it holds a proxy it does not.
+    initProxyConfig({ enabled: true, includes: ['*'] } as ProxyConfig);
+    expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall)).toEqual({
+      mode: 'direct',
+      reason: 'no-endpoint',
+      // The include DID match, so the operator demanded the proxy; `wantsProxy`
+      // carries that intent even though there is no leg to report.
+      wantsProxy: true,
+    });
+  });
+
+  test('resolveProxyUrl is the projection of the verdict (one resolver, no drift)', () => {
+    initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['anthropic/*'] } as ProxyConfig);
+    const verdict = resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall);
+    expect(resolveProxyUrl('https://api.anthropic.com/v1/messages', anthropicCall)).toBe(
+      verdict.mode === 'proxy' ? verdict.url : undefined
+    );
+  });
+
+  describe('the plugin-level mode (ADR-0022 amendment)', () => {
+    test("omitting it -- or 'inherit' -- reproduces the split exactly", () => {
+      initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['other/*'] } as ProxyConfig);
+      const follow = resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall);
+      expect(follow).toEqual({ mode: 'direct', reason: 'unlisted' });
+      expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall, 'inherit')).toEqual(follow);
+    });
+
+    test("'proxy' reaches the operator's endpoint even when no include names the caller", () => {
+      initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['other/*'] } as ProxyConfig);
+      expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall, 'proxy')).toEqual({
+        mode: 'proxy',
+        url: 'http://proxy:8080',
+        origin: 'http://proxy:8080',
+        reason: 'plugin',
+      });
+    });
+
+    test("'direct' goes direct and says the plugin decided it", () => {
+      initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['anthropic/*'] } as ProxyConfig);
+      expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall, 'direct')).toEqual({
+        mode: 'direct',
+        reason: 'plugin',
+      });
+    });
+
+    test("'proxy' with no usable endpoint is a refusal, not a fallback", () => {
+      // Direct dialing here would put the operator's real address on traffic
+      // they asked to proxy. `wantsProxy` marks the demand for report-only
+      // callers; `proxiedFetch` turns it into a 502.
+      initProxyConfig(undefined);
+      expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall, 'proxy')).toEqual({
+        mode: 'direct',
+        reason: 'no-endpoint',
+        wantsProxy: true,
+      });
+      initProxyConfig({ enabled: false, url: 'http://proxy:8080', includes: ['*'] } as ProxyConfig);
+      expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall, 'proxy').reason).toBe('no-endpoint');
+    });
+
+    test('loopback keeps its cycle guard whatever the mode says', () => {
+      initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['*'] } as ProxyConfig);
+      expect(resolveEgress('http://127.0.0.1:11434/v1/chat', anthropicCall, 'proxy')).toEqual({
+        mode: 'direct',
+        reason: 'loopback',
+      });
+    });
   });
 });
 

@@ -2,23 +2,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
-import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../forward-proxy/rules.js';
+import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
 import { EFFORT_LADDER } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
-import { missingNodeCredential, sanitizeTypedNode } from '../proxy/manual-node-spec.js';
+import { missingNodeCredential, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import { ensureEnvScaffold, getEnvPaths, resolveEnvName } from './env.js';
 import {
-  DEFAULT_FORWARD_PROXY_PORT,
-  DEFAULT_FORWARD_PROXY_HOST,
-  DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS,
-  DEFAULT_FORWARD_PROXY_RULES,
-  DEFAULT_FORWARD_PROXY_INTERCEPT,
-  FORWARD_PROXY_MAX_CONNECTIONS_MIN,
-  FORWARD_PROXY_MAX_CONNECTIONS_MAX,
+  DEFAULT_INGRESS_PROXY_PORT,
+  DEFAULT_INGRESS_PROXY_HOST,
+  DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
+  DEFAULT_INGRESS_PROXY_RULES,
+  DEFAULT_INGRESS_PROXY_INTERCEPT,
+  INGRESS_PROXY_MAX_CONNECTIONS_MIN,
+  INGRESS_PROXY_MAX_CONNECTIONS_MAX,
   DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS,
   PROXY_ACCESS_LOG_PERSIST_DAYS_MIN,
   PROXY_ACCESS_LOG_PERSIST_DAYS_MAX,
@@ -148,19 +148,18 @@ const DEFAULT_CONFIG: RouterConfig = {
       selectedNodes: {},
     },
   },
-  forwardProxy: {
+  ingressProxy: {
     enabled: false, // opt-in: full-capture MITM proxy must be enabled consciously
-    port: DEFAULT_FORWARD_PROXY_PORT,
-    host: DEFAULT_FORWARD_PROXY_HOST,
-    maxConnections: DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS,
-    requireCredential: false, // opt-in: loopback clients must also present an API key
+    port: DEFAULT_INGRESS_PROXY_PORT,
+    host: DEFAULT_INGRESS_PROXY_HOST,
+    maxConnections: DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
     // Rule table (ADR-0018 Revision 4): the fresh-install seed routes everything
     // through the outbound proxy policy as a BLIND TUNNEL. Inert until BOTH this
     // listener and `proxy.enabled` are on, so it costs a fresh install nothing.
-    rules: DEFAULT_FORWARD_PROXY_RULES,
+    rules: DEFAULT_INGRESS_PROXY_RULES,
     // Interception posture: decrypt only what a capability declares (live
     // client-gateway plugin claims + explicit `ingress: intercept` rows).
-    intercept: DEFAULT_FORWARD_PROXY_INTERCEPT,
+    intercept: DEFAULT_INGRESS_PROXY_INTERCEPT,
     accessLog: { enabled: true, persist: true, persistDays: DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS },
     // Upstream TLS trust for the origin legs (ADR-0019): system trust store
     // unless the operator names a private CA or disables verification.
@@ -439,28 +438,34 @@ const STREAMING_CLIENT_MODES = ['allow', 'deny', 'always'] as const;
 const STREAMING_UPSTREAM_MODES = ['follow', 'stream', 'buffered'] as const;
 
 /**
- * Resolve the whole `forwardProxy` section (ADR-0018).
+ * Resolve the whole `ingressProxy` section (ADR-0018).
  */
-function resolveForwardProxyConfig(raw: unknown): RouterConfig['forwardProxy'] {
+function resolveIngressProxyConfig(raw: unknown): RouterConfig['ingressProxy'] {
   const rawFp = (raw ?? {}) as Record<string, any>;
-  const fp = { ...DEFAULT_CONFIG.forwardProxy, ...rawFp } as Record<string, any>;
-  // The section carries exactly the keys `ForwardProxyConfig` declares. Any
+  const fp = { ...DEFAULT_CONFIG.ingressProxy, ...rawFp } as Record<string, any>;
+  // The section carries exactly the keys `IngressProxyConfig` declares. Any
   // other key a hand-edited file still holds — a retired key (`bypassHosts`,
   // `viaOutboundProxy`, `mitmHosts`, the interim `egress` / `egressRules` /
-  // `decryptRules` shapes, `authToken`) or a typo — is dropped here: never
-  // folded, never translated, never re-persisted on the next console save.
-  // `authToken` (the retired shared proxy secret — proxy auth is API-key only,
-  // ADR-0008) is the one that stings: an install that authenticated a loopback
-  // proxy with it lands on an UNauthenticated listener until a key exists and
-  // `forwardProxy.requireCredential` is on. Retired keys are never translated
-  // (ADR-0018 §6), so the ADR is where the operator learns this.
+  // `decryptRules` shapes, `authToken`, `requireCredential`) or a typo — is
+  // dropped here: never folded, never translated, never re-persisted on the
+  // next console save. Retired keys are never translated (ADR-0018 §6).
+  //
+  // `requireCredential` is the retired key an operator must never lose in
+  // silence, but the notice does NOT live here: this resolver only ever sees
+  // the whitelisted runtime shape, where the key is already gone. The v9→v10
+  // migration step (`config/migrations/v9-to-v10.ts`) removes it from the file
+  // and emits the warning — see `migrateConfig`'s `warnings`.
   const declared = {
     enabled: fp.enabled,
     port: fp.port,
-    host: fp.host,
+    // The inbound proxy authenticates nobody, so a non-loopback bind would be
+    // an unauthenticated full-capture MITM proxy on the LAN. The value is NOT
+    // folded here (see `normalizeIngressProxyHost`): the listener refuses such a
+    // bind at start and the console shows that failure, so the resolved config
+    // keeps saying what the operator actually asked for.
+    host: normalizeIngressProxyHost(fp.host),
     caDir: fp.caDir,
     maxConnections: fp.maxConnections,
-    requireCredential: fp.requireCredential === true,
     accessLog: fp.accessLog,
     rules: fp.rules,
     /** ADR-0018 Revision 4: only the two declared words survive; anything else
@@ -478,11 +483,11 @@ function resolveForwardProxyConfig(raw: unknown): RouterConfig['forwardProxy'] {
     maxConnections: normalizeMaxConnections(fp.maxConnections),
     accessLog: normalizeAccessLogConfig(fp.accessLog),
     upstreamTls: normalizeUpstreamTlsConfig(fp.upstreamTls),
-  } as RouterConfig['forwardProxy'];
+  } as RouterConfig['ingressProxy'];
 }
 
 /**
- * Resolve `forwardProxy.intercept` (ADR-0018 Revision 4): exactly `'claims'`
+ * Resolve `ingressProxy.intercept` (ADR-0018 Revision 4): exactly `'claims'`
  * and `'all'` parse; every other value (a typo, a retired word, a non-string)
  * is ignored and the safe posture applies. Junk must never buy machine-wide
  * decryption.
@@ -490,11 +495,23 @@ function resolveForwardProxyConfig(raw: unknown): RouterConfig['forwardProxy'] {
 function normalizeInterceptPosture(raw: unknown): InterceptPosture {
   return typeof raw === 'string' && (INTERCEPT_POSTURES as readonly string[]).includes(raw)
     ? (raw as InterceptPosture)
-    : DEFAULT_FORWARD_PROXY_INTERCEPT;
+    : DEFAULT_INGRESS_PROXY_INTERCEPT;
 }
 
 /**
- * Resolve `forwardProxy.upstreamTls` (ADR-0019) — same trust boundary as the
+ * The inbound proxy authenticates NOBODY (ADR-0008 §3), so its bind address is
+ * a security property, not a preference: only a literal loopback address can
+ * serve it. `0.0.0.0` is deliberately NOT folded into loopback here — the
+ * listener refuses such a bind at start (`assertIngressProxyBindSafety`), and
+ * silently rewriting the operator's address to 127.0.0.1 would hide that.
+ */
+function normalizeIngressProxyHost(raw: unknown): string {
+  const host = typeof raw === 'string' ? raw.trim() : '';
+  return host || DEFAULT_INGRESS_PROXY_HOST;
+}
+
+/**
+ * Resolve `ingressProxy.upstreamTls` (ADR-0019) — same trust boundary as the
  * rest of the section: junk falls back to the system trust store, never to a
  * silently disabled verification. `insecure` is only ever true when the operator
  * literally wrote `true`.
@@ -506,17 +523,17 @@ function normalizeUpstreamTlsConfig(raw: unknown): { caFile?: string; insecure: 
 }
 
 /**
- * Resolve `forwardProxy.maxConnections` — junk falls back to the default (no
+ * Resolve `ingressProxy.maxConnections` — junk falls back to the default (no
  * coercion), a real number is floored and clamped to the declared bounds so a
  * typo cannot turn the cap into "unlimited" or "reject everything".
  */
 function normalizeMaxConnections(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS;
-  return Math.min(FORWARD_PROXY_MAX_CONNECTIONS_MAX, Math.max(FORWARD_PROXY_MAX_CONNECTIONS_MIN, Math.floor(raw)));
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS;
+  return Math.min(INGRESS_PROXY_MAX_CONNECTIONS_MAX, Math.max(INGRESS_PROXY_MAX_CONNECTIONS_MIN, Math.floor(raw)));
 }
 
 /**
- * Resolve `forwardProxy.accessLog` — same trust boundary as resolveRateLimit:
+ * Resolve `ingressProxy.accessLog` — same trust boundary as resolveRateLimit:
  * junk values fall back to defaults, not coercion. bodyBytes: absent = the
  * consumer applies DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES (1 MiB, spill-to-file);
  * 0 = headers only; a positive number = per-side inline cap.
@@ -741,7 +758,7 @@ export function resolveRateLimit(parsed: any): RateLimitConfig {
 let _schemaVersionWarned = false;
 /** One-shot guard for the schemaVersion-position warning. */
 let _schemaOrderWarned = false;
-/** One-shot guard for the forward-proxy rule-table lint (ADR-0018). */
+/** One-shot guard for the ingress-proxy rule-table lint (ADR-0018). */
 let _rulesLintWarned = false;
 /**
  * The port the config FILE names, captured on the read path. The `PORT` env
@@ -757,10 +774,10 @@ let _diskPort: number | undefined;
  * with translations, but a hand-edited config.yaml never opens the console —
  * one warn per process so a table that cannot do what it says is never silent.
  *
- * Gated on `forwardProxy.enabled`: with the listener off the table routes
+ * Gated on `ingressProxy.enabled`: with the listener off the table routes
  * nothing, so warning about it would be noise on every fresh install.
  */
-function warnForwardProxyRulesOnce(raw: unknown, proxyEnabled: boolean): void {
+function warnIngressProxyRulesOnce(raw: unknown, proxyEnabled: boolean): void {
   if (_rulesLintWarned) return;
   const fp = (raw ?? {}) as Record<string, any>;
   if (fp.enabled !== true) return;
@@ -769,7 +786,7 @@ function warnForwardProxyRulesOnce(raw: unknown, proxyEnabled: boolean): void {
   // the resolver, so a warning's index addresses the row the operator typed.
   for (const w of lintRules(fp.rules, proxyEnabled, normalizeInterceptPosture(fp.intercept))) {
     const at = w.ruleIndex === undefined ? '' : ` rule #${w.ruleIndex + 1}`;
-    console.warn(`[Config] forwardProxy.rules${at}: ${w.code}${w.detail ? ` (${w.detail})` : ''}`);
+    console.warn(`[Config] ingressProxy.rules${at}: ${w.code}${w.detail ? ` (${w.detail})` : ''}`);
   }
 }
 
@@ -1199,7 +1216,7 @@ export function loadConfig(configPath?: string): RouterConfig {
       if (configPath === undefined) {
         _diskPort = typeof flat.port === 'number' && Number.isFinite(flat.port) ? flat.port : undefined;
       }
-      warnForwardProxyRulesOnce(flat.forwardProxy, flat.proxy?.enabled === true);
+      warnIngressProxyRulesOnce(flat.ingressProxy, flat.proxy?.enabled === true);
       return {
         ...DEFAULT_CONFIG,
         ...flat,
@@ -1235,7 +1252,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         routeEntries: sanitizeRouteEntriesInput(flat.routeEntries),
         directives: sanitizeDirectivesInput(flat.directives),
         proxy: sanitizeProxyConfig(flat.proxy ?? DEFAULT_CONFIG.proxy),
-        forwardProxy: resolveForwardProxyConfig(flat.forwardProxy),
+        ingressProxy: resolveIngressProxyConfig(flat.ingressProxy),
         compression: {
           rtk: { ...DEFAULT_CONFIG.compression?.rtk, ...flat.compression?.rtk },
           headroom: { ...DEFAULT_CONFIG.compression?.headroom, ...flat.compression?.headroom },
@@ -1466,11 +1483,10 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     // only the WIRE capability (which providers implement createStream) is
     // boot-fixed. The pipeline gate is re-seeded by the save handlers.
     live.streaming = fresh.streaming;
-    // forwardProxy too — the MITM rule table and admission gate read the live
+    // ingressProxy too — the MITM rule table and admission gate read the live
     // boot snapshot per request, so a save must land here or the console's
-    // "takes effect immediately" promise is false. Strict credential mode is
-    // read from the same object by the gateway plugin host.
-    live.forwardProxy = fresh.forwardProxy;
+    // "takes effect immediately" promise is false.
+    live.ingressProxy = fresh.ingressProxy;
     // proxy policy is hot-applied (initProxyConfig on the save path). Keep
     // the boot snapshot on the same object so a later reader of the live
     // ref does not keep the pre-save endpoint.

@@ -170,7 +170,7 @@ export interface CaptureEvent {
    * the credential deny-list in `observability/http-exchange.ts` (the raw
    * Authorization / x-api-key header values stay `[REDACTED]`).
    * Absent (`undefined`) when the leg has no key identity: keyless /v1 calls
-   * or MITM forward-proxy tunnels (CONNECT-authenticated), plus requests
+   * or MITM ingress-proxy tunnels (CONNECT-authenticated), plus requests
    * archived before this field existed.
    */
   apiKey?: CaptureKeyIdentity;

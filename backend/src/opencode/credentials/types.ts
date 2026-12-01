@@ -95,12 +95,19 @@ export interface CredentialMeta {
   /** maskSecret() output — existing masking rule. */
   maskedKey?: string;
   /**
-   * Spread weight for the deterministic new-session hash spread (integers >= 1,
-   * absent = 1). OCR-file rows carry it; opencode v2 rows never do. Shapes NEW
-   * placements only — failover order, the ratchet and the sync boundary never
-   * read it.
+   * Spread weight for the deterministic new-session spread (integers >= 1, absent = 1).
+   * OCR-file rows carry it; opencode v2 rows never do. Shapes NEW placements only —
+   * failover order, the ratchet and the sync boundary never read it.
    */
   weight?: number;
+  /**
+   * This row carries the machine-login marker (`MACHINE_LOGIN_VALUE`), not a secret.
+   * Set by the store so a view can label it as "this machine's login" instead of
+   * masking a marker, and withhold the "copy key" action. Nothing about ROUTING reads
+   * it: the row is an ordinary chain member and the plugin decides what the value
+   * means.
+   */
+  machineLogin?: boolean;
 }
 
 export interface ResolvedCredential {
@@ -335,4 +342,32 @@ export function sha256KeyHash(rawKey: string): string {
 /** Display-safe prefix of the key hash (logs/traces/console can name an credential without secrets). */
 export function keyHashPrefix(rawKey: string, length = 12): string {
   return sha256KeyHash(rawKey).slice(0, length);
+}
+
+// ---------------------------------------------------------------------------
+// The machine-login marker
+// ---------------------------------------------------------------------------
+
+/**
+ * The credential VALUE that means "do not hand the CLI any credential — use the login
+ * this machine already holds".
+ *
+ * Some plugins declare both a credential door and their own login. Storing an ordinary
+ * key made the plugin's own login unreachable (the plugin reads any non-empty value as
+ * "use this key"), so the only way back was deleting everything. This value is an
+ * ordinary STORE ROW whose meaning is "no auth payload": the plugin maps it to
+ * `qodercliAuth()` instead of `accessToken()`, which is the ONE execution-line
+ * difference — the daemon, the chain, the spread and every credential route are
+ * unchanged.
+ *
+ * Storing it (rather than synthesizing a view of it) is what keeps the rest of the
+ * system simple: the row is visible and disableable/deletable through the same routes
+ * as any key, so an operator always has the escape hatch. Only the surfaces that would
+ * mistake it for a secret need to know it exists.
+ */
+export const MACHINE_LOGIN_VALUE = 'ocr:machine';
+
+/** True when a stored value is the machine-login marker rather than a real secret. */
+export function isMachineLoginValue(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() === MACHINE_LOGIN_VALUE;
 }

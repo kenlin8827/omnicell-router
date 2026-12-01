@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { buildHostSdkForTests } from '../../src/plugins/host.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_TIMEOUT_MS } from '../../src/config/defaults.js';
 
 /**
@@ -21,7 +22,7 @@ const host = () =>
       id: 'constants-fixture',
       name: 'constants-fixture',
       version: '0.0.0',
-      apiVersion: 1,
+      apiVersion: SUPPORTED_PLUGIN_API,
       type: 'model-service',
       parts: ['model-service'],
       wires: ['systemone'],

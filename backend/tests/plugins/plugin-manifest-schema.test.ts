@@ -280,6 +280,9 @@ describe('manifest: apiVersion contract', () => {
     assert.throws(() => validatePluginManifest(base, 'plugin'), /apiVersion must be a positive integer/);
     assert.throws(() => validatePluginManifest({ ...base, apiVersion: 0 }, 'plugin'), /apiVersion/);
     assert.throws(() => validatePluginManifest({ ...base, apiVersion: 1.5 }, 'plugin'), /apiVersion/);
+    // SHAPE, not compatibility: `1` is a well-formed integer here even though the
+    // engine (2) would refuse it at load. Two different questions, two different
+    // readers — validation never speaks for `pluginEngineCompatibility`.
     assert.doesNotThrow(() => validatePluginManifest({ ...base, apiVersion: 1 }, 'plugin'));
   });
 

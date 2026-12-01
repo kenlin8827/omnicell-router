@@ -490,6 +490,41 @@ describe('write sync (push): OCR file -> client', () => {
     expect(JSON.parse(rows.find((r) => r.active).value).key).toBe('sk-head');
   });
 
+  it('v2: the machine-login marker never reaches a client as an api key', async () => {
+    const p = withService(sandboxPaths());
+    const ocr = new OcrStore({ paths: p, now: () => 1 });
+    await ocr.connectKey('anthropic', 'sk-real-head');
+    await ocr.connectKey('anthropic', 'ocr:machine'); // the machine door, as a row
+    await ocr.connectKey('other-door', 'ocr:machine'); // marker-only provider
+
+    const pushed: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (String(init?.method ?? 'GET') === 'GET') {
+        return new Response(JSON.stringify({ data: [{ id: 'anthropic', connections: [] }, { id: 'other-door', connections: [] }] }), {
+          status: 200,
+        });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      pushed.push(`${url} ${String(body.key)}`);
+      return new Response(JSON.stringify({ credential: { id: `c-${pushed.length}` } }), { status: 200 });
+    };
+
+    const outcome = await pushFromOcr('opencode-v2', ocr, {
+      paths: p,
+      fetchImpl,
+      openDatabase: mutableDb([]),
+      now: () => 1,
+    });
+    // The marker is not a secret: a client handed `ocr:machine` as an api key
+    // fails every request with no hint why, and a marker-only provider has
+    // nothing to share at all (not even as a fallback row).
+    expect(pushed.some((row) => row.includes('ocr:machine'))).toBe(false);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]).toContain('sk-real-head');
+    expect(outcome.pushed).toBe(1);
+  });
+
   it('v2: a drifted active row is healed even when every key is already present', async () => {
     const p = withService(sandboxPaths());
     const ocr = new OcrStore({ paths: p, now: () => 1 });

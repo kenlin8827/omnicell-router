@@ -28,7 +28,7 @@ import {
   configureBodyLimits,
   type ContinueAdmissionRoute,
 } from '../../src/surfaces/body-admission.js';
-import { filterHeaders } from '../../src/forward-proxy/egress.js';
+import { filterHeaders } from '../../src/ingress-proxy/egress.js';
 
 /**
  * Request-body admission policy — ONE implementation shared by the native

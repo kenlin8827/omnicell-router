@@ -1,5 +1,5 @@
 import type { ReasoningEffort } from '../types/router.js';
-import type { ForwardProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
+import type { IngressProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
 
 /**
  * Single source of truth for magic defaults that previously lived as
@@ -90,16 +90,20 @@ export const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
  */
 export const DEFAULT_QUOTA_PROBE_TIMEOUT_MS = 10_000;
 
-/** Forward-proxy listen port when `forwardProxy.port` is unset. */
-export const DEFAULT_FORWARD_PROXY_PORT = 4555;
+/** Ingress-proxy listen port when `ingressProxy.port` is unset. */
+export const DEFAULT_INGRESS_PROXY_PORT = 4555;
 
-/** Forward-proxy listen host when `forwardProxy.host` is unset (loopback only). */
-export const DEFAULT_FORWARD_PROXY_HOST = '127.0.0.1';
+/**
+ * Ingress-proxy listen host when `ingressProxy.host` is unset. The inbound
+ * proxy has NO credential (ADR-0008 §3), so loopback is not merely the default
+ * — it is the ONLY admissible bind (see `assertIngressProxyBindSafety`).
+ */
+export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';
 
 /**
  * Fresh-install rule table (ADR-0018, Revision 4): one catch-all — blind-tunnel
  * every host and send it through the outbound proxy policy. Inert until BOTH
- * `forwardProxy.enabled` and `proxy.enabled` are on (the listener ships
+ * `ingressProxy.enabled` and `proxy.enabled` are on (the listener ships
  * disabled, so this seed routes nothing by itself).
  *
  * The seed is PASSTHROUGH, not intercept: interception is decided by the
@@ -111,23 +115,23 @@ export const DEFAULT_FORWARD_PROXY_HOST = '127.0.0.1';
  * never seeded — shipping a blocklist would break traffic nobody asked to
  * block.
  */
-export const DEFAULT_FORWARD_PROXY_RULES: ForwardProxyRule[] = [
+export const DEFAULT_INGRESS_PROXY_RULES: IngressProxyRule[] = [
   { match: '*', ingress: 'passthrough', egress: 'proxy' },
 ];
 
 /**
- * Forward-proxy interception posture when `forwardProxy.intercept` is unset or
+ * Ingress-proxy interception posture when `ingressProxy.intercept` is unset or
  * unreadable (ADR-0018 Revision 4): decrypt only what a capability declares
  * (plugin claims + explicit `ingress: intercept` rows); everything else is a
  * blind tunnel. `'all'` is the explicit audit posture and is never a default.
  */
-export const DEFAULT_FORWARD_PROXY_INTERCEPT: InterceptPosture = 'claims';
+export const DEFAULT_INGRESS_PROXY_INTERCEPT: InterceptPosture = 'claims';
 
-/** Forward-proxy access log: day-file retention for the persisted JSONL (auto-cleanup). */
+/** Ingress-proxy access log: day-file retention for the persisted JSONL (auto-cleanup). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 /**
- * Forward-proxy access log: per-side INLINE capture cap when
- * `forwardProxy.accessLog.bodyBytes` is unset (1 MiB). Bounds the memory ring
+ * Ingress-proxy access log: per-side INLINE capture cap when
+ * `ingressProxy.accessLog.bodyBytes` is unset (1 MiB). Bounds the memory ring
  * and the JSONL rows — a browsing proxy otherwise buffers whole downloads in
  * the heap. A body that outgrows the cap spills to a raw body file while
  * persistence is on, so the default costs no captured bytes.
@@ -153,15 +157,15 @@ export const PROXY_ACCESS_LOG_PERSIST_DAYS_MIN = 1;
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MAX = 365;
 
 /**
- * Forward-proxy concurrent-socket cap when `forwardProxy.maxConnections` is
+ * Ingress-proxy concurrent-socket cap when `ingressProxy.maxConnections` is
  * unset. Every accepted socket holds an fd and, once MITM'd, a loopback peer —
  * an unbounded listener is a local fd-exhaustion vector (one client can open
  * CONNECTs faster than the OS reclaims them).
  */
-export const DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS = 512;
+export const DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS = 512;
 /** Connection-cap clamp bounds (config input is clamped into this range). */
-export const FORWARD_PROXY_MAX_CONNECTIONS_MIN = 16;
-export const FORWARD_PROXY_MAX_CONNECTIONS_MAX = 8192;
+export const INGRESS_PROXY_MAX_CONNECTIONS_MIN = 16;
+export const INGRESS_PROXY_MAX_CONNECTIONS_MAX = 8192;
 
 
 /**
@@ -242,7 +246,7 @@ export const MIHOMO_LAN_DIRECT_RULES: MihomoCustomRule[] = [
 /**
  * One-click "CN direct" preset, inserted only when the operator asks for it
  * (ADR-0022). Deliberately NOT a default: the core's rules apply to EVERY
- * client of the mixed port, including forward-proxy rows whose `egress` is
+ * client of the mixed port, including ingress-proxy rows whose `egress` is
  * `proxy`, so a blanket domestic-bypass rule would silently leak traffic the
  * operator explicitly routed through the exit.
  *
@@ -329,7 +333,7 @@ export const RESPONSES_TOOL_ITEM_ID_MAX_LEN = 48;
 /**
  * Request-body admission cap for inference traffic, ONE value for BOTH legs:
  * the native Fastify routes (route `bodyLimit`) and the MITM/node-http leg
- * (`surfaces/transport-node-http.ts` reads it, `forward-proxy/h2-forward.ts`
+ * (`surfaces/transport-node-http.ts` reads it, `ingress-proxy/h2-forward.ts`
  * bounds its h2 preface buffer with it). 32 MiB — the value ADR-0008 documents
  * for the proxy, and the ceiling a 2M-token context plus base64 attachments
  * needs (an agent upload of several MB is normal traffic here, and the capture
@@ -377,9 +381,9 @@ export const ADMIN_MAX_BODY_BYTES = 8 * 1024 * 1024;
 export const BODY_LIMIT_MIN_BYTES = 64 * 1024;
 export const BODY_LIMIT_MAX_BYTES = 512 * 1024 * 1024;
 
-/** Forward-proxy hang protection: upstream socket timeout applied until
+/** Ingress-proxy hang protection: upstream socket timeout applied until
  * response headers arrive (blackholed-peer guard). */
-export const FORWARD_PROXY_HANG_TIMEOUT_MS = 60_000;
+export const INGRESS_PROXY_HANG_TIMEOUT_MS = 60_000;
 
 /**
  * INBOUND liveness bounds, declared once and SET EXPLICITLY on every listener the
@@ -405,12 +409,12 @@ export const SERVER_HEADERS_TIMEOUT_MS = 60_000;
 export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 export const REQUEST_BODY_IDLE_TIMEOUT_MS = 60_000;
 
-/** Forward-proxy tunnel keepalive: TCP probe interval armed on both sides of
+/** Ingress-proxy tunnel keepalive: TCP probe interval armed on both sides of
  * every relayed connection (blind tunnels and `Upgrade:` relays). There is no
  * application-level idle timeout — a tunnel may legitimately carry a silent
  * protocol (IMAP IDLE) — so this is what reaps a peer that vanished without
  * FIN/RST. */
-export const FORWARD_PROXY_KEEPALIVE_MS = 60_000;
+export const INGRESS_PROXY_KEEPALIVE_MS = 60_000;
 
 /** Layer-2 decision layer timeout when `classifier.layer2.timeoutMs` is unset. */
 export const DEFAULT_LAYER2_TIMEOUT_MS = 5000;

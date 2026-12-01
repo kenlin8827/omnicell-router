@@ -66,7 +66,7 @@ function wallOffset(): number {
  *
  * METERING COVERAGE (deliberate, not accidental):
  *  - inbound `requests` — counted at the Fastify auth gate for ALL four
- *    inference wires; the MITM forward-proxy leg bypasses that preHandler and
+ *    inference wires; the MITM ingress-proxy leg bypasses that preHandler and
  *    is NOT inbound-metered. The same gate pre-reserves each admission's
  *    PROMPT-SIZE ESTIMATE (chars/4 of the body) against the tokens caps
  *    (tryDispatchWithEstimate) and reconciles it against actual usage when

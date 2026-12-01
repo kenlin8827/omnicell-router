@@ -16,6 +16,7 @@ import {
 } from '../../src/plugins/host.js';
 import { pluginConfigPath, mergedPluginConfig, writePluginConfig } from '../../src/plugins/config.js';
 import { seedBundledPlugins } from '../../src/plugins/seed.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import { registerPluginClientAdapter } from '../../src/cli/clients/plugin-adapters.js';
 import type { PluginConfigField } from '../../src/plugins/types.js';
 import type { ClientAdapter } from '../../src/cli/clients/base.js';
@@ -61,7 +62,7 @@ const schema2: PluginConfigField[] = [
 function packageZip(id: string, version: string, extra: Record<string, unknown> = {}): Uint8Array {
   return zipSync({
     'plugin.json': strToU8(
-      JSON.stringify({ id, name: id, version, apiVersion: 1, type: 'model-service', wires: [id], ...extra })
+      JSON.stringify({ id, name: id, version, apiVersion: SUPPORTED_PLUGIN_API, type: 'model-service', wires: [id], ...extra })
     ),
     'index.js': strToU8('export function createPlugin() { return { createProvider() {} }; }'),
   });

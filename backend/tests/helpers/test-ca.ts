@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { ensureCa, type CaMaterial } from '../../src/forward-proxy/ca.js';
+import { ensureCa, type CaMaterial } from '../../src/ingress-proxy/ca.js';
 
 /**
  * Test-only CA factory.

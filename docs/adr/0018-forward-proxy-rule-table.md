@@ -2,30 +2,30 @@
 
 Date: 2026-12
 Status: Accepted (revised five times — see the Revision sections)
-Governs: `backend/src/forward-proxy/rules.ts` (the resolver),
-`backend/src/forward-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
-`ruleTunnels` / `transitEgressFor` / `transitProxyFor`),
-`backend/src/forward-proxy/server.ts` and `h2-forward.ts` (every transit leg),
-`backend/src/config/index.ts` (`resolveForwardProxyConfig`),
+Governs: `backend/src/ingress-proxy/rules.ts` (the resolver),
+`backend/src/ingress-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
+`ruleTunnels` / `isProxyRouted` / `resolveDialEgress`),
+`backend/src/ingress-proxy/server.ts` and `h2-forward.ts` (every transit leg),
+`backend/src/config/index.ts` (`resolveIngressProxyConfig`),
 `backend/src/routes/console.ts` (lint + dry-run + tighten endpoints),
 `backend/src/plugins/gateways.ts` (`listGatewayHosts` — the claim set, ADR-0017),
-`frontend/src/pages/ProxyAccessPage.tsx` (the rule card).
+`frontend/src/pages/ProxyIngressPage.tsx` (the rule card).
 
 ## Context
 
-Forward-proxy policy had grown into four partial mechanisms describing two
+Ingress-proxy policy had grown into four partial mechanisms describing two
 questions in overlapping vocabularies.
 
 **Question A — where do this host's bytes go?**
-1. `forwardProxy.viaOutboundProxy` — one global boolean for every non-bypassed
+1. `ingressProxy.viaOutboundProxy` — one global boolean for every non-bypassed
    host.
-2. `forwardProxy.bypassHosts[].viaProxy` — a per-entry flag, but reachable only
+2. `ingressProxy.bypassHosts[].viaProxy` — a per-entry flag, but reachable only
    for hosts that were ALSO excluded from interception. An intercepted (MITM'd)
    host could not be given its own egress at all: `transitProxyFor(host, port,
    force)` received `force === undefined` on every MITM leg and followed the
-   global flag.
+   global flag. (That helper is gone; today's equivalent is `resolveDialEgress`.)
 3. `proxy.includes` / `proxy.excludes` — provider/model-scoped lists that the
-   forward proxy reached into with `{ model: host }`, i.e. a hostname smuggled
+   ingress proxy reached into with `{ model: host }`, i.e. a hostname smuggled
    through a provider-model matcher. Any `includes` evaluation therefore
    silently forced transit traffic to DIRECT — until Revision 4 replaced the
    whole mechanism with host-scoped rows.
@@ -80,6 +80,31 @@ Deliberately OUTSIDE the ladder:
 - **`reject` is an admission verdict, not a leg.** Permission to read a host is
   never permission to reach it, so no claim opinion un-blocks a reject row.
 - **loopback** stays `direct` + blind tunnel (cycle safety).
+- **`proxy.enabled` is the operator's last gate, and the ladder cannot open it.**
+  A ladder answer of `proxy` names a leg, not an exit: it resolves through the
+  SAME outbound endpoint as a table row (`egressEndpointUrl()`), so a machine with
+  no outbound proxy configured has nowhere to send it. That case is a REFUSAL,
+  never a fallback (amended 2026-11-30):
+
+  - `resolveDialEgress(host)` is the ONE place that compares "the route says proxy"
+    against "an endpoint exists", and it answers `blocked` when they disagree.
+    Every dialing leg (h1 direct/proxied, h2 sessions, blind tunnels, the
+    client-gateway relay) refuses with `EGRESS_UNAVAILABLE_MESSAGE` — 502,
+    naming the fix. Before this, each leg asked the two questions separately and
+    silently answered DIRECT, which sent a host the operator had declared
+    must-be-proxied out over the machine's own address with no log, no ledger
+    row and no console warning.
+  - `claim-proxy-without-proxy` reports the condition at the source
+    (rules lint → console banner + boot warning), because a claim is not a table
+    row and the row-level `proxy-rule-without-proxy` can never see it.
+  - SETTING the plugin's switch to `proxy` while no outbound proxy is
+    configured is REJECTED at the console route, before anything is written. The
+    switch is the operator's own declaration, so the contradictory save is the
+    moment to tell them — not the first broken request. Only a TRANSITION is
+    refused: a config already on disk (a hand edit, an older install, a proxy
+    that was on when it was saved) stays editable, and still refuses at dial
+    time, because refusing to start would cost the whole gateway for one bad
+    field.
 - **`ingress` never follows the ladder.** A specific row's `ingress` is still
   read verbatim — the claim owns the LEG, never the operator's right to blind a
   host — and the console prints the per-host `tunnel` so a `passthrough` row
@@ -88,7 +113,7 @@ Deliberately OUTSIDE the ladder:
 What keeps the ladder from becoming a second configuration plane:
 
 - **It names a LEG, never an address.** `proxy` resolves through
-  `outboundProxyUrl()` exactly like any `proxy` row (§4) — the operator's
+  `egressEndpointUrl()` exactly like any `proxy` row (§4) — the operator's
   `proxy.enabled` + `proxy.url` / mihomo endpoint. A package cannot point the
   machine's traffic anywhere it chose.
 - **Its reach is exactly the claim set.** The lookup is an exact lowercase host
@@ -103,17 +128,28 @@ What keeps the ladder from becoming a second configuration plane:
   every explicit-`egress` row whose value the claim overrides (`reject` rows and
   the catch-all are exempt — there is no leg to shadow, and `*` still routes
   every host nothing claims).
+- **The same switch reaches model-service packages (amended 2026-12).** A
+  package that owns no host still owns the leg its own wire dials, and a plugin
+  that spawns a vendor daemon cannot be steered by `proxy.includes` at all — the
+  child holds the socket. Core therefore injects the identical
+  `egress: inherit | proxy | direct` row into every package with an ownable
+  claim (a concrete host, or a model-service with at least one wire), and the
+  package hands the value back through the one egress seam
+  (`host.fetch` / `host.egressProxyFor`'s optional `egress`; ADR-0022 owns the
+  resolver ladder). The ladder's precedence is unchanged and so is its meaning:
+  `inherit` is "no opinion", `proxy` names the operator's endpoint, `direct`
+  needs none, and loopback stays direct in every state.
 
 Two consequences are load-bearing for the one-truth property of the resolver:
 
 - `resolveHost` stays pure: the caller injects `ResolveOptions.claimEgress`, a
   CALLBACK rather than a snapshot, because the tier that answers may be the
   plugin's code running for THIS request. The console's dry-run preview injects
-  the same callback (`/api/admin/forward-proxy/rules/resolve`), and
+  the same callback (`/api/admin/proxy/ingress/rules/resolve`), and
   `RuleDecision.egressClaim: 'operator' | 'code' | 'manifest'` records which
   tier decided — including when the row happens to name the same leg, because
   "the claim owns this exit" is the truth either way.
-- `transitEgressFor` keeps "an empty table means the historical `direct`" ONLY
+- `isProxyRouted` keeps "an empty table means the historical `direct`" ONLY
   where the table is what decided. A claim's leg is not a table row, so an empty
   table must not swallow it — otherwise the relay goes direct while every
   preview of the same host reads `proxy`, the same preview/reality split from
@@ -146,11 +182,11 @@ and the collateral damage is not theoretical —
   `connect (mitm setup failed, blind tunnel fallback)`.
 
 The premise is now inverted. **A host is decrypted when something DECLARES it,
-not because nothing forbade it.** `ForwardProxyConfig.intercept` names the two
+not because nothing forbade it.** `IngressProxyConfig.intercept` names the two
 postures:
 
 ```yaml
-forwardProxy:
+ingressProxy:
   intercept: claims   # default
   rules:
     - { match: "*", ingress: passthrough, egress: proxy }
@@ -190,7 +226,7 @@ Consequences of that order, stated plainly because each one is a decision:
 
 ### Why the claim set is not a second table
 
-The rejected design is `forwardProxy.decryptRules: [...]` — an operator list of
+The rejected design is `ingressProxy.decryptRules: [...]` — an operator list of
 "decrypt these". It is the wrong shape for three reasons:
 
 - **The entries are derived, not chosen.** `listGatewayHosts()` is a projection
@@ -220,7 +256,7 @@ An install that predates this revision carries `{ match: '*', ingress:
 intercept, egress: proxy }`. Under the new posture that row decrypts nothing
 extra, so the safe direction is already in force — but the file now says
 something it does not do. The console reports `catch-all-intercepts` and offers
-`POST /api/admin/forward-proxy/tighten`, which rewrites the catch-all to
+`POST /api/admin/proxy/ingress/tighten`, which rewrites the catch-all to
 `ingress: passthrough` (keeping its `egress`), sets `intercept: claims` and goes
 through the normal config save (hot-applied, no restart). Nothing rewrites the
 operator's file on boot; the button IS the consent.
@@ -242,7 +278,7 @@ The row shape is now two SINGLE-AXIS fields — the console's per-row controls a
 the YAML rows are word-for-word the same vocabulary:
 
 ```yaml
-forwardProxy:
+ingressProxy:
   rules:
     - { match: "ads.example.com",  ingress: reject,      egress: direct }
     - { match: "*.pinned.example", ingress: passthrough, egress: proxy }
@@ -279,7 +315,7 @@ What happens instead, in ONE place each:
 - a row without `ingress` + `egress` is an **invalid row** — position-preserving,
   reported by `lintRules` (`invalid-rule`), never reinterpreted;
 - a section key the schema does not declare is **dropped** in
-  `resolveForwardProxyConfig` (never folded, never re-persisted on the next
+  `resolveIngressProxyConfig` (never folded, never re-persisted on the next
   console save). An upgrading install therefore starts from the shipped default
   table and writes the rows it wants, in the one spelling that exists.
 
@@ -294,7 +330,7 @@ interception), and sat on a different axis than the three `action` values. The
 five possible outcomes are a closed set, so the vocabulary now IS the matrix:
 
 ```yaml
-forwardProxy:
+ingressProxy:
   rules:
     - { match: "ads.example.com", action: reject }
     - { match: "*.pinned.example", action: proxy-passthrough }
@@ -329,7 +365,7 @@ The examples in this section keep their historical spelling so the two Revisions
 read as history; today's rows are the `{ ingress, egress }` pair shown there.
 
 ```yaml
-forwardProxy:
+ingressProxy:
   rules:
     - { match: "ads.example.com", action: reject }
     - { match: "*.pinned.example", action: proxy-passthrough }
@@ -376,7 +412,7 @@ spelling: `egressRules` / `decryptRules` are dropped on load.
 
 - **Loopback is always `direct` + blind-tunneled.** `isLoopbackHost` is consulted
   before the table: proxying or intercepting a loopback target risks a cycle
-  (forward-proxy → outbound proxy → forward-proxy) and breaks local dev. A
+  (ingress-proxy → outbound proxy → forward-proxy) and breaks local dev. A
   loopback `reject` is unspellable — deliberate. Loopback always resolves to
   `ingress: passthrough` + `egress: direct`, no matter what the table says.
 - **An unmatched host is `direct` + intercepted.** A `reject` fallback would turn
@@ -415,7 +451,7 @@ Admission and interception both read the CONNECT authority, never a guess:
 
 ### 4. `action: proxy` is host-scoped and final
 
-The `action` resolves the proxy URL through `outboundProxyUrl()` —
+The `action` resolves the proxy URL through `egressEndpointUrl()` —
 `proxy.enabled` plus the effective outbound endpoint (ADR-0022): `proxy.url`
 in `manual` mode, `http://127.0.0.1:<mixedPort>` when `proxy.mode` is
 `mihomo`. It deliberately does **not** consult
@@ -423,10 +459,10 @@ in `manual` mode, `http://127.0.0.1:<mixedPort>` when `proxy.mode` is
 and letting a provider-scoped list downgrade a host-scoped decision to direct is
 exactly the silent lie this table exists to remove.
 
-`proxy` while `proxy.enabled !== true` resolves to DIRECT (that is what
-`resolveProxyUrl` does with no enabled proxy). Because the table would otherwise
-display a lie, that combination is surfaced twice: a boot warning and a console
-banner.
+`proxy` while `proxy.enabled !== true` is a REFUSAL, not a fallback (amended
+2026-11-30): `resolveDialEgress` answers `blocked` and every dialing leg answers
+502 with `EGRESS_UNAVAILABLE_MESSAGE`. Because the table would otherwise display
+a lie, that combination is surfaced twice: a boot warning and a console banner.
 
 ### 5. Scope: traffic this gateway handles for a client
 
@@ -439,7 +475,39 @@ calls keep their provider/model-scoped `proxy:` policy (`providers/*`,
 `systemone/native`, catalog sync via `proxiedFetch`) — a `reject` rule can never
 silence inference, and the two vocabularies never collide.
 
-Consequence of the placement: the table lives under `forwardProxy.` and therefore
+**Both axes now ENFORCE a demanded proxy the same way (amended 2026-12).** The
+host axle has always answered `blocked` → 502/refuse when a row asked for the
+proxy and no usable endpoint exists. The provider axle used to collapse the same
+case (`no-endpoint`) into a plain direct `fetch` — a silent leak of the
+operator's real address on traffic they explicitly included. `proxiedFetch` now
+throws `OUTBOUND_REFUSED_MESSAGE` (502) for `no-endpoint`, including when
+`proxy.enabled` is off while an include still names the caller; `disabled` with
+no matching include stays an honest direct dial. A `forwardPlainViaProxy` whose
+endpoint cannot be parsed also answers 502 instead of dialing direct. The rule
+is one sentence on both axes: **a demand for the proxy never degrades to
+direct** — the failure is loud, the operator's address is never exposed.
+
+A refusal is a GATEWAY-CONFIG verdict, not an upstream fact, and the whole
+observation chain has to say so or the operator debugs the wrong thing
+(amended 2026-12):
+
+- **It never cools a healthy model.** `OutboundEgressRefusedError` carries
+  `status: 502`, so without its own branch `ErrorClassifier` would classify it as
+  a counted gateway failure and a mistyped `proxy.url` would trip the breaker on
+  a provider that was fine. It is recognized by CLASS (`code ===
+  'outbound_egress_refused'`, never by message wording), answers
+  `shouldTripBreaker: false` / `isInPlaceRetriable: false` (the verdict comes from
+  config, so a retry cannot change it) and keeps `isRetriable: true` — an include
+  is provider/model-scoped, so failover to a sibling is legitimate.
+- **The probe reports the REFUSAL, not a dead host.** `ProbeResult.egress` is the
+  leg that was dialed, and a refusal dialed nothing: `no-endpoint` resolves to
+  `direct` in the verdict, so reading `egress` alone would claim a direct dial
+  that never happened. `egressRefused: true` rides beside it and the hint code is
+  `egressRefused` — a configuration sentence ("outbound proxy not configured")
+  instead of `unreachable`, which would send the operator to check DNS and
+  firewall while the fix is on the proxy page.
+
+Consequence of the placement: the table lives under `ingressProxy.` and therefore
 governs forward-proxy/relay traffic. Host-based egress for the gateway's own
 infrastructure calls is explicitly out of scope; covering those would require
 promoting the table to a top-level `egress:` section and retiring
@@ -450,7 +518,7 @@ promoting the table to a top-level `egress:` section and retiring
 Superseded by Revision 3. The pre-ADR-0018 keys (`viaOutboundProxy`,
 `bypassHosts`, `mitmHosts`, plus the intermediate `egressRules` /
 `decryptRules`) are not part of the schema and are dropped by
-`resolveForwardProxyConfig`; nothing is folded and nothing is warned about per
+`resolveIngressProxyConfig`; nothing is folded and nothing is warned about per
 key, because a tombstone that keeps reading a dead surface is not a migration,
 it is a second implementation.
 
@@ -471,10 +539,17 @@ blind-tunnel everything, exit through the outbound proxy, and decrypt only what 
 gateway plugin claims. The listener is the master gate, so the seed routes
 nothing until the operator turns the proxy on. `reject` is never seeded.
 
+One retired key is the deliberate EXCEPTION to "never warned about" (ADR-0008
+§3, amended 2026-12): `ingressProxy.requireCredential`, whose removal is a v9→v10
+config step that strips it and emits a one-shot warning. Its absence is not a
+shrink of an unused surface — it turned a credential-gated listener into one that
+authenticates nobody — so the operator must learn it rather than discover it. The
+v10 layout adds no disk path (the key is removed, not replaced).
+
 ### 7. The console is part of the contract
 
 An ordered table is only readable if you can ask it a question, so
-`POST /api/admin/forward-proxy/rules/resolve` returns, for the UNSAVED table:
+`POST /api/admin/proxy/ingress/rules/resolve` returns, for the UNSAVED table:
 
 - `warnings` — lint codes (`invalid-rule`, `unreachable-rule`, `no-catch-all`,
   `catch-all-intercepts`, `proxy-rule-without-proxy`) carrying the index of the
@@ -496,7 +571,7 @@ The console speaks the row's OWN two fields and nothing else: one dropdown for
 `ingress` (Intercept / Passthrough / Reject), one toggle for `egress`
 (direct / proxy), and the probe renders its answer with the same two labels —
 so "UI vocabulary" is not a separate vocabulary, it is the schema. The mirror is
-parity-checked by `forward-proxy-console-vocabulary-parity.test.ts` against the
+parity-checked by `ingress-proxy-console-vocabulary-parity.test.ts` against the
 backend's runtime value lists (`RULE_INGRESSES`, `RULE_EGRESSES`,
 `RULE_WARNING_CODES`), and a lint code the console has no sentence for is a
 typecheck failure, not a fall-through to the wrong sentence.
@@ -516,7 +591,7 @@ fixes an old inconsistency — `bypassHosts` used to be written into the OS
 bypass list even when its egress was "via proxy".
 
 > **Amendment — the OS proxy has TWO OCR targets, one owner.** `system-proxy.ts`
-> can now point the OS at either the inbound forward proxy (`owner: 'forward'`,
+> can now point the OS at either the inbound ingress proxy (`owner: 'forward'`,
 > the default and the historical behaviour) or the Clash core's mixed port
 > (`owner: 'clash'`). Both targets are assigned from ONE dedicated System Proxy
 > page in the Proxy group: that page is the only surface that enables or
@@ -525,7 +600,7 @@ bypass list even when its egress was "via proxy".
 > surface — the inbound card (and its setup wizard), the Clash
 > panel, the outbound page — keeps status, bypass / env copy and the restore
 > action, each linking to the System Proxy page
-> (`/proxy-system?target=forward|clash`).
+> (`/proxy/system?target=forward|clash`).
 > The snapshot slot stays SINGLE and always holds the PRE-OCR state: the
 > first enable records it, re-enabling the same endpoint only refreshes, and
 > switching endpoints rewrites the OS pointer plus the snapshot's `owner`
@@ -550,7 +625,7 @@ bypass list even when its egress was "via proxy".
   or rejected independently of every other host.
 - Refusal becomes expressible, and observable in the ledger.
 - `h2-forward` and the h1 forwarder can no longer disagree about egress (both
-  call `transitEgressFor`).
+  call `resolveDialEgress`).
 - The page's three-part egress UI (global switch + per-row checkbox + a
   provider-scoped list reached through a hostname) and its separate MITM
   allow-list collapse into one rule card.
@@ -562,7 +637,7 @@ bypass list even when its egress was "via proxy".
   request (the claim set is read live, never cached).
 - A config that sets `proxy.includes` and expects it to gate transit traffic now
   sees the rule table win. That is the intended correction, and it is why `proxy`
-  resolves through `outboundProxyUrl()`.
+  resolves through `egressEndpointUrl()`.
 
 ## Non-goals
 

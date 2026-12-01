@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { DEFAULT_GATEWAY_PORT } from '../../src/config/defaults.js';
-import { PAC_PATH, pacUrlFor } from '../../src/proxy/mihomo-pac.js';
+import { PAC_PATH, pacUrlFor } from '../../src/egress-proxy/mihomo-pac.js';
 
 describe('pacUrlFor', () => {
   test('uses the request Host verbatim', () => {

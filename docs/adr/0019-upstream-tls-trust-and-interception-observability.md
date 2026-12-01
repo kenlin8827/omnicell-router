@@ -2,16 +2,16 @@
 
 Date: 2026-12
 Status: Accepted
-Governs: `backend/src/forward-proxy/upstream-tls.ts` (the resolver),
-`backend/src/forward-proxy/egress.ts` (`describeUpstreamFailure`),
-`backend/src/forward-proxy/server.ts` (the origin legs and the terminator
-lifecycle), `backend/src/forward-proxy/h2-forward.ts` (the h2 leg + session
+Governs: `backend/src/ingress-proxy/upstream-tls.ts` (the resolver),
+`backend/src/ingress-proxy/egress.ts` (`describeUpstreamFailure`),
+`backend/src/ingress-proxy/server.ts` (the origin legs and the terminator
+lifecycle), `backend/src/ingress-proxy/h2-forward.ts` (the h2 leg + session
 pool), `backend/src/config/index.ts` (`normalizeUpstreamTlsConfig`),
-`backend/src/config/types.ts` (`ForwardProxyConfig.upstreamTls`).
+`backend/src/config/types.ts` (`IngressProxyConfig.upstreamTls`).
 
 ## Context
 
-The forward proxy is a MITM: it terminates the client's TLS and then originates
+The ingress proxy is a MITM: it terminates the client's TLS and then originates
 its OWN TLS to the origin. Two consequences were unhandled.
 
 1. **The origin leg is the proxy's own trust decision.** A MITM must validate
@@ -29,10 +29,10 @@ its OWN TLS to the origin. Two consequences were unhandled.
 
 ## Decision
 
-### 1. `forwardProxy.upstreamTls` is the trust surface
+### 1. `ingressProxy.upstreamTls` is the trust surface
 
 ```yaml
-forwardProxy:
+ingressProxy:
   upstreamTls:
     caFile: /etc/corp/root-ca.pem   # appended to the system store
     insecure: false                 # escape hatch, default false
@@ -58,7 +58,7 @@ the Upgrade relay). It returns `{ status, message, note }`:
 
 - TLS trust codes (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `CERT_HAS_EXPIRED`,
   `ERR_TLS_CERT_ALTNAME_INVALID`, …) → 502 that NAMES the trust failure and
-  points at `forwardProxy.upstreamTls.caFile`;
+  points at `ingressProxy.upstreamTls.caFile`;
 - DNS codes → 502 that says the host could not be resolved;
 - everything else → 502 carrying the code;
 - the proxy's own hang guard → 504.
@@ -110,7 +110,7 @@ exact — an immediate `end()` truncated the response).
   ledger.
 - A pinned client is visible instead of mysterious.
 - Terminator eviction can no longer degrade interception silently.
-- `ForwardProxyDeps.upstreamTls` (the test seam) is now MERGED over the live
+- `IngressProxyDeps.upstreamTls` (the test seam) is now MERGED over the live
   options field by field, so a test can inject a `lookup` while the real
   `caFile` / `insecure` resolution still runs.
 

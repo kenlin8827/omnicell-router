@@ -62,7 +62,7 @@ import {
   sessionIdSourceOf,
   sessionTitleOf,
   type SessionRow,
-  boundCredentialLabelOf,
+  boundCredentialOf,
 } from './session/session-row.js';
 import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
@@ -1494,11 +1494,11 @@ export function createServer(
         idSource: sessionIdSourceOf(sessTraces, s.origin?.lookupType) ?? null,
         ...traceTracker.getSessionAggregates(s.id),
       };
-      const boundCredentialLabel = boundCredentialLabelOf(
+      const bound = boundCredentialOf(
         registry.getCredentialChain(row.currentProvider ?? ''),
         row.boundKeyHashPrefix
       );
-      return boundCredentialLabel ? { ...row, boundCredentialLabel } : row;
+      return { ...row, ...(bound.label ? { boundCredentialLabel: bound.label } : {}), ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}) };
     });
     const liveIds = new Set(live.map(s => s.id));
     const reconstructed = traceTracker
@@ -1576,7 +1576,7 @@ export function createServer(
     const execution = currentModelOf(traces);
     // Same display identity join as the list rows: match the bound prefix
     // against the serving provider's live chain.
-    const boundCredentialLabel = boundCredentialLabelOf(
+    const bound = boundCredentialOf(
       orchestrator.getRegistry().getCredentialChain(execution.currentProvider ?? ''),
       session.boundKeyHashPrefix
     );
@@ -1593,7 +1593,8 @@ export function createServer(
       // the fallback) so list and detail cannot disagree.
       firstUserMessage: session.firstUserMessage ?? sessionTitleOf(traces),
       ...execution,
-      ...(boundCredentialLabel ? { boundCredentialLabel } : {}),
+      ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+      ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
       traceCount: traces.length,
       recentTraces: traces.slice(-5),
     };

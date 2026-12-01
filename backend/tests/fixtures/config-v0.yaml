@@ -13,7 +13,7 @@ apiKeys:
     key: sk-ocr-key-1
 rateLimit:
   inboundGraceMs: 1200
-forwardProxy:
+ingressProxy:
   enabled: true
   port: 4555
   unresolvedModel:

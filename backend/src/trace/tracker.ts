@@ -233,9 +233,11 @@ export interface ExecutionTrace {
     outputTokens: number;
     cachedTokens: number;
     /**
-     * Actual USD cost of this request, computed at request time with the
-     * catalog pricing that was current then. The only cost figure stored —
-     * derived comparisons (baseline/savings) are intentionally not recorded.
+     * Actual USD cost of this request, booked at request time: the
+     * vendor-reported committed cost when the wire reports one (plugin wires
+     * whose upstream bills itself, e.g. qoder credits), otherwise the catalog
+     * pricing that was current then. The only cost figure stored — derived
+     * comparisons (baseline/savings) are intentionally not recorded.
      *
      * Absent when the serving model had NO known price: an unpriced model must
      * stay unpriceable all the way to the console, because writing 0 here would

@@ -2,11 +2,11 @@
 
 日期：2026-12
 状态：已接受
-治理对象：`backend/src/forward-proxy/server.ts`（MITM 各腿、隧道、`Upgrade:`
-中继）、`backend/src/forward-proxy/relay.ts`（`splice` 及其 tap）、
-`backend/src/forward-proxy/ws-frames.ts`（帧观测器）、
-`backend/src/forward-proxy/access-log.ts`（`recordProxyTunnel`）、
-`backend/src/forward-proxy/sni.ts`（`peekClientHello`）。
+治理对象：`backend/src/ingress-proxy/server.ts`（MITM 各腿、隧道、`Upgrade:`
+中继）、`backend/src/ingress-proxy/relay.ts`（`splice` 及其 tap）、
+`backend/src/ingress-proxy/ws-frames.ts`（帧观测器）、
+`backend/src/ingress-proxy/access-log.ts`（`recordProxyTunnel`）、
+`backend/src/ingress-proxy/sni.ts`（`peekClientHello`）。
 
 ## 背景
 

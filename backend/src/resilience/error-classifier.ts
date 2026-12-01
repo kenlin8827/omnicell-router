@@ -315,6 +315,37 @@ export class ErrorClassifier {
     }
 
     // -------------------------------------------------------------
+    // 3b. GATEWAY-SIDE EGRESS REFUSAL (provider demanded the proxy, none usable)
+    // Not an upstream fact at all: no socket was opened, the operator's
+    // `proxy.includes` matched this provider and the machine has no endpoint to
+    // dial. Counting it would cool a HEALTHY model — and every credential on it —
+    // because someone mistyped `proxy.url`; retrying in place is pointless too
+    // (the verdict is resolved from config, not from the exchange). Failover to
+    // another candidate stays allowed: the include is provider/model-scoped, so a
+    // sibling may legitimately go direct or use a different leg.
+    //
+    // Recognized by CLASS, not by wording: `OutboundEgressRefusedError` is
+    // constructed by the provider axle itself, so a message edit can never turn
+    // this into a counted upstream failure (or a silent reclassification).
+    // -------------------------------------------------------------
+    const egressRefusal =
+      error?.code === 'outbound_egress_refused' ||
+      /Outbound proxy: this provider is routed through the proxy/i.test(rawMessage);
+    if (egressRefusal) {
+      return {
+        category: 'CLIENT_ERROR',
+        networkCause: 'HARD_FAILURE',
+        statusCode: 502,
+        isRetriable: true,
+        isInPlaceRetriable: false,
+        shouldTripBreaker: false,
+        hardTrip: false,
+        reason: `Outbound egress refused (gateway config, not upstream): ${rawMessage.slice(0, 200)}`,
+        rawError: error,
+      };
+    }
+
+    // -------------------------------------------------------------
     // 4. CLIENT_ERROR (request-fault 4xx — never penalizes upstream health!)
     // The STATUS is the signal, no wording allowlist: 400 bad params, 415
     // unsupported media type, 413 payload too large, 422 unprocessable

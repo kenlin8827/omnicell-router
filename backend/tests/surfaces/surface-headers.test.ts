@@ -26,7 +26,7 @@ import { serve } from 'bun';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig } from '../../src/config/index.js';
 import { createServer } from '../../src/server.js';
-import { createProxyInterceptor } from '../../src/forward-proxy/interceptor.js';
+import { createProxyInterceptor } from '../../src/ingress-proxy/interceptor.js';
 import { responseIR } from '../helpers/ir.js';
 
 let soChatProviders: any[] = [];

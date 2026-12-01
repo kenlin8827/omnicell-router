@@ -11,7 +11,7 @@ import { REQUEST_BODY_IDLE_TIMEOUT_MS } from '../config/defaults.js';
 import { createClientLegWatchdog, writeWithBackpressure, type ClientLegWatchdog } from './transport-backpressure.js';
 
 /**
- * Raw node:http transport (the MITM forward-proxy leg) — the second
+ * Raw node:http transport (the MITM ingress-proxy leg) — the second
  * implementation of the frozen TransportContext terminal-send discipline
  * (contract §1.5). The interceptor reads the body, hands this transport to
  * dispatchSurface, and the SAME chat pipelines then run byte-comparable on
@@ -157,7 +157,7 @@ function logWriteError(err: unknown, message: string): void {
   // R-3: loud-not-silent. Bun's socket layer can surface write errors as
   // 'ERR_STREAM_DESTROYED'-style throws on dead peers; they must reach the
   // operator log, never an empty catch.
-  console.error(`[forward-proxy] ${message}`, err);
+  console.error(`[ingress-proxy] ${message}`, err);
 }
 
 /**

@@ -117,7 +117,7 @@ describe('gateway claim ordering (ADR-0026)', () => {
 describe('built-in model gateway row', () => {
   const orchestrator = {
     process: async () => {
-      throw new Error('dispatch is exercised in forward-proxy.test.ts');
+      throw new Error('dispatch is exercised in ingress-proxy.test.ts');
     },
   } as unknown as PipelineOrchestrator;
 

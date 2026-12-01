@@ -18,7 +18,7 @@ import type { ExecutionResult } from '../types/router.js';
  *               makeModelAccessGuard(registry)(req, reply, model); a denial
  *               has ALREADY been written as a 403 by the guard, callers only
  *               check the boolean and must NOT send another response.
- * - 'exempt'  — POLICY EXEMPTION (MITM forward-proxy leg): the tunnel peer is
+ * - 'exempt'  — POLICY EXEMPTION (MITM ingress-proxy leg): the tunnel peer is
  *               authenticated by the CONNECT/TLS layer, not an API key, so
  *               every model passes and the capture's inbound request headers
  *               carry no key identity. `keyName`/`policy` pin the empty view
@@ -88,7 +88,7 @@ export interface TransportContext {
   endSse(): void;
   /**
    * Client-abort detection. Bun never fires req 'res''close'/'aborted'
-   * reliably after the body is read (forward-proxy.test.ts:360 documents the
+   * reliably after the body is read (ingress-proxy.test.ts:360 documents the
    * verified runtime behavior) — adapters combine their own close-flag with
    * the socket's destroyed state; the pipeline uses this only as a fallback
    * signal, the terminal send itself is what finalizes capture.
@@ -213,7 +213,7 @@ export interface ChatSurface {
  * conversion call, per the model's resolved wire — ADR-0008 §7;
  * no purpose tag — unambiguous within its own turn). FinOps/trace stay
  * excluded; the default-off path is
- * pinned zero-event by forward-proxy-systemone.test.ts.
+ * pinned zero-event by ingress-proxy-systemone.test.ts.
  */
 export interface DecisionSurface {
   readonly wire: 'systemone';

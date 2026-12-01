@@ -12,7 +12,7 @@ import {
   listProxyAccessEvents,
   setProxyAccessLogPersistDir,
   setProxyAccessLogSettingsReader,
-} from '../../src/forward-proxy/access-log.js';
+} from '../../src/ingress-proxy/access-log.js';
 
 /**
  * Generic plugin-traffic console routes (ADR-0017, Wireshark dissector model).
@@ -157,13 +157,13 @@ describe('live-scope clear (traffic-live-clear)', () => {
   const day = (): string => new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const tsOf = (iso: string): number => Date.parse(iso);
   const liveRows = async (): Promise<Record<string, unknown>[]> => {
-    const res = await app.inject({ method: 'GET', url: '/api/admin/proxy-log?scope=live' });
+    const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log?scope=live' });
     return (res.json() as { rows: { source: string; ex: Record<string, unknown> }[] }).rows
       .filter((r) => r.source === DECODER)
       .map((r) => r.ex);
   };
   const historyRows = async (): Promise<Record<string, unknown>[]> => {
-    const res = await app.inject({ method: 'GET', url: '/api/admin/proxy-log?scope=history&kind=http&page=1&limit=50' });
+    const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log?scope=history&kind=http&page=1&limit=50' });
     return (res.json() as { rows: { source: string; ex: Record<string, unknown> }[] }).rows
       .filter((r) => r.source === DECODER)
       .map((r) => r.ex);
@@ -238,7 +238,7 @@ describe('live-scope clear (traffic-live-clear)', () => {
     });
     expect((res.json() as { hidden: { proxy: number } }).hidden.proxy).toBe(1);
 
-    const live = await app.inject({ method: 'GET', url: '/api/admin/proxy-log?scope=live' });
+    const live = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log?scope=live' });
     const ids = (live.json() as { rows: { source: string; ev: { id: string } }[] }).rows
       .filter((r) => r.source === 'proxy')
       .map((r) => r.ev.id);
@@ -247,7 +247,7 @@ describe('live-scope clear (traffic-live-clear)', () => {
     // The live action is ring-only: the persisted scope still owns the row, and
     // the history read ignores the live tombstone.
     expect(persisted()).toContain(row.id);
-    const hist = await app.inject({ method: 'GET', url: '/api/admin/proxy-log?scope=history&kind=http&page=1&limit=50' });
+    const hist = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log?scope=history&kind=http&page=1&limit=50' });
     const histIds = (hist.json() as { rows: { source: string; ev: { id: string } }[] }).rows
       .filter((r) => r.source === 'proxy')
       .map((r) => r.ev.id);
@@ -259,7 +259,7 @@ describe('live-scope clear (traffic-live-clear)', () => {
 
 });
 
-describe('history clear (proxy-log/history/delete)', () => {
+describe('history clear (proxy/ingress/log/history/delete)', () => {
   const day = (): string => new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
   it('deletes plugin rows under the default http kind filter', async () => {
@@ -270,12 +270,12 @@ describe('history clear (proxy-log/history/delete)', () => {
     ]);
 
     // The history read shows plugin rows as HTTP; the delete must match them.
-    const hist = await app.inject({ method: 'GET', url: '/api/admin/proxy-log?scope=history&kind=http&page=1&limit=50' });
+    const hist = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log?scope=history&kind=http&page=1&limit=50' });
     expect((hist.json() as { total: number }).total).toBe(1);
 
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/proxy-log/history/delete',
+      url: '/api/admin/proxy/ingress/log/history/delete',
       payload: { kind: 'http' },
     });
     expect((res.json() as { deleted: { plugins: Record<string, number> } }).deleted.plugins[DECODER]).toBe(1);
@@ -290,7 +290,7 @@ describe('history clear (proxy-log/history/delete)', () => {
     ]);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/proxy-log/history/delete',
+      url: '/api/admin/proxy/ingress/log/history/delete',
       payload: { kind: 'connect' },
     });
     expect((res.json() as { deleted: { plugins: Record<string, number> } }).deleted.plugins[DECODER]).toBeUndefined();

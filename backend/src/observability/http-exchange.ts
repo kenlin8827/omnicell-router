@@ -384,7 +384,7 @@ export function markClientResponseStreamStart(ctx: ClientExchangeContext): void 
  */
 /**
  * Minimal transport surface needed to record the request line + headers.
- * `FastifyRequest` satisfies it structurally; the MITM forward-proxy
+ * `FastifyRequest` satisfies it structurally; the MITM ingress-proxy
  * interceptor passes an `http.IncomingMessage`-shaped object (its
  * `req.headers` carries the ORIGINAL target host — see `interceptor.ts`).
  */
@@ -394,7 +394,7 @@ export type CaptureClientRequest = {
   headers: Record<string, string | string[] | undefined>;
   /**
    * Origin scheme of the ORIGINAL client request. Only the MITM
-   * forward-proxy leg sets it (`https` — that path exists solely for
+   * ingress-proxy leg sets it (`https` — that path exists solely for
    * TLS-decrypted traffic); when present, `emitClientRequest` renders the
    * client request line in ABSOLUTE form (`POST https://host/path HTTP/1.1`)
    * using the `host` header, so the archive shows which authority the

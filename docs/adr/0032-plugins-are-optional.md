@@ -47,7 +47,7 @@ The Plugins page remains the one place a package is added (`POST /plugins/instal
 
 ## Consequences
 
-- A fresh desktop install has ZERO plugins. The integrations that used to arrive on first boot — `opencode-gateway` (proxy mode), `cursor-gateway`, `qoder-gateway`, `jetbrains-gateway` (forward-proxy client hooks) and `qoder-models` / `workbuddy-models` (model services) — are absent until installed. The affected Client Hub rows and provider types are simply not offered.
+- A fresh desktop install has ZERO plugins. The integrations that used to arrive on first boot — `opencode-gateway` (proxy mode), `cursor-gateway`, `qoder-gateway`, `jetbrains-gateway` (ingress-proxy client hooks) and `qoder-models` / `workbuddy-models` (model services) — are absent until installed. The affected Client Hub rows and provider types are simply not offered.
 - Releases stop fixing plugins, and plugins stop forcing releases. A package's version is the operator's to choose, and a plugin upgrade never needs an app upgrade.
 - Nothing is app-owned by accident: `bundled/` is empty on a normal install, so the upload route cannot be blocked by a package nobody asked for.
 - The `ocr-*` id reservation is now purely a namespace guard (core vocabulary vs. operator packages), not a statement that such a package exists.

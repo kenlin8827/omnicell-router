@@ -1,0 +1,151 @@
+/**
+ * The capability half of a client gateway's catalog (ADR-0017 `catalog()`).
+ *
+ * A vendor client draws its context budget and its thinking-level control
+ * from what the gateway advertises; the ids alone forced every gateway to
+ * invent both. These tests pin the projection: a concrete id reports the
+ * registration's OWN resolved ladder (so an always-think model never offers
+ * `none`, ADR-0035) and the catalog's real limits, a virtual ref reports the
+ * member-set envelope plus the permissive ladder, and an id with no facts is
+ * absent rather than defaulted.
+ */
+import { describe, expect, it } from 'bun:test';
+import { GatewayCatalogProjection } from '../../src/surfaces/gateway-catalog.js';
+import type { ProviderRegistry } from '../../src/providers/registry.js';
+import type { CatalogProviderRecord } from '../../src/opencode/catalog/types.js';
+import type { ModelRegistration } from '../../src/config/types.js';
+
+function model(over: Partial<ModelRegistration>): ModelRegistration {
+  return {
+    id: over.id ?? 'p/m',
+    provider: over.provider ?? 'p',
+    upstreamModel: over.upstreamModel ?? 'm',
+    ...over,
+  } as ModelRegistration;
+}
+
+const catalog: CatalogProviderRecord[] = [
+  {
+    id: 'p',
+    custom: false,
+    connected: true,
+    sources: ['config'],
+    models: [
+      { id: 'm', source: 'config', limit: { context: 1_000_000, output: 131_072 }, modalities: { input: ['text', 'image'], output: ['text'] } },
+      { id: 'text-only', source: 'config', limit: { context: 200_000 } },
+    ],
+  },
+];
+
+function registry(models: ModelRegistration[], combos: unknown[] = []) {
+  return {
+    getAllModels: () => models,
+    getVariantExposures: () => [],
+    getCombos: () => combos,
+    getCandidateModelsForTier: (tier: string) =>
+      tier === 'pro' ? models.filter((m) => m.tier === 'pro') : [],
+  } as unknown as ProviderRegistry;
+}
+
+const listCatalog = async () => catalog;
+
+async function settle(projection: GatewayCatalogProjection): Promise<void> {
+  // The seam is synchronous: the first call answers ids-only and kicks a
+  // background build. Give that build a few microtask turns to land.
+  projection.get();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+}
+
+describe('gateway catalog capabilities', () => {
+  it('projects the real context window and vision for a concrete id', async () => {
+    const reg = registry([
+      model({ id: 'p/m', tier: 'pro', supportedReasoningEfforts: ['low', 'high', 'max'] }),
+      model({ id: 'p/text-only', tier: 'pro' }),
+    ]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    const caps = proj.get().capabilities;
+    expect(caps?.['p/m']).toEqual({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 131_072,
+      vision: true,
+      thinking: true,
+      supportedEfforts: ['low', 'high', 'max'],
+    });
+    // No declared ladder and no modalities: no vision, no effort control —
+    // and the context limit still comes from the catalog.
+    expect(caps?.['p/text-only']).toEqual({ contextWindow: 200_000 });
+  });
+
+  it('never offers `none` for an always-think model (ADR-0035)', async () => {
+    const reg = registry([
+      model({ id: 'p/m', tier: 'pro', supportsReasoningEffort: true, reasoningDisableable: false }),
+    ]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.supportedEfforts).not.toContain('none');
+  });
+
+  it('a model the catalog declares non-reasoning is claimed as such, not defaulted to "thinks"', async () => {
+    // The catalog is the authority on the `reasoning` tri-state; workbuddy's
+    // `default-model` is exactly this shape (no ladder, reasoning: absent).
+    const nonReasoningCatalog: CatalogProviderRecord[] = [
+      {
+        id: 'p',
+        custom: false,
+        connected: true,
+        sources: ['config'],
+        models: [
+          { id: 'm', source: 'config', reasoning: false, limit: { context: 176_000 } },
+          { id: 'stated', source: 'config', reasoning: true },
+        ],
+      },
+    ];
+    const reg = registry([model({ id: 'p/m', tier: 'pro' }), model({ id: 'p/stated', tier: 'pro' })]);
+    const proj = new GatewayCatalogProjection(reg, async () => nonReasoningCatalog);
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.thinking).toBe(false);
+    expect(proj.get().capabilities?.['p/m']?.supportedEfforts).toBeUndefined();
+    expect(proj.get().capabilities?.['p/stated']?.thinking).toBe(true);
+  });
+
+  it('a virtual ref reports the member envelope and the permissive ladder', async () => {
+    const reg = registry([model({ id: 'p/m', tier: 'pro' })]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    const caps = proj.get().capabilities;
+    expect(caps?.pro).toMatchObject({ contextWindow: 1_000_000, vision: true, thinking: true });
+    expect(caps?.pro?.supportedEfforts).toContain('max');
+    // An empty tier is absent — no invented envelope.
+    expect(caps?.lite).toBeUndefined();
+  });
+
+  it('the ids-only shape is the pre-projection contract (first call)', () => {
+    const reg = registry([model({ id: 'p/m', tier: 'pro' })]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    const first = proj.get();
+    expect(first.virtualModels).toEqual(['auto', 'lite', 'plus', 'pro', 'ultra']);
+    expect(first.models.map((m) => m.id)).toEqual(['p/m']);
+  });
+
+  it('a model carrying variants publishes them as routable pitch-pinned siblings', async () => {
+    const reg = registry([
+      model({
+        id: 'p/m',
+        tier: 'pro',
+        supportedReasoningEfforts: ['low', 'high'],
+        variants: [
+          { id: 'low', reasoningEffort: 'low' },
+          { id: 'high', reasoningEffort: 'high' },
+        ] as never,
+      }),
+    ]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.variants).toEqual([
+      { id: 'p/m-low', effort: 'low' },
+      { id: 'p/m-high', effort: 'high' },
+    ]);
+  });
+});

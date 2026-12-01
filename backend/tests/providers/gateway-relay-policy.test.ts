@@ -4,9 +4,10 @@ import http from 'node:http';
 import http2 from 'node:http2';
 import net from 'node:net';
 import { buildGatewayHostSdk } from '../../src/plugins/host.js';
-import { setBootRules } from '../../src/forward-proxy/egress.js';
-import { RULE_REJECTED_MESSAGE } from '../../src/forward-proxy/server.js';
-import type { AccessTap } from '../../src/forward-proxy/access-log.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
+import { setBootRules } from '../../src/ingress-proxy/egress.js';
+import { RULE_REJECTED_MESSAGE } from '../../src/ingress-proxy/server.js';
+import type { AccessTap } from '../../src/ingress-proxy/access-log.js';
 import type { PluginManifest } from '../../src/plugins/types.js';
 
 /**
@@ -16,11 +17,11 @@ import type { PluginManifest } from '../../src/plugins/types.js';
  * applies is a contract, not an implementation detail: the ADR-0018 ADMISSION
  * gate refuses a `reject` host with 403 BEFORE any dial (the egress lookup
  * cannot stand in for it — a `reject` row has no egress to honour, so the
- * forwarder would dial the host direct), the refusal is the forward proxy's own
+ * forwarder would dial the host direct), the refusal is the ingress proxy's own
  * envelope, and the returned `wire` names the leg the request ARRIVED on.
  *
  * Driven through real servers (an h1 front and an h2c front) — the same style
- * the forward-proxy suites use for their forwarders — against a port nothing
+ * the ingress-proxy suites use for their forwarders — against a port nothing
  * listens on, so a dial would be observable as a 502/connection failure rather
  * than the 403 refusal asserted here. The `secure` case is the exception: it
  * dials a REAL plain-http origin, because a hardcoded TLS scheme is only
@@ -56,7 +57,7 @@ const MANIFEST: PluginManifest = {
   id: 'cursor-gateway',
   name: 'Cursor Gateway',
   version: '0.0.0-test',
-  apiVersion: 1,
+  apiVersion: SUPPORTED_PLUGIN_API,
   type: 'client-gateway',
   wires: [],
   hosts: ['rejected.example'],
@@ -145,7 +146,7 @@ describe('client-gateway relay: ADR-0018 admission gate', () => {
       const answer = await getH1(frontPort);
       const result = await relayed;
 
-      // (iii) the client is answered by the gate, with the forward proxy's own
+      // (iii) the client is answered by the gate, with the ingress proxy's own
       // refusal envelope — NOT the 502 a dial to the closed port would yield.
       assert.equal(answer.status, 403);
       assert.equal(answer.body, RULE_REJECTED_MESSAGE);

@@ -10,7 +10,7 @@
  * extension point is claimed SNI hosts; the runtime view reads `wires ?? []`),
  * every other shape rule holds for both plugin types.
  */
-import type { PluginClaimEgress, PluginConfigField, PluginManifest, PluginPart, PluginType } from './types.js';
+import type { PluginDeclaredEgress, PluginConfigField, PluginManifest, PluginPart, PluginType } from './types.js';
 
 /** The plugin ENGINE version the host implements — the version of the plugin
  *  surface core offers package code (`createPlugin(host)` and everything
@@ -27,7 +27,7 @@ import type { PluginClaimEgress, PluginConfigField, PluginManifest, PluginPart, 
  *  Bump discipline: raising this constant is the ONLY step a surface change
  *  needs. Packages declaring the previous value are then refused with a
  *  sentence that says which side is behind; nothing else in core reads it. */
-export const PLUGIN_ENGINE_VERSION = 1;
+export const PLUGIN_ENGINE_VERSION = 2;
 
 /** The plugin CONTRACT this host implements — the same number by another name.
  *  Kept as its own constant because readers come at it from two directions: a
@@ -92,13 +92,46 @@ export function pluginEngineRefusal(manifest: PluginManifest): string | undefine
   return `plugin ${who} targets plugin contract ${verdict.required}, which this gateway no longer supports (supported: ${MIN_SUPPORTED_PLUGIN_API}–${SUPPORTED_PLUGIN_API}) — update the plugin to a newer release`;
 }
 
-/** Reject a package the host cannot run. Called at INSTALL (before anything
- *  touches disk) and at LOAD (packages already on disk); the LOAD path turns
- *  the same verdict into a disabled console row instead of a failed one, so the
- *  message below is what the operator reads. */
+/** Reject a package the host cannot run. Called at LOAD (and by the installer
+ *  before it parks a package); the LOAD path turns the same verdict into a
+ *  disabled console row instead of a failed one, so the message below is what
+ *  the operator reads either way. */
 export function assertSupportedPluginApi(manifest: PluginManifest): void {
   const refusal = pluginEngineRefusal(manifest);
   if (refusal) throw new Error(refusal);
+}
+
+/**
+ * The INSTALL-time gate (ADR-0036 §5, amended 2026-12-01). A package this host
+ * cannot run is still the operator's file: refusing it outright made the
+ * console reject a picker they had already made, and cost them a second upload
+ * of the same bytes after the upgrade that fixes it.
+ *
+ * So an incompatible upload is PARKED instead — written to disk and listed as a
+ * disabled `incompatible: true` row, exactly the state a package already on
+ * disk reaches when the gateway is downgraded under it (the loader refuses to
+ * import it either way; see `doLoadInstalledPlugins`). The row adopts the
+ * package in place the moment the mismatch is resolved, with no reinstall.
+ *
+ * The ONE thing a parked package may not do is take over an install that
+ * WORKS. Install is over-the-top — the previous package file is replaced and
+ * the console's rollback path deliberately skips incompatible rows — so parking
+ * over a working install would trade a running plugin for a dead one with
+ * nothing to restore it from. `replaced` is the manifest this upload would
+ * displace; taking that place requires uninstalling it first, which is the
+ * operator saying "yes, I mean the swap".
+ */
+export function assertInstallablePluginApi(manifest: PluginManifest, replaced?: PluginManifest): void {
+  const refusal = pluginEngineRefusal(manifest);
+  // A fresh id (or a same-id upgrade by a compatible package) is always fine.
+  if (!refusal) return;
+  if (!replaced) return;
+  // The outgoing package is engine-refused too: it is not "working", so there
+  // is nothing to protect — this replaces one parked row with another.
+  if (pluginEngineRefusal(replaced)) return;
+  throw new Error(
+    `${refusal} — refused to replace the working '${replaced.id}' ${replaced.version}; uninstall it first if you really mean to swap it for a package this gateway cannot run`
+  );
 }
 
 /** Where a config field is edited: the plugin drawer (default), the Client Hub
@@ -106,19 +139,58 @@ export function assertSupportedPluginApi(manifest: PluginManifest): void {
 export const CONFIG_PLACEMENTS = ['drawer', 'card', 'none'] as const;
 
 /**
+ * A declared `state` path, resolved to its path SEGMENTS relative to the OCR
+ * home — or undefined when the declaration would reach outside what uninstall
+ * owns. ONE reader, used by both the packager's refusal and the uninstall
+ * sweep: two spellings of this rule would drift, and the drift would delete (or
+ * refuse) the wrong files.
+ *
+ * Two shapes are accepted, because both are documented layouts:
+ *
+ *  - under `plugins/` — the envelope the host SDK describes for outliving state
+ *    (`plugins/workbuddy-auth.json`, `plugins/traffic/<id>`, `plugins/clients`);
+ *  - a TOP-LEVEL entry whose name starts with `<id>.` / `<id>-` — vendor-neutral
+ *    plugin files that predate the `plugins/` envelope. Top level only: a
+ *    foreign envelope must never become deletable by a name prefix.
+ *
+ * Absolute paths, drive letters, `..` and empty segments are REFUSED rather than
+ * normalized (a normalizer would quietly turn a suspicious entry into a valid
+ * one), and the install roots/ledgers (`unpacked`, `bundled`, `config`,
+ * `traffic`) are core layout a package may not claim as a whole.
+ */
+export function resolvePluginStatePath(id: string, raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const rel = raw.trim().replaceAll('\\', '/');
+  if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) return undefined;
+  const segments = rel.split('/').filter((s) => s.length > 0);
+  if (segments.length === 0 || segments.some((s) => s === '.' || s === '..')) return undefined;
+  if (segments[0] === 'plugins') {
+    const inside = segments.slice(1);
+    if (inside.length === 0) return undefined;
+    if (inside.length === 1 && ['unpacked', 'bundled', 'config', 'traffic'].includes(inside[0]!)) return undefined;
+    return segments;
+  }
+  if (segments.length !== 1) return undefined;
+  const name = segments[0]!;
+  if (!name.startsWith(`${id}.`) && !name.startsWith(`${id}-`)) return undefined;
+  return segments;
+}
+
+/**
  * The plugin-level outbound-leg switch (ADR-0018 Revision 5), keyed and valued by
- * CORE. Once a package claims a host, the leg under that host is the package's
- * business — but the operator keeps the last word over the code they installed,
- * and that word is spoken ONCE per plugin, not once per host: one switch that
- * reaches every host this gateway claims.
+ * CORE. Once a package owns traffic — a claimed host, or a wire whose dial only
+ * the package can make — the leg under it is the package's business. The
+ * operator keeps the last word over the code they installed, and that word is
+ * spoken ONCE per plugin, not once per host or per wire: one switch that reaches
+ * every dial this package makes.
  *
  * The default is `inherit`, deliberately NOT the manifest's own declaration:
  * the switch sits ABOVE the plugin's code, and a default of `proxy` would make
- * every untouched plugin a silent override of its own `egressFor()` answers.
- * `inherit` is the state that leaves the claim in charge.
+ * every untouched plugin a silent override of its own `egressFor()` / `fetch`
+ * argument. `inherit` is the state that leaves the package in charge.
  */
-export const GATEWAY_EGRESS_CONFIG_KEY = 'egress';
-export const GATEWAY_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
+export const PLUGIN_EGRESS_CONFIG_KEY = 'egress';
+export const PLUGIN_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
 
 /** The three extension axes (ADR-0017 / ADR-0027), in the order a console row
  *  prefers to label them: a package that is both an ingress hook and a traffic
@@ -150,28 +222,40 @@ export function gatewayClaimedHosts(manifest: PluginManifest): string[] {
 }
 
 /**
- * Whether the console should offer the operator the plugin-level leg switch:
- * a gateway with at least one CONCRETE claimed host. A wildcard gateway claims
- * no host, so a switch over it would be a switch over traffic it does not own
- * (the same refusal the manifest validator applies to `egress` on `'*'`).
+ * Whether the console should offer the operator the plugin-level leg switch.
+ *
+ * A gateway qualifies with at least one CONCRETE claimed host: a wildcard
+ * gateway claims no host, so a switch over it would be a switch over traffic it
+ * does not own (the same refusal the manifest validator applies to `egress` on
+ * `'*'`).
+ *
+ * A model-service qualifies with at least one WIRE, whether or not it dials
+ * itself: its traffic leaves this machine on the leg the operator pays for, and
+ * a package that spawns a vendor daemon (qoder-cli) has NO other way to be told
+ * (ADR-0022 amendment). The switch names a leg, never an address, so it grants a
+ * package no reach it did not already have.
  */
 export function hasOwnableClaim(manifest: PluginManifest): boolean {
+  if (normalizePluginParts(manifest).some((p) => p.type === 'model-service' && (p.wires?.length ?? 0) > 0)) {
+    return true;
+  }
   return gatewayClaimedHosts(manifest).some((h) => String(h).trim() !== '*');
 }
 
 /**
- * The field core injects into a gateway's `configSchema` so the operator's
- * switch appears in the plugin's own settings drawer (ADR-0018 Revision 5). No
- * `title`/`desc`/`enumLabels` on purpose: this row is CORE chrome, not package
- * content, so its wording comes from the console's translation tables the same
- * as every other label (`isCoreEgressField` in the frontend recognizes it) and
- * never from a package author's English.
+ * The field core injects into a package's `configSchema` so the operator's
+ * switch appears in the plugin's own settings drawer (ADR-0018 Revision 5).
+ * No `title`/`desc`/`enumLabels` on purpose: this row is CORE chrome, not
+ * package content, so its wording comes from the console's translation tables
+ * the same as every other label (`isCoreEgressField` in the frontend recognizes
+ * it, and picks the gateway or model-service sentence by `type`) and never from
+ * a package author's English.
  */
-export function gatewayEgressField(): PluginConfigField {
+export function pluginEgressField(): PluginConfigField {
   return {
-    key: GATEWAY_EGRESS_CONFIG_KEY,
+    key: PLUGIN_EGRESS_CONFIG_KEY,
     type: 'enum',
-    values: [...GATEWAY_EGRESS_VALUES],
+    values: [...PLUGIN_EGRESS_VALUES],
     default: 'inherit',
     control: 'segmented',
     essential: true,
@@ -181,25 +265,25 @@ export function gatewayEgressField(): PluginConfigField {
 /**
  * The operator's EXPLICIT leg choice out of a merged plugin config. `inherit` —
  * the untouched default — is deliberately NOT a choice: it means "let the claim
- * answer", so it must not outrank the plugin's own `egressFor()` the way a
- * picked value does.
+ * answer", so it must not outrank the plugin's own `egressFor()` / `fetch`
+ * argument the way a picked value does.
  */
-export function operatorEgressChoice(values: Record<string, unknown>): PluginClaimEgress | undefined {
-  const v = values[GATEWAY_EGRESS_CONFIG_KEY];
+export function operatorEgressChoice(values: Record<string, unknown>): PluginDeclaredEgress | undefined {
+  const v = values[PLUGIN_EGRESS_CONFIG_KEY];
   return v === 'proxy' || v === 'direct' ? v : undefined;
 }
 
 /**
- * Add the core switch to a gateway manifest, idempotently and without touching
+ * Add the core switch to a package manifest, idempotently and without touching
  * any other field. Called at MANIFEST READ, before the host SDK hands the
  * manifest to a plugin's `config()` closure: injected later, the drawer, the
  * merge and the plugin's own read would disagree about whether the key exists.
  */
-export function withGatewayEgressField(manifest: PluginManifest): PluginManifest {
+export function withPluginEgressField(manifest: PluginManifest): PluginManifest {
   if (!hasOwnableClaim(manifest)) return manifest;
   const schema = manifest.configSchema ?? [];
-  if (schema.some((f) => f.key === GATEWAY_EGRESS_CONFIG_KEY)) return manifest;
-  return { ...manifest, configSchema: [gatewayEgressField(), ...schema] };
+  if (schema.some((f) => f.key === PLUGIN_EGRESS_CONFIG_KEY)) return manifest;
+  return { ...manifest, configSchema: [pluginEgressField(), ...schema] };
 }
 
 /** A plugin id is a PATH COMPONENT — `<pluginsRoot>/<id>.zip`,
@@ -241,7 +325,7 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
   if (typeof m.name !== 'string' || !m.name) fail('name must be a non-empty string');
   if (typeof m.version !== 'string' || !m.version) fail('version must be a non-empty string');
   if (typeof m.apiVersion !== 'number' || !Number.isInteger(m.apiVersion) || m.apiVersion < 1) {
-    fail('apiVersion must be a positive integer (the plugin contract version, currently 1)');
+    fail(`apiVersion must be a positive integer (the plugin contract version, currently ${SUPPORTED_PLUGIN_API})`);
   }
   // `engines` is RETIRED (ADR-0036 Amendment 1): the engine version is the
   // contract version, so `apiVersion` above is the whole declaration. A
@@ -261,7 +345,7 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
   // wildcard claim: `'*'` is not a host, and a declaration that reached every
   // host would let one installed package pin the egress of the whole machine —
   // the exact blast radius Revision 4 was written to keep out of a claim.
-  const claimEgress = (value: unknown, label: string, hosts: unknown): void => {
+  const declaredEgress = (value: unknown, label: string, hosts: unknown): void => {
     if (value === undefined) return;
     if (value !== 'inherit' && value !== 'proxy' && value !== 'direct') {
       fail(`${label} must be 'inherit', 'proxy' or 'direct'`);
@@ -311,7 +395,7 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
           fail(`parts[${i}] is a client-gateway part and needs a non-empty hosts array`);
         }
         wildcardExclusive(part.hosts as unknown[], `parts[${i}].hosts`, fail);
-        claimEgress(part.egress, `parts[${i}].egress`, part.hosts);
+        declaredEgress(part.egress, `parts[${i}].egress`, part.hosts);
       } else if (part.egress !== undefined) {
         fail(`parts[${i}].egress declares the exit of a host, and only a client-gateway part claims hosts`);
       }
@@ -329,7 +413,7 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
         fail('a client-gateway manifest needs a non-empty hosts array');
       }
       wildcardExclusive(m.hosts as unknown[], 'hosts', fail);
-      claimEgress(m.egress, 'egress', m.hosts);
+      declaredEgress(m.egress, 'egress', m.hosts);
     } else if (m.egress !== undefined) {
       fail('`egress` declares the exit of a host, and only a client-gateway plugin claims hosts');
     }
@@ -340,20 +424,34 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
   if (m.configSections !== undefined && m.configSchema === undefined) {
     fail('configSections without configSchema groups nothing');
   }
-  // The leg switch is core-owned vocabulary (`GATEWAY_EGRESS_CONFIG_KEY`), and
-  // core INJECTS it into a gateway's schema. A package that declares the key
+  // The leg switch is core-owned vocabulary (`PLUGIN_EGRESS_CONFIG_KEY`), and
+  // core INJECTS it into a package's schema. A package that declares the key
   // itself is refused here rather than silently shadowed: two rows named
   // `egress` in one drawer means the merged read can no longer say which one
   // the operator touched, and the operator's word on the leg is the whole
-  // contract of that field.
+  // contract of that field. Refused for EVERY package type that could grow the
+  // switch — model-service packages gain it too (ADR-0022 amendment).
   if (
-    hasOwnableClaim(m as unknown as PluginManifest) &&
     Array.isArray(m.configSchema) &&
-    (m.configSchema as Array<Record<string, unknown>>).some((f) => f?.key === GATEWAY_EGRESS_CONFIG_KEY)
+    (m.configSchema as Array<Record<string, unknown>>).some((f) => f?.key === PLUGIN_EGRESS_CONFIG_KEY)
   ) {
-    fail(`configSchema may not declare '${GATEWAY_EGRESS_CONFIG_KEY}' — the outbound-leg switch belongs to core`);
+    fail(`configSchema may not declare '${PLUGIN_EGRESS_CONFIG_KEY}' — the outbound-leg switch belongs to core`);
   }
   if (m.logo !== undefined && typeof m.logo !== 'string') fail('logo must be a string');
+  // `state` paths are resolved against the OCR home and deleted on uninstall,
+  // so a declaration must stay inside what uninstall owns: a path under
+  // `plugins/`, or a top-level entry named `<id>.…` / `<id>-…`. The uninstall
+  // sweep re-guards the same rule; this copy exists so the packager refuses the
+  // package before an operator ever has it.
+  if (m.state !== undefined) {
+    stringArray(m.state, 'state');
+    const id = String(m.id);
+    for (const raw of m.state as string[]) {
+      if (!resolvePluginStatePath(id, raw)) {
+        fail(`state entry '${raw}' must be a path under 'plugins/' or a top-level '<id>.' / '<id>-' entry`);
+      }
+    }
+  }
   if (
     m.description !== undefined &&
     typeof m.description !== 'string' &&

@@ -32,7 +32,7 @@ A `client-adapter` package provides ONE Client Hub hook. Its manifest carries no
 | type | owns | claims |
 |---|---|---|
 | `model-service` | outbound provider executors | `wires` |
-| `client-gateway` | an inbound vendor host on the forward proxy | `hosts` |
+| `client-gateway` | an inbound vendor host on the ingress proxy | `hosts` |
 | `client-adapter` | one client's hook state | — (the adapter's own `name`) |
 
 `createPlugin(host)` returns the adapter object itself: `{ name, displayName, hookKind, getConfigPath(), getStatus(), setup(), teardown(), …optional }`. The host validates exactly those members before registering; anything else is the core registry's business.
@@ -45,14 +45,31 @@ interface ClientAdapterHost {
   ocrHome(): string;        // sidecar/backup files live under it
   pluginDir(): string;      // the ONE asset root of the package
   config(): Record<string, unknown>;   // merged, validated operator config
-  forwardProxy(): { url; port; caPath; requireCredential } | null;  // LIVE snapshot
+  ingressProxy(): { url; port; caPath } | null;  // LIVE snapshot — NO credential field
   caCertPath(): string;     // resolved even when the proxy is off
 }
 ```
 
 Deliberately absent: config mutation, key lookup, and the `ClientHookStatus` / `ClientActionResult` vocabulary. A plugin returns plain objects and the core registry types them at the boundary, so a package cannot widen the contract by drifting — the same rule the other two types already follow.
 
-`forwardProxy()` reads the **runtime** snapshot (falling back to a config load only when no server snapshot is bound, e.g. the standalone CLI), never a stale config once the server is running: a hot reload can move the port, and a hook that advertises a port the running proxy does not listen on produces a client that 401s on every turn.
+`ingressProxy()` reads the **runtime** snapshot (falling back to a config load only when no server snapshot is bound, e.g. the standalone CLI), never a stale config once the server is running: a hot reload can move the port, and a hook that advertises a port the running proxy does not listen on produces a client that 401s on every turn. The endpoint carries NO credential field (ADR-0008 §3): the inbound proxy authenticates nobody, so a launcher never embeds a key in the proxy URL. The retired `requireCredential` flag was DELETED rather than pinned to `false` — a pinned field would let a package's dead `if (fp.requireCredential)` branch typecheck forever, while deleting it makes `typecheck-plugins` fail on the exact line that must go.
+
+> **Renamed from `forwardProxy()` (2026-12).** The method and its liveness twin
+> `forwardProxyStatus()` are now `ingressProxy()` / `ingressProxyStatus()`, and
+> the config section they report on is `ingressProxy`. The name now says which
+> direction the listener faces, and it pairs with the OUTBOUND seam a
+> model-service package uses (`ModelServicePluginHost.egressProxyFor`, ADR-0022)
+> without either name claiming the other's plane: this one answers "which socket
+> does THIS gateway open", that one answers "where does ONE of my dials exit".
+> The engine version did NOT move for this — `PLUGIN_ENGINE_VERSION = 2` had not
+> shipped when the rename landed, so there is no `apiVersion: 2` package in the
+> wild to invalidate. A package still calling `host.forwardProxy()` fails
+> `typecheck-plugins` on the exact line, which is the intended signal.
+>
+> The industry term survives in prose ("inbound ingress proxy", vs. a reverse
+> proxy) and in the `backend/src/ingress-proxy/` module directory, which is the
+> implementation, not a contract. The console routes moved with the rest of the
+> surface: `/api/admin/proxy/ingress/*`.
 
 ### 3. Core first, plugins second, collisions refused
 

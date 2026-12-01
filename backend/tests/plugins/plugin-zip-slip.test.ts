@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { installPluginPackage, loadInstalledPlugins, pluginsRoot } from '../../src/plugins/host.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 
 // Zip-slip guard: a packaged plugin whose entries escape the unpack
 // destination (`../../x`, absolute paths) must never write outside
@@ -16,7 +17,7 @@ describe('plugin package zip-slip guard', () => {
       id: 'slippery',
       name: 'Slippery',
       version: '1.0.0',
-      apiVersion: 1,
+      apiVersion: SUPPORTED_PLUGIN_API,
       type: 'model-service',
       wires: ['slippery'],
     };
@@ -54,7 +55,7 @@ describe('plugin package zip-slip guard', () => {
       id: 'nested-ok',
       name: 'NestedOk',
       version: '1.0.0',
-      apiVersion: 1,
+      apiVersion: SUPPORTED_PLUGIN_API,
       type: 'model-service',
       wires: ['nested-ok'],
     };

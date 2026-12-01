@@ -26,7 +26,7 @@ export const systemoneSurface: DecisionSurface = {
 
   /**
    * Intentionally WIDER than routePath — by design. The MITM
-   * forward-proxy leg must also claim System One-shaped decision traffic:
+   * ingress-proxy leg must also claim System One-shaped decision traffic:
    * TypeSafe Jev (api.typesafe.ai/v1/systemone) and the Alibaba Bailian
    * compatible-mode decision endpoint both terminate in `/systemone`, and
    * the gateway serves them over the intercepted leg. Detection is the

@@ -70,7 +70,7 @@ function fakeHost(opts: FakeHostOptions = {}): {
     pluginDir: () => PLUGIN_DIR,
     // The ingress half reads these only from getStatus()/setup(); the gateway
     // tests never call those, but the combined host must still be well-formed.
-    forwardProxy: () => undefined,
+    ingressProxy: () => undefined,
     caCertPath: () => '/tmp/ca.pem',
     config: () => opts.config ?? {},
     catalog: () => ({

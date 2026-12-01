@@ -110,7 +110,7 @@ export interface ProcessContext {
   fastifyRequest?: import('fastify').FastifyRequest;
   /**
    * Transport observation for non-Fastify entry points (the MITM
-   * forward-proxy interceptor): the ORIGINAL client request line + headers.
+   * ingress-proxy interceptor): the ORIGINAL client request line + headers.
    * Ignored when `fastifyRequest` is present; recorded into the capture's
    * inbound http-exchange exactly like the Fastify leg.
    */
@@ -294,7 +294,7 @@ function setEffort(request: CanonicalRequest, effort: ReasoningEffort): void {
 
 /**
  * Pull the upstream target host from an inbound header map. On the MITM
- * forward-proxy path this is the ORIGINAL destination (the API host the
+ * ingress-proxy path this is the ORIGINAL destination (the API host the
  * client dialed — `clientRequest.headers.host` survives TLS termination),
  * which pins bare-name model resolution to the right provider. The native
  * /v1 leg is deliberately excluded from this call: there `headers.host` is
@@ -2256,7 +2256,10 @@ export class PipelineOrchestrator {
     // Cached tokens are included in input; reasoning tokens in output.
     const rlUsage = {
       tokens: usage.inputTokens + usage.outputTokens,
-      costUsd: computeRequestCost(usage, actualModel.pricing),
+      // A vendor-reported committed cost (plugin wires whose upstream bills
+      // itself, e.g. qoder credits) is the invoice; the catalog table is only
+      // an estimate and exists as the fallback for wires that report none.
+      costUsd: usage.vendorCostUsd ?? computeRequestCost(usage, actualModel.pricing),
     };
     let usageCredentialPrefix: string | undefined;
     {

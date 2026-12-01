@@ -18,7 +18,7 @@
 6. combo id（在精确 id 与变体兄弟分支之后、`auto` 之前检查——且优先于裸名命中）：成员表**就是**候选池，梯队池/会话棘轮/结构断言升档全部旁路；成员全未注册的 combo **快速报错**——绝不静默降级成 `auto`（不可见的计费/模型漂移）（`:439-467`）。管线执行前的占位模型解析（思考档位机制）对 combo 与点名显式模型**不得**咨询梯队池——"无任何梯队规则认领模型"的 pool-less 部署下两条路径必须保持可调用（`:584-591, 705-722`——会话 resolver 与占位模型两处）。
 7. 其余未注册名 → `auto`，由梯队池裁定。这就是智能路由本身（例如 Claude Code 内切模型后送来的原生 `claude-opus-*` 名落到 `auto` 池链）。
 
-词汇事实：已解析的物理记录是 `ModelRegistration`（id + provider + wire + 派生归属梯队 + pricing…，`config/types.ts:56-190`）；`ComboModelRef {id, weight?, effortMap?}` 是未解析的配置句柄（`:192`）；`modelRef` **措辞**命名网关可见 id 命名空间 = auto 别名 ∪ combo id ∪ 注册 id ∪ 变体兄弟 id（`:131-148`）——即控制台目录为每行打的五种标签（`kind: 'auto'|'tier'|'combo'|'model'|'variant'`，`/api/admin/gateway-models`——同一词汇也驱动按 key 的有效模型视图 `/api/admin/api-keys/:id/models`，后者每行额外携带 `allowed` 策略判定与 `virtual` 标记；每行还携带 `tiers`——该模型的**完整**成员集合，不上报任何单一固定梯队）。历史语料的 `ModelRef`/`ModelIdentity` **类型名从未落地代码**——不得复活；`AGENTS.md` 已改指本篇。
+词汇事实：已解析的物理记录是 `ModelRegistration`（id + provider + wire + 派生归属梯队 + pricing…，`config/types.ts:56-190`）；`ComboModelRef {id, weight?, effortMap?}` 是未解析的配置句柄（`:192`）；`modelRef` **措辞**命名网关可见 id 命名空间 = auto 别名 ∪ combo id ∪ 注册 id ∪ 变体兄弟 id（`:131-148`）——即控制台目录为每行打的五种标签（`kind: 'auto'|'tier'|'combo'|'model'|'variant'`，`/api/admin/gateway-models`——同一词汇也驱动按 key 的有效模型视图 `/api/admin/api-keys/:id/models`，后者每行额外携带 `allowed` 策略判定与 `virtual` 标记；每行还携带 `tiers`——该模型的**完整**成员集合，不上报任何单一固定梯队）。注册行还额外携带 `name`：def 的人类可读名，读自 `providers.json`（ADR-0010 的唯一 def 真相），**原样**上报，连 id 派生的兜底值一并如实交出——判断某个 name 是否说出了 id 没说的事，只属于控制台那**一条**展示规则（`frontend/src/lib/model-options.ts` 的 `modelOption`），绝不交给任何读取路径。`name` 纯属展示元数据：它不可寻址、不被请求的 `model` 字段匹配，也没有任何路由决策读它。历史语料的 `ModelRef`/`ModelIdentity` **类型名从未落地代码**——不得复活；`AGENTS.md` 已改指本篇。
 
 ### 2. 梯队成员制——已提交的成员列表是唯一来源，按梯队投影
 

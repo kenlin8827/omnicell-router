@@ -4,7 +4,7 @@
  * that make an import auditable instead of a silent egress change.
  */
 import { describe, expect, test } from 'bun:test';
-import { importRulesFromYaml } from '../../src/proxy/mihomo-rules-import.js';
+import { importRulesFromYaml } from '../../src/egress-proxy/mihomo-rules-import.js';
 
 const SUBSCRIPTION = `
 proxies:

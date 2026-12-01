@@ -7,13 +7,13 @@ import { parse } from 'yaml';
 import { loadConfig, saveConfig } from '../../src/config/index.js';
 import { MIHOMO_CN_DIRECT_RULES, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { registerMihomoRoutes, setUrlProbeOsProxyReaderForTests } from '../../src/routes/mihomo.js';
-import { setMihomoDownloadFetchForTests } from '../../src/proxy/mihomo-binary.js';
-import { appendMihomoCoreLog, clearMihomoCoreLogs } from '../../src/proxy/mihomo-logs.js';
-import { mihomoWorkDir, setMihomoSidecarDepsForTests } from '../../src/proxy/mihomo-sidecar.js';
+import { setMihomoDownloadFetchForTests } from '../../src/egress-proxy/mihomo-binary.js';
+import { appendMihomoCoreLog, clearMihomoCoreLogs } from '../../src/egress-proxy/mihomo-logs.js';
+import { mihomoWorkDir, setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
 import zlib from 'node:zlib';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { defaultMihomoBinaryPath, mihomoAssetName } from '../../src/proxy/mihomo-binary.js';
+import { defaultMihomoBinaryPath, mihomoAssetName } from '../../src/egress-proxy/mihomo-binary.js';
 
 describe('mihomo admin routes', () => {
   const SECRET = 'route-secret-value';

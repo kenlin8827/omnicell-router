@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ClientHookKind, ClientHookStatus } from '../types.js';
 import { loadConfig, getRuntimeConfigRef } from '../../config/index.js';
-import { DEFAULT_FORWARD_PROXY_PORT, DEFAULT_GATEWAY_PORT } from '../../config/defaults.js';
+import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_GATEWAY_PORT } from '../../config/defaults.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
-import { caCertPath } from '../../forward-proxy/ca.js';
+import { caCertPath } from '../../ingress-proxy/ca.js';
 import type { RouterConfig } from '../../config/types.js';
 import { runCommand } from '../../utils/run-command.js';
 import { getOcrHomeDir } from '../paths.js';
@@ -352,29 +352,32 @@ export function probeClientVersion(cmd: string[]): Promise<string | null> {
   return Promise.resolve(hit.version);
 }
 
-/** Client-facing forward-proxy endpoint derived from the runtime config snapshot. */
-export interface ForwardProxyEndpoint {
+/**
+ * Client-facing ingress-proxy endpoint derived from the runtime config
+ * snapshot. It carries no credential: the inbound proxy authenticates nobody
+ * and binds loopback only (ADR-0008 §3), so there is nothing to authenticate
+ * and a launcher must never embed a key in the proxy URL.
+ */
+export interface IngressProxyEndpoint {
   url: string;
   port: number;
   caPath: string;
-  /** `forwardProxy.requireCredential`: launchers must carry the key in the URL. */
-  requireCredential: boolean;
 }
 
 /**
- * Effective forward-proxy endpoint from the runtime config snapshot; null
- * when the forward proxy is disabled or the config is unreadable.
+ * Effective ingress-proxy endpoint from the runtime config snapshot; null
+ * when the ingress proxy is disabled or the config is unreadable.
  */
-export function resolveForwardProxyEndpoint(): ForwardProxyEndpoint | null {
+export function resolveIngressProxyEndpoint(): IngressProxyEndpoint | null {
   let cfg: RouterConfig | undefined;
   try {
     cfg = getRuntimeConfigRef() || loadConfig();
   } catch {
     return null;
   }
-  const fp = cfg?.forwardProxy;
+  const fp = cfg?.ingressProxy;
   if (!fp || fp.enabled !== true) return null;
-  const port = Number.isFinite(fp.port) && (fp.port as number) > 0 ? (fp.port as number) : DEFAULT_FORWARD_PROXY_PORT;
+  const port = Number.isFinite(fp.port) && (fp.port as number) > 0 ? (fp.port as number) : DEFAULT_INGRESS_PROXY_PORT;
   // `host` is a LISTEN address — the client-facing URL must stay reachable
   // from the client on the same machine, so wildcard binds normalize to loopback.
   const host = !fp.host || fp.host === '0.0.0.0' || fp.host === '::' ? '127.0.0.1' : fp.host;
@@ -382,7 +385,6 @@ export function resolveForwardProxyEndpoint(): ForwardProxyEndpoint | null {
     url: `http://${host}:${port}`,
     port,
     caPath: caCertPath(fp.caDir),
-    requireCredential: fp.requireCredential === true,
   };
 }
 

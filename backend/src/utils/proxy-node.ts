@@ -16,7 +16,7 @@ import http from 'node:http';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
 import { Readable, PassThrough } from 'node:stream';
-import { openViaProxy, parseProxy, upstreamServernameOption } from '../forward-proxy/egress.js';
+import { openViaProxy, parseProxy, upstreamServernameOption } from '../ingress-proxy/egress.js';
 import { isLoopbackUrl } from './proxy.js';
 
 const MAX_REDIRECTS = 5;

@@ -56,7 +56,7 @@ export function createFastifyTransport(
   // synthetic 499 (nginx convention for client-closed connection) and every
   // request event stays paired. NB: Fastify's `onClose` application hook is
   // server-shutdown, NOT this. On Bun 'close' never fires on premature
-  // disconnect (forward-proxy.test.ts:360 is the runtime spec), which is why
+  // disconnect (ingress-proxy.test.ts:360 is the runtime spec), which is why
   // the terminal sends ALSO consult isClientGone() below.
   reply.raw.on('close', () => {
     sseWatchdog?.stop();
@@ -77,7 +77,7 @@ export function createFastifyTransport(
 
   // Bun fires no reliable 'close'/'aborted' after the response is dead —
   // the migrated listener covers Node; the socket-destroyed poll covers
-  // Bun (forward-proxy.test.ts:360 documents the verified runtime).
+  // Bun (ingress-proxy.test.ts:360 documents the verified runtime).
   const isClientGone = () => closed || reply.raw.destroyed || reply.raw.socket?.destroyed === true;
 
   // Fastify's per-request pino child — the one error sink for this transport.

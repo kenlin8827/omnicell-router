@@ -19,7 +19,7 @@
  * reached this provider at all.
  */
 
-import { proxiedFetch, redactProxyUrl, resolveProxyUrl } from '../utils/proxy.js';
+import { proxiedFetch, resolveEgress } from '../utils/proxy.js';
 import { wireFor, unroutableInfo, anthropicMessagesUrl, type WireKind } from '../providers/wire.js';
 import { redactBodySecrets } from './credentials/opencode-v2-store.js';
 import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
@@ -56,7 +56,11 @@ export type ProbeHintCode =
   /** 404 with a provider-shaped JSON body: the API answered, rejected at business level. */
   | 'businessRejected'
   /** 404 with a gateway-shaped body (HTML/empty): the mount itself is absent. */
-  | 'endpointNotFound';
+  | 'endpointNotFound'
+  /** Nothing was dialed: `proxy.includes` demanded the proxy for this provider and
+   *  the machine has no usable endpoint, so the provider axle REFUSED rather than
+   *  leaking a direct dial. The fix lives on the proxy page, not the provider. */
+  | 'egressRefused';
 export type ProbeTransportCode = 'timeout' | 'unreachable';
 
 export interface ProbeOptions {
@@ -110,9 +114,14 @@ export interface ProbeResult {
   /**
    * Where the probe's bytes actually left (ADR-0018 / ADR-0022 vocabulary).
    * `direct` = straight out of the machine, `proxy` = through the operator's
-   * outbound proxy at `egressProxy` (redacted origin). A plugin wire that owns
-   * its own transport leaves BOTH unset: the core cannot observe that hop, so
-   * UNKNOWN is the only honest answer — never read it as direct.
+   * outbound proxy at `egressProxy` (redacted origin).
+   *
+   * WHO reports it follows who DIALS. A core wire is stamped here. An
+   * in-process plugin wire reports it from `host.egressProxyFor` (the same
+   * resolver its `host.fetch` dial runs), because the core never sees that hop.
+   * Only a plugin whose child process owns the socket leaves both unset — the
+   * core did not make that dial and must not claim a direction for it. UNKNOWN
+   * is never read as direct.
    *
    * This is the console's answer to "did my proxy split actually apply", which
    * the include/exclude page cannot answer on its own.
@@ -120,6 +129,14 @@ export interface ProbeResult {
   egress?: 'direct' | 'proxy';
   /** Redacted `scheme://host:port` of the outbound proxy; only with `egress: 'proxy'`. */
   egressProxy?: string;
+  /**
+   * The operator DEMANDED the proxy for this caller (`proxy.includes` matched) but
+   * there was no usable endpoint, so the dial was REFUSED before any socket
+   * existed. `egress` is absent on a refusal — nothing was dialed — while this flag
+   * says what was ASKED for. A refusal is a gateway-config verdict, not a direct
+   * dial and not an unreachable host.
+   */
+  wantsProxy?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -192,9 +209,11 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
   // implemented by the model-service plugin. Built-in wires have no plugin
   // and fall through to the wire-specific HTTP logic.
   const plugin = getModelServicePlugin(kind);
-  // A plugin probe runs ITS OWN transport: the core never touches the socket, so
-  // `egress` stays unset (UNKNOWN) — reporting `direct` would be a lie whenever
-  // the vendor client honors its own proxy settings.
+  // A plugin probe runs ITS OWN transport: the core never touches the socket,
+  // so the core cannot stamp the leg. The PLUGIN must report it, from
+  // `host.egressProxyFor` — the same resolver its `host.fetch` dial uses — and
+  // an in-process wire always can. A plugin whose child process owns the socket
+  // leaves both fields unset (UNKNOWN), never a guessed `direct`.
   if (plugin?.probe) return { ...(await plugin.probe(opts)), kind };
   if (!BUILTIN_PROBE_KINDS[kind]) {
     // a vendor plugin wire with no plugin present: falling through would fire
@@ -255,13 +274,23 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
   // Resolve the egress ONCE and reuse it for the dial: the operator's question is
   // "did my include/exclude split apply to THIS provider/model", and the probe is
   // the only place that can answer before a real request burns a turn. Same
-  // resolver the executors call at dial time, so the answer cannot drift.
-  const proxyUrl = resolveProxyUrl(url, { provider: opts.provider, model: opts.model });
-  const egress: 'direct' | 'proxy' = proxyUrl ? 'proxy' : 'direct';
-  const egressProxy = proxyUrl ? redactProxyUrl(proxyUrl) : undefined;
+  // resolver the executors dial with, so the answer cannot drift — and the
+  // verdict's `origin` is already redacted, so no credential can ride a report.
+  //
+  // No plugin claim rides in here on purpose: every plugin wire answered above
+  // (its own `probe()`, which reads `host.egressProxyFor` and therefore already
+  // carries the operator's switch), and a built-in wire has no plugin whose
+  // switch could apply. Adding one would be a second voice with nothing to say.
+  const verdict = resolveEgress(url, { provider: opts.provider, model: opts.model });
+  const egress: 'direct' | 'proxy' = verdict.mode;
+  const egressProxy = verdict.mode === 'proxy' ? verdict.origin : undefined;
+  // A demanded proxy that cannot be dialed is a REFUSAL, not a direct dial: the
+  // verdict says `direct` because no leg was taken, so the intent flag is the
+  // only honest thing to report alongside it.
+  const wantsProxy = verdict.mode === 'direct' && verdict.wantsProxy === true;
   try {
     // proxiedFetch resolves the proxy itself from these same arguments — the
-    // pre-resolved `proxyUrl` above is only for the REPORT, never a second gate.
+    // pre-resolved `verdict` above is only for the REPORT, never a second gate.
     const res = await proxiedFetch(
       url,
       {
@@ -327,6 +356,11 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
     const latencyMs = Date.now() - started;
     const aborted = err?.name === 'AbortError' || err?.name === 'TimeoutError';
     const cause = err?.cause?.code || err?.cause?.message || err?.message;
+    // The provider axle REFUSES rather than dialing direct when the operator's
+    // include matched but no endpoint is usable (utils/proxy.ts). That is a
+    // CONFIG verdict, not an unreachable host: reporting `unreachable` would send
+    // the operator to check DNS/firewall while the fix is on the proxy page.
+    const egressRefused = err?.code === 'outbound_egress_refused';
     return {
       ok: false,
       kind,
@@ -336,8 +370,15 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
       transportUrl: url,
       transportCause: cause ? String(cause) : undefined,
       timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      egress,
+      // A refused dial took NO leg. Reporting `direct` here would be a lie the
+      // console renders as "this provider goes direct" — the exact defect the
+      // intent flag exists to prevent, so the leg stays UNKNOWN on a refusal.
+      ...(egressRefused ? {} : { egress }),
       ...(egressProxy ? { egressProxy } : {}),
+      ...(wantsProxy ? { wantsProxy: true } : {}),
+      ...(egressRefused
+        ? { hintCode: 'egressRefused' as const, upstreamBody: String(err?.message ?? '') }
+        : {}),
     };
   }
 }

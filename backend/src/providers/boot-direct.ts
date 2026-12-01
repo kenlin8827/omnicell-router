@@ -21,7 +21,7 @@ import type { CallCredential, RawCred, ResolvedCredential } from '../opencode/cr
 import { WireKind, wireFor, unroutableInfo, baseForWire } from './wire.js';
 import { normalizeProtocols, primaryProtocol } from './protocols-field.js';
 import { getProviderTakedownStore } from './provider-takedown.js';
-import { getModelServicePlugin, pluginDeclinesCredentials } from '../plugins/host.js';
+import { getModelServicePlugin, pluginDeclinesCredentials, pluginRunsCredentialless } from '../plugins/host.js';
 
 /**
  * Build the direct execution pool WITHOUT the opencode daemon.
@@ -224,20 +224,32 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     // fallback for a store whose chain read came back empty while resolveKey
     // answered — head === baked key is an invariant the registry relies on.
     const pkg = primaryProtocol(normalizeProtocols(def?.protocols));
+    const plugin = pkg ? getModelServicePlugin(wireFor(pkg)) : undefined;
     // A plugin that declares only `none` owns login. A stored OCR key is not an account and is not required to route.
-    const credentialless = pkg ? pluginDeclinesCredentials(getModelServicePlugin(wireFor(pkg))) : false;
+    const credentialless = pluginDeclinesCredentials(plugin);
+    // `none` among the methods — even beside a key or a web login — says the same
+    // login-less state is supported: the plugin's own door carries the provider,
+    // so an absent credential must not drop it from the pool.
+    const runsWithoutKey = pluginRunsCredentialless(plugin);
     let apiKey = inlineKey || storeCreds[0]?.key || resolved?.key;
     if (credentialless) {
       apiKey = '';
       storeCreds = [];
       resolved = null;
     } else if (!apiKey) {
-      // catalog-universe providers without credentials are structural noise —
-      // only surface when the user actually defined a config node for them.
-      // the credential candidates are the inline def and
-      // the BOUND store (auth.json is no longer named here — it is not a sink).
-      if (def) excluded.push({ provider: rec.id, reasonCode: 'no_credential', reason: 'no credential (neither inline nor in the credential store)' });
-      continue;
+      if (!runsWithoutKey) {
+        // catalog-universe providers without credentials are structural noise —
+        // only surface when the user actually defined a config node for them.
+        // the credential candidates are the inline def and
+        // the BOUND store (auth.json is no longer named here — it is not a sink).
+        if (def) excluded.push({ provider: rec.id, reasonCode: 'no_credential', reason: 'no credential (neither inline nor in the credential store)' });
+        continue;
+      }
+      // Two doors and the operator chose the one outside the store: register with
+      // no key instead of excluding the provider. A stored key would still be
+      // routable (the chain is untouched here), and the plugin answers for the
+      // login it owns when there is none.
+      apiKey = '';
     }
     // models.dev `api` (canonical) beats the daemon's runtime hint; per-wire
     // mounts can differ (e.g. Zen exposes chat+responses under /zen/v1 while

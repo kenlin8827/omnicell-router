@@ -15,13 +15,20 @@ export class DispatchingProvider implements LLMProvider {
   public name: string;
   private execs = new Map<WireKind, LLMProvider>();
   /**
-   * Wires whose executor is CORE (the four built-in transports + the
-   * openai-chat fallback for unknown non-plugin types) and therefore honors
-   * `config.proxy` through `proxiedFetch`. Plugin wires own their egress and
-   * stay OUT of this set — `dialBaseFor` answers only for the core ones, so
-   * the trace never claims an egress the plugin may not have taken.
+   * Wires executed by THIS class: the four built-in transports plus the
+   * openai-chat fallback for unknown non-plugin types. Their bytes traverse
+   * `proxiedFetch`, so `config.proxy` governs them.
    */
   private coreWires = new Set<WireKind>();
+  /**
+   * Plugin wires that DIAL through `host.fetch` (ADR-0022) — declared by the
+   * plugin as `dialsViaHostFetch`. Kept apart from `coreWires` because the two
+   * facts are different: a core wire is executed by this class, while a
+   * declared plugin wire is executed by the plugin but reaches its upstream
+   * through the same egress resolver, so `dialBaseFor` may answer for it.
+   * A plugin that owns its socket stays OUT (UNKNOWN egress), never `direct`.
+   */
+  private coreEgressWires = new Set<WireKind>();
   private wireBases: Partial<Record<WireKind, string>>;
 
   constructor(config: ProviderConfig, wireBases: Partial<Record<WireKind, string>>) {
@@ -42,8 +49,16 @@ export class DispatchingProvider implements LLMProvider {
         // Plugin-owned wires are resolved through the host registry, never
         // through a name list here (a new plugin protocol needs no core edit).
         const plugin = getModelServicePlugin(wire);
-        if (plugin) this.execs.set(wire, createPluginProvider(plugin, wireConfig));
-        else if (!isPluginWire(wire)) {
+        if (plugin) {
+          this.execs.set(wire, createPluginProvider(plugin, wireConfig));
+          // The plugin dials through `host.fetch`, so the SAME egress resolver
+          // that gates a built-in transport gates this wire: the trace may
+          // stamp the leg instead of leaving it UNKNOWN (ADR-0022). A plugin
+          // that owns its socket does not declare this and stays UNKNOWN — it
+          // is still eligible for the OPERATOR's switch, which is what the
+          // trace stamp below reads.
+          if (plugin.dialsViaHostFetch === true) this.coreEgressWires.add(wire);
+        } else if (!isPluginWire(wire)) {
           this.execs.set(wire, new OpenAIChatProvider(wireConfig));
           this.coreWires.add(wire);
         }
@@ -55,12 +70,15 @@ export class DispatchingProvider implements LLMProvider {
   }
 
   /**
-   * The per-wire base this dispatch dials for `model` — only for core wires.
-   * `undefined` = plugin-owned (or unset) transport: egress unknown.
+   * The per-wire base this dispatch dials for `model`. Answered for a core
+   * wire (this class dials it) and for a plugin wire that DECLARED
+   * `dialsViaHostFetch` (the plugin dials, but through the core's egress
+   * seam). `undefined` = plugin-owned transport the core cannot redirect:
+   * egress UNKNOWN, never `direct`.
    */
   dialBaseFor(model: ModelRegistration): string | undefined {
     const wire = model.wire ?? 'openai-chat';
-    if (!this.coreWires.has(wire)) return undefined;
+    if (!this.coreWires.has(wire) && !this.coreEgressWires.has(wire)) return undefined;
     return this.wireBases[wire];
   }
 

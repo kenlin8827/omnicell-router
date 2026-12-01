@@ -109,3 +109,16 @@ due-based，形照主动健康 prober（借思路不借代码）：固定 tick�
 - 禁例列表在加载时可强制，因为它是结构性的：拼不出的东西就跑不起来；坏的用户条目大声落到 `/api/admin/quota.rejected`，不会半工作。
 - 额度可见性永远不会搁浅流量：探测结果只是展示证据；推理侧额度烧穿维持既有熔断语义，另得一本持久事件账本。
 - 测试：`quota-dsl`（构件、禁类、逐条目 fixture）、`quota-engine`（铁律、计划合并、探测执行、MiniMax 语义、调度器、事件联动、trace 配对）。
+
+## 修订——机器登录配对与存放凭证并列（2026-11-30）
+
+上面的 L-e 规则写的是「只声明 `none` 的插件不存放 OCR key」，而每个调用方都把它读成「这个 provider 永远只有一条 `cli-login` 配对」。插件现在可以同时声明 `none` **和** `key`（或 `webLogin`）：机器登录仍是一扇门，运营者另外还能同一个 provider 存若干凭证，每条都是独立账号。见 ADR-0006《修订——插件可以无凭证运行，同时接受存放的凭证》。
+
+额度词汇按同样的两个问题分开：
+
+- `credentiallessOnly`（窄谓词 `pluginDeclinesCredentials`）→ 该 provider 只有一条 `cli-login` 配对，其它一律没有。残留的存放 key 继续不可见，与从前一致。
+- `credentialless`（`pluginRunsCredentialless`）→ `cli-login` 那条配对与每条存放凭证的配对**并列**发出（先取 store 链，再取 registry 链，最后取配置烘焙的 key）。两边确实各自是独立账号、独立预算，把它们合成一条就会藏掉运营者真正在花的那份凭证。
+
+机器行上的空 `key` 保持原意：`quotaCheck` 忽略它，改读插件自己持有的登录；带凭证的行仍然把真实 key 交给同一个 adapter。
+
+测试：`resilience/quota-engine.test.ts` 钉住 `credentialless` 钩子形状；`backend/tests/providers/boot-direct-credential-store.test.ts` 的 `(d) two doors` 钉住同一拆分的 boot 侧。

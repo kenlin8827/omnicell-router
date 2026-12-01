@@ -24,7 +24,7 @@ config.yaml 以 `schemaVersion` 为首键，所有段归入且只归入六个语
 | `resilience` | 韧性恢复面——失败怎么救 | `circuitBreaker`、`retry`（`inplace` / `failover` / `escalation`） |
 | `ops` | 运维观测面——观测、数据源、内部设施 | `requestCapture`、`tracePersist`、`logging`、`catalog`、`quota`、`quotaProbes`、`opencode`、`defaultModels` |
 
-上表是本文确定时的 v1 分组。schema v2（ADR-0031）已移除 `routing.modelProfiles`。schema v3（ADR-0008 §1）把单一的 `upstream.streaming.enabled` 标志拆成两个姿态轴 `streaming.client.mode` / `streaming.upstream.mode`；`upstream.streaming` 这一节本身没有搬家，因此 `SECTION_MOVES_V3` 逐字等于 v2 表。schema v4 把控制台表单记忆值 `routing.profileMemory.*.modelMode: none` 改名为 `default`（该标签一直渲染为「Default」——不新增任何具体模型，由适配器的虚拟条目块生效）；同样没有搬家，`SECTION_MOVES_V4` 逐字等于 v3 表。schema v5（ADR-0008）落地 `client.bodyLimits`，不搬动任何节；schema v6 增加 `client.autoResyncFollowCatalogs`，同样不搬动。schema v7（ADR-0003）把旧的加权 selection 取值折叠为 `weighted_round_robin`（旧的加权随机抽取与突发式加权槽位 `round_robin` 双双退役，改为平滑加权轮询；新的等权 `round_robin` 是显式选择），且不搬动任何节。schema v8（ADR-0003）新增 `routing.combos[].models[].effortMap`——组合的每个成员可以声明自己的思考级别翻译表；该步是纯恒等变换（`migrate` 原样返回），因为嵌套键在运行时扁平/展开中本就往返无误，而凭空写入空表会破坏迁移幂等性。同样不搬动任何节，`SECTION_MOVES_V8` 逐字等于 v7 表。schema v9（ADR-0001 §2）新增 `routing.costEscalation` 磁盘行——同样是纯恒等变换（`migrate` 原样返回）：该步存在的唯一理由是布局表必须携带这一行，因为 `toDiskConfigWith` / `toRuntimeConfigWith` 只遍历白名单路径，缺行的键在读写两个方向上都会被静默丢弃（既存不下也读不回）。没有节搬家，`SECTION_MOVES_V9` 等于 v8 表加这一行。因此当前布局是 `migrations/v8-to-v9.ts` 里的 `SECTION_MOVES_V9`。
+上表是本文确定时的 v1 分组。schema v2（ADR-0031）已移除 `routing.modelProfiles`。schema v3（ADR-0008 §1）把单一的 `upstream.streaming.enabled` 标志拆成两个姿态轴 `streaming.client.mode` / `streaming.upstream.mode`；`upstream.streaming` 这一节本身没有搬家，因此 `SECTION_MOVES_V3` 逐字等于 v2 表。schema v4 把控制台表单记忆值 `routing.profileMemory.*.modelMode: none` 改名为 `default`（该标签一直渲染为「Default」——不新增任何具体模型，由适配器的虚拟条目块生效）；同样没有搬家，`SECTION_MOVES_V4` 逐字等于 v3 表。schema v5（ADR-0008）落地 `client.bodyLimits`，不搬动任何节；schema v6 增加 `client.autoResyncFollowCatalogs`，同样不搬动。schema v7（ADR-0003）把旧的加权 selection 取值折叠为 `weighted_round_robin`（旧的加权随机抽取与突发式加权槽位 `round_robin` 双双退役，改为平滑加权轮询；新的等权 `round_robin` 是显式选择），且不搬动任何节。schema v8（ADR-0003）新增 `routing.combos[].models[].effortMap`——组合的每个成员可以声明自己的思考级别翻译表；该步是纯恒等变换（`migrate` 原样返回），因为嵌套键在运行时扁平/展开中本就往返无误，而凭空写入空表会破坏迁移幂等性。同样不搬动任何节，`SECTION_MOVES_V8` 逐字等于 v7 表。schema v9（ADR-0001 §2）新增 `routing.costEscalation` 磁盘行——同样是纯恒等变换（`migrate` 原样返回）：该步存在的唯一理由是布局表必须携带这一行，因为 `toDiskConfigWith` / `toRuntimeConfigWith` 只遍历白名单路径，缺行的键在读写两个方向上都会被静默丢弃（既存不下也读不回）。没有节搬家，`SECTION_MOVES_V9` 等于 v8 表加这一行。schema v10（ADR-0008 §3）**退役** `ingressProxy.requireCredential`——入站代理不再认证任何人——所以它的这一步是第一个**非恒等**步骤：从 `forwardProxy` 里删掉该键，并发出一次性告警（它的消失会把一个「每条连接都要凭据」的监听变成开放监听，因此不能当作静默收缩）。它不新增任何磁盘路径，但**重命名**了一个：`forwardProxy` 段改为 `ingressProxy`（见下方修订），所以 `SECTION_MOVES_V10` 是把 v9 表里那一行改指向后的结果。因此当前布局是 `migrations/v9-to-v10.ts`。
 
 运行时 `RouterConfig` 对象**不变、保持扁平**：消费方继续读 `config.tiers`、`config.retry`、`config.fallback`。分组只存在于磁盘 ↔ 运行时之间，由唯一一张声明式映射表（`schema.ts` 的 `SECTION_MOVES`）双向使用。
 
@@ -63,3 +63,16 @@ v0 = 所有 ADR-0016 之前的文件（扁平、无 `schemaVersion`）。该步�
 
 新契约：**config.yaml 只承载值**——首键 `schemaVersion`，其后六组，全文零注释。zh-CN 与 en 注释词典位于 `backend/src/config/comments-zh.ts` / `comments-en.ts`（按运行时路径键控），由控制台「配置文件」页动态渲染（GET /api/admin/config/comments）：侧栏按当前界面语言显示光标所在键的文档，跟随语言切换即时生效。编辑器内还会把已收录键的注释渲染为键所在行尾的**只读幽灵文本**（CodeMirror widget decoration——绝不写进文档、绝不参与保存），超过 120 字符截断、全文见侧栏。磁盘格式永不随语言变化；保存永不重写注释；不存在重新标注端点。
 - 控制台可视化页不受影响：`saveConfig` 仍收扁平运行时形状，分组是 config 模块内部的事。
+
+## 修订——入站代理段改名为 `ingressProxy`（2026-12）
+
+原来磁盘上的 `client.forwardProxy`（运行时键 `forwardProxy`）现在叫 `client.ingressProxy`（运行时 `ingressProxy`）。值没有任何变化；新名字说明这条监听朝哪个方向，并与出站腿的词汇（`egressProxyFor`，ADR-0022）配对，而两者都不越界（平面划分见 ADR-0027）。
+
+迁移链如何吸收它，以及为什么没有插入新步骤：
+
+- `v9-to-v10.ts` 的 `SECTION_MOVES_V10` 重写了 v1 表里的**那一行**，于是 CURRENT 布局映射到新的磁盘键。v0→v1 那张表保持冻结、仍写着 `client.forwardProxy`——重写一个已发布的步骤会改变「已经写好的文件会迁移成什么」，这正是「链只追加」规则禁止的。
+- `migrationV9ToV10.migrate()` 完成搬迁（平铺的 pre-v1 写法与分组的 `client.` 写法都覆盖），并在同一趟里继续退役 `requireCredential`。它是幂等的：重跑时找不到旧键，返回原树。
+- `ForwardProxyConfig` **不**保留为类型别名：`v0-to-v1.ts` 冻结的是**变换**，不是类型拼写，所以它直接用 `IngressProxyConfig` 标注那个旧磁盘键——给同一个类型留第二个名字只会造成漂移。新代码一律用 `IngressProxyConfig`。
+- `schemaVersion` 没有新增步骤：版本 10 尚未发布，所以改名搭在原本为「退役 `requireCredential`」而存在的这一步上。
+
+行业术语没有被改：散文里仍写「入站前向代理」（inbound ingress proxy，对应反向代理），`backend/src/ingress-proxy/` 也保留原名，因为它是实现模块而非契约。控制台路由则随同一个词表一起改了——`/api/admin/proxy/ingress/*`，影响面很小（两条路由、只有控制台调用），值得为「一个概念一个词」付这个代价。

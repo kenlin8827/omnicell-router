@@ -296,7 +296,7 @@ export interface ContinueAdmissionRoute {
   log?: { warn: (obj: unknown, msg: string) => void };
   /**
    * Close the transport after the refusal. On the MITM leg `res.end()` alone leaves
-   * the terminated TLS socket open (Bun), so the forward proxy passes the terminator
+   * the terminated TLS socket open (Bun), so the ingress proxy passes the terminator
    * abort hook here; the native leg needs nothing extra (`connection: close`).
    */
   refuse?: () => void;

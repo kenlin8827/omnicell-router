@@ -108,3 +108,16 @@ Endpoint facts, response shapes and window semantics for all table/adapter entri
 - The ban list is enforceable at load because it is structural: what cannot be spelled cannot run; bad operator entries fail loudly into `/api/admin/quota.rejected` instead of half-working.
 - Quota visibility can never strand traffic: probe outcomes are display evidence only, and inference-side quota burns keep their existing breaker semantics with an added durable event ledger.
 - Tests: `quota-dsl` (constructs, banned classes, per-entry fixtures), `quota-engine` (iron rules, plan merge, probe execution, MiniMax semantics, scheduler, events linkage, trace pairing).
+
+## Amendment — the machine-login pair beside stored credentials (2026-11-30)
+
+The L-e rule above read "a plugin that declares only `none` stores no OCR key", and every consumer treated that as "this provider has one pair, always `cli-login`". A plugin can now declare `none` **and** `key` (or `webLogin`): the machine login stays a door, and the operator can additionally store credentials for the same provider — several of them, each its own account. See ADR-0006, *Amendment — a plugin may run credentialless AND accept a stored credential*.
+
+Quota vocabulary splits with the same two questions:
+
+- `credentiallessOnly` (the narrow `pluginDeclinesCredentials`) → the provider's rows are ONE `cli-login` pair and nothing else. Stray stored keys stay invisible, exactly as before.
+- `credentialless` (`pluginRunsCredentialless`) → the `cli-login` pair is EMITTED ALONGSIDE one pair per stored credential (store chain first, then the registry chain, then the config-baked key). Both really are separate accounts with separate budgets, so collapsing them would hide the credential the operator is actually spending.
+
+The empty `key` on the machine row keeps its meaning: `quotaCheck` ignores it and reads the login the plugin owns. A credential-bearing row keeps flowing its real key to the same adapter.
+
+Tests: `resilience/quota-engine.test.ts` pins the `credentialless` hook shape; `backend/tests/providers/boot-direct-credential-store.test.ts` `(d) two doors` pins the boot side of the same split.

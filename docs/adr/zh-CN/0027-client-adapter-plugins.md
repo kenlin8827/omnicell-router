@@ -45,14 +45,18 @@ interface ClientAdapterHost {
   ocrHome(): string;        // sidecar / 备份文件落在这里
   pluginDir(): string;      // 包唯一的资源根
   config(): Record<string, unknown>;   // 已合并、已校验的运维配置
-  forwardProxy(): { url; port; caPath; requireCredential } | null;  // 实时快照
+  ingressProxy(): { url; port; caPath } | null;  // 实时快照——不含凭据字段
   caCertPath(): string;     // 即使代理关闭也解析得出
 }
 ```
 
 刻意不给：配置写入、密钥查询、`ClientHookStatus` / `ClientActionResult` 词表。插件返回普通对象，核心注册表在边界处赋予类型——包无法通过漂移扩宽契约，这与另外两种类型遵循同一条规则。
 
-`forwardProxy()` 读的是**运行时**快照（只有在服务端快照尚未绑定时才回落到一次配置读取，例如独立 CLI），但服务器运行后绝不读过期配置：热重载会挪端口，而一个宣称了“运行中的代理并不监听”的端口，会让客户端每一轮都 401。
+`ingressProxy()` 读的是**运行时**快照（只有在服务端快照尚未绑定时才回落到一次配置读取，例如独立 CLI），但服务器运行后绝不读过期配置：热重载会挪端口，而一个宣称了“运行中的代理并不监听”的端口，会让客户端每一轮都 401。端点不携带任何凭据字段（ADR-0008 §3）：入站代理不做任何认证，因此启动器永不把 key 内嵌进代理 URL。退役的 `requireCredential` 标志是被**删除**而不是固定成 `false`——固定一个字段会让插件里 `if (fp.requireCredential)` 的死分支永远通过类型检查；删掉它则让 `typecheck-plugins` 精确指向那一行必须删除的代码。
+
+> **由 `forwardProxy()` 改名而来（2026-12）。** 方法与它的存活态孪生 `forwardProxyStatus()` 现在叫 `ingressProxy()` / `ingressProxyStatus()`，它们报告的配置段也叫 `ingressProxy`。新名字说明这条监听是朝哪个方向的，并与模型服务插件使用的 OUTBOUND seam（`ModelServicePluginHost.egressProxyFor`，ADR-0022）配成一对，而两者都不越界：这个方法回答“本网关开了哪个 socket”，那个方法回答“我某一次拨号从哪儿出去”。引擎版本**没有**因此变动——改名落地时 `PLUGIN_ENGINE_VERSION = 2` 尚未发布，世界上不存在会被作废的 `apiVersion: 2` 包。仍在调用 `host.forwardProxy()` 的包会在 `typecheck-plugins` 的那一行失败，这正是预期的信号。
+>
+> 行业术语在散文里保留（“inbound ingress proxy”，对应反向代理），也保留在 `backend/src/ingress-proxy/` 模块目录上——那是实现，不是契约。控制台路由则随同整个契约面一起改了：`/api/admin/proxy/ingress/*`。
 
 ### 3. 核心优先、插件其次、冲突直接拒
 

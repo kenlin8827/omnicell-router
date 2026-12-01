@@ -177,6 +177,14 @@ export interface Usage {
     accepted_prediction_tokens?: number;
     rejected_prediction_tokens?: number;
   };
+  /**
+   * Vendor-reported committed cost of THIS exchange in USD (gateway extension,
+   * stamped by the model-service plugin from the upstream's own billing — e.g.
+   * qoder reports `credits`, converted at the operator's USD/credit rate).
+   * `usageToIR` maps it to `vendorCostUsd`, where it wins over catalog
+   * pricing for every booking; it is NEVER re-emitted on a client-facing wire.
+   */
+  cost_usd?: number;
 }
 
 export interface ChatCompletionChoice {

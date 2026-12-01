@@ -1,5 +1,5 @@
 import type { RouterConfig } from '../config/types.js';
-import { keyHashPrefix } from '../opencode/credentials/types.js';
+import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/types.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from './cli-login.js';
 import { buildEffectivePlan, probePair, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
 import { getQuotaStore } from './store.js';
@@ -54,10 +54,15 @@ export interface QuotaRegistryView {
    */
   listStoredCredentials?(name: string): { keyHashPrefix: string; key: string }[];
   /**
-   * The plugin owns login and stores no OCR key (`authTypes: ['none']`).
-   * Quota still activates: one pair, the machine CLI login.
+   * `'none'` is among the plugin's declared methods: this provider may run on the
+   * login the plugin owns, so quota carries a machine-login row — beside the OCR
+   * keys when the plugin also declares a key door, in place of them when it does
+   * not. See `credentiallessOnly`.
    */
   credentialless?(name: string): boolean;
+  /** The plugin declares ONLY `none` — a stored OCR key means nothing to it, so
+   *  the machine-login row is that provider's only quota row. */
+  credentiallessOnly?(name: string): boolean;
 }
 
 /** Outcome of one manual refresh (the console button). */
@@ -229,23 +234,32 @@ export class QuotaProber {
    *  then the registry chain, then the config-baked inference key (chain-less
    *  degeneracy). */
   private pairsOf(providerId: string): QuotaPairCandidate[] {
-    // One machine login is one account. Stray OCR keys are not extra rows.
-    if (this.registry.credentialless?.(providerId)) {
+    // One machine login is one account. A plugin that ignores OCR credentials
+    // entirely keeps that login as its only row; a plugin with two doors adds it
+    // beside the credentials, because both really are separate accounts.
+    if (this.registry.credentiallessOnly?.(providerId)) {
       return [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }];
     }
-    const stored = this.registry.listStoredCredentials?.(providerId);
-    if (stored && stored.length > 0) {
-      return stored.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }));
+    const machine: QuotaPairCandidate[] = this.registry.credentialless?.(providerId)
+      ? [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }]
+      : [];
+    // A stored machine-login row is the SAME account as `machine` above: it must not
+    // become a second pair, and its value is a marker rather than a token to probe.
+    const real = <T extends { key: string }>(rows: readonly T[] | undefined): T[] =>
+      (rows ?? []).filter((row) => !isMachineLoginValue(row.key));
+    const stored = real(this.registry.listStoredCredentials?.(providerId));
+    if (stored.length > 0) {
+      return [...machine, ...stored.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }))];
     }
-    const chain = this.registry.getCredentialChain(providerId);
-    if (chain && chain.length > 0) {
-      return chain.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }));
+    const chain = real(this.registry.getCredentialChain(providerId));
+    if (chain.length > 0) {
+      return [...machine, ...chain.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }))];
     }
     const baked = this.registry.getProviderApiKey(providerId);
-    if (baked) {
-      return [{ providerId, keyHashPrefix: keyHashPrefix(baked), key: baked }];
+    if (baked && !isMachineLoginValue(baked)) {
+      return [...machine, { providerId, keyHashPrefix: keyHashPrefix(baked), key: baked }];
     }
-    return [];
+    return machine;
   }
 
   /** Plan + run one cycle (the entry point the timer calls; also testable). */
