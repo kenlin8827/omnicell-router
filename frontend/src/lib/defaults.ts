@@ -97,6 +97,12 @@ export const DEFAULT_GATEWAY_PORT = 4000;
  *  Update both copies in the same commit. */
 export const DEFAULT_DEV_PORT = 4700;
 
+/** Console port for the Vite dev server (`bun run dev`) — mirrors backend
+ *  `DEFAULT_DEV_CONSOLE_PORT`. Bound with `strictPort`, so a busy port aborts
+ *  the dev stack instead of silently serving the console on 5174 while the
+ *  launcher's banner still says 5173. Update both copies in the same commit. */
+export const DEFAULT_DEV_CONSOLE_PORT = 5173;
+
 /** `circuitBreaker.activeProbing.intervalMs` backend default — mirrors backend
  *  `DEFAULT_PROBE_INTERVAL_MS` (backend/src/utils/probe-interval.ts, shared by
  *  the health prober and the quota prober). */

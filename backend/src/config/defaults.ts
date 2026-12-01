@@ -28,6 +28,15 @@ export const DEFAULT_GATEWAY_PORT = 4000;
 export const DEFAULT_DEV_PORT = 4700;
 
 /**
+ * Console listen port for the Vite dev server (`bun run dev`). Print in
+ * scripts/dev.ts and bind in frontend/vite.config.ts MUST read this one value:
+ * with `strictPort` a mismatch no longer degrades into a silent `:5174`
+ * fallback, it aborts the stack, so the number the launcher announces has to be
+ * the number Vite will accept. Mirror lives in frontend/src/lib/defaults.ts.
+ */
+export const DEFAULT_DEV_CONSOLE_PORT = 5173;
+
+/**
  * BUFFERED provider call (`createCompletion`) wall-clock cap when
  * `provider.timeoutMs` is unset — 30 MINUTES.
  *
