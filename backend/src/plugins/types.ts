@@ -129,11 +129,15 @@ export interface PluginManifest {
    *
    *  Enumerated by the AUTHOR because only the package knows what it wrote.
    *  Accepted: a path inside `plugins/`, or a TOP-LEVEL entry whose name starts
-   *  with `<id>.` / `<id>-`; a path escaping `<ocrHome>` (`..`, absolute) or one
-   *  naming another plugin's file is a manifest error, so a declaration can
-   *  never reach outside what uninstall owns. Keep the legacy-named artifact
-   *  listed when a file was renamed on disk: an operator state file renamed
-   *  would orphan a live login (AGENTS.md "plugin ids" rule). */
+   *  with `<id>.` / `<id>-`; a path escaping `<ocrHome>` (`..`, absolute) or a
+   *  top-level name not prefixed with this id is a manifest error, so a
+   *  declaration can never reach outside what uninstall owns. A path UNDER
+   *  `plugins/` that another loaded package ALSO declares (`plugins/clients`,
+   *  the shared launcher dir every gateway writes its scripts into) is left in
+   *  place on uninstall — the sweep never deletes a sibling's live state. Keep
+   *  the legacy-named artifact listed when a file was renamed on disk: an
+   *  operator state file renamed would orphan a live login (AGENTS.md "plugin
+   *  ids" rule). */
   state?: string[];
   /** Provider presets this plugin can pre-provision (shown on the plugins page). */
   presets?: PluginProviderPreset[];

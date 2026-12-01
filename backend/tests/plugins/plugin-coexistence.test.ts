@@ -49,6 +49,8 @@ const IDS = [
   'coexist-assets',
   'coexist-changelog',
   'coexist-changelog-broken',
+  'life-cycle-share-a',
+  'life-cycle-share-b',
 ];
 
 /** The refusal sentence for a contract newer than this engine, built from the
@@ -546,6 +548,44 @@ describe('install → uninstall lifecycle', () => {
     // the operator's values instead of the manifest defaults.
     expect(existsSync(configFile)).toBe(true);
     expect(result.kept).toContain(configFile);
+  });
+
+  it('keeps a shared declared state path another loaded plugin still declares', async () => {
+    // Every gateway hook writes its launcher into the SAME `plugins/clients`
+    // dir (a package cannot name a sibling's `<id>-` file), so two plugins
+    // declaring it is the ordinary case. Uninstalling one must NOT delete the
+    // shared dir that the survivor still depends on.
+    const share = 'plugins/clients';
+    const sharedDir = join(getOcrHomeDir(), 'plugins', 'clients');
+    mkdirSync(sharedDir, { recursive: true });
+    writeFileSync(join(sharedDir, 'life-cycle-share-a-launch.cmd'), 'x');
+    writeFileSync(join(sharedDir, 'life-cycle-share-b-launch.cmd'), 'x');
+    for (const pid of ['life-cycle-share-a', 'life-cycle-share-b']) {
+      installPluginPackage(zipSync({
+        'plugin.json': strToU8(JSON.stringify({
+          id: pid, name: pid, version: '1.0.0', apiVersion: SUPPORTED_PLUGIN_API,
+          type: 'model-service', wires: [pid], state: [share],
+        })),
+        'index.js': strToU8('export function createPlugin() { return { createProvider() {} }; }'),
+      }));
+    }
+    await loadInstalledPlugins();
+
+    // Remove only A; B is still loaded and still declares the shared dir.
+    const result = await uninstallPlugin('life-cycle-share-a');
+    expect(result.removed).not.toContain(sharedDir);
+    expect(result.kept).toContain(sharedDir);
+    // The survivor's launcher (and the shared dir itself) are intact.
+    expect(existsSync(sharedDir)).toBe(true);
+    expect(existsSync(join(sharedDir, 'life-cycle-share-b-launch.cmd'))).toBe(true);
+
+    // The real caller reloads after uninstall, so A leaves the loaded set.
+    await loadInstalledPlugins();
+
+    // Now B is the last holder: uninstalling it DOES sweep the shared path.
+    const last = await uninstallPlugin('life-cycle-share-b');
+    expect(last.removed).toContain(sharedDir);
+    expect(existsSync(sharedDir)).toBe(false);
   });
 
   it('purges the settings artifact only when the operator asks', async () => {

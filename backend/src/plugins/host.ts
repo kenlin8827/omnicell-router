@@ -1286,6 +1286,22 @@ function declaredStateTargets(id: string, declared: readonly string[] | undefine
   return (declared ?? []).map((raw) => resolveStateTarget(id, raw)).filter((p): p is string => p !== undefined);
 }
 
+/**
+ * Absolute state paths a DIFFERENT loaded package also declares — the ones
+ * uninstall must keep so removing one plugin never deletes another's live
+ * state. `plugins/clients` is the canonical shared path (every gateway hook
+ * writes its launcher there, and a package cannot name a sibling's `<id>-` file),
+ * so the directory itself must survive any single uninstall.
+ */
+function sharedDeclaredStatePaths(excludingId: string): Set<string> {
+  const paths = new Set<string>();
+  for (const [otherId, manifest] of manifestsById) {
+    if (otherId === excludingId) continue;
+    for (const target of declaredStateTargets(otherId, manifest.state)) paths.add(target);
+  }
+  return paths;
+}
+
 /** Uninstall a plugin: remove its package, unpacked copy, every artifact it
  *  wrote `state`, registered preset providers and the console's traffic feed,
  *  then the caller reloads — the plugin leaves NOTHING behind except what the
@@ -1356,8 +1372,22 @@ export async function uninstallPlugin(
   // CONSOLE writes it — and which `traffic-clear` can no longer reach once
   // uninstall has dropped the gateway from the registry.
   const stateTargets = [...declaredStateTargets(id, declaredState), join(pluginStateRoot(), 'plugins', 'traffic', id)];
+  // A `state` path may be SHARED — e.g. `plugins/clients` (the launcher dir the
+  // gateway hooks write their scripts into) is declared by every gateway
+  // package, because a package CANNOT name a sibling's `<id>-` file and the
+  // directory is the shared home. Deleting such a path while another loaded
+  // package still declares it would remove ANOTHER plugin's live state (a
+  // surviving gateway's launcher). So a target also named by a DIFFERENT loaded
+  // manifest is KEPT, not swept — the safety the packager's "never another
+  // plugin's file" note promises. The traffic feed is unique by id and never
+  // shared, so it is exempt.
+  const sharedStatePaths = sharedDeclaredStatePaths(id);
   for (const target of stateTargets) {
     if (!existsSync(target)) continue;
+    if (sharedStatePaths.has(target)) {
+      kept.push(target);
+      continue;
+    }
     rmSync(target, { recursive: true, force: true });
     removed.push(target);
   }
