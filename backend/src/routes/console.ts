@@ -5527,96 +5527,329 @@ export function registerConsoleRoutes(
           return reply.code(413).send({ status: 'error', error: 'package exceeds 64 MiB' });
         }
         try {
-          const { installPluginPackage, packageIdOf, pluginPackageZip, listInstalledPlugins: listing } =
-            await import('../plugins/host.js');
-          // Snapshot the version this upload is about to REPLACE (a packaged one
-          // — a dev-tree plugin is not ours to materialize here). A failed upgrade
-          // must not delete a working install. `disabled` does NOT disqualify the
-          // snapshot: a switched-off package is still an install the operator
-          // owns, and a broken upload over it would otherwise leave them with
-          // nothing to roll back to.
-          let previous: Uint8Array | undefined;
-          try {
-            const target = packageIdOf(new Uint8Array(bytes));
-            const existing = listing().find((p) => p.id === target);
-            if (existing?.source === 'packaged') previous = await pluginPackageZip(target);
-          } catch {
-            // unreadable upload: installPluginPackage below reports it properly
-          }
-          const { id: installed, version: installedVersion, replacedVersion } = installPluginPackage(new Uint8Array(bytes));
-          const { loadInstalledPlugins, syncPluginPresets, listInstalledPlugins } = await import('../plugins/host.js');
-          await loadInstalledPlugins();
-          const plugins = listInstalledPlugins();
-          // An engine-INCOMPATIBLE package is not a broken one: it is on disk,
-          // it is listed as disabled, and it becomes usable in place once the
-          // matching side is updated. Discarding it would only make the operator
-          // upload the same file again after that update, so the discard /
-          // rollback path below stays reserved for packages that genuinely fail
-          // to load. The test is the ROW'S OWN flag, never `disabled && !loaded`
-          // — an operator-disabled package satisfies that shape too, and a
-          // failed load of one must still be discarded and rolled back.
-          //
-          // The upload itself is PARKED, not refused (ADR-0036 §5): the engine
-          // gate lets an incompatible package land and this branch reports it in
-          // the 200 body (`incompatible: true`) so the console toasts the honest
-          // outcome instead of a green "installed" over a dead row. A swap that
-          // would displace a package this host CAN run is still refused up
-          // front, inside `installPluginPackage`.
-          const view = plugins.find((p) => p.id === installed);
-          const incompatible = view?.incompatible === true;
-          if (!view?.loaded && !incompatible) {
-            // a package that cannot load would re-fail every boot — discard it;
-            // discard BEFORE preset sync / pool refresh so a broken package
-            // registers nothing
-            const { discardPluginPackage } = await import('../plugins/host.js');
-            discardPluginPackage(installed);
-            // Roll BACK to the version that was working until this upload, so a
-            // bad upgrade is a no-op instead of a lost plugin.
-            if (previous) {
-              // A ROLLBACK is the one legitimate downgrade: the caller did not
-              // ask for it, the loader did — the version guard exists for
-              // uploads, and it must not block the recovery path.
-              installPluginPackage(previous, { allowDowngrade: true });
-              await loadInstalledPlugins();
-              return reply.code(422).send({
-                status: 'error',
-                error: `package rejected and discarded (${view?.error ?? 'unknown error'}); rolled back to the previously installed version`,
-                plugins: listInstalledPlugins(),
-              });
-            }
-            // Reload AFTER the discard: otherwise the response would hand the
-            // console a row for a package that is no longer on disk (the list is
-            // the disk's truth, not the last failed import's).
-            await loadInstalledPlugins();
-            return reply
-              .code(422)
-              .send({ status: 'error', error: `package installed but failed to load (discarded): ${view?.error ?? 'unknown error'}`, plugins: listInstalledPlugins() });
-          }
-          // presets register at install time (same contract as boot/reload) —
-          // after a verified successful load, BEFORE the pool refresh so the
-          // defs are routable immediately on the next dispatch. An engine-refused
-          // package reaches this line too: it loaded nothing, so `syncPluginPresets`
-          // has nothing of it to register, and its row stays DISABLED in `plugins`.
-          const registered = await syncPluginPresets();
-          await refreshDirectPool(registry);
-          return {
-            status: 'ok',
-            id: installed,
-            version: installedVersion,
-            replacedVersion,
-            plugins,
-            registered,
-            // Kept in the 200 body so the console can toast the honest outcome:
-            // the bytes landed, but the package answers nothing until one side
-            // is updated. A green "installed" toast over a red row is the one
-            // reading an operator must not be left with.
-            ...(incompatible ? { incompatible: true, error: view.error } : {}),
-          };
+          // ONE pipeline for every package an operator installs, whether it
+          // arrived as an upload or from the market (ADR-0037): the version
+          // gate, engine parking, discard-and-roll-back, preset registration and
+          // pool refresh live in `installPluginBytes`.
+          const { installPluginBytes } = await import('../plugins/install-run.js');
+          const outcome = await installPluginBytes(new Uint8Array(bytes), registry);
+          return reply.code(outcome.statusCode).send(outcome.body);
         } catch (err) {
           return reply.code(400).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
         }
       },
     );
+
+    /* ---------------------------------------------------------------------
+     * Plugin MARKETPLACE (ADR-0037).
+     *
+     * `plugins/registry.ts` names GitHub repositories; the market reads each
+     * one's `plugin.json` and logo once, caches them under the plugins root,
+     * and offers an install that downloads the package the repository publishes
+     * and hands it to the SAME pipeline the upload verb uses. Nothing here
+     * changes routing state — installing is the only write, and it writes
+     * through `installPluginBytes`.
+     * ------------------------------------------------------------------- */
+    app.get(`${prefix}/plugins/market`, async (req) => {
+      const { refresh } = req.query as { refresh?: string };
+      const { loadMarket } = await import('../plugins/market.js');
+      const snapshot = await loadMarket({ refresh: refresh === '1' || refresh === 'true' });
+      return { status: 'ok', ...snapshot };
+    });
+
+    // VERSION MONITORING (ADR-0037 §7): every installed plugin that a registry
+    // entry describes, compared against the repository's current manifest.
+    // Same read path as the market (one cache, one registry), projected onto
+    // "what did I install, and has its repository moved?".
+    app.get(`${prefix}/plugins/updates`, async (req) => {
+      const { refresh } = req.query as { refresh?: string };
+      const { checkPluginUpdates } = await import('../plugins/market-updates.js');
+      const snapshot = await checkPluginUpdates({ refresh: refresh === '1' || refresh === 'true' });
+      return { status: 'ok', ...snapshot };
+    });
+
+    // The SOURCES the private scan unions (ADR-0037 §10). A source is a scope
+    // first (`owner`, `owner/repo`, `owner/pattern*`) and a credential second —
+    // the token is a FIELD, optional, and empty means "public repositories only".
+    // Every answer goes through `describeMarketSources`: the VALUE never leaves
+    // the backend, and the STORED shape that carries it never sits in a response
+    // body just because it happened to be in the object being returned.
+    app.get(`${prefix}/plugins/market/sources`, async () => {
+      const { readMarketSettings, describeMarketSources } = await import('../plugins/market.js');
+      const { sources } = readMarketSettings();
+      return { status: 'ok', sources: describeMarketSources(sources) };
+    });
+
+    app.post(`${prefix}/plugins/market/sources`, async (req, reply) => {
+      const body = (req.body ?? {}) as { target?: unknown; token?: unknown; label?: unknown };
+      if (typeof body.target !== 'string' || !body.target.trim()) {
+        return reply
+          .code(400)
+          .send({ status: 'error', error: 'body.target is required (owner, owner/repo or owner/pattern*)' });
+      }
+      const { addMarketSource, describeMarketSources } = await import('../plugins/market.js');
+      try {
+        const settings = addMarketSource({
+          target: body.target,
+          ...(typeof body.token === 'string' && body.token.trim() ? { token: body.token } : {}),
+          ...(typeof body.label === 'string' && body.label.trim() ? { label: body.label } : {}),
+        });
+        return { status: 'ok', sources: describeMarketSources(settings.sources) };
+      } catch (err) {
+        return reply.code(400).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // EDIT one row in place, its SCOPE included. `target` identifies the row and
+    // `nextTarget` (optional) is the scope it should carry afterwards — a rename
+    // is one field away from the row instead of a delete + add that would lose
+    // `addedAt` and a token the console can no longer read. `label` / `token`
+    // take `undefined` = keep, `null` or `''` = clear, a string = replace. The
+    // console never received the token, so "blank" can only mean "keep" — an
+    // edit that silently dropped a credential because the form could not show it
+    // would break a private source on an unrelated label change.
+    app.patch(`${prefix}/plugins/market/sources`, async (req, reply) => {
+      const body = (req.body ?? {}) as { target?: unknown; nextTarget?: unknown; label?: unknown; token?: unknown };
+      if (typeof body.target !== 'string' || !body.target.trim()) {
+        return reply.code(400).send({ status: 'error', error: 'body.target is required' });
+      }
+      for (const field of ['label', 'token', 'nextTarget'] as const) {
+        const value = body[field];
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+          return reply.code(400).send({ status: 'error', error: `body.${field} must be a string or null` });
+        }
+      }
+      const { normalizeSourceTarget, readMarketSettings, updateMarketSource, describeMarketSources } = await import(
+        '../plugins/market.js'
+      );
+      const oldTarget = body.target.trim();
+      const before = readMarketSettings().sources.find((row) => row.target.toLowerCase() === oldTarget.toLowerCase());
+      // The scope this row will carry afterwards, so the rename can be seen
+      // without diffing two arrays by heuristic.
+      const intended =
+        body.nextTarget === undefined ? before?.target : (normalizeSourceTarget(body.nextTarget) ?? undefined);
+      const renamed = Boolean(before && intended && intended.toLowerCase() !== before.target.toLowerCase());
+      try {
+        const settings = updateMarketSource({
+          target: body.target,
+          ...(typeof body.nextTarget === 'string' ? { nextTarget: body.nextTarget } : {}),
+          ...(body.label !== undefined ? { label: body.label as string | null } : {}),
+          ...(body.token !== undefined ? { token: body.token as string | null } : {}),
+        });
+        const { forgetSourceOutcome, relabelSourceEntries } = await import('../plugins/source-index.js');
+        // The stored verdict described the OLD credential or scope: drop it, or
+        // the row would claim a credential/scope that is gone works.
+        forgetSourceOutcome(body.target);
+        // A renamed row takes its cards' provenance with it (`via` is the name
+        // the console prints), but only when the old name was unambiguous:
+        // with two rows sharing that name the index cannot say which one it was,
+        // and the next Sync re-derives it anyway.
+        if (before && renamed && intended) {
+          const beforeName = before.label ?? before.target;
+          const afterRow = settings.sources.find((row) => row.target === intended);
+          const shared = settings.sources.some(
+            (row) => row.target !== intended && (row.label ?? row.target) === beforeName
+          );
+          if (afterRow && !shared) relabelSourceEntries(beforeName, afterRow.label ?? afterRow.target);
+        }
+        return { status: 'ok', sources: describeMarketSources(settings.sources) };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return reply.code(message.includes('is not a configured source') ? 404 : 400).send({ status: 'error', error: message });
+      }
+    });
+
+    app.delete(`${prefix}/plugins/market/sources`, async (req, reply) => {
+      const target = (req.query as { target?: string }).target ?? '';
+      if (!target.trim()) return reply.code(400).send({ status: 'error', error: 'query.target is required' });
+      const { removeMarketSource, describeMarketSources } = await import('../plugins/market.js');
+      const settings = removeMarketSource(target);
+      // A removed row has no verdict to keep — and a later re-add must not
+      // inherit the deleted credential's answer.
+      const { forgetSourceOutcome } = await import('../plugins/source-index.js');
+      forgetSourceOutcome(target);
+      return { status: 'ok', egress: settings.egress, sources: describeMarketSources(settings.sources) };
+    });
+
+    // The SOURCE half of the market (ADR-0037 §9): the index a scan produced.
+    // It is a SECOND registry the market merges with the committed one, never a
+    // replacement — the committed rows are official, these are "found by source".
+    app.get(`${prefix}/plugins/market/source-index`, async () => {
+      const { sourceIndexState, readSourceIndex } = await import('../plugins/source-index.js');
+      const state = sourceIndexState();
+      // The rows the index contributes, so the console can show what was found
+      // without a second round trip through the whole market.
+      const index = readSourceIndex();
+      return {
+        status: 'ok',
+        ...state,
+        entries: (index?.entries ?? []).filter((entry) => entry.ok),
+      };
+    });
+
+    // Build (or REBUILD) the index from the configured SOURCES. One listing plus
+    // one manifest read per candidate — expensive by construction, so this is an
+    // explicit operator verb and never runs on a page load.
+    app.post(`${prefix}/plugins/market/source-index/refresh`, async (_req: unknown, reply: any) => {
+      const { discoverFromSources } = await import('../plugins/market.js');
+      const result = await discoverFromSources();
+      // A refused run carries its per-source outcomes too: "no source could be
+      // read" is one sentence, but WHICH row is broken and why is the only thing
+      // the operator can act on.
+      if (result.error) {
+        return reply
+          .code(422)
+          .send({ status: 'error', error: result.error, sources: result.perSource ?? [] });
+      }
+      const { sourceIndexState } = await import('../plugins/source-index.js');
+      return { status: 'ok', ...sourceIndexState(), entries: (result.index?.entries ?? []).filter((entry) => entry.ok) };
+    });
+
+    // The market's own setting (`<ocrHome>/plugins/market.json`, ADR-0037): the
+    // leg a market read and install take. Deliberately NOT `config.yaml` — the
+    // config schema is versioned and frozen (ADR-0016) and this is one enum
+    // owned entirely by the market, so a schema migration would be pure cost.
+    //
+    // `sources` answers MASKED (ADR-0037 §8): the stored shape carries the token
+    // value, and a setting-read is not a reason for a secret to reach the console.
+    app.get(`${prefix}/plugins/market/settings`, async () => {
+      const { readMarketSettings, marketSettingsPath, describeMarketSources } = await import('../plugins/market.js');
+      const settings = readMarketSettings();
+      return {
+        status: 'ok',
+        egress: settings.egress,
+        sources: describeMarketSources(settings.sources),
+        path: marketSettingsPath(),
+      };
+    });
+
+    app.put(`${prefix}/plugins/market/settings`, async (req, reply) => {
+      const body = (req.body ?? {}) as { egress?: unknown; discoveryOrgs?: unknown; sources?: unknown };
+      if (body.egress !== undefined && body.egress !== 'direct' && body.egress !== 'proxy') {
+        return reply.code(400).send({ status: 'error', error: "body.egress must be 'direct' or 'proxy'" });
+      }
+      if (body.discoveryOrgs !== undefined && !Array.isArray(body.discoveryOrgs)) {
+        return reply.code(400).send({ status: 'error', error: 'body.discoveryOrgs must be an array of org names' });
+      }
+      // `sources` is READ here and written through `/market/sources` — add,
+      // PATCH and DELETE. Accepting a whole list on this route would make a
+      // malformed row vanish silently (`normalizeSourceRow` drops what it cannot
+      // read), which is the opposite of the org check right below.
+      if (body.sources !== undefined) {
+        return reply
+          .code(400)
+          .send({ status: 'error', error: 'body.sources is not writable here — use POST/PATCH/DELETE /plugins/market/sources' });
+      }
+      const { writeMarketSettings, marketSettingsPath, normalizeOrgName, describeMarketSources } = await import(
+        '../plugins/market.js'
+      );
+      // Refuse an unusable org HERE rather than silently dropping it: the org
+      // name is joined into an API URL, and a typo that vanished would make the
+      // scan quietly cover something else than the operator asked for.
+      if (Array.isArray(body.discoveryOrgs)) {
+        const bad = body.discoveryOrgs.filter((org) => normalizeOrgName(org) === undefined);
+        if (bad.length > 0) {
+          return reply.code(400).send({ status: 'error', error: `not a GitHub org name: ${bad.join(', ')}` });
+        }
+      }
+      const saved = writeMarketSettings(body);
+      // Same mask rule as the GET: a setting write answers what is stored, and
+      // what is stored carries the token value.
+      return {
+        status: 'ok',
+        egress: saved.egress,
+        sources: describeMarketSources(saved.sources),
+        path: marketSettingsPath(),
+      };
+    });
+
+    // Card logos: cached bytes from the market's own disk cache. Same lockdown
+    // as the installed-plugin logo route — an operator-installed package's asset
+    // is untrusted content, and so is a repository's.
+    app.get(`${prefix}/plugins/market/logo`, async (req, reply) => {
+      const key = (req.query as { key?: string }).key;
+      if (!key) return reply.code(400).send({ status: 'error', error: 'key is required' });
+      const { cachedLogoForKey } = await import('../plugins/market.js');
+      const logo = cachedLogoForKey(key);
+      if (!logo) return reply.code(404).send({ status: 'error', error: 'no cached logo' });
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Content-Security-Policy', "default-src 'none'");
+      reply.header('Cache-Control', 'public, max-age=86400');
+      return reply.type(logo.mime).send(logo.bytes);
+    });
+
+    // Install from the market. Body: `{ repo }` — the repository the card names.
+    // The download is the backend's (the gateway may hold the egress proxy and
+    // the token), and the bytes land only after the zip's manifest id is
+    // verified against the row that was shown, so a swapped asset cannot become
+    // a different install.
+    app.post(`${prefix}/plugins/market/install`, async (req, reply) => {
+      const body = (req.body ?? {}) as { repo?: unknown; ref?: unknown };
+      const repo = typeof body.repo === 'string' ? body.repo : '';
+      if (!repo) return reply.code(400).send({ status: 'error', error: 'body.repo is required (owner/repo)' });
+      const ref = typeof body.ref === 'string' && body.ref.trim() ? body.ref.trim() : undefined;
+      const { installFromMarket } = await import('../plugins/market-install.js');
+      const outcome = await installFromMarket(repo, ref ? { ref } : {}, registry);
+      return reply.code(outcome.statusCode).send(outcome.body);
+    });
+
+    // ONE plugin's upgrade: resolve the row that describes it (provenance first,
+    // then manifest id), and install that row through the same market path.
+    // `?ref=` pins a `code` rebuild to a tag, which also makes a DOWNGRADE an
+    // explicit, operator-stated choice.
+    app.post(`${prefix}/plugins/:id/upgrade`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { ref } = req.query as { ref?: string };
+      const { installFromMarket } = await import('../plugins/market-install.js');
+      const { readPluginSources } = await import('../plugins/market.js');
+      const { listInstalledPlugins } = await import('../plugins/host.js');
+      const view = listInstalledPlugins().find((plugin) => plugin.id === id);
+      if (!view) return reply.code(404).send({ status: 'error', error: `plugin '${id}' is not installed` });
+      const repo = readPluginSources()[id]?.repo;
+      if (!repo) {
+        return reply
+          .code(422)
+          .send({ status: 'error', error: `plugin '${id}' was not installed from the market — no repository to upgrade from` });
+      }
+      // A pinned rebuild of the SAME or an OLDER version is a deliberate choice;
+      // an unpinned upgrade moves to the repository's tip (the version gate
+      // stays on, so it can only move forward).
+      const outcome = await installFromMarket(
+        repo,
+        ref ? { ref, allowDowngrade: true } : { upgrade: true },
+        registry
+      );
+      return reply.code(outcome.statusCode).send(outcome.body);
+    });
+
+    // Upgrade EVERY plugin whose registry row is newer. Sequential on purpose:
+    // one reload/pool refresh per package, so a failure in the middle leaves
+    // exactly the packages before it upgraded and names the one that failed.
+    app.post(`${prefix}/plugins/upgrades/run`, async () => {
+      const { checkPluginUpdates } = await import('../plugins/market-updates.js');
+      const { installFromMarket } = await import('../plugins/market-install.js');
+      const { listInstalledPlugins } = await import('../plugins/host.js');
+      const before = await checkPluginUpdates({ refresh: true });
+      const results: Array<{ id: string; ok: boolean; from: string; to: string; error?: string }> = [];
+      for (const update of before.updates) {
+        // `upgrade: true` for an unpinned run: a `code` entry moves to the
+        // repository's tip rather than rebuilding the pin the card describes.
+        const outcome = await installFromMarket(
+          update.repo,
+          update.ref ? { ref: update.ref } : { upgrade: true },
+          registry
+        );
+        const body = outcome.body as { id?: string; version?: string; error?: string };
+        results.push({
+          id: update.id,
+          ok: outcome.statusCode === 200,
+          from: update.installedVersion,
+          to: body.version ?? update.availableVersion,
+          ...(outcome.statusCode === 200 ? {} : { error: body.error ?? `HTTP ${outcome.statusCode}` }),
+        });
+      }
+      return { status: 'ok', results, plugins: listInstalledPlugins() };
+    });
     // Per-credential credential writes (reorder / rename / disconnect).
     // Decision 8 double-confirm lives in the console UI; these honor the call.
     app.post(`${prefix}/opencode/providers/:id/credentials/reorder`, withPoolSync(registry, ocHandlers.credentialReorder));

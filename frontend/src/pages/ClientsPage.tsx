@@ -1966,7 +1966,7 @@ export const ClientsPage: React.FC = () => {
             );
           })()
         ) : (
-          <Link className="btn btn-sm" to={plugin?.installed ? `/plugins?plugin=${pluginId}` : '/plugins'}>
+          <Link className="btn btn-sm" to={plugin?.installed ? `/plugins/installed?plugin=${pluginId}` : '/plugins/installed'}>
             {plugin?.installed ? t('clients.gatewayConfigureModels') : t('clients.gatewayInstallPlugin')}
           </Link>
         )}

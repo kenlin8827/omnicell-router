@@ -554,8 +554,7 @@ function useCountdownClock(untilMax: number): number {
 /**
  * Local binding of the shared resolver (`lib/credential-name`). OCR never invents a
  * name, and the placeholder carries no fingerprint either — unlabeled rows are
- * already distinguished by their masked key, and get the explicit `#fingerprint` chip
- * when even that collides (see prefixVisible).
+ * already distinguished by their masked key, which is what the console shows.
  */
 function credentialName(a: CredentialMeta, unnamed: string, machineLogin?: string): string {
   return credentialDisplayName(a, { unnamed, ...(machineLogin ? { machineLogin } : {}) });
@@ -567,19 +566,6 @@ type CredentialZoomRowProps = {
   /** The zoom table's weight column exists only for a store that carries one;
    *  header and every row cell must agree or the measured column tracks shift. */
   showWeight: boolean;
-  /**
-   * This is the provider's ONLY routable credential, so it is what actually
-   * serves even when the store leaves `active` false (opencode v2 does not flag
-   * a lone row — resolveKey's sole-row fallback is what routes it). Rendering
-   * the raw flag alone would leave a working single-key provider unmarked.
-   */
-  soleServing: boolean;
-  /**
-   * Show the fingerprint chip: only when another row of this provider masks to
-   * the same text (or masks to nothing). Otherwise the id stays available in the
-   * masked key's tooltip — it is a correlation id, not something to read.
-   */
-  prefixVisible: boolean;
   /** This row has a request in flight — only one row is busy at a time. */
   pending: boolean;
   /** A connectivity probe for THIS credential row is in flight (multi-credential: per-row, not per-card). */
@@ -927,8 +913,6 @@ const CredentialZoomRow: React.FC<CredentialZoomRowProps> = ({
   credential,
   caps,
   showWeight,
-  soleServing,
-  prefixVisible,
   pending,
   testing,
   onStartRename,
@@ -3386,10 +3370,6 @@ export const KeysPage: React.FC = () => {
           const p = ocProviders.find((x) => x.id === zoomProviderId)!;
           const caps = storeStatus?.capabilities;
           const credentialList = credentialsByProvider.get(p.id) ?? [];
-          const liveIds = credentialList.filter((a) => a.routable && !a.disabled).map((a) => a.id);
-          const soleRoutableId = liveIds.length === 1 ? liveIds[0] : null;
-          const masks = credentialList.map((a) => a.maskedKey ?? a.id);
-          const ambiguousMasks = new Set(masks.filter((m, i) => masks.indexOf(m) !== i));
           const showWeight = Boolean(caps?.weight);
           const actLabel = (short: string, full: string) => <span title={full}>{short}</span>;
           // Width budget: the dialog's content box is 860px max minus 40px
@@ -3415,8 +3395,6 @@ export const KeysPage: React.FC = () => {
             position: i + 1,
             caps: caps!,
             showWeight,
-            soleServing: soleRoutableId === a.id,
-            prefixVisible: a.maskedKey ? ambiguousMasks.has(a.maskedKey) : true,
             pending: pendingCredential === `${p.id}:${a.id}`,
             testing: testingIds.has(`${p.id}:${a.id}`),
             onTest: (acc: CredentialHealth) => testOne({ key: `${p.id}:${acc.id}`, providerId: p.id, credentialId: acc.id }),

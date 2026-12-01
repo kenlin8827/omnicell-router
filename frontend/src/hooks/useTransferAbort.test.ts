@@ -13,10 +13,10 @@ describe('useTransferAbort', () => {
   it('supersedes only that leg, locally and on the gateway', async () => {
     const notified: string[] = [];
     const { result } = renderHook(() => useTransferAbort((key) => { notified.push(key); }));
-    const core = await result.current.begin('core', 'core');
-    const geo = await result.current.begin('geo', 'geo:machine');
+    const core = await result.current.begin('core');
+    const geo = await result.current.begin('geo:machine');
 
-    await result.current.begin('core', 'core');
+    await result.current.begin('core');
     await waitFor(() => expect(core.aborted).toBe(true));
     expect(geo.aborted).toBe(false);
     // The geo transfer keeps running, and the gateway is told about one leg only.
@@ -25,8 +25,8 @@ describe('useTransferAbort', () => {
 
   it('aborts with a reason, so a cancel is never the reasonless engine error', async () => {
     const { result } = renderHook(() => useTransferAbort());
-    const core = await result.current.begin('core', 'core');
-    await result.current.begin('core', 'core');
+    const core = await result.current.begin('core');
+    await result.current.begin('core');
     await waitFor(() => expect(core.aborted).toBe(true));
     // `abort()` with no argument is what produces "signal is aborted without
     // reason"; the reason here is ours, and it names the leg.
@@ -37,8 +37,8 @@ describe('useTransferAbort', () => {
   it("cancel(leg) stops that leg's live run and reports its gateway key", async () => {
     const notified: string[] = [];
     const { result } = renderHook(() => useTransferAbort((key) => { notified.push(key); }));
-    const core = await result.current.begin('core', 'core');
-    const geo = await result.current.begin('geo', 'geo:node');
+    const core = await result.current.begin('core');
+    const geo = await result.current.begin('geo:node');
 
     // The button says "cancel the download"; the run is keyed by sub-leg, so
     // one call must find `geo:node` and leave the core install alone.
@@ -59,10 +59,10 @@ describe('useTransferAbort', () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const notified: string[] = [];
     const { result } = renderHook(() => useTransferAbort(() => gate.then(() => { notified.push('core'); })));
-    await result.current.begin('core', 'core');
+    await result.current.begin('core');
 
     let handedOff = false;
-    const next = result.current.begin('core', 'core').then((signal) => { handedOff = true; return signal; });
+    const next = result.current.begin('core').then((signal) => { handedOff = true; return signal; });
     await Promise.resolve();
     await Promise.resolve();
     expect(handedOff).toBe(false);
@@ -77,7 +77,7 @@ describe('useTransferAbort', () => {
   it('settles a finished transfer without cancelling it, and never a newer run', async () => {
     const notified: string[] = [];
     const { result, unmount } = renderHook(() => useTransferAbort((key) => { notified.push(key); }));
-    const core = await result.current.begin('core', 'core');
+    const core = await result.current.begin('core');
     result.current.settle('core', core);
     expect(core.aborted).toBe(false);
 
@@ -90,8 +90,8 @@ describe('useTransferAbort', () => {
   it('ignores a stale settle so a slow finally cannot hide the live run', async () => {
     const notified: string[] = [];
     const { result, unmount } = renderHook(() => useTransferAbort((key) => { notified.push(key); }));
-    const first = await result.current.begin('core', 'core');
-    const second = await result.current.begin('core', 'core');
+    const first = await result.current.begin('core');
+    const second = await result.current.begin('core');
     result.current.settle('core', first);   // belongs to the superseded run
     unmount();
     expect(second.aborted).toBe(true);
@@ -101,8 +101,8 @@ describe('useTransferAbort', () => {
   it('cancels every live leg when the page unmounts', async () => {
     const notified: string[] = [];
     const { result, unmount } = renderHook(() => useTransferAbort((key) => { notified.push(key); }));
-    const core = await result.current.begin('core', 'core');
-    const geo = await result.current.begin('geo', 'geo:node');
+    const core = await result.current.begin('core');
+    const geo = await result.current.begin('geo:node');
     unmount();
     await waitFor(() => expect(core.aborted && geo.aborted).toBe(true));
     expect(notified.sort()).toEqual(['core', 'geo:node']);

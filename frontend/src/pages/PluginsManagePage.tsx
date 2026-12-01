@@ -7,6 +7,7 @@ import { Combobox } from '../components/Combobox';
 import { Drawer } from '../components/Drawer';
 import { Prose } from '../components/Prose';
 import { PluginConfigDrawer } from '../components/PluginConfigDrawer';
+import { PluginFamilyNav, usePendingPluginUpdates } from '../components/PluginFamilyNav';
 import { opencodeApi, type PluginViewInfo } from '../lib/api';
 import { isDesktopShell } from '../lib/download';
 import { startDownload } from '../lib/download-manager';
@@ -69,6 +70,8 @@ export function PluginsManagePage(): React.ReactElement {
   const [installing, setInstalling] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  /** The family strip's pending count — read once, silent on failure. */
+  const pendingUpdates = usePendingPluginUpdates();
 
   /** Settings drawer target. Non-null mounts the shared drawer, which loads the
    *  plugin's schema/values itself. */
@@ -205,7 +208,8 @@ export function PluginsManagePage(): React.ReactElement {
     }
   };
 
-  // `/plugins?plugin=cursor-gateway` (a fallback link on the client card) opens
+  // `/plugins/installed?plugin=cursor-gateway` (a fallback link on the client
+  // card) opens
   // that plugin's settings drawer without duplicating the model editor here.
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
@@ -231,6 +235,7 @@ export function PluginsManagePage(): React.ReactElement {
 
   return (
     <>
+      <PluginFamilyNav pendingUpdates={pendingUpdates} />
       <div style={HEADER}>
         <div style={TITLE}>
           <Puzzle size={16} aria-hidden />

@@ -16,6 +16,7 @@ import {
 import { MINIMAX_ADAPTER } from '../../src/quota/adapters/minimax.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from '../../src/quota/cli-login.js';
 import { QuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
+import { noteQuotaCoverageInputsChanged } from '../../src/quota/coverage-generation.js';
 import { QuotaSnapshotStore, setQuotaStoreForTests } from '../../src/quota/store.js';
 import { QuotaEventLog, setQuotaEventLogForTests } from '../../src/quota/events.js';
 import { CircuitBreakerManager } from '../../src/resilience/circuit-breaker-manager.js';
@@ -166,6 +167,40 @@ describe('quota effective plan', () => {
     );
     assert.equal(plan.byProvider.get('qoder-cn')?.kind, 'dsl', 'operator entry (L-d) wins');
     assert.equal(plan.byProvider.has('lonely'), false, 'no capable plugin = no coverage');
+  });
+
+  it('a capability that lands AFTER boot still covers its provider (plan rebuilt lazily)', () => {
+    // Coverage inputs keep changing after boot: a plugin installed / reloaded /
+    // enabled inside the running process, and any provider-def mutation. Their
+    // commit points bump the generation stamp, and the plan must be re-derived
+    // on the next read — a plan frozen at construction is how a CONNECTED
+    // provider ended up with no quota row at all (production, 2026-12-01).
+    let capable = false;
+    const adapter = {
+      id: 'plugin:qoder-models',
+      providerIds: ['qoder-cn'],
+      probe: async () => ({ ok: true as const, windows: [] }),
+    };
+    const prober = new QuotaProber({
+      registry: fakeRegistry({ 'qoder-cn': [{ keyHashPrefix: 'KQ', key: 'sk-q' }] }),
+      pluginLayer: {
+        candidateIds: () => ['qoder-cn'],
+        adapterFor: (pid) => (capable && pid === 'qoder-cn' ? adapter : undefined),
+      },
+      config: () => baseCfg(),
+    });
+    assert.equal(prober.getPlan().byProvider.has('qoder-cn'), false, 'boot universe: no capable plugin yet');
+    assert.deepEqual(prober.planProbes(1000), [], 'nothing is due while the provider is uncovered');
+
+    capable = true;
+    noteQuotaCoverageInputsChanged();
+
+    assert.equal(prober.getPlan().byProvider.has('qoder-cn'), true, 'the post-boot plugin load is picked up');
+    assert.deepEqual(
+      prober.planProbes(1000).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
+      ['qoder-cn#KQ'],
+      'the scheduler probes the newly covered pair without a restart'
+    );
   });
 
   it('probePair runs a plugin adapter unchanged (same adapter contract)', async () => {

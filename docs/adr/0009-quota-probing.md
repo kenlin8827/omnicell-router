@@ -121,3 +121,16 @@ Quota vocabulary splits with the same two questions:
 The empty `key` on the machine row keeps its meaning: `quotaCheck` ignores it and reads the login the plugin owns. A credential-bearing row keeps flowing its real key to the same adapter.
 
 Tests: `resilience/quota-engine.test.ts` pins the `credentialless` hook shape; `backend/tests/providers/boot-direct-credential-store.test.ts` `(d) two doors` pins the boot side of the same split.
+
+## Amendment — the plan is re-derived when its inputs commit (2026-12-01)
+
+The effective plan is a JOIN of universes that keep changing after boot: the built-in table, the operator `quotaProbes:` entries, and — for L-e — the set of LOADED plugins plus the provider defs that resolve a provider id to a wire. Only the first two were re-read (`reloadConfig()` rides the config-save seams); the other two commit at their OWN atomic swap points (the plugin host's registry commit, and `refreshDirectPool` for every def mutation), which know nothing about the quota layer.
+
+A plan frozen at construction then keeps describing the boot universe. Symptom: a provider whose `quotaCheck`-capable plugin became loaded in-process is still `covered: false` — the Quota page renders NO row for it (uncovered pairs are deliberately not rendered) even though the provider is connected and routing fine, and `/api/admin/quota.coverage` never lists it. This is not exotic: the boot load can refuse a package on the contract gate and a matching replacement lands seconds later through the console (install/reload/enable), and every plugin-less boot that installs a plugin afterwards lands here.
+
+The fix is the same shape as `claimPluginWires` — producers PUSH, consumers ASK. `quota/coverage-generation.ts` (a leaf module, no imports) holds one monotonic counter; the plugin host's registry commit and `refreshDirectPool` bump it; `QuotaProber` stores the stamp its cached plan was built from and re-derives the plan on the first read after the stamp moves. Reads (scheduler `duePairs` / `runOne`, `getPlan`, `getTtlFor`, `getRejectedEntries`) all go through the one accessor, so coverage, scheduling and the console's `covered` flags flip together.
+
+Two properties worth stating, because both are load-bearing:
+
+- The rebuild is LAZY, never fired from inside the plugin registry swap — an in-flight probe or dispatch must never observe a half-committed plugin set.
+- `reloadConfig()` still exists and still rebuilds eagerly (a config save must land even when the generation has not moved), and it stamps the generation so the next read does not rebuild a second time.

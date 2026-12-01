@@ -357,6 +357,25 @@ Every proxied response carries diagnostic metadata:
 
 ---
 
+## Plugins: Installing and Publishing
+
+OCR ships no plugins (ADR-0032) — an integration is something the operator adds.
+The console's **Plugin Market** reads a registry of GitHub repositories, shows one
+card per plugin, and installs the package that repository publishes (or builds it
+from source, per the entry's `method`). Installed plugins are monitored against
+their repositories, and upgrades land through the same install pipeline.
+
+If you are writing a plugin, or want your own repository listed in the market:
+
+**→ [Writing a Plugin and Publishing It to the Plugin Market](docs/design/plugin-authoring.md)**
+([中文](docs/design/zh-CN/plugin-authoring.md))
+
+That guide covers the manifest contract, the packaged-entry rules, the two
+acquisition methods (`release` / `code`), and how to propose a `plugins/registry.ts`
+entry.
+
+---
+
 ## Frequently Asked Questions
 
 ### Q1: Does OmniCellRouter require duplicating API keys across configs?

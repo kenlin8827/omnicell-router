@@ -52,7 +52,8 @@ function virtualCapabilities(env: VirtualEnvelope): GatewayCatalogCapabilities {
 
 function concreteCapabilities(
   cat: CatalogModel | undefined,
-  supported: readonly string[] | undefined
+  supported: readonly string[] | undefined,
+  defaultEffort: string | undefined
 ): GatewayCatalogCapabilities {
   const vision =
     cat?.attachment === true ||
@@ -62,12 +63,17 @@ function concreteCapabilities(
   // claim either way. A resolved ladder implies reasoning.
   const reasoningDeclared = cat?.reasoning === false ? false : cat?.reasoning === true ? true : undefined;
   const thinks = reasoningDeclared ?? (supported && supported.length > 0 ? true : undefined);
+  // A pin the ladder cannot serve is not a fact this id can state — the
+  // pipeline would clamp the ask away, so advertising it would pre-select a
+  // level the request never sends. Publish it only where it survives.
+  const pinned = defaultEffort && supported?.includes(defaultEffort) ? defaultEffort : undefined;
   return {
     ...(cat?.limit?.context ? { contextWindow: cat.limit.context } : {}),
     ...(cat?.limit?.output ? { maxOutputTokens: cat.limit.output } : {}),
     ...(vision ? { vision: true } : {}),
     ...(thinks !== undefined ? { thinking: thinks } : {}),
     ...(supported && supported.length > 0 ? { supportedEfforts: [...supported] } : {}),
+    ...(pinned ? { defaultEffort: pinned } : {}),
   };
 }
 
@@ -83,7 +89,8 @@ function registrySignature(registry: ProviderRegistry): string {
   for (const model of registry.getAllModels()) {
     parts.push(
       `${model.id}\u0001${model.tier ?? ''}\u0001${(model.supportedReasoningEfforts ?? []).join(',')}` +
-        `\u0001${model.supportsReasoningEffort === true ? '1' : ''}\u0001${model.reasoningDisableable === false ? '0' : ''}`
+        `\u0001${model.supportsReasoningEffort === true ? '1' : ''}\u0001${model.reasoningDisableable === false ? '0' : ''}` +
+        `\u0001${model.defaultEffort ?? ''}`
     );
   }
   for (const variant of registry.getVariantExposures()) parts.push(`v:${variant.id}`);
@@ -143,7 +150,7 @@ async function project(
       effort: v.reasoningEffort,
     }));
     capabilities[model.id] = {
-      ...concreteCapabilities(byId.get(model.id), supported),
+      ...concreteCapabilities(byId.get(model.id), supported, model.defaultEffort),
       ...(variants.length > 0 ? { variants } : {}),
     };
   }

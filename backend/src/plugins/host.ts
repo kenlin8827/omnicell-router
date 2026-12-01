@@ -51,6 +51,7 @@ import { isEgressProxyEnabled } from '../ingress-proxy/egress.js';
 import { resolveUpstreamTls } from '../ingress-proxy/upstream-tls.js';
 import { isRuleRejected } from '../ingress-proxy/egress.js';
 import { claimPluginWires, isCoreWire, isPluginWire } from '../providers/plugin-wires.js';
+import { noteQuotaCoverageInputsChanged } from '../quota/coverage-generation.js';
 import { currentProtocol } from '../providers/protocol.js';
 import { wireFor } from '../providers/wire.js';
 import { proxiedFetch, resolveEgress, type PluginEgressMode } from '../utils/proxy.js';
@@ -905,6 +906,10 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   // set instead of enumerating vendor protocols, so a loaded/removed plugin
   // adds/removes its wires atomically with the registry swap.
   claimPluginWires([...registry.values()].flatMap((entry) => entry.view.wires));
+  // Quota coverage follows the plugin set (ADR-0009 §5): which wires have a
+  // `quotaCheck` capability changes right here, atomically with the swap, so a
+  // plan built before this commit must not keep describing the old universe.
+  noteQuotaCoverageInputsChanged();
   commitGateways();
   commitPluginClientAdapterRebuild();
   hostInitialized = true;
@@ -1417,6 +1422,15 @@ export async function uninstallPlugin(
     }
   }
   invalidatePluginConfigCache(id);
+  // Provenance outlives nothing: a plugin id that is no longer installed must
+  // not keep pointing the updates panel at a repository (ADR-0037 §7). A
+  // reinstall records its own source again.
+  try {
+    const { forgetPluginSource } = await import('./market.js');
+    forgetPluginSource(id);
+  } catch {
+    // A provenance write failure must not fail an uninstall.
+  }
   removeGateway(id); // stop answering immediately; the caller's reload commits the full rebuild
   // An uninstalled plugin must not linger as a disabled stub row.
   const disabled = readDisabled();

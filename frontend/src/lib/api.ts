@@ -5511,6 +5511,230 @@ export interface PluginViewInfo {
   incompatible?: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Plugin marketplace (ADR-0037) — mirrors backend/src/plugins/market.ts
+// ---------------------------------------------------------------------------
+
+/** Where the market's registry came from. */
+export interface PluginMarketRegistrySource {
+  file: string;
+  /** `env` / `home` / `repo` — the precedence tier that answered. */
+  origin: 'env' | 'home' | 'repo';
+}
+
+/** Why the market could not be read at all (no registry / malformed / empty). */
+export interface PluginMarketProblem {
+  code: 'no-registry' | 'malformed-registry' | 'empty-registry' | 'egress-unavailable';
+  message: string;
+  tried: string[];
+}
+
+/** Where an installable package lives. */
+export interface PluginMarketPackage {
+  url: string;
+  version?: string;
+  kind: 'release' | 'repo';
+}
+
+/** The installed package of the same id, as a market card needs it. */
+export interface PluginMarketInstalledState {
+  version: string;
+  loaded: boolean;
+  disabled: boolean;
+  incompatible: boolean;
+  updateAvailable: boolean;
+}
+
+/** One card of the plugin marketplace (backend `PluginMarketRow`). */
+export interface PluginMarketRow {
+  /** Stable card key — `<repo>@<subdir>`. */
+  key: string;
+  repo: string;
+  ref?: string;
+  subdir?: string;
+  url: string;
+  id?: string;
+  name?: string;
+  version?: string;
+  apiVersion?: number;
+  description?: string | Record<string, string>;
+  types?: string[];
+  wires?: string[];
+  hosts?: string[];
+  changelog?: PluginChangelogEntry[];
+  presets?: PluginProviderPresetInfo[];
+  logo?: boolean;
+  /** GitHub stars; `null` = the source states none (never "zero"). */
+  stars: number | null;
+  updatedAt?: string;
+  /** False when this gateway's engine could not run the package. */
+  compatible?: boolean;
+  /** `release` = download the published zip; `code` = build from repository source. */
+  method: PluginMarketMethod;
+  /** Which registry this card came from — `official` (the committed list) or
+   *  `source` (found by a scan). The console badges an official card. */
+  origin?: PluginMarketOrigin;
+  /** A `source` card's source label (else target) — shown instead of a generic
+   *  "source" badge, because the useful answer is WHICH source. */
+  originLabel?: string;
+  /** `code` only: whether `git` + `bun` are present on this machine. */
+  buildReady?: boolean;
+  /** `code` only: the branch a "latest source" build pins to. */
+  codeBranch?: string;
+  /** `code` only: version tags, newest first — the older versions on offer. */
+  codeTags?: string[];
+  /** The version an UPGRADE would land when the entry pins a `code` ref (the
+   *  card's own `version` describes the pin; an upgrade follows the branch). */
+  upgradeVersion?: string;
+  package?: PluginMarketPackage;
+  packageError?: string;
+  /** SAME-ID COLLISION: another repository in this market declares the same
+   *  plugin `id`. The id is the install identity, so either install would replace
+   *  the other — the console disables Install and names the peers. */
+  conflict?: { id: string; repos: string[] };
+  installed?: PluginMarketInstalledState;
+  error?: string;
+  fetchedAt: number;
+}
+
+/** How a registry entry is installed (mirrors backend `PluginInstallMethod`). */
+export type PluginMarketMethod = 'code' | 'release';
+
+/** ONE monitored plugin: installed, and its repository has a newer version. */
+export interface PluginUpdateInfo {
+  id: string;
+  name: string;
+  installedVersion: string;
+  availableVersion: string;
+  repo: string;
+  subdir?: string;
+  method: PluginMarketMethod;
+  /** `code` only: the ref an upgrade would rebuild from. */
+  ref?: string;
+  /** `code` only: whether the rebuild can run on this machine. */
+  buildReady?: boolean;
+  row: PluginMarketRow;
+}
+
+/** The version monitor (backend `checkPluginUpdates`). */
+export interface PluginUpdateSnapshot {
+  status: string;
+  updates: PluginUpdateInfo[];
+  upToDate: Array<{ id: string; name: string; version: string; repo?: string }>;
+  /** Installed plugins no registry entry describes — not monitorable. */
+  unmonitored: Array<{ id: string; name: string; version: string }>;
+  /** Set when the market could not be read at all. */
+  problem?: { code: string; message: string };
+  stale: boolean;
+  checkedAt: number;
+}
+
+/** One result of a bulk upgrade run. */
+export interface PluginUpgradeResult {
+  id: string;
+  ok: boolean;
+  from: string;
+  to: string;
+  error?: string;
+}
+
+export interface PluginMarketSnapshot {
+  status: string;
+  /** The leg this read (and any install following it) uses. */
+  egress: PluginMarketEgress;
+  registry?: PluginMarketRegistrySource;
+  problem?: PluginMarketProblem;
+  rows: PluginMarketRow[];
+  fetchedAt?: number;
+  stale: boolean;
+}
+
+/** Where a market read goes out (`<ocrHome>/plugins/market.json`). */
+export type PluginMarketEgress = 'direct' | 'proxy';
+
+/** The market's persisted setting (mirrors backend `MarketSettings`, with the
+ *  source rows MASKED: the stored shape carries the token value and never leaves
+ *  the backend, ADR-0037 §8). */
+export interface PluginMarketSettings {
+  status?: string;
+  egress: PluginMarketEgress;
+  /** The sources a sync scans, as the console may see them. Empty = nothing to scan. */
+  sources: PluginMarketSourceView[];
+  path?: string;
+}
+
+/** Which registry a card came from: `official` = the committed registry,
+ *  `source` = found by scanning a configured source. */
+export type PluginMarketOrigin = 'official' | 'source';
+
+/** The index a scan produced (backend `source-index.ts`). */
+export interface PluginMarketSourceIndexEntry {
+  repo: string;
+  id: string;
+  name?: string;
+  version?: string;
+  description?: string | Record<string, string>;
+  ok: boolean;
+  /** The source that found it (label, else target). */
+  via?: string;
+}
+
+/** One source's outcome on the last scan (mirrors backend `SourceScanOutcome`).
+ *  Reachability is a property of the ROW, so the console reads it here instead of
+ *  running a separate probe: the scan already asked GitHub once per source. */
+export interface PluginMarketSourceScanOutcome {
+  target: string;
+  label?: string;
+  authenticated: boolean;
+  scanned: number;
+  found: number;
+  notPlugins: number;
+  /** Visible in the listing but NOT readable (`403`): a permission answer, never
+   *  "not a plugin". The token can see the name while `Contents` stays No access. */
+  forbidden?: number;
+  /** The repositories behind `forbidden`, so the fix names them. */
+  forbiddenRepos?: string[];
+  /** A source-level failure (`401` expired, `404` not visible), else absent. */
+  error?: string;
+}
+
+export interface PluginMarketSourceIndexState {
+  state: 'ready' | 'not-built';
+  builtAt?: string;
+  count?: number;
+  scanned?: number;
+  skipped?: number;
+  /** Visible but NOT a plugin (readable, no usable plugin.json). */
+  notPlugins?: number;
+  /** Visible but not readable (`403`) — a permission answer, not "no manifest". */
+  forbidden?: number;
+  label?: string;
+  source?: 'file' | 'env' | 'none';
+  /** How many sources the union was built from. */
+  sourceCount?: number;
+  /** Per-source outcome of the scan that wrote this index, keyed by `target`. */
+  sources?: PluginMarketSourceScanOutcome[];
+  entries?: PluginMarketSourceIndexEntry[];
+}
+/** ONE configured SOURCE (ADR-0037 §9/§11), masked when it carries a token.
+ *  A source is a SCOPE first and a token second: the token is optional, and an
+ *  empty one means "public repositories only". */
+export interface PluginMarketSourceView {
+  /** `owner`, `owner/repo` or `owner/pattern*`. */
+  target: string;
+  label?: string;
+  addedAt?: string;
+  /** Whether this row carries its own token. */
+  authenticated: boolean;
+  /** `github_pat_…abcd` when authenticated; the value never leaves the backend. */
+  hint?: string;
+}
+
+export interface PluginMarketSources {
+  status?: string;
+  sources: PluginMarketSourceView[];
+}
+
 /** One operator-facing plugin setting, mirroring backend/src/plugins/types.ts. */
 export interface PluginConfigFieldInfo {
   key: string;
@@ -6714,6 +6938,189 @@ export const opencodeApi = {
   async reloadPlugins(): Promise<{ status: string; plugins: PluginViewInfo[]; registered: string[] }> {
     return ocJson(
       await fetch('/api/admin/plugins/reload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+    );
+  },
+
+  /** The registry-driven marketplace snapshot (ADR-0037). Cached server-side for
+   *  thirty minutes per card; `refresh` re-reads every repository now. */
+  async getPluginMarket(opts: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<PluginMarketSnapshot> {
+    const query = opts.refresh ? '?refresh=1' : '';
+    return ocJson(await fetch(`/api/admin/plugins/market${query}`, opts.signal ? { signal: opts.signal } : undefined));
+  },
+
+  /** A market card's cached logo — served from the gateway's disk cache, never
+   *  hot-linked from GitHub. */
+  pluginMarketLogoUrl(key: string): string {
+    return `/api/admin/plugins/market/logo?key=${encodeURIComponent(key)}`;
+  },
+
+  /** The configured SOURCES (never a token value). */
+  async getPluginMarketSources(): Promise<PluginMarketSources> {
+    return ocJson(await fetch('/api/admin/plugins/market/sources'));
+  },
+
+  /** Add ONE source. `target` is `owner`, `owner/repo` or `owner/pattern*`;
+   *  `token` is OPTIONAL — an empty one scans public repositories only. */
+  async addPluginMarketSource(input: { target: string; token?: string; label?: string }): Promise<PluginMarketSources> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/sources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      })
+    );
+  },
+
+  /** Edit ONE source in place. `target` is the row's identity (not editable);
+   *  `label`/`token` take `undefined` = keep, `null` = clear, a string = replace.
+   *  The token VALUE never reaches the console, so a form can only ever say
+   *  keep/replace/clear — never "this is the current one". */
+  async updatePluginMarketSource(input: {
+    target: string;
+    /** Rename the row's SCOPE. Omitted = keep the current scope. */
+    nextTarget?: string;
+    label?: string | null;
+    token?: string | null;
+  }): Promise<PluginMarketSources> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/sources', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      })
+    );
+  },
+
+  async removePluginMarketSource(target: string): Promise<PluginMarketSources> {
+    return ocJson(
+      await fetch(`/api/admin/plugins/market/sources?target=${encodeURIComponent(target)}`, { method: 'DELETE' })
+    );
+  },
+
+  /** The market's discovered index (repositories its SOURCES found). */
+  async getPluginMarketSourceIndex(): Promise<PluginMarketSourceIndexState> {
+    return ocJson(await fetch('/api/admin/plugins/market/source-index'));
+  },
+
+  /** Rebuild the index from the configured SOURCES. One listing + one manifest
+   *  read per candidate, so this is an explicit verb and never runs on a page
+   *  load. */
+  async refreshPluginMarketSourceIndex(): Promise<PluginMarketSourceIndexState> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/source-index/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+    );
+  },
+
+  async putPluginMarketSettings(patch: { egress?: PluginMarketEgress }): Promise<PluginMarketSettings> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+    );
+  },
+
+  /** Install from the market: the backend downloads the package the repository
+   *  publishes (or BUILDS it from source for a `code` row) and lands it through
+   *  the SAME pipeline an upload takes. */
+  async installPluginFromMarket(repo: string, opts: { ref?: string } = {}): Promise<{
+    status: string;
+    id: string;
+    plugins: PluginViewInfo[];
+    version?: string;
+    replacedVersion?: string;
+    registered?: string[];
+    incompatible?: boolean;
+    error?: string;
+  }> {
+    const res = await fetch(`/api/admin/plugins/market/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, ...(opts.ref ? { ref: opts.ref } : {}) }),
+    });
+    return this.installResponse(res);
+  },
+
+  /** Shared parser for the market/upgrade verbs, which answer the same body an
+   *  upload does — including a PARKED package riding its rows on the error. */
+  async installResponse(res: Response): Promise<{
+    status: string;
+    id: string;
+    plugins: PluginViewInfo[];
+    version?: string;
+    replacedVersion?: string;
+    registered?: string[];
+    incompatible?: boolean;
+    error?: string;
+  }> {
+    const text = await res.text();
+    const parsed = (text ? JSON.parse(text) : {}) as {
+      status: string;
+      id?: string;
+      error?: string;
+      plugins?: PluginViewInfo[];
+      version?: string;
+      replacedVersion?: string;
+      registered?: string[];
+      incompatible?: boolean;
+    };
+    if (!res.ok || parsed.status !== 'ok') {
+      // A parked (engine-incompatible) package rides the error with its rows so
+      // the page does not lose the row it just created. Only a body that
+      // CARRIES rows is re-thrown with them attached.
+      if (parsed.plugins?.length) {
+        throw Object.assign(new Error(parsed.error ?? `HTTP ${res.status}`), { plugins: parsed.plugins });
+      }
+      throw new Error(parsed.error ?? `HTTP ${res.status}${text ? '' : ' (empty response)'}`);
+    }
+    return { ...parsed, id: parsed.id ?? '', plugins: parsed.plugins ?? [] };
+  },
+
+  /** The version monitor: every installed plugin a registry entry describes,
+   *  compared against that repository's current manifest version. */
+  async getPluginUpdates(opts: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<PluginUpdateSnapshot> {
+    return ocJson(
+      await fetch(
+        `/api/admin/plugins/updates${opts.refresh ? '?refresh=1' : ''}`,
+        opts.signal ? { signal: opts.signal } : undefined
+      )
+    );
+  },
+
+  /** Upgrade ONE installed plugin from the repository it came from. `ref` pins a
+   *  `code` rebuild (and makes a downgrade an explicit choice). */
+  async upgradePlugin(id: string, opts: { ref?: string } = {}): Promise<{
+    status: string;
+    id: string;
+    plugins: PluginViewInfo[];
+    version?: string;
+    replacedVersion?: string;
+    incompatible?: boolean;
+    error?: string;
+  }> {
+    const query = opts.ref ? `?ref=${encodeURIComponent(opts.ref)}` : '';
+    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/upgrade${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    return this.installResponse(res);
+  },
+
+  /** Upgrade every plugin whose registry row is newer. Sequential server-side:
+   *  one failure leaves the packages before it upgraded and names the failure. */
+  async upgradeAllPlugins(): Promise<{ status: string; results: PluginUpgradeResult[]; plugins: PluginViewInfo[] }> {
+    return ocJson(
+      await fetch('/api/admin/plugins/upgrades/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',

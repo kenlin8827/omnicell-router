@@ -348,6 +348,19 @@ main();
 
 ---
 
+## 插件：安装与投稿
+
+OCR **不随发行携带任何插件**（ADR-0032）——集成是运维方自己添加的。控制台的**插件市场**读取一份 GitHub 仓库注册表，每个插件一张卡片，安装该仓库发布的包（或按条目声明的 `method` 从源码构建）。已安装插件会与其仓库比对监测，升级走同一条安装管线。
+
+如果你在编写插件，或想把自己的仓库列入市场：
+
+**→ [编写插件并把自有插件仓库注册到 OCR 插件市场](docs/design/zh-CN/plugin-authoring.md)**
+（[English](docs/design/plugin-authoring.md)）
+
+该指南涵盖清单契约、打包入口规则、两种获取方式（`release` / `code`），以及如何提交 `plugins/registry.ts` 条目。
+
+---
+
 ## 常见问题
 
 ### Q1: OmniCellRouter 需要在配置文件中重复填写各大厂商 API Key 吗？

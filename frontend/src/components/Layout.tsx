@@ -8,7 +8,7 @@ import {
   Puzzle, RotateCcw, ScrollText, Search, Server, Settings, ShieldAlert,
   ShieldCheck, Shuffle, Sliders, Sun, Timer, Users, Wallet, Waves, Waypoints, Zap, Github, type LucideIcon,
 } from 'lucide-react';
-import { api, type GatewayStatusResponse, type UpdateCheckResponse } from '../lib/api';
+import { api, opencodeApi, type GatewayStatusResponse, type UpdateCheckResponse } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { resolveStoredTheme, resolveThemePreference, THEME_STORAGE_KEY, type ThemePreference } from '../lib/theme';
 import { readNavPreference, NAV_STYLE_CHANGED_EVENT, type NavPreference } from '../lib/navStyle';
@@ -25,6 +25,7 @@ import { UpdateBanner } from './UpdateBanner';
 import { WindowControls } from './WindowControls';
 import { DownloadCenter } from './DownloadCenter';
 import { copyToClipboard } from '../lib/clipboard';
+import { useSwr } from '../lib/swr-store';
 import { GITHUB_REPO_URL } from '../lib/links';
 import { PlaygroundPage } from '../pages/PlaygroundPage';
 import { STAR_REMINDER_CHANGED_EVENT, isStarNudgeDone } from '../lib/starReminder';
@@ -123,7 +124,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   { id: 'grp-system', headingKey: 'nav.grpSystem', shortKey: 'nav.shortSystem', icon: Settings, items: [
     { to: '/environments', labelKey: 'nav.environments', icon: FolderCog },
     { to: '/settings', labelKey: 'nav.settings', icon: Sliders },
-    { to: '/plugins', labelKey: 'nav.pluginsManage', icon: Puzzle },
+    { to: '/plugins/installed', labelKey: 'nav.pluginsManage', icon: Puzzle },
     { to: '/yaml', labelKey: 'nav.yaml', icon: FileCode2 },
   ] },
 ];
@@ -162,16 +163,42 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/captures': { groupKey: 'nav.grpObservability', titleKey: 'nav.captures' },
   '/environments': { groupKey: 'nav.grpSystem', titleKey: 'nav.environments' },
   '/settings': { groupKey: 'nav.grpSystem', titleKey: 'nav.settings' },
+  '/plugins/installed': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsManage' },
+  '/plugins/market': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsMarket' },
+  '/plugins/updates': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsUpdates' },
+  // The retired flat address: same family, same group, so a historical link
+  // lands in the panel it was saved from while the route redirects onward.
   '/plugins': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsManage' },
   '/yaml': { groupKey: 'nav.grpSystem', titleKey: 'nav.yaml' },
 };
 
-/** Which group the panel lists, derived from the pathname. Navigation owns
- *  the selection: landing on a page selects its group, while a rail click
- *  only previews another group until the next navigation. Deliberately not
- *  persisted — a reload shows the group of the page actually open rather
- *  than a preview left over from the previous session. */
+/**
+ * Which group the panel lists, derived from the pathname. Navigation owns the
+ * selection: landing on a page selects its group, while a rail click only
+ * previews another group until the next navigation. Deliberately not persisted
+ * — a reload shows the group of the page actually open rather than a preview
+ * left over from the previous session.
+ *
+ * `ROUTE_META_KEYS` is consulted FIRST, because a family can list ONE nav entry
+ * while still owning several sibling paths: `/plugins/installed` is the nav row,
+ * and `/plugins/market` / `/plugins/updates` are its siblings — a nav-only match
+ * would drop those two into the first group. It also resolves the retired flat
+ * `/plugins`, which no nav row points at any more but which still redirects.
+ */
 function groupIdForPath(pathname: string): string {
+  const meta =
+    ROUTE_META_KEYS[pathname] ??
+    Object.keys(ROUTE_META_KEYS)
+      .filter((route) => route !== '/' && pathname.startsWith(`${route}/`))
+      .sort((a, b) => b.length - a.length)
+      .map((route) => ROUTE_META_KEYS[route])[0];
+  // `groupKey` is an I18N KEY (`nav.grpSystem`), NOT a group id (`grp-system`).
+  // Returning it directly matched no group, so the sidebar rendered empty; the
+  // lookup below is the only correct translation between the two vocabularies.
+  if (meta) {
+    const byHeading = NAV_GROUP_DEFS.find((group) => group.headingKey === meta.groupKey);
+    if (byHeading) return byHeading.id;
+  }
   const match = NAV_GROUP_DEFS.find((group) =>
     group.items.some((item) => item.to === pathname || (item.to !== '/' && pathname.startsWith(`${item.to}/`)))
   );
@@ -302,6 +329,25 @@ export const Layout: React.FC = () => {
     };
   }, []);
 
+  /** Plugin-upgrade badge: how many installed plugins have a newer version in a
+   *  repository the registry names (ADR-0037 §7). Read through the SHARED store
+   *  key `plugin-updates`, so the sidebar badge, the family tab strip and the
+   *  updates page all cost ONE request between them — three independent effects
+   *  used to run the same comparison three times.
+   *
+   *  Display-only and silent on failure: a gateway with no registry, or no
+   *  egress, must not grow an error strip for this. */
+  const updateFeed = useSwr('plugin-updates', (signal) => opencodeApi.getPluginUpdates({ signal }), {
+    staleTime: 0,
+    revalidateOnFocus: 'throttled',
+  });
+  const pluginUpdates = updateFeed.data?.updates?.length ?? 0;
+
+  /** Nav rows with the upgrade count folded in — the badge is a RENDER input,
+   *  never a second copy of the count stored in the nav table. */
+  const navItemBadge = (to: string): string | undefined =>
+    to === '/plugins/installed' && pluginUpdates > 0 ? String(pluginUpdates) : undefined;
+
   const currentRouteMeta = ROUTE_META_KEYS[location.pathname] ??
     Object.keys(ROUTE_META_KEYS)
       .filter((route) => route !== '/' && location.pathname.startsWith(`${route}/`))
@@ -425,6 +471,7 @@ export const Layout: React.FC = () => {
         className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}>
         <Icon size={18} /><span className="nav-item-label">{t(item.labelKey)}</span>
         {item.badge && <span className="nav-item-badge">{item.badge}</span>}
+        {!item.badge && navItemBadge(item.to) ? <span className="nav-item-badge">{navItemBadge(item.to)}</span> : null}
       </NavLink>
     );
   };

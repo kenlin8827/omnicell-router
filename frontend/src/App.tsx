@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
 import { RulesPage } from './pages/RulesPage';
@@ -27,6 +27,8 @@ import { ClientsPage } from './pages/ClientsPage';
 import { EnvironmentsPage } from './pages/EnvironmentsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PluginsManagePage } from './pages/PluginsManagePage';
+import { PluginsMarketPage } from './pages/PluginsMarketPage';
+import { PluginsUpdatesPage } from './pages/PluginsUpdatesPage';
 import { AutoPage } from './pages/AutoPage';
 import { CombosPage } from './pages/CombosPage';
 import { RouteEntriesPage } from './pages/RouteEntriesPage';
@@ -41,6 +43,19 @@ import { api } from './lib/api';
 import { SESSION_EXPIRED_EVENT } from './lib/sessionGuard';
 
 type AuthGateState = 'checking' | 'ok' | 'locked';
+
+/**
+ * `/plugins` — the retired flat address of the plugin family.
+ *
+ * It redirects to `installed` (the page it always was) and CARRIES THE QUERY
+ * STRING: `/plugins?plugin=cursor-gateway` is a real deep link the Client Hub
+ * emits, and a bare `<Navigate to="...">` would drop the parameter and land the
+ * operator on the list instead of the drawer it named. One hop, any era.
+ */
+const PluginFamilyRedirect: React.FC = () => {
+  const { search } = useLocation();
+  return <Navigate to={`/plugins/installed${search}`} replace />;
+};
 
 export const App: React.FC = () => {
   // Console-auth gate: on boot, ask the gateway whether the webAuth console
@@ -167,7 +182,23 @@ export const App: React.FC = () => {
         <Route path="captures" element={<CapturesPage />} />
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="settings" element={<SettingsPage />} />
-        <Route path="plugins" element={<PluginsManagePage />} />
+        {/*
+         * ONE plugin family, three VIEWS of it, nested by what each one does:
+         *   installed = this machine's state (upload / enable / uninstall / settings)
+         *   market    = remote repositories the registry names (read + install)
+         *   updates   = installed × repositories (compare + upgrade)
+         * The page header carries the tab strip (`PluginFamilyNav`), so the nav
+         * lists the family ONCE instead of three peer entries; the paths stay
+         * distinct so each view keeps its own bookmark, back-button entry and
+         * deep link. `/plugins` itself is the retired flat address — one hop to
+         * `installed`, which is the page it always was.
+         */}
+        <Route path="plugins">
+          <Route index element={<PluginFamilyRedirect />} />
+          <Route path="installed" element={<PluginsManagePage />} />
+          <Route path="market" element={<PluginsMarketPage />} />
+          <Route path="updates" element={<PluginsUpdatesPage />} />
+        </Route>
         <Route path="yaml" element={<YamlPage />} />
         <Route path="harness/plugins" element={<HarnessPage kind="plugin" />} />
         <Route path="harness/skills" element={<HarnessPage kind="skill" />} />

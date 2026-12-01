@@ -139,7 +139,6 @@ export interface TranslationDict {
     temperatureLabel: string;
     effortLabel: string;
     effortPlaceholder: string;
-    effortNone: string;
     promptPresetLabel: string;
     promptPresetManage: string;
     promptPresetSave: string;
@@ -338,6 +337,8 @@ export interface TranslationDict {
     captures: string;
     settings: string;
     pluginsManage: string;
+    pluginsMarket: string;
+    pluginsUpdates: string;
     environments: string;
     yaml: string;
     auto: string;
@@ -915,7 +916,6 @@ export interface TranslationDict {
     reasonStoreUnreadable: string;
     reasonWriteFailed: string;
     /** Per-credential drill-down (KeysPage provider cards). */
-    credentialSoleServingTip: string;
     /** Chain head = opencode's own key + failover priority head, not the only serving row. */
     credentialDefaultTip: string;
     /** Tip for the pin-to-top affordance (credential reorder). */
@@ -2826,7 +2826,6 @@ hiddenBadge: string;
     mihomoAutoStart: string;
     mihomoAutoStartHint: string;
     tabGeneral: string;
-    tabSettings: string;
     tabMihomo: string;
     reinstall: string;
     alreadyRunning: string;
@@ -2844,7 +2843,6 @@ hiddenBadge: string;
     notInstalled: string;
     running: string;
     stopped: string;
-    version: string;
     pid: string;
     mixedPort: string;
     controllerPort: string;
@@ -3493,6 +3491,13 @@ hiddenBadge: string;
     testFailed: string;
     testInactive: string;
   };
+  /** The plugin family's tab strip: one nav entry, three views of one subject. */
+  pluginFamily: {
+    label: string;
+    installed: string;
+    market: string;
+    updates: string;
+  };
   pluginPage: {
     title: string;
     desc: string;
@@ -3572,6 +3577,188 @@ hiddenBadge: string;
     configModeQuick: string;
     configModeAdvanced: string;
     configExpand: string;
+  };
+  /** The registry-driven marketplace (ADR-0037): one card per GitHub repository
+   *  the operator's `plugins/registry.ts` names. */
+  pluginMarket: {
+    title: string;
+    desc: string;
+    refresh: string;
+    refreshHint: string;
+    loadFail: string;
+    backToInstalled: string;
+    /** Entry point for a plugin AUTHOR: the guide that explains how to write a
+     *  plugin and get the repository listed (a GitHub URL — a packaged install
+     *  has no local `docs/`). */
+    authorGuide: string;
+    authorGuideHint: string;
+    authorGuideLead: string;
+    empty: string;
+    noMatch: string;
+    count: string;
+    /** The same label for EXACTLY one. English and the Romance/Germanic locales
+     *  inflect, so `{n} plugins` renders as "1 plugins" — this key exists to say
+     *  "1 plugin" without a pluralization library. Rendered with NO arguments. */
+    countOne: string;
+    searchPlaceholder: string;
+    filterInstalled: string;
+    /** Only the plugins a SOURCE scan found — the official registry's rows are
+     *  excluded. `{n}` is how many the current market has. */
+    filterScanned: string;
+    /** Tooltip: what "third-party" means, since the label is now a category. */
+    filterScannedHint: string;
+    install: string;
+    update: string;
+    installed: string;
+    updateBadge: string;
+    installedDetail: string;
+    incompatible: string;
+    incompatibleHint: string;
+    unreadable: string;
+    noDescription: string;
+    /** Same plugin `id` claimed by more than one repository — the id is the
+     *  install identity, so neither card is installable until one is removed. */
+    conflictBadge: string;
+    conflictHint: string;
+    noPackage: string;
+    source: string;
+    fromRelease: string;
+    fromRepo: string;
+    stars: string;
+    /** Where the registry was read from — `{origin}` is one of the three
+     *  `registryOrigin` labels, `{file}` the absolute path. */
+    registryFrom: string;
+    registryOrigin: {
+      env: string;
+      home: string;
+      repo: string;
+    };
+    stale: string;
+    fetchedAt: string;
+    /** The market's leg switch: read GitHub directly or through the outbound proxy. */
+    egressDirect: string;
+    egressDirectHint: string;
+    egressProxy: string;
+    egressProxyHint: string;
+    egressSaved: string;
+    egressSaveFail: string;
+    /** How the registry entry is installed: the published zip, or a source build. */
+    method: {
+      release: string;
+      code: string;
+    };
+    methodHint: {
+      release: string;
+      code: string;
+    };
+    /** `code` rows: where the build reads from, and whether it can run here. */
+    buildFromSource: string;
+    buildToolsReady: string;
+    buildToolsMissing: string;
+    buildToolsMissingShort: string;
+    /** `code` rows: the version picker (latest = the branch, older = a tag). */
+    versionLatest: string;
+    versionTag: string;
+    problem: {
+      /** The copy-paste registry shape shown when none is found. */
+      sample: string;
+      'no-registry': { title: string; desc: string };
+      'malformed-registry': { title: string; desc: string };
+      'empty-registry': { title: string; desc: string };
+      /** `egress: 'proxy'` with no usable endpoint — refused, never direct. */
+      'egress-unavailable': { title: string; desc: string };
+    };
+    sourceButton: string;
+    sourceSync: string;
+    official: string;
+    fromSourceHint: string;
+    fromSource: string;
+    officialHint: string;
+    /** Why re-scanning costs an API call per repository, and that it REPLACES
+     *  the previous index. Used as the sync button's tooltip. */
+    sourceSyncHint: string;
+    /** Sync button in-progress label and the result/failure toasts. */
+    sourceSyncing: string;
+    sourceSynced: string;
+    sourceSyncFail: string;
+    /** Visible but not a plugin — answers "I authorised a lot, why so few?". */
+    sourceSyncNotPlugins: string;
+    sourceSyncSummary: string;
+    sourceSyncNotBuilt: string;
+    sourceSyncAt: string;
+    sourceEdit: string;
+    sourceEditOk: string;
+    sourceEditFail: string;
+    sourceAddTitle: string;
+    sourceEditTitle: string;
+    sourceFormHint: string;
+    sourceTargetRenameHint: string;
+    sourceRemoveConfirm: string;
+    sourceRemoveConfirmDetail: string;
+    sourceTokenKeep: string;
+    sourceTokenReplace: string;
+    sourceTokenClear: string;
+    sourceScanOk: string;
+    sourceScanNotPlugins: string;
+    /** Visible in the listing but not READABLE (`403`) — a permission answer. */
+    sourceScanForbidden: string;
+    sourceScanNever: string;
+    sourceListEmpty: string;
+    /** Drawer form state. */
+    sourceSaving: string;
+    sourceTitle: string;
+    sourceSubtitle: string;
+    sourceDesc: string;
+    sourceListTitle: string;
+    sourceListDesc: string;
+    sourceTarget: string;
+    sourceTargetPlaceholder: string;
+    sourceTargetHint: string;
+    sourceLabel: string;
+    sourceLabelPlaceholder: string;
+    sourceAdd: string;
+    sourceAdded: string;
+    sourceAddFail: string;
+    sourceRemove: string;
+    sourceRemoved: string;
+    sourceRemoveFail: string;
+    sourceTargetRequired: string;
+    sourceToken: string;
+    sourceTokenPlaceholder: string;
+    sourceTokenHint: string;
+    sourcePublic: string;
+    sourcePublicHint: string;
+    sourceAuth: string;
+    sourceAuthHint: string;
+    sourceHintOn: string;
+    sourceHintOff: string;
+  };
+  /** The version monitor (ADR-0037 §7): installed plugins vs. their repositories. */
+  pluginUpdates: {
+    title: string;
+    desc: string;
+    check: string;
+    checking: string;
+    loadFail: string;
+    upgrade: string;
+    upgradeAll: string;
+    upgradingAll: string;
+    nothingToUpgrade: string;
+    noUpdates: string;
+    noneCurrent: string;
+    sectionAvailable: string;
+    sectionCurrent: string;
+    sectionUnmonitored: string;
+    unmonitoredDesc: string;
+    colInstalled: string;
+    colAvailable: string;
+    colSource: string;
+    upgradedOne: string;
+    upgradedAll: string;
+    upgradedSome: string;
+    upgradeFail: string;
+    checkedAt: string;
+    toMarket: string;
   };
   downloads: {
     title: string;
@@ -4117,7 +4304,6 @@ hiddenBadge: string;
     disconnect: string;
     connected: string;
     disconnected: string;
-    serverInfo: string;
     instructions: string;
     estTokens: string;
     tabTools: string;
@@ -4142,7 +4328,6 @@ hiddenBadge: string;
     getPrompt: string;
     templateUriHint: string;
     result: string;
-    rawResult: string;
     statusOk: string;
     statusToolError: string;
     durationMs: string;

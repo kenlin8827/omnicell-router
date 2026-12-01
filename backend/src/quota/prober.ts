@@ -4,6 +4,7 @@ import { CLI_LOGIN_QUOTA_PREFIX } from './cli-login.js';
 import { buildEffectivePlan, probePair, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
 import { getQuotaStore } from './store.js';
 import { clampProbeIntervalMs, DEFAULT_PROBE_INTERVAL_MS } from '../utils/probe-interval.js';
+import { quotaCoverageGeneration } from './coverage-generation.js';
 
 /**
  * Due-based quota scheduler, shaped after
@@ -126,6 +127,8 @@ export class QuotaProber {
   /** The one in-flight cycle — the timer tick and a manual refresh share it. */
   private current: Promise<unknown> | null = null;
   private plan: EffectiveQuotaPlan;
+  /** Coverage-input stamp the cached plan was built from (see `currentPlan`). */
+  private planGeneration: number;
   /** Pair key (`provider#prefix`) -> scheduling state. */
   private state = new Map<string, PairState>();
   /** ENGINE-LEVEL 429 gate (global — scheduling is engine-level logic). */
@@ -141,11 +144,13 @@ export class QuotaProber {
     this.nowFn = deps.now ?? Date.now;
     this.pluginLayer = deps.pluginLayer;
     this.plan = this.buildPlan();
+    this.planGeneration = quotaCoverageGeneration();
   }
 
   /** Rebuild the effective entry set (boot + every config save hot path). */
   public reloadConfig(): void {
     this.plan = this.buildPlan();
+    this.planGeneration = quotaCoverageGeneration();
   }
 
   private buildPlan(): EffectiveQuotaPlan {
@@ -158,10 +163,35 @@ export class QuotaProber {
   }
 
   /**
+   * The plan, rebuilt on first read after a coverage-input commit.
+   *
+   * The effective plan is a JOIN of three mutable universes (built-in table,
+   * operator config, loaded plugins + the provider defs that resolve a
+   * provider id to a wire), and the last two keep changing after boot: a
+   * plugin installed / reloaded / enabled in-process, or a provider-def
+   * mutation, commits a new universe. `reloadConfig` cannot be the only
+   * rebuild point for those — it is called by the config-save seams, which
+   * know nothing about a plugin swap — so the commit points PUSH a generation
+   * stamp (`quota/coverage-generation.ts`) and the readers below rebuild here.
+   *
+   * Lazy on purpose: a rebuild runs per console read / per tick, never from
+   * the middle of a plugin registry swap (an in-flight probe would otherwise
+   * observe a half-committed plugin set).
+   */
+  private currentPlan(): EffectiveQuotaPlan {
+    const generation = quotaCoverageGeneration();
+    if (generation !== this.planGeneration) {
+      this.plan = this.buildPlan();
+      this.planGeneration = generation;
+    }
+    return this.plan;
+  }
+
+  /**
    * Entries rejected at load (validation failures) — console surfaces them.
    */
   public getRejectedEntries(): { id: string; error: string }[] {
-    return this.plan.rejected;
+    return this.currentPlan().rejected;
   }
 
   public start(): void {
@@ -209,7 +239,7 @@ export class QuotaProber {
     scope?: { providerId?: string; keyHashPrefix?: string }
   ): QuotaPairCandidate[] {
     const out: QuotaPairCandidate[] = [];
-    for (const providerId of this.plan.byProvider.keys()) {
+    for (const providerId of this.currentPlan().byProvider.keys()) {
       if (scope?.providerId && providerId !== scope.providerId) continue;
       for (const pair of this.pairsOf(providerId)) {
         if (scope?.keyHashPrefix && pair.keyHashPrefix !== scope.keyHashPrefix) continue;
@@ -287,7 +317,7 @@ export class QuotaProber {
     now: number,
     timeoutMs?: number
   ): Promise<{ rateLimited: boolean }> {
-    const target = this.plan.byProvider.get(pair.providerId);
+    const target = this.currentPlan().byProvider.get(pair.providerId);
     if (!target) return { rateLimited: false };
     const key = `${pair.providerId}#${pair.keyHashPrefix}`;
     const result = await probePair(target, {
@@ -468,7 +498,7 @@ export class QuotaProber {
 
   /** Read-only view of the live plan (console coverage panel). */
   public getPlan(): EffectiveQuotaPlan {
-    return this.plan;
+    return this.currentPlan();
   }
 
   /** Latest stored snapshot for a pair (console badge join). */
@@ -477,7 +507,7 @@ export class QuotaProber {
   }
 
   public getTtlFor(providerId: string): number | undefined {
-    const target: QuotaTarget | undefined = this.plan.byProvider.get(providerId);
+    const target: QuotaTarget | undefined = this.currentPlan().byProvider.get(providerId);
     if (!target) return undefined;
     return target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
   }

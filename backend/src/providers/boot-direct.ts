@@ -22,6 +22,7 @@ import { WireKind, wireFor, unroutableInfo, baseForWire } from './wire.js';
 import { normalizeProtocols, primaryProtocol } from './protocols-field.js';
 import { getProviderTakedownStore } from './provider-takedown.js';
 import { getModelServicePlugin, pluginDeclinesCredentials, pluginRunsCredentialless } from '../plugins/host.js';
+import { noteQuotaCoverageInputsChanged } from '../quota/coverage-generation.js';
 
 /**
  * Build the direct execution pool WITHOUT the opencode daemon.
@@ -572,6 +573,11 @@ export async function refreshDirectPool(registry: ProviderRegistry): Promise<Dir
     })),
     boot.models
   );
+  // Quota coverage resolves provider ids to wires off the defs map (ADR-0009
+  // §5), and this rebuild is the commit point for every def mutation — a plan
+  // computed before it would keep the previous wire resolution (a provider that
+  // just gained a `quotaCheck`-capable plugin would stay uncovered).
+  noteQuotaCoverageInputsChanged();
   // Event-drive follow-catalog rewrites off the same seam every pool rebuild
   // already shares (console mutations, catalog auto-pull, config save). Fail-open:
   // a sync scheduling error must never undo a successful pool rebuild.

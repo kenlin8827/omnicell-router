@@ -36,7 +36,12 @@ tmp-*.html
 # repository cloned under plugins/<id>/; `bun run plugins:build` bundles it
 # into the repo-local `.plugin-dist/<id>.zip` artifact (install it through the
 # console's upload — see ADR-0017 §6).
-/plugins/
+#
+# The DIRECTORY is untracked, but the plugin MARKET registry beside it is
+# tracked config (ADR-0037): it names the GitHub repositories the console's
+# Plugin Market reads, and a checkout without it lists nothing.
+/plugins/*
+!/plugins/registry.ts
 
 # Plugin packager output: a build artifact, never the runtime plugins root.
 /.plugin-dist/

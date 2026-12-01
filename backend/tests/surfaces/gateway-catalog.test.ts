@@ -110,6 +110,22 @@ describe('gateway catalog capabilities', () => {
     expect(proj.get().capabilities?.['p/stated']?.thinking).toBe(true);
   });
 
+  it('a pinned default is published only when the ladder serves it', async () => {
+    const reg = registry([
+      model({ id: 'p/m', tier: 'pro', supportedReasoningEfforts: ['low', 'high'], defaultEffort: 'high' }),
+      model({ id: 'p/n', tier: 'pro', supportedReasoningEfforts: ['low', 'high'], defaultEffort: 'max' }),
+      model({ id: 'p/o', tier: 'pro', supportedReasoningEfforts: ['low', 'high'] }),
+    ]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    const caps = proj.get().capabilities;
+    expect(caps?.['p/m']?.defaultEffort).toBe('high');
+    // A pin the ladder cannot serve is not a fact this id can state — the
+    // pipeline would clamp the ask away, so a picker must not pre-check it.
+    expect(caps?.['p/n']?.defaultEffort).toBeUndefined();
+    expect(caps?.['p/o']?.defaultEffort).toBeUndefined();
+  });
+
   it('a virtual ref reports the member envelope and the permissive ladder', async () => {
     const reg = registry([model({ id: 'p/m', tier: 'pro' })]);
     const proj = new GatewayCatalogProjection(reg, listCatalog);

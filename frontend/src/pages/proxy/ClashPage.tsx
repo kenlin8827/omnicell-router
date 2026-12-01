@@ -1083,7 +1083,7 @@ export const ClashPage: React.FC = () => {
     try {
       if (presetPickCn && !presetGeoPresent) {
         setPresetProgress({ file: 'geoip', downloaded: 0, total: 0 });
-        const presetSignal = await begin('geo', 'geo:machine');
+        const presetSignal = await begin('geo:machine');
         const result = await api.downloadMihomoGeo('machine', { onProgress: (file, downloaded, total) => setPresetProgress({ file, downloaded, total }), signal: presetSignal })
           .finally(() => settle('geo', presetSignal));
         if (!result.ok || !result.present) {
@@ -1128,7 +1128,7 @@ export const ClashPage: React.FC = () => {
     setGeoBusy(true);
     setGeoProgress({ file: 'geoip', downloaded: 0, total: 0 });
     try {
-      const geoSignal = await begin('geo', `geo:${geoLeg}`);
+      const geoSignal = await begin(`geo:${geoLeg}`);
       const result = await api.downloadMihomoGeo(geoLeg, {
         refresh: true,
         onProgress: (file, downloaded, total) => setGeoProgress({ file, downloaded, total }),
@@ -1340,7 +1340,7 @@ export const ClashPage: React.FC = () => {
     if (action === 'install') setInstallProgress(null);
     // The install leg registers its gateway key BEFORE the transfer starts, so the
     // stop control (and an unmount) reaches THIS transfer and never the geo one.
-    const coreSignal = action === 'install' ? await begin('core', 'core') : undefined;
+    const coreSignal = action === 'install' ? await begin('core') : undefined;
     try {
       if (action !== 'install' && proxy) {
         const next = await persistMihomo();

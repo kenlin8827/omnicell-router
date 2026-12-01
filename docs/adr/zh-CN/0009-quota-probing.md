@@ -122,3 +122,16 @@ due-based，形照主动健康 prober（借思路不借代码）：固定 tick�
 机器行上的空 `key` 保持原意：`quotaCheck` 忽略它，改读插件自己持有的登录；带凭证的行仍然把真实 key 交给同一个 adapter。
 
 测试：`resilience/quota-engine.test.ts` 钉住 `credentialless` 钩子形状；`backend/tests/providers/boot-direct-credential-store.test.ts` 的 `(d) two doors` 钉住同一拆分的 boot 侧。
+
+## 修订 — 输入提交时重建计划（2026-12-01）
+
+有效计划是三块**持续变化**的宇宙的 JOIN：内置表、用户 `quotaProbes:` 条目，以及 L-e 的「已加载插件集合 + 把 provider id 解析成 wire 的 provider defs」。前两块会随配置保存重读（`reloadConfig()`），后两块则在**自己的**原子交换点提交（插件宿主的 registry 提交、`refreshDirectPool` 覆盖每一次 def 变更），而这两处都不知道额度层的存在。
+
+于是启动时算好的计划会一直描述启动那一刻的宇宙。症状：某个 provider 的 `quotaCheck` 能力插件在进程内变成已加载之后，它仍然是 `covered: false`——Quota 页面**根本不渲染这一行**（未覆盖的配对是刻意不渲染的），尽管该 provider 已连接、路由正常，`/api/admin/quota.coverage` 里也从不出现它。这不是罕见情形：启动那次加载可能被 contract 门槛拒掉一个包，几秒后匹配的替代包经控制台（安装/重载/启用）落地；任何「先启动、后装插件」的流程都会命中。
+
+修法与 `claimPluginWires` 同形——生产者 PUSH、消费者 ASK。`quota/coverage-generation.ts`（叶子模块，无任何 import）持有一个单调计数器；插件宿主的 registry 提交与 `refreshDirectPool` 各自推动它；`QuotaProber` 记住自己缓存计划所依据的戳，在戳变动后的首次读取时重建计划。所有读取（调度器的 `duePairs` / `runOne`、`getPlan`、`getTtlFor`、`getRejectedEntries`）都走同一个访问器，因此覆盖表、调度与控制台的 `covered` 标记会一起翻转。
+
+两条性质值得写明，它们都是承重的：
+
+- 重建是**惰性**的，绝不在插件 registry 交换的中途触发——在飞的探测或派发绝不允许观察到半提交的插件集合。
+- `reloadConfig()` 保留且仍是**立即**重建（配置保存必须落地，哪怕戳没动），并顺带盖上新的戳，使下一次读取不会重复重建一次。

@@ -1,0 +1,2136 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import JSON5 from 'json5';
+
+import { safeWriteJson } from '../cli/clients/base.js';
+import { githubHeaders } from '../harness/common/github.js';
+import {
+  sourceEntriesOf,
+  readSourceIndex,
+  writeSourceIndex,
+  type SourceIndex,
+  type SourceIndexEntry,
+  type SourceScanOutcome,
+} from './source-index.js';
+import { egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
+import { compareVersions } from '../utils/semver.js';
+import { PLUGIN_PACKAGE_MAX_BYTES } from '../config/defaults.js';
+import { listInstalledPlugins, pluginsRoot } from './host.js';
+import { pluginEngineCompatibility, validatePluginManifest } from './manifest.js';
+import type { PluginManifest, PluginView } from './types.js';
+
+/**
+ * The plugin MARKETPLACE (ADR-0037).
+ *
+ * A registry names GitHub repositories. This module is the ONE reader of that
+ * registry and the ONE fetcher of what a marketplace card shows: the
+ * repository's `plugin.json` (validated with the SAME validator the loader and
+ * the packager use, so a market row can never describe a package the host would
+ * refuse), its logo asset, and the installable package it publishes.
+ *
+ * Nothing here installs. It resolves, caches and reports; the console's install
+ * verb hands the resolved bytes to the SAME install path an upload takes
+ * (`installPluginPackage` + reload + rollback), so a market install and a
+ * hand-uploaded `.zip` cannot diverge.
+ *
+ * Caching is on disk, under the plugins root, because a marketplace card is
+ * re-read on every console visit while the upstream answer only moves over
+ * days. A failed fetch keeps the LAST GOOD answer and says how old it is — an
+ * offline gateway still shows the market it saw yesterday instead of an empty
+ * grid that reads as "there are no plugins".
+ */
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+
+/**
+ * How a package is obtained from its repository (ADR-0037 §4).
+ *
+ * - `release` — download the packaged zip the repository PUBLISHES (a release
+ *   asset named `<manifest.id>.zip`). The default: nothing is built here, so
+ *   an install cannot be held hostage by a toolchain on the gateway machine.
+ * - `code` — build from the repository SOURCE, the way `bun run plugins:build`
+ *   does: shallow-clone at a ref (default branch for the latest version, a
+ *   `v*` tag for an older one), install dependencies, run the shared packager
+ *   (`bundlePluginDir`, ADR-0017 §6), and hand the resulting zip to the SAME
+ *   install pipeline. This is the only method that can install a repository
+ *   that publishes no release at all — at the cost of needing `git` and `bun`
+ *   on the machine, which is exactly why it is opt-in per entry.
+ */
+export type PluginInstallMethod = 'code' | 'release';
+
+const DEFAULT_INSTALL_METHOD: PluginInstallMethod = 'release';
+
+/**
+ * One registry entry. A bare string is the shorthand for `{ repo }` — the
+ * spelling the operator writes in `plugins/registry.ts`.
+ */
+export type PluginRegistryEntry =
+  | string
+  | {
+      /** `owner/repo` on GitHub. */
+      repo: string;
+      /** Branch, tag or commit. Absent = the repository's default branch (`HEAD`). */
+      ref?: string;
+      /** Repo-relative directory holding `plugin.json` (a monorepo of plugins). */
+      subdir?: string;
+      /** Source build or published release; absent = `release`. */
+      method?: PluginInstallMethod;
+    };
+
+/** A normalized entry: one repository, one plugin location, one method. */
+export interface NormalizedRegistryEntry {
+  repo: string;
+  ref?: string;
+  subdir?: string;
+  /**
+   * How this entry installs.
+   *
+   * `release` / `code` — DECLARED by a registry entry, and taken literally: the
+   * operator wrote it down, so the market must not second-guess it.
+   *
+   * `auto` — a SCANNED entry, which nobody declared. A scan only learns that a
+   * repository carries a `plugin.json`; it cannot know whether the author also
+   * publishes a release zip without a second read. Hard-coding `code` there made
+   * a scanned plugin need git + bun even when a ready-made asset existed, and
+   * made one repository install differently depending on whether it came from
+   * the registry or a source. A scanned entry therefore resolves at CARD-READ
+   * time (`resolvePackage`): a published asset wins, `code` is the fallback.
+   */
+  method: PluginInstallMethod | 'auto';
+  /** Which registry this entry came from — `official` is the committed list,
+   *  `source` is what a scan found. */
+  origin?: RegistryOrigin;
+  /** For a `source` entry: the label (else target) of the source that found it.
+   *  Rendered on the card so an operator sees WHICH source, not just "a source". */
+  originLabel?: string;
+}
+
+/** `official` = the committed/checked-in registry; `source` = discovered by
+ *  scanning a configured source. There is no third category: a source may point
+ *  at public or private repositories, and the product does not label that. */
+export type RegistryOrigin = 'official' | 'source';
+
+/** Where the market's registry came from, so the console can say it. */
+export interface RegistrySource {
+  /** Absolute path of the file that was read. */
+  file: string;
+  /** `env` / `home` / `repo` — the precedence tier that answered. */
+  origin: 'env' | 'home' | 'repo';
+}
+
+/** Why the market could not be read at all. */
+export interface RegistryProblem {
+  code: 'no-registry' | 'malformed-registry' | 'empty-registry' | 'egress-unavailable';
+  message: string;
+  /** Every path that was tried, in precedence order (empty for a transport problem). */
+  tried: string[];
+}
+
+/** Test seam: every upstream read goes through the resolved transport, so a
+ *  market test is a stubbed fetch and never a network call. */
+export interface MarketDeps {
+  fetchImpl?: typeof fetch;
+}
+
+const GITHUB_REPO_RE = /^([\w.-]+)\/([\w.-]+?)(?:\.git)?$/;
+
+/**
+ * `owner/repo`, from what an operator would reasonably paste. Full URLs, clone
+ * lines and `github:` prefixes are accepted; a path below the repo is NOT — a
+ * registry entry names a repository, and the directory inside it is `subdir`.
+ * This is the market's own narrow reader: the harness marketplace's parser
+ * tolerates deeper links because it also names an extension directory, and
+ * borrowing it here would silently accept a spelling this registry cannot use.
+ */
+export function normalizeRepo(value: string): string | undefined {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  const stripped = trimmed
+    .replace(/^git@github\.com:/i, '')
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '')
+    .replace(/^github:/i, '');
+  const match = GITHUB_REPO_RE.exec(stripped);
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
+/** A registry entry as the market uses it, or undefined when unusable. */
+export function normalizeEntry(raw: PluginRegistryEntry): NormalizedRegistryEntry | undefined {
+  if (typeof raw === 'string') {
+    const repo = normalizeRepo(raw);
+    return repo ? { repo, method: DEFAULT_INSTALL_METHOD } : undefined;
+  }
+  if (!raw || typeof raw !== 'object') return undefined;
+  const repo = typeof raw.repo === 'string' ? normalizeRepo(raw.repo) : undefined;
+  if (!repo) return undefined;
+  const ref = typeof raw.ref === 'string' && raw.ref.trim() ? raw.ref.trim() : undefined;
+  const rawSubdir = typeof raw.subdir === 'string' ? raw.subdir.trim() : '';
+  // A subdir is joined into a raw.githubusercontent path: refuse anything that
+  // could climb out of the repository instead of normalizing it into validity.
+  // The absolute-path test runs on the RAW value — trimming the leading slash
+  // first would turn `/etc` into the legitimate-looking `etc`.
+  if (rawSubdir && (rawSubdir.startsWith('/') || /^[A-Za-z]:/.test(rawSubdir))) return undefined;
+  const subdir = rawSubdir.replace(/^\/+|\/+$/g, '');
+  if (subdir.split('/').some((s) => s === '.' || s === '..')) return undefined;
+  // An unknown method is REFUSED, never defaulted: `method` changes where the
+  // bytes come from, and silently treating a typo'd `'source'`/`'tag'` as
+  // `release` would build the wrong thing without ever saying so.
+  let method: PluginInstallMethod = DEFAULT_INSTALL_METHOD;
+  if (raw.method !== undefined) {
+    if (raw.method !== 'code' && raw.method !== 'release') return undefined;
+    method = raw.method;
+  }
+  return { repo, method, ...(ref ? { ref } : {}), ...(subdir ? { subdir } : {}) };
+}
+
+/**
+ * Strip `//` and block comments OUTSIDE string literals. A registry written as
+ * a TS module carries prose above the array (and often inline notes beside an
+ * entry); searching the raw text for `plugins = [` would happily start on a
+ * sentence that mentions a bracket. JSON5 tolerates comments, so this pass is
+ * only about making the SEARCH honest — the parsed text keeps them.
+ */
+function stripComments(text: string): string {
+  let out = '';
+  let i = 0;
+  let quote: string | undefined;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (quote) {
+      out += ch;
+      if (ch === '\\') {
+        out += text[i + 1] ?? '';
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end < 0 ? text.length : end + 2;
+      // A newline keeps a stripped block comment from gluing two tokens.
+      out += '\n';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** The `[ … ]` literal starting at `start` (a `[`), bracket-matched with string
+ *  awareness — a repository name or a comment cannot unbalance it. */
+function arrayLiteralAt(text: string, start: number): string | undefined {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    else if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extract the `plugins` array out of a registry document.
+ *
+ * The registry is authored as a TS module (`plugins/registry.ts`) because that
+ * is what an operator edits beside the plugin sources, but it is READ as data:
+ * the backend never imports a file outside its own `rootDir` (that would break
+ * `tsc -p backend`), and a packaged host has no such tree to import. JSON5 does
+ * the parsing — comments, single quotes and trailing commas are what makes the
+ * file pleasant to hand-edit, and JSON (the operator's `<ocrHome>` override) is
+ * a subset of it.
+ *
+ * Three shapes are accepted, in order: a JSON object carrying `plugins`, an
+ * assigned array (`export const plugins = [ … ]`, or `export default [ … ]`),
+ * and a bare array. The ASSIGNMENT match is anchored to the start of a line so
+ * a sentence in the header comment can never be mistaken for it.
+ */
+export function parseRegistryText(text: string): PluginRegistryEntry[] {
+  const whole = text.trim();
+  if (!whole) return [];
+  // A JSON document is the whole thing; a TS module carries the array inside it.
+  if (whole.startsWith('{')) {
+    const parsed = JSON5.parse(whole) as { plugins?: unknown };
+    return Array.isArray(parsed.plugins) ? (parsed.plugins as PluginRegistryEntry[]) : [];
+  }
+  const code = stripComments(text);
+  const assigned = /^[ \t]*(?:export\s+(?:const|let|var)\s+)?(plugins|default)\s*(?::[^=[]*)?=\s*\[/m.exec(code);
+  if (assigned) {
+    const literal = arrayLiteralAt(code, assigned.index + assigned[0].length - 1);
+    if (!literal) throw new Error('the `plugins` array is not closed');
+    const parsed = JSON5.parse(literal) as unknown;
+    return Array.isArray(parsed) ? (parsed as PluginRegistryEntry[]) : [];
+  }
+  const bareStart = code.search(/^[ \t]*\[/m);
+  if (bareStart >= 0) {
+    const literal = arrayLiteralAt(code, code.indexOf('[', bareStart));
+    if (literal) {
+      const parsed = JSON5.parse(literal) as unknown;
+      return Array.isArray(parsed) ? (parsed as PluginRegistryEntry[]) : [];
+    }
+  }
+  throw new Error('no `plugins` array found');
+}
+
+/** The registry file candidates, most specific first. */
+export function registryCandidates(): string[] {
+  const override = process.env.OCR_PLUGIN_REGISTRY?.trim();
+  const list: string[] = [];
+  if (override) list.push(path.resolve(override));
+  list.push(path.join(pluginsRoot(), 'registry.json'));
+  // Repo/package-relative: this module sits at `<root>/backend/{src|dist}/plugins/`,
+  // so three levels up is the tree the registry is authored in.
+  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  list.push(path.resolve(here, '../../../plugins/registry.ts'));
+  list.push(path.resolve(here, '../../../plugins/registry.json'));
+  return list;
+}
+
+/** Read the registry from the first candidate that exists. */
+function readRegistry():
+  | { source: RegistrySource; entries: NormalizedRegistryEntry[] }
+  | { problem: RegistryProblem } {
+  const tried = registryCandidates();
+  const override = process.env.OCR_PLUGIN_REGISTRY?.trim();
+  for (const file of tried) {
+    if (!fs.existsSync(file)) continue;
+    let entries: NormalizedRegistryEntry[];
+    try {
+      entries = parseRegistryText(fs.readFileSync(file, 'utf8'))
+        .map(normalizeEntry)
+        .filter((e): e is NormalizedRegistryEntry => e !== undefined);
+    } catch (err) {
+      return {
+        problem: {
+          code: 'malformed-registry',
+          message: `cannot read the plugin registry at ${file}: ${err instanceof Error ? err.message : String(err)}`,
+          tried,
+        },
+      };
+    }
+    const origin: RegistrySource['origin'] =
+      override && path.resolve(override) === file
+        ? 'env'
+        : file.startsWith(pluginsRoot() + path.sep)
+          ? 'home'
+          : 'repo';
+    // One repository may legitimately be listed twice (two plugins in one repo)
+    // only when the entries differ; an exact duplicate is one card, not two.
+    const seen = new Set<string>();
+    entries = entries.filter((e) => {
+      const key = `${e.repo}#${e.ref ?? ''}#${e.subdir ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (entries.length === 0) {
+      return { problem: { code: 'empty-registry', message: `${file} declares no plugin repositories`, tried } };
+    }
+    return { source: { file, origin }, entries };
+  }
+  return {
+    problem: {
+      code: 'no-registry',
+      message:
+        'no plugin registry found — create plugins/registry.ts in the OmniCellRouter checkout, or <ocrHome>/plugins/registry.json, or point OCR_PLUGIN_REGISTRY at one',
+      tried,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Upstream reads
+// ---------------------------------------------------------------------------
+
+/** A marketplace read is idempotent and the console is waiting on it, so the
+ *  budget is seconds — not the harness market's 30 s browse policy. */
+const FETCH_TIMEOUT_MS = 12_000;
+const REPO_META_TIMEOUT_MS = 8_000;
+/** How long one card's upstream answer is reused before the next read re-fetches
+ *  it.
+ *
+ *  TEN MINUTES was the first guess and it is too short for what the data is: a
+ *  plugin's manifest, release assets and star count move over DAYS. Every cold
+ *  console visit inside that window costs one GitHub round trip per card (eight
+ *  cards = eight requests against a small anonymous budget), to learn nothing.
+ *
+ *  THIRTY MINUTES keeps a stale-tolerance an operator can live with — a version
+ *  published ten minutes ago is not something this page must know before they
+ *  ask — while cutting the steady-state request rate to a third. The console's
+ *  Refresh button still forces a re-read at any moment, and `stale` is reported
+ *  when a re-read fails, so the answer is never silently old. */
+export const MARKET_CACHE_TTL_MS = 30 * 60_000;
+
+/**
+ * Bump when a change to HOW a row is composed makes previously cached rows
+ * WRONG — not merely old.
+ *
+ * The first case, and the reason this exists: scanned entries used to hard-code
+ * `method: 'code'`, then learned to resolve `auto` → release-or-source. Every
+ * row cached before that change states a method the current rule would not
+ * produce, so it must be re-read instead of served.
+ *
+ * Contrast with a TTL-only change (30 → 60 minutes): that makes rows older, not
+ * wrong, so it bumps nothing.
+ */
+export const CACHE_RULE_VERSION = 2;
+
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+};
+
+/** The logo MIME for a file name, or undefined when the format is not one the
+ *  console renders. ONE table: the installed-plugin logo route serves the same
+ *  formats and must answer the same types. */
+export function logoMimeFor(filename: string): string | undefined {
+  return MIME_BY_EXT[path.extname(filename).replace(/^\./, '').toLowerCase()];
+}
+
+/** The git ref a repository read is pinned to. The registry's `ref` when it
+ *  names one, else the repository's DEFAULT BRANCH (read from the same API
+ *  answer that carries stars/pushed_at — never assumed to be `main`). */
+function effectiveRef(entry: NormalizedRegistryEntry, defaultBranch: string | undefined): string {
+  return entry.ref ?? defaultBranch ?? 'main';
+}
+
+/**
+ * `?ref=` for the contents endpoint, or `''` for the repository's default
+ * branch.
+ *
+ * The parameter is NOT optional decoration: without it the contents endpoint
+ * ALWAYS answers the default branch, so an entry pinned with `ref: 'v0.8.0'`
+ * would describe the tip of `main`. It is appended only when a ref is KNOWN —
+ * an entry that pins nothing passes no ref and lets GitHub answer its own
+ * default, which is also why an unresolvable `ref` must 404 loudly rather than
+ * quietly describe a different tree.
+ */
+function refQuery(ref: string | undefined): string {
+  return ref ? `?ref=${encodeURIComponent(ref)}` : '';
+}
+
+/** One file inside a repository, through the GitHub API (base64 `content`).
+ *  The API is used instead of raw.githubusercontent because the raw host is
+ *  unreachable on some networks while the API answers, and because a market
+ *  read then spends the SAME 60/hour budget as the stars/last-push read from
+ *  one host instead of splitting it across two.
+ *
+ *  `ref` selects the TREE the file is read from — the entry's pin, else the
+ *  default branch — so a pinned registry entry and a `code` build name the same
+ *  source. `limit` bounds the DECODED body: the contents endpoint already
+ *  refuses files above 1 MiB with no `content`, and this keeps a hostile/odd
+ *  answer to the size a card can actually use. */
+async function fetchRepoFile(
+  entry: NormalizedRegistryEntry,
+  repoPath: string,
+  transport: typeof fetch,
+  ref?: string,
+  limit = 2 * 1024 * 1024,
+  /** An EXPLICIT token. `null` = anonymous; omitted = the market's saved one.
+   *  The distinction matters: a source with no token must not silently inherit
+   *  another source's secret. */
+  token?: string | null
+): Promise<FetchResult<Uint8Array>> {
+  const path = entry.subdir ? `${entry.subdir}/${repoPath}` : repoPath;
+  const api = await fetchJsonWithHeaders<{ content?: string }>(
+    transport,
+    `https://api.github.com/repos/${entry.repo}/contents/${path}${refQuery(ref)}`,
+    marketAuthHeaders(token),
+    FETCH_TIMEOUT_MS
+  );
+  if (!api.ok) return { ok: false, status: api.status, error: api.error };
+  if (typeof api.value.content !== 'string') return { ok: false, error: 'no content in the GitHub answer' };
+  const bytes = Buffer.from(api.value.content, 'base64');
+  if (bytes.byteLength > limit) return { ok: false, error: `the file exceeds the ${Math.round(limit / 1024)} KiB cap` };
+  return { ok: true, value: bytes };
+}
+
+/** Where a market read goes out. `direct` is the default: this console action
+ *  is not model traffic, and silently borrowing the model-scoped provider split
+ *  would route GitHub through the operator's egress proxy without them asking. */
+export type MarketEgress = 'direct' | 'proxy';
+
+/**
+ * The operator's market setting (`<ocrHome>/plugins/market.json`).
+ *
+ * It lives with the plugin ARTIFACTS, not in `config.yaml`: the config schema
+ * is versioned and frozen (ADR-0016), and a new knob there would cost a schema
+ * migration for one enum owned entirely by this feature. Same precedent as
+ * `disabled.json` / `registrations.json`.
+ *
+ * The REGISTRY is not read from here: the registry is a file the operator edits
+ * (checkout or `<ocrHome>/plugins/registry.json`), while this is a setting the
+ * console writes.
+ */
+/**
+ * ONE source the scan may look at (ADR-0037 §10).
+ *
+ * A source is a SCOPE first and a CREDENTIAL second — that is the whole point of
+ * the ordering. `target` says WHERE to look; `token` says what identity to look
+ * WITH, and it is optional because a public repository needs none.
+ *
+ *   `omnicell-router-plugins`               every repository in that owner
+ *   `omnicell-router-plugins/qoder-*`       matching repositories in that owner
+ *   `omnicell-router-plugins/qoder-cli-models`   exactly one repository
+ *
+ * `owner/*` and a bare `owner` mean the same thing; the console writes the bare
+ * form because it reads better.
+ */
+export interface MarketSource {
+  /** `owner`, `owner/repo`, or `owner/glob*`. */
+  target: string;
+  /** Optional GitHub PAT. Absent = anonymous (public repositories only). */
+  token?: string;
+  /** Display label for the console (falls back to the target). */
+  label?: string;
+  /** When the row was added (display only). */
+  addedAt?: string;
+}
+
+export interface MarketSettings {
+  egress: MarketEgress;
+  /**
+   * The SOURCES the scan unions (ADR-0037 §10).
+   *
+   * Empty = nothing to scan. There is deliberately no "scan everything visible"
+   * default: that is what the first release did, and it reported 82 repositories
+   * — every fork and every org the account belonged to — when the operator had
+   * granted exactly one plugin org.
+   */
+  sources: MarketSource[];
+}
+
+const PLUGIN_MARKET_SETTINGS_FILE = 'market.json';
+const DEFAULT_MARKET_SETTINGS: MarketSettings = { egress: 'direct', sources: [] };
+
+/**
+ * The TOKEN a row authenticates with, resolved from the row's KEY.
+ *
+ * The key is `<repo>` or `<repo>@<subdir>` — exactly what a scanned entry carries
+ * (`originLabel` names the source only for display, so a renamed label must not
+ * break the lookup). A row whose key matches a configured source uses THAT row's
+ * token; everything else is a registry entry, whose scope is the env tier.
+ *
+ * `null` therefore means "a source with no token": anonymous, which is what a
+ * public source IS — never "borrow the registry's env token".
+ */
+function tokenForRowKey(key: string, settings?: MarketSettings): string | null | undefined {
+  const sources = (settings ?? readMarketSettings()).sources;
+  if (sources.length === 0) return undefined;
+  for (const source of sources) {
+    for (const repo of reposForSource(source.target)) {
+      if (key === repo || key.startsWith(`${repo}@`)) return source.token ?? null;
+    }
+  }
+  // A literal scope did not answer: an OWNER or GLOB may still cover this repo.
+  return tokenForOwnerScopedRow(key, settings);
+}
+
+/**
+ * Whether a source OWNER is a user account or an organization.
+ *
+ * The answer picks the listing endpoint, and the two are not interchangeable:
+ * `/users/{owner}/repos` returns PUBLIC repositories only, while
+ * `/orgs/{org}/repos` returns every repository the token can see. Asking the
+ * wrong one is silent — a private repository is simply absent from the answer.
+ *
+ * `GET /users/{owner}` answers for both kinds; on a failed read we fall back to
+ * `user`, the endpoint that exists for every account, so an unreachable owner
+ * produces a listing error with a message rather than a wrong endpoint choice.
+ */
+async function ownerKind(
+  owner: string,
+  transport: typeof fetch,
+  token?: string | null
+): Promise<'user' | 'org'> {
+  const res = await fetchJsonWithHeaders<{ type?: string }>(
+    transport,
+    `https://api.github.com/users/${owner}`,
+    marketAuthHeaders(token),
+    REPO_META_TIMEOUT_MS
+  );
+  return res.ok && res.value.type === 'Organization' ? 'org' : 'user';
+}
+
+/** The concrete repository names one source target covers, for a LITERAL scope.
+ *  A bare owner or a glob cannot be answered without a listing (that is the
+ *  scan's job), so they are matched by the `owner/` prefix below instead. */
+function reposForSource(target: string): string[] {
+  const [owner, pattern] = target.split('/');
+  if (!owner || !pattern || /[*?]/.test(pattern)) return [];
+  return [`${owner}/${pattern}`];
+}
+
+/** Does `key` belong to a source whose scope is an OWNER or a GLOB? Used only as
+ *  a fallback for shapes `reposForSource` cannot enumerate. */
+function tokenForOwnerScopedRow(key: string, settings?: MarketSettings): string | null | undefined {
+  const sources = (settings ?? readMarketSettings()).sources;
+  for (const source of sources) {
+    const [owner, pattern] = source.target.split('/');
+    if (!owner) continue;
+    // Only the shapes `reposForSource` cannot name: a bare owner, `owner/*`, or
+    // a glob in the repo half. A literal `owner/repo` was already answered.
+    if (pattern && !/[*?]/.test(pattern)) continue;
+    if (key.toLowerCase().startsWith(`${owner.toLowerCase()}/`)) return source.token ?? null;
+  }
+  return undefined;
+}
+
+export function marketSettingsPath(): string {
+  return path.join(pluginsRoot(), PLUGIN_MARKET_SETTINGS_FILE);
+}
+
+/** A GitHub owner name: what an org URL and an `owner/repo` share. Refuses
+ *  anything that is not ONE path component, because it is joined into an API
+ *  URL. */
+export function normalizeOrgName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim().replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\/+$/, '');
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(value) ? value : undefined;
+}
+
+/**
+ * Normalize a source TARGET, or undefined when it cannot be one.
+ *
+ * Three accepted shapes, all anchored on one owner:
+ *   `owner`                     every repository of that owner
+ *   `owner/repo`                one repository
+ *   `owner/pattern*`            repositories matching a shell glob
+ *
+ * The glob lives in the REPO half only — an owner pattern would let one row
+ * match another org's repositories, which is never what a single row means.
+ */
+export function normalizeSourceTarget(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw
+    .trim()
+    .replace(/^https?:\/\/(?:www\.)?github\.com\//i, '')
+    .replace(/^git@github\.com:/i, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '');
+  if (!value) return undefined;
+  const parts = value.split('/');
+  if (parts.length === 1) return normalizeOrgName(parts[0]);
+  if (parts.length !== 2) return undefined;
+  const owner = normalizeOrgName(parts[0]);
+  if (!owner) return undefined;
+  const repo = parts[1]!;
+  // A repo half may be a literal name or a glob with `*` / `?`.
+  if (!/^[A-Za-z0-9._*-]+$/.test(repo) || repo === '.' || repo === '..') return undefined;
+  return `${owner}/${repo}`;
+}
+
+/** Whether a concrete repository name matches a normalized target. */
+function sourceMatches(target: string, fullName: string): boolean {
+  const [owner, pattern] = target.split('/');
+  const [repoOwner, repoName] = fullName.split('/');
+  if (!owner || owner.toLowerCase() !== (repoOwner ?? '').toLowerCase()) return false;
+  // A bare owner (or `owner/*`) is every repository it owns.
+  if (!pattern || pattern === '*') return true;
+  if (!/[*?]/.test(pattern)) return pattern.toLowerCase() === (repoName ?? '').toLowerCase();
+  const re = new RegExp(
+    `^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`,
+    'i'
+  );
+  return re.test(repoName ?? '');
+}
+
+function normalizeSourceRow(raw: unknown): MarketSource | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Partial<MarketSource>;
+  const target = normalizeSourceTarget(row.target);
+  if (!target) return undefined;
+  const token = typeof row.token === 'string' && row.token.trim() ? row.token.trim() : undefined;
+  const label = typeof row.label === 'string' && row.label.trim() ? row.label.trim() : undefined;
+  return {
+    target,
+    ...(token ? { token } : {}),
+    ...(label ? { label } : {}),
+    ...(typeof row.addedAt === 'string' ? { addedAt: row.addedAt } : {}),
+  };
+}
+
+/** The operator's setting, defaulting `direct` + no sources when the file is
+ *  absent or unreadable. A corrupt value degrades to the default (never throws):
+ *  the market is a read surface and a half-written file must not brick it. */
+export function readMarketSettings(): MarketSettings {
+  try {
+    const raw = JSON.parse(fs.readFileSync(marketSettingsPath(), 'utf8')) as {
+      egress?: unknown;
+      sources?: unknown;
+      /** RETIRED spelling (§10 shipped with `discoveryOrgs: string[]`). Folded
+       *  into token-less sources on read so an install that configured the old
+       *  field does not silently lose its scan scope. */
+      discoveryOrgs?: unknown;
+    };
+    const fromSources = Array.isArray(raw?.sources)
+      ? raw.sources.map(normalizeSourceRow).filter((v): v is MarketSource => v !== undefined)
+      : [];
+    const legacy = Array.isArray(raw?.discoveryOrgs)
+      ? raw.discoveryOrgs
+          .map((org) => normalizeSourceRow({ target: org }))
+          .filter((v): v is MarketSource => v !== undefined)
+      : [];
+    // Dedupe by target: a legacy row that already came across as a source must
+    // not scan the same owner twice.
+    const seen = new Set<string>();
+    const sources = [...fromSources, ...legacy].filter((row) => {
+      const key = row.target.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return { egress: raw?.egress === 'proxy' ? 'proxy' : DEFAULT_MARKET_SETTINGS.egress, sources };
+  } catch {
+    return { ...DEFAULT_MARKET_SETTINGS, sources: [] };
+  }
+}
+
+/** Persist the market setting and answer the merged value. */
+export function writeMarketSettings(next: { egress?: unknown; sources?: unknown }): MarketSettings {
+  const current = readMarketSettings();
+  // An explicit value wins; omitted keeps what was stored. `egress` has always
+  // been a two-state enum with `direct` as its floor, so an unrecognized value
+  // degrades to `direct` (the field is never "unset").
+  const egress: MarketEgress =
+    next.egress === undefined ? current.egress : next.egress === 'proxy' ? 'proxy' : 'direct';
+  // `undefined` keeps the stored list; an array REPLACES it (the console sends
+  // the whole list, and an empty array is a deliberate "scan nothing").
+  const sources = Array.isArray(next.sources)
+    ? next.sources.map(normalizeSourceRow).filter((v): v is MarketSource => v !== undefined)
+    : current.sources;
+  const file = marketSettingsPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ egress, sources }, null, 2)}\n`, 'utf8');
+  return { egress, sources };
+}
+
+/** Add ONE source. A duplicate target is refused: two rows for the same owner
+ *  would scan it twice and report its repositories as duplicates. */
+export function addMarketSource(input: { target: string; token?: string; label?: string }): MarketSettings {
+  const row = normalizeSourceRow({ ...input, addedAt: new Date().toISOString() });
+  if (!row) throw new Error(`'${input.target}' is not owner, owner/repo or owner/pattern*`);
+  const current = readMarketSettings();
+  if (current.sources.some((source) => source.target.toLowerCase() === row.target.toLowerCase())) {
+    throw new Error(`'${row.target}' is already a source`);
+  }
+  return writeMarketSettings({ egress: current.egress, sources: [...current.sources, row] });
+}
+
+/** Remove ONE source by its target (the row's identity, since targets are
+ *  unique). Idempotent: removing an unknown target is not an error. */
+export function removeMarketSource(target: string): MarketSettings {
+  const normalized = normalizeSourceTarget(target) ?? target;
+  const current = readMarketSettings();
+  return writeMarketSettings({
+    egress: current.egress,
+    sources: current.sources.filter((source) => source.target.toLowerCase() !== normalized.toLowerCase()),
+  });
+}
+
+/**
+ * Edit ONE source IN PLACE (ADR-0037 §11), including its SCOPE.
+ *
+ * `target` identifies the row being edited and `nextTarget` is the scope it
+ * should carry afterwards. Renaming is a REAL verb rather than "remove + add",
+ * because the two differ in what they preserve: `addedAt` and an untouched
+ * `token` survive, and a scope typo is one field away from the row it belongs to
+ * instead of a delete the operator has to remember to follow with an add
+ * (whose token they can no longer see, so they could not retype it).
+ *
+ * The rules that make the rename safe:
+ *
+ *  - a new scope is normalized and REFUSED when it is unusable — a typo must
+ *    not be silently dropped, since that would leave the operator scanning
+ *    something other than what they asked for;
+ *  - colliding with ANOTHER row is refused: two rows for one scope scan it
+ *    twice and report its repositories as duplicates;
+ *  - re-saving the SAME scope is not a collision, so a label-only edit keeps
+ *    working.
+ *
+ * The other fields follow the console's mask rule — the token VALUE never
+ * reaches the console, so an edit form can only ever say "keep", "replace" or
+ * "clear", never "this is the current one":
+ *
+ *  - `undefined` — keep what is stored (a form that never showed the secret
+ *    cannot send it back, and a blank field means "leave it alone");
+ *  - `null` or `''` — CLEAR the field (a token cleared = anonymous, public
+ *    repositories only; a label cleared = no label);
+ *  - a string — replace it.
+ */
+export function updateMarketSource(input: {
+  target: string;
+  nextTarget?: string;
+  label?: string | null;
+  token?: string | null;
+}): MarketSettings {
+  const identity = normalizeSourceTarget(input.target) ?? input.target;
+  const current = readMarketSettings();
+  const row = current.sources.find((source) => source.target.toLowerCase() === identity.toLowerCase());
+  if (!row) throw new Error(`'${identity}' is not a configured source`);
+
+  let nextTarget = row.target;
+  if (input.nextTarget !== undefined) {
+    const normalized = normalizeSourceTarget(input.nextTarget);
+    if (!normalized) {
+      throw new Error(`'${input.nextTarget}' is not owner, owner/repo or owner/pattern*`);
+    }
+    const collides = current.sources.some(
+      (source) => source !== row && source.target.toLowerCase() === normalized.toLowerCase()
+    );
+    if (collides) throw new Error(`'${normalized}' is already a source`);
+    nextTarget = normalized;
+  }
+
+  const nextLabel =
+    input.label === undefined ? row.label : typeof input.label === 'string' && input.label.trim() ? input.label : undefined;
+  const nextToken =
+    input.token === undefined ? row.token : typeof input.token === 'string' && input.token.trim() ? input.token : undefined;
+  const updated: MarketSource = {
+    target: nextTarget,
+    ...(nextLabel ? { label: nextLabel.trim() } : {}),
+    ...(nextToken ? { token: nextToken.trim() } : {}),
+    ...(row.addedAt ? { addedAt: row.addedAt } : {}),
+  };
+  return writeMarketSettings({
+    egress: current.egress,
+    sources: current.sources.map((source) => (source === row ? updated : source)),
+  });
+}
+
+/** One source as the CONSOLE may see it: never the token value, only whether
+ *  there is one and a matchable hint. Every route that answers with a source
+ *  list goes through here — `writeMarketSettings` and `readMarketSettings`
+ *  answer the STORED shape, which carries the secret (ADR-0037 §8). */
+export interface MarketSourceView {
+  target: string;
+  label?: string;
+  addedAt?: string;
+  authenticated: boolean;
+  hint?: string;
+}
+
+export function describeMarketSources(sources: MarketSource[]): MarketSourceView[] {
+  return sources.map((row) => ({
+    target: row.target,
+    ...(row.label ? { label: row.label } : {}),
+    ...(row.addedAt ? { addedAt: row.addedAt } : {}),
+    authenticated: Boolean(row.token),
+    ...(row.token ? { hint: `${row.token.slice(0, 12)}…${row.token.slice(-4)}` } : {}),
+  }));
+}
+
+/**
+ * The transport for one market read, honouring the OPERATOR'S choice.
+ *
+ * `direct` dials the runtime's own fetch. `proxy` dials the operator's effective
+ * outbound endpoint, resolved by the ONE resolver every other proxied call uses
+ * (`utils/proxy.ts` — `proxy.url` in manual mode, the Clash mixed port in mihomo
+ * mode) and dialed through `fetchViaProxy`. There is no third "guess" leg: the
+ * model-scoped provider/model split is never consulted, because a market read is
+ * console traffic, not a provider call.
+ *
+ * `proxy` with no usable endpoint REFUSES (`OutboundEgressRefusedError`'s
+ * message) rather than falling back to direct — the operator asked to keep this
+ * traffic off their real address, and a silent direct dial is the leak that
+ * choice was meant to prevent.
+ */
+function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): typeof fetch {
+  if (settings.egress !== 'proxy') return fetchImpl ?? fetch;
+  const endpoint = egressEndpointUrl();
+  if (!endpoint) {
+    throw new Error(
+      'the plugin market is set to use the outbound proxy, but no usable proxy endpoint is configured — enable `proxy.enabled` with a valid URL (or a mihomo core), or set the market to direct'
+    );
+  }
+  return ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    return fetchViaProxy(url, init ?? {}, endpoint);
+  }) as typeof fetch;
+}
+
+type FetchResult<T> = { ok: true; value: T } | { ok: false; status?: number; error: string };
+
+async function readCapped(res: Response, cap: number): Promise<Uint8Array | undefined> {
+  const declared = Number(res.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > cap) return undefined;
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Auth headers for ONE market read (ADR-0037 §8).
+ *
+ * A market read never has "a credential of its own": the TOKEN IS A FIELD OF THE
+ * SOURCE a row came from, and the registry itself has none. So the caller always
+ * names the scope:
+ *
+ *  - a string — that SOURCE row's own token;
+ *  - `null` — ANONYMOUS, deliberately not "inherits something": a source with no
+ *    token scans PUBLIC repositories only, and a row that claims no source must
+ *    not silently borrow another row's secret;
+ *  - omitted — the committed registry, whose only lever is `GITHUB_TOKEN`
+ *    (the env tier that predates the console source list).
+ */
+function marketAuthHeaders(token?: string | null): Record<string, string> {
+  const base = githubHeaders();
+  // `githubHeaders()` adds `GITHUB_TOKEN`; an explicit scope replaces it, and an
+  // anonymous read must not carry it at all.
+  const resolved = token === undefined ? envGithubToken() : (token ?? undefined);
+  if (!resolved) {
+    delete (base as Record<string, unknown>).Authorization;
+    return base;
+  }
+  return { ...base, Authorization: `Bearer ${resolved}` };
+}
+
+/** The env tier, kept out of the source model: `GITHUB_TOKEN` is ambient
+ *  configuration for the REGISTRY's own reads, not a stored credential. */
+function envGithubToken(): string | undefined {
+  const env = process.env.GITHUB_TOKEN?.trim();
+  return env || undefined;
+}
+
+async function fetchText(
+  transport: typeof fetch,
+  url: string,
+  timeoutMs = FETCH_TIMEOUT_MS,
+  /** The scope this read authenticates with: a source row's token, `null` for
+   *  anonymous, omitted for the registry (env tier only). */
+  token?: string | null
+): Promise<FetchResult<string>> {
+  try {
+    const res = await transport(url, {
+      headers: marketAuthHeaders(token),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, value: await res.text() };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function fetchJson<T>(
+  transport: typeof fetch,
+  url: string,
+  timeoutMs = FETCH_TIMEOUT_MS,
+  token?: string | null
+): Promise<FetchResult<T>> {
+  const text = await fetchText(transport, url, timeoutMs, token);
+  if (!text.ok) return text;
+  try {
+    return { ok: true, value: JSON.parse(text.value) as T };
+  } catch {
+    return { ok: false, error: 'the answer is not JSON' };
+  }
+}
+
+/** `fetchJson` with CALLER-CHOSEN headers — the source scan names each row's own
+ *  token explicitly (`marketAuthHeaders(token)`), including `null` for one with
+ *  no token at all. */
+async function fetchJsonWithHeaders<T>(
+  transport: typeof fetch,
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<FetchResult<T>> {
+  try {
+    const res = await transport(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, value: (await res.json()) as T };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Read a BINARY body (a release asset, a committed zip, a logo).
+ *
+ * Authentication here is not symmetric with the JSON reads, and getting it wrong
+ * is silent: GitHub redirects a private release asset to
+ * `objects.githubusercontent.com`, and that host REJECTS a request carrying an
+ * `Authorization` header. So the token is sent on the FIRST hop only and stripped
+ * when the request is re-issued against the redirect target. `fetch(...,
+ * {redirect: 'manual'})` is what makes that possible — the default `follow`
+ * would replay our headers, token included, onto the storage host.
+ */
+async function fetchBytes(
+  transport: typeof fetch,
+  url: string,
+  cap: number,
+  timeoutMs = FETCH_TIMEOUT_MS,
+  /** The scope this download authenticates with — same three cases as
+   *  `marketAuthHeaders`, and the SOURCE's own token here, because the package
+   *  lives in that source's repository. */
+  token?: string | null
+): Promise<FetchResult<Uint8Array>> {
+  const auth = marketAuthHeaders(token);
+  const hasAuth = typeof auth.Authorization === 'string';
+  try {
+    let res = await transport(url, {
+      headers: { ...auth, 'User-Agent': 'OmniCellRouter/plugin-market' },
+      // MANUAL so the redirect can be followed without replaying the token.
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    // Follow exactly one redirect chain, dropping the token from the first
+    // hop that leaves the GitHub API host.
+    let hops = 0;
+    while (res.status >= 300 && res.status < 400 && hops < 5) {
+      const location = res.headers.get('location');
+      if (!location) break;
+      const next = new URL(location, url);
+      const sameHost = next.hostname === new URL(url).hostname;
+      const headers: Record<string, string> = {
+        ...(hasAuth && sameHost ? { Authorization: auth.Authorization! } : {}),
+        'User-Agent': 'OmniCellRouter/plugin-market',
+      };
+      res = await transport(next.toString(), {
+        headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      hops += 1;
+    }
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    const bytes = await readCapped(res, cap);
+    if (!bytes) return { ok: false, error: `the answer exceeds the ${Math.round(cap / 1024)} KiB cap` };
+    return { ok: true, value: bytes };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+/** Where an installable package lives. */
+export interface MarketPackage {
+  url: string;
+  /** The version a release tag states, when it states one. */
+  version?: string;
+  /** `release` = a published release asset; `repo` = a zip committed in the tree. */
+  kind: 'release' | 'repo';
+}
+
+/** The installed package of the same id, as the card needs it. */
+export interface MarketInstalledState {
+  version: string;
+  loaded: boolean;
+  disabled: boolean;
+  incompatible: boolean;
+  /** The market's version is NEWER than the installed one. */
+  updateAvailable: boolean;
+}
+
+export interface PluginMarketRow {
+  /** Stable card key — `<repo>@<subdir>`. */
+  key: string;
+  repo: string;
+  ref?: string;
+  subdir?: string;
+  /** Repository web page (the card's "open source" link). */
+  url: string;
+  /** Manifest id. Absent only when the manifest could not be read at all. */
+  id?: string;
+  name?: string;
+  version?: string;
+  apiVersion?: number;
+  description?: string | Record<string, string>;
+  types?: string[];
+  wires?: string[];
+  hosts?: string[];
+  /** The package's own release history, newest first. */
+  changelog?: PluginManifest['changelog'];
+  presets?: PluginManifest['presets'];
+  /** A logo asset was fetched and can be served for this card. */
+  logo?: boolean;
+  /** GitHub popularity; `null` = the source states none (never "zero stars"). */
+  stars: number | null;
+  /** Last push to the repository, ISO. */
+  updatedAt?: string;
+  /** False when this host could not run the package even if it were installed. */
+  compatible?: boolean;
+  /** How this card installs.
+   *
+   *  `release` = the packaged zip the repository publishes; `code` = a build from
+   *  the repository source. An `auto` entry (a SCANNED one, where nobody declared
+   *  the method) is RESOLVED into one of the two by `resolvePackage` before the
+   *  row is built — the card always states the concrete method it will use. */
+  method: PluginInstallMethod;
+  /** Which registry this card came from — `official` (committed) or `source`
+   *  (found by a scan). The console badges an OFFICIAL card; a source card is
+   *  titled by the source it came from instead. */
+  origin?: RegistryOrigin;
+  /** For a `source` card: the label (or target) of the source that found it.
+   *  This is what the console shows — there is no generic "source" badge,
+   *  because "which of my sources" is the question an operator actually has. */
+  originLabel?: string;
+  /** `code` only: whether `git` and `bun` are present, so the card can say a
+   *  build will be refused before the operator clicks. Absent for `release`. */
+  buildReady?: boolean;
+  /** `code` only: the default branch a "latest" build pins to. */
+  codeBranch?: string;
+  /** `code` only: version-shaped tags, newest first. A source tree's latest is
+   *  its default branch; an OLDER version can only be a tag, so this is the
+   *  list the console offers as "earlier versions". */
+  codeTags?: string[];
+  /** The version an UPGRADE would land when the entry pins a `code` ref.
+   *  `version` describes the pinned card; an upgrade follows the default branch,
+   *  so the two differ and the monitor must compare against THIS one. Absent
+   *  when the card's own version is already the upgrade target (every `release`
+   *  row, and a `code` row that pins nothing). */
+  upgradeVersion?: string;
+  /** Where to download the installable package (`release` method only). */
+  package?: MarketPackage;
+  /** Why no package can be installed from this repository. */
+  packageError?: string;
+  /**
+   * SAME-ID COLLISION: another repository in this market declares the SAME plugin
+   * `id`. The id is the install identity, so installing either one would replace
+   * the other and rewrite its provenance — the console disables Install and
+   * names the peer repository. Absent when this row is the only claim on its id.
+   */
+  conflict?: { id: string; repos: string[] };
+  /** What installing this row would do, from the installed rows of the same id. */
+  installed?: MarketInstalledState;
+  /** The manifest could not be read; this says why. The card still renders (it
+   *  is a repository the operator listed) instead of vanishing. */
+  error?: string;
+  /** Epoch ms of the upstream answer this row was built from. */
+  fetchedAt: number;
+}
+
+export interface PluginMarketSnapshot {
+  /** The leg this read (and any install that follows it) uses. */
+  egress: MarketEgress;
+  registry?: RegistrySource;
+  problem?: RegistryProblem;
+  rows: PluginMarketRow[];
+  fetchedAt?: number;
+  /** True when at least one row came from the disk cache because upstream failed. */
+  stale: boolean;
+}
+
+interface CachedRow {
+  fetchedAt: number;
+  row: PluginMarketRow;
+  /** Logo file name inside the cache dir, when one was fetched. */
+  logoFile?: string;
+  /**
+   * The rule version that produced this row. A row cached under an OLDER rule
+   * must not be served: `auto` did not exist before it, so a cached `method:
+   * 'code'` for a scanned entry is a WRONG answer under the current rule, and
+   * serving it keeps that plugin on the source-build path for the whole TTL.
+   *
+   * A rule bump is therefore the invalidation mechanism — cheaper and more
+   * honest than skipping the cache entirely (which traded zero staleness for a
+   * full GitHub re-read on every read; see `CACHE_RULE_VERSION`).
+   */
+  ruleVersion: number;
+}
+
+/**
+ * Where an installed package came from (ADR-0037 §7).
+ *
+ * A market install is the only moment the gateway KNOWS the repository behind a
+ * plugin id — `plugin.json` carries no such field, and a package installed from
+ * a `.zip` the operator downloaded by hand has no repository at all. Recording
+ * it here is what lets the updates panel answer "which installed plugins come
+ * from a registry entry, and is one newer?" without guessing, and what lets a
+ * `code` upgrade re-select the method the operator originally chose.
+ *
+ * `<pluginsRoot>/sources.json`, beside `disabled.json` / `registrations.json` /
+ * `market.json`: the config schema is frozen (ADR-0016) and this is plugin
+ * lifecycle state, so it lives with the plugin artifacts.
+ */
+export interface PluginSourceRecord {
+  repo: string;
+  subdir?: string;
+  method: PluginInstallMethod;
+  /** The ref a `code` build was made from, when it was pinned. */
+  ref?: string;
+  /** The version the install landed at, for a quick "moved since" read. */
+  version: string;
+  installedAt: string;
+}
+
+const PLUGIN_SOURCES_FILE = 'sources.json';
+
+export function pluginSourcesPath(): string {
+  return path.join(pluginsRoot(), PLUGIN_SOURCES_FILE);
+}
+
+/** Every recorded source, keyed by plugin id. A corrupt or absent file degrades
+ *  to empty (an installed plugin then simply reads as unmonitored) instead of
+ *  failing. */
+export function readPluginSources(): Record<string, PluginSourceRecord> {
+  try {
+    const raw = JSON.parse(fs.readFileSync(pluginSourcesPath(), 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return raw as Record<string, PluginSourceRecord>;
+  } catch {
+    return {};
+  }
+}
+
+/** Record (or refresh) one plugin's provenance. Best effort: a failed write
+ *  must never fail the install that just succeeded. */
+export function recordPluginSource(id: string, record: PluginSourceRecord): void {
+  try {
+    const all = readPluginSources();
+    all[id] = record;
+    fs.mkdirSync(pluginsRoot(), { recursive: true });
+    safeWriteJson(pluginSourcesPath(), all);
+  } catch {
+    // Provenance is an optimisation for the updates panel, not correctness: a
+    // market row still matches an installed id by its manifest id without it.
+  }
+}
+
+/** Forget a plugin's provenance — an uninstall leaves nothing behind. */
+export function forgetPluginSource(id: string): void {
+  try {
+    const all = readPluginSources();
+    if (!(id in all)) return;
+    delete all[id];
+    if (Object.keys(all).length === 0) {
+      fs.rmSync(pluginSourcesPath(), { force: true });
+      return;
+    }
+    safeWriteJson(pluginSourcesPath(), all);
+  } catch {
+    // same best-effort rule as `recordPluginSource`.
+  }
+}
+
+function cacheDir(): string {
+  return path.join(pluginsRoot(), 'market-cache');
+}
+
+function cacheKey(entry: NormalizedRegistryEntry): string {
+  const id = `${entry.repo}${entry.subdir ? `@${entry.subdir}` : ''}${entry.ref ? `#${entry.ref}` : ''}`;
+  return id.replace(/[^A-Za-z0-9_.-]+/g, '__');
+}
+
+function readCachedRow(entry: NormalizedRegistryEntry): CachedRow | undefined {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(cacheDir(), `${cacheKey(entry)}.json`), 'utf8')) as CachedRow;
+    if (!raw || typeof raw.fetchedAt !== 'number' || !raw.row) return undefined;
+    // A row written by an OLDER rule states an answer the current rule would not
+    // produce. Treating it as a miss costs one re-read; serving it would keep a
+    // wrong method on the card until the TTL ran out.
+    if (raw.ruleVersion !== CACHE_RULE_VERSION) return undefined;
+    return raw;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedRow(entry: NormalizedRegistryEntry, cached: Omit<CachedRow, 'ruleVersion'>): void {
+  try {
+    safeWriteJson(path.join(cacheDir(), `${cacheKey(entry)}.json`), { ...cached, ruleVersion: CACHE_RULE_VERSION });
+  } catch {
+    // A cache write failure must never fail the read: the console still gets a
+    // fresh row, it just does not survive the next restart.
+  }
+}
+
+/** The cached logo of one normalized entry, with its MIME. */
+function cachedLogo(entry: NormalizedRegistryEntry): { bytes: Buffer; mime: string } | undefined {
+  const cached = readCachedRow(entry);
+  if (!cached?.logoFile) return undefined;
+  const mime = logoMimeFor(cached.logoFile);
+  if (!mime) return undefined;
+  try {
+    return { bytes: fs.readFileSync(path.join(cacheDir(), cached.logoFile)), mime };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The cached logo for a row key (`<repo>@<subdir>`), as the logo route asks.
+ *  Cache keys are the repository identity, not the install METHOD, so the method
+ *  is irrelevant here — `release` is the neutral filler. */
+export function cachedLogoForKey(key: string): { bytes: Buffer; mime: string } | undefined {
+  const at = key.indexOf('@');
+  const repo = normalizeRepo(at >= 0 ? key.slice(0, at) : key);
+  if (!repo) return undefined;
+  const subdir = at >= 0 ? key.slice(at + 1) : undefined;
+  return cachedLogo({ repo, method: DEFAULT_INSTALL_METHOD, ...(subdir ? { subdir } : {}) });
+}
+
+interface ReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface ReleasePayload {
+  tag_name?: string;
+  assets?: ReleaseAsset[];
+}
+
+/**
+ * Resolve what this repository publishes for installation.
+ *
+ * A release asset is the distribution channel a plugin repository controls
+ * (it survives a source refactor and needs no build step on the gateway), and a
+ * committed zip is the low-ceremony alternative. Both are keyed on the manifest
+ * id, so a repository holding several plugins publishes one zip per id rather
+ * than an ambiguous "the zip".
+ *
+ * THE VERSION REPORTED HERE IS THE ONE THAT WOULD ACTUALLY BE INSTALLED, not
+ * whatever the repository tip happens to say. The two can disagree — a
+ * repository whose `main` has moved to 0.9.0 while its newest RELEASE is still
+ * the 0.8.0 package — and reporting the tip would offer an "update" that
+ * installs 0.8.0 again (an endless prompt). For a release asset the tag is the
+ * version (`v0.8.0` → `0.8.0`); a tag that carries no version falls back to the
+ * manifest of the ref the asset was built from, then to the default branch.
+ */
+async function resolvePackage(
+  entry: NormalizedRegistryEntry,
+  manifest: PluginManifest,
+  transport: typeof fetch,
+  defaultBranch: string | undefined,
+  token?: string | null
+): Promise<{ pkg?: MarketPackage; error?: string }> {
+  // `code` publishes nothing: the bytes are BUILT at install time from the
+  // repository source, so there is no URL to hand the card and no download to
+  // pre-resolve. The card says so instead of pretending a release exists.
+  //
+  // `auto` (a SCANNED entry) skips this branch on purpose: nobody declared how
+  // it installs, so try the published package FIRST and fall through to the
+  // `code` sentence only when there is none. That keeps one repository's install
+  // identical whether a registry or a scan named it, and keeps git + bun off a
+  // plugin that ships a ready-made zip.
+  if (entry.method === 'code') {
+    const sub = entry.subdir ? `/${entry.subdir}` : '';
+    return {
+      error: `installs from SOURCE (method: 'code') — ${entry.repo}${sub} is cloned at ${entry.ref ?? defaultBranch ?? 'its default branch'} and built with git + bun on this machine; nothing is downloaded`,
+    };
+  }
+  const wanted = `${manifest.id}.zip`;
+  const release = await fetchJson<ReleasePayload>(
+    transport,
+    `https://api.github.com/repos/${entry.repo}/releases/latest`,
+    REPO_META_TIMEOUT_MS,
+    token
+  );
+  if (release.ok) {
+    const assets = (release.value.assets ?? []).filter((a) => typeof a.browser_download_url === 'string');
+    const picked = assets.find((a) => a.name?.toLowerCase() === wanted)
+      ?? assets.find((a) => a.name?.toLowerCase().endsWith('.zip'));
+    if (picked?.browser_download_url) {
+      const tag = typeof release.value.tag_name === 'string' ? release.value.tag_name : undefined;
+      const tagged = tag ? versionFromTag(tag) : undefined;
+      // A version-shaped tag IS the truth: it names the tree the asset was
+      // built from. Anything else (a rolling `latest` tag, a codename) falls
+      // back to what the source at that ref declares.
+      const version = tagged ?? (await versionAtRef(entry, transport, tag, token)) ?? manifest.version;
+      return { pkg: { url: picked.browser_download_url, version, kind: 'release' } };
+    }
+  }
+  const ref = effectiveRef(entry, defaultBranch);
+  const repoZipPath = entry.subdir ? `${entry.subdir}/${wanted}` : wanted;
+  const committed = `https://github.com/${entry.repo}/raw/${ref}/${repoZipPath}`;
+  const probe = await fetchBytes(transport, committed, 1024, REPO_META_TIMEOUT_MS, token);
+  // A committed zip travels with its ref, so the manifest read from that ref IS
+  // the version in the zip.
+  if (probe.ok) return { pkg: { url: committed, version: manifest.version, kind: 'repo' } };
+  // Nothing published: an `auto` row falls back to a source build, which is the
+  // honest answer for a repository that ships only a tree (and matches what a
+  // registry entry would have had to declare as `method: 'code'`).
+  if (entry.method === 'auto') {
+    const sub = entry.subdir ? `/${entry.subdir}` : '';
+    return {
+      error: `installs from SOURCE — ${entry.repo}${sub} publishes no release zip and commits none, so it is cloned at ${entry.ref ?? defaultBranch ?? 'its default branch'} and built with git + bun on this machine`,
+    };
+  }
+  return {
+    error:
+      `no installable package: ${entry.repo} publishes no release asset named ${wanted} and commits no ${wanted} — ` +
+      'the plugin author must attach the packaged zip to a release (or commit it), or install the .zip by hand',
+  };
+}
+
+/** The version a release TAG states (`v0.8.0` / `0.8.0`), or undefined for a
+ *  tag that is not version-shaped (`latest`, `nightly`, a codename). */
+function versionFromTag(tag: string): string | undefined {
+  const trimmed = tag.trim().replace(/^v/i, '');
+  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(trimmed) ? trimmed : undefined;
+}
+
+/** The `plugin.json` version at ONE ref, or undefined when it cannot be read. */
+async function versionAtRef(
+  entry: NormalizedRegistryEntry,
+  transport: typeof fetch,
+  ref: string | undefined,
+  token?: string | null
+): Promise<string | undefined> {
+  const bytes = await fetchRepoFile(entry, 'plugin.json', transport, ref, undefined, token);
+  if (!bytes.ok) return undefined;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes.value)) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The 404/403 tail for a repository the market could not read.
+ *
+ * GitHub does not distinguish "private and you cannot see it" from "does not
+ * exist" — both answer 404 to an anonymous request, deliberately. So the hint
+ * names BOTH possibilities and, crucially, says what to do when a token is
+ * already configured: a token that cannot read the repository is a SCOPE problem
+ * (fine-grained tokens list repositories explicitly), not a missing token.
+ */
+function privateRepoHint(key: string): string {
+  const token = tokenForRowKey(key);
+  if (token === null) {
+    return 'no such repository, or it is PRIVATE and this SOURCE carries no token — add one to the source, or use GITHUB_TOKEN for a registry entry';
+  }
+  if (token === undefined) {
+    return 'no such repository, or it is PRIVATE and no GITHUB_TOKEN is configured — a registry repository has no source of its own, so it reads with the environment token';
+  }
+  return 'no such repository, or it is private and the source token cannot read it — a fine-grained token must list this repository explicitly';
+}
+
+/** Read one repository into a market row. Never throws. `staleFallback` is true
+ *  when an upstream read failed and the LAST GOOD cached row answered instead —
+ *  the caller reports it as `stale`, which is a different sentence from "the
+ *  plugin is gone". */
+async function fetchRow(
+  entry: NormalizedRegistryEntry,
+  installed: PluginView[],
+  fetchedAt: number,
+  transport: typeof fetch,
+  sources: Record<string, PluginSourceRecord>
+): Promise<{ row: PluginMarketRow; logoFile?: string; staleFallback?: boolean }> {
+  const base: PluginMarketRow = {
+    key: `${entry.repo}${entry.subdir ? `@${entry.subdir}` : ''}`,
+    repo: entry.repo,
+    ...(entry.ref ? { ref: entry.ref } : {}),
+    ...(entry.subdir ? { subdir: entry.subdir } : {}),
+    url: `https://github.com/${entry.repo}${entry.subdir ? `/tree/${entry.ref ?? 'HEAD'}/${entry.subdir}` : ''}`,
+    // The card states the CONCRETE method. An `auto` entry has no declared method,
+    // so it reports what `resolvePackage` actually found below: a published asset
+    // (`release`), a committed zip (`release`), or a source build (`code`).
+    method: entry.method === 'auto' ? 'release' : entry.method,
+    ...(entry.origin ? { origin: entry.origin } : {}),
+    ...(entry.originLabel ? { originLabel: entry.originLabel } : {}),
+    stars: null,
+    fetchedAt,
+  };
+
+  // Every read for THIS row authenticates as its own scope: a scanned row uses
+  // the source's token (or none at all), a registry row uses the env tier. No
+  // global credential exists to fall back to.
+  const token = tokenForRowKey(base.key);
+
+  // Repository metadata is ENRICHMENT: stars, the last-push date and the
+  // default branch a file read is pinned to. A repository whose API read fails
+  // is still a valid card.
+  const meta = await fetchJson<{ stargazers_count?: number; pushed_at?: string; default_branch?: string }>(
+    transport,
+    `https://api.github.com/repos/${entry.repo}`,
+    REPO_META_TIMEOUT_MS,
+    token
+  );
+  let defaultBranch: string | undefined;
+  if (meta.ok) {
+    if (typeof meta.value.stargazers_count === 'number') base.stars = meta.value.stargazers_count;
+    if (typeof meta.value.pushed_at === 'string') base.updatedAt = meta.value.pushed_at;
+    if (typeof meta.value.default_branch === 'string') defaultBranch = meta.value.default_branch;
+  }
+
+  // The manifest describes the ref the entry names. `defaultBranch` is not
+  // needed for this read: omitting `ref` lets GitHub answer its own default,
+  // and a pinned entry must NOT be described by `main`'s file.
+  const manifestBytes = await fetchRepoFile(entry, 'plugin.json', transport, entry.ref, undefined, token);
+  if (!manifestBytes.ok) {
+    const cached = readCachedRow(entry);
+    if (cached) {
+      return {
+        row: { ...cached.row, fetchedAt: cached.fetchedAt },
+        ...(cached.logoFile ? { logoFile: cached.logoFile } : {}),
+        staleFallback: true,
+      };
+    }
+    return {
+      row: {
+        ...base,
+        error:
+          manifestBytes.status === 404 || manifestBytes.status === 403
+            ? // GitHub answers 404 (not 403) for a PRIVATE repository the token
+              // cannot see, so the two are one sentence with an actionable tail:
+              // without this, a customer's mis-scoped token reads as "this plugin
+              // does not exist" and there is nothing to fix.
+              `cannot read ${entry.repo} — ${privateRepoHint(base.key)}`
+            : `cannot read plugin.json: ${manifestBytes.error}`,
+      },
+    };
+  }
+  let manifest: PluginManifest;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(manifestBytes.value)) as unknown;
+    // The LOADER's validator, so a marketplace card can never offer a package
+    // this host would refuse to load (or the packager would refuse to build).
+    validatePluginManifest(parsed, 'plugin.json');
+    manifest = parsed as PluginManifest;
+  } catch (err) {
+    return {
+      row: { ...base, error: `invalid plugin.json: ${err instanceof Error ? err.message : String(err)}` },
+    };
+  }
+
+  const row: PluginMarketRow = {
+    ...base,
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    apiVersion: manifest.apiVersion,
+    ...(manifest.description ? { description: manifest.description } : {}),
+    ...(manifest.changelog?.length ? { changelog: manifest.changelog } : {}),
+    ...(manifest.presets?.length ? { presets: manifest.presets } : {}),
+  };
+  const parts = manifest.parts?.length
+    ? manifest.parts
+    : manifest.type
+      ? [{ type: manifest.type, wires: manifest.wires, hosts: manifest.hosts }]
+      : [];
+  if (parts.length > 0) row.types = parts.map((p) => p.type);
+  const wires = parts.flatMap((p) => p.wires ?? []);
+  if (wires.length > 0) row.wires = [...new Set(wires)];
+  const hosts = parts.flatMap((p) => p.hosts ?? []);
+  if (hosts.length > 0) row.hosts = [...new Set(hosts)];
+  row.compatible = pluginEngineCompatibility(manifest).compatible;
+
+  // Logo: cached beside the row and served by the market's own route, so a card
+  // grid never re-fetches a brand mark from GitHub.
+  let logoFile: string | undefined;
+  if (typeof manifest.logo === 'string' && manifest.logo.trim()) {
+    const rel = manifest.logo.trim().replace(/^\.\//, '');
+    const mime = logoMimeFor(rel);
+    const safeRel = !rel.startsWith('/')
+      && !/^[A-Za-z]:/.test(rel)
+      && !rel.split('/').some((s) => s === '..' || s === '.');
+    if (mime && safeRel) {
+      const fetched = await fetchRepoFile(entry, rel, transport, entry.ref, 1024 * 1024, token);
+      if (fetched.ok) {
+        logoFile = `${cacheKey(entry)}.logo${path.extname(rel).toLowerCase()}`;
+        try {
+          fs.mkdirSync(cacheDir(), { recursive: true });
+          fs.writeFileSync(path.join(cacheDir(), logoFile), fetched.value);
+          row.logo = true;
+        } catch {
+          logoFile = undefined;
+        }
+      }
+    }
+  }
+  if (!logoFile) {
+    // A failed re-fetch reuses the previous mark rather than dropping it.
+    const cached = readCachedRow(entry);
+    if (cached?.logoFile && fs.existsSync(path.join(cacheDir(), cached.logoFile))) {
+      logoFile = cached.logoFile;
+      row.logo = true;
+    }
+  }
+
+  const pkg = await resolvePackage(entry, manifest, transport, defaultBranch, token);
+  if (pkg.pkg) row.package = pkg.pkg;
+  else if (pkg.error) row.packageError = pkg.error;
+  // The card's version is what an install WOULD LAND, so a `release` row states
+  // the release asset's version rather than the repository tip's (see
+  // `resolvePackage`). `code` has no pre-resolved package: its latest IS the ref
+  // the manifest was read from, which `row.version` already carries.
+  if (pkg.pkg?.version) row.version = pkg.pkg.version;
+  // A row installs from SOURCE when it declared `code`, or when it is `auto` and
+  // nothing was published — `resolvePackage` leaves `package` unset in both
+  // cases. That is the ONE predicate the card and the install verb share, so a
+  // scanned plugin that ships a zip goes down the release arithmetic and only a
+  // tree-only repository is treated as a build.
+  const buildsFromSource = entry.method === 'code' || (entry.method === 'auto' && !pkg.pkg);
+  if (buildsFromSource) {
+    if (entry.method === 'auto') row.method = 'code';
+    const { sourceBuildReady, isVersionRef } = await import('./market-source.js');
+    row.buildReady = sourceBuildReady();
+    row.codeBranch = entry.ref ?? defaultBranch ?? 'main';
+    // A PINNED `code` entry describes one fixed release, but its upgrade follows
+    // the default branch — read here, once, so the monitor compares against what
+    // an upgrade would actually land instead of the pin it already has.
+    if (entry.ref && row.codeBranch !== defaultBranch) {
+      const tip = defaultBranch ? await versionAtRef(entry, transport, defaultBranch) : undefined;
+      if (tip) row.upgradeVersion = tip;
+    }
+    // Tags whose name is a version (`v0.8.0` / `0.8.0`). A repository that
+    // never tagged anything answers an empty list, and the card then offers only
+    // "latest source" — which is the honest set of choices it actually has.
+    const tags = await fetchJson<Array<{ name?: string }>>(
+      transport,
+      `https://api.github.com/repos/${entry.repo}/tags?per_page=100`,
+      REPO_META_TIMEOUT_MS,
+      token
+    );
+    if (tags.ok && Array.isArray(tags.value)) {
+      row.codeTags = tags.value
+        .map((tag) => (typeof tag.name === 'string' ? tag.name.trim() : ''))
+        .filter((name) => isVersionRef(name))
+        .sort((a, b) => compareVersions(b, a));
+    }
+  }
+
+  const state = installedState(row, installed, sources);
+  if (state) row.installed = state;
+  return { row, ...(logoFile ? { logoFile } : {}) };
+}
+
+/**
+ * The installed package a market row describes, or undefined.
+ *
+ * TWO identities, because a plugin has two:
+ *
+ *  - the SOURCE LEDGER (`sources.json`) — written at market install time and
+ *    keyed by the repository. It is the only evidence that a repository is the
+ *    ORIGIN of an installed plugin, and it survives a dev-tree install (which
+ *    has no packaged zip to compare bytes against);
+ *  - the MANIFEST ID — the plugin's own identity. It is the fallback for an
+ *    install that predates the ledger, and the reason a package the operator
+ *    uploaded by hand still reads as installed on the matching card.
+ *
+ * Repository wins when both answer: the ledger says where the bytes came from,
+ * while an id match only says the two are the same plugin.
+ */
+function installedFor(
+  repo: string,
+  installed: readonly Pick<PluginView, 'id' | 'version' | 'loaded' | 'disabled' | 'incompatible'>[],
+  sources: Record<string, PluginSourceRecord>,
+  manifestId?: string
+): Pick<PluginView, 'id' | 'version' | 'loaded' | 'disabled' | 'incompatible'> | undefined {
+  for (const [id, record] of Object.entries(sources)) {
+    if (record.repo !== repo) continue;
+    const view = installed.find((candidate) => candidate.id === id);
+    if (view) return view;
+  }
+  return manifestId ? installed.find((candidate) => candidate.id === manifestId) : undefined;
+}
+
+/** Compose the "is it installed, and is there an update" half of a row from the
+ *  LIVE plugin list (never cached: a plugin installed a minute ago must show as
+ *  installed on a card whose manifest answer is nine minutes old). */
+function installedState(
+  row: PluginMarketRow,
+  installed: PluginView[],
+  sources: Record<string, PluginSourceRecord>
+): MarketInstalledState | undefined {
+  if (!row.version) return undefined;
+  const existing = installedFor(row.repo, installed, sources, row.id);
+  if (!existing) return undefined;
+  return {
+    version: existing.version,
+    loaded: existing.loaded,
+    disabled: existing.disabled === true,
+    incompatible: existing.incompatible === true,
+    updateAvailable: compareVersions(row.version, existing.version) > 0,
+  };
+}
+
+/**
+ * The whole market, from cache when fresh.
+ *
+ * A row is cached for `MARKET_CACHE_TTL_MS`; a FORCED refresh (the console's
+ * Refresh verb) re-reads every row. A row whose upstream read failed falls back
+ * to its last cached copy and reports `stale`, which is the difference between
+ * "this plugin is gone" and "this gateway could not reach GitHub".
+ */
+export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}): Promise<PluginMarketSnapshot> {
+  const settings = readMarketSettings();
+  // A `proxy` setting with no endpoint refuses the whole read with its own
+  // sentence, instead of showing an empty market that reads as "no plugins".
+  let transport: typeof fetch;
+  try {
+    transport = marketTransport(settings, deps.fetchImpl);
+  } catch (err) {
+    return {
+      egress: settings.egress,
+      problem: { code: 'egress-unavailable', message: err instanceof Error ? err.message : String(err), tried: [] },
+      rows: [],
+      stale: false,
+    };
+  }
+  const registry = readRegistry();
+  if ('problem' in registry) {
+    return { egress: settings.egress, problem: registry.problem, rows: [], stale: false };
+  }
+  // THE MARKET IS TWO REGISTRIES MERGED (ADR-0037 §9): the committed one (whose
+  // rows are OFFICIAL) plus the index a scan produced (whose rows are SOURCES).
+  //
+  // A repository present in BOTH appears ONCE and reads as `official` — it is in
+  // the curated list, which is the stronger fact. The scanned row still exists in
+  // the index; it simply does not become a second card.
+  const officialEntries = registry.entries.map((entry) => ({ ...entry, origin: 'official' as const }));
+  const officialKeys = new Set(
+    registry.entries.map((entry) => `${entry.repo}${entry.subdir ? `@${entry.subdir}` : ''}`)
+  );
+  const scannedEntries = sourceEntriesOf(readSourceIndex());
+  const mergedEntries: NormalizedRegistryEntry[] = [
+    ...officialEntries,
+    // ...and the ones ONLY a scan found.
+    ...scannedEntries.filter(
+      (entry) => !officialKeys.has(`${entry.repo}${entry.subdir ? `@${entry.subdir}` : ''}`)
+    ),
+  ];
+  const installed = listInstalledPlugins();
+  const sources = readPluginSources();
+  const now = Date.now();
+  let stale = false;
+  // A cached row must NOT pin the state it was cached with: the install half is
+  // composed live on every read, or a plugin installed a minute ago would keep
+  // reading as "not installed" until the row's cache expired.
+  const withLiveState = (row: PluginMarketRow): PluginMarketRow => {
+    const { installed: _cached, ...rest } = row;
+    const live = installedState(rest, installed, sources);
+    return live ? { ...rest, installed: live } : rest;
+  };
+  const rows = await Promise.all(
+    mergedEntries.map(async (entry) => {
+      const cached = readCachedRow(entry);
+      // An `auto` entry is cached like any other: its resolved method rides in
+      // the row (`resolvePackage` rewrites `row.method` to a CONCRETE value), and
+      // `CACHE_RULE_VERSION` — not a per-read bypass — is what invalidates a row
+      // produced by an older rule. The earlier bypass made every read of a
+      // scanned plugin a full GitHub re-read (up to 5 calls per card), which is
+      // a far worse trade than a rule-version stamp.
+      if (!deps.refresh && cached && now - cached.fetchedAt < MARKET_CACHE_TTL_MS) {
+        return { ...withLiveState(cached.row), fetchedAt: cached.fetchedAt };
+      }
+      const { row, logoFile, staleFallback } = await fetchRow(entry, installed, now, transport, sources);
+      if (staleFallback) {
+        stale = true;
+        // The live install state still applies: a row served from the last good
+        // cache must read as installed if the operator installed it since.
+        return withLiveState(row);
+      }
+      if (!row.error) writeCachedRow(entry, { fetchedAt: now, row, ...(logoFile ? { logoFile } : {}) });
+      return row;
+    })
+  );
+  // SAME-ID COLLISION (ADR-0037 §12). Two repositories can declare one plugin
+  // `id`, and the id is the INSTALL identity — so the second one to land would
+  // silently replace the first, with its provenance rewritten. The market is the
+  // only place both are visible at once, so it is where the collision is marked:
+  // every row that shares its id with another row names the other repository and
+  // exposes `conflict`, which the console renders as a disabled Install.
+  const byId = new Map<string, PluginMarketRow[]>();
+  for (const row of rows) {
+    if (!row.id) continue;
+    const bucket = byId.get(row.id);
+    if (bucket) bucket.push(row);
+    else byId.set(row.id, [row]);
+  }
+  for (const row of rows) {
+    if (!row.id) continue;
+    const peers = byId.get(row.id);
+    if (!peers || peers.length < 2) continue;
+    row.conflict = { id: row.id, repos: peers.map((peer) => peer.repo) };
+  }
+  return { egress: settings.egress, registry: registry.source, rows, fetchedAt: now, stale };
+}
+
+/** ONE row by repository (the install verb's resolver). */
+export async function findMarketRow(
+  repo: string,
+  deps: MarketDeps & { refresh?: boolean } = {}
+): Promise<PluginMarketRow | undefined> {
+  const normalized = normalizeRepo(repo);
+  if (!normalized) return undefined;
+  const snapshot = await loadMarket(deps);
+  return snapshot.rows.find((row) => row.repo === normalized);
+}
+
+/** ONE row's installable bytes, by either method — what the install verb takes.
+ *
+ *  `release` downloads the published zip. `code` builds one from the repository
+ *  source (ADR-0037 §4a) and answers the version the built manifest declares,
+ *  so the console can say what actually landed instead of what the branch held
+ *  ten minutes ago. Both answers feed the SAME `installPluginBytes` pipeline.
+ *
+ *  `upgrade` is the difference between "install what this card describes" and
+ *  "move this plugin to the repository's tip": a `code` entry pinned in the
+ *  registry rebuilds its PIN for an install, but follows the default branch for
+ *  an upgrade (see the `buildRef` note below). */
+export async function prepareMarketPackage(
+  row: PluginMarketRow,
+  deps: MarketDeps & { ref?: string; upgrade?: boolean } = {}
+): Promise<{ bytes: Uint8Array; version?: string } | { error: string }> {
+  if (row.method === 'code') {
+    // Looked up lazily so a `release`-only host never loads the build module
+    // (and its `bun`/`git` assumptions) at all.
+    const { buildPackageFromSource, gatewayBackendDir } = await import('./market-source.js');
+    const defaultBranch = await resolveDefaultBranch(row, deps);
+    // AN UPGRADE MOVES TO THE REPOSITORY'S TIP, not to the ref the registry
+    // happens to name. A `code` entry pinned to `ref: 'v0.8.0'` describes a
+    // FIXED release for browsing; an upgrade to that same pin would rebuild the
+    // identical version forever. So the caller's explicit ref (the console's
+    // version picker) wins, and with no ref the build follows the default
+    // branch. The registry pin still decides which version the CARD describes.
+    const buildRef = deps.ref ?? (deps.upgrade ? defaultBranch : row.ref);
+    const built = await buildPackageFromSource(row.repo, {
+      ...(buildRef ? { ref: buildRef } : {}),
+      ...(row.subdir ? { subdir: row.subdir } : {}),
+      // A source tree with no release has no "latest release" to name — its
+      // default branch IS the latest version.
+      defaultBranch,
+      backendDir: gatewayBackendDir(),
+    });
+    if ('error' in built) return { error: built.error };
+    return { bytes: built.zip, version: built.version };
+  }
+  if (!row.package) return { error: row.packageError ?? 'this repository publishes no installable package' };
+  // The SAME leg the rows were read over: an install must not leave the machine
+  // on a route the operator did not choose for this feature.
+  let transport: typeof fetch;
+  try {
+    transport = marketTransport(readMarketSettings(), deps.fetchImpl);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  // The package lives in the SOURCE's repository, so the download authenticates
+  // as that source — a private source install would otherwise 404 at the last
+  // step after the card read successfully.
+  const fetched = await fetchBytes(transport, row.package.url, PLUGIN_PACKAGE_MAX_BYTES, 60_000, tokenForRowKey(row.key));
+  if (!fetched.ok) return { error: `package download failed: ${fetched.error}` };
+  if (fetched.value.byteLength > PLUGIN_PACKAGE_MAX_BYTES) {
+    return { error: `package exceeds the ${Math.round(PLUGIN_PACKAGE_MAX_BYTES / 1024 / 1024)} MiB cap` };
+  }
+  return { bytes: fetched.value };
+}
+
+/** The default branch a `code` build pins to. Read through the SAME transport,
+ *  because a repository behind the egress proxy is behind it for the build too. */
+async function resolveDefaultBranch(row: PluginMarketRow, deps: MarketDeps): Promise<string> {
+  try {
+    const transport = marketTransport(readMarketSettings(), deps.fetchImpl);
+    const meta = await fetchJson<{ default_branch?: string }>(
+      transport,
+      `https://api.github.com/repos/${row.repo}`,
+      REPO_META_TIMEOUT_MS,
+      // A private source's repository metadata needs the same scope its card did.
+      tokenForRowKey(row.key)
+    );
+    if (meta.ok && typeof meta.value.default_branch === 'string' && meta.value.default_branch) {
+      return meta.value.default_branch;
+    }
+  } catch {
+    // No transport / no answer: `main` is GitHub's own initial default and the
+    // build's own error names the ref it tried, so a guess costs one clear
+    // sentence rather than a card that cannot say anything.
+  }
+  return 'main';
+}
+
+/**
+ * Build the index from what the configured SOURCES can see
+ * (ADR-0037 §9).
+ *
+ * `GET /user/repos` returns REPOSITORY metadata — never file contents — so
+ * "is this a plugin?" cannot be answered from the listing. Every candidate gets
+ * one `plugin.json` read; that is the N+1 the caller must expect, and the reason
+ * the result is an INDEX rather than something recomputed per page load.
+ *
+ * Failures are counted, never fatal: a repository that cannot be read (rate
+ * limit, deleted, network) increments `skipped` and the run continues, because a
+ * discovery that dies on one bad repository is worse than an index that reports
+ * what it could see.
+ */
+export async function discoverFromSources(deps: MarketDeps = {}): Promise<{
+  index?: SourceIndex;
+  error?: string;
+  /** Per-SOURCE outcome, so a partial failure is legible instead of silent. */
+  perSource?: SourceScanOutcome[];
+}> {
+  const settings = readMarketSettings();
+  if (settings.sources.length === 0) {
+    return { error: 'no source is configured — add owner, owner/repo or owner/pattern* under Plugin sources' };
+  }
+
+  let transport: typeof fetch;
+  try {
+    transport = marketTransport(settings, deps.fetchImpl);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+
+  interface Aggregate {
+    id: string;
+    name?: string;
+    version?: string;
+    description?: string | Record<string, string>;
+    /** The source that FIRST found it — a repository visible to two sources is
+     *  still one card, titled by whichever claimed it first. */
+    via: string;
+  }
+  const byRepo = new Map<string, Aggregate>();
+  const seen = new Set<string>();
+  const perSource: SourceScanOutcome[] = [];
+  let skipped = 0;
+
+  for (const source of settings.sources) {
+    // A source names its OWN token. ABSENT = anonymous, which is the whole
+    // point of making the token a field of the source: a public owner needs no
+    // secret. `null` is passed so the helper does NOT fall back to the market's
+    // primary token — inheriting it would make the scan depend on which other
+    // source happened to be configured first.
+    const token = source.token ?? null;
+    const [owner, pattern] = source.target.split('/');
+    const repos: string[] = [];
+    let sourceError: string | undefined;
+
+    if (!pattern || /[*?]/.test(pattern)) {
+      // OWNER (or owner/pattern*): list the owner's repositories, then filter.
+      // A literal owner/repo needs no listing at all — it is one known name, so
+      // it costs one manifest read instead of a listing plus a read.
+      //
+      // WHICH ENDPOINT. An OWNER can be a user or an organization, and the two
+      // endpoints are NOT interchangeable:
+      //
+      //   GET /users/{user}/repos   lists PUBLIC repositories only — its `type`
+      //                             accepts all/owner/member and has NO private
+      //                             (docs: "Lists public repositories").
+      //   GET /orgs/{org}/repos     lists what the token can SEE, private
+      //                             included when it is scoped to them.
+      //
+      // So an organization MUST be listed through `/orgs`, or a fine-grained
+      // token scoped to private plugin repositories silently finds nothing but
+      // the public ones and reports a "clean" scan. A USER keeps `/users`, which
+      // is the correct endpoint for an account and honours the same token.
+      const kind = await ownerKind(owner, transport, token);
+      const listing = kind === 'org' ? 'orgs' : 'users';
+      for (let page = 1; page <= 20; page += 1) {
+        const res = await fetchJsonWithHeaders<Array<{ full_name?: string }>>(
+          transport,
+          `https://api.github.com/${listing}/${owner}/repos?per_page=100&page=${page}&type=all`,
+          marketAuthHeaders(token),
+          REPO_META_TIMEOUT_MS
+        );
+        if (!res.ok) {
+          if (page === 1) {
+            sourceError =
+              res.status === 404
+                ? `'${owner}' not found, or the token cannot see it`
+                : res.status === 401
+                  ? 'token rejected by GitHub (401) — expired or revoked'
+                  : `cannot list ${owner}: ${res.error}`;
+          }
+          break;
+        }
+        const batch = Array.isArray(res.value) ? res.value : [];
+        if (batch.length === 0) break;
+        for (const repo of batch) {
+          const full = typeof repo.full_name === 'string' ? repo.full_name : '';
+          if (full && sourceMatches(source.target, full)) repos.push(full);
+        }
+      }
+    } else {
+      repos.push(source.target);
+    }
+
+    if (sourceError) {
+      perSource.push({ target: source.target, ...(source.label ? { label: source.label } : {}), authenticated: Boolean(source.token), scanned: 0, found: 0, notPlugins: 0, error: sourceError });
+      continue;
+    }
+
+    let found = 0;
+    let notPlugins = 0;
+    let unauthorized = 0;
+    let forbidden = 0;
+    const forbiddenRepos: string[] = [];
+    const candidates: string[] = [];
+    for (const full of repos) {
+      if (!full.includes('/')) { skipped += 1; continue; }
+      // Already claimed by an earlier source: no second manifest read.
+      if (seen.has(full)) continue;
+      seen.add(full);
+      candidates.push(full);
+    }
+
+    // CONCURRENCY: one manifest read per candidate is the whole cost of a sync.
+    // Serially, an owner with 80 repositories took 40 s — long enough for the
+    // console's request to give up while the backend was still working.
+    const CONCURRENCY = 8;
+    /** How many 403'd repositories are NAMED on the row. Enough to see the shape
+     *  of the problem without turning a 200-repository source into a wall. */
+    const FORBIDDEN_LIST_LIMIT = 8;
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const index = cursor;
+        cursor += 1;
+        const full = candidates[index];
+        if (!full) return;
+        const manifest = await fetchRepoFile(
+          { repo: full, method: 'release' },
+          'plugin.json',
+          transport,
+          undefined,
+          undefined,
+          token
+        );
+        if (!manifest.ok) {
+          // THREE different answers, and collapsing them lies:
+          //
+          //   404 — readable, simply not a plugin (no manifest at the root).
+          //   401 — the token itself was rejected (expired / revoked).
+          //   403 — the repository is VISIBLE in the listing but the token may not
+          //         read its contents. A fine-grained PAT can see a repository's
+          //         name while `Contents` sits at No access, so this is a
+          //         PERMISSION answer; counting it as "not a plugin" told the
+          //         operator a plugin repository had no manifest.
+          //   else — rate limit / network / server: genuinely skipped.
+          if (manifest.status === 404) notPlugins += 1;
+          else if (manifest.status === 401) {
+            // The source's credential is unusable for EVERY repository here; keep
+            // the manifest-read count honest and let the run continue so the other
+            // rows still answer.
+            unauthorized += 1;
+          } else if (manifest.status === 403) {
+            forbidden += 1;
+            if (forbiddenRepos.length < FORBIDDEN_LIST_LIMIT) forbiddenRepos.push(full);
+          } else skipped += 1;
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(manifest.value)) as PluginManifest;
+          validatePluginManifest(parsed, 'plugin.json');
+          found += 1;
+          if (!byRepo.has(full)) {
+            byRepo.set(full, {
+              id: parsed.id,
+              ...(parsed.name ? { name: parsed.name } : {}),
+              ...(parsed.version ? { version: parsed.version } : {}),
+              ...(parsed.description ? { description: parsed.description } : {}),
+              via: source.label ?? source.target,
+            });
+          }
+        } catch {
+          // A BROKEN manifest is not a plugin anyone can install.
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidates.length) }, () => worker()));
+    // An unusable credential is a SOURCE-level fact, not a per-repository one:
+    // when every read was rejected with 401 the row must say so once, not count
+    // repositories that were never readable.
+    const credentialRejected = unauthorized > 0 && unauthorized === candidates.length;
+    perSource.push({
+      target: source.target,
+      ...(source.label ? { label: source.label } : {}),
+      authenticated: Boolean(source.token),
+      scanned: candidates.length,
+      found,
+      notPlugins,
+      ...(forbidden > 0 ? { forbidden } : {}),
+      ...(credentialRejected
+        ? { error: 'GitHub rejected this source\u2019s token (401) on every read \u2014 it may be expired or revoked' }
+        : {}),
+      ...(forbiddenRepos.length > 0 ? { forbiddenRepos } : {}),
+    });
+  }
+
+  // EVERY source failing is a refusal, not an empty index: zero rows would read
+  // as "you have no plugins" when the truth is "we could not ask".
+  if (perSource.length > 0 && perSource.every((row) => row.error)) {
+    return {
+      error: `no source could be read — ${perSource.map((row) => `${row.label ?? row.target}: ${row.error}`).join('; ')}`,
+      perSource,
+    };
+  }
+
+  const entries: SourceIndexEntry[] = [...byRepo.entries()].map(([repo, agg]) => ({
+    repo,
+    id: agg.id,
+    ok: true,
+    via: agg.via,
+    ...(agg.name ? { name: agg.name } : {}),
+    ...(agg.version ? { version: agg.version } : {}),
+    ...(agg.description ? { description: agg.description } : {}),
+  }));
+
+  const scanned = perSource.reduce((sum, row) => sum + row.scanned, 0);
+  return {
+    index: writeSourceIndex({
+      source: settings.sources.some((row) => row.token) ? 'file' : 'env',
+      sourceCount: settings.sources.length,
+      scanned,
+      skipped,
+      notPlugins: perSource.reduce((sum, row) => sum + row.notPlugins, 0),
+      ...(() => {
+        // A 403 is kept OUT of `notPlugins`: those repositories were never read,
+        // so the console must not claim they have no manifest.
+        const forbidden = perSource.reduce((sum, row) => sum + (row.forbidden ?? 0), 0);
+        return forbidden > 0 ? { forbidden } : {};
+      })(),
+      // The per-source outcome rides WITH the index: a row's reachability is
+      // read from the scan that produced the list, so the console needs no
+      // second, differently-scoped probe to answer "can this row read?".
+      sources: perSource,
+      entries,
+    }),
+    perSource,
+  };
+}
+
+
+/** The market cache directory (tests point OCR_HOME at a sandbox). */
+export function marketCacheDir(): string {
+  return cacheDir();
+}

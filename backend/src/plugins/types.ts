@@ -802,6 +802,14 @@ export interface GatewayCatalogCapabilities {
    * the same shape real vendor catalogs publish.
    */
   variants?: Array<{ id: string; effort: string }>;
+  /**
+   * The level this id serves when the client sends NONE — the registration's
+   * `defaultEffort` pin, clamped onto `supportedEfforts` exactly as the
+   * pipeline would clamp it. Absent = no pin (the vendor's own default
+   * governs), which is distinct from "the lowest level": a picker that has to
+   * pre-select something must not invent a level the operator never chose.
+   */
+  defaultEffort?: string;
 }
 
 /** Routing surface exposed to a client-gateway plugin. */
