@@ -62,7 +62,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/providers', labelKey: 'nav.providers', icon: Plug },
     { to: '/models', labelKey: 'nav.models', icon: Cpu },
     { to: '/catalog', labelKey: 'nav.catalogSources', icon: CloudDownload },
-    { to: '/proxy-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
+    { to: '/proxy/egress-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
     { to: '/token-saver', labelKey: 'nav.tokenSaver', icon: Zap },
   ] },
   /** The name-resolution chain, in the order the pipeline walks it (ADR-0003):
@@ -82,24 +82,24 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/auto', labelKey: 'nav.auto', icon: BrainCircuit },
     { to: '/route-entries', labelKey: 'nav.routeEntries', icon: Waypoints },
   ] },
-  /** Proxy capability home (ADR-0018/0022 axis): the inbound forward-proxy
+  /** Proxy capability home (ADR-0018/0022 axis): the inbound ingress-proxy
    *  rule table and the outbound endpoint live together, away from the model
    *  vocabulary — the model-side reference (include/exclude globs) stays in the
    *  Upstream group on the Proxy Patterns page. Inbound leads: a request enters
    *  here before any egress decision is made, and its traffic lands on the log
    *  page right next to the rules that admitted it.
-   *  Placed after BOTH model-side groups on purpose: `forwardProxy.enabled`,
+   *  Placed after BOTH model-side groups on purpose: `ingressProxy.enabled`,
    *  `proxy.enabled` and `proxy.mihomo.enabled` all default to false, so this
    *  group is an opt-in transport domain, not a step between defining a model
    *  and routing a request to it. */
   { id: 'grp-proxy', headingKey: 'nav.grpProxy', shortKey: 'nav.shortProxy', icon: Globe, items: [
-    { to: '/proxy-access', labelKey: 'nav.proxyAccess', icon: DoorOpen },
-    { to: '/proxy-log', labelKey: 'nav.proxyLog', icon: ScrollText },
-    { to: '/proxy-upstream', labelKey: 'nav.proxy', icon: ArrowLeftRight },
-    { to: '/proxy-clash', labelKey: 'nav.proxyMihomo', icon: Cpu },
+    { to: '/proxy/ingress', labelKey: 'nav.proxyAccess', icon: DoorOpen },
+    { to: '/proxy/ingress-log', labelKey: 'nav.proxyLog', icon: ScrollText },
+    { to: '/proxy/egress', labelKey: 'nav.proxy', icon: ArrowLeftRight },
+    { to: '/proxy/clash', labelKey: 'nav.proxyMihomo', icon: Cpu },
     /* The machine-wide switch consumes BOTH halves above, so it sits last:
        one OS slot, pointed at the inbound proxy or the Clash egress. */
-    { to: '/proxy-system', labelKey: 'nav.systemProxy', icon: MonitorCog },
+    { to: '/proxy/system', labelKey: 'nav.systemProxy', icon: MonitorCog },
   ] },
   { id: 'grp-safety', headingKey: 'nav.grpSafety', shortKey: 'nav.shortSafety', icon: ShieldCheck, items: [
     { to: '/guardrails', labelKey: 'nav.guardrails', icon: ShieldAlert },
@@ -143,14 +143,14 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/harness/skills': { groupKey: 'nav.grpHarness', titleKey: 'nav.skills' },
   '/harness/mcp': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcp' },
   '/harness/mcp-debug': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcpBrowser' },
-  '/proxy-upstream': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
-  '/proxy-clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
-  '/proxy-system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
-  '/proxy-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
+  '/proxy/egress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
+  '/proxy/system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
+  '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
   '/token-saver': { groupKey: 'nav.grpUpstream', titleKey: 'nav.tokenSaver' },
-  '/proxy-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
+  '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
   '/clients': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
-  '/proxy-access': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
   '/guardrails': { groupKey: 'nav.grpSafety', titleKey: 'nav.guardrails' },
   '/breaker-rules': { groupKey: 'nav.grpSafety', titleKey: 'nav.breakerRules' },
   '/sessions': { groupKey: 'nav.grpObservability', titleKey: 'nav.sessions' },

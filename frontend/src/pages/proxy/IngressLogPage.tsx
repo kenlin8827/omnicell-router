@@ -1,33 +1,33 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Activity, RefreshCw, Eraser, Copy, Download, FileDown, Maximize2, Minimize2, ChevronDown, Inbox, Terminal } from 'lucide-react';
-import { api, type ProxyAccessEvent, type PluginTrafficEvent } from '../lib/api';
-import { useI18n } from '../i18n/I18nContext';
-import { useToast } from '../components/ToastProvider';
-import { useConfirm } from '../components/ConfirmProvider';
-import { Combobox } from '../components/Combobox';
-import { SegGroup } from '../components/SegGroup';
-import { Pagination } from '../components/Pagination';
-import { Drawer } from '../components/Drawer';
-import { Prose, proseIsLong } from '../components/Prose';
-import { applicableDecoders, decoderLabel, hexDumpToBytes, type DecoderContext, type SideDecoder } from '../lib/sideDecoders';
-import { DEFAULT_TRAFFIC_BODY_PREVIEW_BYTES } from '../lib/defaults';
-import { copyToClipboard } from '../lib/clipboard';
-import { saveBlobAs, startDownload } from '../lib/download-manager';
-import { FONT_MONO } from '../lib/fonts';
-import { FONT_MONO_COLOR, SEC_TITLE } from '../lib/pageStyle';
+import { api, type ProxyAccessEvent, type PluginTrafficEvent } from '../../lib/api';
+import { useI18n } from '../../i18n/I18nContext';
+import { useToast } from '../../components/ToastProvider';
+import { useConfirm } from '../../components/ConfirmProvider';
+import { Combobox } from '../../components/Combobox';
+import { SegGroup } from '../../components/SegGroup';
+import { Pagination } from '../../components/Pagination';
+import { Drawer } from '../../components/Drawer';
+import { Prose, proseIsLong } from '../../components/Prose';
+import { applicableDecoders, decoderLabel, hexDumpToBytes, type DecoderContext, type SideDecoder } from '../../lib/sideDecoders';
+import { DEFAULT_TRAFFIC_BODY_PREVIEW_BYTES } from '../../lib/defaults';
+import { copyToClipboard } from '../../lib/clipboard';
+import { saveBlobAs, startDownload } from '../../lib/download-manager';
+import { FONT_MONO } from '../../lib/fonts';
+import { FONT_MONO_COLOR, SEC_TITLE } from '../../lib/pageStyle';
 
 /**
- * Traffic Log — the inbound forward proxy's own observation surface, a sibling
+ * Traffic Log — the inbound ingress proxy's own observation surface, a sibling
  * of the access SETTINGS page (ADR-0018): the rule table says what the proxy
  * will do, this page shows what it did, for every non-intercepted HTTP exchange
  * and CONNECT tunnel decision, newest first. One row click opens the detail
  * drawer, whose shell is shared by the client-gateway plugin feeds (Connect-RPC,
  * dissected) — one timeline, one filter set.
  *
- * Events persist as daily JSONL files under <ocrHome>/forward-proxy/access-log/
+ * Events persist as daily JSONL files under <ocrHome>/ingress-proxy/access-log/
  * (survive restarts). The enabled / persist / persistDays knobs stay on the
- * settings page in config.yaml `forwardProxy.accessLog` (they are saved with the
- * forwardProxy section, not per-view); this page only reflects them (the ON/OFF
+ * settings page in config.yaml `ingressProxy.accessLog` (they are saved with the
+ * ingressProxy section, not per-view); this page only reflects them (the ON/OFF
  * chip) and never writes config.
  */
 /** Default rows per page — page 1 follows the live tail, so the default is generous. */
@@ -83,7 +83,7 @@ const DetailSection: React.FC<{
 };
 
 /**
- * Drawer body of one proxy-log event: Request / Response tabs, each with
+ * Drawer body of one proxy/ingress/log event: Request / Response tabs, each with
  * collapsible header and body sections. Keyed by event id so the tab choice
  * resets to Request (read the request first, then compare the response)
  * per opened row.
@@ -575,7 +575,7 @@ const PluginAccessDetail: React.FC<{ ev: PluginTrafficEvent; decoder: string }> 
   );
 };
 
-/** One merged log row: either a proxy-access event (kind http/connect) or a
+/** One merged log row: either a proxy/ingress event (kind http/connect) or a
  *  client-gateway plugin's DISSECTED exchange (kind = the decoder/plugin id).
  *  One timeline, one filter set — the Wireshark-style decoder output is just a
  *  third kind in the same table, never a separate view. */
@@ -841,7 +841,7 @@ const TrafficLogCard: React.FC = () => {
   }, [totalPages]);
 
   /** ONE read for BOTH scopes: the backend federates the sources behind
-   *  `/api/admin/proxy-log` — live = ring + plugin tails (paged locally),
+   *  `/api/admin/proxy/ingress/log` — live = ring + plugin tails (paged locally),
    *  history = the persisted federated scan (paged server-side). */
   const load = useCallback(async () => {
     setLoading(true);
@@ -919,7 +919,7 @@ const TrafficLogCard: React.FC = () => {
    *  history — the console holds ONE server page, so keys can't express the
    *            scope; the same kind/method/status/host filter travels and the
    *            backend rewrites every matching PERSISTED row + body sidecar
-   *            (proxy-log/history/delete). The live ring is untouched.
+   *            (proxy/ingress/log/history/delete). The live ring is untouched.
    */
   const handleClear = useCallback(async () => {
     if (mode === 'history') {
@@ -1306,7 +1306,7 @@ const TrafficLogCard: React.FC = () => {
 };
 
 /** The page IS the card: the log is the whole surface, no tab bar above it. */
-export const ProxyLogPage: React.FC = () => (
+export const IngressLogPage: React.FC = () => (
   <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <TrafficLogCard />
   </div>

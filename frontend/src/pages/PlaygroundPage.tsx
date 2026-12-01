@@ -39,6 +39,7 @@ import { Switch } from '../components/Switch';
 import { MD_COMPONENTS, MD_PLUGINS } from '../components/Prose';
 import { copyToClipboard } from '../lib/clipboard';
 import { FONT_MONO } from '../lib/fonts';
+import { modelOption } from '../lib/model-options';
 import type { PlaygroundPreset, PlaygroundPresetQuestion } from '../i18n/types';
 import { decodeRate, formatRate } from '../lib/format';
 import { EFFORT_LADDER, EFFORT_I18N_KEY, type ReasoningEffort } from '../lib/effort';
@@ -497,14 +498,20 @@ const saveDecisionStore = (active: string, conversations: PgDecisionConversation
   } catch { /* best-effort */ }
 };
 
-const mintPlaygroundSessionId = (): string => `pg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+/** `crypto.randomUUID` exists only in secure contexts (HTTPS / localhost); a
+ *  console opened over a LAN address (plain http) has no such method, so every
+ *  id minted during render must fall back instead of crashing the page. */
+const pgUid = (): string =>
+  globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+const mintPlaygroundSessionId = (): string => `pg_${pgUid().replace(/-/g, '').slice(0, 16)}`;
 
 /** A conversation that does not exist yet — the empty-store seed and the
  *  target of "new conversation". */
 const emptyChatConversation = (): PgChatConversation => {
   const now = Date.now();
   return {
-    id: crypto.randomUUID().replace(/-/g, '').slice(0, 12),
+    id: pgUid().replace(/-/g, '').slice(0, 12),
     title: '',
     sessionId: mintPlaygroundSessionId(),
     turns: [],
@@ -544,7 +551,7 @@ const seedChatConversation = (): PgChatConversation | undefined => {
 const emptyDecisionConversation = (preset?: PlaygroundPreset): PgDecisionConversation => {
   const now = Date.now();
   return {
-    id: crypto.randomUUID().replace(/-/g, '').slice(0, 12),
+    id: pgUid().replace(/-/g, '').slice(0, 12),
     title: '',
     presetId: preset?.id ?? '',
     stateInput: preset?.state ?? '',
@@ -1726,6 +1733,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   /** id → resolved upstream wire (console catalog). The CHAT surface can only
    *  address non-`systemone` models, so the picker warns before a doomed call. */
   const [wireById, setWireById] = useState<Record<string, string>>({});
+  /** Human model labels from the console catalog (same source as `wireById`):
+   *  the /v1/models picker source carries ids only. */
+  const [nameById, setNameById] = useState<Record<string, string>>({});
   /** id → supported effort levels (from console catalog). */
   const [effortsByModel, setEffortsByModel] = useState<Record<string, string[]>>({});
 
@@ -2274,12 +2284,15 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         if (!alive) return;
         const wMap: Record<string, string> = {};
         const eMap: Record<string, string[]> = {};
+        const nMap: Record<string, string> = {};
         for (const row of rows) {
           if (row.wire) wMap[row.id] = row.wire;
           if (row.efforts?.length) eMap[row.id] = row.efforts;
+          if (row.name) nMap[row.id] = row.name;
         }
         setWireById(wMap);
         setEffortsByModel(eMap);
+        setNameById(nMap);
       })
       .catch(() => { });
     return () => {
@@ -3066,7 +3079,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     if (!name) { toast.error(t('chat.promptPresetNameRequired')); return; }
     const next: PromptPreset[] = [
       ...promptPresets.filter((p) => p.name !== name),
-      { id: crypto.randomUUID(), name, content: systemPrompt },
+      { id: pgUid(), name, content: systemPrompt },
     ];
     setPromptPresets(next);
     savePromptPresets(next);
@@ -3618,8 +3631,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   options={modelOptions.map((m) => {
                     const wire = wireById[m.id];
                     return {
-                      value: m.id,
-                      label: m.id,
+                      ...modelOption(m.id, nameById[m.id]),
                       meta: m.owned_by,
                       // 'openai' is the unremarkable default — badge only what
                       // changes how the request is served (translation / no chat at all).

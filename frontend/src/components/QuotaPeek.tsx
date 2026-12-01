@@ -5,6 +5,7 @@ import { Wallet, RefreshCw } from 'lucide-react';
 import { api, type QuotaOverview, type QuotaWindow, type CredentialQuotaView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur } from '../lib/format';
+import { credentialDisplayName } from '../lib/credential-name';
 import { byQuotaUrgency, headlineWindow } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
@@ -284,6 +285,13 @@ export const QuotaPeek: React.FC = () => {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: 'min(60vh, 460px)', overflowY: 'auto' }}>
                   {rows.map((r) => {
+                    // The row's name, through the ONE resolver: this surface used to
+                    // read `r.label` directly, so the machine-login pair (no stored
+                    // label) showed as nothing at all.
+                    const pairName = credentialDisplayName(r, {
+                      unnamed: r.maskedKey || `#${r.keyHashPrefix.slice(0, 6)}`,
+                      machineLogin: t('op.credentialMachineLogin'),
+                    });
                     const windows = r.quota?.windows ?? [];
                     const w = headlineWindow(windows);
                     const balance = w ? undefined : windows.find((x) => x.nameCode === 'balance');
@@ -344,7 +352,7 @@ export const QuotaPeek: React.FC = () => {
                         key={`${r.providerId}#${r.keyHashPrefix}`}
                         className="quota-peek-row"
                         style={{ padding: '8px 10px', minWidth: 0 }}
-                        title={`${r.providerId}${r.label ? ` · ${r.label}` : ''}${failed ? ` — ${failed}` : ''}`}
+                        title={`${r.providerId}${pairName ? ` · ${pairName}` : ''}${failed ? ` — ${failed}` : ''}`}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '10px', minWidth: 0 }}>
                           <span

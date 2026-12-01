@@ -15,7 +15,7 @@ import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { formatAliasSpec, gatewayCardShape, gatewayModeValue, gatewayVocabulary, matchAliasPattern, parseAliasRows, parseGatewayCfg, pickLocaleText, SHARED_GATEWAY_CARD_KEYS, type AliasRow, type GatewayCfgDraft } from '../lib/plugin-config';
 import { pluginClientText, pluginWarningText } from '../lib/warnings';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -43,7 +43,6 @@ const supportsExtraModels = (name: string): boolean =>
 const CLIENT_REASON_KEY: Record<string, string> = {
   not_active: 'clients.clientErrNotActive',
   takeover_lost: 'clients.clientErrTakeoverLost',
-  proxy_credential_required: 'clients.gatewayKeyRequired',
 };
 
 type TFn = (key: string, params?: Record<string, string | number>) => string;
@@ -151,7 +150,7 @@ export const ClientsPage: React.FC = () => {
   /** Per-client per-slot model selection ('auto' = intelligent routing default) */
   const [modelSel, setModelSel] = useState<Record<string, Record<string, string>>>({});
   /** Gateway-routable models (virtual + registered) from /v1/models */
-  const [models, setModels] = useState<{ id: string; tier?: string; kind?: string; members?: number; efforts?: string[] }[]>([]);
+  const [models, setModels] = useState<{ id: string; name?: string; tier?: string; kind?: string; members?: number; efforts?: string[] }[]>([]);
   /** Gateway API keys (Claude auth token writer) */
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   /** Per-client selected API key id — setup resolves the plaintext secret via
@@ -276,7 +275,7 @@ export const ClientsPage: React.FC = () => {
     targets: SmartAssignTarget[];
     /** Candidate basis: gateway models, permission-scoped to the client's
      *  selected API key when one is picked. */
-    basis: { id: string; kind?: string; members?: number; wire?: string }[];
+    basis: { id: string; name?: string; kind?: string; members?: number; wire?: string }[];
     scopeHint: string;
   } | null>(null);
 
@@ -298,7 +297,7 @@ export const ClientsPage: React.FC = () => {
    *  behind the overlay. */
   const [zoomClient, setZoomClient] = useState<string | null>(null);
   /** Access-mode tabs: 'hook' = setup adapters writing tokens/models into the
-   *  client's own config, 'proxy' = forward-proxy hooks (service env or launcher
+   *  client's own config, 'proxy' = ingress-proxy hooks (service env or launcher
    *  scripts), 'manual' = the hookup guide for anything the gateway can't auto-hook. */
   const [activeTab, setActiveTab] = useState<'hook' | 'proxy' | 'manual'>('hook');
   /** Manual-tab connectivity probe: optional API key draft + last result. */
@@ -311,7 +310,7 @@ export const ClientsPage: React.FC = () => {
    *  snippet helper owns the origin/daemon fallbacks and the viewer host). */
   const [port, setPort] = useState<string>('');
   const gwBase = gatewayBaseUrl(port ? Number(port) : undefined);
-  /** Inbound forward-proxy runtime state — the proxy-tab prerequisite banner
+  /** Inbound ingress-proxy runtime state — the proxy-tab prerequisite banner
    *  reads it (null = older gateway without the field, banner suppressed). */
   const [fpEnabled, setFpEnabled] = useState<boolean | null>(null);
   const [fpRunning, setFpRunning] = useState<boolean | null>(null);
@@ -347,8 +346,8 @@ export const ClientsPage: React.FC = () => {
       // 'config' (keeps the API-key gate) rather than as a keyless proxy hook.
       setClients(sorted.map(c => ({ ...c, hookKind: c.hookKind ?? 'config' })));
       if (data.port) setPort(String(data.port));
-      setFpEnabled(data.forwardProxy ? data.forwardProxy.enabled : null);
-      setFpRunning(data.forwardProxy ? data.forwardProxy.running : null);
+      setFpEnabled(data.ingressProxy ? data.ingressProxy.enabled : null);
+      setFpRunning(data.ingressProxy ? data.ingressProxy.running : null);
       // Seed selections from the client config's current slot values (don't clobber unsaved edits)
       setModelSel(prev => {
         const next = { ...prev };
@@ -479,9 +478,9 @@ export const ClientsPage: React.FC = () => {
   }, []);
 
   // The proxy-tab prerequisite banner reads a mount-time snapshot, but the
-  // forward proxy can come up AFTER this page loaded (gateway restart with
-  // forwardProxy.enabled, or a re-enable). While the proxy tab is the active
-  // view, poll JUST the forward-proxy state (same 4s cadence as the Proxy
+  // ingress proxy can come up AFTER this page loaded (gateway restart with
+  // ingressProxy.enabled, or a re-enable). While the proxy tab is the active
+  // view, poll JUST the ingress-proxy state (same 4s cadence as the Proxy
   // Access page) so a banner that no longer matches reality clears itself;
   // switching tabs stops the poll — no standing background traffic.
   useEffect(() => {
@@ -490,8 +489,8 @@ export const ClientsPage: React.FC = () => {
     const tick = () => api.getStatus()
       .then(s => {
         if (!alive) return;
-        setFpEnabled(s.forwardProxy ? s.forwardProxy.enabled : null);
-        setFpRunning(s.forwardProxy ? s.forwardProxy.running : null);
+        setFpEnabled(s.ingressProxy ? s.ingressProxy.enabled : null);
+        setFpRunning(s.ingressProxy ? s.ingressProxy.running : null);
       })
       .catch(() => {});
     tick();
@@ -1211,15 +1210,22 @@ export const ClientsPage: React.FC = () => {
   };
 
   const modelOptions = sortModelOptions(models
-    .map(m => ({
-      value: m.id,
-      label: m.id === 'auto' ? t('clients.modelAuto') : m.id,
-      kind: m.kind,
-      meta: m.kind === 'combo' && m.members !== undefined
-        ? t('models.memberCount', { n: m.members })
-        : undefined,
-      ...modelRefBadge(m.kind, t),
-    })));
+    .map(m => {
+      // Config-bound pickers: the panel reads name-first (id on its second
+      // line), but the TRIGGER keeps the id — that string is what the client
+      // config file receives, so it must stay readable on the closed control.
+      const disp = modelOption(m.id, m.name, { configBound: true });
+      return {
+        ...disp,
+        label: m.id === 'auto' ? t('clients.modelAuto') : disp.label,
+        triggerLabel: m.id === 'auto' ? t('clients.modelAuto') : disp.triggerLabel,
+        kind: m.kind,
+        meta: m.kind === 'combo' && m.members !== undefined
+          ? t('models.memberCount', { n: m.members })
+          : undefined,
+        ...modelRefBadge(m.kind, t),
+      };
+    }));
 
   /** Slot options with an echoed-but-unlisted value (e.g. a manual foreign pin
    *  like `anthropic/claude-x`) kept visible at the top — the trigger would
@@ -1357,7 +1363,10 @@ export const ClientsPage: React.FC = () => {
     // checkmark marks what is on), so present entries must remain pickable
     // for un-toggling inside the panel. Filter by catalog kind for badges,
     // never by id prefix: registered ids may legally start with "auto".
-    models.map(m => ({ value: m.id, label: m.id, ...modelRefBadge(m.kind, t) }));
+    // Each pick is written verbatim into the client's model list, so the row
+    // is config-bound: id as the trigger/tag text, name on the panel's first
+    // line.
+    models.map(m => ({ ...modelOption(m.id, m.name, { configBound: true }), ...modelRefBadge(m.kind, t) }));
 
   /** Clear the whole custom model draft in one click (chips are per-model; bulk reset needs its own affordance):
    *  concrete picks empty out, the virtual draft returns to "untouched" (adapter default block). */
@@ -1573,7 +1582,7 @@ export const ClientsPage: React.FC = () => {
                         }}
                         options={models
                           .filter((model) => !draft.models.includes(model.id))
-                          .map((model) => ({ value: model.id, label: model.id }))}
+                          .map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
                         placeholder={t('clients.addModel')}
                         panelMinWidth={320}
                       />
@@ -1799,7 +1808,7 @@ export const ClientsPage: React.FC = () => {
                                             // than store a pin that never applies.
                                             patchRow(index, levelOptionsFor(target).includes(row.effort) ? { target } : { target, effort: '' });
                                           }}
-                                          options={models.map((model) => ({ value: model.id, label: model.id }))}
+                                          options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
                                           placeholder={t('clients.aliasRowTarget')}
                                           panelMinWidth={320}
                                         />
@@ -1858,7 +1867,7 @@ export const ClientsPage: React.FC = () => {
                                           value={batch.target}
                                           disabled={busy}
                                           onChange={(v) => setBatch({ ...batch, target: v })}
-                                          options={models.map((model) => ({ value: model.id, label: model.id }))}
+                                          options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
                                           placeholder={t('clients.aliasRowTarget')}
                                           panelMinWidth={320}
                                         />
@@ -2208,14 +2217,14 @@ export const ClientsPage: React.FC = () => {
                   : fpRunning === false
                     ? 'clients.fpPrereqDown'
                     : 'clients.warnCaNotTrusted',
-                { path: caPath || '<appData>/forward-proxy/ca.pem' },
+                { path: caPath || '<appData>/ingress-proxy/ca.pem' },
               )}
             </span>
             <Link
-              to={fpEnabled === false || fpRunning === false ? '/proxy-access' : '/proxy-access?view=wizard'}
+              to={fpEnabled === false || fpRunning === false ? '/proxy/ingress' : '/proxy/ingress?view=wizard'}
               style={{ color: 'var(--accent)', textDecoration: 'none', flexShrink: 0 }}
             >
-              {t(fpEnabled === false || fpRunning === false ? 'nav.proxyAccess' : 'forwardProxy.helpTitle')} →
+              {t(fpEnabled === false || fpRunning === false ? 'nav.proxyAccess' : 'ingressProxy.helpTitle')} →
             </Link>
           </div>
         )}
@@ -2537,7 +2546,7 @@ export const ClientsPage: React.FC = () => {
                                           not the OS store), so an UNHOOKED IDE legitimately
                                           lacks the alias — setup imports it. A hooked IDE's
                                           absence is fixed by re-running setup for THAT
-                                          product (idempotent); the proxy-access wizard's
+                                          product (idempotent); the proxy/ingress wizard's
                                           OS-store instructions would never reach JBR. */}
                                       {!p.hooked && p.caTrusted !== true ? (
                                         pluginClientText(clientTextOf(c)?.family?.ca, lang) && pluginClientText(clientTextOf(c)?.family?.ca_not_hooked, lang) ? (
@@ -2678,7 +2687,7 @@ export const ClientsPage: React.FC = () => {
                         {/* Per-client hint from the owning package's
                             `clientText.hint`; core adapters keep the generic
                             console copy (`clients.caHint`). */}
-                        {pluginClientText(clientTextOf(c)?.hint, lang, { caPath: caPath || '<appData>/forward-proxy/ca.pem' }) ?? t('clients.caHint', { caPath: caPath || '<appData>/forward-proxy/ca.pem' })}
+                        {pluginClientText(clientTextOf(c)?.hint, lang, { caPath: caPath || '<appData>/ingress-proxy/ca.pem' }) ?? t('clients.caHint', { caPath: caPath || '<appData>/ingress-proxy/ca.pem' })}
                       </div>
                     )}
 

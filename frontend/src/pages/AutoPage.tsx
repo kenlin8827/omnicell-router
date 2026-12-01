@@ -5,8 +5,8 @@ import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
-import { Combobox } from '../components/Combobox';
-import { sortModelOptions } from '../lib/model-options';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import { DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
 
 /**
@@ -20,7 +20,7 @@ export const AutoPage: React.FC = () => {
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   const [decisionOutcome, setDecisionOutcome] = useState<{ ts: number; modelId: string; ok: boolean; error?: string } | null>(null);
 
   useEffect(() => {
@@ -32,7 +32,7 @@ export const AutoPage: React.FC = () => {
     // through registry.getModel, so virtual aliases/combos/variants would
     // leave it permanently inert.
     api.listGatewayModels().then(ms =>
-      setModelOptions(sortModelOptions(ms.filter(m => m.kind === 'model').map(m => ({ value: m.id, label: m.id }))))
+      setModelOptions(sortModelOptions(ms.filter(m => m.kind === 'model').map(m => modelOption(m.id, m.name))))
     ).catch(() => {});
     // Last decision wire attempt — a failure stays visible until a real attempt
     // succeeds (cache hits never clear it). Light poll so the warning tracks

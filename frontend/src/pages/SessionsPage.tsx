@@ -16,6 +16,7 @@ import { Descriptions } from '../components/Descriptions';
 import { EgressIcon } from '../components/EgressIcon';
 
 import { FONT_MONO } from '../lib/fonts';
+import { credentialDisplayName } from '../lib/credential-name';
 const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
 /** Tier display: show the tier's own name (Lite / Plus / Pro / Ultra), not opaque numbers. */
@@ -1778,7 +1779,7 @@ export const SessionsPage: React.FC = () => {
                           display: 'block',
                           marginTop: '3px',
                           fontSize: 'var(--text-2xs)',
-                          fontFamily: s.boundCredentialLabel ? undefined : FONT_MONO,
+                          fontFamily: s.boundCredentialLabel || s.boundCredentialMachineLogin ? undefined : FONT_MONO,
                           lineHeight: 'var(--leading-14)',
                           padding: '1px 6px',
                           borderRadius: '4px',
@@ -1792,7 +1793,13 @@ export const SessionsPage: React.FC = () => {
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {s.boundCredentialLabel || `#${s.boundKeyHashPrefix}`}
+                        {credentialDisplayName(
+                          {
+                            label: s.boundCredentialLabel,
+                            machineLogin: s.boundCredentialMachineLogin,
+                          },
+                          { unnamed: `#${s.boundKeyHashPrefix}`, machineLogin: t('op.credentialMachineLogin') },
+                        )}
                       </span>
                     )}
                   </td>

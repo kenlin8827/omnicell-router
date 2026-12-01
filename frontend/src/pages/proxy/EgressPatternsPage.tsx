@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeftRight, Info, ListFilter, Save, ShieldAlert } from 'lucide-react';
-import { api, opencodeApi } from '../lib/api';
-import { useI18n } from '../i18n/I18nContext';
-import { useToast } from '../components/ToastProvider';
-import { InfoTip } from '../components/InfoTip';
-import { PatternListEditor } from '../components/PatternListEditor';
+import { api, opencodeApi } from '../../lib/api';
+import { useI18n } from '../../i18n/I18nContext';
+import { useToast } from '../../components/ToastProvider';
+import { InfoTip } from '../../components/InfoTip';
+import { PatternListEditor } from '../../components/PatternListEditor';
 
 /**
  * The MODEL-side half of the outbound proxy config: `proxy.includes` /
@@ -33,7 +33,7 @@ const fieldLabel: React.CSSProperties = {
   display: 'block',
 };
 
-export const ProxyPatternsPage: React.FC = () => {
+export const EgressPatternsPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
 
@@ -127,7 +127,7 @@ export const ProxyPatternsPage: React.FC = () => {
               into the endpoint row reads as a property OF the URL, while it is
               the conclusion of the include list below. Its own quiet line keeps
               the endpoint row to [endpoint] [manage] and mirrors the
-              forward-proxy page's banner convention. */}
+              ingress-proxy page's banner convention. */}
           <div
             style={{
               display: 'flex',
@@ -161,7 +161,7 @@ export const ProxyPatternsPage: React.FC = () => {
               </div>
             </div>
             {/* Scope boundary, stated where the mistake is made (ADR-0018 vs
-                ADR-0022): operators configure `forwardProxy.rules` expecting it
+                ADR-0022): operators configure `ingressProxy.rules` expecting it
                 to govern upstream calls, and read an empty Include list as "no
                 exclusions". Both leave every probe and every completion direct,
                 which then looks like the split silently failing. */}
@@ -191,7 +191,7 @@ export const ProxyPatternsPage: React.FC = () => {
                 {endpointUrl || '—'}
               </code>
               <InfoTip text={t('proxyPatterns.endpointHint')} />
-              <Link to="/proxy-upstream" className="btn btn-sm">
+              <Link to="/proxy/egress" className="btn btn-sm">
                 <ArrowLeftRight size={13} />
                 <span>{t('proxyPatterns.endpointManage')}</span>
               </Link>

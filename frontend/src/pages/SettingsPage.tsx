@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid } from 'lucide-react';
 import { api } from '../lib/api';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import type { WebAuthConfigView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Switch } from '../components/Switch';
-import { Combobox } from '../components/Combobox';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
 import { Dialog } from '../components/Dialog';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS } from '../lib/defaults';
@@ -38,10 +38,10 @@ export const SettingsPage: React.FC = () => {
   // `@ocr-*` directive cheat-sheet dialog (opened from the namespace group)
   const [showDirCheat, setShowDirCheat] = useState(false);
   // Registered physical models for the System One default-model picker
-  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   // Translation picker: tier aliases first (cheap → expensive; `auto` deliberately
   // absent — an internal call must not escalate), then registered models.
-  const [translationModelOptions, setTranslationModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [translationModelOptions, setTranslationModelOptions] = useState<ComboboxOption[]>([]);
   // Chain-probe in flight (the picker's "test" button).
   const [probing, setProbing] = useState(false);
   // Navigation style — browser-local like the theme, so this card applies on
@@ -77,7 +77,7 @@ export const SettingsPage: React.FC = () => {
     // resolves through registry.getModel at request time. The translation
     // picker reuses the same list behind the four tier aliases.
     api.listGatewayModels().then(ms => {
-      const models = sortModelOptions(ms.filter(m => m.kind === 'model').map(m => ({ value: m.id, label: m.id })));
+      const models = sortModelOptions(ms.filter(m => m.kind === 'model').map(m => modelOption(m.id, m.name)));
       setModelOptions(models);
       setTranslationModelOptions([
         ...['lite', 'plus', 'pro', 'ultra'].map(id => ({ value: id, label: id })),
@@ -566,7 +566,7 @@ export const SettingsPage: React.FC = () => {
 
           {/* Body admission caps (ADR-0008) — the two numbers a 413 names. The
               inference cap is ONE ceiling for all four wires on both legs (native
-              listener + the agent-CLI leg through the forward proxy), so it cannot
+              listener + the agent-CLI leg through the ingress proxy), so it cannot
               be set per wire; the console cap covers /api/admin/* except the two
               upload routes, which declare larger caps of their own. MiB in the
               field, bytes on disk; clamped server-side to BODY_LIMIT_*. */}

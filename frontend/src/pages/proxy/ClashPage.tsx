@@ -1,9 +1,9 @@
 /**
  * Mihomo (Clash.Meta) core management — the second half of the outbound proxy
- * capability, split off ProxyPage once the mode/URL card stopped being the only
+ * capability, split off EgressPage once the mode/URL card stopped being the only
  * thing there. It owns the sidecar lifecycle, subscriptions, nodes, rules and
  * connectivity checks; the outbound endpoint selection itself stays on
- * ProxyPage, and the model-scoped patterns on ProxyPatternsPage.
+ * EgressPage, and the model-scoped patterns on EgressPatternsPage.
  *
  * The three pages write the same `proxy:` section of the config file, so every
  * save re-reads the document and merges only the fields this page owns —
@@ -11,26 +11,26 @@
  * reverse) from whichever page loaded first.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isAbortError, useTransferAbort } from '../hooks/useTransferAbort';
+import { isAbortError, useTransferAbort } from '../../hooks/useTransferAbort';
 import { useNavigate } from 'react-router-dom';
 import { Activity, CheckCircle2, XCircle, Copy, ArrowDown, ArrowUp, ArrowUpDown, ArrowLeftRight, Cpu, Database, Download, Link2, Loader2, Network, Play, Plus, RefreshCw, Rss, Save, ScrollText, SlidersHorizontal, Sparkles, Square, Terminal, Trash2 } from 'lucide-react';
-import { InfoTip } from '../components/InfoTip';
-import { BrandIcon } from '../components/BrandIcons';
-import { ProviderLogo } from '../components/ProviderLogo';
-import { api, OcApiError, type MihomoCoreLogLine, type MihomoGeoLeg, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../lib/api';
-import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS } from '../lib/defaults';
-import { fmtDur, formatTimestamp } from '../lib/format';
-import { delayColor, delayRank, pruneReadings, UNTESTED_DELAY, type DelayReading } from '../lib/delay';
-import { copyToClipboard } from '../lib/clipboard';
-import { useI18n } from '../i18n/I18nContext';
-import { useToast } from '../components/ToastProvider';
-import { useConfirm } from '../components/ConfirmProvider';
-import { Switch } from '../components/Switch';
-import { SegGroup } from '../components/SegGroup';
-import { Combobox } from '../components/Combobox';
-import { SearchInput } from '../components/SearchInput';
-import { ScrollTable } from '../components/ScrollTable';
-import { Dialog } from '../components/Dialog';
+import { InfoTip } from '../../components/InfoTip';
+import { BrandIcon } from '../../components/BrandIcons';
+import { ProviderLogo } from '../../components/ProviderLogo';
+import { api, OcApiError, type MihomoCoreLogLine, type MihomoGeoLeg, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../../lib/api';
+import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS } from '../../lib/defaults';
+import { fmtDur, formatTimestamp } from '../../lib/format';
+import { delayColor, delayRank, pruneReadings, UNTESTED_DELAY, type DelayReading } from '../../lib/delay';
+import { copyToClipboard } from '../../lib/clipboard';
+import { useI18n } from '../../i18n/I18nContext';
+import { useToast } from '../../components/ToastProvider';
+import { useConfirm } from '../../components/ConfirmProvider';
+import { Switch } from '../../components/Switch';
+import { SegGroup } from '../../components/SegGroup';
+import { Combobox } from '../../components/Combobox';
+import { SearchInput } from '../../components/SearchInput';
+import { ScrollTable } from '../../components/ScrollTable';
+import { Dialog } from '../../components/Dialog';
 
 type ProxyMode = 'manual' | 'mihomo';
 type Tab = 'general' | 'subscriptions' | 'nodes' | 'rules' | 'test' | 'logs';
@@ -548,7 +548,7 @@ function nodeSourceKey(source: MihomoNodeSource): string {
   return source.kind === 'subscription' ? `sub:${source.id ?? ''}` : source.kind;
 }
 
-export const MihomoPage: React.FC = () => {
+export const ClashPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
@@ -806,7 +806,7 @@ export const MihomoPage: React.FC = () => {
 
   /** The OS proxy switch lives on its own page now: the pill is a status
    *  readout that lands there with the Clash target in view. */
-  const openSystemProxyPage = () => navigate('/proxy-system?target=clash');
+  const openSystemProxyPage = () => navigate('/proxy/system?target=clash');
 
   const requireCore = (): boolean => {
     if (coreReady) return true;
@@ -889,7 +889,7 @@ export const MihomoPage: React.FC = () => {
 
   /**
    * The slice of `proxy` this page owns. `mode`, `enabled` and `url` belong to
-   * ProxyPage and are never rewritten here. `mihomo.enabled` is a backend
+   * EgressPage and are never rewritten here. `mihomo.enabled` is a backend
    * derivation of the mode, so it is dropped too — writing it back would just
    * restate a value this page does not own.
    */
@@ -913,8 +913,8 @@ export const MihomoPage: React.FC = () => {
   /**
    * Merge-on-write. Three pages share one `proxy:` section, so a save here must
    * re-read the document first: writing this page's load-time snapshot would
-   * roll back a mode/URL change made on ProxyPage (or patterns edited on
-   * ProxyPatternsPage) since the console opened. Returns the section as written
+   * roll back a mode/URL change made on EgressPage (or patterns edited on
+   * EgressPatternsPage) since the console opened. Returns the section as written
    * so the caller can adopt it as the new baseline.
    */
   const persistMihomo = async (): Promise<ProxyShape> => {

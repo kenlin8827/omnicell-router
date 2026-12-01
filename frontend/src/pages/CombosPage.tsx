@@ -6,7 +6,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
-import { Combobox } from '../components/Combobox';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
 import {
   DROPDOWN_PANEL_Z,
@@ -16,7 +16,7 @@ import {
 } from '../components/dropdown';
 import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import { memberRuleMatch } from '../lib/glob';
 import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
 
@@ -155,7 +155,7 @@ const ComboDialog: React.FC<{
   isNew: boolean;
   all: ComboDraft[];
   selfIndex: number; // -1 for new
-  modelOptions: { value: string; label: string }[];
+  modelOptions: ComboboxOption[];
   /** Every registered physical model id (incl. unconnected providers). */
   registeredIds: ReadonlySet<string>;
   /** Declared thinking levels per registered model id (catalog `efforts`). */
@@ -965,7 +965,7 @@ export const CombosPage: React.FC = () => {
   // Introspection meta by combo id (active flag + member registered/tier/
   // breaker state) for card rendering.
   const [meta, setMeta] = useState<Record<string, ComboView>>({});
-  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   // Every registered physical model id (incl. unconnected providers) — used to
   // tell "unregistered" apart from "provider offline" for existing members.
   const [registeredIds, setRegisteredIds] = useState<ReadonlySet<string>>(new Set());
@@ -1019,7 +1019,10 @@ export const CombosPage: React.FC = () => {
         const efforts: Record<string, readonly string[]> = {};
         for (const m of registered) if (m.efforts && m.efforts.length) efforts[m.id] = m.efforts;
         setModelEfforts(efforts);
-        setModelOptions(sortModelOptions(registered.filter(m => connected.has(m.owned_by)).map(m => ({ value: m.id, label: m.id }))));
+        // Combo members are written into config VERBATIM, so the option is
+        // config-bound: the id stays visible on the trigger, the name leads the
+        // panel row.
+        setModelOptions(sortModelOptions(registered.filter(m => connected.has(m.owned_by)).map(m => modelOption(m.id, m.name, { configBound: true }))));
       })
       .catch(err => {
         console.error('Failed to load combos:', err);

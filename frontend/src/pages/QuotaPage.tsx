@@ -11,6 +11,8 @@ import {
 } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur, fmtLatency } from '../lib/format';
+import { CLI_LOGIN_PAIR_PREFIX } from '../lib/defaults';
+import { credentialDisplayName } from '../lib/credential-name';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Dialog } from '../components/Dialog';
 import { useToast } from '../components/ToastProvider';
@@ -247,8 +249,17 @@ export const QuotaPage: React.FC = () => {
   // never rendered (it used to leak here as an unreadable UUID); the
   // display-safe key hash stays in the tooltip and the search.
   const pairName = useCallback(
-    (row: QuotaPairRow): string =>
-      row.keyHashPrefix === 'cli-login' ? t('quotaPage.cliLogin') : row.label || row.maskedKey || `#${row.keyHashPrefix.slice(0, 6)}`,
+    (row: QuotaPairRow): string => {
+      // The machine login's pair names itself: the backend flags it (`machineLogin`)
+      // because it has no stored row and no label. Everything else goes through the
+      // ONE resolver, with the masked key as this surface's fallback (it has a key
+      // column, not an "unnamed" placeholder).
+      if (row.keyHashPrefix === CLI_LOGIN_PAIR_PREFIX) return t('quotaPage.cliLogin');
+      return credentialDisplayName(row, {
+        unnamed: row.maskedKey || `#${row.keyHashPrefix.slice(0, 6)}`,
+        machineLogin: t('op.credentialMachineLogin'),
+      });
+    },
     [t]
   );
 
@@ -264,7 +275,9 @@ export const QuotaPage: React.FC = () => {
       // Row identity only: provider + credential (label or key-hash). Plan/entry
       // metadata is deliberately not searchable.
       rows = rows.filter((r) =>
-        `${r.providerId} ${r.keyHashPrefix} ${r.label ?? ''}`.toLowerCase().includes(needle)
+        // The visible name participates too, or a row whose name is generated (the
+        // machine login) could never be found by what the operator reads.
+        `${r.providerId} ${r.keyHashPrefix} ${r.label ?? ''} ${pairName(r)}`.toLowerCase().includes(needle)
       );
     }
     // Urgency-first ordering (shared with the sidebar peek): the scarcest

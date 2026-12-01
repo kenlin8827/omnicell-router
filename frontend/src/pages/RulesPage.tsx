@@ -18,7 +18,7 @@ import { useToast } from '../components/ToastProvider';
 import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
 import { memberRuleMatch } from '../lib/glob';
 import { fmtLatency } from '../lib/format';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import { comboOptionIcon } from '../lib/modelRefBadge';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
 import { MEMBER_WEIGHT_MAX } from '../lib/defaults';
@@ -41,6 +41,8 @@ interface MemberRow {
  *  declared thinking-level list — the ONLY levels its effort map may target. */
 interface GatewayModelRow {
   id: string;
+  /** Human label from the provider def (absent = the def declares none). */
+  name?: string;
   kind?: string;
   owned_by: string;
   tiers?: string[];
@@ -609,7 +611,9 @@ export const RulesPage: React.FC = () => {
       .filter((m) => m.kind === 'model')
       // No tier meta in this picker: it composes THIS tier's rules, so a
       // model's memberships elsewhere are noise, not a decision input.
-      .map((m) => ({ value: m.id, label: m.id }));
+      // A member rule's pattern IS the model id (it may also be a hand-written
+      // glob), so the id must stay the label — config-bound.
+      .map((m) => modelOption(m.id, m.name, { configBound: true }));
     return [...comboOptions, ...sortModelOptions(modelOptions)];
   };
 

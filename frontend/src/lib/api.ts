@@ -525,8 +525,8 @@ export interface GatewayStatusResponse {
    * as the inline config-baked default credential instead of a bare #hash.
    */
   credentialHashes?: { provider: string; keyHashPrefix: string }[];
-  /** Inbound forward-proxy runtime status (backend forward-proxy/status.ts). */
-  forwardProxy?: {
+  /** Inbound ingress-proxy runtime status (backend ingress-proxy/status.ts). */
+  ingressProxy?: {
     enabled: boolean;
     /** ADR-0019: upstream certificate verification is OFF — a standing risk. */
     upstreamInsecure?: boolean;
@@ -545,7 +545,7 @@ export interface ClientRosterResponse {
 }
 
 
-/** One row of the forward-proxy access log (backend forward-proxy/access-log.ts). */
+/** One row of the ingress-proxy access log (backend ingress-proxy/access-log.ts). */
 export interface ProxyAccessEvent {
   id: string;
   ts: number;
@@ -650,7 +650,7 @@ export interface PluginTrafficResponse {
   events: PluginTrafficEvent[];
 }
 
-/** OS system-proxy ownership state (backend forward-proxy/system-proxy.ts). */
+/** OS system-proxy ownership state (backend ingress-proxy/system-proxy.ts). */
 export interface SystemProxyStatus {
   platform: string;
   supported: boolean;
@@ -672,7 +672,7 @@ export interface SystemProxyStatus {
 
 /**
  * Persisted MITM CA identity — mirrors the backend contract `CaMeta`
- * (forward-proxy/ca.ts `describeCa`). Never key material.
+ * (ingress-proxy/ca.ts `describeCa`). Never key material.
  */
 export interface CaMeta {
   /** Absolute path of the PEM clients must trust. */
@@ -685,7 +685,7 @@ export interface CaMeta {
 
 /**
  * Platform trust state of the MITM CA — mirrors the backend
- * `GET /api/admin/proxy/ca/trust` answer. `unknown` means the probe could not
+ * `GET /api/admin/proxy/ingress/ca/trust` answer. `unknown` means the probe could not
  * run (missing platform tool / permissions), NOT "not trusted".
  */
 export interface CaTrustResponse {
@@ -698,7 +698,7 @@ export interface CaTrustResponse {
 }
 
 /**
- * Forward-proxy rule table (backend forward-proxy/rules.ts, ADR-0018 second
+ * Ingress-proxy rule table (backend ingress-proxy/rules.ts, ADR-0018 second
  * revision).
  *
  * ONE ordered table, first match wins. Each row carries TWO fields splitting
@@ -717,7 +717,7 @@ export type RuleIngress = 'intercept' | 'passthrough' | 'reject';
  * The interception posture (ADR-0018 Revision 4) — `'claims'` (default) decrypts
  * only plugin-claimed hosts and explicit `ingress: intercept` rows; `'all'` is
  * the machine-wide audit posture. Parity-checked against the backend's
- * `INTERCEPT_POSTURES` by `forward-proxy-console-vocabulary-parity.test.ts`.
+ * `INTERCEPT_POSTURES` by `ingress-proxy-console-vocabulary-parity.test.ts`.
  */
 export type InterceptPosture = 'claims' | 'all';
 
@@ -728,7 +728,7 @@ export type RuleEgress = 'direct' | 'proxy';
 export type RuleExit = 'direct' | 'proxy' | 'reject';
 
 /** One row of the rule table. `match` is a glob over the bare hostname. */
-export interface ForwardProxyRule {
+export interface IngressProxyRule {
   match: string;
   ingress: RuleIngress;
   egress: RuleEgress;
@@ -741,7 +741,8 @@ export type RuleWarningCode =
   | 'no-catch-all'
   | 'catch-all-intercepts'
   | 'proxy-rule-without-proxy'
-  | 'claim-owns-egress';
+  | 'claim-owns-egress'
+  | 'claim-proxy-without-proxy';
 
 export interface RuleWarning {
   code: RuleWarningCode;
@@ -774,7 +775,7 @@ export interface HostDecision {
 
 export interface RulesResolveResponse {
   status: string;
-  rules: ForwardProxyRule[];
+  rules: IngressProxyRule[];
   warnings: RuleWarning[];
   /** `config.proxy.enabled` — a `proxy` row is inert while this is false. */
   proxyEnabled: boolean;
@@ -823,10 +824,10 @@ export interface ClaimHostOutcome {
   ruleIndex?: number;
 }
 
-/** `POST /api/admin/forward-proxy/tighten` — the catch-all rewritten to a blind tunnel. */
+/** `POST /api/admin/proxy/ingress/tighten` — the catch-all rewritten to a blind tunnel. */
 export interface TightenRulesResponse {
   status: string;
-  rules: ForwardProxyRule[];
+  rules: IngressProxyRule[];
   intercept: InterceptPosture;
   warnings: RuleWarning[];
 }
@@ -1373,6 +1374,12 @@ export interface SessionRecord {
    * render `boundKeyHashPrefix` instead.
    */
   boundCredentialLabel?: string;
+  /**
+   * True when the bound credential is this machine's own CLI login: its name is fixed
+   * and it has no stored label, so `boundCredentialLabel` is absent for it and the
+   * prefix fallback would be wrong.
+   */
+  boundCredentialMachineLogin?: boolean;
   /** Requests whose model differs from the previous request (chronological). */
   switchCount: number;
   /** Cumulative input tokens across the session's traces. */
@@ -1794,7 +1801,7 @@ export interface HeadroomSidecarOpResult {
   code: string | null;
 }
 
-// ---- mihomo outbound core (backend: proxy/mihomo-sidecar.ts, ADR-0022) ----
+// ---- mihomo outbound core (backend: egress-proxy/mihomo-sidecar.ts, ADR-0022) ----
 
 export interface MihomoSubscription {
   id: string;
@@ -2808,7 +2815,7 @@ export const api = {
     for (const k of ['kind', 'method', 'status', 'host'] as const) {
       if (params[k]) q.set(k, params[k]!);
     }
-    const res = await fetch(`/api/admin/proxy-log?${q}`);
+    const res = await fetch(`/api/admin/proxy/ingress/log?${q}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -2822,7 +2829,7 @@ export const api = {
     status?: string;
     host?: string;
   }): Promise<{ status: string; deleted: { proxy: number; plugins: Record<string, number> } }> {
-    const res = await fetch('/api/admin/proxy-log/history/delete', {
+    const res = await fetch('/api/admin/proxy/ingress/log/history/delete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(params),
@@ -2872,12 +2879,12 @@ export const api = {
     return res.json();
   },
   async getSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/system-proxy');
+    const res = await fetch('/api/admin/proxy/system');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
   async getProxyCaMeta(): Promise<CaMeta> {
-    const res = await fetch('/api/admin/proxy/ca/meta');
+    const res = await fetch('/api/admin/proxy/ingress/ca/meta');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     // The route answers `{ status: 'ok', ...CaMeta }`; `status` is transport
     // bookkeeping (a non-ok answer throws above), not part of the contract.
@@ -2890,23 +2897,23 @@ export const api = {
    * installing the certificate.
    */
   async getProxyCaTrust(force = false): Promise<CaTrustResponse> {
-    const res = await fetch(`/api/admin/proxy/ca/trust${force ? '?force=1' : ''}`);
+    const res = await fetch(`/api/admin/proxy/ingress/ca/trust${force ? '?force=1' : ''}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { status: _status, ...trust } = (await res.json()) as CaTrustResponse & { status?: string };
     return trust;
   },
 
   /**
-   * Lint + dry-run the forward-proxy rule table (ADR-0018). The backend runs the
+   * Lint + dry-run the ingress-proxy rule table (ADR-0018). The backend runs the
    * SAME resolver the proxy legs use, so the preview can never disagree with the
    * live decision. Pass `rules` to test UNSAVED edits.
    */
-  async resolveForwardProxyRules(args: {
+  async resolveIngressProxyRules(args: {
     host?: string;
-    rules?: ForwardProxyRule[];
+    rules?: IngressProxyRule[];
     intercept?: InterceptPosture;
   }): Promise<RulesResolveResponse> {
-    const res = await fetch('/api/admin/forward-proxy/rules/resolve', {
+    const res = await fetch('/api/admin/proxy/ingress/rules/resolve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(args),
@@ -2920,20 +2927,20 @@ export const api = {
    * the catch-all becomes a blind tunnel (same egress) and `intercept` goes to
    * `claims`. Only the operator can trigger it — nothing runs on boot.
    */
-  async tightenForwardProxyRules(): Promise<TightenRulesResponse> {
-    const res = await fetch('/api/admin/forward-proxy/tighten', { method: 'POST' });
+  async tightenIngressProxyRules(): Promise<TightenRulesResponse> {
+    const res = await fetch('/api/admin/proxy/ingress/tighten', { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
 
   /**
    * Point the OS proxy at one of OCR's local endpoints. `forward` (default) is
-   * the inbound forward proxy on the Proxy access page; `clash` is the Clash
+   * the inbound ingress proxy on the Proxy access page; `clash` is the Clash
    * core's mixed port. ONE snapshot slot: switching endpoints rewrites the OS
    * pointer and keeps the pre-OCR snapshot for restore.
    */
   async enableSystemProxy(target: 'forward' | 'clash' = 'forward'): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/system-proxy/enable', {
+    const res = await fetch('/api/admin/proxy/system/enable', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ target }),
@@ -2952,7 +2959,7 @@ export const api = {
   },
 
   async disableSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/system-proxy/disable', { method: 'POST' });
+    const res = await fetch('/api/admin/proxy/system/disable', { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -3651,6 +3658,10 @@ export const api = {
   async listGatewayModels(): Promise<{
     id: string;
     owned_by: string;
+    /** Human label from the provider def (ADR-0010 single def truth). May be
+     *  the id-derived fallback the def writer stamps — pickers must not assume
+     *  it is distinct from `id` (see `lib/model-options.ts` `modelOptionLabel`). */
+    name?: string;
     tiers?: string[];
     kind?: string;
     members?: number;
@@ -3663,6 +3674,7 @@ export const api = {
     return (json?.models || []).map((m: any) => ({
       id: m.id,
       owned_by: m.owned_by || '',
+      name: typeof m.name === 'string' && m.name.trim() !== '' ? m.name : undefined,
       tiers: Array.isArray(m.tiers) ? m.tiers : [],
       kind: m.kind || undefined,
       members: typeof m.members === 'number' ? m.members : undefined,
@@ -5738,7 +5750,10 @@ export type ProbeHintCode =
   | 'rateLimited'
   | 'upstreamError'
   | 'businessRejected'
-  | 'endpointNotFound';
+  | 'endpointNotFound'
+  /** Nothing was dialed: `proxy.includes` demanded the proxy and no endpoint is
+   *  usable, so the dial was REFUSED (the fix is on the proxy page). */
+  | 'egressRefused';
 
 /** Result of the one-shot provider/model connectivity probe (POST .../test).
  * Mirror of backend ProbeResult (opencode/probe.ts) — machine limbs only;
@@ -5768,15 +5783,25 @@ export interface TestProviderResult {
   upstreamBody?: string;
   /**
    * Egress the probe ACTUALLY took (ADR-0018 / ADR-0022 vocabulary): `direct`
-   * straight out of the machine, `proxy` through the outbound proxy whose
-   * redacted origin rides in `egressProxy`. Absent = UNKNOWN (plugin wire with
-   * its own transport), never read as direct.
+   * = the operator's model-scoped split did not select the proxy, `proxy` =
+   * through the outbound proxy whose redacted origin rides in `egressProxy`.
+   * Absent = UNKNOWN (nothing reported a leg — a plugin that owns its socket,
+   * e.g. a spawned vendor daemon), never read as direct.
+   *
+   * `direct` is a statement about the SPLIT, not about the machine's address:
+   * the runtime's own `fetch` still honours `HTTP_PROXY`/`HTTPS_PROXY` from the
+   * environment, so a gateway launched behind such an export lands its direct
+   * verdicts on that proxy.
    *
    * This is the ground truth behind the include/exclude split: a rule that
    * never matched this provider shows up here as `direct`.
    */
   egress?: 'direct' | 'proxy';
   egressProxy?: string;
+  /** The dial was REFUSED before any socket existed (proxy DEMANDED, no usable
+   *  endpoint). `egress` is absent then — nothing was dialed — and this flag
+   *  carries what was asked for. */
+  wantsProxy?: boolean;
   /** Provider-level rotation: candidates tried, in order (only when > 1). */
   triedModels?: string[];
   /** Credential rotation: masked rows tried, in order (only when > 1). */
@@ -5856,6 +5881,12 @@ export interface CredentialMeta {
   routable: boolean;
   keyHashPrefix?: string;
   maskedKey?: string;
+  /**
+   * This row carries the machine-login marker (`ocr:machine`), not a secret. Render it
+   * with its own label instead of a mask, and withhold "copy key" — but every route
+   * still applies: disabling or deleting it is how the operator closes that door.
+   */
+  machineLogin?: boolean;
   /**
    * Spread weight for the deterministic new-session hash spread (integers >= 1,
    * absent = 1). OCR-file rows carry it; opencode v2 rows never do.
@@ -6013,6 +6044,9 @@ export interface QuotaPairRow {
   label?: string;
   /** `maskSecret()` output — the readable identity when no label is set. */
   maskedKey?: string;
+  /** This pair IS the provider's own CLI login (`cli-login`): no stored row, no
+   *  operator-set name, so the console renders its fixed localized name. */
+  machineLogin?: boolean;
   covered: boolean;
   quota?: CredentialQuotaView;
   usage?: QuotaPairUsage;
@@ -6619,8 +6653,9 @@ export const opencodeApi = {
     return `/api/admin/plugins/${encodeURIComponent(id)}/logo`;
   },
 
-  async uninstallPlugin(id: string): Promise<{ status: string; removed: string[]; providersRemoved?: string[]; devOnly?: boolean; plugins: PluginViewInfo[] }> {
-    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/uninstall`, { method: 'DELETE' });
+  async uninstallPlugin(id: string, opts: { purgeConfig?: boolean } = {}): Promise<{ status: string; removed: string[]; providersRemoved?: string[]; kept?: string[]; devOnly?: boolean; plugins: PluginViewInfo[] }> {
+    const query = opts.purgeConfig ? '?purgeConfig=1' : '';
+    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/uninstall${query}`, { method: 'DELETE' });
     const parsed = (await res.json()) as { status: string; error?: string; removed: string[]; plugins: PluginViewInfo[] };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
     return parsed;
@@ -6640,8 +6675,9 @@ export const opencodeApi = {
     version?: string;
     replacedVersion?: string;
     registered?: string[];
-    /** Engine-refused package: INSTALLED (listed, disabled) but answers nothing
-     *  until one side is updated — a green toast over this row is forbidden. */
+    /** Engine-incompatible package: PARKED (stored, listed, disabled) but
+     *  answers nothing until one side is updated — a green toast over this row
+     *  is forbidden (ADR-0036 §5). */
     incompatible?: boolean;
     error?: string;
   }> {
@@ -6664,7 +6700,7 @@ export const opencodeApi = {
       incompatible?: boolean;
     };
     if (!res.ok || parsed.status !== 'ok') {
-      // An engine-INCOMPATIBLE package is INSTALLED (listed, disabled) and its
+      // An engine-INCOMPATIBLE package is PARKED (listed, disabled) and its
       // bytes stay, so the row has to reach the page with the error: a thrown
       // message would leave the operator looking at a list without it.
       if (parsed.plugins?.length) {
@@ -6876,13 +6912,36 @@ export const opencodeApi = {
    * is ALSO the key its own CLI uses, so adding an credential must not repoint it).
    * The reply mirrors backend console.ts `connect` inline.
    */
-  /** Enable a preset whose plugin owns login. No credential is written. */
-  async connectLocal(id: string): Promise<{ status: string; success: boolean; connected: boolean }> {
+  /** Enable a preset whose plugin owns login. No credential is written.
+   *
+   *  This door has no fallback credential, so a lane that cannot read its models is
+   *  NOT connected: the backend answers 409 `local_login_unavailable` and this call
+   *  rejects, letting the caller show a refusal instead of a false "connected". */
+  async connectLocal(id: string): Promise<{
+    status: string;
+    success: boolean;
+    connected: boolean;
+    /** Defs node created by this call. */
+    nodeCreated?: boolean;
+    /** Models written by the connect-time auto-fill. */
+    modelsFilled?: number;
+    /** A non-credential pull failure — the connection still stands. */
+    fillWarning?: string;
+  }> {
     return ocJson(
       await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/connect-local`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
+      })
+    );
+  },
+
+  /** Is the plugin's own login usable here? Cheap stat, asked before the door. */
+  async localLoginStatus(id: string): Promise<{ supported: boolean; available?: boolean; command?: string }> {
+    return ocJson(
+      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/local-login`, {
+        headers: { Accept: 'application/json' },
       })
     );
   },
@@ -6897,6 +6956,12 @@ export const opencodeApi = {
     deduped?: boolean;
     credential?: CredentialMeta;
     headPreserved?: CredentialMeta;
+    /** Defs node created by this call. */
+    nodeCreated?: boolean;
+    /** Models written by the connect-time auto-fill. */
+    modelsFilled?: number;
+    /** Why the auto-fill could not run — the connection still stands. */
+    fillError?: string;
     message?: string;
   }> {
     return ocJson(
@@ -6922,27 +6987,60 @@ export const opencodeApi = {
   },
 
   /** Poll the in-flight web-login once. done = finished; the backend has
-   *  already wired the token into the credential store. */
-  async webLoginPoll(providerId: string): Promise<{ done: boolean; connected?: boolean; error?: string }> {
+   *  already wired the token into the credential store and pulled the model book. */
+  async webLoginPoll(providerId: string): Promise<{
+    done: boolean;
+    connected?: boolean;
+    error?: string;
+    modelsFilled?: number;
+    fillError?: string;
+  }> {
     const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/poll`, {
       headers: { Accept: 'application/json' },
     });
-    const json = (await res.json().catch(() => ({}))) as { done?: boolean; connected?: boolean; error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      done?: boolean;
+      connected?: boolean;
+      error?: string;
+      modelsFilled?: number;
+      fillError?: string;
+    };
     if (!res.ok) throw new Error(json.error ?? `web-login poll failed (${res.status})`);
-    return { done: Boolean(json.done), connected: json.connected, error: json.error };
+    return {
+      done: Boolean(json.done),
+      connected: json.connected,
+      error: json.error,
+      modelsFilled: json.modelsFilled,
+      fillError: json.fillError,
+    };
   },
 
   /** Manually complete a web login: the operator pastes a token/code obtained
    *  off-box. connected=false carries the plugin's rejection reason. */
-  async webLoginSubmit(providerId: string, code: string): Promise<{ connected: boolean; error?: string }> {
+  async webLoginSubmit(providerId: string, code: string): Promise<{
+    connected: boolean;
+    error?: string;
+    modelsFilled?: number;
+    fillError?: string;
+  }> {
     const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
     });
-    const json = (await res.json().catch(() => ({}))) as { connected?: boolean; error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      connected?: boolean;
+      error?: string;
+      modelsFilled?: number;
+      fillError?: string;
+    };
     if (!res.ok) throw new Error(json.error ?? `web-login submit failed (${res.status})`);
-    return { connected: Boolean(json.connected), error: json.error };
+    return {
+      connected: Boolean(json.connected),
+      error: json.error,
+      modelsFilled: json.modelsFilled,
+      fillError: json.fillError,
+    };
   },
   async testProvider(
     id: string,
@@ -7080,6 +7178,8 @@ export const opencodeApi = {
     skipped?: number;
     success?: boolean;
     hint?: string;
+    /** Already-defined models whose stale `disabled` flag was cleared. */
+    cleared?: number;
     models: OpenCodeModelView[] | string[];
   }> {
     // Failure bodies (pull_* reasonCodes + machine params) arrive on the

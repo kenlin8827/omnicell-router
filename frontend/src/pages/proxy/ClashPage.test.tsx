@@ -16,7 +16,7 @@ const getMihomoStatus = vi.fn();
 const getMihomoProxies = vi.fn();
 const testMihomoDelay = vi.fn();
 
-vi.mock('../lib/api', () => ({
+vi.mock('../../lib/api', () => ({
   api: {
     getConfig: (...a: unknown[]) => getConfig(...a),
     getMihomoStatus: (...a: unknown[]) => getMihomoStatus(...a),
@@ -35,10 +35,10 @@ vi.mock('../lib/api', () => ({
   },
 }));
 
-import { MihomoPage } from './MihomoPage';
-import { I18nProvider } from '../i18n/I18nContext';
-import { ToastProvider } from '../components/ToastProvider';
-import { ConfirmProvider } from '../components/ConfirmProvider';
+import { ClashPage } from './ClashPage';
+import { I18nProvider } from '../../i18n/I18nContext';
+import { ToastProvider } from '../../components/ToastProvider';
+import { ConfirmProvider } from '../../components/ConfirmProvider';
 
 // jsdom ships no ResizeObserver; ScrollTable measures its columns from the body.
 if (!('ResizeObserver' in globalThis)) {
@@ -70,7 +70,7 @@ const renderPage = async () => {
       <I18nProvider>
         <ToastProvider>
           <ConfirmProvider>
-            <MihomoPage />
+            <ClashPage />
           </ConfirmProvider>
         </ToastProvider>
       </I18nProvider>

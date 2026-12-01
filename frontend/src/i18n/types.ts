@@ -87,10 +87,13 @@ export interface TranslationDict {
     /** PROXY glyph: through the outbound proxy (the redacted endpoint is
      *  appended on its own tip line by the component). */
     proxy: string;
-    /** DIRECT glyph: straight out of this machine, no outbound proxy. */
+    /** DIRECT glyph: the model-scoped allowlist did not select the proxy for
+     *  this model. NOT a claim about the machine's own address — the runtime's
+     *  `fetch` still honours HTTP_PROXY/HTTPS_PROXY from the environment. */
     direct: string;
-    /** Unobserved egress — legacy row, or a transport (plugin executor) that
-     *  never reports its dial base. Never worded as "direct". */
+    /** Unobserved egress — legacy row, or a transport that owns its own socket
+     *  (e.g. a plugin's spawned vendor daemon) and reports no leg. Never
+     *  worded as "direct". */
     unknown: string;
   };
   pagination: {
@@ -345,7 +348,7 @@ export interface TranslationDict {
     /** Nav label: the built-in Clash panel under Proxy Management. */
     proxyMihomo: string;
     /** Nav label: the machine-wide OS proxy page (one slot; the target is the
-     *  inbound forward proxy or the Clash egress). */
+     *  inbound ingress proxy or the Clash egress). */
     systemProxy: string;
     /** Nav label: the inbound proxy's traffic log page (the observation half
      *  of the inbound capability; the settings page owns the rules). Kept to
@@ -589,6 +592,9 @@ export interface TranslationDict {
     badgeOauth: string;
     modelsCount: string;
     updateKey: string;
+    /** The action that switches a credential's auth method (key ↔ web login). */
+    /** Tooltip for the method switch: what moving between doors changes. */
+    switchMethodTip: string;
     saveKey: string;
     updateKeyPrompt: string;
     keyUpdated: string;
@@ -630,6 +636,15 @@ export interface TranslationDict {
     webLoginSubmitBtn: string;
     connectOk: string;
     connectLocalOk: string;
+    /** The retry action on a failed connect attempt (plugin connect card). */
+    retryConnect: string;
+    connectLocalNoLogin: string;
+    connectLocalNoLoginInDialog: string;
+    connectLocalRefused: string;
+    switchToWebLogin: string;
+    loginReady: string;
+    connectModelsFilled: string;
+    connectModelsFailed: string;
     testBtn: string;
     testing: string;
     /** {n} slot receives a fmtLatency duration label ("3.5s"), not raw ms. */
@@ -660,6 +675,8 @@ export interface TranslationDict {
     probeHintUpstream: string;
     probeHintBusiness: string;
     probeHintNotFound: string;
+    /** The provider axle REFUSED because the proxy was demanded and absent. */
+    probeHintEgressRefused: string;
     /** {n} slot receives a fmtLatency duration label ("30s"), not raw ms. */
     probeTimeout: string;
     probeUnreachable: string;
@@ -918,6 +935,10 @@ export interface TranslationDict {
     credentialDisableTip: string;
     credentialEnable: string;
     credentialEnableTip: string;
+    /** The `ocr:machine` row: this machine's own CLI login, not a real secret. */
+    credentialMachineLogin: string;
+    credentialMachineLoginFixedName: string;
+    credentialMachineLoginQuotaTip: string;
     credentialDisabledOk: string;
     credentialEnabled: string;
     /** Per-provider credential maintenance (enlarged table dialog on KeysPage). */
@@ -2560,7 +2581,7 @@ hiddenBadge: string;
     smartScopeEmpty: string;
     /** Hook-tab roster filter placeholder */
     filterPh: string;
-    /** Proxy-tab prerequisite banners (inbound forward proxy off / not running) */
+    /** Proxy-tab prerequisite banners (inbound ingress proxy off / not running) */
     fpPrereqOff: string;
     fpPrereqDown: string;
     /** Agent inventory fetch in flight (opencode). */
@@ -2765,7 +2786,7 @@ hiddenBadge: string;
     /** Status detail: the master switch is off, so the rules do nothing. */
     disabledHint: string;
     /** Scope boundary: these rules are the ONLY thing that proxies an upstream
-     *  call; the inbound forward-proxy rule table is host-scoped and never
+     *  call; the inbound ingress-proxy rule table is host-scoped and never
      *  applies to gateway-originated traffic. */
     scopeHint: string;
     /** Allowlist reminder: an exclude-only config proxies nothing. */
@@ -2778,9 +2799,9 @@ hiddenBadge: string;
     /** Apply button, `{n}` = number of ticked patterns (disabled at 0). */
     quickAddApply: string;
   };
-  /** The inbound forward-proxy ACCESS page (ProxyAccessPage): CA trust, the
+  /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the
    *  setup wizard and the OS-proxy controls. Rule-table keys live under
-   *  `forwardProxy`. */
+   *  `ingressProxy`. */
   proxy: {
     title: string;
     saveBtn: string;
@@ -3134,7 +3155,7 @@ hiddenBadge: string;
     notRunning: string;
     direct: string;
   };
-  forwardProxy: {
+  ingressProxy: {
     secListener: string;
     secLog: string;
     title: string;
@@ -3142,10 +3163,8 @@ hiddenBadge: string;
     savedNotice: string;
     savedHotNotice: string;
     enable: string;
-    requireCredential: string;
     stateOn: string;
     stateOff: string;
-    requireCredentialHint: string;
     hint: string;
     port: string;
     ruleTable: string;
@@ -3170,6 +3189,7 @@ hiddenBadge: string;
     ruleMoveDown: string;
     ruleDormant: string;
     ruleProxyOff: string;
+    ruleClaimProxyOff: string;
     ruleUpstreamInsecure: string;
     ruleNoCatchAll: string;
     ruleCatchAllIntercepts: string;
@@ -3249,7 +3269,6 @@ hiddenBadge: string;
     helpStep3Code: string;
     helpStep4: string;
     helpStep4Code: string;
-    helpStep3Auth: string;
     helpNotes: string;
     step2Title: string;
     step3Title: string;
@@ -3327,7 +3346,7 @@ hiddenBadge: string;
     sysStateStale: string;
     sysStateUnsupported: string;
     sysStaleHint: string;
-    /** Config-tab warning when the forward proxy is off but the OS proxy still
+    /** Config-tab warning when the ingress proxy is off but the OS proxy still
      *  points at OCR (or a snapshot is pending): badge / hint / direct restore. */
     sysRestoreBarTitle: string;
     sysRestoreBarHint: string;
@@ -3485,12 +3504,16 @@ hiddenBadge: string;
     install: string;
     installing: string;
     installOk: string;
+    /** An upload stored on disk but refused at load (ADR-0036 parking). */
+    installParked: string;
     installFail: string;
     download: string;
     downloadFail: string;
     downloadOk: string;
     uninstall: string;
     uninstallConfirm: string;
+    /** Uninstall also removes the provider defs the package registered. */
+    uninstallPurgeConfig: string;
     uninstallConfirmDetail: string;
     uninstallOk: string;
     uninstallFail: string;
@@ -3532,8 +3555,16 @@ hiddenBadge: string;
     configInvalid: string;
     configWarnings: string;
     configEmpty: string;
+    /** The core-injected outbound-leg switch (ADR-0018 Revision 5) on a
+     *  client-gateway: its host-leg sentence and the three state labels. */
     egressTitle: string;
     egressDesc: string;
+    /** The same switch on a MODEL-SERVICE package, where the traffic is the
+     *  wire's own dials rather than claimed hosts (ADR-0022 amendment). A
+     *  separate pair because "every host this plugin claims" would be a false
+     *  sentence on a package that claims no host. */
+    egressWireTitle: string;
+    egressWireDesc: string;
     egressInherit: string;
     egressProxy: string;
     egressDirect: string;

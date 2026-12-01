@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronUp, Maximize2, Settings2 } from 'lucide-react';
-import { Combobox } from './Combobox';
+import { Combobox, type ComboboxOption } from './Combobox';
 import { Dialog } from './Dialog';
 import { Drawer } from './Drawer';
 import { Field } from './Form';
@@ -9,8 +9,8 @@ import { SegGroup } from './SegGroup';
 import { Switch } from './Switch';
 import { api, opencodeApi, type ApiKeyItem, type PluginConfigFieldInfo, type PluginConfigSectionInfo, type PluginViewInfo } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
-import { drawerFields, groupVisibleFields, isCoreEgressField, pickLocaleText } from '../lib/plugin-config';
-import { sortModelOptions } from '../lib/model-options';
+import { coreEgressScope, drawerFields, groupVisibleFields, isCoreEgressField, pickLocaleText } from '../lib/plugin-config';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import { useToast } from './ToastProvider';
 import { FONT_MONO } from '../lib/fonts';
 import { humanizeKey } from '../lib/format';
@@ -191,7 +191,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
   const [saved, setSaved] = useState(false);
   /** Catalog model refs for the `model` / `models` controls. Loaded once; a
    *  plugin that declares neither control simply never uses it. */
-  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   /** Enabled gateway keys for the `apiKey` control (follow-model-list mode). */
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
 
@@ -216,8 +216,10 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
         if (cancelled) return;
         // Same ordering as every other model dropdown (auto aliases, combos,
         // then registered ids) -- sortModelOptions is the single ordering rule.
-        const sorted = sortModelOptions(models.map((m) => ({ value: m.id, label: m.id, kind: m.kind })));
-        setModelOptions(sorted.map((m) => ({ value: m.value, label: m.label ?? m.value })));
+        // These values land in a plugin's config, so the row is config-bound:
+        // the id stays on the trigger/tags, the name leads the panel row.
+        const sorted = sortModelOptions(models.map((m) => ({ ...modelOption(m.id, m.name, { configBound: true }), kind: m.kind })));
+        setModelOptions(sorted);
       })
       .catch(() => {});
     return () => {
@@ -308,14 +310,22 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
 
   const renderConfigField = (field: PluginConfigFieldInfo): React.ReactNode => {
     const coreEgress = isCoreEgressField(field);
-    const declared = coreEgress ? t('pluginPage.egressTitle') : pickLocaleText(field.title, lang);
+    // The switch reaches two kinds of package (ADR-0022 amendment): a gateway
+    // owns the exit under its claimed hosts, a model-service owns the leg of its
+    // own dials. The machine values are shared; the sentence is not.
+    const egressWire = coreEgress && coreEgressScope(plugin.types) === 'wire';
+    const declared = coreEgress
+      ? t(egressWire ? 'pluginPage.egressWireTitle' : 'pluginPage.egressTitle')
+      : pickLocaleText(field.title, lang);
     // A manifest may omit `title` entirely or ship it only for other locales
     // (the BCP-47 map falls through to en-US). Rather than print the raw
     // identifier as a heading, fall back to a spaced-out key; the exact key
     // stays on the label's tooltip, because that is what backend warnings quote
     // and what config/<id>.json stores.
     const label = declared ?? humanizeKey(field.key);
-    const hint = coreEgress ? t('pluginPage.egressDesc') : pickLocaleText(field.desc, lang);
+    const hint = coreEgress
+      ? t(egressWire ? 'pluginPage.egressWireDesc' : 'pluginPage.egressDesc')
+      : pickLocaleText(field.desc, lang);
     const raw = draft[field.key];
     const setField = (value: string | boolean): void => setDraft((prev) => ({ ...prev, [field.key]: value }));
 

@@ -5,6 +5,7 @@ import { opencodeApi, type OpenCodeModelView, type CredentialHealth } from '../l
 import { matchCatalogModel, catalogAutofillPatch, detectEffortLevel } from '../lib/catalogAutofill';
 import { effortOptionList } from '../lib/effort';
 import { modalityLabel } from '../lib/modality';
+import { credentialDisplayName } from '../lib/credential-name';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
@@ -295,7 +296,10 @@ export const ProviderModelsDialog: React.FC<{
    *  the FIRST option is the default credential, i.e. what an unpinned probe hits. */
   const credentialOptions = probeCredentials.map((c) => ({
     value: c.id,
-    label: c.label?.trim() || t('op.credentialUnnamed'),
+    label: credentialDisplayName(c, {
+      unnamed: t('op.credentialUnnamed'),
+      machineLogin: t('op.credentialMachineLogin'),
+    }),
     meta: c.maskedKey || undefined,
   }));
 
@@ -889,7 +893,10 @@ export const ProviderModelsDialog: React.FC<{
                               `${probe.latencyMs} ms`,
                               probe.kind,
                               probe.credential
-                                ? probe.credential.label?.trim() || t('op.credentialUnnamed')
+                                ? credentialDisplayName(probe.credential, {
+                                    unnamed: t('op.credentialUnnamed'),
+                                    machineLogin: t('op.credentialMachineLogin'),
+                                  })
                                 : undefined,
                             ]
                               .filter(Boolean)

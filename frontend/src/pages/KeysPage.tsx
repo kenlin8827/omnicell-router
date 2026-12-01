@@ -55,6 +55,7 @@ import { failureCaption } from '../lib/quotaFailure';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { credentialDisplayName } from '../lib/credential-name';
 /** Shared provider display sort: localized display name A→Z (case-insensitive),
  *  falling back to the id when a row carries no display name (def-only
  *  providers often have no `name`), with id as the stable tiebreak. Both the
@@ -551,13 +552,13 @@ function useCountdownClock(untilMax: number): number {
 }
 
 /**
- * Credential display name: the operator's label, or a bare neutral placeholder.
- * OCR never invents a name, and the placeholder carries no fingerprint either —
- * unlabeled rows are already distinguished by their masked key, and get the
- * explicit `#fingerprint` chip when even that collides (see prefixVisible).
+ * Local binding of the shared resolver (`lib/credential-name`). OCR never invents a
+ * name, and the placeholder carries no fingerprint either — unlabeled rows are
+ * already distinguished by their masked key, and get the explicit `#fingerprint` chip
+ * when even that collides (see prefixVisible).
  */
-function credentialName(a: CredentialMeta, unnamed: string): string {
-  return a.label?.trim() || unnamed;
+function credentialName(a: CredentialMeta, unnamed: string, machineLogin?: string): string {
+  return credentialDisplayName(a, { unnamed, ...(machineLogin ? { machineLogin } : {}) });
 }
 
 type CredentialZoomRowProps = {
@@ -684,8 +685,19 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
         </span>
       )}
       {/* Quota tracking badge: present only when the provider is COVERED —
-          absence != the `unverified` state. Display-only, never gates routing. */}
-      {credential.quota && <QuotaBadge quota={credential.quota} />}
+          absence != the `unverified` state. Display-only, never gates routing.
+          The machine-login row has NO quota of its own: the addressable account is the
+          provider's `cli-login` pair (same budget, one row), so a badge here would sit
+          on "waiting for the first probe" forever. Say not-applicable instead. */}
+      {credential.quota && !credential.machineLogin && <QuotaBadge quota={credential.quota} />}
+      {credential.machineLogin && (
+        <span
+          style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}
+          title={t('op.credentialMachineLoginQuotaTip')}
+        >
+          —
+        </span>
+      )}
     </>
   );
 };
@@ -759,6 +771,8 @@ const CredentialActions: React.FC<CredentialActionsProps> = ({
     : credential.disabled
       ? t('op.credentialDisabledTip')
       : t('op.credentialPinTip');
+  // Every action applies to every row now: the machine-login marker IS a stored
+  // credential, so rename / reorder / weight / disconnect all reach a real row.
   const want = (kind: CredentialActionKind) => only === undefined || only === kind;
   return (
     <>
@@ -797,8 +811,14 @@ const CredentialActions: React.FC<CredentialActionsProps> = ({
         <button
           className="btn btn-sm"
           style={btn}
-          disabled={!caps.rename || pending}
-          title={actionTip(caps.rename, t('op.credentialRename'))}
+          // A machine-login row's name is fixed (it comes from i18n, not a label), so
+          // there is nothing to edit — the route refuses it too.
+          disabled={!caps.rename || credential.machineLogin || pending}
+          title={
+            credential.machineLogin
+              ? t('op.credentialMachineLoginFixedName')
+              : actionTip(caps.rename, t('op.credentialRename'))
+          }
           aria-label={t('op.credentialRename')}
           onClick={onStartRename}
         >
@@ -806,8 +826,10 @@ const CredentialActions: React.FC<CredentialActionsProps> = ({
         </button>
       )}
       {/* Raw-key export for the row the operator can name. Only api-key rows
-          have anything to reveal (oauth material never leaves any surface). */}
-      {want('copy') && credential.type === 'api' && credential.routable && (
+          have anything to reveal (oauth material never leaves any surface). The
+          machine-login marker is not a secret — `revealKey` would hand back the
+          literal `ocr:machine`, so it offers no copy action at all. */}
+      {want('copy') && credential.type === 'api' && credential.routable && !credential.machineLogin && (
         <button
           className="btn btn-sm"
           style={btn}
@@ -924,7 +946,7 @@ const CredentialZoomRow: React.FC<CredentialZoomRowProps> = ({
 }) => {
   const { t } = useI18n();
   const remaining = credential.cooldownUntilMs !== undefined ? credential.cooldownUntilMs - now : 0;
-  const name = credentialName(credential, t('op.credentialUnnamed'));
+  const name = credentialName(credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin'));
   // One shared helper renders every per-column action — the pin/test/limits/
   // toggle/disconnect columns and the ghost copy/clear-suspect embeds all use
   // the same availability logic.
@@ -1070,7 +1092,7 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
   onConfirm,
 }) => {
   const { t } = useI18n();
-  const name = credentialName(credential, t('op.credentialUnnamed'));
+  const name = credentialName(credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin'));
   return (
     <Dialog
       title={t('op.copyKeyTitle', { label: name })}
@@ -1134,7 +1156,7 @@ const CredentialLimitsDialog: React.FC<{
   onSave: () => void;
 }> = ({ providerId, credential, drafts, windows, busy, onChangeDrafts, onCancel, onSave }) => {
   const { t } = useI18n();
-  const name = credentialName(credential, t('op.credentialUnnamed'));
+  const name = credentialName(credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin'));
   return (
     <Dialog
       title={t('op.credentialLimitsTitle', { label: name })}
@@ -1211,7 +1233,7 @@ const CredentialLabelDialog: React.FC<{
   return (
     <Dialog
       title={t('op.credentialRename')}
-      subtitle={credentialName(credential, t('op.credentialUnnamed'))}
+      subtitle={credentialName(credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin'))}
       onClose={onCancel}
       closeLabel={t('common.cancel')}
       closeDisabled={busy}
@@ -1587,7 +1609,7 @@ export const KeysPage: React.FC = () => {
       const orderedIds = [a.id, ...list.filter((c) => c.id !== a.id).map((c) => c.id)];
       const res = await opencodeApi.reorderProviderCredentials(a.providerId, orderedIds);
       applyCredentialList(a.providerId, res.credentials);
-      toast.success(t('op.credentialPinned', { label: credentialName(a, t('op.credentialUnnamed')) }));
+      toast.success(t('op.credentialPinned', { label: credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) }));
       // The card's own masked key mirrors the default credential — keep it honest.
       await loadOpenCodeProviders();
     } catch (err: any) {
@@ -1610,9 +1632,9 @@ export const KeysPage: React.FC = () => {
         : await opencodeApi.disableProviderCredential(a.providerId, a.id);
       applyCredentialList(a.providerId, res.credentials);
       if (a.disabled) {
-        toast.success(t('op.credentialEnabled', { label: credentialName(a, t('op.credentialUnnamed')) }));
+        toast.success(t('op.credentialEnabled', { label: credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) }));
       } else {
-        toast.info(t('op.credentialDisabledOk', { label: credentialName(a, t('op.credentialUnnamed')) }));
+        toast.info(t('op.credentialDisabledOk', { label: credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) }));
       }
     } catch (err: any) {
       toast.error(reasonError(err));
@@ -1643,7 +1665,7 @@ export const KeysPage: React.FC = () => {
       const res = await opencodeApi.setProviderCredentialWeight(a.providerId, a.id, weight);
       applyCredentialList(a.providerId, res.credentials);
       setWeightTarget(null);
-      toast.success(t('op.credentialWeightSet', { label: credentialName(a, t('op.credentialUnnamed')), weight }));
+      toast.success(t('op.credentialWeightSet', { label: credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin')), weight }));
     } catch (err: any) {
       toast.error(reasonError(err));
     } finally {
@@ -1652,7 +1674,7 @@ export const KeysPage: React.FC = () => {
   };
 
   const handleCredentialDisconnect = async (a: CredentialHealth) => {
-    const name = credentialName(a, t('op.credentialUnnamed'));
+    const name = credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin'));
     const ok = await confirmDialog({
       title: t('op.credentialDisconnectConfirm', { label: name }),
       description: t('op.credentialDisconnectPurge'),
@@ -1695,7 +1717,7 @@ export const KeysPage: React.FC = () => {
     setPendingCredential(`${a.providerId}:${a.id}`);
     try {
       const res = await api.clearSuspectCredential(a.providerId, a.keyHashPrefix);
-      toast.info(res.cleared ? t('op.credentialSuspectCleared', { label: credentialName(a, t('op.credentialUnnamed')) }) : t('op.credentialSuspectNone', { label: credentialName(a, t('op.credentialUnnamed')) }));
+      toast.info(res.cleared ? t('op.credentialSuspectCleared', { label: credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) }) : t('op.credentialSuspectNone', { label: credentialName(a, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) }));
       await loadCredentialStore();
     } catch (err: any) {
       toast.error(reasonError(err));
@@ -2102,6 +2124,43 @@ export const KeysPage: React.FC = () => {
   };
 
   /**
+   * Report what the connect-time model book did. The announcement rule for every
+   * "hand this key to the store" gesture lives with `announceConnect`; this half
+   * is the connect-time FILL outcome, which every door shares.
+   *
+   * `modelsFilled: 0` alone is ambiguous: the pull may have found nothing new
+   * because the book was ALREADY full (the common reconnect), or because the
+   * upstream refused. `fillError` separates the two — and it must be shown
+   * first, since "connected, 0 models" reads as success when the lane is dead. */
+  const announceFill = (
+    fill: { modelsFilled?: number; fillError?: string; fillWarning?: string } | undefined,
+    /** The success sentence for THIS door — shown when the fill said nothing
+     *  (an already-complete book). Absent = a silent success is acceptable. */
+    okNotice?: string
+  ) => {
+    if (!fill) {
+      if (okNotice) showNotice(okNotice);
+      return;
+    }
+    if (fill.fillError) {
+      toast.error(t('op.connectModelsFailed', { reason: fill.fillError }));
+      return;
+    }
+    if ((fill.modelsFilled ?? 0) > 0) {
+      // A lane that connected but could not read its book still counts: say the
+      // connection worked and mention the pull problem separately, so the operator
+      // knows the provider IS routed and only its model list is missing.
+      toast.success(t('op.connectModelsFilled', { n: String(fill.modelsFilled) }));
+      if (fill.fillWarning) toast.info(fill.fillWarning);
+      return;
+    }
+    // 0 new rows with no error means the book was already complete — stay silent
+    // about the pull, but the CONNECT still succeeds and must say so somewhere.
+    if (fill.fillWarning) toast.info(fill.fillWarning);
+    else if (okNotice) showNotice(okNotice);
+  };
+
+  /**
    * One announcement rule for every "hand this key to the store" gesture (the
    * catalog connect and the card key submit are the SAME route): dedup says
    * which credential already owns the key, a first connection says connected, and a
@@ -2109,8 +2168,9 @@ export const KeysPage: React.FC = () => {
    * appended an credential (multi-credential store) or replaced the only one.
    */
   const announceConnect = (res: Awaited<ReturnType<typeof opencodeApi.connectProvider>>, id: string) => {
+    announceFill(res);
     if (res.deduped) {
-      toast.info(t('op.keyAlreadyExists', { label: res.credential ? credentialName(res.credential, t('op.credentialUnnamed')) : id }));
+      toast.info(t('op.keyAlreadyExists', { label: res.credential ? credentialName(res.credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) : id }));
       return;
     }
     if (!connectedIds.has(id)) {
@@ -2120,23 +2180,31 @@ export const KeysPage: React.FC = () => {
     // The sink moved the default credential and we moved it back — say so, or the
     // operator cannot tell why the new row is not starred.
     if (res.headPreserved) {
-      const added = res.credential ? credentialName(res.credential, t('op.credentialUnnamed')) : id;
-      toast.info(t('op.headPreserved', { added, head: credentialName(res.headPreserved, t('op.credentialUnnamed')) }));
+      const added = res.credential ? credentialName(res.credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) : id;
+      toast.info(t('op.headPreserved', { added, head: credentialName(res.headPreserved, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) }));
       return;
     }
     showNotice(t(multiCredentialStore ? 'op.keyAdded' : 'op.keyUpdated', { sink: sinkLabel }));
   };
 
-  /** Enable a preset that logs in outside the credential store. */
+  /** Enable a preset that logs in outside the credential store.
+   *
+   *  A refusal here is NOT a transient error: this door's only credential is the
+   *  machine's CLI login, so "not connected" has to be said plainly, with the ways
+   *  out offered in the dialog's own vocabulary instead of a shell command. */
   const connectLocal = async (id: string) => {
     if (busy) return;
     setBusy(true);
     try {
-      await opencodeApi.connectLocal(id);
-      showNotice(t('op.connectLocalOk'));
+      const res = await opencodeApi.connectLocal(id);
+      announceFill(res, t('op.connectLocalOk'));
       await Promise.all([refreshAll(), loadCatalog()]);
-    } catch (err) {
-      showNotice(reasonError(err), 'err');
+    } catch (err: any) {
+      if (err?.reasonCode === 'local_login_unavailable') {
+        toast.error(t('op.connectLocalNoLogin'));
+      } else {
+        showNotice(reasonError(err), 'err');
+      }
     } finally {
       setBusy(false);
     }
@@ -2653,7 +2721,7 @@ export const KeysPage: React.FC = () => {
                               testResults[p.id].model,
                               `${testResults[p.id].latencyMs} ms`,
                               testResults[p.id].credential
-                                ? credentialName(testResults[p.id].credential as CredentialMeta, t('op.credentialUnnamed'))
+                                ? credentialName(testResults[p.id].credential as CredentialMeta, t('op.credentialUnnamed'), t('op.credentialMachineLogin'))
                                 : undefined,
                             ]
                               .filter(Boolean)
@@ -3269,8 +3337,8 @@ export const KeysPage: React.FC = () => {
                   setAddCredential(null);
                   refreshAll();
                 }}
-                onConnected={() => {
-                  showNotice(t('op.webLoginDone'));
+                onConnected={(fill) => {
+                  announceFill(fill);
                   setAddCredential(null);
                   loadCatalog();
                   refreshAll();

@@ -4,7 +4,7 @@
  * Three fields, one card: master switch, mode (manual URL vs the built-in
  * Clash core), and the forward URL. Everything the core itself owns
  * (binary lifecycle, subscriptions, nodes, rules, connectivity checks) lives on
- * MihomoPage; the model-scoped include/exclude globs live on ProxyPatternsPage.
+ * ClashPage; the model-scoped include/exclude globs live on EgressPatternsPage.
  * Those two are pointed at by a single quiet index line at the foot of the card
  * — destinations, not steps, so they do not get button-weight chrome.
  * This page is deliberately the smallest of the three — it answers "is outbound
@@ -16,12 +16,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeftRight, ArrowRight, Save } from 'lucide-react';
-import { InfoTip } from '../components/InfoTip';
-import { Switch } from '../components/Switch';
-import { SegGroup } from '../components/SegGroup';
-import { api, type SystemProxyStatus } from '../lib/api';
-import { useI18n } from '../i18n/I18nContext';
-import { useToast } from '../components/ToastProvider';
+import { InfoTip } from '../../components/InfoTip';
+import { Switch } from '../../components/Switch';
+import { SegGroup } from '../../components/SegGroup';
+import { api, type SystemProxyStatus } from '../../lib/api';
+import { useI18n } from '../../i18n/I18nContext';
+import { useToast } from '../../components/ToastProvider';
 
 type ProxyMode = 'manual' | 'mihomo';
 
@@ -43,7 +43,7 @@ const fieldLabel: React.CSSProperties = {
   display: 'block',
 };
 
-export const ProxyPage: React.FC = () => {
+export const EgressPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [proxy, setProxy] = useState<ProxyShape | null>(null);
@@ -176,17 +176,17 @@ export const ProxyPage: React.FC = () => {
           >
             <span>{t('proxy.relatedPages')}</span>
             {mode === 'mihomo' && (
-              <Link to="/proxy-clash" className="link-quiet">
+              <Link to="/proxy/clash" className="link-quiet">
                 <span>{t('nav.proxyMihomo')}</span>
                 <ArrowRight size={12} />
               </Link>
             )}
-            <Link to="/proxy-patterns" className="link-quiet">
+            <Link to="/proxy/egress-patterns" className="link-quiet">
               <span>{t('nav.proxyPatterns')}</span>
               <ArrowRight size={12} />
             </Link>
             {sys?.owner === 'clash' && sys.state !== 'off' && (
-              <Link to="/proxy-system?target=clash" className="link-quiet">
+              <Link to="/proxy/system?target=clash" className="link-quiet">
                 <span>{t('proxy.sysProxyOwner', { port: sys.clash?.mixedPort ?? '' })}</span>
                 <ArrowRight size={12} />
               </Link>

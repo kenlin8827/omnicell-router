@@ -15,24 +15,24 @@ import { MemoryRouter } from 'react-router-dom';
  * feeds `warnings` straight through.
  */
 const getConfig = vi.fn();
-const resolveForwardProxyRules = vi.fn();
+const resolveIngressProxyRules = vi.fn();
 const getProxyCaMeta = vi.fn();
 const copyToClipboard = vi.fn();
 const getSystemProxy = vi.fn();
 const disableSystemProxy = vi.fn();
 
-vi.mock('../lib/api', () => ({
+vi.mock('../../lib/api', () => ({
   api: {
     getConfig: (...a: unknown[]) => getConfig(...a),
-    resolveForwardProxyRules: (...a: unknown[]) => resolveForwardProxyRules(...a),
-    getStatus: vi.fn(async () => ({ forwardProxy: { running: true } })),
+    resolveIngressProxyRules: (...a: unknown[]) => resolveIngressProxyRules(...a),
+    getStatus: vi.fn(async () => ({ ingressProxy: { running: true } })),
     getProxyCaMeta: (...a: unknown[]) => getProxyCaMeta(...a),
     getProxyCaTrust: vi.fn(async () => ({})),
     getSystemProxy: (...a: unknown[]) => getSystemProxy(...a),
     getProxyTimeline: vi.fn(async () => ({ events: [], total: 0 })),
     listGatewayModels: vi.fn(async () => []),
     saveConfig: vi.fn(async () => ({ status: 'ok' })),
-    tightenForwardProxyRules: vi.fn(async () => ({ status: 'ok', rules: [], intercept: 'claims', warnings: [] })),
+    tightenIngressProxyRules: vi.fn(async () => ({ status: 'ok', rules: [], intercept: 'claims', warnings: [] })),
     clearLiveTraffic: vi.fn(async () => ({})),
     deleteProxyHistory: vi.fn(async () => ({})),
     enableSystemProxy: vi.fn(async () => ({})),
@@ -40,14 +40,14 @@ vi.mock('../lib/api', () => ({
   },
 }));
 
-vi.mock('../lib/clipboard', () => ({
+vi.mock('../../lib/clipboard', () => ({
   copyToClipboard: (...a: unknown[]) => copyToClipboard(...a),
 }));
 
-import { ProxyAccessPage } from './ProxyAccessPage';
-import { I18nProvider } from '../i18n/I18nContext';
-import { ToastProvider } from '../components/ToastProvider';
-import { ConfirmProvider } from '../components/ConfirmProvider';
+import { IngressPage } from './IngressPage';
+import { I18nProvider } from '../../i18n/I18nContext';
+import { ToastProvider } from '../../components/ToastProvider';
+import { ConfirmProvider } from '../../components/ConfirmProvider';
 
 // jsdom ships no ResizeObserver; ScrollTable (the claims dialog) measures columns.
 if (!('ResizeObserver' in globalThis)) {
@@ -62,7 +62,7 @@ if (!('ResizeObserver' in globalThis)) {
 }
 
 const CONFIG = {
-  forwardProxy: {
+  ingressProxy: {
     enabled: true,
     port: 4556,
     host: '127.0.0.1',
@@ -77,7 +77,7 @@ const CONFIG = {
 const resolveWith = (warnings: { code: string; ruleIndex?: number; detail?: string }[], claimed: string[] = []) =>
   async () => ({
     status: 'ok',
-    rules: CONFIG.forwardProxy.rules,
+    rules: CONFIG.ingressProxy.rules,
     warnings,
     proxyEnabled: true,
     intercept: 'claims',
@@ -90,21 +90,21 @@ const renderPage = () =>
   // The page carries one router <Link> (the pointer to the Model Fallback
   // page), so it needs a router in the tree like every other console page.
   render(
-    <MemoryRouter initialEntries={['/proxy-access']}>
+    <MemoryRouter initialEntries={['/proxy/ingress']}>
       <I18nProvider>
         <ToastProvider>
           <ConfirmProvider>
-            <ProxyAccessPage />
+            <IngressPage />
           </ConfirmProvider>
         </ToastProvider>
       </I18nProvider>
     </MemoryRouter>,
   );
 
-describe('ProxyAccessPage — tighten is a one-shot migration entry', () => {
+describe('IngressPage — tighten is a one-shot migration entry', () => {
   beforeEach(() => {
     getConfig.mockReset().mockResolvedValue(CONFIG);
-    resolveForwardProxyRules.mockReset();
+    resolveIngressProxyRules.mockReset();
     // No CA meta: the wizard stays on its loading label, which is all these
     // tests need (they exercise the rule table, not the trust steps).
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
@@ -114,14 +114,14 @@ describe('ProxyAccessPage — tighten is a one-shot migration entry', () => {
   });
 
   it('draws the button while `catch-all-intercepts` is reported', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([{ code: 'catch-all-intercepts', ruleIndex: 0, detail: '*' }]));
+    resolveIngressProxyRules.mockImplementation(resolveWith([{ code: 'catch-all-intercepts', ruleIndex: 0, detail: '*' }]));
     renderPage();
 
     expect(await screen.findByRole('button', { name: /tighten to allowlist/i })).toBeTruthy();
   });
 
   it('does not draw it once the table is tight (no finding, no button)', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([], ['a.test']));
+    resolveIngressProxyRules.mockImplementation(resolveWith([], ['a.test']));
     renderPage();
 
     // Wait on a positive artifact of the resolver round-trip (the OTHER button,
@@ -132,26 +132,26 @@ describe('ProxyAccessPage — tighten is a one-shot migration entry', () => {
   });
 
   it('keeps the claimed-host list behind its own button, not an inline sentence', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([], ['api.ai.jetbrains.com.cn', 'api2.cursor.sh']));
+    resolveIngressProxyRules.mockImplementation(resolveWith([], ['api.ai.jetbrains.com.cn', 'api2.cursor.sh']));
     renderPage();
 
     expect(await screen.findByRole('button', { name: /2 host name\(s\) decrypted without a rule/i })).toBeTruthy();
   });
 
-  it('carries unrendered forwardProxy keys through a save instead of deleting them', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([], ['a.test']));
+  it('carries unrendered ingressProxy keys through a save instead of deleting them', async () => {
+    resolveIngressProxyRules.mockImplementation(resolveWith([], ['a.test']));
     renderPage();
 
-    await screen.findByRole('button', { name: /Save Forward Proxy/i });
-    fireEvent.click(screen.getByRole('button', { name: /Save Forward Proxy/i }));
+    await screen.findByRole('button', { name: /Save Ingress Proxy/i });
+    fireEvent.click(screen.getByRole('button', { name: /Save Ingress Proxy/i }));
 
-    const saveConfig = (await import('../lib/api')).api.saveConfig as unknown as {
-      mock: { calls: [{ forwardProxy: Record<string, unknown> }][] };
+    const saveConfig = (await import('../../lib/api')).api.saveConfig as unknown as {
+      mock: { calls: [{ ingressProxy: Record<string, unknown> }][] };
     };
     await waitFor(() => expect(saveConfig.mock.calls.length).toBeGreaterThan(0));
     const payload = saveConfig.mock.calls[0][0];
-    expect(payload.forwardProxy.accessLog).toEqual({ enabled: true, persist: false });
-    expect(payload.forwardProxy.rules).toEqual([{ match: '*', ingress: 'intercept', egress: 'proxy' }]);
+    expect(payload.ingressProxy.accessLog).toEqual({ enabled: true, persist: false });
+    expect(payload.ingressProxy.rules).toEqual([{ match: '*', ingress: 'intercept', egress: 'proxy' }]);
   });
 });
 
@@ -163,12 +163,12 @@ describe('ProxyAccessPage — tighten is a one-shot migration entry', () => {
  * install's real CA path interpolated (not the `<appData>` placeholder and
  * not the loading label).
  */
-describe('ProxyAccessPage — setup wizard commands are copyable', () => {
-  const CA_PATH = 'D:/ocr-home/forward-proxy/ca.pem';
+describe('IngressPage — setup wizard commands are copyable', () => {
+  const CA_PATH = 'D:/ocr-home/ingress-proxy/ca.pem';
 
   beforeEach(() => {
     getConfig.mockReset().mockResolvedValue(CONFIG);
-    resolveForwardProxyRules.mockReset();
+    resolveIngressProxyRules.mockReset();
     getProxyCaMeta.mockReset().mockResolvedValue({
       path: CA_PATH,
       fingerprintSha256: 'AA:BB:CC',
@@ -180,7 +180,7 @@ describe('ProxyAccessPage — setup wizard commands are copyable', () => {
   });
 
   it('puts the snippet and every OS trust command one click from the clipboard', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([]));
+    resolveIngressProxyRules.mockImplementation(resolveWith([]));
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
@@ -201,7 +201,7 @@ describe('ProxyAccessPage — setup wizard commands are copyable', () => {
   });
 
   it('keeps the shell and code trust routes on separate sub-tabs', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([]));
+    resolveIngressProxyRules.mockImplementation(resolveWith([]));
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
@@ -218,7 +218,7 @@ describe('ProxyAccessPage — setup wizard commands are copyable', () => {
   });
 
   it('decorates with shell prompts but never copies them into the payload', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([]));
+    resolveIngressProxyRules.mockImplementation(resolveWith([]));
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
@@ -254,7 +254,7 @@ describe('ProxyAccessPage — setup wizard commands are copyable', () => {
   });
 
   it('renders verify commands as OS-tagged rows and copies pure commands', async () => {
-    resolveForwardProxyRules.mockImplementation(resolveWith([]));
+    resolveIngressProxyRules.mockImplementation(resolveWith([]));
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
@@ -286,7 +286,7 @@ describe('ProxyAccessPage — setup wizard commands are copyable', () => {
 
   it('never offers to copy the loading placeholder', async () => {
     getProxyCaMeta.mockReset().mockResolvedValue(undefined); // meta never arrives → step stays on Loading…
-    resolveForwardProxyRules.mockImplementation(resolveWith([]));
+    resolveIngressProxyRules.mockImplementation(resolveWith([]));
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
@@ -299,10 +299,10 @@ describe('ProxyAccessPage — setup wizard commands are copyable', () => {
   });
 });
 
-describe('ProxyAccessPage — OS proxy recovery survives a disabled forward proxy', () => {
+describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', () => {
   beforeEach(() => {
-    getConfig.mockReset().mockResolvedValue({ forwardProxy: { ...CONFIG.forwardProxy, enabled: false } });
-    resolveForwardProxyRules.mockReset().mockImplementation(resolveWith([]));
+    getConfig.mockReset().mockResolvedValue({ ingressProxy: { ...CONFIG.ingressProxy, enabled: false } });
+    resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getSystemProxy.mockReset().mockResolvedValue({ state: 'on', proxyEnabled: false, supported: true, caPath: '' });
     disableSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false, supported: true, caPath: '' });

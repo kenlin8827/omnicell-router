@@ -18,10 +18,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { MonitorCog, Undo2, ArrowRight } from 'lucide-react';
-import { api, type SystemProxyStatus } from '../lib/api';
-import { useI18n } from '../i18n/I18nContext';
-import { useToast } from '../components/ToastProvider';
-import { FONT_MONO } from '../lib/fonts';
+import { api, type SystemProxyStatus } from '../../lib/api';
+import { useI18n } from '../../i18n/I18nContext';
+import { useToast } from '../../components/ToastProvider';
+import { FONT_MONO } from '../../lib/fonts';
 
 type Target = 'forward' | 'clash';
 
@@ -33,7 +33,7 @@ const STATE_KEYS: Record<SystemProxyStatus['state'], string> = {
   unsupported: 'proxyLog.sysStateUnsupported',
 };
 
-export const SystemProxyPage: React.FC = () => {
+export const SystemPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [params] = useSearchParams();
@@ -121,7 +121,7 @@ export const SystemProxyPage: React.FC = () => {
       bypass: sys.override,
       gateOk: sys.forward?.enabled === true,
       gateHint: t('proxyLog.sysForwardOff'),
-      link: '/proxy-access',
+      link: '/proxy/ingress',
       linkLabel: t('nav.proxyAccess'),
     },
     {
@@ -132,7 +132,7 @@ export const SystemProxyPage: React.FC = () => {
       bypass: sys.clash?.override,
       gateOk: sys.clash?.running === true,
       gateHint: t('proxyLog.sysClashNeedCore'),
-      link: '/proxy-clash',
+      link: '/proxy/clash',
       linkLabel: t('nav.proxyMihomo'),
     },
   ];
