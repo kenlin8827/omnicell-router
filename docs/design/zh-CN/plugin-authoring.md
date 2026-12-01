@@ -223,7 +223,7 @@ omnicell-router-plugins/qoder-cli-models   恰好一个
 
 没有令牌的源只扫描**公开**仓库；只有当它指向私有仓库时才需要 fine-grained PAT。
 
-扫描写出一份索引到 `<ocrHome>/plugins/source-index.json`——绝不写进受版本管理的 `plugins/registry.ts`。市场把两者一起显示：来自受版本管理注册表的卡片标记为 **官方**，扫描来的卡片则标注**发现它的那个源**。
+扫描写出一份索引到 `<ocrHome>/plugins/source-index.json`——绝不写进受版本管理的 `plugins/registry.json`。市场把两者一起显示：来自受版本管理注册表的卡片标记为 **官方**，扫描来的卡片则标注**发现它的那个源**。
 
 使用前需要知道的：
 
@@ -240,27 +240,32 @@ omnicell-router-plugins/qoder-cli-models   恰好一个
 注册表是 OCR 检出里一个受版本管理的文件：
 
 ```
-plugins/registry.ts
+plugins/registry.json
 ```
 
-它是**数据**，用 JSON5 解析（注释、单引号、尾逗号都可以），绝不 import。裸 `owner/repo` 字符串是 `{ repo, method: 'release' }` 的简写：
+它是**数据**，用 JSON5 解析（注释、单引号、尾逗号都可以），绝不 import——这也是它用 `.json` 的原因，尽管数组仍可写成 `export const plugins = […]`（该形式依然被读取，旧文件继续可用）。裸 `owner/repo` 字符串是 `{ repo, method: 'release' }` 的简写：
 
-```ts
-export const plugins = [
-  // 简写：安装你的 release 发布的 zip
-  'acme/acme-models',
+```json5
+{
+  // `//` 注释头没问题：这是 JSON5，不是 JSON。
+  plugins: [
+    // 简写：安装你的 release 发布的 zip
+    'acme/acme-models',
 
-  // 写法相同，但完整列出
-  {
-    repo: 'acme/acme-models',
-    method: 'release',
-  },
-];
+    // 写法相同，但完整列出
+    {
+      repo: 'acme/acme-models',
+      method: 'release',
+    },
+  ],
+}
 ```
+
+**打包安装没有检出**，所以读不到 `plugins/registry.json`。那里的列表来自 `<ocrHome>/plugins/registry.json`——那是网关通过拉取本仓库自己的 `plugins/registry.json` 保持最新的**快照**，控制台的插件市场页会显示这个 URL 以及一个 **自动同步** 开关。URL 是常量而不是设置：拉回的文档会被直接写进注册表层，因此一个可编辑的字段就等于「把任意插件列表塞给网关」的通道。运维方能做的是关掉拉取，此时磁盘上已有的 `registry.json`（手写的或此前拉取来的）继续生效。因此精选列表无需随包发布——它就是本仓库自己的注册表。
 
 完整的条目形状：
 
-```ts
+```json5
 {
   repo: 'owner/repo',        // 必填
   method: 'release',         // 'release'（默认）| 'code'
@@ -287,7 +292,7 @@ export const plugins = [
 
    应当返回 base64 的 `content` 字段。若这里 404，市场只会显示「no plugin.json」，其余都不必再谈。
 
-4. **向本仓库的 `plugins/registry.ts` 提交 pull request** 添加你的条目，包含：
+4. **向本仓库的 `plugins/registry.json` 提交 pull request** 添加你的条目，包含：
    - 仓库 URL；
    - 选定的 `method`（以及 `ref`/`subdir`，若有）；
    - 一行说明插件做什么、占据哪条轴。

@@ -461,6 +461,29 @@ export const CREDENTIAL_WEIGHT_MAX = 100;
  *  413 check both read this so they can never desync. */
 export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 
+/** Cap on the OFFICIAL plugin registry document (ADR-0037 §12). A registry is a
+ *  list of `owner/repo` strings plus comments — kilobytes in practice — so the
+ *  cap is generous enough for a heavily commented list and small enough that a
+ *  broken upstream cannot stream unbounded bytes into the OCR home. */
+export const PLUGIN_REGISTRY_MAX_BYTES = 1024 * 1024;
+
+/**
+ * How long a completed registry sync's answer is reused before the next read
+ * re-fetches it (ADR-0037 §12).
+ *
+ * SIX HOURS, not the card cache's thirty minutes: a registry lists WHICH
+ * repositories exist, which moves over weeks, while what those repositories
+ * currently publish moves over days. A shorter window would spend the gateway's
+ * GitHub budget re-learning an unchanged list; the console's Refresh forces a
+ * pull at any moment, and the background tick re-reads on its own interval, so
+ * nothing is silently old.
+ */
+export const DEFAULT_REGISTRY_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** The retry window after a FAILED pull — an offline box must not re-dial on
+ *  every console read, yet must recover faster than six hours. */
+export const REGISTRY_SYNC_RETRY_MS = 15 * 60 * 1000;
+
 /**
  * Follow-catalog auto-resync debounce (event-driven, not a poll).
  * Key-policy edits coalesce quickly; pool rebuilds (catalog auto-pull storms)

@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   BadgeCheck,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
   Github,
@@ -16,7 +18,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
-import { opencodeApi, type PluginMarketEgress, type PluginMarketRow, type PluginMarketSnapshot } from '../lib/api';
+import { opencodeApi, type PluginMarketEgress, type PluginMarketRegistrySync, type PluginMarketRow, type PluginMarketSnapshot } from '../lib/api';
 import { openExternal } from '../lib/openExternal';
 import { pickLocaleText } from '../lib/plugin-config';
 import { formatTimestamp } from '../lib/format';
@@ -33,7 +35,7 @@ import { useToast } from '../components/ToastProvider';
 /**
  * /plugins/market — the plugin MARKETPLACE (ADR-0037).
  *
- * A registry (`plugins/registry.ts`) names GitHub repositories; the backend
+ * A registry (`plugins/registry.json`) names GitHub repositories; the backend
  * reads each one's `plugin.json` and logo, caches them under the plugins root,
  * and this page renders one card per repository. Install downloads the package
  * the repository publishes and lands it through the SAME pipeline an upload
@@ -371,6 +373,74 @@ export function PluginsMarketPage(): React.ReactElement {
   /** Show ONLY the scanned (non-official) cards — useful once the merged list
    *  is long and the operator wants just what their sources found. */
   const [onlySource, setOnlySource] = useState(false);
+  /** The OFFICIAL registry pull (ADR-0037 §12). The URL is a backend constant,
+   *  so this is a read-only display plus one switch; the "synced …" line and a
+   *  failure note paint from ONE settings read, which is also where the URL
+   *  comes from. */
+  const [officialRegistryUrl, setOfficialRegistryUrl] = useState('');
+  /** Whether the official-registry panel is expanded. COLLAPSED by default: the
+   *  cards are what the page is for, and this block says something the operator
+   *  configures once. Collapsing NEVER hides a failure — the closed header still
+   *  carries the URL, the last sync AND a failure badge — which is also why the
+   *  body is gated on the toggle ALONE (an earlier `open || lastError` gate made
+   *  a failed sync permanent, so the panel could not be collapsed at all). */
+  const [registryPanelOpen, setRegistryPanelOpen] = useState(false);
+  /** Whether the official pull is on. The operator's ONLY lever over the sync. */
+  const [registrySyncEnabled, setRegistrySyncEnabled] = useState(true);
+  const [registrySaving, setRegistrySaving] = useState(false);
+  const [registrySync, setRegistrySync] = useState<PluginMarketRegistrySync | null>(null);
+  const [registryFile, setRegistryFile] = useState<string | undefined>(undefined);
+
+  const loadRegistrySettings = useCallback(async (): Promise<void> => {
+    try {
+      const settings = await opencodeApi.getPluginMarketSettings();
+      setOfficialRegistryUrl(settings.officialRegistryUrl ?? '');
+      setRegistrySyncEnabled(settings.registrySyncEnabled !== false);
+      setRegistrySync(settings.registrySync ?? null);
+      setRegistryFile(settings.registryFile);
+    } catch {
+      // The egress switch and the sources drawer carry their own reads; a failed
+      // setting read must not blank the grid.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRegistrySettings();
+  }, [loadRegistrySettings]);
+
+  /** Flip the pull. Turning it ON makes the BACKEND pull once immediately, so a
+   *  successful PUT already answers "is the list there" — the panel then re-reads
+   *  the market so the cards land without a second click. */
+  const setRegistrySyncOn = async (next: boolean): Promise<void> => {
+    if (next === registrySyncEnabled) return;
+    const previous = registrySyncEnabled;
+    setRegistrySyncEnabled(next);
+    setRegistrySaving(true);
+    try {
+      const saved = await opencodeApi.putPluginMarketSettings({ registrySync: next });
+      setOfficialRegistryUrl(saved.officialRegistryUrl ?? '');
+      setRegistrySyncEnabled(saved.registrySyncEnabled !== false);
+      setRegistrySync(saved.registrySync ?? null);
+      setRegistryFile(saved.registryFile);
+      if (next) {
+        if (saved.registrySync?.lastError) {
+          toast.warning(`${t('pluginMarket.registrySyncFailed')}: ${saved.registrySync.lastError}`);
+        } else {
+          toast.success(t('pluginMarket.registrySynced'));
+        }
+        // The PUT already pulled the registry, so this is a PLAIN re-read: the
+        // rows answer from the backend's row cache over the file that just
+        // landed. `refresh: true` would force a SECOND registry fetch and a full
+        // re-read of every card for an answer this write already caused.
+        await market.refresh();
+      }
+    } catch (err) {
+      setRegistrySyncEnabled(previous);
+      toast.error(`${t('pluginMarket.registrySaveFail')}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRegistrySaving(false);
+    }
+  };
 
   /** The backend owns the egress setting; the snapshot is the ONE read that
    *  carries it, so the switch follows the data instead of a second request. */
@@ -579,6 +649,105 @@ export function PluginsMarketPage(): React.ReactElement {
         </div>
         </div>
       <p style={{ margin: '0 0 10px', ...SUBTLE }}>{t('pluginMarket.desc')}</p>
+
+      {/*
+        The OFFICIAL registry pull (ADR-0037 §12). It sits with the "Registry: …"
+        line because it describes the SAME subject — where the list comes from.
+        The body is a PANEL, not a form: the URL is a constant, so there is
+        nothing to type. COLLAPSED by default — the grid below is what the page
+        is for — and the closed header still shows the URL, the last sync and a
+        failure badge, so folding never hides a broken sync. The body is gated on
+        the toggle ALONE: an earlier `open || lastError` gate made a failed sync
+        permanent, so the panel could not be collapsed at all.
+      */}
+      <div
+        className="sub-card"
+        style={{ margin: '0 0 14px', padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+      >
+        <button
+          type="button"
+          aria-expanded={registryPanelOpen}
+          onClick={() => setRegistryPanelOpen((open) => !open)}
+          title={t(registryPanelOpen ? 'pluginMarket.registryPanelCollapse' : 'pluginMarket.registryPanelExpand')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            width: '100%',
+            padding: '10px 12px',
+            background: 'none',
+            border: 'none',
+            borderRadius: 9,
+            cursor: 'pointer',
+            textAlign: 'left',
+            color: 'inherit',
+          }}
+        >
+          {registryPanelOpen ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+          <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', flexShrink: 0 }}>
+            {t('pluginMarket.registryUrlTitle')}
+          </span>
+          {/* The two things worth reading without expanding: where the list is
+              pulled from, and how fresh the local snapshot is. */}
+          <code
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontFamily: FONT_MONO,
+              fontSize: 'var(--text-xs)',
+              color: 'var(--text-dim)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={officialRegistryUrl}
+          >
+            {officialRegistryUrl || '—'}
+          </code>
+          {registrySync?.lastError ? (
+            <span className="badge" title={registrySync.lastError} style={{ color: 'var(--accent-amber)', flexShrink: 0 }}>
+              <TriangleAlert size={10} aria-hidden />
+              {t('pluginMarket.registrySyncFailed')}
+            </span>
+          ) : registrySync?.syncedAt ? (
+            <span className="badge badge-info" title={registryFile ?? registrySync.file} style={{ flexShrink: 0 }}>
+              {t('pluginMarket.registrySyncedAt', { time: formatTimestamp(Date.parse(registrySync.syncedAt)) })}
+            </span>
+          ) : null}
+        </button>
+
+        {registryPanelOpen ? (
+          <div style={{ padding: '0 12px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ ...SUBTLE }}>{t('pluginMarket.registryUrlDesc')}</div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <SegGroup
+                value={registrySyncEnabled ? 'on' : 'off'}
+                onChange={(v) => void setRegistrySyncOn(v === 'on')}
+                size="sm"
+                options={[
+                  { value: 'on', label: t('pluginMarket.registrySyncOn'), title: t('pluginMarket.registrySyncOnHint') },
+                  { value: 'off', label: t('pluginMarket.registrySyncOff'), title: t('pluginMarket.registrySyncOffHint') },
+                ]}
+              />
+              {registrySaving ? (
+                <RefreshCw size={13} aria-hidden style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+              ) : null}
+            </div>
+            {registrySync?.lastError ? (
+              <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+                <TriangleAlert size={11} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  {t('pluginMarket.registrySyncFailed')}: {registrySync.lastError}
+                  {registrySync.lastErrorAt
+                    ? ` · ${t('pluginMarket.registrySyncedAt', { time: formatTimestamp(Date.parse(registrySync.lastErrorAt)) })}`
+                    : ''}
+                </span>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
       {registry ? (
         <p style={{ margin: '0 0 14px', ...SUBTLE, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)' }}>
           {t('pluginMarket.registryFrom', {

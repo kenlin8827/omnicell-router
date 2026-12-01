@@ -371,7 +371,7 @@ If you are writing a plugin, or want your own repository listed in the market:
 ([中文](docs/design/zh-CN/plugin-authoring.md))
 
 That guide covers the manifest contract, the packaged-entry rules, the two
-acquisition methods (`release` / `code`), and how to propose a `plugins/registry.ts`
+acquisition methods (`release` / `code`), and how to propose a `plugins/registry.json`
 entry.
 
 ---

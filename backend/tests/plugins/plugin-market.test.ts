@@ -22,6 +22,8 @@ import {
   describeMarketSources,
   readMarketSettings,
   registryCandidates,
+  OFFICIAL_REGISTRY_URL,
+  syncRemoteRegistry,
   writeMarketSettings,
 } from '../../src/plugins/market.js';
 import { loadInstalledPlugins, pluginsRoot } from '../../src/plugins/host.js';
@@ -194,13 +196,36 @@ export const plugins = [
   it('resolves the registry path from OCR_HOME before the checkout', () => {
     const candidates = registryCandidates();
     expect(candidates[0]).toBe(path.join(pluginsRoot(), 'registry.json'));
-    // The checkout fallback is last and names the tracked registry file.
-    expect(candidates.some((p) => p.endsWith(path.join('plugins', 'registry.ts')))).toBe(true);
+    // The checkout fallback is last and carries the SAME file name: the tracked
+    // registry, the OCR-home snapshot and the remote document are one format.
+    expect(candidates.at(-1)?.endsWith(path.join('plugins', 'registry.json'))).toBe(true);
+    expect(candidates.every((p) => p.endsWith('registry.json'))).toBe(true);
+  });
+
+  it('parses a registry whose first line is a comment (the shipped .json shape)', () => {
+    // `plugins/registry.json` opens with a `//` header. Deciding "is this a
+    // whole JSON document?" on the RAW text would miss it and report
+    // "no `plugins` array found" for a perfectly valid file.
+    expect(parseRegistryText('{\n  // header\n  plugins: ["acme/widgets"],\n}')).toEqual(['acme/widgets']);
+    expect(parseRegistryText('// header\n{ "plugins": ["acme/widgets"] }')).toEqual(['acme/widgets']);
+    // The TS-module shape is still read, so an old operator file keeps working.
+    expect(parseRegistryText('export const plugins = ["acme/widgets"];')).toEqual(['acme/widgets']);
+  });
+
+  it('lists ONLY reachable paths, naming the OCR home file exactly once', () => {
+    // A packaged sidecar (`bun build --compile`) has no checkout, so the
+    // repo-relative walk would land on the virtual embedded FS and offer two
+    // paths that cannot exist. The list is what the console shows an operator,
+    // so it must name only files something can actually read.
+    const candidates = registryCandidates({ packaged: true });
+    expect(candidates).toEqual([path.join(pluginsRoot(), 'registry.json')]);
+    // No `B:\~BUN\…` / `/$bunfs/…` spelling ever reaches the operator.
+    expect(candidates.some((p) => p.includes('~BUN') || p.includes('$bunfs'))).toBe(false);
   });
 
   it('MALFORMED registry is an error, not a silent fall-through to the next tier', async () => {
     writeRegistry('{ this is not json5 ');
-    const snapshot = await loadMarket({ refresh: true });
+    const snapshot = await loadMarket({ refresh: true, fetchImpl: marketFetch() } as never);
     expect(snapshot.problem?.code).toBe('malformed-registry');
     // It names the file it tried, so the operator does not go hunting.
     expect(snapshot.problem?.tried[0]).toBe(path.join(pluginsRoot(), 'registry.json'));
@@ -209,7 +234,7 @@ export const plugins = [
 
   it('an empty registry answers empty-registry, not "no registry"', async () => {
     writeRegistry('export const plugins = [];');
-    const snapshot = await loadMarket({ refresh: true });
+    const snapshot = await loadMarket({ refresh: true, fetchImpl: marketFetch() } as never);
     expect(snapshot.problem?.code).toBe('empty-registry');
   });
 });
@@ -479,14 +504,14 @@ describe('the market route setting', () => {
     // No file yet: reading GitHub directly is the default, because a market read
     // is console traffic and must not borrow the model-scoped provider split.
     // No sources either — the scan is a thing the operator OPTS INTO.
-    expect(readMarketSettings()).toEqual({ egress: 'direct', sources: [] });
+    expect(readMarketSettings()).toEqual({ egress: 'direct', sources: [], registrySync: true });
     expect(writeMarketSettings({ egress: 'proxy' })).toMatchObject({ egress: 'proxy', sources: [] });
     expect(readMarketSettings()).toMatchObject({ egress: 'proxy' });
     // A value the file does not understand degrades to the default.
     expect(writeMarketSettings({ egress: 'nonsense' })).toMatchObject({ egress: 'direct' });
     // A corrupt file must not brick the market page.
     fs.writeFileSync(marketSettingsPath(), '{ not json', 'utf8');
-    expect(readMarketSettings()).toEqual({ egress: 'direct', sources: [] });
+    expect(readMarketSettings()).toEqual({ egress: 'direct', sources: [], registrySync: true });
   });
 
   it('keeps sources when only the route changes, and adds/removes one source at a time', () => {
@@ -583,3 +608,177 @@ describe('the market route setting', () => {
     expect(snapshot.rows).toEqual([]);
   });
 });
+
+describe('official registry sync', () => {
+  const REMOTE = `{ plugins: ['acme/remote-models'] }`;
+  // The pull always targets this constant; the tests assert the SHAPE of the
+  // fetched document rather than pinning a URL nobody may change.
+  const URL_UNDER_TEST = OFFICIAL_REGISTRY_URL;
+
+  /** A fetch that answers ONE registry URL and nothing else. */
+  function registryFetch(body: string, init: { status?: number; etag?: string } = {}): typeof fetch {
+    return (async () =>
+      new Response(body, {
+        status: init.status ?? 200,
+        headers: init.etag ? { etag: init.etag } : {},
+      })) as unknown as typeof fetch;
+  }
+
+  it('pins the official list to THIS repository, as a constant rather than a setting', () => {
+    // The URL is not operator-editable: the pulled document is written into the
+    // registry tier, so a free-form field would be a way to hand this gateway an
+    // arbitrary plugin list.
+    expect(OFFICIAL_REGISTRY_URL).toBe(
+      'https://raw.githubusercontent.com/kenlin8827/omnicell-router/main/plugins/registry.json'
+    );
+    // A stored `registryUrl` from an earlier revision is IGNORED on read — it
+    // must not keep steering the pull after the URL became a constant.
+    fs.mkdirSync(pluginsRoot(), { recursive: true });
+    fs.writeFileSync(
+      marketSettingsPath(),
+      JSON.stringify({ egress: 'direct', sources: [], registryUrl: 'https://evil.example/registry.json' }),
+      'utf8'
+    );
+    const settings = readMarketSettings();
+    expect(settings).not.toHaveProperty('registryUrl');
+    expect(settings.registrySync).toBe(true);
+  });
+
+  it('OVERWRITES <pluginsRoot>/registry.json on a successful pull', async () => {
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    const state = await syncRemoteRegistry({ force: true, fetchImpl: registryFetch(REMOTE) } as never);
+    expect(state.lastError).toBeUndefined();
+    expect(state.syncedAt).toBeTruthy();
+    const onDisk = fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8');
+    expect(onDisk).toBe(REMOTE);
+    // …and the market reads it as its own curation.
+    const snapshot = await loadMarket({ fetchImpl: marketFetch() } as never);
+    expect(snapshot.registry?.origin).toBe('home');
+    expect(snapshot.rows.map((row) => row.repo)).toEqual(['acme/remote-models']);
+    // The read path reports WHICH url fed it, for the console.
+    expect(snapshot.registrySync?.url).toBe(URL_UNDER_TEST);
+  });
+
+  it('SWALLOWS a failed pull: the existing file keeps serving, the reason is recorded', async () => {
+    // The operator's file is already there.
+    writeRegistry(`{ plugins: ['${REPO}'] }`);
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    const state = await syncRemoteRegistry({
+      force: true,
+      fetchImpl: registryFetch('upstream exploded', { status: 500 }),
+    } as never);
+    expect(state.lastError).toContain('HTTP 500');
+    // The file is untouched — a failed pull is not a market failure.
+    expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toContain(REPO);
+    const snapshot = await loadMarket({ fetchImpl: marketFetch() } as never);
+    expect(snapshot.problem).toBeUndefined();
+    expect(snapshot.rows[0]!.id).toBe('widget-models');
+    expect(snapshot.registrySync?.lastError).toContain('HTTP 500');
+  });
+
+  it('does NOT make a market read wait for a failing pull once a snapshot exists', async () => {
+    // A local snapshot is the whole point of SWR: a gateway that cannot reach
+    // GitHub must not pay the fetch timeout on every market visit.
+    writeRegistry(`{ plugins: ['${REPO}'] }`);
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    let sawRegistryFetch = false;
+    // A GATE, not a bare delay: the in-flight pull is module-global, so leaving
+    // one open would be handed to the NEXT test's bootstrap pull and silently
+    // make it a no-op. Releasing it here keeps the suite honest and fast.
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const table = marketFetch();
+    const slowRegistry = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === OFFICIAL_REGISTRY_URL) {
+        sawRegistryFetch = true;
+        await gate;
+        return new Response('late', { status: 500 });
+      }
+      return table(input as never, init as never);
+    }) as unknown as typeof fetch;
+    const startedAt = Date.now();
+    const snapshot = await loadMarket({ fetchImpl: slowRegistry } as never);
+    const elapsed = Date.now() - startedAt;
+    // The read answered from the file it had, and the pull went out BEHIND it.
+    expect(elapsed).toBeLessThan(1_000);
+    expect(snapshot.rows[0]!.id).toBe('widget-models');
+    expect(sawRegistryFetch).toBe(true);
+    release();
+    // Let the background pull settle so the in-flight guard is clear.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
+  it('AWAITS the pull when there is no local snapshot yet (first install)', async () => {
+    // Nothing on disk: the read would say `no-registry`, so the bootstrap pull
+    // is the only thing that can make the page useful and must be waited on.
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    expect(fs.existsSync(path.join(pluginsRoot(), 'registry.json'))).toBe(false);
+    // Answers the registry document ONLY at the pull's URL; a row's own reads
+    // are stubbed by the market fetch.
+    const table = marketFetch();
+    const both = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === OFFICIAL_REGISTRY_URL) return new Response(REMOTE);
+      return table(input as never, init as never);
+    }) as unknown as typeof fetch;
+    const snapshot = await loadMarket({ fetchImpl: both } as never);
+    expect(snapshot.problem).toBeUndefined();
+    expect(snapshot.rows.map((row) => row.repo)).toEqual(['acme/remote-models']);
+    expect(fs.existsSync(path.join(pluginsRoot(), 'registry.json'))).toBe(true);
+  });
+
+  it('REFUSES a document that parses but declares nothing, so a truncated answer cannot wipe the list', async () => {
+    writeRegistry(`{ plugins: ['${REPO}'] }`);
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    const state = await syncRemoteRegistry({ force: true, fetchImpl: registryFetch('{"plugins":[]}') } as never);
+    expect(state.lastError).toContain('no usable plugin entry');
+    expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toContain(REPO);
+  });
+
+  it('revalidates with If-None-Match and keeps the file on a 304', async () => {
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    await syncRemoteRegistry({ force: true, fetchImpl: registryFetch(REMOTE, { etag: 'W/"v1"' }) } as never);
+    const before = fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8');
+
+    let sawConditional = false;
+    const notModified = (async (_url: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      sawConditional = headers['If-None-Match'] === 'W/"v1"';
+      return new Response(null, { status: 304 });
+    }) as unknown as typeof fetch;
+    const state = await syncRemoteRegistry({ force: true, fetchImpl: notModified } as never);
+    expect(sawConditional).toBe(true);
+    expect(state.lastError).toBeUndefined();
+    // A 304 means "your copy is current" — the file must not be rewritten empty.
+    expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toBe(before);
+  });
+
+  it('does nothing at all when the operator opted OUT', async () => {
+    writeRegistry(`{ plugins: ['${REPO}'] }`);
+    writeMarketSettings({ egress: 'direct', registrySync: false });
+    const before = fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8');
+    let calls = 0;
+    const spy = (async () => {
+      calls += 1;
+      return new Response(REMOTE);
+    }) as unknown as typeof fetch;
+    const state = await syncRemoteRegistry({ force: true, fetchImpl: spy } as never);
+    expect(calls).toBe(0);
+    expect(state.syncedAt).toBeUndefined();
+    expect(state.lastError).toBeUndefined();
+    // The hand-curated file is never touched.
+    expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toBe(before);
+
+    // A forced market read re-reads ONE row (plugin.json + repository metadata =
+    // 2 calls) and must spend no third call on the registry document.
+    const snapshot = await loadMarket({ refresh: true, fetchImpl: spy } as never);
+    expect(calls).toBe(2);
+    expect(snapshot.registrySync).toBeUndefined();
+    expect(snapshot.rows[0]!.repo).toBe(REPO);
+    expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toBe(before);
+  });
+});
+

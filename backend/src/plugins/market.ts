@@ -3,7 +3,9 @@ import path from 'node:path';
 import JSON5 from 'json5';
 
 import { safeWriteJson } from '../cli/clients/base.js';
+import { compiledSnapshotExe } from '../cli/paths.js';
 import { githubHeaders } from '../harness/common/github.js';
+import { DEFAULT_REGISTRY_SYNC_INTERVAL_MS, PLUGIN_REGISTRY_MAX_BYTES, REGISTRY_SYNC_RETRY_MS } from '../config/defaults.js';
 import {
   sourceEntriesOf,
   readSourceIndex,
@@ -64,7 +66,7 @@ const DEFAULT_INSTALL_METHOD: PluginInstallMethod = 'release';
 
 /**
  * One registry entry. A bare string is the shorthand for `{ repo }` — the
- * spelling the operator writes in `plugins/registry.ts`.
+ * spelling the operator writes in `registry.json`.
  */
 export type PluginRegistryEntry =
   | string
@@ -185,8 +187,8 @@ export function normalizeEntry(raw: PluginRegistryEntry): NormalizedRegistryEntr
 
 /**
  * Strip `//` and block comments OUTSIDE string literals. A registry written as
- * a TS module carries prose above the array (and often inline notes beside an
- * entry); searching the raw text for `plugins = [` would happily start on a
+ * a JSON5 document carries prose above the array (and often inline notes beside
+ * an entry); searching the raw text for `plugins = [` would happily start on a
  * sentence that mentions a bracket. JSON5 tolerates comments, so this pass is
  * only about making the SEARCH honest — the parsed text keeps them.
  */
@@ -255,28 +257,32 @@ function arrayLiteralAt(text: string, start: number): string | undefined {
 /**
  * Extract the `plugins` array out of a registry document.
  *
- * The registry is authored as a TS module (`plugins/registry.ts`) because that
- * is what an operator edits beside the plugin sources, but it is READ as data:
- * the backend never imports a file outside its own `rootDir` (that would break
- * `tsc -p backend`), and a packaged host has no such tree to import. JSON5 does
- * the parsing — comments, single quotes and trailing commas are what makes the
- * file pleasant to hand-edit, and JSON (the operator's `<ocrHome>` override) is
- * a subset of it.
+ * The registry is `registry.json` — in the checkout, in `<ocrHome>/plugins/`,
+ * and at whatever URL a remote pull reads — and it is DATA, never imported: the
+ * backend never reaches outside its own `rootDir`, and a packaged host has no
+ * checkout to load from. JSON5 does the parsing, so comments, single quotes and
+ * trailing commas are still fine; plain JSON is a subset of it.
  *
  * Three shapes are accepted, in order: a JSON object carrying `plugins`, an
  * assigned array (`export const plugins = [ … ]`, or `export default [ … ]`),
  * and a bare array. The ASSIGNMENT match is anchored to the start of a line so
  * a sentence in the header comment can never be mistaken for it.
+ *
+ * The OBJECT branch parses the raw text, not the trimmed raw text: a `.json`
+ * file whose first line is a `//` header comment must still be recognized as a
+ * document, and stripping comments before this decision is what makes that
+ * work (`whole.startsWith('{')` on the raw text silently sent it down the TS
+ * path and threw "no `plugins` array found").
  */
 export function parseRegistryText(text: string): PluginRegistryEntry[] {
-  const whole = text.trim();
-  if (!whole) return [];
-  // A JSON document is the whole thing; a TS module carries the array inside it.
+  if (!text.trim()) return [];
+  const code = stripComments(text);
+  const whole = code.trim();
+  // A JSON document is the whole thing; the two array shapes need a search.
   if (whole.startsWith('{')) {
     const parsed = JSON5.parse(whole) as { plugins?: unknown };
     return Array.isArray(parsed.plugins) ? (parsed.plugins as PluginRegistryEntry[]) : [];
   }
-  const code = stripComments(text);
   const assigned = /^[ \t]*(?:export\s+(?:const|let|var)\s+)?(plugins|default)\s*(?::[^=[]*)?=\s*\[/m.exec(code);
   if (assigned) {
     const literal = arrayLiteralAt(code, assigned.index + assigned[0].length - 1);
@@ -295,17 +301,30 @@ export function parseRegistryText(text: string): PluginRegistryEntry[] {
   throw new Error('no `plugins` array found');
 }
 
-/** The registry file candidates, most specific first. */
-export function registryCandidates(): string[] {
+/** The registry file candidates, most specific first.
+ *
+ *  The checkout tier is REPO-relative: this module sits at
+ *  `<root>/backend/{src|dist}/plugins/`, so three levels up is the tree the
+ *  registry is authored in. Inside a `bun build --compile` snapshot that walk
+ *  lands on the virtual embedded FS (`B:\~BUN\root\…` on Windows) and names
+ *  paths that cannot exist — two dead entries in the "tried" list that only
+ *  teach the operator to hunt on a drive they do not own. A packaged host has
+ *  no checkout by definition (ADR-0032: no release ships one), so the tier is
+ *  omitted there and the list names exactly what was reachable.
+ *
+ *  Every candidate is named `registry.json`: the checkout file, the OCR-home
+ *  snapshot a remote pull writes, and the remote document itself are ONE format,
+ *  so there is no second spelling for an operator to guess at. */
+export function registryCandidates(opts: { packaged?: boolean } = {}): string[] {
   const override = process.env.OCR_PLUGIN_REGISTRY?.trim();
   const list: string[] = [];
   if (override) list.push(path.resolve(override));
-  list.push(path.join(pluginsRoot(), 'registry.json'));
-  // Repo/package-relative: this module sits at `<root>/backend/{src|dist}/plugins/`,
-  // so three levels up is the tree the registry is authored in.
-  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-  list.push(path.resolve(here, '../../../plugins/registry.ts'));
-  list.push(path.resolve(here, '../../../plugins/registry.json'));
+  list.push(registryFilePath());
+  const packaged = opts.packaged ?? compiledSnapshotExe();
+  if (!packaged) {
+    const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+    list.push(path.resolve(here, '../../../plugins/registry.json'));
+  }
   return list;
 }
 
@@ -355,7 +374,7 @@ function readRegistry():
     problem: {
       code: 'no-registry',
       message:
-        'no plugin registry found — create plugins/registry.ts in the OmniCellRouter checkout, or <ocrHome>/plugins/registry.json, or point OCR_PLUGIN_REGISTRY at one',
+        'no plugin registry found — create plugins/registry.json in the OmniCellRouter checkout, or <ocrHome>/plugins/registry.json, or point OCR_PLUGIN_REGISTRY at one',
       tried,
     },
   };
@@ -524,10 +543,30 @@ export interface MarketSettings {
    * granted exactly one plugin org.
    */
   sources: MarketSource[];
+  /**
+   * Whether the gateway pulls the OFFICIAL registry (ADR-0037 §12). Default
+   * `true`; `false` is the operator's opt-out.
+   *
+   * The URL is NOT configurable and lives in this module, not in the settings
+   * file: the pulled document is written straight into
+   * `<pluginsRoot>/registry.json`, which the market then reads as its own
+   * curation, so a writable URL would turn a settings field into a way to hand
+   * this gateway an arbitrary plugin list. What the operator CAN say is whether
+   * this traffic happens at all — a gateway must be able to refuse to phone
+   * anywhere, which is the half of ADR-0037's original constraint that still
+   * holds.
+   *
+   * A successful pull OVERWRITES `<pluginsRoot>/registry.json` — the second
+   * precedence tier — so the market reads it exactly as if it had been written
+   * by hand. A failed pull is silent and keeps whatever that file already
+   * holds: the remote is an UPDATE channel for a file the operator could edit
+   * themselves, never a new failure mode on the market page.
+   */
+  registrySync: boolean;
 }
 
 const PLUGIN_MARKET_SETTINGS_FILE = 'market.json';
-const DEFAULT_MARKET_SETTINGS: MarketSettings = { egress: 'direct', sources: [] };
+const DEFAULT_MARKET_SETTINGS: MarketSettings = { egress: 'direct', sources: [], registrySync: true };
 
 /**
  * The TOKEN a row authenticates with, resolved from the row's KEY.
@@ -604,6 +643,226 @@ function tokenForOwnerScopedRow(key: string, settings?: MarketSettings): string 
 
 export function marketSettingsPath(): string {
   return path.join(pluginsRoot(), PLUGIN_MARKET_SETTINGS_FILE);
+}
+
+/**
+ * The ONE remote registry this gateway pulls: the official list in the OCR
+ * gateway's own repository (ADR-0037 §12).
+ *
+ * A constant rather than a setting on purpose — see `MarketSettings.registrySync`
+ * for why the URL is not operator-editable. It is the raw file under the default
+ * branch, which is also what `plugins/registry.json` is in the checkout, so what
+ * a packaged install pulls is the same document a source run reads.
+ */
+export const OFFICIAL_REGISTRY_URL =
+  'https://raw.githubusercontent.com/kenlin8827/omnicell-router/main/plugins/registry.json';
+
+// ---------------------------------------------------------------------------
+// Remote registry sync (ADR-0037 §12)
+// ---------------------------------------------------------------------------
+
+/** `<pluginsRoot>/registry.json` — the file a successful pull overwrites, and
+ *  the registry tier that reads it. ONE definition: the sync writes it and the
+ *  candidate list reads it, and a second spelling would let a pull land where
+ *  nothing looks. */
+export function registryFilePath(): string {
+  return path.join(pluginsRoot(), 'registry.json');
+}
+
+const REGISTRY_SYNC_STATE_FILE = 'registry-sync.json';
+
+/** What the last pull did, so the console can say "synced 3 hours ago" instead
+ *  of leaving the operator to guess whether the sync is doing anything. */
+export interface RegistrySyncState {
+  /** The URL the last attempt used (always `OFFICIAL_REGISTRY_URL`). */
+  url?: string;
+  /** ISO time of the last SUCCESSFUL write (or 304 revalidation). */
+  syncedAt?: string;
+  /** The file the pull writes. */
+  file: string;
+  /** The last failure, kept until a success clears it. Never surfaced as a
+   *  market `problem`: a failed pull leaves the local file in charge. */
+  lastError?: string;
+  lastErrorAt?: string;
+  /** An ETag for `If-None-Match`, so an unchanged upstream costs one 304. */
+  etag?: string;
+}
+
+function registrySyncStatePath(): string {
+  return path.join(pluginsRoot(), REGISTRY_SYNC_STATE_FILE);
+}
+
+export function registrySyncState(): RegistrySyncState {
+  const file = registryFilePath();
+  try {
+    const raw = JSON.parse(fs.readFileSync(registrySyncStatePath(), 'utf8')) as RegistrySyncState;
+    return { ...raw, file };
+  } catch {
+    return { file };
+  }
+}
+
+function writeRegistrySyncState(state: RegistrySyncState): void {
+  try {
+    safeWriteJson(registrySyncStatePath(), state);
+  } catch {
+    // A state write failure must never fail a pull that already landed.
+  }
+}
+
+/**
+ * Validate a pulled document WITHOUT touching the local file.
+ *
+ * The rules that matter are asymmetric with the hand-edited tiers: a MALFORMED
+ * local registry is an error the operator must fix, while a malformed REMOTE
+ * answer is something they cannot fix and must never cost them the list they
+ * already have. So a pull is accepted only when it parses AND yields at least
+ * one usable entry; anything else leaves the existing file exactly as it was.
+ */
+function validateRemoteRegistry(text: string): NormalizedRegistryEntry[] | undefined {
+  let entries: NormalizedRegistryEntry[];
+  try {
+    entries = parseRegistryText(text)
+      .map(normalizeEntry)
+      .filter((e): e is NormalizedRegistryEntry => e !== undefined);
+  } catch {
+    return undefined;
+  }
+  // An empty or unusable document is refused on purpose: a truncated CDN answer,
+  // a 200 serving an HTML error page that happens to parse, or a repository that
+  // emptied its list mid-edit would otherwise WIPE the operator's curation.
+  return entries.length > 0 ? entries : undefined;
+}
+
+let registrySyncInFlight: Promise<RegistrySyncState> | undefined;
+
+/**
+ * Pull the official registry and, on success, overwrite
+ * `<pluginsRoot>/registry.json`.
+ *
+ * SWR, in the operator's words: a successful fetch REPLACES the local file, and
+ * a failed one is swallowed — the previously synced (or hand-written) file keeps
+ * serving. The only trace of a failure is `lastError` in the sync state, which
+ * the console shows, because a sync that silently stopped working is otherwise
+ * indistinguishable from one that works.
+ *
+ * The URL is `OFFICIAL_REGISTRY_URL`, never an argument: see
+ * `MarketSettings.registrySync` for why it is not configurable.
+ *
+ * Nothing here throws. A pull that fails is not a market failure.
+ */
+export async function syncRemoteRegistry(
+  deps: MarketDeps & { force?: boolean } = {}
+): Promise<RegistrySyncState> {
+  const settings = readMarketSettings();
+  const url = OFFICIAL_REGISTRY_URL;
+  const state = registrySyncState();
+  // Explicitly turned off: no pull, no timer, no state churn.
+  if (!settings.registrySync) return state;
+  // An explicit `OCR_PLUGIN_REGISTRY` names the registry the operator wants
+  // read; pulling would write a file that tier can never shadow, so the pull is
+  // skipped instead of doing invisible work.
+  if (process.env.OCR_PLUGIN_REGISTRY?.trim()) return state;
+  // One pull at a time: a console refresh racing the boot tick must not spend
+  // two requests on the same ETag.
+  if (registrySyncInFlight) return registrySyncInFlight;
+
+  const now = Date.now();
+  // A verdict recorded for a DIFFERENT URL says nothing about this one (the URL
+  // is a constant now, so this only matters after a move): a stale failure must
+  // not throttle the first pull of the new document, and a stale ETag must not
+  // be revalidated against it.
+  const sameUrl = state.url === url;
+  const lastError = sameUrl ? state.lastError : undefined;
+  const etag = sameUrl ? state.etag : undefined;
+  const syncedAt = sameUrl && state.syncedAt ? Date.parse(state.syncedAt) : 0;
+  const failedAt = sameUrl && state.lastErrorAt ? Date.parse(state.lastErrorAt) : 0;
+  const wait = lastError ? REGISTRY_SYNC_RETRY_MS : registrySyncIntervalMs();
+  const lastAttempt = lastError ? failedAt : syncedAt;
+  if (!deps.force && lastAttempt && now - lastAttempt < wait) return state;
+
+  registrySyncInFlight = (async (): Promise<RegistrySyncState> => {
+    let transport: typeof fetch;
+    try {
+      transport = marketTransport(settings, deps.fetchImpl);
+    } catch (err) {
+      // The operator asked for `proxy` with no endpoint. Nothing to fetch, and
+      // nothing the market page should shout about: the file still serves.
+      const next: RegistrySyncState = {
+        ...state,
+        url,
+        lastError: err instanceof Error ? err.message : String(err),
+        lastErrorAt: new Date(now).toISOString(),
+      };
+      writeRegistrySyncState(next);
+      return { ...next, file: registryFilePath() };
+    }
+    try {
+      const res = await transport(url, {
+        // The registry is a curated list, not a per-repo card: it rides the
+        // ENV token tier (a public registry needs none), never a source's PAT.
+        headers: {
+          ...marketAuthHeaders(undefined),
+          'User-Agent': 'OmniCellRouter/plugin-market',
+          ...(etag ? { 'If-None-Match': etag } : {}),
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (res.status === 304) {
+        const next: RegistrySyncState = {
+          ...state,
+          url,
+          syncedAt: new Date(now).toISOString(),
+          lastError: undefined,
+          lastErrorAt: undefined,
+        };
+        writeRegistrySyncState(next);
+        return { ...next, file: registryFilePath() };
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      if (Buffer.byteLength(text, 'utf8') > PLUGIN_REGISTRY_MAX_BYTES) {
+        throw new Error(`the registry document exceeds the ${Math.round(PLUGIN_REGISTRY_MAX_BYTES / 1024)} KiB cap`);
+      }
+      if (!validateRemoteRegistry(text)) {
+        throw new Error('the registry document has no usable plugin entry');
+      }
+      // Atomic in place: the reader must never observe a half-written registry
+      // (a torn file would read as `malformed-registry` and blank the market).
+      const target = registryFilePath();
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const tmp = `${target}.tmp.${process.pid}.${now}`;
+      fs.writeFileSync(tmp, text, 'utf8');
+      fs.renameSync(tmp, target);
+      const next: RegistrySyncState = {
+        url,
+        file: target,
+        syncedAt: new Date(now).toISOString(),
+        ...(res.headers.get('etag') ? { etag: res.headers.get('etag') as string } : {}),
+      };
+      writeRegistrySyncState(next);
+      return next;
+    } catch (err) {
+      // SILENT by contract: keep the file, record why for the console.
+      const next: RegistrySyncState = {
+        ...state,
+        url,
+        lastError: err instanceof Error ? err.message : String(err),
+        lastErrorAt: new Date(now).toISOString(),
+      };
+      writeRegistrySyncState(next);
+      return { ...next, file: registryFilePath() };
+    }
+  })().finally(() => {
+    registrySyncInFlight = undefined;
+  });
+  return registrySyncInFlight;
+}
+
+/** How often a due pull is re-attempted. One function, so the lazy read path and
+ *  the background tick cannot drift into two cadences. */
+function registrySyncIntervalMs(): number {
+  return DEFAULT_REGISTRY_SYNC_INTERVAL_MS;
 }
 
 /** A GitHub owner name: what an org URL and an `owner/repo` share. Refuses
@@ -684,6 +943,13 @@ export function readMarketSettings(): MarketSettings {
     const raw = JSON.parse(fs.readFileSync(marketSettingsPath(), 'utf8')) as {
       egress?: unknown;
       sources?: unknown;
+      /** Opt-OUT of the official registry pull. Absent = ON (the shipped
+       *  default); `false` = this gateway pulls nothing. */
+      registrySync?: unknown;
+      /** RETIRED spelling (§12 shipped with a free-form `registryUrl`). Ignored
+       *  on read: the URL is `OFFICIAL_REGISTRY_URL` now, so an old stored value
+       *  must not keep steering the pull. */
+      registryUrl?: unknown;
       /** RETIRED spelling (§10 shipped with `discoveryOrgs: string[]`). Folded
        *  into token-less sources on read so an install that configured the old
        *  field does not silently lose its scan scope. */
@@ -706,14 +972,22 @@ export function readMarketSettings(): MarketSettings {
       seen.add(key);
       return true;
     });
-    return { egress: raw?.egress === 'proxy' ? 'proxy' : DEFAULT_MARKET_SETTINGS.egress, sources };
+    return {
+      egress: raw?.egress === 'proxy' ? 'proxy' : DEFAULT_MARKET_SETTINGS.egress,
+      sources,
+      registrySync: raw?.registrySync !== false,
+    };
   } catch {
     return { ...DEFAULT_MARKET_SETTINGS, sources: [] };
   }
 }
 
 /** Persist the market setting and answer the merged value. */
-export function writeMarketSettings(next: { egress?: unknown; sources?: unknown }): MarketSettings {
+export function writeMarketSettings(next: {
+  egress?: unknown;
+  sources?: unknown;
+  registrySync?: unknown;
+}): MarketSettings {
   const current = readMarketSettings();
   // An explicit value wins; omitted keeps what was stored. `egress` has always
   // been a two-state enum with `direct` as its floor, so an unrecognized value
@@ -725,10 +999,14 @@ export function writeMarketSettings(next: { egress?: unknown; sources?: unknown 
   const sources = Array.isArray(next.sources)
     ? next.sources.map(normalizeSourceRow).filter((v): v is MarketSource => v !== undefined)
     : current.sources;
+  // A switch, not a tri-state: anything but an explicit `false` is the default
+  // (ON), so a hand-edited `"no"` cannot silently disable the official list.
+  const registrySync = next.registrySync === undefined ? current.registrySync : next.registrySync !== false;
+  const stored = { egress, sources, registrySync };
   const file = marketSettingsPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify({ egress, sources }, null, 2)}\n`, 'utf8');
-  return { egress, sources };
+  fs.writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
+  return stored;
 }
 
 /** Add ONE source. A duplicate target is refused: two rows for the same owner
@@ -740,7 +1018,11 @@ export function addMarketSource(input: { target: string; token?: string; label?:
   if (current.sources.some((source) => source.target.toLowerCase() === row.target.toLowerCase())) {
     throw new Error(`'${row.target}' is already a source`);
   }
-  return writeMarketSettings({ egress: current.egress, sources: [...current.sources, row] });
+  return writeMarketSettings({
+    egress: current.egress,
+    registrySync: current.registrySync,
+    sources: [...current.sources, row],
+  });
 }
 
 /** Remove ONE source by its target (the row's identity, since targets are
@@ -750,6 +1032,7 @@ export function removeMarketSource(target: string): MarketSettings {
   const current = readMarketSettings();
   return writeMarketSettings({
     egress: current.egress,
+    registrySync: current.registrySync,
     sources: current.sources.filter((source) => source.target.toLowerCase() !== normalized.toLowerCase()),
   });
 }
@@ -820,6 +1103,7 @@ export function updateMarketSource(input: {
   };
   return writeMarketSettings({
     egress: current.egress,
+    registrySync: current.registrySync,
     sources: current.sources.map((source) => (source === row ? updated : source)),
   });
 }
@@ -1157,6 +1441,10 @@ export interface PluginMarketSnapshot {
   fetchedAt?: number;
   /** True when at least one row came from the disk cache because upstream failed. */
   stale: boolean;
+  /** The OFFICIAL registry the gateway pulls and keeps as a snapshot (ADR-0037
+   *  §12) — the constant URL plus what the last attempt did. Absent while the
+   *  operator has the pull turned off. */
+  registrySync?: RegistrySyncState & { url: string };
 }
 
 interface CachedRow {
@@ -1249,6 +1537,62 @@ export function forgetPluginSource(id: string): void {
   } catch {
     // same best-effort rule as `recordPluginSource`.
   }
+}
+
+/**
+ * The background pull (ADR-0037 §12).
+ *
+ * The lazy read path already keeps the official registry fresh, but "lazy" means
+ * a gateway can sit idle for a week and serve nothing new to a console that never
+ * opens the market page — while the update badge, an upgrade, and an install all
+ * read the same row set. One process-level timer closes that gap.
+ *
+ * It is armed only while the operator has NOT opted out (`registrySync`), so a
+ * gateway told to phone nowhere opens no connection and arms no timer.
+ * `unref()`s so it can never hold the process open, and calls the SAME
+ * `syncRemoteRegistry` the read path calls — so a tick, a Refresh and a boot read
+ * are one operation, one ETag, one in-flight guard.
+ */
+export class RegistrySyncScheduler {
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(private readonly tickIntervalMs = DEFAULT_REGISTRY_SYNC_INTERVAL_MS) {}
+
+  /** Start the loop; a no-op while the official pull is opted out. */
+  start(): void {
+    this.reconcile();
+  }
+
+  /** Arm or disarm to match the CURRENT setting. Idempotent; call it after the
+   *  operator flips the switch so a running gateway reacts without a restart. */
+  reconcile(): void {
+    const configured = readMarketSettings().registrySync;
+    if (configured && !this.timer) {
+      this.timer = setInterval(() => {
+        // Swallowed on purpose: a failed pull keeps the local file, and
+        // `syncRemoteRegistry` records the reason for the console.
+        void syncRemoteRegistry();
+      }, this.tickIntervalMs);
+      this.timer.unref?.();
+    } else if (!configured && this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+}
+
+let registrySyncScheduler: RegistrySyncScheduler | null = null;
+
+/** The process-wide scheduler (one timer per gateway, started at boot). */
+export function startRegistrySyncScheduler(): RegistrySyncScheduler {
+  if (!registrySyncScheduler) registrySyncScheduler = new RegistrySyncScheduler();
+  registrySyncScheduler.start();
+  return registrySyncScheduler;
 }
 
 function cacheDir(): string {
@@ -1694,6 +2038,28 @@ function installedState(
  */
 export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}): Promise<PluginMarketSnapshot> {
   const settings = readMarketSettings();
+  // SWR over the OFFICIAL registry (ADR-0037 §12), before anything reads the
+  // file: a due pull replaces `<pluginsRoot>/registry.json` and the read below
+  // sees it as if it had been authored by hand.
+  //
+  // AWAITED only when the read would otherwise have nothing: a first install
+  // (no local snapshot yet) or an explicit `refresh` (the console's Refresh
+  // verb, which promises a re-read). Every other due pull runs BEHIND the read —
+  // a gateway that cannot reach GitHub must not make the market page wait for
+  // the timeout on every visit, and the snapshot already on disk is exactly what
+  // SWR means to serve.
+  if (settings.registrySync) {
+    const bootstrap = deps.refresh === true || !fs.existsSync(registryFilePath());
+    const pull = syncRemoteRegistry({ ...deps, force: deps.refresh === true });
+    if (bootstrap) await pull;
+    // A background pull still carries a failure to `registry-sync.json`, which
+    // the read below picks up. Nothing here rethrows: a pull that fails is not a
+    // market failure.
+    else void pull;
+  }
+  const registrySync = settings.registrySync
+    ? { ...registrySyncState(), url: OFFICIAL_REGISTRY_URL }
+    : undefined;
   // A `proxy` setting with no endpoint refuses the whole read with its own
   // sentence, instead of showing an empty market that reads as "no plugins".
   let transport: typeof fetch;
@@ -1705,11 +2071,18 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
       problem: { code: 'egress-unavailable', message: err instanceof Error ? err.message : String(err), tried: [] },
       rows: [],
       stale: false,
+      ...(registrySync ? { registrySync } : {}),
     };
   }
   const registry = readRegistry();
   if ('problem' in registry) {
-    return { egress: settings.egress, problem: registry.problem, rows: [], stale: false };
+    return {
+      egress: settings.egress,
+      problem: registry.problem,
+      rows: [],
+      stale: false,
+      ...(registrySync ? { registrySync } : {}),
+    };
   }
   // THE MARKET IS TWO REGISTRIES MERGED (ADR-0037 §9): the committed one (whose
   // rows are OFFICIAL) plus the index a scan produced (whose rows are SOURCES).
@@ -1783,7 +2156,14 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
     if (!peers || peers.length < 2) continue;
     row.conflict = { id: row.id, repos: peers.map((peer) => peer.repo) };
   }
-  return { egress: settings.egress, registry: registry.source, rows, fetchedAt: now, stale };
+  return {
+    egress: settings.egress,
+    registry: registry.source,
+    rows,
+    fetchedAt: now,
+    stale,
+    ...(registrySync ? { registrySync } : {}),
+  };
 }
 
 /** ONE row by repository (the install verb's resolver). */

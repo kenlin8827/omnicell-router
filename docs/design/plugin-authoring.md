@@ -292,7 +292,7 @@ A source with no token scans **public** repositories; add a fine-grained PAT onl
 when it points at private ones.
 
 The scan writes an index under `<ocrHome>/plugins/source-index.json` — never into
-the committed `plugins/registry.ts`. The market shows both together: a card from
+the committed `plugins/registry.json`. The market shows both together: a card from
 the committed registry is badged **Official**, and a scanned card is labelled
 with the source that found it.
 
@@ -318,29 +318,45 @@ What to know before using it:
 The registry is a tracked file in the OCR checkout:
 
 ```
-plugins/registry.ts
+plugins/registry.json
 ```
 
 It is DATA, parsed with JSON5 (comments, single quotes, trailing commas are
-fine), never imported. A bare `owner/repo` string is the shorthand for
+fine), never imported — which is why it is a `.json` even though the array can
+also be written as `export const plugins = […]` (that form is still read, so an
+older file keeps working). A bare `owner/repo` string is the shorthand for
 `{ repo, method: 'release' }`:
 
-```ts
-export const plugins = [
-  // shorthand: installs the zip your release publishes
-  'acme/acme-models',
+```json5
+{
+  // A `//` header comment is fine: JSON5, not JSON.
+  plugins: [
+    // shorthand: installs the zip your release publishes
+    'acme/acme-models',
 
-  // the same, spelled out with a brand the market can show
-  {
-    repo: 'acme/acme-models',
-    method: 'release',
-  },
-];
+    // the same, spelled out with a brand the market can show
+    {
+      repo: 'acme/acme-models',
+      method: 'release',
+    },
+  ],
+}
 ```
+
+**A packaged install has no checkout**, so it has no `plugins/registry.json` to
+read. There the list comes from `<ocrHome>/plugins/registry.json` — a SNAPSHOT
+the gateway keeps fresh by pulling this repository's own
+`plugins/registry.json`, and the console's Plugin Market page shows that URL and
+a single **auto-sync** switch. The URL is a constant, not a setting: the pulled
+document is written straight into the registry tier, so an editable field would
+be a way to hand the gateway an arbitrary plugin list. What an operator can do is
+turn the pull off, in which case the `registry.json` already on disk (hand-written
+or from an earlier pull) keeps serving. So a curated list ships without shipping
+a file — it is the repository's own registry.
 
 The full entry shape:
 
-```ts
+```json5
 {
   repo: 'owner/repo',        // required
   method: 'release',         // 'release' (default) | 'code'
@@ -373,7 +389,7 @@ Notes that save a round trip:
    You should get a base64 `content` field. If this 404s, the market will show
    "no plugin.json" and nothing else matters.
 
-4. **Open a pull request** to this repository's `plugins/registry.ts` adding
+4. **Open a pull request** to this repository's `plugins/registry.json` adding
    your entry, with:
    - the repository URL,
    - the chosen `method` (and `ref`/`subdir` if any),

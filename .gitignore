@@ -41,7 +41,7 @@ tmp-*.html
 # tracked config (ADR-0037): it names the GitHub repositories the console's
 # Plugin Market reads, and a checkout without it lists nothing.
 /plugins/*
-!/plugins/registry.ts
+!/plugins/registry.json
 
 # Plugin packager output: a build artifact, never the runtime plugins root.
 /.plugin-dist/

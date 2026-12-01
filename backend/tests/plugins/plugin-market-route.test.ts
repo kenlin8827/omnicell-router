@@ -6,7 +6,8 @@ import path from 'node:path';
 import '../helpers/sandbox-home.js';
 import { loadConfig } from '../../src/config/index.js';
 import { createServer } from '../../src/server.js';
-import { writeMarketSettings } from '../../src/plugins/market.js';
+import { writeMarketSettings, OFFICIAL_REGISTRY_URL } from '../../src/plugins/market.js';
+import { pluginsRoot } from '../../src/plugins/host.js';
 
 /**
  * The market's HTTP surface (`/api/admin/plugins/market*`, ADR-0037).
@@ -28,7 +29,7 @@ let home = '';
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-market-route-'));
   // An EXPLICIT registry file with no repositories: no network, and the
-  // precedence tier is unambiguous (the checkout's registry.ts never wins).
+  // precedence tier is unambiguous (the checkout's registry.json never wins).
   const registry = path.join(home, 'registry.json');
   fs.writeFileSync(registry, JSON.stringify({ plugins: [] }), 'utf8');
   process.env.OCR_PLUGIN_REGISTRY = registry;
@@ -309,5 +310,50 @@ describe('plugin market routes', () => {
     const settings = await app.inject({ method: 'GET', url: '/api/admin/plugins/market/settings' });
     expect(settings.statusCode).toBe(200);
     expect(settings.body).not.toContain('github_pat_');
+  });
+
+  it('answers the official registry URL as a constant and toggles the pull', async () => {
+    const initial = await app.inject({ method: 'GET', url: '/api/admin/plugins/market/settings' });
+    const initialBody = JSON.parse(initial.body) as {
+      officialRegistryUrl?: string;
+      registrySyncEnabled?: boolean;
+      registryFile: string;
+    };
+    // The URL is a CONSTANT (shown so the operator can see what is fetched), and
+    // the pull is ON by default.
+    expect(initialBody.officialRegistryUrl).toBe(OFFICIAL_REGISTRY_URL);
+    expect(initialBody.registrySyncEnabled).toBe(true);
+    expect(initialBody.registryFile).toBe(path.join(pluginsRoot(), 'registry.json'));
+
+    // A non-boolean is REFUSED: reading `"false"` as truthy would leave the pull
+    // on when the operator turned it off — the one direction that costs privacy.
+    const refused = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/plugins/market/settings',
+      headers: { 'content-type': 'application/json' },
+      payload: { registrySync: 'false' },
+    });
+    expect(refused.statusCode).toBe(400);
+
+    const off = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/plugins/market/settings',
+      headers: { 'content-type': 'application/json' },
+      payload: { registrySync: false },
+    });
+    expect(off.statusCode).toBe(200);
+    const offBody = JSON.parse(off.body) as { registrySyncEnabled?: boolean; officialRegistryUrl?: string };
+    expect(offBody.registrySyncEnabled).toBe(false);
+    // Turning it off never rewrites the URL: it is not a setting.
+    expect(offBody.officialRegistryUrl).toBe(OFFICIAL_REGISTRY_URL);
+
+    const on = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/plugins/market/settings',
+      headers: { 'content-type': 'application/json' },
+      payload: { registrySync: true },
+    });
+    expect(on.statusCode).toBe(200);
+    expect((JSON.parse(on.body) as { registrySyncEnabled?: boolean }).registrySyncEnabled).toBe(true);
   });
 });

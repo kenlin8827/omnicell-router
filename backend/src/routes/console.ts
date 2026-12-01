@@ -5543,7 +5543,7 @@ export function registerConsoleRoutes(
     /* ---------------------------------------------------------------------
      * Plugin MARKETPLACE (ADR-0037).
      *
-     * `plugins/registry.ts` names GitHub repositories; the market reads each
+     * `plugins/registry.json` names GitHub repositories; the market reads each
      * one's `plugin.json` and logo once, caches them under the plugins root,
      * and offers an install that downloads the package the repository publishes
      * and hands it to the SAME pipeline the upload verb uses. Nothing here
@@ -5713,23 +5713,47 @@ export function registerConsoleRoutes(
     // `sources` answers MASKED (ADR-0037 §8): the stored shape carries the token
     // value, and a setting-read is not a reason for a secret to reach the console.
     app.get(`${prefix}/plugins/market/settings`, async () => {
-      const { readMarketSettings, marketSettingsPath, describeMarketSources } = await import('../plugins/market.js');
+      const {
+        readMarketSettings,
+        marketSettingsPath,
+        describeMarketSources,
+        registrySyncState,
+        registryFilePath,
+        OFFICIAL_REGISTRY_URL,
+      } = await import('../plugins/market.js');
       const settings = readMarketSettings();
       return {
         status: 'ok',
         egress: settings.egress,
         sources: describeMarketSources(settings.sources),
+        // The URL is a CONSTANT, not a setting: the console shows it so the
+        // operator can see what is being fetched, and never accepts a value.
+        officialRegistryUrl: OFFICIAL_REGISTRY_URL,
+        registrySyncEnabled: settings.registrySync,
+        registryFile: registryFilePath(),
+        registrySync: registrySyncState(),
         path: marketSettingsPath(),
       };
     });
 
     app.put(`${prefix}/plugins/market/settings`, async (req, reply) => {
-      const body = (req.body ?? {}) as { egress?: unknown; discoveryOrgs?: unknown; sources?: unknown };
+      const body = (req.body ?? {}) as {
+        egress?: unknown;
+        discoveryOrgs?: unknown;
+        sources?: unknown;
+        registrySync?: unknown;
+      };
       if (body.egress !== undefined && body.egress !== 'direct' && body.egress !== 'proxy') {
         return reply.code(400).send({ status: 'error', error: "body.egress must be 'direct' or 'proxy'" });
       }
       if (body.discoveryOrgs !== undefined && !Array.isArray(body.discoveryOrgs)) {
         return reply.code(400).send({ status: 'error', error: 'body.discoveryOrgs must be an array of org names' });
+      }
+      // A switch. A non-boolean is REFUSED rather than coerced: silently reading
+      // `"false"` as truthy would leave the pull on when the operator turned it
+      // off, which is the one direction that costs them privacy instead of bytes.
+      if (body.registrySync !== undefined && typeof body.registrySync !== 'boolean') {
+        return reply.code(400).send({ status: 'error', error: 'body.registrySync must be a boolean' });
       }
       // `sources` is READ here and written through `/market/sources` — add,
       // PATCH and DELETE. Accepting a whole list on this route would make a
@@ -5740,9 +5764,17 @@ export function registerConsoleRoutes(
           .code(400)
           .send({ status: 'error', error: 'body.sources is not writable here — use POST/PATCH/DELETE /plugins/market/sources' });
       }
-      const { writeMarketSettings, marketSettingsPath, normalizeOrgName, describeMarketSources } = await import(
-        '../plugins/market.js'
-      );
+      const {
+        writeMarketSettings,
+        marketSettingsPath,
+        normalizeOrgName,
+        describeMarketSources,
+        syncRemoteRegistry,
+        startRegistrySyncScheduler,
+        registrySyncState,
+        registryFilePath,
+        OFFICIAL_REGISTRY_URL,
+      } = await import('../plugins/market.js');
       // Refuse an unusable org HERE rather than silently dropping it: the org
       // name is joined into an API URL, and a typo that vanished would make the
       // scan quietly cover something else than the operator asked for.
@@ -5753,12 +5785,21 @@ export function registerConsoleRoutes(
         }
       }
       const saved = writeMarketSettings(body);
+      // Arm/disarm the background pull to match what was just stored. Turning it
+      // ON pulls once immediately — the operator asked for the list, so they
+      // should see it without waiting for the next tick or reopening the page.
+      startRegistrySyncScheduler().reconcile();
+      if (saved.registrySync) await syncRemoteRegistry({ force: true });
       // Same mask rule as the GET: a setting write answers what is stored, and
       // what is stored carries the token value.
       return {
         status: 'ok',
         egress: saved.egress,
         sources: describeMarketSources(saved.sources),
+        officialRegistryUrl: OFFICIAL_REGISTRY_URL,
+        registrySyncEnabled: saved.registrySync,
+        registryFile: registryFilePath(),
+        registrySync: registrySyncState(),
         path: marketSettingsPath(),
       };
     });

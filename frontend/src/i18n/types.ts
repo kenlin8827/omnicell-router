@@ -3579,7 +3579,7 @@ hiddenBadge: string;
     configExpand: string;
   };
   /** The registry-driven marketplace (ADR-0037): one card per GitHub repository
-   *  the operator's `plugins/registry.ts` names. */
+   *  the operator's `plugins/registry.json` names. */
   pluginMarket: {
     title: string;
     desc: string;
@@ -3633,6 +3633,23 @@ hiddenBadge: string;
       home: string;
       repo: string;
     };
+    /** The OFFICIAL registry pull (ADR-0037 §12): the read-only URL, the switch
+     *  and the last attempt's verdict. A failed pull keeps the local file
+     *  serving, so the failure is reported beside this field and never as a
+     *  market problem. */
+    registryUrlTitle: string;
+    registryUrlDesc: string;
+    registrySyncOn: string;
+    registrySyncOnHint: string;
+    registrySyncOff: string;
+    registrySyncOffHint: string;
+    /** The collapsed panel's toggle (it is closed by default). */
+    registryPanelExpand: string;
+    registryPanelCollapse: string;
+    registrySynced: string;
+    registrySyncedAt: string;
+    registrySyncFailed: string;
+    registrySaveFail: string;
     stale: string;
     fetchedAt: string;
     /** The market's leg switch: read GitHub directly or through the outbound proxy. */

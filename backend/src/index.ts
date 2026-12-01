@@ -427,6 +427,17 @@ async function main() {
 
   const { app } = createServer(config, false, registry, orchestrator);
 
+  // Plugin-market REGISTRY pull (ADR-0037 §12): one unref'd timer, armed unless
+  // the operator opted out. It re-pulls the OFFICIAL list (a constant URL — this
+  // repository's own plugins/registry.json) on an interval so an idle gateway
+  // still has a fresh list for the update badge and upgrades; with the pull off
+  // it is a no-op — no timer, no network.
+  void import('./plugins/market.js')
+    .then(({ startRegistrySyncScheduler }) => {
+      startRegistrySyncScheduler();
+    })
+    .catch((err: any) => console.warn(`[OCR] plugin registry sync not started: ${err?.message ?? err}`));
+
   try {
     await app.listen({ port: config.port, host: config.host });
     // A supervisor-spawned gateway must self-register: the pid/info files

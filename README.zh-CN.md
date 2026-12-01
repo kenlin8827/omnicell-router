@@ -357,7 +357,7 @@ OCR **不随发行携带任何插件**（ADR-0032）——集成是运维方自�
 **→ [编写插件并把自有插件仓库注册到 OCR 插件市场](docs/design/zh-CN/plugin-authoring.md)**
 （[English](docs/design/plugin-authoring.md)）
 
-该指南涵盖清单契约、打包入口规则、两种获取方式（`release` / `code`），以及如何提交 `plugins/registry.ts` 条目。
+该指南涵盖清单契约、打包入口规则、两种获取方式（`release` / `code`），以及如何提交 `plugins/registry.json` 条目。
 
 ---
 

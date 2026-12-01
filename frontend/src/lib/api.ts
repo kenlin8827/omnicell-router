@@ -5647,6 +5647,8 @@ export interface PluginMarketSnapshot {
   rows: PluginMarketRow[];
   fetchedAt?: number;
   stale: boolean;
+  /** The OFFICIAL registry pull, when it is on (ADR-0037 §12). */
+  registrySync?: PluginMarketRegistrySync & { url: string };
 }
 
 /** Where a market read goes out (`<ocrHome>/plugins/market.json`). */
@@ -5660,7 +5662,31 @@ export interface PluginMarketSettings {
   egress: PluginMarketEgress;
   /** The sources a sync scans, as the console may see them. Empty = nothing to scan. */
   sources: PluginMarketSourceView[];
+  /** The official registry URL the gateway pulls (ADR-0037 §12). A CONSTANT on
+   *  the backend — shown here, never accepted from the console. The retired
+   *  editable field's name (`registryUrl`) is deliberately not reused. */
+  officialRegistryUrl?: string;
+  /** Whether the official pull is on. Operator opt-out; absent on an older
+   *  backend means ON (the shipped default). */
+  registrySyncEnabled?: boolean;
+  /** The file a successful pull overwrites (display only). */
+  registryFile?: string;
+  registrySync?: PluginMarketRegistrySync;
   path?: string;
+}
+
+/** What the last official-registry pull did (backend `RegistrySyncState`). */
+export interface PluginMarketRegistrySync {
+  /** The URL the last attempt used. */
+  url?: string;
+  /** ISO time of the last successful write or 304 revalidation. */
+  syncedAt?: string;
+  /** The registry file the pull writes. */
+  file: string;
+  /** Why the last attempt failed. A failure never blanks the market — the file
+   *  already on disk keeps serving — so this is shown as a note, not an error. */
+  lastError?: string;
+  lastErrorAt?: string;
 }
 
 /** Which registry a card came from: `official` = the committed registry,
@@ -6963,6 +6989,12 @@ export const opencodeApi = {
     return ocJson(await fetch('/api/admin/plugins/market/sources'));
   },
 
+  /** The market's own setting: the leg, the sources (masked), and the official
+   *  registry pull's state. */
+  async getPluginMarketSettings(): Promise<PluginMarketSettings> {
+    return ocJson(await fetch('/api/admin/plugins/market/settings'));
+  },
+
   /** Add ONE source. `target` is `owner`, `owner/repo` or `owner/pattern*`;
    *  `token` is OPTIONAL — an empty one scans public repositories only. */
   async addPluginMarketSource(input: { target: string; token?: string; label?: string }): Promise<PluginMarketSources> {
@@ -7019,7 +7051,11 @@ export const opencodeApi = {
     );
   },
 
-  async putPluginMarketSettings(patch: { egress?: PluginMarketEgress }): Promise<PluginMarketSettings> {
+  async putPluginMarketSettings(patch: {
+    egress?: PluginMarketEgress;
+    /** Turn the official registry pull on or off (the URL itself is fixed). */
+    registrySync?: boolean;
+  }): Promise<PluginMarketSettings> {
     return ocJson(
       await fetch('/api/admin/plugins/market/settings', {
         method: 'PUT',

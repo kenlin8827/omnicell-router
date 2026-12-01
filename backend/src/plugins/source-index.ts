@@ -10,7 +10,7 @@ import type { NormalizedRegistryEntry } from './market.js';
  *
  * The market has exactly ONE kind of entry and two ways one gets there:
  *
- *  - **official** — a repository in the committed `plugins/registry.ts`;
+ *  - **official** — a repository in the committed `plugins/registry.json`;
  *  - **source**   — a repository discovered by scanning a configured source
  *                   (`owner`, `owner/repo`, `owner/pattern*`).
  *

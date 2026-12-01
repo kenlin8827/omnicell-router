@@ -32,29 +32,42 @@ Two constraints shape the answer:
 
 ### 1. The registry is a DATA file beside the plugin sources
 
-`plugins/registry.ts` exports a `plugins` array. Each entry names a GitHub
-repository — a bare `owner/repo` string, or `{ repo, ref?, subdir?, method? }`
-for a pin, a monorepo, or a source build.
+`plugins/registry.json` carries a `plugins` array (JSON5, so a `//` header
+comment is fine). Each entry names a GitHub repository — a bare `owner/repo`
+string, or `{ repo, ref?, subdir?, method? }` for a pin, a monorepo, or a source
+build.
 
 The file is **parsed, never imported**. The backend's `rootDir` is `backend/src`,
 and the packaged host is a compiled binary with no checkout to import from; a
-static import would break `tsc -p backend` and the release build both. JSON5
-does the parsing: comments, single quotes and trailing commas are what makes the
-file pleasant to hand-edit, and a plain `.json` registry is a subset. The array
-is located by bracket-matching a line-anchored assignment AFTER comments are
-stripped — the file's own header prose mentions `plugins` and brackets, and a
-naive `find("plugins = [")` over raw text started there and fed JSON5 a
-fragment of a sentence (a market grid that was silently empty).
+static import would break `tsc -p backend` and the release build both, which is
+why the file ships a `.json` extension even though it is authored as a module
+would be (`export const plugins = […]` is still READ, so an old operator file
+keeps working). JSON5 does the parsing: comments, single quotes and trailing
+commas are what makes the file pleasant to hand-edit. The array is located by
+bracket-matching a line-anchored assignment AFTER comments are stripped — the
+file's own header prose mentions `plugins` and brackets, and a naive
+`find("plugins = [")` over raw text started there and fed JSON5 a fragment of a
+sentence (a market grid that was silently empty). For the same reason the "this
+is a whole JSON document" test runs on the COMMENT-STRIPPED text: a `.json`
+registry whose first line is a `//` header must not be mistaken for a TS module
+and rejected with `no plugins array found`.
 
 Precedence, first existing file wins, and a MALFORMED file is an error rather
 than a fall-through (a typo must not silently promote the next tier):
 
 1. `$OCR_PLUGIN_REGISTRY` — absolute path (operator / test override)
 2. `<ocrHome>/plugins/registry.json` — per-environment, survives a checkout
-3. `plugins/registry.ts` — the checkout, resolved from this module's location
+3. `plugins/registry.json` — the checkout, resolved from this module's location
+
+A tier that cannot EXIST is not listed. Inside a `bun build --compile` snapshot
+(the desktop sidecar) `import.meta.url` lives on the virtual embedded FS, so the
+repo-relative walk resolved to `B:\~BUN\root\…` — two dead entries in the "tried"
+list that only taught the operator to hunt on a drive they do not own. A packaged
+host has no checkout by definition (ADR-0032), so tier 3 is omitted there and the
+list names exactly what was reachable.
 
 `/plugins/` stays gitignored for plugin SOURCES; the registry file is the one
-tracked exception (`/plugins/*` plus `!/plugins/registry.ts`). A registry is
+tracked exception (`/plugins/*` plus `!/plugins/registry.json`). A registry is
 config, not a vendored plugin.
 
 ### 2. One reader, the LOADER's validator
@@ -332,7 +345,7 @@ There is exactly ONE place a token can live, and it is a FIELD OF A SOURCE:
 | Row | What it authenticates with |
 |---|---|
 | a repository a SOURCE found (`market.json` → `sources[].token`) | that source's own `token`; absent means ANONYMOUS |
-| a repository the committed `plugins/registry.ts` names | `GITHUB_TOKEN`, the env lever that predates sources |
+| a repository the committed `plugins/registry.json` names | `GITHUB_TOKEN`, the env lever that predates sources |
 
 There is **no market-level credential** — no saved token, no token file, no route
 to set one. A token is not a thing the market owns; it is an attribute of the
@@ -393,7 +406,7 @@ Every card has exactly one kind of entry. What varies is where it came from:
 
 | `origin` | Meaning | Console |
 |---|---|---|
-| `official` | a repository in the committed `plugins/registry.ts` | badge **Official** |
+| `official` | a repository in the committed `plugins/registry.json` | badge **Official** |
 | `source` | a repository a **scan** of a configured source found | the source's own **label** |
 
 There is no third category and no "private plugin" concept. A source may point at
@@ -551,6 +564,61 @@ The sources drawer is the ONLY editor of `<ocrHome>/plugins/market.json`'s
   market-level token that no longer exists, so it answered a different question
   than it appeared to — and it cost a request the sync had already paid.
 
+### 12. The OFFICIAL registry is pulled from a constant URL
+
+A packaged install has no checkout, so tier 3 does not exist and a fresh OCR home
+has no `registry.json` at all — the market correctly says `no-registry`. That is
+right for ADR-0032's "a plugin is something the operator ADDS", but it left the
+CURATED list unreachable from the one page that exists to discover plugins.
+
+The answer is not a bundled file and not a second registry kind. The gateway
+keeps a **snapshot** of the official list at `<ocrHome>/plugins/registry.json`
+(tier 2) and refreshes it from `OFFICIAL_REGISTRY_URL` — a constant in
+`plugins/market.ts` naming this repository's own
+`plugins/registry.json` under `main`. Everything downstream (the cards, the
+update monitor, an install, an upgrade) is unchanged, because nothing downstream
+knows a pull happened.
+
+- **Why the URL is a constant, not a setting.** The pulled document is written
+  straight into the registry tier, so an operator-editable URL is a way to hand
+  this gateway an arbitrary plugin list — a console text field must not be able
+  to do that. What the operator CAN decide is whether the pull happens at all
+  (`registrySync`, default ON): ADR-0037's original constraint ("a gateway must
+  not phone home to a service the operator does not control") survives as the
+  opt-out, and a packaged install ships with a working market by default. The
+  exception that remains is `$OCR_PLUGIN_REGISTRY`, which names the file to read
+  and skips the pull entirely.
+- **Success replaces, failure is silent.** A failed pull changes nothing: the
+  file on disk keeps serving, and the reason lands in `registry-sync.json`
+  (`lastError`, `lastErrorAt`) which the console shows beside the sync switch. A
+  sync that silently stopped working would otherwise be indistinguishable from
+  one that works, while a market page that ERRORED because GitHub blipped would
+  be worse than the stale list it already has.
+- **A pulled document is validated before it can land.** It must parse AND yield
+  at least one usable entry; anything else leaves the existing file exactly as it
+  was. A truncated CDN answer or a repository emptied mid-edit must not cost the
+  operator a list they already had.
+- **SWR, not a scheduler-only design.** `loadMarket` pulls first when the answer
+  is due, so the console's Refresh, the boot read and the background tick share
+  one operation. The pull is AWAITED only when the read would otherwise have
+  nothing — a first install with no local snapshot, or an explicit `refresh`; a
+  due pull over an existing snapshot runs BEHIND the read, because a gateway
+  that cannot reach GitHub must not make the market page wait for a fetch
+  timeout on every visit (the snapshot on disk is exactly what SWR means to
+  serve). The tick exists because "lazy" would otherwise mean an idle gateway
+  serves a week-old list to the update badge and to upgrades that never open the
+  market page: one `unref()`'d timer, armed only while the pull is ON.
+- **`ETag` / `If-None-Match`** make an unchanged upstream cost one 304 instead of
+  a re-download, and the pull rides the ENV token tier (`GITHUB_TOKEN`), never a
+  source's PAT — a registry is not a per-repository grant.
+- A stored `registryUrl` from the revision that shipped before this one is
+  IGNORED on read, never honoured: a value that used to steer the pull must not
+  keep doing so once the URL became a constant.
+
+Two intervals, both in `config/defaults.ts`: six hours between successful pulls
+(a registry lists WHICH repositories exist, which moves over weeks) and fifteen
+minutes before retrying a failure.
+
 ## Consequences
 
 - Discovering a plugin is a console page, and adding one to the list is one line
@@ -579,3 +647,10 @@ The sources drawer is the ONLY editor of `<ocrHome>/plugins/market.json`'s
   this?" is answered by the card's own row — per-repository grants inside one
   gateway (a GitHub App installation) remain a later step, and a source row is
   where they would be recorded.
+- A packaged install can offer the curated list without shipping a copy of it:
+  the gateway pulls the official registry into the OCR home and keeps it fresh.
+  The operator who does not want that traffic turns the sync off, and the gateway
+  opens no connection on the market's behalf (§12).
+- A registry that stops being reachable is a note beside the sync switch, never a
+  broken market page: the last file that landed keeps serving, which is also why
+  the update badge and upgrades keep working through a GitHub outage.
