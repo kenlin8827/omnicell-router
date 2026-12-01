@@ -266,6 +266,11 @@ export async function buildClientAdapterHostSdk(
       const created = createApiKey(opts);
       return created.success && created.data?.key ? { key: created.data.key } : null;
     },
+    // Same egress seam a model-service wire gets (ADR-0022): a hook's artifact
+    // download is a real outbound request, so the operator's split and this
+    // package's leg switch must govern it. Without this a filtered network
+    // makes setup fail with no console-visible reason.
+    fetch: (url, init, match, egress) => proxiedFetch(url, init, match, egress ?? 'inherit'),
   };
 }
 

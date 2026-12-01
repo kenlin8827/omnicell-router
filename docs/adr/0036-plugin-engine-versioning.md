@@ -334,3 +334,34 @@ refuses to run, not about which packages those are.
   deliberately instead of having to re-upload it after the fix.
 - There is only ONE declaration of what a package targets, and only ONE reader
   of it, which is the property the window could not offer.
+
+> **Amendment 4 (2026-12-01): the typecheck gate covers EVERY package axis.**
+> `scripts/typecheck-plugins.ts` used to skip a package whose declared parts were
+> all `model-service`, on the reasoning that the two inbound axes drift first. The
+> gap cost exactly what a gate exists to prevent: `qoder-models` and
+> `workbuddy-models` still declared the RETIRED `LLMProvider` executor (a
+> `ChatCompletionRequest` parameter where `ChatPluginProvider` takes the Chat
+> contract, and no `sessionId` argument at all — the ADR-0033 `sessionId`
+> parameter), with `bun run typecheck` green throughout. It was invisible for a
+> second reason too: seven of `qoder-models`'s own backend imports pointed one
+> directory too deep, so their types never resolved and the drift hid behind
+> implicit `any`. Bun only transpiles, so nothing failed at runtime; the adapters
+> are called structurally.
+>
+> Neither the engine integer nor any package's `apiVersion` moves for this. The
+> live contract always required these shapes — the packages were non-conforming,
+> not targeted at an older engine — and the two packages are republished against
+> the SAME contract they always declared (`qoder-models` 0.5.6, `workbuddy-models`
+> 0.4.3). An axis the gate cannot see is an axis nobody is checking; the gate now
+> typechecks every `plugins/<id>/index.ts` that carries a `plugin.json`, and a
+> new package axis must be in scope the day it is introduced.
+>
+> The same pass removed a defect the skipped gate had been hiding in plain sight:
+> both packages read `UpstreamEventContext.sessionId`, a field that became
+> private (`#sessionId`) and exists only while request capture is on. The
+> conversation seed was therefore always `undefined` — a fresh wire session id per
+> call (busting the prompt-cache prefix and leaving `cache_retention`'s
+> per-conversation latch inert) and a `"undefined#<turn>"` request-id seed shared
+> by turn N of EVERY conversation. The seed now comes from the executor's
+> `sessionId` argument, which core has always passed and these packages ignored;
+> the context supplies only the fields it actually owns.

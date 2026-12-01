@@ -92,9 +92,16 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
   2. **`url` 可拨号，`origin` 可展示。** 代理 URL 可能内嵌 `user:pass@`；`origin`（`redactProxyUrl`）的存在，是为了让插件在不持有凭据的情况下上报或渲染自己走过的腿，而 `url` 绝不落盘、绝不写日志、绝不进导出（这正是 `redactProxyUrl` 在所有其它观测面上落实的规则）。把完整 URL 交给**同进程**插件，并不比今天已在 `ProviderConfig.apiKey` 里交给它的厂商密钥越界更多——插件现在就是拿那把钥匙去拨厂商的。
   3. **有一种组合刻意保持不支持：把带凭据的代理 URL 写进一个不由 OCR 拥有的进程**（被 spawn 的厂商 daemon 的环境）。密钥由此落在 ADR-0006 的生命周期与 `ingressProxy` 准入之外。无凭据端点（`manual` 指向 `127.0.0.1`，以及 mihomo 的回环混合端口）不受影响，而那是常态。
 
-  这条轴是**咨询性**的，不是执法：`ingressProxy.rules`（ADR-0018）与它的 `reject` 判决治理的是**经过**网关的流量，而插件自己的 socket 从不经过——OCR 无法拦下一个它没拨的调用。需要这道闸的调用方必须走上方的 `fetch`。网关自己的入站代理同理不交出：把厂商 daemon 指向 OCR 监听器会带来流量回环，需要在第三方运行时里信任 CA（Go / JVM / Node 各不相同），并重新打开代理准入机制正要堵上的回环缺口。那个端点仍只有 client-adapter host 的 `ingressProxy()` 一个消费方。
+这条轴是**咨询性**的，不是执法：`ingressProxy.rules`（ADR-0018）与它的 `reject` 判决治理的是**经过**网关的流量，而插件自己的 socket 从不经过——OCR 无法拦下一个它没拨的调用。需要这道闸的调用方必须走上方的 `fetch`。网关自己的入站代理同理不交出：把厂商 daemon 指向 OCR 监听器会带来流量回环，需要在第三方运行时里信任 CA（Go / JVM / Node 各不相同），并重新打开代理准入机制正要堵上的回环缺口。那个端点仍只有 client-adapter host 的 `ingressProxy()` 一个消费方。
 
-  **引擎版本。** 用本 seam 取代原先的 `resolveProxy` 属于契约变更（移除了一个方法、改变了它的回答形状），所以 `PLUGIN_ENGINE_VERSION` 升到 2，所有 `apiVersion: 1` 的包都会被以"更新插件"那句话拒绝——也就是 ADR-0036 §4 定义的 `incompatible: true` 禁用行。旧方法在这棵树内没有消费者，所以这里一行都不用改；这正是升版诚实的理由而非仪式性的理由——可能被破坏的包，恰好是这棵树看不见的那些。迁移步骤与夹具规则（用 `apiVersion: SUPPORTED_PLUGIN_API`，绝不写字面量）见 ADR-0036 修正案 2。
+> **补充 —— 开关必须被**读取**，client-adapter 也需要一条 seam（2026-12-01）。** 上面这条修正案之后还漏了两处，且都是静默的：
+>
+> - **一个没人读的注入开关不是开关。** core 会给每个拥有流量的插件注入 `egress` 那一行，但只有 `qoder-cli-models` 真的读它。`qoder-models` 与 `workbuddy-models` 在任何拨号上都没传 `egress`，于是 `proxy` / `direct` 被存下、被渲染在抽屉里、被忽略——运维对这条腿的说法不改变任何字节的走向。现在两个包各自通过**唯一**的读取点读开关，并串到每一个拨号点（认证换发 / 刷新 / 轮询 / OpenAPI、目录拉取、region 发现、推理、额度授信读取、探针、CLI 登录的轮询与刷新），且每个包都在回归测试里钉住了这个参数。要照抄的样板是 `plugins/qoder-models/egress.ts`：一个读取器，host 缺席时防御性地按 `inherit`，绝不抛错。最大的那个包里有十处拨号共用一个读取器，正是让下一次改动不会再留下「尊重 `proxy` 却不尊重 `direct`」的那一处。
+> - **hook 的下载根本没有 seam。** `ClientAdapterHost` 交出了 `ingressProxy()`、`caTrust()`、密钥库——一个 hook 写客户端配置需要的一切——却没有拨号的方式。`jetbrains-gateway` 用全局 `fetch` 下它的 ~200MB agent 归档，那对 `proxy.enabled`、分流规则与本包自己的开关一无所知：在被墙的网络里，这一步就是一个控制台无法归因的超时。宿主现在提供与 model-service 线路**同一条** seam —— `fetch(url, init, match, egress)` —— 只有宿主较旧时 hook 才退回全局 `fetch`。
+>
+> 两者都是**增量**的：没有方法被移除、没有回答形状被改变，所以 `PLUGIN_ENGINE_VERSION` 仍是 2，不读开关的包照常加载（只是仍只服从分流规则）。两个 model-service 包与 `jetbrains-gateway` 按它们本就声明过的契约重新发布。
+
+**引擎版本。** 用本 seam 取代原先的 `resolveProxy` 属于契约变更（移除了一个方法、改变了它的回答形状），所以 `PLUGIN_ENGINE_VERSION` 升到 2，所有 `apiVersion: 1` 的包都会被以"更新插件"那句话拒绝——也就是 ADR-0036 §4 定义的 `incompatible: true` 禁用行。旧方法在这棵树内没有消费者，所以这里一行都不用改；这正是升版诚实的理由而非仪式性的理由——可能被破坏的包，恰好是这棵树看不见的那些。迁移步骤与夹具规则（用 `apiVersion: SUPPORTED_PLUGIN_API`，绝不写字面量）见 ADR-0036 修正案 2。
 
   > **改名 `outboundProxy` → `egressProxyFor`（2026-12）。** 这个方法带判别参数（`target` + `match` + `egress`）才能知道该回答哪条腿，因此遵循宿主 SDK 的 `XFor(y)` 约定——旁边的无参 getter（`ocrHome`、`pluginDir`、`config`、`ingressProxy`）直接用名词本身命名。`For` 后缀同时把**方法**与探针上报的 `egressProxy: string` 字段（脱敏后的 `scheme://host:port`）分开，于是 `host.egressProxyFor(...).origin` 与 `result.egressProxy` 不会是同名两物。
   >

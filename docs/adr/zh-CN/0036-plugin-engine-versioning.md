@@ -144,3 +144,10 @@
 - 下一次引擎升版是一次真实、公开的破坏：所有声明旧契约的包都会停止加载，且以运维看得见、能处理的方式停止。
 - 被拒绝的包永不静默。旧行为（抛一句、然后列表里没有它）已移除；自修正案 3 起，运维还可以主动把这样的包停在磁盘上，而不必等修好之后再上传一次。
 - 一个包针对什么，只有**一处**声明；也只有**一个**读取点——这正是窗口给不了的属性。
+
+> **修正案 4（2026-12-01）：类型闸门覆盖**每一个**包轴。**
+> `scripts/typecheck-plugins.ts` 原本会跳过 `parts` 全为 `model-service` 的包，理由是入站那两个轴更容易漂移。这个空缺恰好付出了闸门本该防住的代价：`qoder-models` 与 `workbuddy-models` 仍在声明**已退役**的 `LLMProvider` 执行器（`request` 参数是 `ChatCompletionRequest` 而现行 `ChatPluginProvider` 要 Chat 契约，并且完全缺 `sessionId` 形参——即 ADR-0033 引入的那个），而 `bun run typecheck` 全程是绿的。它还有第二层隐身：`qoder-models` 自己的 7 处 backend import 层级写深了一层，类型解析失败，漂移藏在了隐式 `any` 后面。Bun 只做转译，运行时不报错；适配器是按结构调用的。
+>
+> 引擎整数与任何包的 `apiVersion` 都不因这次移动。现行契约一直都要求这些形状——是这些包**不符合**契约，而不是它们针对了更老的引擎——两个包按它们**本来就声明**的同一契约重新发布（`qoder-models` 0.5.6、`workbuddy-models` 0.4.3）。闸门看不见的轴就是没人检查的轴；现在它会类型检查每个带 `plugin.json` 的 `plugins/<id>/index.ts`，新增的包轴必须在引入当天就纳入。
+>
+> 同一轮还清掉了一个被跳过的闸门一直摆在明面上的缺陷：两个包都在读 `UpstreamEventContext.sessionId`，而该字段已变成私有（`#sessionId`）且仅在开启 request capture 时才存在。于是会话 seed 恒为 `undefined`——每次调用都新铸一个 wire session id（打断 prompt-cache 前缀，并让 `cache_retention` 的按会话闩住永不生效），且 `"undefined#<轮次>"` 让**所有会话**的第 N 轮共用同一个请求 id。标识现在取自执行器的 `sessionId` 形参——核心一直在传，而这些包忽略了它；上下文只提供它真正拥有的字段。

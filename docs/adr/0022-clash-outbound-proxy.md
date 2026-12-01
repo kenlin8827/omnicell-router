@@ -413,6 +413,39 @@ set — that shape predates `mode` and still asks for the core.
 > Node each differ) and re-open the loopback hole proxy admission exists to
 > close. The client-adapter host's `ingressProxy()` stays the only consumer of
 > that endpoint.
+>
+> **Addendum — the leg switch has to be READ, and a client-adapter needs a seam
+> too (2026-12-01).** Two gaps survived the amendment above, both of them silent:
+>
+> - **An injected switch nobody reads is not a switch.** Core injects the
+>   `egress` row into every package that owns traffic, but only
+>   `qoder-cli-models` read it. `qoder-models` and `workbuddy-models` never
+>   passed an `egress` argument on any dial, so `proxy` / `direct` were stored,
+>   rendered in the drawer, and ignored — the operator's word on the leg changed
+>   the direction of nothing. Both now read the switch through ONE accessor per
+>   package and thread it into every dial site (auth exchange / refresh / poll /
+>   OpenAPI, catalog pull, region discovery, inference, the quota credit read,
+>   the probe, the CLI sign-in poll and refresh), and each package pins the
+>   argument in a regression test. The pattern to copy is
+>   `plugins/qoder-models/egress.ts`: one reader, defensive on a missing host
+>   (`inherit`), never a throw. Ten call sites in the largest package sharing one
+>   reader is what keeps the next edit from leaving one of them honouring
+>   `proxy` but not `direct`.
+> - **A hook's download had no seam at all.** `ClientAdapterHost` exposed
+>   `ingressProxy()`, `caTrust()`, the key store — everything a hook needs to
+>   WRITE a client's config — but no way to DIAL. `jetbrains-gateway` downloaded
+>   its ~200MB agent archive on the global `fetch`, which knows nothing about
+>   `proxy.enabled`, the split or the package's own switch: on a filtered
+>   network that step is an unexplained timeout the console cannot attribute.
+>   The host now offers the SAME seam a model-service wire gets —
+>   `fetch(url, init, match, egress)` — and the hook falls back to the global
+>   `fetch` only when the host is older.
+>
+> Both are ADDITIVE: no method was removed and no answer reshaped, so
+> `PLUGIN_ENGINE_VERSION` stays 2 and a package that does not read the switch
+> keeps loading (it just keeps honoring the split alone). The two model-service
+> packages and `jetbrains-gateway` are republished against the contract they
+> already declared.
 
   **Engine version.** Replacing the former `resolveProxy` with this seam is a
   contract change (a method removed, its answer reshaped), so

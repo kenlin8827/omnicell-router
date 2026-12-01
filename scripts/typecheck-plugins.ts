@@ -10,6 +10,14 @@
  * `bun:sqlite`, which has no ambient declarations in this repo. We therefore
  * typecheck everything and FAIL only on diagnostics whose path is under
  * `plugins/` — core diagnostics are already covered by `bun run typecheck`.
+ *
+ * EVERY dev-tree package is in scope, model-service included. The gate used to
+ * skip that axis, and the two newest model-service packages stayed on the
+ * retired `LLMProvider` shape (a `ChatCompletionRequest` parameter and no
+ * `sessionId` argument where the live `ChatPluginProvider` contract requires
+ * both) with `bun run typecheck` green the whole time — the drift was only
+ * findable by hand once their backend imports were fixed. A package axis the
+ * gate cannot see is an axis nobody is checking.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -30,23 +38,6 @@ for (const id of fs.readdirSync(path.join(root, 'plugins'))) {
   const dir = path.join(root, 'plugins', id);
   const manifestPath = path.join(dir, 'plugin.json');
   if (!fs.existsSync(path.join(dir, 'index.ts')) || !fs.existsSync(manifestPath)) continue;
-  // Model-service plugins use a different host contract (and some live in
-  // trees pinned to another checkout layout); this gate covers the inbound
-  // gateways (ADR-0017) and the Client Hub adapters (ADR-0027), whose types
-  // are the ones a packaged plugin most easily drifts from. A multi-part
-  // package (ADR-0028) qualifies when ANY of its parts is one of those.
-  try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
-      type?: string;
-      parts?: { type?: string }[];
-    };
-    const types = new Set<string>();
-    if (manifest.type) types.add(manifest.type);
-    for (const part of manifest.parts ?? []) if (part?.type) types.add(part.type);
-    if (!types.has('client-gateway') && !types.has('client-adapter')) continue;
-  } catch {
-    continue;
-  }
   entries.push(path.join('plugins', id, 'index.ts'));
 }
 if (entries.length === 0) {

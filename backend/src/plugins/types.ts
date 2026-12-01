@@ -959,6 +959,34 @@ export interface ClientAdapterHost {
   /** Mint a key in that same store (the `ocr` command's own mint path). Null
    *  when creation fails — the hook then reports its own advisory. */
   createApiKey(opts: { name: string; description?: string }): { key: string } | null;
+  /**
+   * Egress-aware `fetch` — the ONLY way a hook may DIAL an external host
+   * (ADR-0022, same contract as `ModelServicePluginHost.fetch`).
+   *
+   * A hook that downloads a vendor artifact (a JetBrains agent archive, a
+   * client bundle) makes a REAL outbound request, and the global `fetch` it
+   * would otherwise reach for ignores every part of the operator's egress
+   * policy: `proxy.enabled`, the provider/model split, and this package's own
+   * leg switch. On a filtered network that is the difference between "setup
+   * works" and an unexplainable timeout, and the console has no way to see the
+   * hop the core never made.
+   *
+   * `match` carries the logical caller for the include/exclude lists (absent =
+   * no provider-scoped rule matches, so only the switch can select the proxy);
+   * `egress` is this package's own answer about the leg, applied before the
+   * split is read. Omitting both reproduces the historical behavior.
+   *
+   * OPTIONAL, so a hook written before this seam keeps working on any host:
+   * a package must fall back to the global `fetch` when it is absent (an older
+   * gateway), and the call site should say why in a comment. Adding it is
+   * additive — `PLUGIN_ENGINE_VERSION` does not move.
+   */
+  fetch?(
+    url: string,
+    init?: RequestInit,
+    match?: { provider?: string; model?: string },
+    egress?: PluginEgressMode
+  ): Promise<Response>;
 }
 
 /** Text or locale map — the same shape `description` / `warningLabels` use;
