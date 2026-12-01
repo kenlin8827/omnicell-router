@@ -53,14 +53,14 @@ describe('ProviderRegistry.egressFor', () => {
     initProxyConfig(undefined);
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'disabled' });
   });
 
   it('enabled proxy with no include rule = direct (nothing configured, nothing proxied)', () => {
     proxy({ enabled: true, url: 'http://user:pass@proxy.example:8080' });
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'unlisted' });
     initProxyConfig(undefined);
   });
 
@@ -76,7 +76,7 @@ describe('ProviderRegistry.egressFor', () => {
     proxy({ enabled: true, url: 'http://proxy.example:8080', includes: ['*'], excludes: ['p/*'] });
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'exclude' });
     initProxyConfig(undefined);
   });
 
@@ -85,7 +85,7 @@ describe('ProviderRegistry.egressFor', () => {
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://p.example/v1'));
     registry.registerProvider('q', dialingProvider('https://q.example/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'unlisted' });
     assert.deepEqual(registry.egressFor(model('q')), { mode: 'proxy', origin: 'http://proxy.example:8080' });
     initProxyConfig(undefined);
   });
@@ -94,7 +94,18 @@ describe('ProviderRegistry.egressFor', () => {
     proxy({ enabled: true, url: 'http://proxy.example:8080', includes: ['p/*'] });
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('http://127.0.0.1:11434/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'loopback' });
+    initProxyConfig(undefined);
+  });
+
+  it('a demanded-but-endpointless proxy = UNKNOWN, never direct (the dial is refused, no leg taken)', () => {
+    // include names p, but proxy.enabled is off → resolveEgress returns
+    // `no-endpoint`; proxiedFetch throws and nothing is dialed, so the trace
+    // must stay UNKNOWN rather than claim a direct dial that never happened.
+    proxy({ enabled: false, url: 'http://proxy.example:8080', includes: ['p/*'] });
+    const registry = makeRegistry();
+    registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
+    assert.equal(registry.egressFor(model()), undefined);
     initProxyConfig(undefined);
   });
 

@@ -21,7 +21,7 @@ import { canonicalProtocol } from './protocol.js';
 import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
-import { resolveEgress } from '../utils/proxy.js';
+import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
 import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
@@ -78,8 +78,17 @@ function reportToolMarkupLeak(leak: ToolMarkupLeak | null, model: ModelRegistrat
  * Outbound egress of ONE dial attempt (ADR-0018 vocabulary): straight out of
  * the machine, or through the operator's outbound proxy (ADR-0022), whose
  * redacted endpoint rides along. Absent = unknown — never read as direct.
+ *
+ * `direct` carries WHY (`reason`, the `EgressDirectReason`), so a later reader
+ * can tell a genuine direct dial apart from a `no-endpoint` REFUSAL: a dial that
+ * was demanded to use the proxy and had none to dial. `proxiedFetch` throws
+ * `OutboundEgressRefusedError` for `no-endpoint` and nothing was dialed, so the
+ * only legal stamp for it is `undefined` (UNKNOWN), never `direct` — exactly the
+ * rule `egressFor` enforces below, matching the connectivity probe.
  */
-export type AttemptEgress = { mode: 'direct' } | { mode: 'proxy'; origin: string };
+export type AttemptEgress =
+  | { mode: 'direct'; reason: EgressDirectReason }
+  | { mode: 'proxy'; origin: string };
 
 export class ProviderRegistry {
   private providers = new Map<string, LLMProvider>();
@@ -1231,8 +1240,13 @@ export class ProviderRegistry {
    * attempt: the proxy config hot-applies, so a read after a long stream can
    * describe a different dial.
    *
-   * `undefined` = UNKNOWN, never direct: nothing was dialed (mock mode) or
-   * the transport does not report its dial base (plugin-owned executors). The
+   * `undefined` = UNKNOWN, never direct: nothing was dialed (mock mode), the
+   * transport does not report its dial base (plugin-owned executors), OR the
+   * operator demanded the proxy and there was no endpoint to dial
+   * (`no-endpoint`). That last case `proxiedFetch` REFUSES — no socket is
+   * opened — so claiming `direct` would put a "goes direct" stamp on a request
+   * that never left the machine. The connectivity probe reports UNKNOWN for it
+   * for the same reason; this keeps the two honest about one verdict. The
    * verdict's `origin` is already redacted, so no credential can ride a trace.
    */
   public egressFor(model: ModelRegistration): AttemptEgress | undefined {
@@ -1240,7 +1254,10 @@ export class ProviderRegistry {
     const base = this.providers.get(model.provider)?.dialBaseFor?.(model);
     if (!base) return undefined;
     const verdict = resolveEgress(base, { provider: model.provider, model: model.id });
-    return verdict.mode === 'proxy' ? { mode: 'proxy', origin: verdict.origin } : { mode: 'direct' };
+    if (verdict.mode === 'proxy') return { mode: 'proxy', origin: verdict.origin };
+    // A refused dial (no-endpoint) took NO leg — stamp UNKNOWN, not direct.
+    if (verdict.reason === 'no-endpoint') return undefined;
+    return { mode: 'direct', reason: verdict.reason };
   }
 
   /**
