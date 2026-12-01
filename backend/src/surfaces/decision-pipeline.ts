@@ -263,18 +263,21 @@ export async function runDecisionSurface(
     // this decision (the request slot was already consumed; same honesty as
     // failed chat turns). costUsd approximation: this wire has no cached/
     // reasoning split, so input bills at FULL input price — a deliberate
-    // conservative over-count for budgets.
+    // conservative over-count for budgets. A plugin that reported the vendor's
+    // own committed cost (`vendorCostUsd`, stamped on the IR usage) is the
+    // invoice, so it wins over that estimate here exactly as on the chat wire.
     const rlUsage = decision.response.usage
       ? {
           tokens:
             (decision.response.usage.input_tokens ?? 0) + (decision.response.usage.output_tokens ?? 0),
-          costUsd: computeRequestCost(
-            {
-              inputTokens: decision.response.usage.input_tokens ?? 0,
-              outputTokens: decision.response.usage.output_tokens ?? 0,
-            },
-            model.pricing
-          ),
+          costUsd: (decision.response.usage.vendorCostUsd as number | undefined) ??
+            computeRequestCost(
+              {
+                inputTokens: decision.response.usage.input_tokens ?? 0,
+                outputTokens: decision.response.usage.output_tokens ?? 0,
+              },
+              model.pricing
+            ),
         }
       : undefined;
     if (rlUsage) {
