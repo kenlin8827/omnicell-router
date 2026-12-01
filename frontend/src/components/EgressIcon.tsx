@@ -5,7 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 /**
  * Outbound egress of one request/turn (ADR-0018) as a single glyph.
  *
- * The old row spelling printed the redacted endpoint inline — `经
+ * The old row spelling printed the redacted endpoint inline — `via
  * http://127.0.0.1:7890` — which spends ~24 characters of a dense row on a
  * yes/no question. So the row carries ONE icon and the endpoint moves to the
  * hover tip: still on screen (an operator scanning a list must see which way a
