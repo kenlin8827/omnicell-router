@@ -99,6 +99,35 @@ export const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
  */
 export const DEFAULT_QUOTA_PROBE_TIMEOUT_MS = 10_000;
 
+/**
+ * Default snapshot TTL for a SUBSCRIPTION-window quota probe (5 min). A window
+ * cap (session / weekly / monthly) moves as the account spends, not per
+ * second, and the vendor's own usage surfaces are not real-time either; 5 min
+ * keeps the badge honest without turning the scheduler into a poller that the
+ * upstream rate-limits (a 429 pauses the WHOLE engine, ADR-0009 §7).
+ *
+ * Per-entry `cacheTtlMs` overrides this (clamped [1 min, 24 h]); code adapters
+ * use it as their default.
+ */
+export const DEFAULT_QUOTA_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Default snapshot TTL for a BALANCE / CREDIT probe (2 min). A cash balance
+ * moves with every spend, so it earns a shorter window than a subscription
+ * cap — still well above the vendor dashboards' own update granularity.
+ */
+export const DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS = 2 * 60_000;
+
+/**
+ * Quota scheduler tick (how often the due list is checked) when
+ * `quota.intervalMs` is unset. The tick does NOT probe every pair — a pair is
+ * probed only when its own cacheTtl has elapsed — so 30 s buys finer due-date
+ * granularity (relevant at the 1 min floor) at no upstream cost. It is
+ * deliberately separate from `DEFAULT_PROBE_INTERVAL_MS`, which the active
+ * health prober shares.
+ */
+export const DEFAULT_QUOTA_PROBE_INTERVAL_MS = 30_000;
+
 /** Ingress-proxy listen port when `ingressProxy.port` is unset. */
 export const DEFAULT_INGRESS_PROXY_PORT = 4555;
 

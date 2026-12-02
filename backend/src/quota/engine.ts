@@ -1,4 +1,4 @@
-import { DEFAULT_QUOTA_PROBE_TIMEOUT_MS } from '../config/defaults.js';
+import { DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_QUOTA_PROBE_TIMEOUT_MS } from '../config/defaults.js';
 import { BUILTIN_QUOTA_DECLARATIONS, builtinAdapters } from './declarations.js';
 import { evalSuccessIf, resolveWindows, validateEntry } from './dsl.js';
 import { captureBody, resolveVerdict, upstreamCode } from './verdict.js';
@@ -33,7 +33,7 @@ export const QUOTA_TTL_MIN_MS = 60_000;
 export const QUOTA_TTL_MAX_MS = 24 * 3_600_000;
 
 export function clampTtl(ttl: number | undefined): number {
-  if (ttl === undefined || !Number.isFinite(ttl)) return 15 * 60_000;
+  if (ttl === undefined || !Number.isFinite(ttl)) return DEFAULT_QUOTA_CACHE_TTL_MS;
   return Math.max(QUOTA_TTL_MIN_MS, Math.min(QUOTA_TTL_MAX_MS, ttl));
 }
 

@@ -43,7 +43,13 @@ export function useQuotaRefresh(reload: () => void | Promise<void>) {
         await reload();
         if (!res) toast.error(t('quotaPage.refreshUnavailable'));
         else if (res.reasonCode === 'busy') toast.info(t('quotaPage.refreshBusy'));
-        else if (!res.success) toast.error(t('quotaPage.refreshUnavailable'));
+        else if (res.reasonCode === 'cooldown') {
+          toast.info(
+            t('quotaPage.refreshCooldown', {
+              sec: Math.max(1, Math.ceil(((res.nextAllowedAt ?? 0) - Date.now()) / 1000)),
+            })
+          );
+        } else if (!res.success) toast.error(t('quotaPage.refreshUnavailable'));
         else if (res.rateLimited) toast.info(t('quotaPage.refreshRateLimited'));
         else if ((res.pending ?? 0) > 0) {
           toast.info(t('quotaPage.refreshPartial', { n: res.probed ?? 0, pending: res.pending ?? 0 }));

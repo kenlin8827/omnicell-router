@@ -29,7 +29,7 @@ import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { Layer2Decision } from '../router/layer2-decision.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
 import { runSystemoneDecision } from '../protocols/systemone/decide.js';
-import { SMART_ASSIGN_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES } from '../config/defaults.js';
+import { SMART_ASSIGN_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { reconcileMihomoSidecar, getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
@@ -568,7 +568,7 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
   // surface is then ONLY what a previous lifetime left on disk (entryId in
   // the tooltip names its origin), never a badge promising a future probe.
   if (ttlMs === undefined && !snap) return undefined;
-  const ttl = ttlMs ?? 15 * 60_000;
+  const ttl = ttlMs ?? DEFAULT_QUOTA_CACHE_TTL_MS;
   if (!snap) {
     // Covered but no numbers yet: `unverified` is the provenance state; the
     // failure verdict (when present) says WHY — `unverified` alone would read
@@ -1998,6 +1998,13 @@ export function registerConsoleRoutes(
       success: !report.disabled && !report.busy,
       ...(report.disabled ? { reasonCode: 'quota_disabled', error: 'quota prober is disabled' } : {}),
       ...(report.busy ? { reasonCode: 'busy', error: 'another probe cycle is still running' } : {}),
+      ...(report.cooldown
+        ? {
+            reasonCode: 'cooldown',
+            error: 'this scope was refreshed moments ago — showing the snapshot',
+            nextAllowedAt: report.nextAllowedAt,
+          }
+        : {}),
       probed: report.probed,
       pending: report.pending,
       rateLimited: report.rateLimited,

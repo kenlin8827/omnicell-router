@@ -142,7 +142,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'credentials.*': '该 provider 的凭证规则列表（键=provider id，如 anthropic）；条目 { keyHashPrefix, limits }',
   quota: '额度探测调度：额度覆盖表与代码 adapter 随 release 内置，此处只调调度器；凭据出现即自动探测（激活随凭据），探测失败≠额度失败——保留旧值置 stale，绝不触发熔断/下架；声明上限只展示、不门控路由',
   'quota.enabled': '额度探测总开关（默认 true）；false = 停止一切出网额度探测（已存快照仍可展示，标注 stale 逻辑不变）',
-  'quota.intervalMs': '调度 tick（毫秒，默认 60000，钳制 [10000, 3600000]）；每条目另有 cacheTtl 钳制 [60s, 24h] 的到期窗口 + 抖动，429 触发引擎级全局退避（非条目字段）',
+  'quota.intervalMs': '调度 tick（毫秒，默认 30000，钳制 [10000, 3600000]）；每条目另有 cacheTtl 钳制 [60s, 24h] 的到期窗口 + 抖动（订阅窗口默认 5 分钟、余额/额度默认 2 分钟），429 触发引擎级全局退避（非条目字段）',
   quotaProbes: '自定义额度探测（长尾/自建网关，原始 YAML 页编辑，保存即时生效）：按 provider id 分组，条目 { url, windows, headers?, cacheTtlMs?, successIf?, override?, forkedFrom?, verifiedAt? } —— 铁律（仅约束本层）：url 只写相对路径且解析后必须落在该 provider 推理 baseURL 的 origin 内（拒 ../ / / 协议头）；认证固定复用推理同款 Bearer（需拼装/换 scheme/派生头的服务商走内置代码 adapter，不进本表）；GET-only；1 条目=1 URL；覆盖内置条目必须显式 override: <内置条目 id>（静默遮蔽被拒加载），fork 条目带 forkedFrom+verifiedAt 血统戳。windows 声明式抽取（12 构件：static/each/eachObject 三形态、firstOf、used/total/remaining 二推三、invert、scale、where 仅限存在/相等/∈、名称模板+枚举映射、静态 headers、successIf 单等值、unlimited、headers 取数、秒/毫秒/ISO 时间判别；算术/跨调用注入/值比较/正则/时间差/按URL反义/头值插值 七类禁例出现即整条拒绝加载并在控制台额度页显示原因）',
   'quotaProbes.*': '该 provider 的探测条目数组（键=provider id，如 my-gateway）；每条目一张窗口表：windows { form: static|each|eachObject, path?, window|windows, plan? } —— 字段抽取 { path | header | literal, firstOf?, scale?, invertOf?, time? }；used/total/remaining 任二者可推第三；where 仅限存在/相等/∈ 三谓词；名称 nameSpec { from, enumMap, fallback } 或 template 纯插值（{field}）；successIf 单等值',
   opencode: 'OpenCode 本地服务连接',

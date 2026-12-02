@@ -3,7 +3,8 @@ import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/type
 import { CLI_LOGIN_QUOTA_PREFIX } from './cli-login.js';
 import { buildEffectivePlan, probePair, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
 import { getQuotaStore } from './store.js';
-import { clampProbeIntervalMs, DEFAULT_PROBE_INTERVAL_MS } from '../utils/probe-interval.js';
+import { clampProbeIntervalMs } from '../utils/probe-interval.js';
+import { DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_QUOTA_PROBE_INTERVAL_MS } from '../config/defaults.js';
 import { quotaCoverageGeneration } from './coverage-generation.js';
 
 /**
@@ -79,6 +80,12 @@ export interface QuotaRefreshReport {
   /** Another cycle (timer tick or a second refresh) held the slot past the
    *  request budget — nothing was probed, the answer is honest, not a hang. */
   busy: boolean;
+  /** A refresh for this scope already ran inside the cooldown window: nothing
+   *  was probed and the stored snapshot is as fresh as a repeat would make it.
+   *  Present only when true (an ordinary report omits the key). */
+  cooldown?: boolean;
+  /** When the cooldown expires (epoch ms), rides with `cooldown`. */
+  nextAllowedAt?: number;
 }
 
 /** Per-pair scheduling state — deliberately tiny (no result caching here). */
@@ -102,6 +109,14 @@ const REFRESH_BUDGET_MS = 12_000;
 /** Manual refresh: per-probe HTTP timeout (the tick path keeps the engine's
  *  10 s default; the request budget must never be eaten by one dead endpoint). */
 const REFRESH_PROBE_TIMEOUT_MS = 8_000;
+/** Manual refresh cooldown, per scope. A second click inside the window answers
+ *  from the snapshot instead of re-probing: the numbers cannot have moved far
+ *  enough to be worth another upstream call, and the button must never become
+ *  a hammer (a script looping on the route would otherwise poll every pair at
+ *  request speed — the exact abuse the tick's due dates exist to prevent).
+ *  A per-pair refresh cools only its own pair; the whole-schedule refresh cools
+ *  the global slot. */
+const MANUAL_REFRESH_COOLDOWN_MS = 30_000;
 
 export interface QuotaProberDeps {
   registry: QuotaRegistryView;
@@ -134,12 +149,15 @@ export class QuotaProber {
   /** ENGINE-LEVEL 429 gate (global — scheduling is engine-level logic). */
   private rateLimitedUntilMs = 0;
   private rateLimitStreak = 0;
+  /** Scope key (`*` or `provider#prefix`) -> epoch ms a manual refresh is next
+   *  allowed. Cleared by `resetScheduling` (tests / config reload storms). */
+  private readonly refreshCooldownUntil = new Map<string, number>();
 
   constructor(deps: QuotaProberDeps) {
     this.registry = deps.registry;
     this.configFn = deps.config;
     this.intervalMs =
-      deps.intervalMs ?? clampProbeIntervalMs(deps.config().quota?.intervalMs ?? DEFAULT_PROBE_INTERVAL_MS);
+      deps.intervalMs ?? clampProbeIntervalMs(deps.config().quota?.intervalMs ?? DEFAULT_QUOTA_PROBE_INTERVAL_MS);
     this.fetchImpl = deps.fetchImpl;
     this.nowFn = deps.now ?? Date.now;
     this.pluginLayer = deps.pluginLayer;
@@ -340,14 +358,14 @@ export class QuotaProber {
       this.rateLimitedUntilMs = now + backoff;
     } else if (result.outcome.ok) {
       this.rateLimitStreak = 0;
-      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
+      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
       // Arm the next due date with jitter (spread, never a stampede).
       const jitter = 1 + (Math.random() * 2 - 1) * JITTER_FRACTION;
       this.state.set(key, { nextDueAtMs: now + Math.round(ttl * jitter), consecutiveFailures: 0 });
     } else {
       const st = this.state.get(key) ?? { nextDueAtMs: 0, consecutiveFailures: 0 };
       const failures = st.consecutiveFailures + 1;
-      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
+      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
       const retry = Math.min(FAILURE_RETRY_BASE_MS * 2 ** Math.min(6, failures - 1), ttl);
       this.state.set(key, { nextDueAtMs: now + retry, consecutiveFailures: failures });
       // Probe failure ≠ quota failure: NO breaker record, NO suspect, NO
@@ -372,6 +390,7 @@ export class QuotaProber {
     this.state.clear();
     this.rateLimitedUntilMs = 0;
     this.rateLimitStreak = 0;
+    this.refreshCooldownUntil.clear();
   }
 
   /**
@@ -392,10 +411,19 @@ export class QuotaProber {
    * stay due for the next tick. The 429 rule still wins — an armed global gate
    * refuses the cycle, and a mid-cycle 429 stops it instead of hammering
    * shared quota endpoints.
+   *
+   * Cooldown: a scope that WAS probed by a manual refresh inside
+   * `MANUAL_REFRESH_COOLDOWN_MS` answers `cooldown` from the snapshot instead of
+   * probing again. Without it the button is an unbounded upstream poller (a
+   * script or a stuck click loop would call every pair at request speed);
+   * with it, the only way to exceed the tick's own cadence is at most one extra
+   * cycle per window. A `disabled`/`rateLimited`/`busy` answer never arms the
+   * cooldown, because nothing was probed.
    */
   public async refreshNow(
     opts: { providerId?: string; keyHashPrefix?: string; budgetMs?: number } = {}
   ): Promise<QuotaRefreshReport> {
+    const scopeKey = opts.providerId && opts.keyHashPrefix ? `${opts.providerId}#${opts.keyHashPrefix}` : '*';
     const deadline = this.nowFn() + (opts.budgetMs ?? REFRESH_BUDGET_MS);
     const release = await this.tryClaim(deadline);
     if (!release) return { probed: 0, pending: 0, rateLimited: false, disabled: false, busy: true };
@@ -408,6 +436,18 @@ export class QuotaProber {
       const now = this.nowFn();
       if (now < this.rateLimitedUntilMs) {
         return { probed: 0, pending: 0, rateLimited: true, disabled: false, busy: false };
+      }
+      const cooldownUntil = this.refreshCooldownUntil.get(scopeKey) ?? 0;
+      if (now < cooldownUntil) {
+        return {
+          probed: 0,
+          pending: 0,
+          rateLimited: false,
+          disabled: false,
+          busy: false,
+          cooldown: true,
+          nextAllowedAt: cooldownUntil,
+        };
       }
 
       // Invalidate only once the slot is OURS: doing it under a running cycle
@@ -425,6 +465,10 @@ export class QuotaProber {
           ? { providerId: opts.providerId, keyHashPrefix: opts.keyHashPrefix }
           : undefined;
       const candidates = this.duePairs(now, scope);
+      // Arm the cooldown BEFORE the probes: a cycle that fails halfway still
+      // performed upstream work, and re-clicking must not repeat it. The 429
+      // path is stricter anyway (the global gate outlives this window).
+      this.refreshCooldownUntil.set(scopeKey, now + MANUAL_REFRESH_COOLDOWN_MS);
       return await this.runManualCycle(candidates, deadline);
     } finally {
       release();
@@ -509,7 +553,7 @@ export class QuotaProber {
   public getTtlFor(providerId: string): number | undefined {
     const target: QuotaTarget | undefined = this.currentPlan().byProvider.get(providerId);
     if (!target) return undefined;
-    return target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
+    return target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
   }
 }
 

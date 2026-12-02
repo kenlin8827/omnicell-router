@@ -26,6 +26,7 @@ import { TraceTracker } from '../../src/trace/tracker.js';
 import type { RouterConfig } from '../../src/config/types.js';
 import type { CredentialPaths } from '../../src/opencode/credentials/paths.js';
 import type { QuotaProbeConfigEntry } from '../../src/quota/types.js';
+import { DEFAULT_QUOTA_CACHE_TTL_MS } from '../../src/config/defaults.js';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -92,7 +93,7 @@ describe('quota iron rules (config layer)', () => {
   it('cacheTtl clamps to [60s, 24h]', () => {
     assert.equal(clampTtl(1), QUOTA_TTL_FLOOR);
     assert.equal(clampTtl(999 * 3_600_000), QUOTA_TTL_CEIL);
-    assert.equal(clampTtl(undefined), 15 * 60_000);
+    assert.equal(clampTtl(undefined), DEFAULT_QUOTA_CACHE_TTL_MS);
   });
 });
 const QUOTA_TTL_FLOOR = 60_000;
@@ -1154,6 +1155,75 @@ describe('quota prober scheduling', () => {
       assert.deepEqual(report, { probed: 0, pending: 1, rateLimited: false, disabled: false, busy: false });
       assert.equal(calls, 0);
       assert.equal(prober.planProbes(10_100).length, 1, 'the pair is still due → the tick picks it up');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('a second manual refresh inside the cooldown answers `cooldown` without probing', async () => {
+    const tmp = sandboxPaths('quota-refresh-cooldown');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      let calls = 0;
+      let clock = 10_000;
+      const prober = new QuotaProber({
+        registry: fakeRegistry({ deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }] }),
+        config: () => baseCfg(),
+        fetchImpl: okFetch(() => calls++),
+        now: () => clock,
+      });
+      assert.equal((await prober.refreshNow()).probed, 1);
+      assert.equal(calls, 1);
+
+      // Inside the window (30 s): the answer is honest, and no second probe runs.
+      clock = 10_000 + 29_999;
+      const again = await prober.refreshNow();
+      assert.equal(again.probed, 0);
+      assert.equal(again.cooldown, true, 'the cooldown verdict rides the report');
+      assert.equal(again.nextAllowedAt, 10_000 + 30_000);
+      assert.equal(calls, 1, 'a cooled-down refresh never reaches the upstream');
+
+      // Past the window the scope is refreshable again.
+      clock = 10_000 + 30_001;
+      assert.equal((await prober.refreshNow()).probed, 1);
+      assert.equal(calls, 2);
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('the cooldown is scoped: a pair refresh does not block the whole-schedule one', async () => {
+    const tmp = sandboxPaths('quota-refresh-cooldown-scope');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      let calls = 0;
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [
+            { keyHashPrefix: 'K1', key: 'sk-1' },
+            { keyHashPrefix: 'K2', key: 'sk-2' },
+          ],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: okFetch(() => calls++),
+        now: () => 10_000,
+      });
+      const one = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K1' });
+      assert.equal(one.probed, 1);
+      assert.equal(calls, 1);
+
+      // K1 is cooled down…
+      const cooled = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K1' });
+      assert.equal(cooled.cooldown, true);
+      assert.equal(calls, 1);
+
+      // …but the global scope was never refreshed, so it still probes K1 + K2.
+      const global = await prober.refreshNow();
+      assert.equal(global.cooldown, undefined);
+      assert.equal(global.probed, 2);
+      assert.equal(calls, 3);
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });

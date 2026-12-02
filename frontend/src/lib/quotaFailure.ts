@@ -1,7 +1,12 @@
 import type { CredentialQuotaView } from './api';
 
 /**
- * Probe-failure presentation — the honest answer to "covered, but empty".
+ * Sync-failure presentation — the honest answer to "covered, but empty".
+ *
+ * WORDING: user-facing text says SYNC, never "probe" (see `quotaPage.refreshPair`
+ * in `i18n/types.ts`). The backend mechanism is still called a prober and its
+ * closed reason vocabulary is `QuotaProbeFailure`, so identifiers and the
+ * `reason` tokens below keep that spelling — only the rendered words changed.
  *
  * A covered pair with no numbers is NOT necessarily "waiting for its first
  * sync": the last attempt may have been rejected by the upstream (dead key →
@@ -68,7 +73,7 @@ export function failureVerdict(failure: NonNullable<CredentialQuotaView['lastFai
 }
 
 /**
- * One-line caption for a probe failure, verdict-first: the actionable
+ * One-line caption for a sync failure, verdict-first: the actionable
  * conclusion, then the upstream's own sentence as EVIDENCE (verbatim, never
  * translated), then the status/code only when the upstream said nothing at all
  * — a 200 that carries the answer needs no status decoration. Null when the
@@ -98,7 +103,7 @@ export function staleNumbersPrefix(quota: CredentialQuotaView | undefined, t: TF
 }
 
 /** Localized state word for the badge pill: a pair whose covered-but-empty
- *  state has a recorded verdict reads "probe failed", never "unverified". */
+ *  state has a recorded verdict reads "sync failed", never "unverified". */
 export function quotaStateWord(quota: CredentialQuotaView, t: TFn): string {
   if (quota.badge === 'probed') return t('quotaPage.stateProbed');
   if (quota.badge === 'declared') return t('quotaPage.stateDeclared');
@@ -109,7 +114,7 @@ export function quotaStateWord(quota: CredentialQuotaView, t: TFn): string {
 /**
  * Sync-failure verdict shared by every quota surface (page directory, page
  * summary strip, sidebar peek): a stale snapshot, or a covered pair whose
- * last probe has a recorded upstream verdict (dead key, plan refusal,
+ * last sync has a recorded upstream verdict (dead key, plan refusal,
  * network). The status segments use it to split the directory; urgency
  * ranking sinks such pairs independently.
  */

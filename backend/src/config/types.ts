@@ -1447,7 +1447,7 @@ export interface RouterConfig {
    * forks (an entry overriding a built-in must name it via `override:`).
    */
   quotaProbes?: Record<string, QuotaProbeConfigEntry[]>;
-  /** Quota scheduler knobs (enabled default-on; intervalMs default 60s). */
+  /** Quota scheduler knobs (enabled default-on; intervalMs default 30s). */
   quota?: QuotaConfig;
 }
 

@@ -50,6 +50,7 @@ import { useModelTest } from '../lib/useModelTest';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { fmtLatency } from '../lib/format';
 import { byWindowClass, headlineWindow } from '../lib/quotaRank';
+import { QUOTA_SNAPSHOT_POLL_MS } from '../lib/useQuotaOverview';
 import { FALLBACK_PROTOCOL_VOCABULARY } from '../lib/protocol-vocabulary';
 import { failureCaption } from '../lib/quotaFailure';
 
@@ -2079,6 +2080,22 @@ export const KeysPage: React.FC = () => {
   useEffect(() => {
     if (activeTab === 'connected' || activeTab === 'custom') refreshAll();
     else if (activeTab === 'sync') loadCredentialSync();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  // The connected roster carries live badges (quota per credential, rate-limit
+  // and breaker state) that the gateway mutates on its own cadence without any
+  // page action. Re-read once a minute — but only while the tab is actually
+  // being looked at: a hidden document and an open dialog (`data-ocr-dialog`)
+  // have no reader, and re-rendering rows behind a form only risks disturbing
+  // it. The manual refresh button is still the way to force a read.
+  useEffect(() => {
+    if (activeTab !== 'connected') return;
+    const timer = setInterval(() => {
+      if (document.hidden || document.querySelector('[data-ocr-dialog]')) return;
+      void refreshAll();
+    }, QUOTA_SNAPSHOT_POLL_MS);
+    return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 

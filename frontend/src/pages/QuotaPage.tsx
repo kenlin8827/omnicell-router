@@ -3,7 +3,6 @@ import { Wallet, RefreshCw, Search, FileJson, Copy } from 'lucide-react';
 import {
   api,
   opencodeApi,
-  type QuotaOverview,
   type QuotaPairRow,
   type CredentialQuotaView,
   type QuotaWindow,
@@ -19,6 +18,7 @@ import { useToast } from '../components/ToastProvider';
 import { byQuotaUrgency, byWindowClass } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed, staleNumbersPrefix, type TFn } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
+import { useQuotaOverview } from '../lib/useQuotaOverview';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
@@ -33,7 +33,8 @@ import { copyToClipboard } from '../lib/clipboard';
  * Layout: a page header with a manual refresh button (invalidates the probe
  * schedule, then the backend runs one bounded probe cycle inside the request —
  * the page awaits it and re-reads, so pressing it really does show fresh
- * numbers), a compact summary strip of aggregate scan-aid chips (covered pairs /
+ * numbers) over a snapshot the shared 60 s poller keeps revalidating, a compact
+ * summary strip of aggregate scan-aid chips (covered pairs /
  * low-quota windows / sync failures / earliest reset), then a responsive card
  * grid — one usage-meter card per covered pair, the standard quota-widget
  * pattern: identity + provenance badge in the header, one full-width burn bar
@@ -197,9 +198,13 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
 
 export const QuotaPage: React.FC = () => {
   const { t } = useI18n();
-  const [data, setData] = useState<QuotaOverview | null>(null);
+  // Shared snapshot source (also feeds the sidebar peek): stale data paints
+  // immediately and the one 60 s poller revalidates it, so a number that moved
+  // while the page was open lands here without any action.
+  const overview = useQuotaOverview();
+  const data = overview.data ?? null;
+  const error = overview.error ? overview.error.message : null;
   const [q, setQ] = useState('');
-  const [error, setError] = useState<string | null>(null);
   const [logoMap, setLogoMap] = useState<Record<string, string>>({});
   const [lastProbe, setLastProbe] = useState<{ title: string; http: LastProbeCapture | null } | null>(null);
   // Status segmented control: the default view hides sync-failed pairs (a
@@ -223,25 +228,11 @@ export const QuotaPage: React.FC = () => {
     })();
   }, []);
 
-  const loadData = useCallback(async () => {
-    try {
-      const res = await api.getQuotaOverview();
-      setData(res);
-      setError(null);
-    } catch (err: any) {
-      setError(err?.message || String(err));
-    }
-  }, []);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
   // Manual refresh: shared with the sidebar peek (lib/useQuotaRefresh) — the
   // backend invalidates and runs one bounded probe cycle inside the request,
   // so the re-read below already carries fresh numbers. Each card passes its
   // own identity: one upstream request instead of the whole directory.
-  const { refresh, isRefreshing, busy } = useQuotaRefresh(loadData);
+  const { refresh, isRefreshing, busy } = useQuotaRefresh(overview.refresh);
 
   // Human name for a pair: the operator's credential label, else the MASKED
   // key — the exact string the credentials list shows, so "which key is this"

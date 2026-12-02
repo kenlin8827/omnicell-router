@@ -5049,8 +5049,8 @@ export const api = {
    * pair directory with per-pair quota views + served usage, the release
    * coverage plan, rejected quotaProbes entries, and the burn-event ledger.
    */
-  async getQuotaOverview(): Promise<QuotaOverview> {
-    const res = await fetch('/api/admin/quota');
+  async getQuotaOverview(signal?: AbortSignal): Promise<QuotaOverview> {
+    const res = await fetch('/api/admin/quota', { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -5076,6 +5076,8 @@ export const api = {
     probed?: number;
     pending?: number;
     rateLimited?: boolean;
+    /** Epoch ms the scope may be refreshed again (rides `reasonCode: 'cooldown'`). */
+    nextAllowedAt?: number;
   }> {
     const res = await fetch('/api/admin/quota/refresh', {
       method: 'POST',
