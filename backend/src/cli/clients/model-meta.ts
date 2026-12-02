@@ -195,11 +195,17 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
         continue;
       }
       // Unregistered but catalogued (registry reloaded between UI and setup):
-      // derive the effort ladder straight from the catalog's reasoningOptions.
+      // derive the effort ladder straight from the catalog's reasoningOptions,
+      // through the SAME boot rule so a client's level list matches what the
+      // router would serve (never `none` on an always-think row, never a ladder
+      // on a budget-only/toggle row).
       const cat = await findCatalogModel(id, catalogList);
       if (cat) {
-        const { effortLadderFor } = await import('../../providers/boot-direct.js');
-        const supported = effortLadderFor(cat, cat.reasoning === true);
+        const { effortLadderFor, catalogDisableable } = await import('../../providers/boot-direct.js');
+        const supported = effortLadderFor(
+          { ...cat, reasoningDisableable: cat.reasoningDisableable ?? catalogDisableable(cat) },
+          cat.reasoning === true
+        );
         out[id] = {
           ...displayMeta(cat),
           reasoning: !!supported,

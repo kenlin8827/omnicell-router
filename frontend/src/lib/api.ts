@@ -5915,6 +5915,8 @@ export interface CatalogSourceDataModelRecord {
   id: string;
   name?: string;
   protocols?: string[];
+  /** models.dev `type` — 'chat' (default) vs image/embedding/speech/… */
+  type?: string;
   reasoning?: boolean;
   tool_call?: boolean;
   temperature?: boolean;
@@ -6069,6 +6071,14 @@ export interface OpenCodeModelView {
   connected: boolean;
   id: string;
   name?: string;
+  /**
+   * The model `type` (models.dev's enum: chat/image/video/embedding/
+   * reranking/decision/transcription/speech/realtime/extraction/audio).
+   * Absent = `chat` (the documented default). This is the ADMISSION field: a
+   * non-chat model never enters the text routing pool, so the list must be able
+   * to show and filter it.
+   */
+  type?: string;
   attachment?: boolean;
   reasoning?: boolean;
   tool_call?: boolean;
@@ -7312,7 +7322,7 @@ export const opencodeApi = {
     );
   },
 
-  async listModels(params?: { provider?: string; connected?: boolean; maintained?: boolean }): Promise<{
+  async listModels(params?: { provider?: string; connected?: boolean; maintained?: boolean; type?: string }): Promise<{
     status: string;
     source: string;
     total: number;
@@ -7322,6 +7332,7 @@ export const opencodeApi = {
     if (params?.provider) qs.set('provider', params.provider);
     if (params?.connected) qs.set('connected', '1');
     if (params?.maintained) qs.set('maintained', '1');
+    if (params?.type) qs.set('type', params.type);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return ocJson(await fetch(`/api/admin/opencode/models${suffix}`));
   },

@@ -848,6 +848,12 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
             .filter((v) => v.id && v.effort)
             .map((v) => ({ id: v.id, settings: { reasoningEffort: v.effort } }));
         }
+        // Operator type correction — the ONLY editing plane for admission, since
+        // the routing pool decides on the model's type (e.g. opt a genuinely
+        // dual-use image model into the text pool).
+        if (entry.type !== undefined && entry.type !== null) {
+          model.type = entry.type;
+        }
       }
     }
 

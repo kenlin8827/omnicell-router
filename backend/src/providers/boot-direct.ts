@@ -2,10 +2,12 @@ import { ModelRegistration, ModelVariant, ProviderConfig } from '../config/types
 import { DispatchingProvider } from './executors/dispatch.js';
 import type { ProviderRegistry } from './registry.js';
 import type { CatalogModel } from '../opencode/catalog/types.js';
-import { TierLevel, EFFORT_LADDER, type ReasoningEffort } from '../types/router.js';
+import { CATALOG_MODEL_TYPES, isTextModelType } from '../opencode/catalog/types.js';
+import { TierLevel, EFFORT_LADDER, EFFORT_TO_BUDGET, type ReasoningEffort } from '../types/router.js';
 import { loadConfig } from '../config/index.js';
 import { resolveTierMembers, claimModel, comboRefLookupFromConfig, expandComboRefs, markExactFullIds } from './member-match.js';
 import { pricingFromCost } from './virtual-meta.js';
+import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
 import { catalogRepository } from '../opencode/catalog/repository.js';
 import {
   getProviderNodeById,
@@ -98,43 +100,137 @@ export function routableVariants(raw: unknown): ModelVariant[] | undefined {
 }
 
 /**
+ * `catalogDisableable` lives in `catalog/reasoning-declaration.ts` so both
+ * `boot-direct` and `virtual-meta` can read the derived on/off fact without a
+ * module cycle. Re-exported here because this is where the boot/routing side has
+ * always imported it from.
+ */
+export { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
+
+/**
  * Catalog `reasoning_options` → the gateway's effort ladder for
  * `supportedReasoningEfforts`.
  *  - `effort`: intersect values with EFFORT_LADDER — the real tiers
  *    (glm-5.3 only has low/high/max, o3 has no xhigh, so the "boolean expands
- *    into the full ladder" assumption over-declares for this model set);
- *  - `budget_tokens`: the full ladder (continuous budget, any tier maps to a
- *    budget);
- *  - `toggle` / unknown shape: `[]` — the model has NO explicit level
- *    control (selection skips it for effort requests; wire-side clamps to
- *    'none'). Never `undefined`: that means "assume everything" and the
- *    legacy boolean, when present, would resurrect a full-ladder claim;
+ *    into the full ladder" assumption over-declares for this model set). A
+ *    `toggle` beside the table means off is its own control, so `none` joins
+ *    the table even when the vendor did not spell it as a level;
+ *  - `budget_tokens` (no table): the window maps onto the ladder. `min > 0`
+ *    with no off-toggle forbids `none` (zero is out of range — Gemini 2.5 Pro,
+ *    Anthropic claude's native shape); `min` absent/≤0 allows it; a `toggle`
+ *    beside the budget always allows it. `max` drops levels beyond the funded
+ *    window. Every rung is a real budget on the native-budget wire, so nothing
+ *    is invented — and the capability (`none` plus the levels) is preserved
+ *    rather than collapsed to `[]`;
+ *  - `toggle` alone: `[]` — on/off with no levels (a bare toggle is the ONE
+ *    honest no-level shape, and resolving it to `[]` is what stops the qoder
+ *    1210 replay; it is never `undefined`, which would re-expand to a ladder);
  *  - legacy data with no reasoning_options: fall back to the boolean-expanded
  *    ladder (backward compatibility).
+ *
+ * Shapes that read as "nothing declared" but mean three DIFFERENT things:
+ *  - `reasoningOptions === []` (per-source declaration): the vendor publishes
+ *    a table-less, toggle-less row — always-on, no control → `[]`, never the
+ *    full ladder. Otherwise 971 always-on rows would advertise all seven
+ *    levels and every ask would be "downgraded" onto a level the model does
+ *    not name (ADR-0035 rule 3a).
+ *  - `reasoningOptions === undefined` on a model the def marks reasoning-only:
+ *    same honest `[]` when the model is `reasoningDisableable: false` (a
+ *    hand-written def, or a plugin that withheld the table deliberately);
+ *  - `reasoningOptions === undefined` otherwise: nothing declared → the
+ *    documented boolean expansion.
  */
 export function effortLadderFor(
   catModel: CatalogModel | undefined,
   isReasoning: boolean
 ): readonly ReasoningEffort[] | undefined {
   const opts = catModel?.reasoningOptions;
-  if (!Array.isArray(opts) || opts.length === 0) {
-    // Legacy data with no reasoning_options: the boolean expands to the full
+  if (Array.isArray(opts) && opts.length === 0) {
+    // Always-on, no level control (models.dev's empty `reasoning_options`) OR a
+    // def that deliberately withheld the table on an always-think model. Both
+    // are "no explicit level", never the boolean-expanded ladder.
+    if (catModel?.reasoningDisableable === false) return [];
+    return isReasoning ? [] : undefined;
+  }
+  if (!Array.isArray(opts)) {
+    // Legacy data with no options at all: the boolean expands to the full
     // ladder — minus `none` when the def states the model always thinks.
     return isReasoning ? fullLadder(catModel?.reasoningDisableable) : undefined;
   }
+  const disableableForWithholding = catModel?.reasoningDisableable ?? catalogDisableable(catModel);
+  const budget = opts.find((o) => o?.type === 'budget_tokens');
+  const minBudget = budget && typeof budget.min === 'number' && budget.min > 0 ? budget.min : undefined;
+  const maxBudget = budget && typeof budget.max === 'number' ? budget.max : undefined;
   const effortOpt = opts.find((o) => o?.type === 'effort');
   if (effortOpt && Array.isArray(effortOpt.values) && effortOpt.values.length > 0) {
     const allowed = effortOpt.values.filter(
       (v): v is ReasoningEffort => (EFFORT_LADDER as readonly string[]).includes(v)
     );
-    if (allowed.length > 0) return withoutForbiddenNone(allowed, catModel?.reasoningDisableable);
+    if (allowed.length > 0) {
+      // A declared `toggle` beside the table means off is a real control; the
+      // table simply does not spell it as a level. Restore `none` so a client's
+      // explicit off (and the `none` ladder rung) reaches the wire as on/off.
+      const withToggleNone =
+        opts.some((o) => o?.type === 'toggle') && !allowed.includes('none') ? ['none' as ReasoningEffort, ...allowed] : allowed;
+      // A budget window BESIDE the table bounds only what it describes: a rung
+      // whose budget estimate OVERFLOWS `max` is one the vendor rejects (e.g.
+      // `max` 65536 on a `{max:63999}` relay) → trim. A rung whose estimate sits
+      // BELOW `min` is still a legal request (the adapter's `Math.max(floor, …)`
+      // raises it; the estimate is an abstraction, not the field value), so it
+      // is KEPT. `none` is a DISABLED block the table itself declares, NOT a tiny
+      // budget, so a positive `min` never trims a `none` the table spelled — the
+      // table is the authority for off on a table+budget row (a budget-only row
+      // is judged by `catalogDisableable` instead). Only `max` is a hard bound.
+      const trimmed = budget
+        ? withToggleNone.filter((e) => e === 'none' || maxBudget === undefined || EFFORT_TO_BUDGET[e] <= maxBudget)
+        : withToggleNone;
+      return withoutForbiddenNone(trimmed, disableableForWithholding);
+    }
   }
-  if (opts.some((o) => o?.type === 'budget_tokens')) return fullLadder(catModel?.reasoningDisableable);
-  // A declared table with NO usable level is "no explicit level control" —
-  // never expanded into a full ladder. `[]` already withholds `none`: the
-  // router reads it as "no level to offer", and the wire-side clamp keeps the
-  // model's own always-think behaviour (the qoder 1210 replay is the net).
-  return [];
+  // A declared `toggle` beside an unnamable/absent table is the ONE "on/off,
+  // no levels" truth (the bare toggle) — but only when there is NO budget, which
+  // is itself a control (handled just below).
+  if (!budget) {
+    if (opts.some((o) => o?.type === 'toggle')) return [];
+    // A declared table with NO usable level is "no explicit level control" —
+    // never expanded into a full ladder. `[]` already withholds `none`: the
+    // router reads it as "no level to offer", and the wire-side clamp keeps the
+    // model's own always-think behaviour (the qoder 1210 replay is the net).
+    return [];
+  }
+  // A budget IS the model's reasoning control (with or without a toggle beside
+  // it — Gemini 2.5 Flash / claude-haiku ship `toggle + budget`): the caller
+  // sets a token window, so map the window onto the ladder so a level ask
+  // becomes a concrete budget on the native-budget wire. The ladder must stay
+  // INSIDE the window on BOTH ends:
+  //  - `max` drops rungs whose budget estimate exceeds the funded ceiling;
+  //  - `min` drops every rung whose budget is BELOW the vendor's floor — except
+  //    `none` when a toggle (or a zero-legal `min`) says off exists, because
+  //    "off" is a DISABLED block, not a tiny budget. Without this, a `none` ask
+  //    on an always-think budget model clamps to `minimal` (512) and sends a
+  //    budget the vendor rejects (measured: 135 rows, e.g. claude `min: 1024`).
+  // Every surviving rung is a budget the model accepts, so nothing is invented.
+  if (!isReasoning) return undefined;
+  const hasToggle = opts.some((o) => o?.type === 'toggle');
+  const noneAllowed = hasToggle || minBudget === undefined;
+  const base = disableableForWithholding === false || !noneAllowed
+    ? EFFORT_LADDER.filter((e) => e !== 'none')
+    : EFFORT_LADDER;
+  const within = base.filter((e) => {
+    if (e === 'none') return noneAllowed; // off = disabled block, not a budget
+    const b = EFFORT_TO_BUDGET[e];
+    if (maxBudget !== undefined && b > maxBudget) return false;
+    if (minBudget !== undefined && b < minBudget) return false;
+    return true;
+  });
+  // Never an empty array (the model was SELECTED and must be served at some
+  // level — `[]` reads as "no control"). When the window filtered everything,
+  // fall back to the rung nearest the window's floor/ceiling.
+  if (within.length > 0) return within;
+  const preferred = minBudget !== undefined
+    ? [...base].filter((e) => e !== 'none').sort((a, b) => EFFORT_TO_BUDGET[a] - EFFORT_TO_BUDGET[b])[0]
+    : base[0];
+  return [preferred ?? base[0]!];
 }
 
 /** The boolean-expanded ladder, honouring an always-think declaration. */
@@ -316,11 +412,26 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         excluded.push({ provider: rec.id, model: `${rec.id}/${mid}`, reason: 'hidden from the client catalog (disabled)' });
         continue;
       }
-      // the routing pool speaks chat/responses/anthropic only —
+      // The routing pool speaks chat/responses/anthropic only —
       // image/audio/video OUTPUT models (qwen-image, TTS, ASR…) belong to tool
       // extension mechanisms and would answer 400 ModelProtocolUnsupported or
-      // garbage on any text wire. Config-defined models without modality data
-      // pass through (no evidence they are non-text).
+      // garbage on any text wire. The catalog `type` is authoritative:
+      // `modalities.output` cannot distinguish them (an embedding or ASR row
+      // declares `output: ['text']`). An UNKNOWN type is treated as non-text so
+      // source drift can never silently enter the text pool.
+      const catType = catModel?.type;
+      if (!isTextModelType(catType)) {
+        const known = (CATALOG_MODEL_TYPES as readonly string[]).includes(catType ?? '');
+        excluded.push({
+          provider: rec.id,
+          model: `${rec.id}/${mid}`,
+          reasonCode: known ? 'non_text_model_type' : 'unknown_model_type',
+          reason: `non-chat model type '${catType}', not in the text routing pool`,
+        });
+        continue;
+      }
+      // Config-defined models without modality data pass through (no evidence
+      // they are non-text).
       const outMods = catModel?.modalities?.output;
       if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) {
         excluded.push({ provider: rec.id, model: `${rec.id}/${mid}`, reason: `non-text output model (modalities.output=${outMods.join('/')}), not in the text routing pool` });
@@ -377,6 +488,15 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         ? (rawDefaultEffort as ReasoningEffort)
         : undefined;
 
+      // The vendor's on/off fact — read from an explicit plugin/override
+      // declaration, else derived from the catalog declaration itself: a
+      // `toggle` or a table carrying `none` ⇒ off exists; a table WITHOUT `none`
+      // (no toggle, no budget) ⇒ always-think. `budget.min` never decides it —
+      // it is a thinking-on floor, not an on/off fact (ADR-0035 §3b). ONE value
+      // feeds both the boot ladder and the registration so `none` is withheld
+      // at every resolution, not only on the published table (ADR-0035 rule 2).
+      const disableable = catModel?.reasoningDisableable ?? catalogDisableable(catModel);
+
       models.push({
         id: `${rec.id}/${mid}`,
         provider: rec.id,
@@ -389,11 +509,14 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         // The legacy `supportsReasoningEffort` boolean is intentionally NOT set:
         // `supportedReasoningEfforts` is always resolved here, and the legacy
         // true-branch would resurrect a full-ladder claim for [] (toggle) models.
-        supportedReasoningEfforts: effortLadderFor(catModel, isReasoning),
+        supportedReasoningEfforts: effortLadderFor(
+          catModel ? { ...catModel, reasoningDisableable: disableable } : undefined,
+          isReasoning
+        ),
         // The vendor's on/off fact rides the registration so EVERY routing
         // resolution (modelSupportsEfforts) withholds `none` for an always-think
         // model — not only the boot ladder above (ADR-0035 rule 2).
-        ...(catModel?.reasoningDisableable === false ? { reasoningDisableable: false } : {}),
+        ...(disableable === false ? { reasoningDisableable: false } : {}),
         // Tri-state sampling-parameter capability flag — the provider layer
         // strips params for temperature:false models.
         temperature: catModel?.temperature,

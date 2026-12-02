@@ -44,7 +44,8 @@ export function readOcrStore(): OcrCatalogStore | null {
     const file = getOcrStorePath();
     if (!fs.existsSync(file)) return null;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as OcrCatalogStore;
-    if (parsed?.version !== 6 || typeof parsed.sig !== 'string' || typeof parsed.builtAt !== 'number') return null;
+    if (parsed?.version !== 6) return null;
+    if (typeof parsed.sig !== 'string' || typeof parsed.builtAt !== 'number') return null;
     if (!Array.isArray(parsed.providers)) return null;
     return parsed;
   } catch {

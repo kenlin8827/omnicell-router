@@ -1,6 +1,7 @@
 import type { ProviderRegistry } from './registry.js';
 import type { ComboConfig, ModelRegistration } from '../config/types.js';
 import type { CatalogCost, CatalogModel, CatalogProviderRecord } from '../opencode/catalog/types.js';
+import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
 import { EFFORT_LADDER, type ModelPricing, type TierLevel } from '../types/router.js';
 
 /**
@@ -35,30 +36,39 @@ export interface VirtualEnvelope {
   structuredOutput?: boolean;
 }
 
-/** Strip `none` from a published effort table when the vendor forbids
- *  thinking-off (ADR-0035): the public catalog must advertise exactly what
- *  routing will serve, never a level the gateway withholds. An effort option
- *  that empties under the strip is dropped, not re-published. */
-function stripForbiddenNone(
-  options: NonNullable<CatalogModel['reasoningOptions']>,
-  disableable: boolean | undefined
-): NonNullable<CatalogModel['reasoningOptions']> {
-  if (disableable !== false) return options;
-  return options
-    .map((o) => (o.type === 'effort' && Array.isArray(o.values) ? { ...o, values: o.values.filter((v) => v !== 'none') } : o))
-    .filter((o) => !(o.type === 'effort' && Array.isArray(o.values) && o.values.length === 0));
-}
-
 /**
  * models.dev-shaped capability block for ONE model record (snake_case, aligned
  * with https://models.opencode.ai/api.json). Fields absent from the record stay
  * absent — consumers treat missing as unknown, not false.
+ *
+ * An always-think model is projected onto the models.dev vocabulary the way
+ * models.dev itself would spell it: `effort` rows lose `none`, and a row that
+ * empties under the strip is dropped. A `toggle` row carried beside a table is
+ * dropped too — a toggle MEANS off is available, which is exactly the fact this
+ * model denies. With every level row dropped, `reasoning_options: []` is the
+ * honest "reasons, but no caller-visible level control".
  */
 export function modelsDevBlock(cat: CatalogModel): Record<string, unknown> {
+  // Derive the always-think fact exactly as routing does — the normalizer never
+  // sets `reasoningDisableable`, so reading the field alone left the PUBLISHED
+  // block advertising `none` on a no-`none` table while routing omitted it.
+  const alwaysThinks = (cat.reasoningDisableable ?? catalogDisableable(cat)) === false;
+  // Off allowed / not stated: the declaration is published verbatim. Always-think:
+  // drop the `toggle` (it asserts off) and strip `none` from every effort row,
+  // dropping a row that empties — `reasoning_options: []` is then the honest
+  // "reasons, no caller-visible level control".
+  const projected = cat.reasoningOptions
+    ? alwaysThinks
+      ? cat.reasoningOptions
+          .filter((o) => o.type !== 'toggle')
+          .map((o) => (o.type === 'effort' && Array.isArray(o.values) ? { ...o, values: o.values.filter((v) => v !== 'none') } : o))
+          .filter((o) => !(o.type === 'effort' && Array.isArray(o.values) && o.values.length === 0))
+      : cat.reasoningOptions
+    : undefined;
   return {
     ...(cat.attachment !== undefined ? { attachment: cat.attachment } : {}),
     ...(cat.reasoning !== undefined ? { reasoning: cat.reasoning } : {}),
-    ...(cat.reasoningOptions ? { reasoning_options: stripForbiddenNone(cat.reasoningOptions, cat.reasoningDisableable) } : {}),
+    ...(projected !== undefined ? { reasoning_options: projected } : {}),
     ...(cat.tool_call !== undefined ? { tool_call: cat.tool_call } : {}),
     ...(cat.temperature !== undefined ? { temperature: cat.temperature } : {}),
     ...(cat.structured_output !== undefined ? { structured_output: cat.structured_output } : {}),

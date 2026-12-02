@@ -3512,10 +3512,11 @@ export function registerConsoleRoutes(
     models: async (req: any) => {
       const { catalogRepository } = await import('../opencode/catalog/repository.js');
       const { readProviderDefsFile } = await import('../opencode/provider-defs.js');
-      const query = req.query as { provider?: string; connected?: string; maintained?: string };
+      const query = req.query as { provider?: string; connected?: string; maintained?: string; type?: string };
       const providerFilter = query.provider?.trim().toLowerCase();
       const connectedOnly = query.connected === '1' || query.connected === 'true';
       const maintainedOnly = query.maintained === '1' || query.maintained === 'true';
+      const typeFilter = query.type?.trim();
       // Raw file read once — the aggregate is already built from the normalized
       // view, so a retired-shape node here contributes no rows anyway.
       const rawNodes = readProviderDefsFile()?.providers ?? {};
@@ -3526,6 +3527,12 @@ export function registerConsoleRoutes(
         return models && typeof models === 'object' ? models : {};
       };
       const unified = await catalogRepository.list();
+      // The AGGREGATE is the base: it is the only source that carries the whole
+      // fact set per model (`type`, `modalities`, cost, overrides), and it is
+      // keyed by the BARE def id. Registrations cannot be the base — their id is
+      // `provider/upstreamModel`, which differs from the def id whenever a def
+      // renames its upstream (`modelID`), so a registration-first list silently
+      // dropped those rows.
       const models = unified
         .filter(
           (p) =>
@@ -3547,7 +3554,8 @@ export function registerConsoleRoutes(
               providerDisabled: takedowns.isDisabled(p.id),
               maintained: Object.prototype.hasOwnProperty.call(defs, m.id),
             }))
-            .filter((m) => !maintainedOnly || m.maintained);
+            .filter((m) => !maintainedOnly || m.maintained)
+            .filter((m) => !typeFilter || (m.type ?? 'chat') === typeFilter);
         });
       return { status: 'ok', source: catalogRepository.lastSyncOrigin, total: models.length, models };
     },
