@@ -228,7 +228,9 @@ export const AutoPage: React.FC = () => {
             {(layer2.enabled ?? false) && decisionOutcome && !decisionOutcome.ok && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)', padding: '6px 8px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)' }}>
                 <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>
+                {/* Upstream error bodies are unbroken JSON (request ids, tokens):
+                    break anywhere and drop the flex min-width so they wrap. */}
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                   {t('auto.decisionLastFail', {
                     error: decisionOutcome.error || 'unknown',
                     time: new Date(decisionOutcome.ts).toLocaleTimeString(),

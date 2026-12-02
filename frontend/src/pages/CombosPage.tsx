@@ -8,6 +8,7 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
+import { InfoTip } from '../components/InfoTip';
 import {
   DROPDOWN_PANEL_Z,
   dropdownSurfaceStyle,
@@ -1351,12 +1352,9 @@ export const CombosPage: React.FC = () => {
                   <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                     {combo.models.length} {t('combos.membersUnit')}
                   </span>
-                  {(warn || unroutable) && (
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>
-                      <AlertTriangle size={11} />
-                      <span>{t(warn || 'combos.warnAllUnregistered')}</span>
-                    </span>
-                  )}
+                  {/* Long hints stay out of the foot row — the rose border and
+                      dashed member chips already carry the visible signal. */}
+                  {(warn || unroutable) && <InfoTip variant="danger" text={t(warn || 'combos.warnAllUnregistered')} />}
                   <div style={{ marginLeft: 'auto', display: 'flex', gap: '4px', alignItems: 'center' }}>
                     {testRes && (
                       <span
