@@ -397,7 +397,7 @@ export interface TranslationDict {
     /** Sidebar footer toast after the gateway base URL is copied. */
     footerUrlCopied: string;
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
-     *  chip's aria-label), prober-off notice, and empty-directory line. */
+     *  chip's aria-label), sync-off notice, and empty-directory line. */
     quotaPeekTitle: string;
     quotaPeekOff: string;
     quotaPeekNoPairs: string;
@@ -976,6 +976,7 @@ export interface TranslationDict {
     quotaResets: string;
     quotaNoData: string;
     quotaBadgeDeclared: string;
+    /** Tooltip lines: staleness cause, and the covered-but-not-yet-synced state. */
     quotaStaleSince: string;
     quotaUnverified: string;
     quotaVerified: string;
@@ -1073,6 +1074,21 @@ hiddenBadge: string;
     badgeAudio: string;
     badgeVideo: string;
     badgeTemperature: string;
+    /** Kind filter label ("All Kinds"). */
+    filterAllTypes: string;
+    /** Tooltip explaining that a non-chat kind never joins the text pool. */
+    typeHint: string;
+    type_chat: string;
+    type_image: string;
+    type_video: string;
+    type_embedding: string;
+    type_reranking: string;
+    type_decision: string;
+    type_transcription: string;
+    type_speech: string;
+    type_realtime: string;
+    type_extraction: string;
+    type_audio: string;
     srcOpencode: string;
     srcModelsDev: string;
     srcOpenrouter: string;
@@ -1395,6 +1411,52 @@ hiddenBadge: string;
     /** View-mode toggle for the request-detail list — each string names the
      *  shape a click switches TO (tree bands vs one flat grid). */
     viewTree: string;
+    /** Message-level view (ADR-0039): the transcript, not the request list. */
+    messagesTitle: string;
+    messagesBranched: string;
+    msgViewList: string;
+    msgViewTree: string;
+    openMessages: string;
+    messagesDialogTitle: string;
+    messagesNoTranscript: string;
+    messagesNoTranscriptHint: string;
+    messagesLoadFailed: string;
+    messagesOpenSnapshotSettings: string;
+    msgUser: string;
+    msgAssistant: string;
+    msgToolCall: string;
+    msgToolResult: string;
+    msgThinking: string;
+    msgSystem: string;
+    msgImage: string;
+    msgOther: string;
+    msgInterruptedCount: string;
+    msgRevertedCount: string;
+    handoffTitle: string;
+    handoffDirPlaceholder: string;
+    handoffHint: string;
+    handoffRunFork: string;
+    handoffRunCompact: string;
+    handoffRunTrim: string;
+    handoffModeMenuTip: string;
+    handoffRunning: string;
+    handoffDone: string;
+    handoffLocation: string;
+    handoffSkippedMedia: string;
+    handoffBlockedIncomplete: string;
+    handoffPickProjectFirst: string;
+    handoffExport: string;
+    handoffExportHint: string;
+    handoffExported: string;
+    handoffModeForkHint: string;
+    handoffModeCompactHint: string;
+    handoffModeTrimHint: string;
+    handoffModelPlaceholder: string;
+    handoffModelPanelHintMigrate: string;
+    handoffModelPanelHintExport: string;
+    handoffTrimmed: string;
+    handoffSummarized: string;
+    handoffSummarizing: string;
     viewFlat: string;
     detailTitle: string;
     viewDetail: string;
@@ -1695,20 +1757,29 @@ hiddenBadge: string;
     pageSubtitle: string;
     disabledBanner: string;
     refreshNow: string;
-    /** Tooltip/aria of the per-card refresh: probe THIS pair only. */
+    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+     *
+     *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
+     *  console's health-check vocabulary (breaker half-open probes, model test,
+     *  node latency), and the backend mechanism name `QuotaProber` stays
+     *  internal — the UI must not spend the same word on two different things. */
     refreshPair: string;
-    /** Toast after a manual refresh finished: `{n}` pairs probed inside the
+    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
      *  request, the re-read snapshot already carries their fresh numbers. */
     refreshDone: string;
-    /** Toast when the request budget ran out: `{n}` probed now, `{pending}`
+    /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
     refreshPartial: string;
     /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
     refreshRateLimited: string;
     /** Toast when another cycle (tick or a second refresh) held the slot past
-     *  the request budget — nothing was probed this time. */
+     *  the request budget — nothing was synced this time. */
     refreshBusy: string;
-    /** Toast when the refresh call itself failed (prober disabled, network). */
+    /** Toast when this scope was already refreshed inside the cooldown window:
+     *  nothing was synced and the snapshot is shown instead. `sec` = seconds
+     *  until the scope may sync again. */
+    refreshCooldown: string;
+    /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: string;
     searchPlaceholder: string;
     pairsEmpty: string;
@@ -1725,6 +1796,8 @@ hiddenBadge: string;
     sumPairs: string;
     sumLow: string;
     sumNextReset: string;
+    /** Badge words. `probed` is the backend badge STATE name; the wording is
+     *  "synced" (see `refreshPair`). */
     stateProbed: string;
     stateDeclared: string;
     stateUnverified: string;
@@ -1734,7 +1807,7 @@ hiddenBadge: string;
     stateFailed: string;
     /** A covered pair with no numbers and no failure record. */
     neverProbed: string;
-    /** Probe-failure reason words (closed backend vocabulary). */
+    /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: string;
     failStatus: string;
     failShape: string;
@@ -1754,7 +1827,7 @@ hiddenBadge: string;
     verdictUnreadable: string;
     /** Prefix for the upstream's own sentence, quoted verbatim as evidence. */
     upstreamSaid: string;
-    /** Qualifies meters that are the last good read while the probe fails. */
+    /** Qualifies meters that are the last good read while the sync fails. */
     staleNumbers: string;
     /** Window value: absolute used/total plus the remaining percent, labeled. */
     windowUsedOf: string;
@@ -2032,6 +2105,38 @@ hiddenBadge: string;
     created: string;
     deleted: string;
     switchSuccess: string;
+  };
+  worktrees: {
+    manage: string;
+    title: string;
+    subtitle: string;
+    main: string;
+    selectPlaceholder: string;
+    noGit: string;
+    noLinked: string;
+    create: string;
+    existingBranch: string;
+    newBranch: string;
+    branch: string;
+    current: string;
+    baseBranch: string;
+    branchName: string;
+    branchPlaceholder: string;
+    branchNamePlaceholder: string;
+    path: string;
+    pathHelp: string;
+    created: string;
+    remove: string;
+    removeConfirm: string;
+    forceRemoveConfirm: string;
+    removed: string;
+    lock: string;
+    unlock: string;
+    locked: string;
+    prunable: string;
+    detached: string;
+    prune: string;
+    pruned: string;
   };
   harness: {
     subtitle: string;
@@ -2646,6 +2751,7 @@ hiddenBadge: string;
     savedNotice: string;
     navNet: string;
     navCapture: string;
+    navSnapshots: string;
     navResponses: string;
     navWebAuth: string;
     navMenu: string;
@@ -2678,6 +2784,13 @@ hiddenBadge: string;
     capRedactSecrets: string;
     capPrivacyHint: string;
     capHotHint: string;
+    snapTitle: string;
+    snapEnable: string;
+    snapRetention: string;
+    snapMaxTotal: string;
+    snapMaxTurn: string;
+    snapPrivacyHint: string;
+    snapHotHint: string;
     respTitle: string;
     respPersistEnable: string;
     respPersistHint: string;
