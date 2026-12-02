@@ -1758,15 +1758,22 @@ export async function syncPluginPresets(): Promise<string[]> {
           );
           continue;
         }
-        if (entry.written?.[preset.providerId] !== undefined) {
-          mine.add(preset.providerId);
-          written[preset.providerId] = entry.written[preset.providerId];
-          continue;
-        }
+        // Meaningful content is ALWAYS operator-owned, snapshot or not: a
+        // def we once wrote that has since been edited (own baseURL/models)
+        // must never be clobbered. The snapshot rides along so uninstall can
+        // still tell a pristine def apart from the edit.
         if (isMeaningfulDef(raw)) {
           mine.add(preset.providerId);
+          if (entry.written?.[preset.providerId] !== undefined) {
+            written[preset.providerId] = entry.written[preset.providerId];
+          }
           continue;
         }
+        // A bare stub is machine residue even when a STALE snapshot exists:
+        // the boot credential-bind sweep can overwrite a def we wrote with
+        // `{"protocols":["openai-chat"]}`, and consulting the ledger first
+        // would skip it forever (the provider then answers "not on a plugin
+        // wire with a web-login capability"). Fall through and take it over.
       }
       const result = upsertProviderDef({
         id: preset.providerId,

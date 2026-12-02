@@ -516,6 +516,49 @@ describe('install → uninstall lifecycle', () => {
     expect(defOf(PROVIDER)).toBeUndefined();
   });
 
+  it('takes a preset id back when a def we wrote drifts to a bare core-wire stub', async () => {
+    // Regression for the sibling of the test above: once a def is in the
+    // registration ledger, a LATER rewrite to the boot bind sweep's bare
+    // `{"protocols":["openai-chat"]}` stub used to be skipped forever because
+    // the ledger branch was consulted before the bare-stub rule. The provider
+    // then stayed on a core wire and every web-login click answered
+    // "provider '<id>' is not on a plugin wire with a web-login capability".
+    const wire = 'life-cycle-wire';
+    const pluginWirePackage = (): Uint8Array =>
+      zipSync({
+        'plugin.json': strToU8(
+          JSON.stringify({
+            id: ID,
+            name: 'Life Cycle',
+            version: '1.0.0',
+            apiVersion: SUPPORTED_PLUGIN_API,
+            type: 'model-service',
+            wires: [wire],
+            presets: [
+              { presetId: 'life-cycle-preset', providerId: PROVIDER, protocol: wire, baseUrl: 'https://example.invalid/v1', displayName: 'Life Cycle' },
+            ],
+          })
+        ),
+        'index.js': strToU8('export function createPlugin() { return { createProvider() {} }; }'),
+        'package.json': strToU8(JSON.stringify({ type: 'module' })),
+      });
+
+    installPluginPackage(pluginWirePackage());
+    await loadInstalledPlugins();
+    expect(await syncPluginPresets()).toEqual([PROVIDER]);
+    expect(defOf(PROVIDER)?.protocols).toEqual([wire]);
+
+    // A later boot bind sweep replaces the node we wrote with a bare stub.
+    writeProviderDefs({ ...(readProviderDefsFile()?.providers ?? {}), [PROVIDER]: { protocols: ['openai-chat'] } });
+
+    expect(await syncPluginPresets()).toContain(PROVIDER);
+    expect(defOf(PROVIDER)).toMatchObject({
+      name: 'Life Cycle',
+      protocols: [wire],
+      settings: { baseURL: 'https://example.invalid/v1' },
+    });
+  });
+
   it('leaves NOTHING behind on uninstall (settings kept unless asked)', async () => {
     installPluginPackage(presetPackage('1.0.0', { state: [`plugins/${ID}-state.json`] }));
     await loadInstalledPlugins();
