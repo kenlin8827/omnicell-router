@@ -279,6 +279,34 @@ function setEffort(request: CanonicalRequest, effort: ReasoningEffort): void {
 }
 
 /**
+ * Has the model's registration EXPLICITLY declared "no level control"? That is
+ * `supportedReasoningEfforts: []` — the shape `effortLadderFor` emits for a
+ * catalog toggle / always-on row. It is deliberately distinct from `undefined`
+ * (nothing declared — the legacy "model handles effort internally" case, which
+ * still clamps to `none`). A level the model cannot honour is never sent for a
+ * declared-empty model, so writing `'none'` back would put a positive
+ * thinking-off on the wire that no client asked for.
+ */
+function isDeclaredNoControl(supported: readonly ReasoningEffort[] | undefined): boolean {
+  return Array.isArray(supported) && supported.length === 0;
+}
+
+/**
+ * The model DECLARES a level table that does not include `none`. Thinking-off
+ * is then INEXPRESSIBLE for it: the official APIs answer HTTP 400 to
+ * `reasoning_effort: 'none'` / `thinkingBudget: 0` on such models (OpenAI
+ * documents this for `gpt-5` / `gpt-6-astra`; Gemini forbids disabling
+ * thinking on 3.x+), and the vendor's own default governs instead. So `none`
+ * must never reach the wire — the honest move is to OMIT the field.
+ *
+ * Distinct from the other two shapes: `[]` = no level control at all;
+ * `undefined` = nothing declared (the legacy clamp to `none` still applies).
+ */
+function declaresLadderWithoutNone(supported: readonly ReasoningEffort[] | undefined): boolean {
+  return Array.isArray(supported) && supported.length > 0 && !supported.includes('none');
+}
+
+/**
  * Pull a non-sensitive subset of inbound headers for the trace's
  * `clientHeaders` field. Three categories:
  *   - user-agent / accept-language — client fingerprint.
@@ -1233,6 +1261,7 @@ export class PipelineOrchestrator {
       });
     }
     let tierDirectiveChanged = false;
+    let effortDirectiveChanged = false;
     if (directivesApplicable) {
       const tierDirective = applyTierDirectives(directiveActions, decision.targetTier);
       if (tierDirective.applied) {
@@ -1541,8 +1570,12 @@ export class PipelineOrchestrator {
     // Baseline = the effective ask already in play (client value, else the
     // entry/L2 injection, else the model default pinned just above), so the
     // step is relative to what this turn WOULD have served — symmetric with the
-    // tier axis, which steps from the post-ratchet decision. Capability-clamped
-    // with the same degraded-or-equal rule as everything else. Runs BEFORE the effort matching below so a
+    // tier axis, which steps from the post-ratchet decision. Capability handling
+    // belongs to the SERVING model, exactly like a client field: a STEP is
+    // range-clamped against the pre-pick model's declared ladder, while a PIN
+    // is written here as the raw ask and translated (effortMap) + clamped by
+    // the pipeline below — clamping a pin here would bypass a `high->xhigh`
+    // map and read an arbitrary pool head. Runs BEFORE the effort matching so a
     // model pick can honour a raised level. Per-turn: it writes the request
     // for this call only and never records session state.
     if (directivesApplicable) {
@@ -1559,6 +1592,7 @@ export class PipelineOrchestrator {
           : modelSupportsEfforts(declared, actualModel.supportsReasoningEffort, actualModel.reasoningDisableable);
       const before = effortOf(normalizedRequest);
       const effortDirective = applyEffortDirectives(directiveActions, before, supportedEfforts, actualModel.reasoningDisableable === false);
+      effortDirectiveChanged = effortDirective.changed;
       if (effortDirective.applied) {
         const suffix = effortDirective.suffix ?? (effortDirective.delta > 0 ? 'effort-up' : 'effort-down');
         const token = `${directivePrefix}${suffix}`;
@@ -1680,6 +1714,26 @@ export class PipelineOrchestrator {
       const target = applyEffortMap(this.registry.effortMapFor(preferredModel, actualTier), requestedEffort ?? 'none');
       if (target === 'none' && !forbidsNone) {
         actualEffort = requestedEffort; // nothing in play — mirror exactly
+      } else if (
+        // The always-think clamp (below) owns a disableable:false model whose
+        // ladder has no `none`: its declared rung is the honest floor, never an
+        // omission. Only the two NO-RUNG-TO-CLAMP-TO shapes route here.
+        !(preferredModel.reasoningDisableable === false && supported.length > 0) &&
+        ((isDeclaredNoControl(preferredModel.supportedReasoningEfforts) && target !== 'none') ||
+          (target === 'none' && requestedEffort !== undefined && declaresLadderWithoutNone(preferredModel.supportedReasoningEfforts)))
+      ) {
+        // Two shapes where the ask is NOT a level the model can honour, and the
+        // honest serve is "send nothing, let the vendor decide" rather than a
+        // rewritten `none` (which is a positive thinking-off on the chat wire,
+        // or an HTTP 400 on models whose table omits `none`):
+        //  - EXPLICITLY declared no level control (`supportedReasoningEfforts: []`
+        //    — a toggle / always-on catalog row);
+        //  - a declared table WITHOUT `none` (OpenAI `gpt-5`/`gpt-6-astra`,
+        //    Gemini 3.x — `none` is inexpressible, `400` otherwise).
+        // (An UNDECLARED support set — `undefined` — is the legacy "model
+        // handles effort internally" case and still clamps to `none` below.)
+        actualEffort = target === 'none' ? undefined : requestedEffort;
+        reasoningDegraded = requestedEffort !== undefined && requestedEffort !== 'none';
       } else {
         let recomputed = downgradeReasoning(target, supported, alwaysThink);
         // Same contradictory-data rule as resolveServedEffort: an empty resolved
@@ -2283,12 +2337,16 @@ export class PipelineOrchestrator {
     // schema-cascade turns where the lite lead owns the tier decision.
     // Directives deliberately write NOTHING back: a manual override is an
     // operator/user decision, not statistical experience to bake into routing.
+    // A NO-OP directive changed nothing, so the ordinary observation stays
+    // learnable; a directive that CHANGED an axis skips the write entirely.
     if (routeEntriesOn && promptHash) {
       const entryStore = getRouteEntryStore();
       if (
         decision.layerUsed === 'layer2' &&
         (decision.confidence ?? 0) >= L2_CONFIDENT_THRESHOLD &&
-        !decision.needsSchemaValidation
+        !decision.needsSchemaValidation &&
+        !tierDirectiveChanged &&
+        !effortDirectiveChanged
       ) {
         entryStore.upsert(
           {
@@ -2502,6 +2560,27 @@ export class PipelineOrchestrator {
     const target = applyEffortMap(effortMapOverride ?? this.registry.effortMapFor(model, servedTier), ask);
     const supported = modelSupportsEfforts(model.supportedReasoningEfforts, model.supportsReasoningEffort, model.reasoningDisableable) ?? [];
     const alwaysThink = model.reasoningDisableable === false;
+    // EXPLICITLY declared no level control (`supportedReasoningEfforts: []`) or a
+    // declared table WITHOUT `none`: a level the model cannot honour was never
+    // sent (the wire omits it), so the honest account is "nothing in play", not
+    // a rewritten `none`. Reporting `none` would claim a thinking-off the
+    // gateway never requested — and on a table without `none` that field would
+    // 400 (official: OpenAI `gpt-5`/`gpt-6-astra`, Gemini 3.x). An UNDECLARED
+    // set (`undefined`) keeps the legacy clamp below.
+    if (
+      // A disableable:false model with a declared ladder clamps to its rung
+      // (below) — never an omission. Only the no-rung shapes are handled here.
+      !(alwaysThink && supported.length > 0) &&
+      ((isDeclaredNoControl(model.supportedReasoningEfforts) && target !== 'none') ||
+        (target === 'none' && effectiveRequested !== undefined && declaresLadderWithoutNone(model.supportedReasoningEfforts)))
+    ) {
+      // A level the model cannot honour was never sent (the wire omits it), so
+      // the honest account is "nothing in play", not a rewritten `none`.
+      // Reporting `none` would claim a thinking-off the gateway never
+      // requested — and on a table without `none` that field would 400.
+      const explicitlyAsked = effectiveRequested !== undefined;
+      return { actualEffort: undefined, degraded: explicitlyAsked };
+    }
     // ADR-0035 absolute withholding: an always-think model with a declared
     // ladder can NEVER serve `none` — not even for an explicit client none-ask
     // or an effortMap that translates to none. It clamps to its lowest rung.
@@ -2950,7 +3029,23 @@ export class PipelineOrchestrator {
         // `none` — the rewire must run even for an explicit none ask so the
         // upstream payload carries the clamped rung, not the forbidden none.
         const forbidsNone = candidateAlwaysThink && supported.length > 0;
-        if (!(target === 'none' && ask === 'none') || forbidsNone) {
+        if (
+          // The always-think clamp (below) owns a disableable:false model whose
+          // ladder has no `none`: its declared rung is the honest floor, never
+          // an omission. Only the NO-RUNG-TO-CLAMP-TO shapes route here.
+          !(candidateAlwaysThink && supported.length > 0) &&
+          ((isDeclaredNoControl(candidate.supportedReasoningEfforts) && target !== 'none') ||
+            (target === 'none' && opts.requestedEffort !== undefined && declaresLadderWithoutNone(candidate.supportedReasoningEfforts)))
+        ) {
+          // The level is not one this model can honour — never forward it as a
+          // clamped `none` (a positive "off" on the chat wire, or an HTTP 400 on
+          // a model whose table omits `none`). Send nothing; the vendor's own
+          // default governs. Only rewrite when the request still carries an
+          // effort. An UNDECLARED set (undefined) keeps the legacy clamp below.
+          if (effortOf(request) !== undefined) {
+            candidateReq = { ...request, reasoning: { ...request.reasoning, effort: undefined } };
+          }
+        } else if (!(target === 'none' && ask === 'none') || forbidsNone) {
           let candidateEffort = target === 'none' && !forbidsNone ? 'none' : downgradeReasoning(target, supported, candidateAlwaysThink);
           if (candidateEffort === 'none' && candidateAlwaysThink && supported.length === 0) {
             candidateEffort = ask;

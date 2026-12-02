@@ -916,8 +916,8 @@ export interface TraceRecord {
      * served-below-asked flag. Absent on traces recorded before these
      * fields existed.
      */
-    requestedEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-    actualEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+    requestedEffort?: ReasoningEffort;
+    actualEffort?: ReasoningEffort;
     reasoningDegraded?: boolean;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
      *  (l2-decision / entry / directive / model default; legacy rows from the
@@ -1427,8 +1427,8 @@ export interface SessionRecord {
    * so the UI words it as a "last turn" sample. Absent when the session has
    * no traces or the last trace predates the fields.
    */
-  lastRequestedEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  lastActualEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  lastRequestedEffort?: ReasoningEffort;
+  lastActualEffort?: ReasoningEffort;
   lastEffortSource?: 'client' | 'l2-decision' | 'entry' | 'directive' | 'default' | 'escalation';
   lastReasoningDegraded?: boolean;
   /** Distinct client API-key identities (applications) seen on this

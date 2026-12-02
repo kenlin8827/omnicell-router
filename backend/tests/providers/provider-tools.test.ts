@@ -610,6 +610,16 @@ describe('Thinking controls across upstreams', () => {
     assert.deepStrictEqual(p.thinking, { type: 'enabled', budget_tokens: 8000 });
   });
 
+  it('Anthropic: an explicit budget BELOW the 1024 floor is raised, never forwarded (400 otherwise)', () => {
+    // Anthropic rejects thinking.budget_tokens < 1024 with HTTP 400. The floor
+    // must apply to the explicit-budget path, not only the effort ladder.
+    const p = buildAnthropicPayload(
+      { ...chatRequest, max_thinking_tokens: 500 } as ChatCompletionRequest,
+      model
+    ) as any;
+    assert.deepStrictEqual(p.thinking, { type: 'enabled', budget_tokens: 1024 });
+  });
+
   it('Anthropic: leaves thinking unset when neither effort nor budget is given', () => {
     const p = buildAnthropicPayload(chatRequest, model) as any;
     assert.strictEqual(p.thinking, undefined);

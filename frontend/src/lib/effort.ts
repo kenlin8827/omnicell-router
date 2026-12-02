@@ -13,6 +13,22 @@ export const EFFORT_LADDER = [
 ] as const;
 export type ReasoningEffort = (typeof EFFORT_LADDER)[number];
 
+/**
+ * Thinking-budget estimate per level — mirror of backend `EFFORT_TO_BUDGET`
+ * (`backend/src/types/router.ts`). A budget-only catalog row (`budget_tokens`
+ * with no effort table) turns its `max` window into a level list through this
+ * map: a level whose estimate exceeds the window is one the vendor cannot fund.
+ */
+export const EFFORT_TO_BUDGET: Record<ReasoningEffort, number> = {
+  none: 0,
+  minimal: 512,
+  low: 1024,
+  medium: 4096,
+  high: 16384,
+  xhigh: 32768,
+  max: 65536,
+};
+
 /** UI-only "unset" sentinel for form fields. The save payload treats
  * this as "do not write the wire field at all" (i.e. `undefined` over
  * the wire), so it is NOT a member of `EFFORT_LADDER`. */
@@ -82,27 +98,60 @@ export const effortOptionList = (t: (k: string) => string, levels: readonly stri
   }));
 
 /**
- * Frontend mirror of backend boot-direct `effortLadderFor`: resolve a
- * catalog model record's effective thinking-level list.
- *  - `effort`-type options: values ∩ EFFORT_LADDER (the model's real list);
- *  - `budget_tokens`: full ladder (continuous budget maps any level);
+ * Frontend mirror of backend `effortLadderFor` + `catalogDisableable`: resolve
+ * a catalog model record's effective thinking-level list.
+ *  - `effort`-type options: values ∩ EFFORT_LADDER; a `toggle` beside the table
+ *    restores the `none` rung (off is its own control);
+ *  - `budget_tokens` (no table): the window maps onto the ladder — `max` drops
+ *    levels beyond what it funds; `min > 0` with no toggle forbids `none`;
  *  - `toggle` / unresolvable: [] (no explicit level control);
+ *  - an EMPTY options array is "always-on, no control" → [];
  *  - no options: legacy boolean → full-ladder fallback.
+ * `budget.min` beside an EFFORT TABLE never decides on/off (a relay floor); it
+ * only gates `none` for a budget-ONLY row. Keep in lockstep with the backend so
+ * the edit dialog offers exactly what routing would serve.
  */
 export function effectiveEffortLadder(m: {
   reasoning?: boolean;
-  reasoningOptions?: { type: string; values?: string[] }[];
+  reasoningOptions?: { type: string; values?: string[]; min?: number; max?: number }[];
 }): string[] {
   const opts = m.reasoningOptions;
-  if (!Array.isArray(opts) || opts.length === 0) {
+  if (Array.isArray(opts) && opts.length === 0) return [];
+  if (!Array.isArray(opts)) {
     return m.reasoning === true ? [...EFFORT_LADDER] : [];
   }
+  const hasToggle = opts.some((o) => o?.type === 'toggle');
   const effortOpt = opts.find((o) => o?.type === 'effort');
-  if (effortOpt && Array.isArray(effortOpt.values) && effortOpt.values.length > 0) {
-    const allowed = effortOpt.values.filter((v) => (EFFORT_LADDER as readonly string[]).includes(v));
-    if (allowed.length > 0) return allowed;
+  const hasTable = !!(effortOpt && Array.isArray(effortOpt.values) && effortOpt.values.length > 0);
+  if (hasTable) {
+    const allowed = effortOpt!.values!.filter((v) => (EFFORT_LADDER as readonly string[]).includes(v));
+    if (allowed.length > 0) {
+      return hasToggle && !allowed.includes('none') ? ['none', ...allowed] : allowed;
+    }
   }
-  if (opts.some((o) => o?.type === 'budget_tokens')) return [...EFFORT_LADDER];
+  if (hasToggle && !hasTable) {
+    // bare toggle → no budget below means on/off only
+    if (!opts.some((o) => o?.type === 'budget_tokens')) return [];
+  }
+  const budget = opts.find((o) => o?.type === 'budget_tokens');
+  if (budget) {
+    const ceiling = typeof budget.max === 'number' ? budget.max : undefined;
+    const floor = typeof budget.min === 'number' && budget.min > 0 ? budget.min : undefined;
+    const noneAllowed = hasToggle || floor === undefined;
+    const base = noneAllowed ? [...EFFORT_LADDER] : EFFORT_LADDER.filter((e) => e !== 'none');
+    const within = base.filter((e) => {
+      if (e === 'none') return noneAllowed;
+      const b = EFFORT_TO_BUDGET[e];
+      if (ceiling !== undefined && b > ceiling) return false;
+      if (floor !== undefined && b < floor) return false;
+      return true;
+    });
+    if (within.length > 0) return within;
+    const preferred = floor !== undefined
+      ? base.filter((e) => e !== 'none').sort((a, b) => EFFORT_TO_BUDGET[a] - EFFORT_TO_BUDGET[b])[0]
+      : base[0];
+    return [preferred ?? base[0]!];
+  }
   return [];
 }
 

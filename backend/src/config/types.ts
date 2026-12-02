@@ -51,6 +51,28 @@ export interface ProviderConfig {
    * Disabled when unset.
    */
   ttftTimeoutMs?: number;
+  /**
+   * Per-model extra request-body fields, merged LAST into the outbound JSON
+   * (def `body` / `options.body`, operator-authored). This is the escape hatch
+   * for an upstream quirk the generic wire cannot express — e.g. a host that
+   * wants `enable_thinking: true` instead of OpenAI's `reasoning_effort`.
+   * Present only when the provider's def declares `body` for the model.
+   */
+  body?: Record<string, unknown>;
+  /**
+   * Request-side compatibility quirks the generic wire cannot infer. Today one
+   * fact: how this upstream expresses a thinking level. `reasoningField` names
+   * the request field the upstream reads (`enable_thinking`, `thinking`,
+   * `reasoning.effort`, …); when set, the chat adapter translates
+   * `reasoning_effort` INTO that field, which is what makes a DeepSeek/Qwen/Kimi
+   * upstream — that does NOT read `reasoning_effort` — actually controllable
+   * instead of silently ignoring or 400-ing. `suppressReasoningEffort: true`
+   * drops the field entirely for an upstream that rejects it.
+   */
+  compatibility?: {
+    reasoningField?: string;
+    suppressReasoningEffort?: boolean;
+  };
 }
 
 export interface ModelRegistration {
@@ -120,6 +142,30 @@ export interface ModelRegistration {
    * hand-registered models with no catalog data).
    */
   temperature?: boolean;
+  /**
+   * Per-model extra request-body fields (def `body`), merged LAST into the
+   * outbound JSON for an openai-chat upstream. The escape hatch for a host
+   * quirk the generic wire cannot express — e.g. `{ enable_thinking: true }`
+   * or `{ thinking: { type: 'enabled' } }` instead of OpenAI's
+   * `reasoning_effort`. Absent when the model def declares no `body`.
+   */
+  body?: Record<string, unknown>;
+  /**
+   * Per-model request-side compatibility quirks (def `compatibility`). The one
+   * fact today: how this upstream expresses a thinking level.
+   *  - `reasoningField` — the request field the host actually reads
+   *    (`enable_thinking`, `thinking`, `reasoning.effort`, …). When set, the
+   *    chat adapter TRANSLATES `reasoning_effort` into that field, which is what
+   *    makes a DeepSeek/Qwen/Kimi host controllable instead of silently
+   *    ignoring or 400-ing the OpenAI spelling.
+   *  - `suppressReasoningEffort: true` — drop the field entirely for a host
+   *    that rejects it. NOT editable in the console model form, so a console
+   *    save preserves it from the existing def (only `reasoningField` is
+   *    form-managed; a save must not erase the half it cannot edit).
+   * A per-provider `ProviderConfig.compatibility` is the fallback when the model
+   * carries none.
+   */
+  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean };
   /**
    * Developer-role capability flag, retained for config forward-compatibility.
    * The OpenAI `developer` role (o1 series) is accepted by OpenAI official

@@ -21,6 +21,7 @@ function configWithEffortTiers(
     supportedReasoningEfforts?: readonly ReasoningEffort[];
     supportsReasoningEffort?: boolean;
     reasoningDisableable?: boolean;
+    effortMap?: Partial<Record<ReasoningEffort, ReasoningEffort>>;
   }>
 ): RouterConfig {
   return {
@@ -37,6 +38,7 @@ function configWithEffortTiers(
       supportedReasoningEfforts: m.supportedReasoningEfforts,
       ...(m.supportsReasoningEffort !== undefined ? { supportsReasoningEffort: m.supportsReasoningEffort } : {}),
       ...(m.reasoningDisableable !== undefined ? { reasoningDisableable: m.reasoningDisableable } : {}),
+      ...(m.effortMap !== undefined ? { effortMap: m.effortMap } : {}),
       wire: 'openai-chat',
     })),
   };
@@ -235,6 +237,65 @@ describe('End-to-End: orchestrator surfaces the resolved thinking effort', () =>
   });
 });
 
+describe('End-to-End: an effort PIN is translated like a client field', () => {
+  // Regression: the PIN branch used to capability-clamp against the PRE-PICK
+  // model before matching. That bypassed the serving model's effortMap (a pin
+  // at `high` could never reach a `high→xhigh` translation) and trusted an
+  // arbitrary pool head's ladder. The pin is now the raw ask; the serving
+  // pipeline maps and clamps it exactly like a client's explicit field.
+
+  it("reaches a level only the serving model's effortMap can translate to", async () => {
+    const cfg = configWithEffortTiers([
+      {
+        id: 'sparse-map',
+        tier: 'plus',
+        supportedReasoningEfforts: ['low', 'medium', 'xhigh'],
+        effortMap: { high: 'xhigh' },
+      },
+    ]);
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+    const result = await processIR(orch, {
+      model: 'auto',
+      messages: [{ role: 'user', content: '@ocr-effort-high think about quorum overlap' }],
+    } as ChatCompletionRequest);
+    assert.strictEqual(result.requestedEffort, 'high', 'the pin is the ask, verbatim');
+    assert.strictEqual(result.actualEffort, 'xhigh', 'the serving model maps the ask before clamping');
+    assert.strictEqual(result.effortSource, 'directive');
+    assert.strictEqual(result.reasoningDegraded, false, 'a map-up serve is not a degradation');
+  });
+
+  it('translates through the map on the session-pinned path too', async () => {
+    const cfg = configWithEffortTiers([
+      {
+        id: 'sparse-map',
+        tier: 'plus',
+        supportedReasoningEfforts: ['low', 'medium', 'xhigh'],
+        effortMap: { high: 'xhigh' },
+      },
+    ]);
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+    const first = await processIR(orch, {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'plan the scheduler refactor' }],
+    } as ChatCompletionRequest);
+    assert.strictEqual(first.modelUsed, 'sparse-map');
+    const result = await processIR(orch, {
+      model: 'auto',
+      messages: [
+        { role: 'user', content: 'plan the scheduler refactor' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: '@ocr-effort-high go one level deeper' },
+      ],
+    } as ChatCompletionRequest);
+    assert.strictEqual(result.modelUsed, 'sparse-map', 'the session pin is followed');
+    assert.strictEqual(result.requestedEffort, 'high');
+    assert.strictEqual(result.actualEffort, 'xhigh');
+    assert.strictEqual(result.effortSource, 'directive');
+  });
+});
+
 describe('End-to-End: always-think withholding survives an explicit none ask (ADR-0035)', () => {
   it('explicit none on an always-think model with a declared ladder clamps to the lowest rung, never none', async () => {
     // ADR-0035: the withholding is ABSOLUTE — "the router can never request
@@ -253,6 +314,10 @@ describe('End-to-End: always-think withholding survives an explicit none ask (AD
     } as ChatCompletionRequest);
     assert.strictEqual(result.modelUsed, 'always-think');
     assert.strictEqual(result.actualEffort, 'low', 'an always-think model must never serve the forbidden none');
+    // The pair the Thinking-* wire block reports: ask recorded verbatim, an
+    // up-floor is NOT a degradation — so the floor is visible, not silent.
+    assert.strictEqual(result.requestedEffort, 'none');
+    assert.strictEqual(result.reasoningDegraded, false);
   });
 
   it('a plain model that allows off still mirrors an explicit none ask', async () => {

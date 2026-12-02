@@ -23,7 +23,7 @@ System One 的 `questions` 是 map（`protocols/systemone/types.ts`）：决策�
 
 ### 2. `effortSource`——所求的来源是一等事实
 
-`EffortSource = 'client' | 'l2-decision' | 'entry' | 'directive' | 'default'`。编排器在任何注入发生前快照客户端的线上值，并把此后的每次改写归因到其发生点。该值随 `ExecutionResult.effortSource`（呈现为 `X-OCR-Thinking-Source` 头）、`ExecutionTrace.execution.effortSource` 与路由 `reasonParams` 传播。`requestedEffort` 保持其既定语义——级别机制实际对照服务的**有效所求**——而 `effortSource` 说明这是**谁的**所求。`reasoningDegraded` = 实供秩 < 有效所求秩，与来源无关：决策层决定的级别被能力钳制时与客户端所求同样记为降档（ADR-0003 诚实规则同样约束网关自己的决定）。
+`EffortSource = 'client' | 'l2-decision' | 'entry' | 'directive' | 'default'`。编排器在任何注入发生前快照客户端的线上值，并把此后的每次改写归因到其发生点。该值随 `ExecutionResult.effortSource`（呈现为 `X-OCR-Thinking-Source` 头）、`ExecutionTrace.execution.effortSource` 与路由 `reasonParams` 传播。`requestedEffort` 保持其既定语义——级别机制实际对照服务的**有效所求**——而 `effortSource` 说明这是**谁的**所求。`reasoningDegraded` = 实供秩 < 有效所求秩，与来源无关：决策层决定的级别被能力钳制时与客户端所求同样记为降档（ADR-0003 诚实规则同样约束网关自己的决定）。只要有实供可报，Thinking 块就会发出：`none` 所求未被按 `none` 服务时（always-think 地板或成员 `effortMap` 抬升了它）仍会报出这一对，地板在线上绝不静默。
 
 ### 3. 配置开关——`classifier.layer2.effortDecision`（默认 FALSE）
 

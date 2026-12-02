@@ -2,7 +2,7 @@ import { LLMProvider, type UpstreamEventContext, type CallCredential } from '../
 import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { ChatCompletionChunk, ChatCompletionResponse } from '../../types/openai.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
-import { chatResponseToIR, irToChatRequest } from '../../ir/adapters/openai-chat.js';
+import { chatResponseToIR, irToChatRequest, applyReasoningField } from '../../ir/adapters/openai-chat.js';
 import { ChatStreamDecoder } from '../../ir/adapters/openai-chat-stream.js';
 import { postProviderJson, setDefaultHeaderCaseInsensitive, setHeaderCaseInsensitive } from './http-json.js';
 import { postProviderStream } from './http-stream.js';
@@ -38,7 +38,8 @@ export class OpenAIChatProvider implements LLMProvider {
 
   /** One explicit, adapter-owned whitelist feeds both buffered and streaming calls. */
   private payload(request: CanonicalRequest, model: ModelRegistration, stream: boolean): Record<string, unknown> {
-    const chat = irToChatRequest(request, model.upstreamModel, { carrierExtensions: false });
+    const compat = model.compatibility ?? this.config.compatibility;
+    const chat = irToChatRequest(request, model.upstreamModel, { carrierExtensions: false, compatibility: compat });
     if (model.temperature === false) delete chat.temperature;
     if (!stream) delete chat.stream_options;
     const useMaxCompletionTokens =
@@ -50,6 +51,16 @@ export class OpenAIChatProvider implements LLMProvider {
       stream,
       ...(stream && model.supportsStreamOptions !== false ? { stream_options: { include_usage: true } } : {}),
     };
+    // A declared `reasoningField` turns the level into the host's OWN spelling
+    // (DeepSeek `thinking.type`, Qwen `enable_thinking`, …). `suppressReasoningEffort`
+    // already dropped `reasoning_effort` in the adapter; nothing to add here.
+    if (compat?.reasoningField && request.reasoning?.effort) {
+      applyReasoningField(out, compat.reasoningField, request.reasoning.effort);
+    }
+    // Per-model extra body fields (def `body`) merge LAST, so an operator can
+    // override anything the wire produced for a quirky host.
+    const extraBody = model.body ?? this.config.body;
+    if (extraBody) Object.assign(out, extraBody);
     if (useMaxCompletionTokens && out.max_tokens !== undefined) {
       out.max_completion_tokens = out.max_tokens;
       delete out.max_tokens;

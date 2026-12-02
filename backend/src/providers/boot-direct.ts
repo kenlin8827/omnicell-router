@@ -254,6 +254,29 @@ function retiredShapeReason(paths: string[]): string {
   return `provider def node is a retired shape (${paths.join(', ')}): retired shapes are not routable — use the protocols/settings shape`;
 }
 
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Normalize a def's `compatibility` blob into the two facts the chat adapter
+ * consumes. Anything unrecognized is dropped, so a stale/hand-written def can
+ * never smuggle an arbitrary field onto the wire. `reasoningField` is trimmed;
+ * `suppressReasoningEffort` is the explicit "this upstream rejects the field"
+ * switch.
+ */
+function normalizeCompatibility(
+  raw: unknown
+): { reasoningField?: string; suppressReasoningEffort?: boolean } | undefined {
+  if (!isPlainObj(raw)) return undefined;
+  const out: { reasoningField?: string; suppressReasoningEffort?: boolean } = {};
+  if (typeof raw.reasoningField === 'string' && raw.reasoningField.trim()) {
+    out.reasoningField = raw.reasoningField.trim();
+  }
+  if (raw.suppressReasoningEffort === true) out.suppressReasoningEffort = true;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export async function buildDirectPool(): Promise<DirectBootResult> {
   const catalog = await catalogRepository.list();
   // credentials come from the BOOT-BOUND CredentialStore, not
@@ -520,6 +543,15 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         // Tri-state sampling-parameter capability flag — the provider layer
         // strips params for temperature:false models.
         temperature: catModel?.temperature,
+        // Per-model request-shape hooks. The console writes `body` /
+        // `compatibility` onto the MODEL def (`bodyToModelDef`), so they must be
+        // read HERE, off `d`, to become wire behaviour — reading them off the
+        // provider node was the write-only dead-field bug.
+        ...(isPlainObj(d?.body) && Object.keys(d.body).length > 0 ? { body: d.body as Record<string, unknown> } : {}),
+        ...(() => {
+          const compat = normalizeCompatibility(d?.compatibility);
+          return compat ? { compatibility: compat } : {};
+        })(),
         // Tri-state developer-role capability flag (override-only; default =
         // the openai wire rewrites `developer` → `system`).
         supportsDeveloperRole: catModel?.supportsDeveloperRole,

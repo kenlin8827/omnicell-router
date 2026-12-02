@@ -31,6 +31,14 @@ import type {
 export interface ChatAdapterOptions {
   /** Keep Anthropic/Responses-only cache markers. Generic chat wires disable this. */
   carrierExtensions?: boolean;
+  /**
+   * How this upstream expresses "don't think" / a thinking level. When set, a
+   * `reasoning_effort` value is TRANSLATED into the declared request field
+   * instead of being emitted as `reasoning_effort` — the fix for a
+   * DeepSeek/Qwen/Kimi host that reads `enable_thinking` / `thinking.type` and
+   * would otherwise ignore or 400 the OpenAI spelling.
+   */
+  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean };
 }
 
 function unsupported(code: string, message: string): never {
@@ -332,6 +340,37 @@ function appendAssistantContent(
   current.content = [...left, ...right];
 }
 
+/**
+ * Translate a ladder level into the value an upstream's declared
+ * `compatibility.reasoningField` expects. Three field families exist in the
+ * wild:
+ *  - a BOOLEAN switch (`enable_thinking`, `thinking.enabled`) → true unless the
+ *    level is `none`;
+ *  - the on/off STATE enum `thinking.type` (DeepSeek, Kimi) → `'enabled'`
+ *    unless the level is `none`, then `'disabled'` — it is NOT an effort
+ *    vocabulary and rejects a level token;
+ *  - anything else (`reasoning.effort`, …) → the level token itself.
+ * Nested paths (`thinking.type`, `reasoning.effort`) are written as nested
+ * objects so those hosts work without a second knob.
+ */
+export function applyReasoningField(out: Record<string, unknown>, field: string, level: string): void {
+  const isBooleanField = /^(enable_thinking|thinking\.enabled|reasoning\.enabled)$/.test(field);
+  const isStateEnumField = /^thinking\.type$/.test(field);
+  const value: unknown = isBooleanField
+    ? level !== 'none'
+    : isStateEnumField
+      ? level === 'none' ? 'disabled' : 'enabled'
+      : level;
+  const segs = field.split('.');
+  let node: Record<string, unknown> = out;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const k = segs[i]!;
+    if (!node[k] || typeof node[k] !== 'object' || Array.isArray(node[k])) node[k] = {};
+    node = node[k] as Record<string, unknown>;
+  }
+  node[segs[segs.length - 1]!] = value;
+}
+
 /** IR → the legacy execution request / OpenAI-chat request. */
 export function irToChatRequest(
   ir: CanonicalRequest,
@@ -520,7 +559,9 @@ export function irToChatRequest(
             : { type: ir.text.format.type },
       }
       : {}),
-    ...(ir.reasoning?.effort ? { reasoning_effort: ir.reasoning.effort } : {}),
+    ...(ir.reasoning?.effort && !options.compatibility?.suppressReasoningEffort && !options.compatibility?.reasoningField
+      ? { reasoning_effort: ir.reasoning.effort }
+      : {}),
     ...(options.carrierExtensions !== false && ir.reasoning?.budgetTokens !== undefined
       ? { max_thinking_tokens: ir.reasoning.budgetTokens }
       : {}),

@@ -495,10 +495,15 @@ export interface EffortDirectiveResult {
  *     ask. Downward over-shoot is legal there (the promise is only "never
  *     ABOVE what was asked").
  *
- * A PIN is capability-clamped the way a client's explicit field is
- * (degraded-or-equal, honestly reported as `clamped`), because a pin is an
- * absolute ask, not a direction. A model declaring an explicit EMPTY support
- * set makes effort directives a no-op; a model declaring neither support field
+ * A PIN is an absolute ask, so it is written VERBATIM: the serving model
+ * translates it through its own `effortMap` and capability-clamps it there,
+ * exactly like a client's explicit field (degraded-or-equal; the serve is
+ * reported as `reasoningDegraded`). Clamping here — against the pre-pick
+ * model, before the serving ladder and map are known — would bypass a
+ * `high->xhigh` translation and read an arbitrary pool head. `clamped` is
+ * therefore false for a pin by construction: the capability truth belongs to
+ * routing, not to the ask. A model declaring an explicit EMPTY support set
+ * makes effort directives a no-op; a model declaring neither support field
  * still gets the raised ask, which the executor then honestly degrades
  * (`reasoningDegraded`).
  */
@@ -529,17 +534,16 @@ export function applyEffortDirectives(
     const target = pin as ReasoningEffort;
     const suffix = `effort-${target}`;
     if (supportedEmpty) return noop(0, true, suffix);
-    const served = downgradeReasoning(target, supportedEfforts, alwaysThink);
     const baseRank = baseEffort === undefined ? -1 : EFFORT_LADDER.indexOf(baseEffort);
-    const servedRank = EFFORT_LADDER.indexOf(served);
+    const targetRank = EFFORT_LADDER.indexOf(target);
     return {
-      effort: served,
+      effort: target,
       delta: 0,
-      changed: served !== baseEffort,
-      clamped: served !== target,
+      changed: target !== baseEffort,
+      clamped: false,
       applied: true,
       pinned: true,
-      direction: servedRank === baseRank ? 'none' : servedRank > baseRank ? 'up' : 'down',
+      direction: targetRank === baseRank ? 'none' : targetRank > baseRank ? 'up' : 'down',
       suffix,
       ignoredSteps: stepCount(actions, 'effort'),
     };

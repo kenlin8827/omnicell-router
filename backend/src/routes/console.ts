@@ -231,10 +231,14 @@ function bodyToModelDef(body: any): Record<string, any> {
   else if (body?.reasoning === null) def.reasoning = null;
 
   // supported thinking levels (def top level, models.dev `reasoningOptions`
-  // shape): non-empty → effort list, empty → toggle (no explicit control)
+  // shape): non-empty → effort list; empty list → NO explicit level control.
+  // A bare `{type:'toggle'}` here would be the exact lie ADR-0035 exists to
+  // stop: `effortLadderFor` resolves a level-less toggle to `[]` and every ask
+  // collapses to `none`. An empty array is the honest "reasons, no caller
+  // levels" declaration, so it is written verbatim.
   if (Array.isArray(body?.reasoningEfforts)) {
     const vals = body.reasoningEfforts.map((x: any) => String(x)).filter(Boolean);
-    def.reasoningOptions = vals.length > 0 ? [{ type: 'effort', values: vals }] : [{ type: 'toggle' }];
+    def.reasoningOptions = vals.length > 0 ? [{ type: 'effort', values: vals }] : [];
   }
 
   // headers: { Name: Value } map or "Name: Value" lines (presence = full replace)
@@ -4638,6 +4642,17 @@ export function registerConsoleRoutes(
       // opencode v2 composite fields (capabilities/settings/headers/body/compatibility/
       // variants): the form is a full-definition editor — values present in the
       // payload (even {}) replace wholesale; absent keys keep their old values.
+      // Exception: `compatibility.suppressReasoningEffort` is not editable in
+      // the form, so a "full replace" of the block must carry it over — else
+      // any console save erases a wire quirk only the defs file can declare.
+      if (patch.compatibility) {
+        next.compatibility = {
+          ...(existing.compatibility?.suppressReasoningEffort === true
+            ? { suppressReasoningEffort: true }
+            : {}),
+          ...patch.compatibility,
+        };
+      }
       const result = upsertProviderModel(id, targetId, next);
       if (!result.success) return reply.status(400).send(result);
       if (targetId !== modelId) {

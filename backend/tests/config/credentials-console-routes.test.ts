@@ -1131,6 +1131,41 @@ describe('every connected provider is model-manageable — the defs node is the 
     expect(Object.keys(list.json().models)).toEqual(['glm-manual']);
   });
 
+  it('PATCH model preserves an operator-authored suppressReasoningEffort', async () => {
+    // The edit dialog manages ONLY `reasoningField` but always submits the
+    // compatibility block, and the route's "presence = full replace" would
+    // silently erase the suppress switch an operator (or plugin) wrote into
+    // the defs file — the host goes back to receiving `reasoning_effort` it
+    // rejects. A console save must not destroy the half it cannot edit.
+    const p = credPaths();
+    seedOcr(p, { zedprov: [{ id: 'c1', key: 'sk-managed-key' }] });
+    writeJsonc(p, {
+      providers: {
+        zedprov: {
+          package: '@opencode-ai/provider/openai-compatible',
+          models: {
+            'quirky-host': {
+              id: 'quirky-host',
+              compatibility: { suppressReasoningEffort: true },
+            },
+          },
+        },
+      },
+    });
+    bindStore(p);
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/opencode/providers/zedprov/models/quirky-host',
+      payload: { compatibility: { reasoningField: 'thinking.type' } },
+    });
+    expect(res.statusCode).toBe(200);
+    const node = readJsoncProviders(p).zedprov;
+    expect(node.models['quirky-host'].compatibility).toEqual({
+      suppressReasoningEffort: true,
+      reasoningField: 'thinking.type',
+    });
+  });
+
   it('connect auto-fills: node created with the catalog baseURL, live pull fired (best-effort)', async () => {
     const p = credPaths();
     bindStore(p);

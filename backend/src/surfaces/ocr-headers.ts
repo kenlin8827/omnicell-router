@@ -31,9 +31,11 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
  *   They expose the gateway-measured TTFT (process start → first forwarded
  *   chunk) and decode window (first chunk → stream end) so a client can
  *   compute the same decode-TPS the console shows. Buffered turns omit both.
- * - X-OCR-Thinking-{Requested,Actual,Degraded}: only when the client asked
- *   for reasoning effort (`requestedEffort` set and not 'none'). Lets the
- *   caller verify whether they got the level requested or were silently
+ * - X-OCR-Thinking-{Requested,Actual,Degraded}: only when there is something
+ *   to report — the ask is not 'none', OR a 'none' ask was NOT served as
+ *   'none' (an always-think floor or a member effortMap raised it), so a
+ *   served level is never silently hidden behind the ask. Lets the caller
+ *   verify whether they got the level requested or were silently
  *   downgraded. The same record goes to non-stream and SSE wires, so the
  *   Thinking-* headers reach the stream too (unlike the pre-builder code,
  *   where the SSE spread omitted them).
@@ -78,9 +80,11 @@ export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: stri
   // (the playground, a capture tool) renders '—' instead of a synthetic rate.
   if (result.ttftMs !== undefined) headers['X-OCR-TTFT-MS'] = result.ttftMs.toString();
   if (result.genMs !== undefined) headers['X-OCR-Gen-MS'] = result.genMs.toString();
-  if (result.requestedEffort && result.requestedEffort !== 'none') {
-    headers['X-OCR-Thinking-Requested'] = result.requestedEffort;
-    headers['X-OCR-Thinking-Actual'] = result.actualEffort ?? result.requestedEffort;
+  const requestedEffort = result.requestedEffort;
+  const servedEffort = result.actualEffort ?? requestedEffort;
+  if (requestedEffort && (requestedEffort !== 'none' || (servedEffort && servedEffort !== 'none'))) {
+    headers['X-OCR-Thinking-Requested'] = requestedEffort;
+    headers['X-OCR-Thinking-Actual'] = servedEffort ?? requestedEffort;
     headers['X-OCR-Thinking-Degraded'] = result.reasoningDegraded ? 'true' : 'false';
     // ADR-0012: WHO authored the ask — 'client' or a gateway decision
     // (decision layer / entry / @ocr directive / default). Emitted only when known;

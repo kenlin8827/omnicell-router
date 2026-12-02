@@ -89,6 +89,7 @@ const HDR = {
   genMs: 'X-OCR-Gen-MS',
   thinkRequested: 'X-OCR-Thinking-Requested',
   thinkActual: 'X-OCR-Thinking-Actual',
+  thinkDegraded: 'X-OCR-Thinking-Degraded',
   thinkSource: 'X-OCR-Thinking-Source',
 } as const;
 
@@ -588,6 +589,10 @@ interface TurnFacts {
   /** Gateway-reported decode window; absent on buffered (non-streamed) turns. */
   genMs?: string;
   thinking?: string;
+  /** The ask as recorded by the gateway (absent when the client sent none). */
+  thinkingRequested?: string;
+  /** Gateway flag: the served level fell below the ask. */
+  thinkingDegraded?: string;
   thinkingSource?: string;
 }
 
@@ -693,6 +698,8 @@ const readFacts = (get: (name: string) => string | undefined, status: number): T
   latencyMs: nonEmpty(get(HDR.latency)),
   genMs: nonEmpty(get(HDR.genMs)),
   thinking: nonEmpty(get(HDR.thinkActual)) ?? nonEmpty(get(HDR.thinkRequested)),
+  thinkingRequested: nonEmpty(get(HDR.thinkRequested)),
+  thinkingDegraded: nonEmpty(get(HDR.thinkDegraded)),
   thinkingSource: nonEmpty(get(HDR.thinkSource)),
 });
 
@@ -921,7 +928,9 @@ const FactChip: React.FC<{
    *  its label and first ~20 mono characters, the full value lives in the title.
    *  Omitted = the pill is exactly as wide as its content. */
   maxWidth?: number;
-}> = ({ label, value, tip, onOpen, maxWidth }) => (
+  /** Amber value — a degraded serve (the gateway reported requested ≠ actual). */
+  warn?: boolean;
+}> = ({ label, value, tip, onOpen, maxWidth, warn }) => (
   <span style={chipStyle} title={tip ?? `${label}: ${value}`}>
     {label}
     {onOpen ? (
@@ -931,6 +940,7 @@ const FactChip: React.FC<{
         style={{
           ...chipValueStyle,
           ...(maxWidth !== undefined ? { maxWidth } : {}),
+          ...(warn ? { color: 'var(--accent-amber)' } : {}),
           background: 'none',
           border: 'none',
           padding: 0,
@@ -945,7 +955,11 @@ const FactChip: React.FC<{
         {value}
       </button>
     ) : (
-      <span style={{ ...chipValueStyle, ...(maxWidth !== undefined ? { maxWidth } : {}) }}>{value}</span>
+      <span
+        style={{ ...chipValueStyle, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(warn ? { color: 'var(--accent-amber)' } : {}) }}
+      >
+        {value}
+      </span>
     )}
   </span>
 );
@@ -1218,6 +1232,20 @@ const TurnBubble: React.FC<{
       ? `${inboundProtocol} → ${facts.protocol}`
       : facts.protocol
     : undefined;
+  // Thinking chip: shows the ASK → SERVE pair whenever the two differ (a
+  // capability downgrade AND an up-floor / effortMap raise are both worth
+  // seeing), amber only for a true degradation (served below the ask) —
+  // same convention as the sessions table's `req→act` cell.
+  const thinkingPair =
+    facts?.thinkingRequested !== undefined && facts.thinking !== facts.thinkingRequested;
+  const thinkingWarn = thinkingPair && facts?.thinkingDegraded === 'true';
+  const thinkingValue = facts?.thinking
+    ? thinkingPair
+      ? `${facts.thinkingRequested} → ${facts.thinking}${facts.thinkingSource ? ` · ${facts.thinkingSource}` : ''}`
+      : facts.thinkingSource
+        ? `${facts.thinking} · ${facts.thinkingSource}`
+        : facts.thinking
+    : undefined;
   // The corner is an ARRAY, not fixed slots: a turn offers a different set
   // depending on where it sits (the last turn has nothing after it to revert,
   // a pending turn offers nothing at all), and laying them out by index keeps
@@ -1385,10 +1413,11 @@ const TurnBubble: React.FC<{
           {facts?.failover === 'true' && facts.failoverPath && facts.failoverPath.split(' -> ').length > 1 && (
             <FactChip label={t('chat.factFailover')} value={facts.failoverPath} maxWidth={240} />
           )}
-          {facts?.thinking && (
+          {thinkingValue && (
             <FactChip
               label={t('chat.factThinking')}
-              value={facts.thinkingSource ? `${facts.thinking} · ${facts.thinkingSource}` : facts.thinking}
+              value={thinkingValue}
+              warn={thinkingWarn}
               maxWidth={160}
             />
           )}
