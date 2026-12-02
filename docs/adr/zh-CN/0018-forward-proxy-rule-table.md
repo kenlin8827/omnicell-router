@@ -1,7 +1,7 @@
 # ADR-0018：前向代理规则表
 
 日期：2026-12
-状态：已接受（五次修订——见下方各节「修订」）
+状态：已接受（六次修订——见下方各节「修订」）
 治理对象：`backend/src/ingress-proxy/rules.ts`（解析器）、
 `backend/src/ingress-proxy/egress.ts`（`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`）、
@@ -26,6 +26,33 @@
 没有办法拒绝一个主机。也没有办法说「除了这些，全部走代理」而不去动一个同时管隧道和转发的开关。而「`*.internal.com` 直连」和「`*.internal.com` 不接管」写在两个毫不相干的地方，没人能只看一处就知道一个主机的完整结果。
 
 中间修订曾把它拆成两张有序表（`egressRules` + `decryptRules`）。那消掉了冗余，但没消掉操作者真正的抱怨：一个主机的结果分居两处，而「解密」成了配置里的一等概念。接管是这个产品的默认姿态，不是一种模式——所以它应该是一个**默认值**，而不是一张表。
+
+## 修订 6——准入上限会自愈
+
+上限是传输层唯一的背压阀门，所以它不能依赖运行时投递任何一个 socket 事件。它曾经是：`admit()` 只在 `socket.once('close' | 'end' | 'error')` 里归还名额，除此之外什么都没有。于是计数只会静默上漂：一台真实的装机在只有约 32 条真实连接的情况下占着 512 个名额、在机器空闲时拒掉了 69% 的代理流量；而每个死条目还额外占着一个描述符（MITM 跳的 loopback 对端），因为 `splice()` 只在 `close` 里拆对端，而 loopback 的 keepalive 探测永远不会失败。要说清什么已被证实、什么没有：**漂移是实测的，具体缺失的那个信号不是**——干净关闭、粗暴关闭和 RST 三种形状在 loopback 上都能正常复现（`end` 会发出，`destroy()` 会置 `destroyed`），所以设计假设「存在某种形状什么都不投递」，并且拒绝对其中任何一种产生依赖。三条规则，按此顺序：
+
+1. **每个终止信号都归还名额**——`close`、`end`、`error` 全部注册，重复归还是一次 no-op。`end` 不是冗余：Bun 在它不投 `close` 的地方会投 `end`。
+2. **清扫把账本与 socket 状态对账**，丢掉运行时自己已经报死的条目——`destroyed`，或 `readyState === 'closed'`（`INGRESS_PROXY_ADMISSION_SWEEP_MS`，默认 10 秒）。账本因此是 `{ socket, admittedAt, lastActivityAt }` 的 `Map` 而不是 `Set`，因为对账需要它自己的时间戳。
+3. **上限不会卡死。** 一次准入发现表满时，先清掉死条目，再按最久未活动优先退休旧条目，直到腾出位置（`INGRESS_PROXY_STALE_TUNNEL_MS`，默认 120 秒），静默从 relay 在每个数据块上打的时间戳算起。这条**只在上限已满时**运行：空闲隧道是合法的（IMAP IDLE 会安静 ~29 分钟），所以它永不因策略被超时，只在与「拒掉一个活着的客户端」之间做取舍时被顶替。两轮之后仍然留下的拒绝，用一个被 destroy 的 socket 加一行去重日志作答，于是它是可观测的，而不是一次莫名的挂起。
+
+两个后果是刻意接受的，且都以「上限已满」为界：
+
+- 对一条明文 HTTP 代理请求，条目的 `lastActivityAt` 由**准入**打一次，对隧道则由每个中继的块打一次。因此一条明文响应若能连续超过 `INGRESS_PROXY_STALE_TUNNEL_MS` 而没有该 socket 上的后续请求，它看起来就是静默的，可能就是被顶替的那一个。另一个选择——拒绝每一个新交换，包括那个真正活着的客户端——严格更糟，而 CONNECT 隧道（每个 HTTPS 客户端都用它）永远按块打时间戳。
+- 一波把表填满、条目都在最近 `INGRESS_PROXY_STALE_TUNNEL_MS` 内准入且随后无事件地死掉的突发流量，暂时没有「够旧」的条目可退休，所以拒绝可能持续到该窗口的尽头。它被一个常数界定、在下一次准入时自清，并且每次回收都留日志。
+
+准入名额只是**第一处**泄漏。一次代理交换拥有一整条描述符链——外层 CONNECT socket → MITM 跳 → 终结者 → 内层请求 → 源站腿——每一跳都需要它自己的属主侧边界，因为上一跳的死亡并不总是可观测的：
+
+- **一个永不完成的半关闭就是一对死连接。** 对客户端已经消失的 CONNECT socket，Bun 投的是 `end`（不是 `close`），而 `splice` 只在 `close` 处理器里 destroy 对端，于是这一跳一直保持 ESTABLISHED。现在 `splice` 在任一侧半关闭时武装一次回收（`INGRESS_PROXY_STALE_TUNNEL_MS`），并且在第一次往运行时已报关闭的 socket 写入时就拆掉这对连接。
+- **在途响应腿有一个墙钟上限**（`INGRESS_PROXY_MAX_EXCHANGE_MS`，60 分钟）。在 MITM 内层腿上，一个被杀掉的客户端**什么都不投递**——没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，而几分钟后 `res.socket` 仍读作 `destroyed: false, readyState: 'open'`，源站继续生产——所以没有任何事件钩子、也没有任何状态检查能找出它。它是一条交换的上限，不是空闲策略（ADR-0020 §2 把空闲这个问题留给内核探测）。`openOriginLegCount()` 暴露在途计数，而这正是泄漏当初对运营者不可见的原因。
+- **控制台可以问。** `getIngressProxyStatus()`（在 `/api/admin/status` 之后）现在带着 `connections` / `originLegs` / `maxConnections`，每次调用都从运行中的 handle 实时读取（`setIngressProxyLiveCounters`），而不是在启动时快照——运营者怀疑泄漏时会拿它们和 `netstat` 对比，而这正是本次修订的调查当初不得不手工做的对比。
+
+三道边界之后的实测结果：在流中途被杀的客户端不再留下任何描述符（此前：每次交换留下一对 ESTABLISHED 的 loopback 连接，12 秒之后、乃至代理 handle 关闭之后仍在）。
+
+- **明文交换的单位是交换，不是连接。** 绝对 URI 请求到达的 socket 由 HTTP 服务器拥有，而在 Bun 1.3.14 上那是个 keep-alive 包装，**根本没有可探测的 handle**（`_handle === null`、`destroyed` 一直 `false`，客户端进程被杀时 close/end/error/timeout 一个都不发），所以「socket 关闭时归还名额」会按每条被遗弃的 keep-alive 连接漏一个——在一台真实装机上实测：代理端口上对着 **13 条真实 socket 占着 279 个名额**，以约 70/分钟增长。名额现在在交换结束时（`res` 的 'finish'/'close'）归还，而客户端在途中遗弃的交换——此时 `res` 的 'finish'/'close' 与 `req` 的 'close'/'aborted' 一个都不投递——由与它响应腿相同的墙钟界定（`INGRESS_PROXY_MAX_EXCHANGE_MS`）。CONNECT 隧道仍然在连接的生命周期内占用名额，因为那里连接**就是**交换。
+
+一条占用一个名额的隧道还拥有**第二个**描述符（MITM 跳的 loopback 对端或源站拨号），所以这对连接也需要属主侧边界：`splice()` 会关掉两个方向**一个字节都没中继过**、且已持续 `INGRESS_PROXY_ABANDONED_TUNNEL_MS`（默认 30 秒）的隧道两端。工作中的隧道绝不会被误判——TLS ClientHello 或 HTTP 请求随第一个飞行包就到了——而已经说过话的隧道只保留原有边界（内核 keepalive 探测，`INGRESS_PROXY_KEEPALIVE_MS`）。
+
+由 `backend/tests/proxy/ingress-proxy-admission-cap.test.ts` 钉住：静默隧道两端都被关闭；表满时拒绝且不消耗名额，并回收旧条目而不是拒掉活客户端；已经说过话的隧道在上限仍有空位时永不被回收。
 
 ## 修订 5——声明拥有它自己那几个主机的出口
 
@@ -205,6 +232,10 @@ ingressProxy:
 ### 3. `reject` 是准入闸，先于接管判定
 
 被拒绝的主机在任何隧道打开之前、任何证书签发之前回 403，三条腿都如此：CONNECT（裸 socket 403，不发 `200 Connection Established`）、明文 absolute-URI、MITM 内层服务（内层 `Host` 可能与 CONNECT 目标不同）。决策写进访问日志账本（`connect (rejected by rule)` / `rejected by rule`），所以「拒绝」是可观测的，不是莫名卡死。
+
+#### 3b. 连接上限会自愈，绝不只靠事件
+
+`maxConnections` 在准入处执行，其账本在每个终止信号上归还名额、在清扫时与 socket 状态对账、并回收已死或静默的条目，而不是卡死。（由修订 6 增补——规则与证据都在那一节。）
 
 ### 4. `action: proxy` 是主机级、终局的
 

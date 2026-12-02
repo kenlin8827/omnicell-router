@@ -2,10 +2,17 @@ import path from 'node:path';
 import { CA_CERT_FILENAME, resolveCaDir } from './ca.js';
 import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import type { IngressProxyConfig } from '../config/types.js';
-import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_HOST, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS } from '../config/defaults.js';
+import {
+  DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
+  DEFAULT_INGRESS_PROXY_PORT,
+  DEFAULT_INGRESS_PROXY_HOST,
+  DEFAULT_INGRESS_PROXY_INTERCEPT,
+  DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS,
+} from '../config/defaults.js';
 import { getRuntimeConfigRef, loadConfig } from '../config/index.js';
-import { createIngressProxyServer, type IngressProxyHandle } from './server.js';
+import { createIngressProxyServer, openOriginLegCount, type IngressProxyHandle } from './server.js';
 import { createProxyInterceptor } from './interceptor.js';
+import { setIngressProxyLiveCounters } from './status.js';
 import { setGatewayChatServices, buildGatewayChatServices } from '../surfaces/gateway-chat.js';
 import { detectSurface } from '../surfaces/table.js';
 import { setProxyAccessLogSettingsReader, setProxyAccessLogPersistDir, initProxyAccessLogPersistence } from './access-log.js';
@@ -122,6 +129,11 @@ export async function startIngressProxy(
     intercept,
     log: (m) => console.log(`[IngressProxy] ${m}`),
   });
+  setIngressProxyLiveCounters(() => ({
+    connections: handle.activeConnections(),
+    originLegs: openOriginLegCount(),
+    maxConnections: loadConfig().ingressProxy?.maxConnections ?? DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
+  }));
   console.log(`[IngressProxy] ready on http://${host}:${handle.port} — MITM CA: ${path.join(caDir, CA_CERT_FILENAME)}`);
   // One line that answers "who gets decrypted on this machine?" — the posture
   // and the claim count are the whole answer under the default (ADR-0018

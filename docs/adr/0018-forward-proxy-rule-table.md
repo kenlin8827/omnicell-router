@@ -1,7 +1,7 @@
 # ADR-0018: The Forward-Proxy Rule Table
 
 Date: 2026-12
-Status: Accepted (revised five times — see the Revision sections)
+Status: Accepted (revised six times — see the Revision sections)
 Governs: `backend/src/ingress-proxy/rules.ts` (the resolver),
 `backend/src/ingress-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`),
@@ -46,6 +46,111 @@ An intermediate revision split this into two ordered tables (`egressRules` +
 complaint: one host's outcome lived in two lists, and the word "decrypt" became a
 first-class config concept. Interception is the product's default posture, not a
 mode — so it belongs in a DEFAULT, not in a table of its own.
+
+## Revision 6 — the admission cap heals itself
+
+The cap is the transport's only backpressure valve, so it cannot depend on the
+runtime delivering any single socket event. It was: `admit()` released a slot
+from `socket.once('close' | 'end' | 'error')` and nothing else. The count
+therefore drifted upward silently: a live install held 512 slots against ~32
+real connections and refused 69% of proxy traffic while the machine was idle,
+and each dead entry also held a second descriptor (the MITM hop's loopback peer)
+because `splice()` only tore the pair down on `close` and a loopback keepalive
+probe never fails. Note what is and is NOT established: the drift is measured,
+the exact missing signal is not — the clean-close, abrupt-close and RST shapes
+reproduce fine on loopback (`end` fires, `destroy()` sets `destroyed`), so the
+design assumes that SOME shape delivers nothing and refuses to depend on any of
+them. Three rules, in this order:
+
+1. **Every terminal signal releases** — `close`, `end` and `error` are all
+   registered, and a duplicate release is a no-op. `end` is not redundant: Bun
+   emits it where it does not emit `close`.
+2. **A sweep reconciles the ledger against socket state**, dropping entries the
+   runtime already reports as dead — `destroyed`, or `readyState === 'closed'`
+   (`INGRESS_PROXY_ADMISSION_SWEEP_MS`, default 10 s). The ledger is a `Map` of
+   `{ socket, admittedAt, lastActivityAt }` rather than a `Set`, because
+   reconciliation needs its own timestamps.
+3. **The cap cannot wedge.** An admission that finds the table full prunes dead
+   entries, then retires the longest-silent ones until there is room, oldest
+   first (`INGRESS_PROXY_STALE_TUNNEL_MS`, default 120 s), with silence measured
+   from the `lastActivityAt` the relay stamps on every chunk. This runs ONLY at
+   the cap: an idle tunnel is legitimate (IMAP IDLE keeps quiet ~29 minutes), so
+   it is never timed out by policy, only displaced when the alternative is
+   refusing a live client. A refusal that survives both passes answers with a
+   destroyed socket and one deduplicated log line, so it stays observable rather
+   than becoming a mystery hang.
+
+Two consequences are accepted on purpose, both bounded by the cap being full:
+
+- An entry's `lastActivityAt` is stamped by ADMISSION for a plain-HTTP proxied
+  request and by every relayed chunk for a tunnel. A plain-HTTP response that
+  streams for longer than `INGRESS_PROXY_STALE_TUNNEL_MS` with no further request
+  on that socket therefore looks silent and can be the one displaced. The
+  alternative — refusing every new exchange, including the client that is
+  actually live — is strictly worse, and a CONNECT tunnel (what every HTTPS
+  client uses) always stamps per chunk.
+- A burst that fills the table with entries admitted in the last
+  `INGRESS_PROXY_STALE_TUNNEL_MS` and then dies event-lessly has nothing stale to
+  retire yet, so refusals can persist for up to that window. It is bounded by a
+  constant, self-clears on the next admission, and logs every reclaim.
+
+The admission slot was only the FIRST leak. A proxied exchange owns a chain of
+descriptors — outer CONNECT socket → MITM hop → terminator → inner request →
+origin leg — and every hop needs its own owner-side bound, because the death of
+the hop above it is not always observable:
+
+- **A half-close that never completes is a dead pair.** Bun delivers `end` (not
+  `close`) on a CONNECT socket whose client vanished, and `splice` only destroyed
+  the peer from a `close` handler, so the hop stayed ESTABLISHED. `splice` now
+  arms a reap when either side half-closes (`INGRESS_PROXY_STALE_TUNNEL_MS`) and
+  also tears the pair down on the first chunk written into a socket the runtime
+  already reports closed.
+- **An in-flight response leg gets a wall-clock ceiling**
+  (`INGRESS_PROXY_MAX_EXCHANGE_MS`, 60 min). On the MITM inner leg a killed
+  client delivers NOTHING — no `req` 'aborted', no `res` 'close', no socket
+  event, no write error, and `res.socket` still reads `destroyed: false,
+  readyState: 'open'` minutes later while the origin keeps producing — so no
+  event hook and no state check can find it. It is a ceiling on one exchange,
+  not an idle policy (ADR-0020 §2 keeps the idle question with the kernel probe).
+  `openOriginLegCount()` exposes the live count, which is what made the leak
+  invisible to the operator in the first place.
+- **The console can ask.** `getIngressProxyStatus()` (behind `/api/admin/status`)
+  now carries `connections` / `originLegs` / `maxConnections`, read LIVE from the
+  running handle on every call (`setIngressProxyLiveCounters`) rather than
+  snapshotted at boot — the operator compares them against `netstat` while a leak
+  is suspected, which is exactly the comparison this revision's investigation had
+  to do by hand.
+
+Measured after the three bounds: a client killed mid-stream leaves 0 bytes' worth
+of descriptors behind (before: one ESTABLISHED loopback pair per exchange, still
+there 12 s later and after the proxy handle was closed).
+
+- **A plain exchange's unit is the EXCHANGE, not the connection.** An
+  absolute-form request arrives on a socket the HTTP server owns, and on Bun
+  1.3.14 that socket is a keep-alive wrapper with **no probeable handle at all**
+  (`_handle === null`, `destroyed` stays `false`, and not one of
+  close/end/error/timeout fires when the client process is killed), so a slot
+  released on socket-close leaked one per abandoned keep-alive connection —
+  measured on a live install: **279 slots held against 13 real sockets** on the
+  proxy port, growing ~70/min. The slot now goes back when the exchange ends
+  (`res` 'finish'/'close'), and an exchange the client abandons mid-flight —
+  where none of `res` 'finish'/'close' or `req` 'close'/'aborted' is delivered —
+  is bounded by the same wall clock as its response leg
+  (`INGRESS_PROXY_MAX_EXCHANGE_MS`). A CONNECT tunnel still holds its slot for
+  the life of the connection, because there the connection IS the exchange.
+
+A tunnel holding one slot owns a SECOND descriptor (the MITM hop's loopback peer
+or the origin dial), so the pair needs an owner-side bound too: `splice()` closes
+both halves of a tunnel that has relayed **zero bytes** in either direction for
+`INGRESS_PROXY_ABANDONED_TUNNEL_MS` (default 30 s). A working tunnel is never
+mistaken for one — a TLS ClientHello or an HTTP request arrives with the first
+flight — and a tunnel that HAS spoken keeps the pre-existing bound only (the
+kernel keepalive probe, `INGRESS_PROXY_KEEPALIVE_MS`).
+
+Pinned by `backend/tests/proxy/ingress-proxy-admission-cap.test.ts`: a silent
+tunnel is closed on both sides; a full table refuses without consuming a slot
+and reclaims a stale entry instead of refusing a live client; a tunnel that has
+spoken is never reaped while the cap has headroom.
 
 ## Revision 5 — a claim owns the EXIT under its hosts
 
@@ -448,6 +553,13 @@ Admission and interception both read the CONNECT authority, never a guess:
   (`MitmTarget`), because HTTPS clients routinely omit the port from the request
   head; re-deriving it with a hardcoded 443 default silently forwarded
   `CONNECT host:8443` + `Host: host` to 443.
+
+#### 3b. The connection cap is self-healing, never event-only
+
+`maxConnections` is enforced at admission and its ledger releases on every
+terminal signal, reconciles against socket state on a sweep, and reclaims dead
+or silent entries instead of wedging shut. *(Added by Revision 6 — the rules and
+their evidence live there.)*
 
 ### 4. `action: proxy` is host-scoped and final
 

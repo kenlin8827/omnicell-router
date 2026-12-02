@@ -454,6 +454,38 @@ export const REQUEST_BODY_IDLE_TIMEOUT_MS = 60_000;
  * FIN/RST. */
 export const INGRESS_PROXY_KEEPALIVE_MS = 60_000;
 
+/** Ingress-proxy admission-ledger sweep interval. The ledger is reconciled
+ * against the sockets the runtime still reports as open, because an fd that the
+ * runtime closed without emitting a socket event would otherwise pin an
+ * admission slot forever and wedge the cap shut. */
+export const INGRESS_PROXY_ADMISSION_SWEEP_MS = 10_000;
+
+/** Silence after which an admitted socket counts as reclaimable WHEN the cap is
+ * full. Never applied while the cap has headroom, so a legitimately quiet
+ * tunnel (IMAP IDLE, a sparse websocket) is not timed out by policy. */
+export const INGRESS_PROXY_STALE_TUNNEL_MS = 120_000;
+
+/** A spliced tunnel that has relayed ZERO bytes in either direction for this
+ * long is abandoned (the client opened it and vanished) and is closed on both
+ * sides. A live tunnel speaks immediately (TLS ClientHello, an HTTP request), so
+ * this never touches a working connection — it reaps the pairs that a silent
+ * client abort would otherwise leave ESTABLISHED for the life of the process. */
+export const INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000;
+
+/** Wall-clock ceiling on ONE proxied response leg (headers received → stream end).
+ *
+ * It exists because a client that dies mid-response is UNDETECTABLE on this
+ * runtime: measured on Bun 1.3.14, when the client process is killed the MITM
+ * inner leg receives no `req` 'aborted', no `res` 'close', no socket 'close' and
+ * no write error — `res.socket` still reads `destroyed: false, readyState:
+ * 'open'` minutes later, while the origin keeps streaming into a socket nobody
+ * reads. The origin side therefore stays ESTABLISHED for the life of the
+ * process (measured: one dead loopback pair per killed client, one pair per
+ * tunnel overall). A cap is the only bound the transport can offer here, so it
+ * is set far above any legitimate exchange (a long LLM stream is minutes) and
+ * only ever closes a leg that has already outlived it. */
+export const INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000;
+
 /** Layer-2 decision layer timeout when `classifier.layer2.timeoutMs` is unset. */
 export const DEFAULT_LAYER2_TIMEOUT_MS = 5000;
 

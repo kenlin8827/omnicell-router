@@ -8,8 +8,11 @@ import { peekClientHello } from './sni.js';
 import { splice, type SpliceDirection } from './relay.js';
 import {
   DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
+  INGRESS_PROXY_ADMISSION_SWEEP_MS,
+  INGRESS_PROXY_MAX_EXCHANGE_MS,
   INGRESS_PROXY_HANG_TIMEOUT_MS,
   INGRESS_PROXY_KEEPALIVE_MS,
+  INGRESS_PROXY_STALE_TUNNEL_MS,
 } from '../config/defaults.js';
 import type { IngressProxyConfig } from '../config/types.js';
 import {
@@ -299,6 +302,34 @@ export interface IngressProxyDeps {
    */
   maxHostTerminators?: number;
   /**
+   * Admission-ledger sweep interval (tests shrink it so a leaked slot is
+   * observable immediately); default INGRESS_PROXY_ADMISSION_SWEEP_MS.
+   */
+  admissionSweepMs?: number;
+  /**
+   * Silence after which an admitted socket is reclaimable WHILE THE CAP IS FULL;
+   * default INGRESS_PROXY_STALE_TUNNEL_MS. Never a policy timeout — a quiet
+   * tunnel only loses its slot when the alternative is refusing a live client.
+   */
+  staleTunnelMs?: number;
+  /**
+   * A spliced tunnel that relays no byte at all for this long is closed on both
+   * sides (tests shrink it); default INGRESS_PROXY_ABANDONED_TUNNEL_MS.
+   */
+  abandonedTunnelMs?: number;
+  /**
+   * A tunnel that half-closed and never finished tearing down is destroyed on
+   * both sides after this long (tests shrink it); default
+   * INGRESS_PROXY_STALE_TUNNEL_MS. It finishes a teardown that has started —
+   * it never times out a live idle tunnel.
+   */
+  halfCloseReapMs?: number;
+  /**
+   * Wall-clock ceiling on one proxied response leg (tests shrink it so the
+   * abandoned-leg reclaim is observable); default INGRESS_PROXY_MAX_EXCHANGE_MS.
+   */
+  maxExchangeMs?: number;
+  /**
    * Map a request path to the protocol surface that serves it
    * (`detectSurface` from `surfaces/table.ts`). INJECTED rather than imported:
    * the registry pulls the surface modules, and those reach `config/index.ts`
@@ -338,6 +369,25 @@ export interface ForwardTarget {
    * head of the body.
    */
   preface?: { chunks: Buffer[]; ended: boolean };
+  /**
+   * Wall-clock ceiling for this response leg (default
+   * INGRESS_PROXY_MAX_EXCHANGE_MS). Tests shrink it; a tunnel whose client died
+   * mid-stream is otherwise undetectable — see `pipeUpResponse`.
+   */
+  maxExchangeMs?: number;
+}
+
+/**
+ * Response legs currently streaming to a client. The descriptor leak this ADR
+ * revision fixes was invisible from outside (the operator could see the sockets
+ * but not who owned them), so the count is exported: the console status surface
+ * and the teardown tests both read it.
+ */
+const OPEN_ORIGIN_LEGS = new Set<http.IncomingMessage>();
+
+/** How many proxied response legs are open right now (0 = nothing to reap). */
+export function openOriginLegCount(): number {
+  return OPEN_ORIGIN_LEGS.size;
 }
 
 /** Split a `host[:port]` header value (bracketed IPv6 supported). */
@@ -515,8 +565,63 @@ function pumpRequestBody(
 }
 
 /** Pipe the upstream response to the client, teeing chunks into the tap. */
-function pipeUpResponse(up: http.IncomingMessage, res: http.ServerResponse, tap?: AccessTap): void {
+function pipeUpResponse(
+  up: http.IncomingMessage,
+  res: http.ServerResponse,
+  req: http.IncomingMessage,
+  tap?: AccessTap,
+  maxExchangeMs: number = INGRESS_PROXY_MAX_EXCHANGE_MS
+): void {
   if (tap) up.on('data', (d: Buffer) => tap.onResChunk(d));
+  // A client that goes away mid-response must take the origin leg with it.
+  // Without this the upstream socket stays ESTABLISHED for the life of the
+  // process: the peer is a loopback hop (or a keep-alive origin) that never
+  // times out on its own. Measured on Windows/Bun 1.3.14: one dead loopback
+  // PAIR per client killed mid-stream, still there 12s later and after the
+  // proxy handle was closed.
+  //
+  // Bun does NOT emit `res` 'close' when the peer dies (verified), so the two
+  // signals used here are the ones that DO fire: `req` 'aborted', and — for a
+  // stream that keeps producing — the client socket's own state checked as
+  // chunks arrive (a killed peer leaves `destroyed`/`readyState: 'closed'`
+  // behind even though no response event arrives). `writableFinished` keeps a
+  // normally completed exchange alone: a finished response on a keep-alive
+  // socket is not an abandoned one.
+  const abortUpstream = (): void => {
+    if (res.writableFinished) return;
+    // Destroying the UPSTREAM leg is always safe (it is this exchange's own
+    // socket, never the client's). Only the socket-STATE probe below has to skip
+    // an h2 client, where `res.socket` is the multiplexed session shared by every
+    // stream on it.
+    try {
+      up.destroy();
+    } catch {}
+  };
+  req.once('aborted', abortUpstream);
+  res.once('close', abortUpstream);
+  const h2Client = Boolean((res as unknown as { stream?: unknown }).stream);
+  up.on('data', () => {
+    if (h2Client) return;
+    const sock = res.socket as unknown as { destroyed?: boolean; readyState?: string } | null;
+    if (sock && (sock.destroyed === true || sock.readyState === 'closed')) abortUpstream();
+  });
+  // The bound that does not depend on any signal arriving. Measured on Bun
+  // 1.3.14: a killed client leaves the inner leg with `res.socket.destroyed ===
+  // false, readyState: 'open'` and no event at all, while the origin keeps
+  // producing — so both the event hooks above AND the state check are silent,
+  // and the origin socket stays ESTABLISHED for the life of the process. Far
+  // above any legitimate exchange (a long LLM stream is minutes); it only ever
+  // closes a leg that already outlived it.
+  OPEN_ORIGIN_LEGS.add(up);
+  const exchangeCap = setTimeout(abortUpstream, maxExchangeMs);
+  (exchangeCap as unknown as { unref?: () => void }).unref?.();
+  const clearCap = (): void => {
+    clearTimeout(exchangeCap);
+    OPEN_ORIGIN_LEGS.delete(up);
+  };
+  up.once('end', clearCap);
+  up.once('close', clearCap);
+  up.once('error', clearCap);
   up.pipe(res);
 }
 
@@ -594,7 +699,7 @@ function forwardDirect(
         // Keepalive is what still reaps a half-dead peer (see relay.ts).
         upstream.setTimeout(0);
         res.writeHead(up.statusCode || 502, filterHeaders(up.headers as http.IncomingHttpHeaders));
-        pipeUpResponse(up, res, t.tap);
+        pipeUpResponse(up, res, req, t.tap, t.maxExchangeMs);
         up.on('end', () => {
           t.tap?.finish(up.statusCode, up.headers);
           resolve();
@@ -767,7 +872,7 @@ function forwardSecureViaProxy(
             (up) => {
               upstream.setTimeout(0);
               res.writeHead(up.statusCode || 502, filterHeaders(up.headers as http.IncomingHttpHeaders));
-              pipeUpResponse(up, res, t.tap);
+              pipeUpResponse(up, res, req, t.tap, t.maxExchangeMs);
               up.on('end', () => {
                 t.tap?.finish(up.statusCode, up.headers);
                 cleanup();
@@ -897,7 +1002,7 @@ function forwardPlainViaProxy(
       (up) => {
         upstream.setTimeout(0);
         res.writeHead(up.statusCode || 502, filterHeaders(up.headers as http.IncomingHttpHeaders));
-        pipeUpResponse(up, res, t.tap);
+        pipeUpResponse(up, res, req, t.tap, t.maxExchangeMs);
         up.on('end', () => {
           t.tap?.finish(up.statusCode, up.headers);
           resolve();
@@ -1062,7 +1167,14 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
             ) as http.IncomingHttpHeaders)
           : req.headers,
       });
-      const target: ForwardTarget = { host, port, path: req.url || '/', secure: true, tap };
+      const target: ForwardTarget = {
+        host,
+        port,
+        path: req.url || '/',
+        secure: true,
+        tap,
+        maxExchangeMs: deps.maxExchangeMs,
+      };
       // Rule admission on the MITM leg: the inner Host can differ from the
       // CONNECT target, so the same gate runs here (403 lands in the ledger).
       if (isRuleRejected(host)) {
@@ -1497,7 +1609,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
         .then((up) => {
           up.on('close', () => closeRow('connect (tunnel via outbound proxy closed)'));
           if (replay && replay.length) up.write(replay);
-          splice(socket, up, observe);
+          splice(socket, up, { tap: observe, onActivity: () => touchAdmitted(socket), abandonedTunnelMs: deps.abandonedTunnelMs, halfCloseReapMs: deps.halfCloseReapMs });
         })
         .catch((err: any) => {
           log(`tunnel via outbound proxy failed for ${host}:${port}: ${err?.message || err}`);
@@ -1510,7 +1622,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     }
     const up = net.connect(port, host, () => {
       if (replay && replay.length) up.write(replay);
-      splice(socket, up, observe);
+      splice(socket, up, { tap: observe, onActivity: () => touchAdmitted(socket), abandonedTunnelMs: deps.abandonedTunnelMs, halfCloseReapMs: deps.halfCloseReapMs });
     });
     up.on('close', () => closeRow('connect (tunnel closed)'));
     up.on('error', (err: any) => closeRow(`connect (tunnel failed: ${err?.code || err?.message || err})`));
@@ -1860,7 +1972,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       });
       const up = net.connect(port, '127.0.0.1', () => {
         up.write(hello);
-        splice(socket, up);
+        splice(socket, up, { onActivity: () => touchAdmitted(socket), abandonedTunnelMs: deps.abandonedTunnelMs, halfCloseReapMs: deps.halfCloseReapMs });
       });
       up.on('error', () => {
         try {
@@ -1915,14 +2027,120 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   // never sends a byte is therefore bounded only by the listen backlog; the
   // admission cap covers the part that multiplies. The cap is read per
   // admission, so a console save hot-applies.
-  const liveSockets = new Set<net.Socket>();
+  // (
+  // The cap is enforced at ADMISSION (the two points where the proxy starts
+  // spending resources: a CONNECT tunnel and a plain-HTTP request), not at
+  // accept time, because Bun's node:http exposes none of the accept-side hooks
+  // (verified on 1.3.14: no `'connection'` event on http.Server, and both
+  // `server.maxConnections` and `server.timeout` are inert). A socket that
+  // never sends a byte is therefore bounded only by the listen backlog; the
+  // admission cap covers the part that multiplies. The cap is read per
+  // admission, so a console save hot-applies.
+  //
+  // The ledger is a Map, not a Set, because admission must be SELF-HEALING:
+  // Bun closes the fd of a client socket it handed to a `'connect'` handler
+  // without always emitting `end` / `close` / `error` on the JS object
+  // (verified on 1.3.14 — the same quirk the 'end'-not-'close' note below was
+  // derived from). An event-only count therefore drifts upward until the cap
+  // refuses EVERY new exchange while the machine is idle: measured on a live
+  // install as 512 slots held by ~460 dead entries, 69% of proxy traffic
+  // refused. Every entry carries its own timestamps, and the sweep reconciles
+  // the ledger against socket state instead of trusting one event to arrive.
+  interface AdmittedSocket {
+    socket: net.Socket;
+    admittedAt: number;
+    /** Last byte relayed in either direction (or the admit time while silent). */
+    lastActivityAt: number;
+  }
+  const liveSockets = new Map<net.Socket, AdmittedSocket>();
+  const staleTunnelMs = deps.staleTunnelMs ?? INGRESS_PROXY_STALE_TUNNEL_MS;
   let capWarnedAt = 0;
+  let pressureLoggedAt = 0;
   const currentCap = (): number =>
     deps.liveIngressProxy?.()?.maxConnections ?? deps.maxConnections ?? DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS;
+
+  /**
+   * Drop the entries the runtime already reports as dead. `destroyed` covers the
+   * sockets something in this process closed; `readyState === 'closed'` is the
+   * second signal Bun leaves behind (verified on 1.3.14: a CONNECT socket reads
+   * `open`, then `writeOnly` once the peer half-closes, then `closed`).
+   */
+  const pruneDead = (): number => {
+    let reaped = 0;
+    for (const socket of [...liveSockets.keys()]) {
+      if (!socket.destroyed && socket.readyState !== 'closed') continue;
+      liveSockets.delete(socket);
+      reaped++;
+    }
+    return reaped;
+  };
+
+  /**
+   * Last resort before refusing a new exchange: retire the longest-silent
+   * entries, oldest first, until the table has room again. A quiet tunnel is
+   * never timed out by policy — an idle protocol is legitimate — so this runs
+   * ONLY while the cap is full, where the alternative is refusing a live client.
+   */
+  const evictSilent = (cap: number): number => {
+    const now = Date.now();
+    const stale = [...liveSockets.values()]
+      .filter((e) => now - e.lastActivityAt >= staleTunnelMs)
+      .sort((x, y) => x.lastActivityAt - y.lastActivityAt || x.admittedAt - y.admittedAt);
+    let reaped = 0;
+    for (const entry of stale) {
+      if (liveSockets.size < cap) break;
+      liveSockets.delete(entry.socket);
+      reaped++;
+      // destroy() also retires the spliced peer: splice() turns a local close
+      // into a peer destroy, which is what returns the second descriptor.
+      try {
+        entry.socket.destroy();
+      } catch {}
+    }
+    return reaped;
+  };
+
+  /** Liveness stamp for the eviction order — the relay calls it per chunk. */
+  const touchAdmitted = (socket: net.Socket): void => {
+    const entry = liveSockets.get(socket);
+    if (entry) entry.lastActivityAt = Date.now();
+  };
+
+  const admissionSweep = setInterval(() => {
+    const cap = currentCap();
+    const reaped = pruneDead();
+    if (reaped > 0) {
+      log(`admission ledger: pruned ${reaped} closed socket(s) (cap ${cap}, ${liveSockets.size} held)`);
+    }
+    // A cap that fills up is the ONE thing an operator cannot see from outside
+    // (the sockets are already gone when they look), and it was three weeks of
+    // "why is it slow" the first time. Say it out loud before it starts
+    // refusing traffic, at most once a minute.
+    const now = Date.now();
+    if (liveSockets.size >= cap * 0.9 && now - pressureLoggedAt > 60_000) {
+      pressureLoggedAt = now;
+      log(`admission ledger: ${liveSockets.size}/${cap} slots held — reclaiming before the cap refuses traffic`);
+    }
+  }, deps.admissionSweepMs ?? INGRESS_PROXY_ADMISSION_SWEEP_MS);
+  admissionSweep.unref?.();
+
   /** true = this socket may proceed; false = it was already refused. */
   const admit = (socket: net.Socket): boolean => {
-    if (liveSockets.has(socket)) return true;
+    const seen = liveSockets.get(socket);
+    if (seen) {
+      // A keep-alive plain-HTTP socket asks once per request; re-admission is free.
+      seen.lastActivityAt = Date.now();
+      return true;
+    }
     const cap = currentCap();
+    if (liveSockets.size >= cap) {
+      const reaped = pruneDead() + evictSilent(cap);
+      if (reaped > 0) {
+        log(
+          `connection cap (${cap}) was full: reclaimed ${reaped} dead/silent socket(s), ${liveSockets.size} held`
+        );
+      }
+    }
     if (liveSockets.size >= cap) {
       const now = Date.now();
       if (now - capWarnedAt > CLIENT_TLS_ERROR_DEDUPE_MS) {
@@ -1931,11 +2149,15 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       }
       return false;
     }
-    liveSockets.add(socket);
-    // Bun emits 'end' but NOT 'close' on the socket it hands to an http.Server
-    // 'connect' handler (verified on 1.3.14), so releasing only on 'close'
-    // would leak a slot per finished tunnel and wedge the cap shut. All three
-    // terminal signals release; a double release is a no-op on a Set.
+    const now = Date.now();
+    liveSockets.set(socket, { socket, admittedAt: now, lastActivityAt: now });
+    // Releasing only on 'close' leaked a slot per finished tunnel and wedged the
+    // cap shut on a live install, so all three terminal signals release here
+    // (a double release is a no-op on a Map). NONE of them is guaranteed: the
+    // shapes reproduced on loopback deliver `end` (and `close` once we destroy),
+    // but the drift observed in production was entries whose sockets were
+    // already gone with no event delivered at all — that is what the sweep and
+    // the pressure pass above are for.
     const release = (): void => {
       liveSockets.delete(socket);
     };
@@ -1974,6 +2196,27 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       proxyFail(res, 503, 'Ingress proxy: connection limit reached');
       return;
     }
+    // A PLAIN exchange holds its slot only while the exchange is in flight. The
+    // socket it arrived on is a keep-alive wrapper the HTTP server owns, and on
+    // this runtime it has no probeable handle at all (measured: `_handle === null`,
+    // `destroyed` stays false, and not one of close/end/error/timeout ever fires
+    // when the client process dies), so a slot released on socket-close leaks for
+    // every abandoned keep-alive connection. CONNECT tunnels keep the connection
+    // as their unit; a plain request's unit is the exchange (ADR-0018 Rev.6).
+    //
+    // The abandoned case is bounded, not event-driven: when the client vanishes
+    // mid-exchange NONE of res 'finish'/'close' or req 'close'/'aborted' arrives
+    // (measured on a real Bun server), so the slot carries the same wall clock as
+    // its response leg.
+    let slotCap: ReturnType<typeof setTimeout> | undefined;
+    const releaseAfterExchange = (): void => {
+      if (slotCap) clearTimeout(slotCap);
+      liveSockets.delete(req.socket);
+    };
+    slotCap = setTimeout(releaseAfterExchange, deps.maxExchangeMs ?? INGRESS_PROXY_MAX_EXCHANGE_MS);
+    (slotCap as unknown as { unref?: () => void }).unref?.();
+    res.once('finish', releaseAfterExchange);
+    res.once('close', releaseAfterExchange);
     const intercept = !ruleTunnels(target.hostname);
     try {
       // `ingress: 'passthrough'` = a blind tunnel: the intercept chain never
@@ -2001,6 +2244,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
           path: target.pathname + target.search,
           secure: target.protocol === 'https:',
           tap,
+          maxExchangeMs: deps.maxExchangeMs,
         },
         resolveUpstreamTls(deps.upstreamTls)
       );
@@ -2057,6 +2301,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
           h2Inner.close();
         } catch {}
         closeH2Pool();
+        clearInterval(admissionSweep);
         resolve();
       });
     },
