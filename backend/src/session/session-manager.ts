@@ -265,7 +265,13 @@ export class SessionManager {
    *     arguments on resend, so raw JSON.stringify of the whole object would
    *     miss every tool-call boundary on the next turn.
    */
-  private static serializeMessage(item: InputItem | OutputItem): string {
+  /**
+   * PUBLIC on purpose: the snapshot message tree (ADR-0038 §8) derives node
+   * identity from THIS canonical form, so two branches that share an ancestry
+   * must collapse onto the same node ids it would produce. Exposing it keeps ONE
+   * canonicalization instead of a second copy that could drift from the anchors.
+   */
+  public static serializeMessage(item: InputItem | OutputItem): string {
     if (item.type === 'message') {
       const name = 'name' in item ? item.name : undefined;
       // Exclude transport-level `cache` breakpoints: clients like Claude Code

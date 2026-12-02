@@ -67,6 +67,9 @@ import {
 import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
 import { buildSessionBundle, parseSessionBundle, sessionBundleName, SessionBundleError } from './snapshot/bundle.js';
+import { buildMessageTree } from './snapshot/tree.js';
+import { HANDOFF_MODES, HANDOFF_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget } from './snapshot/handoff/index.js';
+import { summarizeHandoff } from './snapshot/handoff/summarize.js';
 import { IMPORT_BODY_LIMIT_BYTES } from './config/env-archive.js';
 import { TIER_RANK } from './types/router.js';
 
@@ -1732,6 +1735,135 @@ export function createServer(
       });
     }
     return { object: 'session_resume', ...resume };
+  });
+
+  /**
+   * Message TREE of a stored session (ADR-0038 §8 / ADR-0039). The console's
+   * message-level list/tree view reads this: `nodes` is the deduped message map,
+   * `commits` the per-request chain, `branched` flags a non-linear conversation.
+   * The tree is DERIVED from the stored prefixes (the wire names no parent), so
+   * this is the one place that derivation runs.
+   */
+  app.get('/api/admin/sessions/:id/snapshot/tree', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap) {
+      return reply.status(404).send({
+        error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    const tree = buildMessageTree(id, snap.turns);
+    return {
+      object: 'session_message_tree',
+      sessionId: id,
+      incomplete: snap.incomplete ?? null,
+      branched: tree.branched,
+      roots: tree.roots,
+      commits: tree.commits,
+      nodes: tree.nodes,
+      media: tree.media,
+    };
+  });
+
+  /**
+   * Migration preview (ADR-0039): what a handoff to `target` would produce —
+   * message counts, the title, the resolved paths — WITHOUT writing anything.
+   * The operator confirms against this before the real migration runs, because
+   * a wrong working directory files the session under the wrong project.
+   */
+  app.get('/api/admin/sessions/:id/handoff/preview', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { target?: string; workingDir?: string };
+    const target = (query.target ?? 'pi') as HandoffTarget;
+    if (!HANDOFF_TARGETS.includes(target)) {
+      return reply.status(400).send({ error: { message: `Unknown handoff target '${String(target)}'`, type: 'invalid_request_error' } });
+    }
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap) {
+      return reply.status(404).send({ error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' } });
+    }
+    // Default the suggested directory to the gateway's own cwd so the field is
+    // never empty; the operator can (and usually should) change it.
+    const workingDir = typeof query.workingDir === 'string' && query.workingDir.trim() ? query.workingDir.trim() : process.cwd();
+    const tree = buildMessageTree(id, snap.turns);
+    const preview = { target, workingDir, incomplete: snap.incomplete ?? null, messages: tree.commits.reduce((n, c) => n + c.outputNodes.length, 0), branches: tree.commits.filter((c) => !c.extendsPrevious).length };
+    return { object: 'session_handoff_preview', sessionId: id, ...preview };
+  });
+
+  /**
+   * JSONL export (ADR-0039): the SAME session file a pi/omp migration would
+   * write, returned as a download instead of filed under the client's home.
+   * The working directory only rides in the session header's `cwd` (the file
+   * lands wherever the operator saves it), so it defaults to the gateway's own
+   * cwd. opencode has no JSONL session format — its export is the migration's
+   * `session import` path.
+   */
+  app.get('/api/admin/sessions/:id/handoff/export', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { target?: string; workingDir?: string; mode?: string; model?: string };
+    const target = query.target ?? 'pi';
+    if (target !== 'pi' && target !== 'omp') {
+      return reply.status(400).send({
+        error: { message: `JSONL export targets are pi and omp — '${target}' has no JSONL session format`, type: 'invalid_request_error' },
+      });
+    }
+    const mode = (query.mode ?? 'fork') as HandoffMode;
+    if (!HANDOFF_MODES.includes(mode)) {
+      return reply.status(400).send({ error: { message: `mode must be one of ${HANDOFF_MODES.join(', ')}`, type: 'invalid_request_error' } });
+    }
+    try {
+      const out = await exportJsonlSession(orchestrator.getSnapshotStore(), {
+        sessionId: id,
+        target,
+        mode,
+        model: typeof query.model === 'string' ? query.model : undefined,
+        summarize: summarizeHandoff,
+        ...(typeof query.workingDir === 'string' && query.workingDir.trim() ? { workingDir: query.workingDir.trim() } : {}),
+      });
+      return reply
+        .header('Content-Disposition', `attachment; filename="${out.fileName}"`)
+        .type('application/x-ndjson')
+        .send(out.body);
+    } catch (err) {
+      const code = err instanceof HandoffError ? err.code : 500;
+      return reply.status(code).send({ error: { message: (err as Error).message, type: 'invalid_request_error' } });
+    }
+  });
+
+  /**
+   * Migrate a session into another client as a NEW session (ADR-0039). pi/omp
+   * get a JSONL session file under `<agentDir>/sessions/<slug>/`; opencode goes
+   * through its own `session import`. Never mutates the gateway's state, and a
+   * failure leaves nothing half-written.
+   */
+  app.post('/api/admin/sessions/:id/handoff', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { target?: string; workingDir?: string; agentDir?: string; mode?: string; model?: string };
+    const target = (body.target ?? '') as HandoffTarget;
+    if (!HANDOFF_TARGETS.includes(target)) {
+      return reply.status(400).send({
+        error: { message: `target must be one of ${HANDOFF_TARGETS.join(', ')}`, type: 'invalid_request_error' },
+      });
+    }
+    const mode = (body.mode ?? 'fork') as HandoffMode;
+    if (!HANDOFF_MODES.includes(mode)) {
+      return reply.status(400).send({ error: { message: `mode must be one of ${HANDOFF_MODES.join(', ')}`, type: 'invalid_request_error' } });
+    }
+    try {
+      const result = await migrateSession(orchestrator.getSnapshotStore(), {
+        sessionId: id,
+        target,
+        mode,
+        model: typeof body.model === 'string' ? body.model : undefined,
+        summarize: summarizeHandoff,
+        workingDir: String(body.workingDir ?? ''),
+        ...(body.agentDir ? { agentDir: body.agentDir } : {}),
+      });
+      return { status: 'ok', ...result };
+    } catch (err) {
+      const code = err instanceof HandoffError ? err.code : 500;
+      return reply.status(code).send({ error: { message: (err as Error).message, type: 'invalid_request_error' } });
+    }
   });
 
   app.get('/api/admin/sessions/:id/snapshot/export', async (req, reply) => {

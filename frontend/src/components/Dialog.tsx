@@ -181,9 +181,26 @@ export const Dialog: React.FC<DialogProps> = ({
           {children}
         </div>
         {footerLeft || footerRight ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 10, borderTop: '1px solid var(--divider)' }}>
-            {footerLeft ? <div style={{ marginRight: 'auto' }}>{footerLeft}</div> : null}
-            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>{footerRight}</div>
+          // The two slots may WRAP onto separate rows: a footer with a long label
+          // plus a picker plus a primary button cannot fit one line on a narrow
+          // viewport, and forcing it produced a button pushed past the card's
+          // `overflow: hidden` (measured: 65 px clipped at 400 px). `minWidth: 0`
+          // on both slots is what actually allows them to shrink below content.
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              paddingTop: 10,
+              borderTop: '1px solid var(--divider)',
+              flexWrap: 'wrap',
+              minWidth: 0,
+            }}
+          >
+            {footerLeft ? <div style={{ marginRight: 'auto', minWidth: 0, maxWidth: '100%' }}>{footerLeft}</div> : null}
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, maxWidth: '100%' }}>
+              {footerRight}
+            </div>
           </div>
         ) : null}
       </div>

@@ -30,6 +30,12 @@ export interface ComboboxOption {
   triggerLabel?: string;
   /** Right-aligned auxiliary text (e.g. model count, "not connected" marker). */
   meta?: string;
+  /**
+   * Hover-bubble text, when it should differ from `meta` — or exist without any
+   * inline meta at all (e.g. a row whose path already rides the `sublabel`).
+   * Falls back to `meta`; placement is the same as every other option bubble.
+   */
+  tip?: string;
   /** Tiny outline chip at the far right, after `meta` — the row's kind tag
    *  (e.g. model-ref kind). Pair with `badgeColor`. */
   badge?: string;
@@ -491,7 +497,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     key={o.value || `idx-${i}`}
                     role="option"
                     aria-selected={isSelected}
-                    data-tip={o.meta}
+                    data-tip={o.tip ?? o.meta}
                     data-tip-side={hoverMetaOnly ? 'right' : undefined}
                     onMouseEnter={() => setActive(i)}
                     onClick={() => pick(o)}

@@ -19,6 +19,32 @@ export interface ProjectsResponse {
   projects: ProjectItem[];
 }
 
+/** One checkout git reports for a project's repository (backend WorktreeEntry). */
+export interface WorktreeItem {
+  path: string;
+  name: string;
+  branch?: string;
+  head?: string;
+  main: boolean;
+  bare?: boolean;
+  detached?: boolean;
+  locked?: boolean;
+  prunable?: boolean;
+}
+
+export interface WorktreesResponse {
+  status: 'ok';
+  isGitRepo: boolean;
+  error?: string;
+  root?: string;
+  worktrees: WorktreeItem[];
+}
+
+export interface ProjectBranchItem {
+  name: string;
+  current: boolean;
+}
+
 // Mirrors backend FinOpsStats (backend/src/metrics/finops-tracker.ts getStats)
 export interface GatewayMetrics {
   totalRequests: number;
@@ -1318,6 +1344,97 @@ export interface CaptureArchiveSummary {
 // session-row CONTRACT, not the internal ConversationSession: a row is an
 // execution view, so `pinnedModel`/`pinnedProvider` (routing anchors) and
 // session `origin` are absent by design.
+/** One message node in a stored session's derived tree (ADR-0038 §8). */
+export interface SessionTreeNode {
+  id: string;
+  parentId: string | null;
+  kind: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'reasoning' | 'system' | 'image' | 'other';
+  item: Record<string, unknown>;
+  commitId: string;
+  ts: number;
+  /**
+   * Monotonic creation order across the whole tree. The ONLY correct sort key for
+   * a list reading: `ts` is per-turn (every item of a turn shares it) and `id` is
+   * a content hash.
+   */
+  seq: number;
+  /** Content-addressed media keys this node references (served by the media route). */
+  media?: string[];
+}
+
+/** One commit (one stored snapshot record) as a chain link in the derived tree. */
+export interface SessionTreeCommit {
+  id: string;
+  turnIndex: number | null;
+  ts: number;
+  /** How the turn ended: `completed` | `aborted` | `failed` (ADR-0040). */
+  outcome: 'completed' | 'aborted' | 'failed';
+  abortReason?: 'client-abort' | 'upstream-error' | 'client-native-error';
+  inputCount: number;
+  inputNodes: string[];
+  outputNodes: string[];
+  /** False = this record did not extend its predecessor (branch/regenerate/compaction). */
+  extendsPrevious: boolean;
+  /** True = the input RETREATED (a strict, shorter prefix) — a revert/edit-resend. */
+  reverted: boolean;
+  branchDepth: number;
+}
+
+/** The derived message tree the console renders as list or tree. */
+export interface SessionMessageTree {
+  object: 'session_message_tree';
+  sessionId: string;
+  incomplete: { reason: string; turnIndex: number | null } | null;
+  branched: boolean;
+  roots: string[];
+  commits: SessionTreeCommit[];
+  nodes: Record<string, SessionTreeNode>;
+  media: Record<string, { sha256: string; ext: string; mediaType: string; bytes: number }>;
+}
+
+/** Clients a stored session can be migrated into (ADR-0039). */
+export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode';
+
+/**
+ * Migration modes (ADR-0039 §8): `fork` = full verbatim branch; `compact` =
+ * a picked model summarizes the conversation (agent-style compaction) and the
+ * summary replaces it; `trim` = mechanical trimming, no model calls.
+ */
+export type SessionHandoffMode = 'fork' | 'compact' | 'trim';
+
+/** What a non-fork mode did (ADR-0039 §8), discriminated by `kind`. */
+export type SessionHandoffCompression =
+  | {
+      kind: 'trim';
+      thinkingParts: number;
+      imageParts: number;
+      truncatedToolResults: number;
+      charsBefore: number;
+      charsAfter: number;
+    }
+  | { kind: 'compact'; model: string; messagesBefore: number; charsBefore: number; charsAfter: number };
+
+export interface SessionHandoffPreview {
+  object: 'session_handoff_preview';
+  sessionId: string;
+  target: SessionHandoffTarget;
+  workingDir: string;
+  incomplete: { reason: string; turnIndex: number | null } | null;
+  messages: number;
+  branches: number;
+}
+
+export interface SessionHandoffResult {
+  status: 'ok';
+  target: SessionHandoffTarget;
+  mode: SessionHandoffMode;
+  sessionId: string;
+  location: string;
+  messages: number;
+  skippedMedia: string[];
+  compression: SessionHandoffCompression | null;
+}
+
 export interface SessionRecord {
   id: string;
   /** Gateway-internal loopback row (reserved `ocr-internal:` session id —
@@ -3924,6 +4041,73 @@ export const api = {
   },
 
   /**
+   * Message-level tree of a stored session (ADR-0038 §8).
+   *
+   * `null` means "this session genuinely has no transcript" — a 404, which is
+   * NORMAL because the plane is opt-in and pre-snapshot sessions never recorded
+   * one. Any OTHER failure (500, malformed body, network) is rethrown: swallowing
+   * it as `null` would render a broken gateway as "no transcript", which reads as
+   * "nothing was recorded" and tells the operator the wrong thing.
+   */
+  async getSessionMessageTree(sessionId: string): Promise<SessionMessageTree | null> {
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/snapshot/tree`);
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { error?: { message?: string } };
+        if (body?.error?.message) detail = body.error.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as SessionMessageTree;
+  },
+
+  /** Preview a conversation handoff to another client (ADR-0039). */
+  async previewSessionHandoff(
+    sessionId: string,
+    target: SessionHandoffTarget,
+    workingDir?: string
+  ): Promise<SessionHandoffPreview> {
+    const qs = new URLSearchParams({ target });
+    if (workingDir) qs.set('workingDir', workingDir);
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/handoff/preview?${qs.toString()}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || `preview failed (${res.status})`);
+    return json as SessionHandoffPreview;
+  },
+
+  /** Migrate a session into another client as a NEW session (ADR-0039). */
+  async migrateSession(
+    sessionId: string,
+    body: { target: SessionHandoffTarget; workingDir: string; mode?: SessionHandoffMode; model?: string; agentDir?: string }
+  ): Promise<SessionHandoffResult> {
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/handoff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || `migration failed (${res.status})`);
+    return json as SessionHandoffResult;
+  },
+
+  /** Download URL of a session transcript as a pi/omp session JSONL (ADR-0039). */
+  sessionJsonlExportUrl(
+    sessionId: string,
+    target: 'pi' | 'omp',
+    workingDir: string,
+    mode: SessionHandoffMode = 'fork',
+    model?: string
+  ): string {
+    const qs = new URLSearchParams({ target, workingDir, mode });
+    if (model) qs.set('model', model);
+    return `/api/admin/sessions/${encodeURIComponent(sessionId)}/handoff/export?${qs.toString()}`;
+  },
+
+  /**
    * Global trace query scoped to one resolved model id (exact match on the
    * trace's `execution.modelUsed`), optionally narrowed to a time window.
    * Backs the usage page's per-model call list.
@@ -4199,14 +4383,89 @@ export const api = {
     return res.json();
   },
 
+  /** Linked checkouts of the project's repository, derived live (never stored). */
+  async listWorktrees(projectId: string): Promise<WorktreesResponse> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  async listProjectBranches(projectId: string): Promise<{ status: 'ok'; branches: ProjectBranchItem[] }> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/branches`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  async createWorktree(
+    projectId: string,
+    input: { path: string; branch: string; createBranch?: boolean; baseRef?: string }
+  ): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
+  /** Remove a linked worktree; a dirty checkout throws with `code: 'dirty'` unless forced. */
+  async removeWorktree(projectId: string, input: { path: string; force?: boolean }): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const e = new Error(err.message || `HTTP ${res.status}`) as Error & { code?: string };
+      e.code = typeof err.code === 'string' ? err.code : undefined;
+      throw e;
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
+  async pruneWorktrees(projectId: string): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees/prune`, { method: 'POST' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
+  async setWorktreeLock(projectId: string, input: { path: string; locked: boolean }): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees/lock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
   /**
-   * Installed artifacts + untracked directories, reconciled per copy. With `projectId`, the scan
-   * resolves PROJECT-scope roots against that project's path instead of the gateway cwd — the
-   * same re-scan `/plan` does, so the project tab lists what that project holds.
+   * Installed artifacts + untracked directories, reconciled per copy. With `projectId` /
+   * `projectRoot`, the scan resolves PROJECT-scope roots against that workspace instead of the
+   * gateway cwd — the same re-scan `/plan` does, so the project tab lists what that workspace holds.
    */
-  async harnessInventory(params?: { projectId?: string }): Promise<HarnessInventoryResponse> {
+  async harnessInventory(params?: { projectId?: string; projectRoot?: string }): Promise<HarnessInventoryResponse> {
     const search = new URLSearchParams();
     if (params?.projectId) search.set('projectId', params.projectId);
+    if (params?.projectRoot) search.set('projectRoot', params.projectRoot);
     const qs = search.toString();
     const res = await fetch(`/api/admin/harness/inventory${qs ? `?${qs}` : ''}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
