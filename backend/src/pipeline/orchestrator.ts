@@ -72,6 +72,8 @@ import { getEnvPaths } from '../config/env.js';
 import { TraceTracker } from '../trace/tracker.js';
 import { CaptureRecorder } from '../capture/recorder.js';
 import type { CaptureKeyIdentity } from '../capture/recorder.js';
+import { SessionSnapshotStore } from '../snapshot/store.js';
+import { snapshotRequestViewOf } from '../snapshot/view.js';
 import { UpstreamEventContext } from '../observability/upstream-events.js';
 import type { StreamRelay, StreamRoutingFacts } from '../utils/stream-relay.js';
 import { emitClientRequest, captureKeyIdentity, setClientExchangeContext, type CaptureClientRequest, type ClientExchangeContext } from '../observability/http-exchange.js';
@@ -144,6 +146,24 @@ export interface ProcessContext {
    * Session identity and execution keep using the scrubbed IR snapshot.
    */
   clientBody?: unknown;
+  /**
+   * Transport's own "the client is gone" probe (ADR-0040). The gateway keeps
+   * draining the upstream after a client disconnect (the response is already
+   * committed), so a turn can COMPLETE upstream while nobody received it. This
+   * probe lets the snapshot plane record such a turn as `aborted` instead of
+   * `completed`, so a half-delivered answer is never presented as finished to a
+   * later reader or another client. Absent = the leg has no such signal
+   * (in-process/tests), which reads as "client still there".
+   */
+  isClientGone?: () => boolean;
+  /**
+   * STICKY variant of {@link isClientGone} (ADR-0040): "did the client leave at
+   * some point DURING this turn". Read after the upstream drained, where a
+   * currently-closed socket can no longer tell a mid-stream departure from a
+   * keep-alive teardown. When present it is authoritative for the snapshot
+   * outcome; otherwise `isClientGone` is used.
+   */
+  didClientLeave?: () => boolean;
 }
 
 /** Key attribution: the in-process binding wins, else the request's authInfo. */
@@ -434,6 +454,7 @@ export class PipelineOrchestrator {
   private sessionManager: SessionManager;
   private traceTracker: TraceTracker;
   private captureRecorder: CaptureRecorder;
+  private snapshotStore: SessionSnapshotStore;
   private healthProber?: ActiveHealthProber;
 
   constructor(
@@ -453,6 +474,10 @@ export class PipelineOrchestrator {
       new SessionManager(config.session, path.join(getEnvPaths().dataDir, 'sessions.json'));
     this.traceTracker = new TraceTracker(5000, config.tracePersist);
     this.captureRecorder = new CaptureRecorder(config.requestCapture);
+    // Session-snapshot handoff plane (ADR-0038) — separate from capture: an
+    // incremental, semantic transcript written for conversation MOVES, not a
+    // byte-faithful debug log.
+    this.snapshotStore = new SessionSnapshotStore(config.sessionSnapshots);
 
     if (config.circuitBreaker?.activeProbing?.enabled) {
       this.healthProber = new ActiveHealthProber(
@@ -477,6 +502,10 @@ export class PipelineOrchestrator {
 
   public getCaptureRecorder(): CaptureRecorder {
     return this.captureRecorder;
+  }
+
+  public getSnapshotStore(): SessionSnapshotStore {
+    return this.snapshotStore;
   }
 
   public getRegistry(): ProviderRegistry {
@@ -721,16 +750,74 @@ export class PipelineOrchestrator {
     //              response. The sink never writes a byte, so `committed` stays
     //              false and retries/failover remain legal;
     //   follow   → the client's own relay (or none) — historical behavior.
-    return await this.processInternal(
-      snapshotRequest,
-      snapshotScan,
-      addressed,
-      context,
-      preResolvedSession,
-      upstreamEventContext,
-      turnIdentity,
-      this.resolveUpstreamRelay(relay)
-    );
+    const upstreamRelay = this.resolveUpstreamRelay(relay);
+    try {
+      return await this.processInternal(
+        snapshotRequest,
+        snapshotScan,
+        addressed,
+        context,
+        preResolvedSession,
+        upstreamEventContext,
+        turnIdentity,
+        upstreamRelay
+      );
+    } catch (err) {
+      // ABORT SEAM (ADR-0040): the request threw before the success path could
+      // record it. Record it as terminated with its reason so the transcript does
+      // not silently lose where a conversation was interrupted. `processInternal`
+      // records on the success path itself, so this only fires on a throw.
+      if (this.snapshotStore.isEnabled()) {
+        const committed = upstreamRelay?.committed === true;
+        const clientGone = this.isClientAborted(context);
+        const outcome = committed ? 'aborted' : 'failed';
+        const reason: 'client-abort' | 'upstream-error' | 'client-native-error' = clientGone
+          ? 'client-abort'
+          : statusCodeOf(err) !== undefined && statusCodeOf(err)! < 500 && statusCodeOf(err)! >= 400
+            ? 'client-native-error'
+            : 'upstream-error';
+        this.snapshotStore.recordTurn({
+          sessionId: admissionSessionId,
+          turnIndex: turnIdentity.turn.turnIndex,
+          requestId: turnIdentity.requestId,
+          ts: Date.now(),
+          servedModel: '',
+          outcome,
+          abortReason: reason,
+          request: snapshotRequestViewOf(snapshotRequest),
+          response: {
+            status: outcome === 'aborted' ? 'incomplete' : 'failed',
+            reason,
+            // A committed abort already streamed a fragment to the client; that
+            // fragment is NOT this turn's output (the pipeline never got it back
+            // on this path), so the stored output is empty and `partialChars`
+            // stays 0 — the console says "interrupted" from `outcome`, not from
+            // a fabricated fragment.
+            output: [],
+            usage: { inputTokens: 0, outputTokens: 0 },
+            partialChars: committed ? undefined : 0,
+          },
+        });
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Did the CLIENT disconnect for this request? Best-effort, from the transport's
+   * socket state: `destroyed` on the raw request with the readable side not
+   * ended is the signature of a peer that hung up mid-response. Absent transport
+   * (in-process callers / tests) always reads as "not gone" — the turn is then
+   * attributed to the upstream, which is the honest default when we cannot tell.
+   */
+  private isClientAborted(context?: ProcessContext): boolean {
+    try {
+      if (context?.isClientGone?.() === true) return true;
+      const raw = context?.fastifyRequest?.raw;
+      return raw !== undefined && raw.destroyed === true && raw.readableEnded === false;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -962,6 +1049,21 @@ export class PipelineOrchestrator {
       );
       normalizedRequest.input = pairing.input;
     }
+    // 2B'. Freeze the PRE-compression request for the snapshot handoff plane
+    // (ADR-0038). After tool-pair repair (the history is now forwardable) and
+    // before compression (which rewrites tool outputs in place for this
+    // upstream). A private clone the snapshot store owns — null when the plane
+    // is off, so a disabled feature costs nothing on the hot path.
+    const snapshotRequest = this.snapshotStore.isEnabled()
+      ? snapshotRequestViewOf(normalizedRequest)
+      : undefined;
+    // Guards the ONE snapshot write for this request: the success path (§8B) and
+    // the abort seam in `process()` are mutually exclusive. `process()` records an
+    // `aborted`/`failed` record when this function THROWS (ADR-0040); the success
+    // path records `completed` here. `snapshotRecorded` is set only by the success
+    // path, which is why the abort seam can safely assume "a throw means nothing
+    // was recorded yet".
+    let snapshotRecorded = false;
     await applyCompression(normalizedRequest, this.config.compression, sessionId);
 
     // 2C. Route-entry experience (ADR-0011). One normalized prompt hash feeds
@@ -2481,6 +2583,40 @@ export class PipelineOrchestrator {
         costUsd: rlUsage.costUsd,
       },
     });
+
+    // 8B. Snapshot handoff plane (ADR-0038 / ADR-0040). Same seam as the trace,
+    // so the two observation planes name the same turn identically; the canonical
+    // response is only co-scoped with the ids HERE, which is why the store cannot
+    // be fed from the transport's serialized bytes. Fail-open inside `recordTurn`.
+    if (snapshotRequest && !snapshotRecorded) {
+      snapshotRecorded = true;
+      // A COMPLETED upstream request over a client that had already gone away is
+      // NOT a completed conversation record: the response was drained into a dead
+      // socket. Record it as `aborted` so a later reader (or a handoff) never
+      // believes the model's full answer reached anyone (ADR-0040). The STICKY
+      // probe is preferred — by this point `isClientGone` may read "dead" even
+      // for a clean turn (socket torn down after a full send).
+      const clientGoneBeforeWrite = context?.didClientLeave
+        ? context.didClientLeave()
+        : context?.isClientGone?.() === true;
+      this.snapshotStore.recordTurn({
+        sessionId,
+        turnIndex: requestTurn.turnIndex,
+        requestId,
+        ts: startTime,
+        servedModel: actualModel.id,
+        ...(clientGoneBeforeWrite
+          ? { outcome: 'aborted' as const, abortReason: 'client-abort' as const }
+          : {}),
+        request: snapshotRequest,
+        response: {
+          status: finalResponse!.status,
+          ...(finalResponse!.reason ? { reason: finalResponse!.reason } : {}),
+          output: finalResponse!.output ?? [],
+          usage: finalResponse!.usage,
+        },
+      });
+    }
 
     const breakerState = cbManager.getSnapshot(actualModel.id)?.state ?? 'CLOSED';
     // additive keys only — older readers keep reading

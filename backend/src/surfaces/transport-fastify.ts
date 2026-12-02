@@ -44,6 +44,17 @@ export function createFastifyTransport(
   let sseCtx: ClientExchangeContext | undefined;
   // Set by the migrated close listener (see below) — the isClientGone signal.
   let closed = false;
+  /**
+   * STICKY disconnect flag (ADR-0040). `closed` is only written when the close
+   * lands BEFORE the response finished, which is right for capture. But the
+   * snapshot plane asks "did the client ever go away during this turn?" AFTER the
+   * upstream drained — by then the socket is a normal closed socket and
+   * `destroyed` no longer distinguishes a peer that hung up mid-stream from one
+   * that received the whole answer. So latch THAT fact here, on the same event,
+   * and expose it separately: a turn whose client left mid-stream is `aborted`
+   * even though the upstream finished.
+   */
+  let clientLeftMidStream = false;
   // Stall deadline for the SSE leg, armed at beginSse (see
   // `createClientLegWatchdog`): a peer that stops draining and never reports
   // close would otherwise park the exchange — and its terminal capture event —
@@ -65,6 +76,10 @@ export function createFastifyTransport(
     // mark the client gone.
     if (reply.raw.writableEnded) return;
     closed = true;
+    // Latch the mid-stream departure for the snapshot plane (ADR-0040). This is
+    // the Node-runtime path; on Bun the event does not fire, so the terminal
+    // sends also consult `isClientGone()` below — the only cross-runtime probe.
+    clientLeftMidStream = true;
     const ctx = getClientExchangeContext(req);
     if (ctx && !ctx.pending.responded && ctx.recorder.isEnabled()) {
       emitClientResponse(ctx, {
@@ -76,8 +91,8 @@ export function createFastifyTransport(
   });
 
   // Bun fires no reliable 'close'/'aborted' after the response is dead —
-  // the migrated listener covers Node; the socket-destroyed poll covers
-  // Bun (ingress-proxy.test.ts:360 documents the verified runtime).
+  // the migrated listener covers Node; `isClientGone` is the only cross-runtime
+  // probe this transport can offer (used by the terminal sends).
   const isClientGone = () => closed || reply.raw.destroyed || reply.raw.socket?.destroyed === true;
 
   // Fastify's per-request pino child — the one error sink for this transport.
@@ -210,8 +225,14 @@ export function createFastifyTransport(
         appendClientResponseChunk(sseCtx, chunk);
       }
       sseWatchdog?.progress();
-      if (isClientGone()) return;
-      return writeWithBackpressure(reply.raw, chunk, (err) => logError(err, 'Fastify writeSseChunk failed'));
+      if (isClientGone()) {
+        clientLeftMidStream = true;
+        return;
+      }
+      return writeWithBackpressure(reply.raw, chunk, (err) => {
+        clientLeftMidStream = true;
+        logError(err, 'Fastify writeSseChunk failed');
+      });
     },
 
     endSse: () => {
@@ -264,6 +285,13 @@ export function createFastifyTransport(
     },
 
     isClientGone,
+    /**
+     * STICKY "did the client leave during this turn" (ADR-0040). True only when a
+     * runtime signal actually fired (Node `close`); on Bun nothing fires, so this
+     * stays false and the snapshot cannot tell an aborted turn from a completed
+     * one — a documented runtime limitation, not a silent hole.
+     */
+    didClientLeave: () => clientLeftMidStream,
     logError,
   };
 

@@ -86,6 +86,16 @@ export interface EnvPaths {
   catalogDir: string;
   tracesDir: string;
   captureDir: string;
+  /**
+   * Session-snapshot root (ADR-0038): the semantic, turn-level transcript
+   * store behind conversation handoff. Deliberately NOT under `capture/` —
+   * the capture archive is a byte-faithful DEBUG plane on a 7-day retention
+   * clock, while a snapshot is an incremental REPLAY plane whose whole point is
+   * to survive long enough (and be small enough) to move a conversation to
+   * another instance. Sharing the directory would tie one retention policy to
+   * the other.
+   */
+  snapshotsDir: string;
   webauthSecretPath: string;
 }
 
@@ -260,6 +270,7 @@ function computeEnvPaths(name: string): EnvPaths {
     // the live root stays the only copy and the cutover has no reader-side
     // compatibility path.
     captureDir: path.join(dir, 'capture'),
+    snapshotsDir: path.join(dir, 'snapshots'),
     webauthSecretPath: path.join(dir, 'webauth-secret'),
   };
 }
@@ -383,7 +394,7 @@ function assertEnvDirExists(name: string, what: string): void {
  */
 export function ensureEnvScaffold(name: string): EnvPaths {
   const paths = getEnvPaths(name);
-  for (const dir of [envDir(name), paths.dataDir, paths.modelsDir, paths.catalogDir, paths.tracesDir, paths.captureDir]) {
+  for (const dir of [envDir(name), paths.dataDir, paths.modelsDir, paths.catalogDir, paths.tracesDir, paths.captureDir, paths.snapshotsDir]) {
     fs.mkdirSync(dir, { recursive: true });
   }
   if (!fs.existsSync(envMetaPath(name))) {
@@ -515,7 +526,7 @@ export function resetSandboxEnv(name: string): void {
     throw new Error(`[OCR env] Cannot reset "${name}": only sandbox environments can be reset (type is "${meta?.type ?? 'unknown'}").`);
   }
   const paths = getEnvPaths(name);
-  for (const dir of [paths.dataDir, paths.tracesDir, paths.captureDir]) {
+  for (const dir of [paths.dataDir, paths.tracesDir, paths.captureDir, paths.snapshotsDir]) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

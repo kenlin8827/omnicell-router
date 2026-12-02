@@ -2656,6 +2656,7 @@ export function registerConsoleRoutes(
       console.warn(`[Clash] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
+    orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
     applyDecisionCaptureConfig(loadConfig().classifier?.layer2); // L2 dataset sampling: single-key gate classifier.layer2.collectEnabled, hot too
     applyRouteEntriesConfig(loadConfig().routeEntries); // experience-table gate: hot-applies lookup/writes
     applyDirectivesConfig(loadConfig().directives); // directive gate: hot-applies the reserved namespace + kill switch
@@ -2693,6 +2694,7 @@ export function registerConsoleRoutes(
       console.warn(`[Clash] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
+    orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
     applyDecisionCaptureConfig(loadConfig().classifier?.layer2); // hot-apply the L2 dataset-sampling gate too (classifier.layer2.collectEnabled)
     applyRouteEntriesConfig(loadConfig().routeEntries); // hot-apply the experience-table gate too
     applyDirectivesConfig(loadConfig().directives); // hot-apply the directive namespace too

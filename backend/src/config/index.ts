@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
@@ -187,6 +187,19 @@ const DEFAULT_CONFIG: RouterConfig = {
     enabled: true, // default on: console history survives restarts (pure observability data)
     retentionDays: 7,
     maxTotalMB: 100,
+  },
+  sessionSnapshots: {
+    // ON by default (ADR-0038 amendment): this plane is the PREREQUISITE for the
+    // console's message list/tree view and for handoff to another client — not an
+    // optional audit extra. `requestCapture`/`responses.persist` default off
+    // because turning them off costs only a log copy; turning THIS off costs the
+    // feature. The disk/privacy bound is the 30-day retention + 1 GB cap + 8 MB
+    // per-request-record cap below, and an operator who wants nothing on disk
+    // turns it off.
+    enabled: true,
+    retentionDays: 30,
+    maxTotalMB: 1024,
+    maxTurnMB: 8,
   },
   circuitBreaker: {
     // Global knobs mirror the runtime default exactly once (single source:
@@ -411,6 +424,28 @@ function resolveRequestCapture(parsed: any): RequestCaptureConfig {
     storeMedia: (raw.storeMedia ?? base.storeMedia) as boolean,
     redactSecrets: (raw.redactSecrets ?? base.redactSecrets) as boolean,
     dir: pick('dir'),
+  };
+}
+
+/**
+ * Resolve the `sessionSnapshots:` tree (ADR-0038). Only known keys are picked,
+ * so retired/junk keys never round-trip into a saved config.yaml. Numeric caps
+ * are floored at 1 for the same irreversibility reason as `requestCapture`
+ * (a zero/negative cap would seal every session at its first turn).
+ */
+function resolveSessionSnapshots(parsed: any): SessionSnapshotConfig {
+  const base = DEFAULT_CONFIG.sessionSnapshots as SessionSnapshotConfig;
+  const raw = (parsed?.sessionSnapshots ?? {}) as Record<string, unknown>;
+  const pickPos = (key: 'retentionDays' | 'maxTotalMB' | 'maxTurnMB'): number => {
+    const v = Number(raw[key] ?? base[key]);
+    return Number.isFinite(v) ? Math.max(1, Math.round(v)) : (base[key] as number);
+  };
+  return {
+    enabled: (raw.enabled ?? base.enabled) as boolean,
+    retentionDays: pickPos('retentionDays'),
+    maxTotalMB: pickPos('maxTotalMB'),
+    maxTurnMB: pickPos('maxTurnMB'),
+    dir: (raw.dir ?? base.dir) as string | undefined,
   };
 }
 
@@ -1261,6 +1296,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         streaming: resolveStreamingConfig(flat.streaming),
         requestCapture: resolveRequestCapture(flat),
         tracePersist: { ...DEFAULT_CONFIG.tracePersist, ...flat.tracePersist },
+        sessionSnapshots: resolveSessionSnapshots(flat),
         circuitBreaker: resolveCircuitBreaker(flat),
         rateLimit: resolveRateLimit(flat),
         bodyLimits: resolveBodyLimits(flat),

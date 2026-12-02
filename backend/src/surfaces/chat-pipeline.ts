@@ -152,6 +152,14 @@ export async function runChatSurface(
         // Capture keeps the client's protocol envelope; IR belongs to routing
         // and execution, never to the inbound wire archive.
         clientBody: body,
+        // A client that disconnected mid-stream leaves the upstream draining into
+        // a dead socket. This probe lets the snapshot plane record such a turn as
+        // `aborted` rather than `completed` (ADR-0040). Transport-owned so a
+        // non-Fastify leg may omit it.
+        isClientGone: () => t.isClientGone(),
+        // Sticky variant for the snapshot plane (ADR-0040): "the client left at
+        // some point during this turn" — still true after the upstream drained.
+        ...(t.didClientLeave ? { didClientLeave: () => t.didClientLeave!() } : {}),
         ...t.captureProcessContext(),
       },
       relay

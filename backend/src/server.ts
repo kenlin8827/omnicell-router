@@ -66,6 +66,8 @@ import {
 } from './session/session-row.js';
 import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
+import { buildSessionBundle, parseSessionBundle, sessionBundleName, SessionBundleError } from './snapshot/bundle.js';
+import { IMPORT_BODY_LIMIT_BYTES } from './config/env-archive.js';
 import { TIER_RANK } from './types/router.js';
 
 /**
@@ -1660,11 +1662,25 @@ export function createServer(
       req.log.warn(err, 'capture cascade delete errored — left to retention sweep');
     }
 
+    // Cascade: drop this session's snapshot transcript (ADR-0038). The store
+    // keys by session id, so one file covers the whole conversation; its
+    // content-addressed media is SHARED by digest across sessions, so it is
+    // left to the retention sweep rather than deleted here (another live
+    // session may reference the same payload). Fails soft — a locked file must
+    // not turn a successful delete into a 500.
+    let snapshotDeleted = false;
+    try {
+      snapshotDeleted = orchestrator.getSnapshotStore().deleteSession(id);
+    } catch (err) {
+      req.log.warn(err, 'snapshot cascade delete errored — left to retention sweep');
+    }
+
     return {
       status: 'ok',
       message: `Session '${id}' and its traces have been successfully cleared`,
       capturesDeleted,
       chainNodesDeleted,
+      snapshotDeleted,
     };
   });
 
@@ -1683,6 +1699,116 @@ export function createServer(
       data: traces,
     };
   });
+
+  // 3F-bis. Session snapshot handoff (ADR-0038): read the semantic transcript,
+  // build a transport-neutral resume payload, or download a portable bundle.
+  // The transcript only exists when `sessionSnapshots.enabled` is on; every
+  // route fails soft to a plain "not found" when the plane never recorded it.
+  app.get('/api/admin/sessions/:id/snapshot', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap) {
+      return reply.status(404).send({
+        error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    return { object: 'session_snapshot', ...snap };
+  });
+
+  app.get('/api/admin/sessions/:id/resume', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const resume = orchestrator.getSnapshotStore().resumeView(id);
+    if (!resume) {
+      // Either no transcript, or one that halted mid-session — both mean "you
+      // cannot faithfully continue this conversation from here".
+      const snap = orchestrator.getSnapshotStore().read(id);
+      return reply.status(409).send({
+        error: {
+          message: snap?.incomplete
+            ? `Session '${id}' is incomplete (${snap.incomplete.reason}) — resuming would drop history`
+            : `No complete snapshot transcript for session '${id}'`,
+          type: 'invalid_request_error',
+        },
+      });
+    }
+    return { object: 'session_resume', ...resume };
+  });
+
+  app.get('/api/admin/sessions/:id/snapshot/export', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const bytes = buildSessionBundle(orchestrator.getSnapshotStore(), id);
+      const filename = sessionBundleName(id);
+      return reply
+        .header('Content-Disposition', `attachment; filename="${filename}"`)
+        .type('application/zip')
+        .send(Buffer.from(bytes));
+    } catch (err) {
+      const code = err instanceof SessionBundleError ? err.code : 500;
+      return reply.status(code).send({
+        error: { message: (err as Error).message, type: 'invalid_request_error' },
+      });
+    }
+  });
+
+  // Media referenced by a snapshot transcript, served for the replay view and
+  // for a consumer that fetched a resume payload but not the whole bundle.
+  app.get('/api/admin/sessions/:id/snapshot/media/:hash', async (req, reply) => {
+    const { hash } = req.params as { id: string; hash: string };
+    const store = orchestrator.getSnapshotStore();
+    const data = store.readMedia(hash);
+    const meta = store.mediaMeta(hash);
+    if (!data || !meta) return reply.status(404).send({ error: { message: 'media not found', type: 'invalid_request_error' } });
+    return reply.type(meta.contentType).send(data);
+  });
+
+  // 3F-ter. Import a portable session bundle (ADR-0038). The body is the raw
+  // zip (Content-Type untrusted, same posture as the env-archive import). The
+  // whole bundle is verified before anything is written — a tampered or
+  // truncated archive is refused whole, never half-imported. `?sessionId=`
+  // re-homes the conversation onto a caller-chosen id (deduping into an
+  // existing one would silently append to another conversation, so a collision
+  // is a 409, never an overwrite).
+  app.post<{ Querystring: { sessionId?: string } }>(
+    '/api/admin/sessions/import',
+    { bodyLimit: IMPORT_BODY_LIMIT_BYTES },
+    async (req, reply) => {
+      const body = req.body as unknown;
+      if (!Buffer.isBuffer(body)) {
+        return reply.status(400).send({
+          error: { message: 'Import body must be a session bundle zip (.ocr_session.zip)', type: 'invalid_request_error' },
+        });
+      }
+      let parsed: ReturnType<typeof parseSessionBundle>;
+      try {
+        parsed = parseSessionBundle(new Uint8Array(body));
+      } catch (err) {
+        const code = err instanceof SessionBundleError ? err.code : 400;
+        return reply.status(code).send({ error: { message: (err as Error).message, type: 'invalid_request_error' } });
+      }
+      const store = orchestrator.getSnapshotStore();
+      const targetId = (req.query.sessionId ?? '').trim() || parsed.manifest.sessionId;
+      if (!targetId || targetId.length > 200) {
+        return reply.status(400).send({ error: { message: 'Invalid target session id', type: 'invalid_request_error' } });
+      }
+      if (store.read(targetId) || orchestrator.getSessionManager()?.getSession(targetId)) {
+        return reply.status(409).send({
+          error: {
+            message: `Session '${targetId}' already exists — refusing to merge a bundle into a live conversation`,
+            type: 'invalid_request_error',
+          },
+        });
+      }
+      try {
+        const result = store.importBundle(parsed.turns, parsed.media, targetId);
+        return { status: 'ok', sessionId: targetId, ...result };
+      } catch (err) {
+        return reply.status(500).send({
+          error: { message: `Import failed: ${(err as Error).message}`, type: 'invalid_request_error' },
+        });
+      }
+    }
+  );
 
   // 3G. Global Request Trajectory Queries (with optional session_id / model
   // filter, time-window & pagination). `model` is an exact match on the

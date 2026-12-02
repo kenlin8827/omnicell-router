@@ -1205,6 +1205,41 @@ export interface TracePersistConfig {
 }
 
 /**
+ * Session-snapshot handoff store (ADR-0038). The semantic, turn-level transcript
+ * of a conversation — the canonical request as the provider leg saw it (post
+ * admission-scrub, pre-compression) plus the canonical response — written at the
+ * trace seam so a conversation can be MOVED to another instance.
+ *
+ * Distinct from `requestCapture`: that plane is a byte-faithful DEBUG log
+ * (O(turns²) growth, date-partitioned, 7-day clock, secret-redacted) and is the
+ * wrong shape to hand a conversation on. This plane is incremental (one line per
+ * turn, ~O(turns)), content-addressed media, and exportable as a bundle.
+ *
+ * Default ON — unlike `requestCapture` / `responses.persist`, this plane is the
+ * PREREQUISITE for the console's message list/tree view and for handoff, so
+ * defaulting it off would ship a feature that looks unimplemented. Turning a
+ * log plane off costs a copy; turning this off costs the feature.
+ *
+ * NO secret redaction, by decision: the transcript is a fidelity instrument —
+ * a resumed conversation should carry exactly what the model saw, and blanket
+ * redaction would silently rewrite history. The privacy bound is the retention
+ * window and the size caps; an operator who needs nothing on disk disables the
+ * plane.
+ */
+export interface SessionSnapshotConfig {
+  enabled?: boolean; // master switch; default true
+  dir?: string; // default: <env>/snapshots
+  retentionDays?: number; // default 30; session files older than today-N are swept (at boot + hourly)
+  maxTotalMB?: number; // default 1024; oldest sessions deleted first when the dir exceeds the budget
+  /**
+   * Per-turn ceiling (default 8 MB). A turn bigger than this is refused and the
+   * session is marked INCOMPLETE (export refuses) rather than storing a partial
+   * history — a handoff that silently lost a tool result is worse than no handoff.
+   */
+  maxTurnMB?: number;
+}
+
+/**
  * Daemon-process log rotation (size-based). Only applies when the gateway is
  * started via `ocr start` — a manual `bun backend/src/index.ts` logs to its
  * own console and bypasses rotation entirely.
@@ -1388,6 +1423,8 @@ export interface RouterConfig {
   /** Request capture (audit log). */
   requestCapture?: RequestCaptureConfig;
   tracePersist?: TracePersistConfig;
+  /** Session-snapshot handoff store (ADR-0038). */
+  sessionSnapshots?: SessionSnapshotConfig;
   logging?: LoggingConfig;
   catalog?: CatalogConfig;
   tiers?: TiersConfig;

@@ -94,6 +94,14 @@ export interface TransportContext {
    * signal, the terminal send itself is what finalizes capture.
    */
   isClientGone(): boolean;
+  /**
+   * STICKY "did the client leave during this turn" (ADR-0040). Unlike
+   * `isClientGone` — which reports the CURRENT socket state and is read at the
+   * terminal send — this must still answer YES after the upstream drained into a
+   * socket the peer abandoned, so an interrupted turn is recorded as `aborted`
+   * rather than `completed`. Optional: a transport with no such signal omits it.
+   */
+  didClientLeave?(): boolean;
   logError(err: unknown, message: string): void;
 }
 

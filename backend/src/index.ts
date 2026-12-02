@@ -494,6 +494,11 @@ async function main() {
     // flush the last window so a controlled restart doesn't strand an in-flight
     // tool loop one boundary short of re-anchoring. Synchronous, self-contained.
     orchestrator.getSessionManager().flushPersist();
+    // Session-snapshot appends are chained promises off the request path; give
+    // them a bounded chance to drain so a controlled restart does not lose the
+    // last turn. Best-effort (sync callers cannot await) — the line is already
+    // serialized, so this only waits on the fs write.
+    void orchestrator.getSnapshotStore().flush();
     // Quota: stop the scheduler, then flush pending snapshot writes
     // (the store debounces; a graceful exit should not lose the last cycles).
     getQuotaProber()?.stop();

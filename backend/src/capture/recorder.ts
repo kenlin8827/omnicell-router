@@ -10,6 +10,8 @@ import { redactUpstreamBody } from '../observability/upstream-body-redaction.js'
 import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js';
 import { harnessProfileOf, type HarnessProfile } from '../utils/harness-profiles.js';
 import { NO_TURN, type TurnDecision, type TurnIdentity } from './turn-boundary.js';
+import { sessionFileName } from '../utils/session-file.js';
+import { BASE64_SHAPE_RE, EXT_TO_MIME, MEDIA_FILE_RE, MEDIA_HASH_RE, MIME_TO_EXT } from '../ir/media.js';
 import { migrateArchiveRoot } from './migrate/index.js';
 
 /**
@@ -447,17 +449,6 @@ interface CaptureStatus {
 }
 
 const DATE_DIR_RE = /^\d{4}-\d{2}-\d{2}$/;
-// Session ids that are already filesystem-safe are kept verbatim for
-// browsability; anything else (path traversal, separators, excess length)
-// falls back to a stable content hash.
-const SAFE_SESSION_RE = /^[\w.@:-]{1,80}$/;
-// Reserves the hash output namespace: ids literally shaped like sessionFileName()'s
-// own digest output go through the hash branch (hash-of-hash), never verbatim —
-// closing the alias-collision vector where a crafted id `h_<16hex>` would name
-// the same archive as some unsafe id's hash. Case-insensitive because the
-// verbatim branch accepts uppercase hex, which aliases the lowercase digest
-// file on case-insensitive filesystems (Windows/macOS).
-const HASH_NAME_RE = /^h_[0-9a-f]{16}$/i;
 const JSONL_SUFFIX = '.jsonl';
 const TRUNCATION_SUFFIX = '...[TRUNCATED]';
 // Binary-media offload sub-directory inside each date archive (content-
@@ -474,41 +465,6 @@ const MEDIA_SUBDIR = 'media';
 // later. The hourly sweep keeps the quiet window — by then the recorder IS
 // appending, and a recently written shard is simply retried next hour.
 const BOOT_MIGRATION_HOT_MS = 0;
-// Reader-side shape of the stored file name: `<64hex>.<ext>` — the route
-// accepts the bare hash (16–64 hex) and prefix-matches it against this.
-const MEDIA_FILE_RE = /^[0-9a-f]{16,64}\.[a-z0-9]{1,8}$/;
-// A bare (no data-URL prefix) base64 payload worth scrubbing: ≥256 chars of
-// strict alphabet. Prose, code, or paths carry spaces/punctuation and never
-// match — the guard's false-positive class is "long base64-ish token", which
-// is exactly what image/audio/document blobs look like.
-const BASE64_SHAPE_RE = /^[A-Za-z0-9+/]{256,}={0,2}$/;
-/** media_type → file extension for the offloaded payload (unknown → bin). */
-const MIME_TO_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/svg+xml': 'svg',
-  'image/bmp': 'bmp',
-  'image/avif': 'avif',
-  'application/pdf': 'pdf',
-  'text/plain': 'txt',
-};
-/** Reverse map for the read route's Content-Type. */
-const EXT_TO_MIME: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  bmp: 'image/bmp',
-  avif: 'image/avif',
-  pdf: 'application/pdf',
-  txt: 'text/plain',
-};
-
-const MEDIA_HASH_RE = /^[0-9a-f]{16,64}$/;
 
 /** `1.2 MB` style size for the placeholder's human-readable field. */
 function humanBytes(n: number): string {
@@ -2249,20 +2205,12 @@ export class CaptureRecorder {
 
   /**
    * Filesystem-safe archive file name for a (client-controlled) session id.
-   * Single source of truth for write AND read naming (findBySession calls
-   * this verbatim) — names match by construction, no per-side normalization.
-   * HASH_NAME_RE (see definition) forces literal `h_<16hex>` ids through the
-   * hash branch so they can never alias another session's hashed archive.
-   * Migration: archives written before that guard for a literal `h_<16hex>`
-   * id keep their old verbatim name and become read-side orphans (findBySession
-   * now resolves that id to the hash-of-hash name). They stay visible and
-   * deletable through the captures directory browser, and the retention sweep
-   * backstops them — existing files are never rewritten or migrated.
+   * Delegates to the ONE shared sanitizer (`utils/session-file.ts`) so the
+   * capture archive and the session-snapshot store cannot name one session
+   * two different files. See that module for the alias-collision guard.
    */
   public static sessionFileName(sessionId: string): string {
-    if (SAFE_SESSION_RE.test(sessionId) && !HASH_NAME_RE.test(sessionId)) return sessionId + JSONL_SUFFIX;
-    const hash = crypto.createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
-    return `h_${hash}${JSONL_SUFFIX}`;
+    return sessionFileName(sessionId, JSONL_SUFFIX);
   }
 
   /**

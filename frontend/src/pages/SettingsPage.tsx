@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare } from 'lucide-react';
 import { api } from '../lib/api';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import type { WebAuthConfigView } from '../lib/api';
@@ -30,6 +31,12 @@ export const SettingsPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const confirmDialog = useConfirm();
+  // Deep link from another surface (e.g. the sessions transcript dialog's
+  // "no transcript" hint jumps here with ?section=snapshots) — scroll to the
+  // named section once the config has painted, since the section only exists
+  // after `loading` clears.
+  const [searchParams] = useSearchParams();
+  const sectionParam = searchParams.get('section');
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -85,6 +92,22 @@ export const SettingsPage: React.FC = () => {
       ]);
     }).catch(() => {});
   }, []);
+
+  // Honour a `?section=` deep link once the content is on screen. Runs when
+  // `loading` flips so it lands AFTER the section exists; the param is read
+  // again here (not captured) so a later navigation re-triggers it. Declared
+  // with the other hooks — the render below early-returns while `loading`, so
+  // a hook placed past that exit would run one fewer time on the first render
+  // and React would throw "Rendered more hooks than during the previous render".
+  useEffect(() => {
+    if (loading || !sectionParam) return;
+    const el = document.getElementById(`settings-${sectionParam}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('settings-jump-flash');
+    void el.offsetWidth;
+    el.classList.add('settings-jump-flash');
+  }, [loading, sectionParam]);
 
   // Pending-change detection for the Console Access block. The password field
   // counts as dirty as soon as it holds text (it never round-trips, so there is
@@ -202,6 +225,20 @@ export const SettingsPage: React.FC = () => {
       maxSessionMB: 512,
       storeMedia: true,
       ...(config.requestCapture || {}),
+      ...patch,
+    },
+  });
+  // Session-snapshot handoff store (SessionSnapshotConfig, ADR-0038): same
+  // whole-node discipline as requestCapture — the backend shallow-merges each
+  // top-level section, so every write rebuilds the complete node.
+  const patchSessionSnapshots = (patch: Record<string, unknown>) => setConfig({
+    ...config,
+    sessionSnapshots: {
+      enabled: true,
+      retentionDays: 30,
+      maxTotalMB: 1024,
+      maxTurnMB: 8,
+      ...(config.sessionSnapshots || {}),
       ...patch,
     },
   });
@@ -342,6 +379,7 @@ export const SettingsPage: React.FC = () => {
   const NAV = [
     { key: 'net', label: t('settings.navNet'), icon: Globe, color: 'var(--accent)' },
     { key: 'capture', label: t('settings.navCapture'), icon: Archive, color: 'var(--accent)' },
+    { key: 'snapshots', label: t('settings.navSnapshots'), icon: MessagesSquare, color: 'var(--accent)' },
     { key: 'responses', label: t('settings.navResponses'), icon: Database, color: 'var(--accent-emerald)' },
     { key: 'defaults', label: t('settings.navDefaults'), icon: Cpu, color: 'var(--accent-violet)' },
     { key: 'routeentries', label: t('settings.navRouteEntries'), icon: Waypoints, color: 'var(--accent-violet)' },
@@ -541,6 +579,63 @@ export const SettingsPage: React.FC = () => {
               {t('settings.capPrivacyHint')}
               <br />
               {t('settings.capHotHint')}
+            </div>
+          </div>
+
+          {/* Section 2b: Session snapshots — the conversation HANDOFF plane
+              (ADR-0038). A different observation plane from requestCapture:
+              one canonical-request record per completed model request, not a
+              byte-faithful debug log. */}
+          <div id="settings-snapshots" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Archive size={14} />
+              {t('settings.snapTitle')}
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+              <span>{t('settings.snapEnable')}</span>
+              <Switch
+                checked={config.sessionSnapshots?.enabled ?? true}
+                onChange={v => patchSessionSnapshots({ enabled: v })}
+              />
+            </label>
+            {config.sessionSnapshots?.enabled && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.snapRetention')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.sessionSnapshots?.retentionDays ?? 30}
+                    onChange={e => patchSessionSnapshots({ retentionDays: parseInt(e.target.value) || 30 })}
+                    className="input"
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.snapMaxTotal')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.sessionSnapshots?.maxTotalMB ?? 1024}
+                    onChange={e => patchSessionSnapshots({ maxTotalMB: parseInt(e.target.value) || 1024 })}
+                    className="input"
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.snapMaxTurn')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.sessionSnapshots?.maxTurnMB ?? 8}
+                    onChange={e => patchSessionSnapshots({ maxTurnMB: parseInt(e.target.value) || 8 })}
+                    className="input"
+                  />
+                </div>
+              </div>
+            )}
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('settings.snapPrivacyHint')}
+              <br />
+              {t('settings.snapHotHint')}
             </div>
           </div>
 
