@@ -47,6 +47,12 @@
   branch as a choice too. The parameter table still takes the value as free text: the probe
   literals only feed a themed suggestion dropdown (and the full-size value editor), so a value
   the scan never saw is always typeable.
+- **Amended**: 2026-12-02 — the project scope is scoped to the operator-selected WORKSPACE, not the
+  project's main path: every console surface (project tab inventory, install sheets, MCP edit read,
+  remove plan, the inspect hop to the MCP debug page) sends the selected workspace path as
+  `projectRoot`, so a linked worktree's copies are visible, removable and editable there. The
+  project tab carries the workspace in the URL (`?project=` + `?workspace=`, the main space stays
+  implicit) so a reload restores the same checkout; dialog selections are temporary.
 - **Amended**: 2026-11-02 — the remote (URL) half of the Add/Edit MCP sheet edits request headers as
   name/value rows instead of a one-name-per-line list: registry `remotes[].transport.headers` prefill
   the names, `setKeys` marks a stored value, a blank value keeps it (or writes the host's environment
@@ -140,9 +146,11 @@ differ in landing spellings only, and plugin identity is `plugin:<harness>:<cano
 carries both spellings during a migration.
 
 Global roots derive from `os.homedir()` and `XDG_CONFIG_HOME` (fallback `~/.config`); project roots
-are repo-relative and resolved against the operator-selected project's root (the console sends it;
-the fallback is the gateway process's cwd) — see **Scope** below. Only the cells below have a landing;
-a kind × host cell that is empty is refused at resolve time rather than guessed.
+are repo-relative and resolved against the operator-selected workspace (the console sends its path
+as `projectRoot`; the fallback is the gateway process's cwd) — see **Scope** below. A workspace is a
+project's main space or a linked git worktree, so a worktree checkout carries its own project
+landings. Only the cells below have a landing; a kind × host cell that is empty is refused at
+resolve time rather than guessed.
 
 | Host | Skills: global / project | MCP landing | Plugin landing |
 | :--- | :--- | :--- | :--- |
@@ -241,7 +249,8 @@ a kind × host cell that is empty is refused at resolve time rather than guessed
 - **Scope — global and project.** The accept list is one constant, `ENABLED_SCOPES`
   (`harness/scopes.ts`), and it holds `['global', 'project']`. Everything product-facing reads it:
   the install/edit routes refuse anything else (`unsupported_scope`), `scanInventory` reads the
-  project skills roots / plugin sources / MCP landings under the console-selected project root, and
+  project skills roots / plugin sources / MCP landings under the console-selected workspace root
+  (main space or linked worktree; the console sends the workspace path as `projectRoot`), and
   the console forks every kind's installed view into global/project tabs. The project landings are
   what the adapters already declare — `SkillsSpec.project`, `configProject`, `looseDir.project` stay
   spelled exactly once per host — plus the writers' `scope` parameter. Two scope-aware details: a

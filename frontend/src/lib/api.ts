@@ -4521,6 +4521,8 @@ export const api = {
     action: 'remove';
     /** Project whose roots resolve `project`-scope copies; absent = the gateway cwd. */
     projectId?: string;
+    /** The workspace the project view is scoped to — main space or a linked worktree. */
+    projectRoot?: string;
     items: {
       artifactId: string | null;
       copies: { scope: 'global' | 'project'; host: string; path: string }[];
@@ -4753,9 +4755,17 @@ export const api = {
   },
 
   /** Read ONE existing MCP server back as a launch (env/header KEY NAMES only). */
-  async harnessMcpEntry(params: { host: string; name: string; scope?: 'global' | 'project'; projectId?: string }): Promise<HarnessMcpEntry> {
+  async harnessMcpEntry(params: {
+    host: string;
+    name: string;
+    scope?: 'global' | 'project';
+    projectId?: string;
+    /** The workspace whose landing holds the entry (main space or a linked worktree). */
+    projectRoot?: string;
+  }): Promise<HarnessMcpEntry> {
     const search = new URLSearchParams({ host: params.host, name: params.name, scope: params.scope ?? 'global' });
     if (params.projectId) search.set('projectId', params.projectId);
+    if (params.projectRoot) search.set('projectRoot', params.projectRoot);
     const res = await fetch(`/api/admin/harness/mcp/entry?${search.toString()}`);
     const data = await res.json();
     if (!res.ok) {
@@ -4810,8 +4820,10 @@ export const api = {
     /** The manifest record to keep in sync; absent for a runtime-installed (discovered) entry. */
     artifactId?: string;
     scope?: 'global' | 'project';
-    /** Project root resolution for `project` scope (the backend maps it to the project path). */
+    /** Project attribution for `project` scope. */
     projectId?: string;
+    /** Landing resolution for `project` scope: the selected workspace (main space or worktree). */
+    projectRoot?: string;
     confirm?: boolean;
   }): Promise<{
     status: string;

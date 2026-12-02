@@ -20,7 +20,8 @@ import {
   type McpRuntimeStatus,
   type ProjectItem,
 } from '../lib/api';
-import { ProjectPicker, reconcileProjectSelection } from '../components/ProjectPicker';
+import { reconcileProjectSelection } from '../components/ProjectPicker';
+import { WorkspacePicker } from '../components/WorkspacePicker';
 import { SegGroup } from '../components/SegGroup';
 import { RadioGroup, type RadioGroupOption } from '../components/RadioGroup';
 import { Field, FormSection } from '../components/Form';
@@ -1193,6 +1194,9 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
   /** Free-text profile name, used when the operator picks the custom row. */
   const [customProfile, setCustomProfile] = useState('');
   const [installProjectId, setInstallProjectId] = useState<string | null>(null);
+  /** The checkout a project-scope install lands in: '' = the picked project's main space, else a
+   *  linked worktree (one axis per sheet, same as the project tab's URL-backed pick). */
+  const [installWorkspacePath, setInstallWorkspacePath] = useState('');
   /** Host catalog — declared before the page-tab gate and the scope helpers that consult it. */
   const [hosts, setHosts] = useState<HarnessHostView[]>([]);
 
@@ -1268,9 +1272,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     [setSearchParams]
   );
   /**
-   * Project pick (`?project=<id>`), held in the URL. A reload must reopen the same project; the
-   * param is inert outside the project tab. A stale id (project deleted elsewhere) falls through
-   * to the seeded default rather than blanking the picker.
+   * Project + workspace pick (`?project=<id>&workspace=<abs path>`), held in the URL. A reload must
+   * reopen the same project IN THE SAME CHECKOUT; both params are inert outside the project tab.
+   * `workspace` stays implicit for the project's main space and only carries a linked worktree —
+   * the picker resolves worktrees live and reconciles a vanished one back to the main space.
    */
   const urlProjectId = searchParams.get('project');
   const selectedProjectId =
@@ -1279,22 +1284,32 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId]
   );
-  const setSelectedProjectId = useCallback(
-    (id: string | null): void => {
+  /** The URL workspace, verbatim — validation belongs to the picker, which sees the live worktrees. */
+  const selectedWorkspacePath = searchParams.get('workspace') ?? '';
+  /** The directory every project-scope read/write of the CURRENT view resolves against. */
+  const workspaceRoot = selectedWorkspacePath || selectedProject?.path || '';
+  /** Project axis and workspace axis in ONE URL write — a checkout belongs to its project. */
+  const setSelectedWorkspace = useCallback(
+    (projectId: string, workspacePath: string): void => {
       setSearchParams(
         (prev) => {
           const params = new URLSearchParams(prev);
-          if (id) params.set('project', id);
+          if (projectId) params.set('project', projectId);
           else params.delete('project');
+          const project = projects.find((p) => p.id === projectId);
+          // The main space stays implicit; only a DIFFERENT checkout earns the second param.
+          if (project && workspacePath && workspacePath !== project.path) params.set('workspace', workspacePath);
+          else params.delete('workspace');
           return params;
         },
         { replace: true }
       );
     },
-    [setSearchParams]
+    [setSearchParams, projects]
   );
-  /** The inventory request is scoped only where it can differ: the skills project tab with a pick. */
+  /** The inventory request is scoped only where it can differ: the project tab with a pick. */
   const inventoryProjectId = tab === 'project' ? selectedProjectId : null;
+  const inventoryProjectRoot = tab === 'project' ? workspaceRoot || null : null;
   /** Landing pages are bound to ONE harness (no "all"): the target runtime is part of the landing,
    *  so the pick lives in the URL and is resolved against the host catalog below. */
   const [marketCatalog, setMarketCatalog] = useState('default');
@@ -1417,6 +1432,8 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     /** The copy the CURRENT view edits — the project tab edits the project landing, not the global one. */
     scope: 'global' | 'project';
     projectId?: string;
+    /** The checkout whose landing holds the entry (main space or worktree), captured at open time. */
+    projectRoot?: string;
   } | null>(null);
   const [mcpEditLoading, setMcpEditLoading] = useState(false);
   /** Edit gate's plan; the draft is the one the plan was computed from. */
@@ -1507,7 +1524,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     void probeRuntime();
     try {
       const [inv, src, hostList] = await Promise.all([
-        api.harnessInventory(inventoryProjectId ? { projectId: inventoryProjectId } : undefined),
+        api.harnessInventory(
+          inventoryProjectId
+            ? { projectId: inventoryProjectId, ...(inventoryProjectRoot ? { projectRoot: inventoryProjectRoot } : {}) }
+            : undefined
+        ),
         api.harnessSources(),
         api.harnessHosts(),
       ]);
@@ -1525,13 +1546,17 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, inventoryProjectId]);
+  }, [kind, inventoryProjectId, inventoryProjectRoot]);
 
   const handleProjectsChange = (updatedProjects: ProjectItem[], updatedActiveId: string | null) => {
     setProjects(updatedProjects);
     setActiveProjectId(updatedActiveId);
     setFallbackProjectId((prev) => reconcileProjectSelection(prev, updatedProjects, updatedActiveId) || null);
-    setInstallProjectId((prev) => reconcileProjectSelection(prev, updatedProjects, updatedActiveId) || null);
+    const nextInstallProjectId =
+      reconcileProjectSelection(installProjectId, updatedProjects, updatedActiveId) || null;
+    // A workspace belongs to its project: a re-pointed install pick restarts on the main space.
+    if (nextInstallProjectId !== installProjectId) setInstallWorkspacePath('');
+    setInstallProjectId(nextInstallProjectId);
     void load();
   };
 
@@ -1541,8 +1566,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
 
   /**
    * Scope filter: the global tab shows ONLY global copies, the project tab ONLY copies belonging to
-   * the selected project. An external copy (CLI/package-manager landing) carries an identity token
-   * in `path`, so its project attribution comes from the recorded `projectRoot`, not a path prefix.
+   * the selected WORKSPACE (the project main space or the picked worktree) — a checkout holds its
+   * own project-scope configs, so attribution follows the root the install actually landed in. An
+   * external copy (CLI/package-manager landing) carries an identity token in `path`, so its
+   * attribution comes from the recorded `projectRoot`, not a path prefix.
    */
   const copyMatchesScope = useCallback(
     (copy: { scope: 'global' | 'project'; path: string; projectRoot?: string }): boolean => {
@@ -1551,16 +1578,15 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         if (copy.scope !== 'project') return false;
         // No project picked = the project view has nothing to show. Listing every project copy
         // here would attribute copies to a project the operator never selected.
-        if (!selectedProject?.path) return false;
+        if (!workspaceRoot) return false;
         const norm = (p: string): string => p.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
-        if (copy.projectRoot) return norm(copy.projectRoot) === norm(selectedProject.path);
+        if (copy.projectRoot) return norm(copy.projectRoot) === norm(workspaceRoot);
         const normCopy = copy.path.replace(/\\/g, '/').toLowerCase();
-        const normProj = selectedProject.path.replace(/\\/g, '/').toLowerCase();
-        return normCopy.startsWith(normProj.endsWith('/') ? normProj : normProj + '/');
+        return normCopy.startsWith(`${norm(workspaceRoot)}/`);
       }
       return true;
     },
-    [tab, selectedProject]
+    [tab, workspaceRoot]
   );
 
   const trackedRows = useMemo(() => {
@@ -1970,8 +1996,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     scope = installScope,
     projectId = installProjectId,
     profileName = installProfileValue || 'web',
+    workspacePath = installWorkspacePath,
   ): boolean => {
     const project = scope === 'project' ? projects.find((p) => p.id === projectId) : null;
+    const root = project ? workspacePath || project.path : '';
     const norm = (value: string): string => value.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
     return installsFor(item).some((copy) =>
       copy.host === host &&
@@ -1980,9 +2008,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
       (host !== 'dsh' || (copy.profile ?? 'web') === profileName) &&
       (scope === 'global' ||
         (!!project &&
-          (copy.projectRoot
-            ? norm(copy.projectRoot) === norm(project.path)
-            : norm(copy.path).startsWith(`${norm(project.path)}/`)))),
+          (copy.projectRoot ? norm(copy.projectRoot) === norm(root) : norm(copy.path).startsWith(`${norm(root)}/`)))),
     );
   };
 
@@ -2780,6 +2806,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
       // The picker state is a wish; the target set's declared capability decides (ADR-0015 §D2).
       const scope = coercedScope(hosts, target.installKind);
       const targetProject = scope === 'project' ? projects.find((p) => p.id === installProjectId) : null;
+      const targetRoot = targetProject ? installWorkspacePath || targetProject.path : undefined;
       const res = await api.harnessInstall({
         // The key is the portable install handle (`github:<owner/repo>` / `npm:<name>`); `kind` picks
         // the writer. A skill directory pins the ambiguous case as `<key>#<dir>`.
@@ -2787,7 +2814,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         kind: target.installKind,
         hosts,
         scope,
-        ...(scope === 'project' && targetProject ? { projectRoot: targetProject.path, projectId: targetProject.id } : {}),
+        ...(scope === 'project' && targetProject ? { projectRoot: targetRoot, projectId: targetProject.id } : {}),
         // The market row's own source is a discovery facet, not the writer: a Pi-catalog package
         // carries an `npm:` key, so without this the record would claim npm was the only place the
         // operator saw it.
@@ -2944,12 +2971,13 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     try {
       const scope = coercedScope([harness], 'mcp');
       const targetProject = scope === 'project' ? projects.find((p) => p.id === installProjectId) : null;
+      const targetRoot = targetProject ? installWorkspacePath || targetProject.path : undefined;
       const res = await api.harnessInstall({
         kind: 'mcp',
         manualPayload: payload,
         hosts: [harness],
         scope,
-        ...(scope === 'project' && targetProject ? { projectRoot: targetProject.path, projectId: targetProject.id } : {}),
+        ...(scope === 'project' && targetProject ? { projectRoot: targetRoot, projectId: targetProject.id } : {}),
         ...(confirm ? { confirm: true } : {}),
       });
       toast.success(`${t('harness.installDone')}: ${res.name} → ${res.copies.map((c) => c.host).join(', ')}`);
@@ -3000,12 +3028,13 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
       const touched = JSON.stringify(launch) !== JSON.stringify(defaultLaunch);
       const scope = coercedScope([harness], 'mcp');
       const targetProject = scope === 'project' ? projects.find((p) => p.id === installProjectId) : null;
+      const targetRoot = targetProject ? installWorkspacePath || targetProject.path : undefined;
       const res = await api.harnessInstall({
         key: item.key,
         kind: 'mcp',
         hosts: [harness],
         scope,
-        ...(scope === 'project' && targetProject ? { projectRoot: targetProject.path, projectId: targetProject.id } : {}),
+        ...(scope === 'project' && targetProject ? { projectRoot: targetRoot, projectId: targetProject.id } : {}),
         listedOn: [item.sourceId],
         ...(touched ? { launch } : {}),
         ...(confirm ? { confirm: true } : {}),
@@ -3054,14 +3083,16 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     setMcpEditLoading(true);
     try {
       // Edit the copy the CURRENT view shows: on the project tab the entry lives in the selected
-      // project's landing, not the global one.
+      // workspace's landing, not the global one.
       const editScope = tab === 'project' ? ('project' as const) : ('global' as const);
       const editProjectId = editScope === 'project' ? (selectedProjectId ?? undefined) : undefined;
+      const editProjectRoot = editScope === 'project' ? workspaceRoot || undefined : undefined;
       const entry = await api.harnessMcpEntry({
         host: harness,
         name: row.name,
         scope: editScope,
         ...(editProjectId ? { projectId: editProjectId } : {}),
+        ...(editProjectRoot ? { projectRoot: editProjectRoot } : {}),
       });
       setMcpGate(null);
       setMcpEditGate(null);
@@ -3072,6 +3103,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         ...(row.artifact ? { artifactId: row.artifact.id } : {}),
         scope: editScope,
         ...(editProjectId ? { projectId: editProjectId } : {}),
+        ...(editProjectRoot ? { projectRoot: editProjectRoot } : {}),
       });
       setMcpDraft(mcpDraftFromLaunch(row.name, entry.launch, entry.setKeys));
       // The search box starts on the package the launch names, so "Detect" is one click away.
@@ -3259,6 +3291,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         ...(mcpEdit.artifactId ? { artifactId: mcpEdit.artifactId } : {}),
         scope: mcpEdit.scope,
         ...(mcpEdit.projectId ? { projectId: mcpEdit.projectId } : {}),
+        ...(mcpEdit.projectRoot ? { projectRoot: mcpEdit.projectRoot } : {}),
         ...(confirm ? { confirm: true } : {}),
       });
       toast.success(res.changed ? t('harness.mcpEditDone') : t('harness.mcpEditNoChange'));
@@ -4291,9 +4324,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     try {
       const { plan } = await api.harnessPlan({
         action: 'remove',
-        // Project-scope copies resolve against the picked project's roots, exactly like the
+        // Project-scope copies resolve against the picked workspace's roots, exactly like the
         // inventory that listed them — never against the gateway cwd.
         ...(inventoryProjectId ? { projectId: inventoryProjectId } : {}),
+        ...(inventoryProjectRoot ? { projectRoot: inventoryProjectRoot } : {}),
         items: [
           {
             artifactId: picker.row.artifact?.id ?? null,
@@ -4556,6 +4590,9 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     if (inspectScope === 'project' && selectedProjectId) {
       params.set('projectId', selectedProjectId);
     }
+    if (inspectScope === 'project' && workspaceRoot) {
+      params.set('projectRoot', workspaceRoot);
+    }
     return (
       <button
         className="btn btn-sm"
@@ -4758,33 +4795,25 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               )}
             </span>
             {tab === 'project' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: '8px' }}>
-                <ProjectPicker
-                  projects={projects}
-                  value={selectedProjectId ?? ''}
-                  onChange={(v) => setSelectedProjectId(v)}
-                  onProjectsChange={handleProjectsChange}
-                  placeholder={t('harness.switchProject')}
-                  showManageLabel
-                  comboboxContainerStyle={{ minWidth: 160, maxWidth: 240 }}
-                  buttonHeight={HEADER_CONTROL_HEIGHT}
-                />
-                {selectedProject && (
-                  <span
-                    style={{
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--text-dim)',
-                      fontFamily: FONT_MONO,
-                      maxWidth: 280,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                    title={selectedProject.path}
-                  >
-                    ({selectedProject.path})
-                  </span>
-                )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: '8px', minWidth: 0 }}>
+                {/* Project + workspace in ONE row — the same component the handoff dialog uses. The
+                    picked checkout (main space or linked worktree) IS the root this tab scans and
+                    installs into; without the second axis a worktree landing could never be seen. */}
+                {/* Same slot geometry as the handoff dialog: a PLAIN block wrapper with a definite
+                    width. Not `display:flex` — there the picker root would be a content-sized flex
+                    item, so a short "main space" label collapsed the row and squeezed the project
+                    combo; as a block child it fills the width whatever the label. */}
+                <div style={{ width: 460, minWidth: 240, flex: '0 1 auto' }}>
+                  <WorkspacePicker
+                    projects={projects}
+                    projectId={selectedProjectId ?? ''}
+                    workspacePath={selectedWorkspacePath}
+                    onChange={(next) => setSelectedWorkspace(next.projectId, next.workspacePath)}
+                    onProjectsChange={handleProjectsChange}
+                    placeholder={t('harness.switchProject')}
+                    buttonHeight={HEADER_CONTROL_HEIGHT}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -4804,14 +4833,16 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                   setMcpDetectQ('');
                   setMcpCandidates([]);
                   setMcpPick('');
-                  // Opening Add from the project view presets the install target to that project;
-                  // opening it from the global view must not inherit a previous project pick.
+                  // Opening Add from the project view presets the install target to that project AND
+                  // workspace; opening it from the global view must not inherit a previous pick.
                   if (tab === 'project' && selectedProjectId) {
                     setInstallScope('project');
                     setInstallProjectId(selectedProjectId);
+                    setInstallWorkspacePath(selectedWorkspacePath);
                   } else {
                     setInstallScope('global');
                     setInstallProjectId(null);
+                    setInstallWorkspacePath('');
                   }
                 }}
                 disabled={installBusy}
@@ -5529,10 +5560,18 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
 
               {sheetScope === 'project' && (
                 <Field label={t('harness.targetProject')}>
-                  <ProjectPicker
+                  {/* The landing is a WORKSPACE, not just the project: a runtime launched in a
+                      linked worktree reads that checkout's project-scope configs, so an install has
+                      to be able to land there. Restricting it to the main checkout would make the
+                      worktree invisible to the very runtime the artifact is for. */}
+                  <WorkspacePicker
                     projects={projects}
-                    value={installProjectId ?? ''}
-                    onChange={(v) => setInstallProjectId(v)}
+                    projectId={installProjectId ?? ''}
+                    workspacePath={installWorkspacePath}
+                    onChange={(next) => {
+                      setInstallProjectId(next.projectId);
+                      setInstallWorkspacePath(next.workspacePath);
+                    }}
                     onProjectsChange={handleProjectsChange}
                     placeholder={t('harness.selectProjectPlaceholder')}
                   />
@@ -5848,10 +5887,14 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                   {mcpSheetScope === 'project' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
                       <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('harness.targetProject')}</label>
-                      <ProjectPicker
+                      <WorkspacePicker
                         projects={projects}
-                        value={installProjectId ?? ''}
-                        onChange={(v) => setInstallProjectId(v)}
+                        projectId={installProjectId ?? ''}
+                        workspacePath={installWorkspacePath}
+                        onChange={(next) => {
+                          setInstallProjectId(next.projectId);
+                          setInstallWorkspacePath(next.workspacePath);
+                        }}
                         onProjectsChange={handleProjectsChange}
                         placeholder={t('harness.selectProjectPlaceholder')}
                       />

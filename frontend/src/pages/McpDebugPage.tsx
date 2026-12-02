@@ -44,7 +44,8 @@ import {
 } from '../lib/api';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
-import { ProjectPicker, reconcileProjectSelection } from '../components/ProjectPicker';
+import { reconcileProjectSelection } from '../components/ProjectPicker';
+import { WorkspacePicker } from '../components/WorkspacePicker';
 import { ResultViewer } from '../components/ResultViewer';
 import { SegGroup } from '../components/SegGroup';
 import { SuggestInput } from '../components/SuggestInput';
@@ -303,6 +304,9 @@ export const McpDebugPage: React.FC = () => {
   const [selectedHost, setSelectedHost] = useState<string>('');
   const [scope, setScope] = useState<'global' | 'project'>('global');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  /** The checkout a project-scope read targets: '' = the picked project's main space, else a
+   *  linked worktree (the harness inspect hop passes one in via `?projectRoot=`). */
+  const [selectedWorkspacePath, setSelectedWorkspacePath] = useState<string>('');
   const [hostServers, setHostServers] = useState<string[]>([]);
   const [loadingServers, setLoadingServers] = useState(false);
   const [selectedServer, setSelectedServer] = useState<string>('');
@@ -325,6 +329,7 @@ export const McpDebugPage: React.FC = () => {
   const [installHosts, setInstallHosts] = useState<string[]>([]);
   const [installScope, setInstallScope] = useState<'global' | 'project'>('global');
   const [installProjectId, setInstallProjectId] = useState('');
+  const [installWorkspacePath, setInstallWorkspacePath] = useState('');
   const [installPlan, setInstallPlan] = useState<HarnessInstallTarget[] | null>(null);
   const [installBusy, setInstallBusy] = useState(false);
 
@@ -390,6 +395,7 @@ export const McpDebugPage: React.FC = () => {
         const qHost = searchParams.get('host');
         const qScope = searchParams.get('scope') === 'project' ? 'project' : 'global';
         const qProjectId = searchParams.get('projectId') ?? '';
+        const qProjectRoot = searchParams.get('projectRoot') ?? '';
         const qName = searchParams.get('name') ?? '';
 
         if (qHost && mcpHosts.some((h) => h.id === qHost)) {
@@ -402,6 +408,9 @@ export const McpDebugPage: React.FC = () => {
         setScope(qScope);
         if (qProjectId && projItems.some((p) => p.id === qProjectId)) {
           setSelectedProjectId(qProjectId);
+          // The inspect hop from the harness page names the checkout it was reading; without it a
+          // worktree entry would silently reopen the project's main-space landing.
+          if (qProjectRoot) setSelectedWorkspacePath(qProjectRoot);
         } else if (projItems.length > 0) {
           setSelectedProjectId(projItems[0]!.id);
         }
@@ -427,12 +436,18 @@ export const McpDebugPage: React.FC = () => {
       setHostServers([]);
       return;
     }
+    const projectRoot =
+      scope === 'project'
+        ? selectedWorkspacePath || projects.find((p) => p.id === selectedProjectId)?.path || ''
+        : '';
     let cancelled = false;
     setLoadingServers(true);
     void (async () => {
       try {
         const inv = await api.harnessInventory(
-          scope === 'project' && selectedProjectId ? { projectId: selectedProjectId } : undefined
+          scope === 'project' && selectedProjectId
+            ? { projectId: selectedProjectId, ...(projectRoot ? { projectRoot } : {}) }
+            : undefined
         );
         if (cancelled) return;
         const names = new Set<string>();
@@ -454,17 +469,24 @@ export const McpDebugPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedHost, scope, selectedProjectId]);
+  }, [selectedHost, scope, selectedProjectId, selectedWorkspacePath, projects]);
 
   const buildTarget = useCallback((): McpInspectTarget | null => {
     if (mode === 'host') {
       if (!selectedHost || !selectedServer) return null;
+      // The landing resolves against the picked CHECKOUT, not just the project: reading the main
+      // space's entry while the harness view is scoped to a worktree would inspect the wrong file.
+      const projectRoot =
+        scope === 'project'
+          ? selectedWorkspacePath || projects.find((p) => p.id === selectedProjectId)?.path || ''
+          : '';
       return {
         mode: 'host',
         host: selectedHost,
         scope,
         name: selectedServer,
         ...(scope === 'project' && selectedProjectId ? { projectId: selectedProjectId } : {}),
+        ...(projectRoot ? { projectRoot } : {}),
       };
     }
     if (customTransport === 'stdio') {
@@ -497,6 +519,8 @@ export const McpDebugPage: React.FC = () => {
     selectedServer,
     scope,
     selectedProjectId,
+    selectedWorkspacePath,
+    projects,
     customTransport,
     customCommand,
     customArgs,
@@ -590,10 +614,13 @@ export const McpDebugPage: React.FC = () => {
     setInstallName(defaultName);
     setInstallScope(scope);
     setInstallProjectId(selectedProjectId || projects[0]?.id || '');
+    // The sheet inherits the inspection's checkout — installing into the main space while the
+    // operator is inspecting a worktree landing is the silent mismatch this picker exists to stop.
+    setInstallWorkspacePath(selectedProjectId ? selectedWorkspacePath : '');
     setInstallHosts([]);
     setInstallPlan(null);
     setInstallOpen(true);
-  }, [customNameHint, snapshot, scope, selectedProjectId, projects]);
+  }, [customNameHint, snapshot, scope, selectedProjectId, selectedWorkspacePath, projects]);
 
   const submitInstall = async (confirm: boolean) => {
     const launch = buildCustomLaunch();
@@ -605,7 +632,7 @@ export const McpDebugPage: React.FC = () => {
     }
     const projRoot =
       installScope === 'project'
-        ? projects.find((p) => p.id === installProjectId)?.path
+        ? installWorkspacePath || projects.find((p) => p.id === installProjectId)?.path
         : undefined;
     setInstallBusy(true);
     try {
@@ -846,12 +873,17 @@ export const McpDebugPage: React.FC = () => {
     [t]
   );
 
-  const handleProjectsChange = useCallback((updatedProjects: ProjectItem[], updatedActiveId: string | null) => {
+  const handleProjectsChange = (updatedProjects: ProjectItem[], updatedActiveId: string | null) => {
     setProjects(updatedProjects);
-    setSelectedProjectId((prev) => reconcileProjectSelection(prev, updatedProjects, updatedActiveId));
-    setInstallProjectId((prev) => reconcileProjectSelection(prev, updatedProjects, updatedActiveId));
+    const nextSelectedProjectId = reconcileProjectSelection(selectedProjectId, updatedProjects, updatedActiveId);
+    // A workspace belongs to its project: a re-pointed pick restarts on the main space.
+    if (nextSelectedProjectId !== selectedProjectId) setSelectedWorkspacePath('');
+    setSelectedProjectId(nextSelectedProjectId);
+    const nextInstallProjectId = reconcileProjectSelection(installProjectId, updatedProjects, updatedActiveId);
+    if (nextInstallProjectId !== installProjectId) setInstallWorkspacePath('');
+    setInstallProjectId(nextInstallProjectId);
     setInstallPlan(null);
-  }, []);
+  };
 
   const serverOptions: ComboboxOption[] = useMemo(
     () => hostServers.map((s) => ({ value: s, label: s })),
@@ -1300,12 +1332,16 @@ export const McpDebugPage: React.FC = () => {
             </div>
 
             {scope === 'project' && (
-              <div style={{ minWidth: projects.length === 0 ? undefined : 180, flex: projects.length === 0 ? '0 0 auto' : '1 1 220px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ minWidth: projects.length === 0 ? undefined : 240, flex: projects.length === 0 ? '0 0 auto' : '1 1 260px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>{t('mcpBrowser.project')}</span>
-                <ProjectPicker
+                <WorkspacePicker
                   projects={projects}
-                  value={selectedProjectId}
-                  onChange={setSelectedProjectId}
+                  projectId={selectedProjectId}
+                  workspacePath={selectedWorkspacePath}
+                  onChange={(next) => {
+                    setSelectedProjectId(next.projectId);
+                    setSelectedWorkspacePath(next.workspacePath);
+                  }}
                   onProjectsChange={handleProjectsChange}
                   placeholder={t('mcpBrowser.project')}
                 />
@@ -2697,13 +2733,15 @@ export const McpDebugPage: React.FC = () => {
                 />
               </div>
               {installScope === 'project' && (
-                <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ flex: 1, minWidth: 240, display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>{t('mcpBrowser.project')}</span>
-                  <ProjectPicker
+                  <WorkspacePicker
                     projects={projects}
-                    value={installProjectId}
-                    onChange={(v) => {
-                      setInstallProjectId(v);
+                    projectId={installProjectId}
+                    workspacePath={installWorkspacePath}
+                    onChange={(next) => {
+                      setInstallProjectId(next.projectId);
+                      setInstallWorkspacePath(next.workspacePath);
                       setInstallPlan(null);
                     }}
                     onProjectsChange={handleProjectsChange}
