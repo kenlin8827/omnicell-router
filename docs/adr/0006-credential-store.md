@@ -200,3 +200,11 @@ The probe path skips the marker for the same reason (an attempt that can only 40
 The store accepts the marker as the ONE non-secret value (`connectKey`); every other empty key stays refused. `connect-local` records the row on success, best-effort: a sink that refuses it (opencode v2) changes nothing about the connect that already succeeded.
 
 Tests: `backend/tests/credentials/machine-login-marker.test.ts` pins the exact vocabulary, the store's exemption and label, coexistence with a real key, and that the row is fully manageable (activate / rename / disconnect).
+
+## Amendment — a browser sign-in seeds the new row's name from the vendor account (2026-12-02)
+
+A browser sign-in creates an ordinary credential row, but its only visible identity used to be the masked key: the console rendered "unnamed" until the operator renamed it. The plugin that owns the authorization already learns which account signed in, so the web-login `poll`/`submit` result now carries an optional `label` (the plugin contract in `backend/src/plugins/types.ts`). Core passes it to `connectKeyIdempotent` as the initial name of a **newly created** row.
+
+The authority rule is unchanged: the label remains operator-owned after creation. A dedup hit (the same key material already stored) keeps that row's existing label — including one the operator deliberately cleared — and the fixed machine-login name is never a candidate because that row's value is the marker, not a signed-in token. The plugin value is advisory: core trims it and caps it at the rename route's 80-character ceiling, and a failed profile read simply leaves the row unnamed rather than failing the sign-in.
+
+The qoder-cli plugin reads the label from the vendor's `/api/v1/userinfo` response: `name` is the display name and `email` is the fallback; `id` / `username` are opaque identifiers and are never used as a name.

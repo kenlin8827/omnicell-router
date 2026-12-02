@@ -190,3 +190,11 @@ core 只有在 provider 的凭证链**多于一条**时才会把 `credential` �
 store 只接受这一个非密钥值（`connectKey`），其它空 key 仍被拒绝。`connect-local` 在成功时记录该行，且尽力而为：拒绝它的 sink（opencode v2）不改变已经成功的连接。
 
 测试：`backend/tests/credentials/machine-login-marker.test.ts` 钉住精确词汇、store 的豁免与标签、与真 key 的共存，以及该行完全可管理（激活 / 改名 / 删除）。
+
+## 修订——浏览器授权用厂商账号名初始化新凭证行（2026-12-02）
+
+浏览器登录会建一条普通凭证行，但它此前唯一的可见身份是掩码 key：在操作者改名之前，控制台一直显示「未命名」。负责授权的插件本来就知道登录的是哪个账号，因此 web-login 的 `poll`/`submit` 结果现在可以带一个可选的 `label`（插件契约见 `backend/src/plugins/types.ts`）。core 把它交给 `connectKeyIdempotent`，只作为**新建**行的初始名称。
+
+归属规则不变：名称在创建之后仍归操作者所有。同一份 key 已存在时（去重命中）保留该行现有名称——包括操作者主动清空后的「无名称」；「本机登录」行的固定名称永远不会成为候选，因为它的值是标记而不是登录令牌。插件给的值只是建议：core 会像改名路由一样 trim，并套用同样的 80 字符上限；读取账号资料失败也不会让授权失败，只是这一行保持未命名。
+
+`qoder-cli` 插件从厂商的 `/api/v1/userinfo` 读取名称：`name` 是显示名，缺失时退回 `email`；`id` / `username` 是机器标识，绝不当作名称使用。

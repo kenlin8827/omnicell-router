@@ -405,14 +405,22 @@ export interface ModelServicePlugin {
     /** Begin a login session and return the authorize URL for the browser. */
     start(opts: PluginWebLoginOptions): Promise<{ authUrl: string }>;
     /** Poll the in-flight session once. done+token = login finished and the
-     *  plugin has already persisted its long-lived token bundle. */
-    poll(opts: PluginWebLoginOptions): Promise<{ done: boolean; error?: string; token?: string }>;
+     *  plugin has already persisted its long-lived token bundle.
+     *
+     *  `label` is the vendor account's display name, when the plugin can read
+     *  it from the account it just authorized. Core uses it ONLY as the initial
+     *  name of a NEW credential row (ADR-0006 amendment): a dedup hit keeps the
+     *  row's existing label, including an operator-cleared one, and the fixed
+     *  machine-login name is never touched. Advisory and best-effort — a login
+     *  without it still succeeds, and the row simply stays unnamed. */
+    poll(opts: PluginWebLoginOptions): Promise<{ done: boolean; error?: string; token?: string; label?: string }>;
     /** Optional manual completion for off-box authorization: the operator
      *  opens the authorize URL on another machine (or copies a token from the
      *  vendor console) and pastes the resulting token/code back. Absent = the
      *  vendor flow has no user-visible token — the console hides the paste
-     *  box and relies on poll alone. */
-    submit?(opts: PluginWebLoginOptions & { code: string }): Promise<{ ok: boolean; error?: string; token?: string }>;
+     *  box and relies on poll alone. `label` follows the same contract as the
+     *  poll result above. */
+    submit?(opts: PluginWebLoginOptions & { code: string }): Promise<{ ok: boolean; error?: string; token?: string; label?: string }>;
   };
 
   /** Ordered credential methods for the console connect card (see PluginAuthType). */

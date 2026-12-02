@@ -484,6 +484,18 @@ async function connectKeyIdempotent(
 }
 
 /**
+ * A plugin-supplied account name is advisory input to a NEW row, not an
+ * operator-set label (ADR-0006 amendment): trim it the way the rename route
+ * does and enforce the same 80-character ceiling. An empty or non-string value
+ * means "no name" — the row stays unnamed rather than carrying a placeholder.
+ */
+function webLoginCredentialLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const label = value.replace(/\s+/g, ' ').trim();
+  return label ? label.slice(0, 80) : undefined;
+}
+
+/**
  * Provider defs have ONE generation and ONE slot: the v2 shape in `providers`.
  * user-config owns the detail; the routes just call it.
  */
@@ -4073,7 +4085,12 @@ export function registerConsoleRoutes(
         }
         const credentialStore = await (await import('../opencode/credentials/index.js')).getCredentialStore();
         const { credential: keyMeta } = await connectKeyIdempotent(
-          credentialStore, id, result.token, undefined, registry.getCircuitBreakerManager(), registry
+          credentialStore,
+          id,
+          result.token,
+          webLoginCredentialLabel(result.label),
+          registry.getCircuitBreakerManager(),
+          registry
         );
         const { ensureConnectedProviderBook } = await import('../opencode/catalog/auto-pull.js');
         const fill = await ensureConnectedProviderBook(id, { baseURL: r.baseURL }).catch((e: any) => ({
@@ -4115,7 +4132,12 @@ export function registerConsoleRoutes(
         }
         const credentialStore = await (await import('../opencode/credentials/index.js')).getCredentialStore();
         const { credential: keyMeta } = await connectKeyIdempotent(
-          credentialStore, id, result.token, undefined, registry.getCircuitBreakerManager(), registry
+          credentialStore,
+          id,
+          result.token,
+          webLoginCredentialLabel(result.label),
+          registry.getCircuitBreakerManager(),
+          registry
         );
         const { ensureConnectedProviderBook } = await import('../opencode/catalog/auto-pull.js');
         const fill = await ensureConnectedProviderBook(id, { baseURL: r.baseURL }).catch((e: any) => ({
