@@ -24,8 +24,8 @@ import { PROXY_BODY_REF_RE, PROXY_DAY_FILE_RE } from './traffic-files.js';
  * memory and land as one append per day file (100 ms tick, bounded queue),
  * body decoding uses the async zlib threadpool, and spilled bodies stream to
  * a raw file instead of blocking the event loop per chunk. Auto-cleanup
- * deletes files older than
- * `ingressProxy.accessLog.persistDays` at startup and then daily.
+ * deletes day files older than `ingressProxy.accessLog.persistDays` at
+ * startup and then daily, together with their `bodies/<day>/` sidecars.
  * Bodies are bounded per side by `ingressProxy.accessLog.bodyBytes` (absent =
  * the finite default `DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES`, 0 = headers only):
  * the bytes inside the cap are decoded inline, and a body that outgrows it
@@ -117,6 +117,15 @@ const PERSIST_MAX_QUEUED_LINES = 512;
  */
 const MAX_SPILL_PENDING_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Body-sidecar sweep trails the day-file cutoff by one day: a sidecar is
+ * stamped with the exchange's START day while its JSONL row carries the END
+ * day, so a cross-midnight exchange can reference a body one day older than
+ * any surviving line. One extra day on disk beats deleting bytes a live row
+ * still points at.
+ */
+const BODY_SWEEP_GRACE_MS = 86_400_000;
+
 const gunzipAsync = promisify(zlib.gunzip);
 const brotliDecompressAsync = promisify(zlib.brotliDecompress);
 const inflateAsync = promisify(zlib.inflate);
@@ -204,6 +213,10 @@ export function proxyAccessLogPersistDir(): string | null {
 // JSONL / ring row. The console fetches them through readProxyAccessBodyFile.
 
 const dayStamp = (ts: number): string => new Date(ts).toISOString().slice(0, 10).replace(/-/g, '');
+
+/** UTC midnight of a `YYYYMMDD` stamp; NaN when the stamp is not a real date. */
+const dayStampTs = (stamp: string): number =>
+  Date.parse(`${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T00:00:00Z`);
 
 /** Absolute path + ring ref (`<day>/<name>.bin`) of one persisted body file. */
 function bodyFileTarget(id: string, ts: number, side: 'req' | 'res'): { path: string; ref: string } {
@@ -431,7 +444,8 @@ function persistEvent(ev: ProxyAccessEvent): void {
 
 /**
  * Reload persisted events into the ring and start the daily cleanup that
- * deletes day files older than `persistDays`. Only the NEWEST
+ * deletes day files (and their body-sidecar directories) older than
+ * `persistDays`. Only the NEWEST
  * PROXY_ACCESS_RING_CAPACITY rows are parsed: the ring cannot hold more, so
  * scanning the whole retention window (7 days by default) at boot would pay
  * for history it immediately evicts. Windows replay OLDEST-first in
@@ -451,17 +465,40 @@ export function initProxyAccessLogPersistence(): void {
   }
   for (const ev of windows.flat()) ring.append(ev);
   const cleanup = (): void => {
+    const dir = persistDir;
+    if (!dir) return;
     const cutoff = Date.now() - settings().persistDays * 86_400_000;
-    for (const f of persistedFiles(persistDir)) {
+    for (const f of persistedFiles(dir)) {
       const m = /access-log-(\d{8})\.jsonl$/.exec(f);
       if (!m) continue;
-      const dayTs = Date.parse(`${m[1].slice(0, 4)}-${m[1].slice(4, 6)}-${m[1].slice(6, 8)}T00:00:00Z`);
+      const dayTs = dayStampTs(m[1]);
       if (Number.isFinite(dayTs) && dayTs < cutoff) {
         try {
           fs.unlinkSync(f);
         } catch {
           // Already gone or locked — next sweep retries.
         }
+      }
+    }
+    // A body sidecar is reachable only through JSONL rows (its own day's, or
+    // the next day's for a cross-midnight exchange), so it must not outlive
+    // them — the grace above covers the one-day stamp skew.
+    const bodiesRoot = path.join(dir, 'bodies');
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(bodiesRoot, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const bodyCutoff = cutoff - BODY_SWEEP_GRACE_MS;
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !/^\d{8}$/.test(ent.name)) continue;
+      const dayTs = dayStampTs(ent.name);
+      if (!Number.isFinite(dayTs) || dayTs >= bodyCutoff) continue;
+      try {
+        fs.rmSync(path.join(bodiesRoot, ent.name), { recursive: true, force: true });
+      } catch {
+        // Best effort — next sweep retries.
       }
     }
   };

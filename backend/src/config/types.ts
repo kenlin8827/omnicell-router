@@ -771,7 +771,7 @@ export interface IngressProxyConfig {
     bodyBytes?: number;
     /** Persist events as daily JSONL under <ocrHome>/ingress-proxy/access-log/; default true. */
     persist?: boolean;
-    /** Day-file retention for auto-cleanup; default 7. */
+    /** Day-file retention for auto-cleanup (spilled body sidecars are swept with a one-day grace); default 7. */
     persistDays?: number;
   };
   /**

@@ -13,6 +13,7 @@ import {
   clearProxyAccessLog,
   forgetProxyAccessRingEvents,
   flushProxyAccessLogPersistence,
+  initProxyAccessLogPersistence,
   proxyAccessLogSettings,
 } from '../../src/ingress-proxy/access-log.js';
 import { runTrafficDelete } from '../../src/ingress-proxy/traffic-delete.worker.js';
@@ -227,5 +228,50 @@ describe('persisted history: filtered newest-first scan', () => {
     assert.equal(f[0].status, 204);
     const none = await readProxyAccessHistory({ host: 'nope.invalid' });
     assert.equal(none.length, 0);
+  });
+});
+
+describe('retention sweep: day files and body sidecars', () => {
+  const DAY_MS = 86_400_000;
+  const stampOf = (ts: number): string => new Date(ts).toISOString().slice(0, 10).replace(/-/g, '');
+  const midnightOf = (stamp: string): number =>
+    Date.parse(`${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T00:00:00Z`);
+
+  it('sweeps expired day files AND their bodies/<day>/ sidecars, one day behind', async () => {
+    await flushProxyAccessLogPersistence();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-pa-sweep-'));
+    setProxyAccessLogPersistDir(dir);
+    setProxyAccessLogSettingsReader(() => ({ enabled: true, persist: true, persistDays: 7 }));
+    clearProxyAccessLog();
+
+    const seed = (daysAgo: number): string => {
+      const day = stampOf(Date.now() - daysAgo * DAY_MS);
+      fs.writeFileSync(path.join(dir, `access-log-${day}.jsonl`), '');
+      fs.mkdirSync(path.join(dir, 'bodies', day), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'bodies', day, `pa-seed-${day}-req.bin`), 'seed');
+      return day;
+    };
+    const expired = seed(10);
+    const grace = seed(7);
+    const recent = seed(2);
+    const today = seed(0);
+
+    initProxyAccessLogPersistence();
+
+    assert.equal(fs.existsSync(path.join(dir, `access-log-${expired}.jsonl`)), false, 'expired day file is swept');
+    assert.equal(fs.existsSync(path.join(dir, 'bodies', expired)), false, 'its body sidecars never outlive the day file');
+
+    const cutoff = Date.now() - 7 * DAY_MS;
+    assert.equal(
+      fs.existsSync(path.join(dir, `access-log-${grace}.jsonl`)),
+      midnightOf(grace) >= cutoff,
+      'the boundary day file follows the persistDays cutoff'
+    );
+    assert.equal(fs.existsSync(path.join(dir, 'bodies', grace)), true, 'bodies trail the day-file cutoff by one day (cross-midnight refs)');
+
+    for (const day of [recent, today]) {
+      assert.equal(fs.existsSync(path.join(dir, `access-log-${day}.jsonl`)), true);
+      assert.equal(fs.existsSync(path.join(dir, 'bodies', day)), true);
+    }
   });
 });

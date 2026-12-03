@@ -191,7 +191,7 @@ export const YAML_FIELD_COMMENTS_EN: Record<string, string> = {
   'ingressProxy.accessLog.enabled': 'Record non-intercepted traffic (default true)',
   'ingressProxy.accessLog.bodyBytes': 'Per-side body capture cap in bytes (default: 1 MiB — a larger body spills to a raw body file while persisting, so the heap stays bounded; 0 = headers only). Headers always pass the shared credential deny-list',
   'ingressProxy.accessLog.persist': 'Persist events to the daily JSONL files (default true); off = memory-ring only, restart clears',
-  'ingressProxy.accessLog.persistDays': 'Day-file retention for the persisted access log — older files are deleted at startup and daily (default 7, clamp 1..365)',
+  'ingressProxy.accessLog.persistDays': 'Day-file retention for the persisted access log — older day files (and their spilled body sidecars) are deleted at startup and daily (default 7, clamp 1..365)',
   compression: 'Token compression (rtk tool-output compression + headroom context compression + caveman output-style injection; all stages fail open passing the original through, restart required)',
   'compression.rtk.enabled': 'rtk tool-output compression: compresses tool-result text (git/grep/ls/tree/logs/build output) by 60-90% (local deterministic compressor, upstream prefix-cache safe)',
   'compression.headroom.enabled': 'headroom context compression: calls the headroom sidecar\'s /v1/compress before forwarding (failure/timeout passes the original; session mode preserves the upstream prefix cache)',
