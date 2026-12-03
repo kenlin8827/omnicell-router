@@ -97,7 +97,7 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 
 - **状态是路由状态，不是连接真相。** `<OCR_HOME>/disabled-providers.json`（`version: 1`，原子 temp+rename，0600）是 GLOBAL 的——与 `suspect-credentials.json` 同根、同生命周期先例（ADR-0006 §7）：provider 在任何 book-set 里被路由时都已下架。它刻意不写进 `providers.json`：那是连接真相以及同步物化器的来源，把路由控制旗标写进去会被带到客户端配置。反过来，下架也不触碰凭据同步与 def 物化：provider 在客户端侧仍然连接，只有 OCR 的路由池将其排除。
 - **硬性池排除，如实上报。** `buildDirectPool` 在读取凭据/defs 之前检查账本并推入 `operator_disabled` 排除项；该 provider 不注册任何模型/实例。下游自动成立：`/v1/models` 不再列出该 provider，直连 id 无法命中（404），引用其模型的组合成为死引用（保存/启动告警），梯队池失去这些成员，会话 pin 走既有的 `configEvicted` → 重选路径。控制台各面仍读聚合：provider 卡片带禁用徽章，维护页的 `/models` 行保留并带同一徽章（`providerDisabled`），一键即可恢复——模型隐藏先例的上一级。
-- **手动生命周期，一键恢复。** 只由操作员设置（`POST /opencode/providers/:id/disable`），只由操作员解除（`/enable`）；冷却、重连、Push 或熔断重置都不会清除。路由挂在池同步接缝上，同一请求内完成下架/恢复，无需重启。重新启用是精确恢复：不需要重建任何隐藏模型簿记。删除 provider（或断开它最后一条凭据）时，只有在**什么都不剩**（既无 defs 节点也无凭据）的情况下才清除账本行：该 id 就此释放，重新连接从启用状态开始；部分清凭据则保留下架状态。
+- **操作员生命周期，一键恢复（2026-12-03 修订：新增凭据即解除）。** 只由操作员设置（`POST /opencode/providers/:id/disable`）。由操作员（`/enable`）或向该 provider **新增凭据**（`connectKeyIdempotent`——所有凭据入口共用的唯一写入缝）解除：新 key 就是操作员要求它重新服务的动作，下架随之解除，响应携带 `providerReEnabled`。**幂等重连**（同一 key，`deduped`）永不解除——重新粘贴已下架的 key 不会推翻刻意的下架决定；冷却、Push 与熔断重置同样不会清除。路由挂在池同步接缝上，同一请求内完成下架/恢复，无需重启。重新启用是精确恢复：不需要重建任何隐藏模型簿记。删除 provider（或断开它最后一条凭据）时，只有在**什么都不剩**（既无 defs 节点也无凭据）的情况下才清除账本行：该 id 就此释放，重新连接从启用状态开始；部分清凭据则保留下架状态。
 - **额度探测不受影响。** 覆盖激活跟随凭据（ADR-0009 §1）；被禁用 provider 的探测照常运行（廉价、纯展示），控制台因此能看到它何时重新可用。额度平面从不门控路由。
 
 ## 修订案 —— catalog 的 `npm` 槽存的是协议 id（2026-11-19）

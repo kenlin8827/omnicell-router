@@ -770,6 +770,8 @@ export interface TranslationDict {
     providerDisabledBadge: string;
     providerDisabledToast: string;
     providerEnabledToast: string;
+    /** A NEW credential lifted the provider's takedown (not a deduped reconnect). */
+    providerAutoEnabled: string;
     pmNotInCatalog: string;
     pmTitle: string;
     pmEmpty: string;

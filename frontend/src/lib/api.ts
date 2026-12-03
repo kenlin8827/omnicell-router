@@ -7139,7 +7139,8 @@ export const opencodeApi = {
     );
   },
 
-  /** Lift the takedown (the only path that does). */
+  /** Lift the takedown explicitly. Connecting NEW key material lifts it too
+   *  (backend, `providerReEnabled`); an idempotent reconnect never does. */
   async enableProvider(providerId: string): Promise<ProviderTakedownResponse> {
     return ocJson(
       await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/enable`, { method: 'POST' })
@@ -7816,6 +7817,9 @@ export const opencodeApi = {
     deduped?: boolean;
     credential?: CredentialMeta;
     headPreserved?: CredentialMeta;
+    /** A NEW credential lifted the provider's operator takedown (a deduped
+     *  reconnect never does): its models are back in routing. */
+    providerReEnabled?: boolean;
     /** Defs node created by this call. */
     nodeCreated?: boolean;
     /** Models written by the connect-time auto-fill. */
@@ -7854,6 +7858,8 @@ export const opencodeApi = {
     error?: string;
     modelsFilled?: number;
     fillError?: string;
+    /** The fresh login token lifted the provider's operator takedown. */
+    providerReEnabled?: boolean;
   }> {
     const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/poll`, {
       headers: { Accept: 'application/json' },
@@ -7864,6 +7870,7 @@ export const opencodeApi = {
       error?: string;
       modelsFilled?: number;
       fillError?: string;
+      providerReEnabled?: boolean;
     };
     if (!res.ok) throw new Error(json.error ?? `web-login poll failed (${res.status})`);
     return {
@@ -7872,6 +7879,7 @@ export const opencodeApi = {
       error: json.error,
       modelsFilled: json.modelsFilled,
       fillError: json.fillError,
+      providerReEnabled: json.providerReEnabled,
     };
   },
 
@@ -7882,6 +7890,8 @@ export const opencodeApi = {
     error?: string;
     modelsFilled?: number;
     fillError?: string;
+    /** The fresh login token lifted the provider's operator takedown. */
+    providerReEnabled?: boolean;
   }> {
     const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/submit`, {
       method: 'POST',
@@ -7893,6 +7903,7 @@ export const opencodeApi = {
       error?: string;
       modelsFilled?: number;
       fillError?: string;
+      providerReEnabled?: boolean;
     };
     if (!res.ok) throw new Error(json.error ?? `web-login submit failed (${res.status})`);
     return {
@@ -7900,6 +7911,7 @@ export const opencodeApi = {
       error: json.error,
       modelsFilled: json.modelsFilled,
       fillError: json.fillError,
+      providerReEnabled: json.providerReEnabled,
     };
   },
   async testProvider(

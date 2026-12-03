@@ -776,6 +776,7 @@ export const zhCN: TranslationDict = {
     providerDisabledBadge: '服务商已禁用',
     providerDisabledToast: '{id} 已禁用——其模型已退出路由',
     providerEnabledToast: '{id} 已启用——其模型已恢复路由',
+    providerAutoEnabled: '{id} 原为禁用状态——新增凭证已自动启用，其模型恢复路由',
     pmNotInCatalog: 'models.dev / OpenRouter 模型目录中没有此 provider 的模型 —— 请检查 baseURL/Key 后重试，或手动添加',
     pmTitle: '模型维护',
     pmEmpty: '尚无模型 —— 手动添加或从模型目录拉取',

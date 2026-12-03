@@ -788,6 +788,7 @@ export const deDE: TranslationDict = {
     providerDisabledBadge: 'Anbieter deaktiviert',
     providerDisabledToast: '{id} deaktiviert — die Modelle sind aus dem Routing',
     providerEnabledToast: '{id} aktiviert — die Modelle sind wieder im Routing',
+    providerAutoEnabled: '{id} war deaktiviert — die neue Anmeldeinformation hat ihn reaktiviert; die Modelle sind wieder im Routing',
     pmNotInCatalog: 'Keine Modelle dieses Anbieters im models.dev-/OpenRouter-Katalog — baseURL/Key prüfen und erneut versuchen oder manuell hinzufügen',
     pmTitle: 'Modell-Wartung',
     pmEmpty: 'Noch keine Modelle — manuell hinzufügen oder aus dem Katalog ziehen',

@@ -788,6 +788,7 @@ export const koKR: TranslationDict = {
     providerDisabledBadge: '공급자 비활성화됨',
     providerDisabledToast: '{id} 비활성화됨 — 모델이 라우팅에서 제외되었습니다',
     providerEnabledToast: '{id} 활성화됨 — 모델이 라우팅으로 복귀했습니다',
+    providerAutoEnabled: '{id}은(는) 비활성 상태였습니다 — 새 자격 증명으로 다시 활성화되어 모델이 라우팅으로 복귀했습니다',
     pmNotInCatalog: 'models.dev / OpenRouter 카탈로그에 이 공급자의 모델이 없습니다 — baseURL / 키를 확인하고 재시도하거나 직접 추가하세요',
     pmTitle: '모델 유지보수',
     pmEmpty: '모델이 아직 없습니다 — 직접 추가하거나 카탈로그에서 가져오세요',

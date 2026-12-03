@@ -171,6 +171,13 @@ function sandboxEnvFor(tag: string): Record<string, string | undefined> {
   // every run. OCR_CA_DIR pins the default into this file's sandbox.
   const caDir = path.join(dir, 'ingress-proxy');
   fs.mkdirSync(caDir, { recursive: true });
+  // OCR_CA_DIR covers resolveCaDir(), but suites that assert on the machine-wide
+  // root itself (data-dir migration, legacy-CA adoption) call
+  // getSharedDataRootDir() and rmSync its children — paths where OCR_CA_DIR is
+  // not consulted. Pin that root too, or such a suite deletes the operator's
+  // live CA and the next boot mints a new one (a stale trust anchor).
+  const sharedRoot = path.join(dir, 'shared');
+  fs.mkdirSync(sharedRoot, { recursive: true });
   // Temp is the one machine-wide knob every suite was still leaking through:
   // tests — and two production helpers (`kimi-web` staging, `pack` outdir) —
   // mint `ocr-*` dirs with mkdtempSync under os.tmpdir(), and essentially none
@@ -191,6 +198,7 @@ function sandboxEnvFor(tag: string): Record<string, string | undefined> {
     OCR_HOME: ocrHome,
     OCR_ENV: SANDBOX_ENV,
     OCR_CA_DIR: caDir,
+    OCR_SHARED_DATA_ROOT: sharedRoot,
     OCR_BUNDLED_PLUGIN_SRC: bundledSrc,
     XDG_CONFIG_HOME: xdgConfig,
     XDG_DATA_HOME: xdgData,

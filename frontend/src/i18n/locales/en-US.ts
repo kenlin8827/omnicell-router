@@ -788,6 +788,7 @@ export const enUS: TranslationDict = {
     providerDisabledBadge: 'Provider disabled',
     providerDisabledToast: '{id} disabled — its models are out of routing',
     providerEnabledToast: '{id} enabled — its models are back in routing',
+    providerAutoEnabled: '{id} was disabled — the new credential re-enabled it; its models are back in routing',
     pmNotInCatalog: 'No models for this provider in the models.dev / OpenRouter catalog — check baseURL/key and retry, or add manually',
     pmTitle: 'Model Maintenance',
     pmEmpty: 'No models yet — add manually or pull from the catalog',

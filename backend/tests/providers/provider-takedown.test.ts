@@ -13,8 +13,10 @@ import type { CredentialPaths } from '../../src/opencode/credentials/paths.js';
  *
  * Two contracts under test:
  *   A. The ledger is a durable operator decision: disable/enable round-trips
- *      through the GLOBAL state file, re-disabling keeps the FIRST timestamp,
- *      and nothing about the lifecycle is automatic.
+ *      through the GLOBAL state file and re-disabling keeps the FIRST
+ *      timestamp. The lifecycle is operator-driven — the only automatic lift
+ *      is connecting NEW key material (exercised by the console-route tests),
+ *      and an idempotent reconnect never clears it.
  *   B. Enforcement is a HARD pool exclusion: a disabled provider registers no
  *      models/instance at `buildDirectPool`, so `/v1/models` (that pool) omits
  *      it and a direct id cannot be resolved; re-enabling restores exactly.

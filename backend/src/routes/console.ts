@@ -424,7 +424,7 @@ async function connectKeyIdempotent(
   // so the write seam never re-derives its own view of "is this head still good".
   cb: CircuitBreakerManager,
   registry: ProviderRegistry
-): Promise<{ credential: CredentialMeta; deduped: boolean; headPreserved?: CredentialMeta }> {
+): Promise<{ credential: CredentialMeta; deduped: boolean; headPreserved?: CredentialMeta; providerReEnabled?: boolean }> {
   const { keyHashPrefix } = await import('../opencode/credentials/index.js');
   const prefix = keyHashPrefix(key);
   const before = store.listCredentials(providerId);
@@ -483,7 +483,19 @@ async function connectKeyIdempotent(
   // stays invisible to the per-request spread until the next gateway restart.
   await refreshProviderCredentialChain(registry, store, providerId);
 
-  return { credential, deduped: false, ...(headPreserved ? { headPreserved } : {}) };
+  // NEW key material on a taken-down provider is the operator asking for it to
+  // serve again, so the provider-level takedown lifts here — the ONE automatic
+  // path in the ledger's lifecycle (ADR-0010). An idempotent reconnect (same
+  // key, `deduped`) returned above, so re-pasting the parked key never clears a
+  // deliberate takedown.
+  const providerReEnabled = getProviderTakedownStore().enable(providerId);
+
+  return {
+    credential,
+    deduped: false,
+    ...(providerReEnabled ? { providerReEnabled } : {}),
+    ...(headPreserved ? { headPreserved } : {}),
+  };
 }
 
 /**
@@ -3659,9 +3671,12 @@ export function registerConsoleRoutes(
       store.invalidate();
 
       let keyMeta: CredentialMeta | undefined;
+      let providerReEnabled = false;
       if (keyToStore) {
         try {
-          keyMeta = (await connectKeyIdempotent(store, id, String(body.apiKey), undefined, registry.getCircuitBreakerManager(), registry)).credential;
+          const connected = await connectKeyIdempotent(store, id, String(body.apiKey), undefined, registry.getCircuitBreakerManager(), registry);
+          keyMeta = connected.credential;
+          providerReEnabled = connected.providerReEnabled === true;
         } catch (err) {
           // Roll back only a node THIS request created — with ONE exception: the
           // unmatched refusal now fires only AFTER the store's reload attempt, so
@@ -3702,7 +3717,7 @@ export function registerConsoleRoutes(
             .catch((err) => app.log.warn({ err, providerId: id }, 'post-create model pull errored (swallowed by design)'));
         }
       }
-      return { status: 'ok', ...result };
+      return { status: 'ok', ...result, ...(providerReEnabled ? { providerReEnabled } : {}) };
     },
 
     update: async (req: any, reply: any) => {
@@ -3742,9 +3757,12 @@ export function registerConsoleRoutes(
       const inline = body.apiKeyInline ?? Boolean(existing.options?.apiKey);
       const keyToStore = Boolean(body?.apiKey) && !inline;
       let keyMeta: CredentialMeta | undefined;
+      let providerReEnabled = false;
       if (keyToStore) {
         try {
-          keyMeta = (await connectKeyIdempotent(store, id, String(body.apiKey), undefined, registry.getCircuitBreakerManager(), registry)).credential;
+          const connected = await connectKeyIdempotent(store, id, String(body.apiKey), undefined, registry.getCircuitBreakerManager(), registry);
+          keyMeta = connected.credential;
+          providerReEnabled = connected.providerReEnabled === true;
         } catch (err) {
           const failure = await mapStoreWriteFailure(err);
           if (failure) return reply.status(failure.status).send(failure.body);
@@ -3780,7 +3798,7 @@ export function registerConsoleRoutes(
       // integration snapshot.
       store.invalidate();
       if (keyToStore) clearSuspectForCredential(registry.getCircuitBreakerManager(), id, keyMeta?.keyHashPrefix);
-      return { status: 'ok', ...result };
+      return { status: 'ok', ...result, ...(providerReEnabled ? { providerReEnabled } : {}) };
     },
 
     connect: async (req: any, reply: any) => {
@@ -3801,7 +3819,7 @@ export function registerConsoleRoutes(
         // A WriteFailedError maps to 5xx and NEVER falls back to OcrStore
         // (Decision 3: read degrades with a badge, write refuses).
         const store = await getCredentialStore();
-        const { credential: keyMeta, deduped, headPreserved } = await connectKeyIdempotent(
+        const { credential: keyMeta, deduped, headPreserved, providerReEnabled } = await connectKeyIdempotent(
           store, id, body.apiKey, undefined, registry.getCircuitBreakerManager(), registry
         );
         // Optional baseURL override — merge with the existing definition so we
@@ -3853,6 +3871,9 @@ export function registerConsoleRoutes(
           // Non-null when the sink auto-activated the new key and this surface put
           // the previous head back: the row the operator must be told is still head.
           headPreserved,
+          // Additive: a NEW credential lifted this provider's takedown (a deduped
+          // reconnect never does) — the console says the models are back in routing.
+          ...(providerReEnabled ? { providerReEnabled } : {}),
           // ADDITIVE: model auto-fill outcome (defs node created / models written).
           nodeCreated: fill.nodeCreated,
           modelsFilled: fill.pulled,
@@ -4065,7 +4086,7 @@ export function registerConsoleRoutes(
           return { status: 'ok', done: true, connected: false, error: 'login finished without a token' };
         }
         const credentialStore = await (await import('../opencode/credentials/index.js')).getCredentialStore();
-        const { credential: keyMeta } = await connectKeyIdempotent(
+        const { credential: keyMeta, providerReEnabled } = await connectKeyIdempotent(
           credentialStore,
           id,
           result.token,
@@ -4084,6 +4105,7 @@ export function registerConsoleRoutes(
         }
         return {
           status: 'ok', done: true, connected: true, credential: keyMeta,
+          ...(providerReEnabled ? { providerReEnabled } : {}),
           nodeCreated: fill.nodeCreated, modelsFilled: fill.pulled,
           ...(fill.fillError ? { fillError: fill.fillError } : {}),
         };
@@ -4112,7 +4134,7 @@ export function registerConsoleRoutes(
           return { status: 'ok', connected: false, error: 'submit finished without a token' };
         }
         const credentialStore = await (await import('../opencode/credentials/index.js')).getCredentialStore();
-        const { credential: keyMeta } = await connectKeyIdempotent(
+        const { credential: keyMeta, providerReEnabled } = await connectKeyIdempotent(
           credentialStore,
           id,
           result.token,
@@ -4131,6 +4153,7 @@ export function registerConsoleRoutes(
         }
         return {
           status: 'ok', connected: true, credential: keyMeta,
+          ...(providerReEnabled ? { providerReEnabled } : {}),
           nodeCreated: fill.nodeCreated, modelsFilled: fill.pulled,
           ...(fill.fillError ? { fillError: fill.fillError } : {}),
         };
@@ -4501,7 +4524,7 @@ export function registerConsoleRoutes(
         // same key is deduped, never doubled) and ocr writes the local file. No
         // auth.json write exists on any binding.
         const store = await getCredentialStore();
-        const { credential: keyMeta, deduped, headPreserved } = await connectKeyIdempotent(
+        const { credential: keyMeta, deduped, headPreserved, providerReEnabled } = await connectKeyIdempotent(
           store, id, body.apiKey, undefined, registry.getCircuitBreakerManager(), registry
         );
         store.invalidate();
@@ -4513,6 +4536,7 @@ export function registerConsoleRoutes(
           deduped,
           credential: keyMeta,
           headPreserved,
+          ...(providerReEnabled ? { providerReEnabled } : {}),
           message: `Credential updated for '${id}'`,
         };
       } catch (err: any) {
@@ -5204,7 +5228,9 @@ export function registerConsoleRoutes(
      * (`buildDirectPool` → `operator_disabled`), so `/v1/models` omits it and
      * direct ids 404. State lives in the GLOBAL takedown ledger, never in
      * providers.json (that file is connection truth + the sync materializer's
-     * source, ADR-0010). Manual-only lifecycle: nothing auto-clears it.
+     * source, ADR-0010). Operator lifecycle: `/enable` lifts it, and so does
+     * connecting NEW key material (`connectKeyIdempotent`); an idempotent
+     * reconnect, cooldown, breaker reset or Push never does.
      */
     providerSetDisabled: async (
       req: FastifyRequest<{ Params: { id: string }; Body: { reason?: unknown } }>,

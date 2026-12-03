@@ -1527,6 +1527,49 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
     const ledger = JSON.parse(fs.readFileSync(path.join(p.ocrHome, 'disabled-providers.json'), 'utf8'));
     expect(ledger.providers.anthropic).toBeUndefined();
   });
+
+  it('a NEW credential lifts the provider takedown and says so (providerReEnabled)', async () => {
+    const p = credPaths();
+    seedOcr(p, { anthropic: [{ id: 'c-live', key: 'sk-tk-live' }] });
+    bindStore(p);
+    await app.inject({ method: 'POST', url: step('anthropic', 'disable'), payload: { reason: 'key expired' } });
+    expect((await providerRow('anthropic')).disabled).toBe(true);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers/anthropic/connect',
+      payload: { apiKey: 'sk-tk-second' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ success: true, deduped: false, providerReEnabled: true });
+
+    // Ledger row gone; both credentials kept; the card reports enabled again.
+    expect(JSON.parse(fs.readFileSync(path.join(p.ocrHome, 'disabled-providers.json'), 'utf8')).providers.anthropic).toBeUndefined();
+    expect(readOcrFile(p).providers.anthropic).toHaveLength(2);
+    const row = await providerRow('anthropic');
+    expect(row.disabled).toBe(false);
+    expect(row.disabledReason).toBeUndefined();
+  });
+
+  it('re-pasting the SAME key (deduped) does NOT lift a deliberate takedown', async () => {
+    const p = credPaths();
+    seedOcr(p, { anthropic: [{ id: 'c-live', key: 'sk-tk-live' }] });
+    bindStore(p);
+    await app.inject({ method: 'POST', url: step('anthropic', 'disable'), payload: { reason: 'plan expired' } });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers/anthropic/connect',
+      payload: { apiKey: 'sk-tk-live' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().deduped).toBe(true);
+    expect(res.json().providerReEnabled).toBeUndefined();
+
+    const ledger = JSON.parse(fs.readFileSync(path.join(p.ocrHome, 'disabled-providers.json'), 'utf8'));
+    expect(ledger.providers.anthropic.reason).toBe('plan expired');
+    expect((await providerRow('anthropic')).disabled).toBe(true);
+  });
 });
 
 describe('POST .../providers/:id/credentials/reorder', () => {

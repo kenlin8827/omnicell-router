@@ -184,7 +184,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'ingressProxy.accessLog.enabled': '是否记录非拦截流量（默认 true）',
   'ingressProxy.accessLog.bodyBytes': '每侧请求/响应 body 的捕捉上限（字节，默认 1 MiB——超限体在持久化开启时溢写到裸 body 文件，堆因此有界；0 = 仅记录头部）。header 恒经共享凭据脱敏清单',
   'ingressProxy.accessLog.persist': '是否把事件持久化到按天的 JSONL 文件（默认 true）；关闭后仅内存环，重启清零',
-  'ingressProxy.accessLog.persistDays': '持久化访问日志的按天文件保留天数——过期文件在启动时与每日定时清理（默认 7，范围 1..365）',
+  'ingressProxy.accessLog.persistDays': '持久化访问日志的按天文件保留天数——过期日文件（连同其溢写的 body sidecar）在启动时与每日定时清理（默认 7，范围 1..365）',
   compression: 'Token 压缩（rtk 工具输出压缩 + headroom 上下文压缩 + caveman 输出风格注入；全部失败时放行原文，重启网关生效）',
   'compression.rtk.enabled': 'rtk 工具输出压缩：git/grep/ls/tree/日志/构建输出等工具结果文本压缩 60-90%（本地确定性压缩器，不破坏上游前缀缓存）',
   'compression.headroom.enabled': 'headroom 上下文压缩：转发前调用 headroom sidecar 的 /v1/compress（失败/超时自动放行原文；会话模式保上游前缀缓存）',
