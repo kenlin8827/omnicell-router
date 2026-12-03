@@ -43,11 +43,11 @@
 
 ### 7. 成本真相，拒绝省钱表演
 
-单请求成本 = 未命中×input + 命中×`cache_read` + output（仅当模型有 `pricing.reasoning` 才对 reasoning_tokens 加价）（`request-cost.ts:13-39`）。`cache_read` 是**目录价**（兜底 `input×0.25`）——无硬编码折扣常数。基线/节省额**刻意不计算**（legacy `savedCostUsd` 在重放时被剥除）：反事实基线不是度量。FinOps 梯队/token/延迟聚合是**进程内**的；只有 `totalRequests`+`fallbackCount` 持久（共享 `traces.db` 里的 `finops_totals` 表，WAL、独立句柄、故障隔离先例）。出口 = trace 的 finops 块 + `GET /api/admin/metrics`(+reset)。不存在任何 `X-OCR-FinOps-*` 头。
+单请求成本 = 未命中×input + 命中×`cache_read` + output（仅当模型有 `pricing.reasoning` 才对 reasoning_tokens 加价）（`request-cost.ts:13-39`）。`cache_read` 是**目录价**（兜底 `input×0.25`）——无硬编码折扣常数。基线/节省额**刻意不计算**（legacy `savedCostUsd` 在重放时被剥除）：反事实基线不是度量。FinOps 梯队/token/延迟聚合是**进程内**的；只有 `totalRequests`+`fallbackCount` 持久（共享 `traces.db` 里的 `finops_totals` 表，WAL + `synchronous=NORMAL`、独立句柄、故障隔离先例）。出口 = trace 的 finops 块 + `GET /api/admin/metrics`(+reset)。不存在任何 `X-OCR-FinOps-*` 头。
 
 ### 8. 执行路径的观测平面
 
-TraceTracker：环 5000 + 按环境 `traces.db`（WAL）持久化，保留 7 天 / 100 MB，逐小时清扫；记录 = 请求摘要（安全 `clientHeaders` 子集）+ routing（reason/reasonCode/reasonParams 含驱逐归因，ADR-0002）+ execution + finops。管理面：traces（环→库，冷会话可从持久化 trace 重建）、sessions（活行 join）、logs（环尾 ≤ 5000）。Fastify 逐请求访问日志**刻意关闭**（UI 轮询噪音；onError 保 5xx 底）——请求观测是 trace/capture 平面的职责，不是 stdout 的。捕获接缝实名 `observability/http-exchange`（客户腿）+ `observability/upstream-events`（`UpstreamEventContext` 贯穿 `process()`，provider 侧 emit 契约）——不存在其他事件汇抽象。
+TraceTracker：环 5000 + 按环境 `traces.db`（WAL、`synchronous=NORMAL`）持久化，保留 7 天 / 100 MB，逐小时清扫；记录 = 请求摘要（安全 `clientHeaders` 子集）+ routing（reason/reasonCode/reasonParams 含驱逐归因，ADR-0002）+ execution + finops。热路径上的两个句柄（trace 与 FinOps）在每次请求完成时各提交一次，因此都以 WAL + `PRAGMA synchronous=NORMAL` 运行：文件仍保持崩溃一致，断电最多丢失最近的若干次提交——观测数据按契约 fail-open，不需要更高的持久化等级（默认 FULL 会为每个请求付一次 fsync）。管理面：traces（环→库，冷会话可从持久化 trace 重建）、sessions（活行 join）、logs（环尾 ≤ 5000）。Fastify 逐请求访问日志**刻意关闭**（UI 轮询噪音；onError 保 5xx 底）——请求观测是 trace/capture 平面的职责，不是 stdout 的。捕获接缝实名 `observability/http-exchange`（客户腿）+ `observability/upstream-events`（`UpstreamEventContext` 贯穿 `process()`，provider 侧 emit 契约）——不存在其他事件汇抽象。
 
 **出站是执行事实，在拨出时落戳。** trace 的 execution 块携带落定尝试的出站走向——`egress: 'direct' | 'proxy'`，经代理时另带 `egressProxy`（出站代理的脱敏 `scheme://host:port`）；词汇取自 ADR-0018，端点遵循 ADR-0022（mihomo 模式下 origin 是本机回环混合端口，不是上游出口节点）。它在尝试拨出前一刻解析，用的是执行器同一个 `resolveProxyUrl`，目标地址取自承载该尝试的 transport 自报的拨出基址（`LLMProvider.dialBaseFor`）——绝不取注册表级 provider 配置（dispatch provider 按 wire 拨不同基址），也绝不在写 trace 时解析（代理配置热生效，长流会跨过一次保存）。缺省即 UNKNOWN，不得读作直连：旧行与插件自有 transport（自握出站、不报拨出基址）一律显示为未知。读 `egress`，不要从它的缺席推断直连。
 
