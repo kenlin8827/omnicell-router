@@ -28,6 +28,11 @@ export const DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS = 512;
 /** `ingressProxy.accessLog.persistDays` backend default (day-file retention). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 
+/** Clash core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
+ *  (backend/src/utils/event-ring.ts). The console caps its merged incremental
+ *  tail at the same number so it never renders more than the ring holds. */
+export const MIHOMO_LOG_RING_CAPACITY = 500;
+
 /** `ingressProxy.accessLog.bodyBytes` backend default (per-side inline cap, 1 MiB). */
 export const DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES = 1_048_576;
 

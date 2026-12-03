@@ -320,6 +320,25 @@ describe('mihomo admin routes', () => {
     ]);
     expect(body.lines[0].stream).toBe('stderr');
 
+    // Incremental tail: the cursor returns only rows newer than it.
+    const ids = (body.lines as unknown as Array<{ id: string }>).map((line) => line.id);
+    const incremental = await app.inject({
+      method: 'GET',
+      url: `/api/admin/proxy/mihomo/logs?after=${encodeURIComponent(ids[0])}`,
+    });
+    const tail = incremental.json() as { lines: Array<{ text: string }>; reset: boolean };
+    expect(tail.reset).toBe(false);
+    expect(tail.lines.map((line) => line.text)).toEqual(['core process started (pid 1)']);
+
+    // A cursor the ring no longer holds re-primes the view instead of appending.
+    const stale = await app.inject({
+      method: 'GET',
+      url: '/api/admin/proxy/mihomo/logs?after=no-such-row',
+    });
+    const fresh = stale.json() as { lines: unknown[]; reset: boolean };
+    expect(fresh.reset).toBe(true);
+    expect(fresh.lines).toHaveLength(2);
+
     const cleared = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/logs' });
     expect(cleared.statusCode).toBe(200);
     const after = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/logs' });

@@ -18,7 +18,7 @@ import { InfoTip } from '../../components/InfoTip';
 import { BrandIcon } from '../../components/BrandIcons';
 import { ProviderLogo } from '../../components/ProviderLogo';
 import { api, OcApiError, type MihomoCoreLogLine, type MihomoGeoLeg, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../../lib/api';
-import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS } from '../../lib/defaults';
+import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS, MIHOMO_LOG_RING_CAPACITY } from '../../lib/defaults';
 import { fmtDur, formatTimestamp } from '../../lib/format';
 import { delayColor, delayRank, pruneReadings, UNTESTED_DELAY, type DelayReading } from '../../lib/delay';
 import { copyToClipboard } from '../../lib/clipboard';
@@ -747,9 +747,22 @@ export const ClashPage: React.FC = () => {
 
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const logFollowRef = useRef(true);
+  /** Last row id held locally — the incremental poll's cursor. */
+  const logCursorRef = useRef<string | undefined>(undefined);
   const refreshLogs = useCallback(async () => {
     try {
-      setCoreLogs(await api.getMihomoLogs());
+      const page = await api.getMihomoLogs(logCursorRef.current);
+      setCoreLogs((prev) => {
+        // A reset (first poll, ring eviction, or a clear) replaces the copy;
+        // otherwise the tick appends only the rows that are new.
+        const merged = page.reset ? page.lines : [...prev, ...page.lines];
+        return merged.length > MIHOMO_LOG_RING_CAPACITY
+          ? merged.slice(merged.length - MIHOMO_LOG_RING_CAPACITY)
+          : merged;
+      });
+      const last = page.lines[page.lines.length - 1];
+      if (last) logCursorRef.current = last.id;
+      else if (page.reset) logCursorRef.current = undefined;
     } catch {
       // A failed poll keeps the previous lines: a gateway restart must not
       // blank the pane that exists to explain failures.
@@ -836,6 +849,7 @@ export const ClashPage: React.FC = () => {
   const clearCoreLogs = async () => {
     try {
       await api.clearMihomoLogs();
+      logCursorRef.current = undefined;
       setCoreLogs([]);
     } catch (err) {
       toastFailure(err);

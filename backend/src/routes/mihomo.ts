@@ -20,7 +20,7 @@ import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscri
 import { installMihomoBinary } from '../egress-proxy/mihomo-binary.js';
 import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
 import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchForLeg, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
-import { clearMihomoCoreLogs, mihomoCoreLogs } from '../egress-proxy/mihomo-logs.js';
+import { clearMihomoCoreLogs, mihomoCoreLogsSince } from '../egress-proxy/mihomo-logs.js';
 import { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
 import { fetchSubscriptionYaml, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
 import {
@@ -228,7 +228,16 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // Memory-only and deliberately independent of the controller: a core that
   // just died still has its last lines here. An adopted core was not spawned
   // by this process, so it contributes nothing.
-  app.get('/api/admin/proxy/mihomo/logs', async () => ({ status: 'ok', lines: mihomoCoreLogs() }));
+  // `after` = the last row id the console holds; only newer rows come back.
+  // A cursor the ring no longer contains answers `reset: true` with the full
+  // tail, so an evicted (or cleared) history re-primes instead of appending.
+  app.get('/api/admin/proxy/mihomo/logs', async (req) => {
+    const after = (req.query as Record<string, unknown> | undefined)?.after;
+    return {
+      status: 'ok',
+      ...mihomoCoreLogsSince(typeof after === 'string' && after ? after : undefined),
+    };
+  });
 
   app.delete('/api/admin/proxy/mihomo/logs', async () => {
     clearMihomoCoreLogs();

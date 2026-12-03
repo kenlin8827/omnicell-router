@@ -54,7 +54,7 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 
 安装端点（`POST /api/admin/proxy/mihomo/install`）返回 NDJSON 而非单个 JSON body：release 资产下载过程中逐行推送 `progress` 事件（`downloaded` / `total` 字节，控制台据此显示百分比；宿主未返回 `Content-Length` 时退化为 MB 计数），最后恰好一个 `result` 携带安装结果。release 查询优先走 GitHub API 并带上共享的 `GITHUB_TOKEN` 请求头；匿名每小时配额返回 403/429 时回退到 release 页面重定向里的 tag，因此二进制下载不再依赖 API 配额。
 
-核心自己的输出不再被丢弃：stdout/stderr 经管道进入一个有界、仅存在于内存的环形区（500 行，最旧的先丢），控制台的日志小节通过 `GET` / `DELETE /api/admin/proxy/mihomo/logs` 轮询与清空它；网关自己的 `core process started` / `exited` / `spawn error` 标记写进同一个环，因此即使面板里还留着上一个进程的遗言，重启也是可读的。这个环是进程生命周期证据，不是指标流：接管的核心不是这里拉起的，因此不贡献任何行；环刻意在核心崩溃后继续保留——退出前的那几行正是控制器给不出的诊断。核心的 `log-level` 仍是 `warning`，控制器密钥与订阅 URL 都不在它打印的内容里；网关在写入前剥掉 ANSI 颜色码并拼接未完成的行。
+核心自己的输出不再被丢弃：stdout/stderr 经管道进入一个有界、仅存在于内存的环形区（500 行，最旧的先丢），控制台的日志小节通过 `GET` / `DELETE /api/admin/proxy/mihomo/logs` 轮询与清空它；读取可带可选的 `after=<行 id>` 游标，只返回比它更新的行，游标未知（已被挤出或已清空）时回 `reset: true` 并用整环重新灌满面板——于是 2 秒一次的轮询只转发增量尾巴，而不是每个 tick 重发 500 行。网关自己的 `core process started` / `exited` / `spawn error` 标记写进同一个环，因此即使面板里还留着上一个进程的遗言，重启也是可读的。这个环是进程生命周期证据，不是指标流：接管的核心不是这里拉起的，因此不贡献任何行；环刻意在核心崩溃后继续保留——退出前的那几行正是控制器给不出的诊断。核心的 `log-level` 仍是 `warning`，控制器密钥与订阅 URL 都不在它打印的内容里；网关在写入前剥掉 ANSI 颜色码并拼接未完成的行。
 
 ### 3. 密钥不进日志，归档默认脱敏
 

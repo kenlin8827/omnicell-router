@@ -173,8 +173,11 @@ cancellation — is specified once, in the amendment at the end of this record.
 
 The core's own output is not discarded. Its stdout/stderr are piped into a
 bounded, memory-only ring (500 lines, oldest dropped first) that the console's
-logs section polls through `GET` / `DELETE /api/admin/proxy/mihomo/logs`, and
-the gateway appends its own `core process started` / `exited` / `spawn error`
+logs section polls through `GET` / `DELETE /api/admin/proxy/mihomo/logs`. The
+read takes an optional `after=<line id>` cursor and answers only the rows newer
+than it, plus `reset: true` when the cursor is unknown (evicted or cleared),
+which re-primes the pane with the whole ring — so a 2 s poll forwards the tail
+instead of re-sending 500 lines every tick. The gateway appends its own `core process started` / `exited` / `spawn error`
 markers to the same ring so a restart stays legible even while the pane still
 holds the previous process's last words. The ring is process-lifecycle
 evidence, not a metrics stream: an adopted core was not spawned here and

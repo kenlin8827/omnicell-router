@@ -2235,6 +2235,13 @@ export interface MihomoCoreLogLine {
   text: string;
 }
 
+/** Incremental tail of the core log ring: `reset` = replace the local copy
+ *  (cursor evicted/cleared, or first poll); otherwise append `lines`. */
+export interface MihomoLogSlice {
+  lines: MihomoCoreLogLine[];
+  reset: boolean;
+}
+
 export interface InstallMihomoResult {
   status: string;
   ok: boolean;
@@ -3635,12 +3642,17 @@ export const api = {
     return json;
   },
 
-  /** The core's captured stdout/stderr, oldest first (bounded ring, memory-only). */
-  async getMihomoLogs(): Promise<MihomoCoreLogLine[]> {
-    const res = await fetch('/api/admin/proxy/mihomo/logs');
+  /** The core's captured stdout/stderr, oldest first (bounded ring, memory-only).
+   *  `after` = the last row id already held: only newer rows come back. */
+  async getMihomoLogs(after?: string): Promise<MihomoLogSlice> {
+    const q = after ? `?after=${encodeURIComponent(after)}` : '';
+    const res = await fetch(`/api/admin/proxy/mihomo/logs${q}`);
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw mihomoError(json, res.status);
-    return Array.isArray(json.lines) ? json.lines : [];
+    return {
+      lines: Array.isArray(json.lines) ? (json.lines as MihomoCoreLogLine[]) : [],
+      reset: json.reset === true,
+    };
   },
 
   async clearMihomoLogs(): Promise<void> {

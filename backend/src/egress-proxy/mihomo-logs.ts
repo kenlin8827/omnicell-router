@@ -53,6 +53,30 @@ export function mihomoCoreLogs(limit?: number): MihomoCoreLogLine[] {
   return limit > 0 ? rows.slice(rows.length - limit) : [];
 }
 
+export interface MihomoLogSlice {
+  /** Rows newer than the cursor, oldest first. */
+  lines: MihomoCoreLogLine[];
+  /**
+   * True when the cursor is no longer in the ring (evicted or cleared): the
+   * caller must REPLACE its copy with `lines` instead of appending. Also true
+   * for a missing cursor, so the first poll always primes the view.
+   */
+  reset: boolean;
+}
+
+/**
+ * Incremental tail for the console's 2 s poll. The dashboard polls while the
+ * logs tab is open; returning the whole ring every tick re-sends up to 500
+ * lines of text that never changed. `id` is the last row the client holds.
+ */
+export function mihomoCoreLogsSince(after?: string): MihomoLogSlice {
+  const rows = ring.rows();
+  if (!after) return { lines: rows, reset: true };
+  const idx = rows.findIndex((r) => r.id === after);
+  if (idx < 0) return { lines: rows, reset: true };
+  return { lines: rows.slice(idx + 1), reset: false };
+}
+
 export function clearMihomoCoreLogs(): void {
   ring.clear();
 }
