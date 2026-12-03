@@ -40,6 +40,7 @@ import { getUpdateChecker } from '../update/check.js';
 import { isSyncClientId } from '../opencode/credentials/sync.js';
 import { caCertPath, describeCa, ensureCa, resolveCaDir } from '../ingress-proxy/ca.js';
 import { probeCaTrustedCached } from '../ingress-proxy/ca-trust.js';
+import { listInstalledOcrCas } from '../ingress-proxy/ca-inventory.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
 import {
   lintRules,
@@ -2706,6 +2707,22 @@ export function registerConsoleRoutes(
       return { status: 'ok', ...(await probeCaTrustedCached(caPath, { force })), caPath };
     } catch {
       return { status: 'ok', trusted: 'unknown' as const, caPath };
+    }
+  });
+
+  // 6a-quater. Installed-root DETECTION (on demand, read-only): which OCR roots
+  // do this machine's trust stores actually hold? The trust route above answers
+  // "is OUR CA trusted" and cannot see leftovers — a rotated root stays trusted
+  // by every verifier while the chip shows green. Detection, not monitoring: no
+  // cache, no timer, no persisted state (trust is machine state, ADR-0008).
+  // `state: 'unknown'` means no store could be read — the console must render
+  // that as "could not check", never as "nothing installed".
+  app.get('/api/admin/proxy/ingress/ca/installed', async (_req, reply) => {
+    const cfg = loadConfig();
+    try {
+      return { status: 'ok', ...(await listInstalledOcrCas({ caDir: cfg.ingressProxy?.caDir })) };
+    } catch (err: any) {
+      return reply.status(500).send({ status: 'error', message: err?.message || 'Failed to enumerate installed CAs' });
     }
   });
 

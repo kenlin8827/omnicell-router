@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Undo2, Terminal, Copy, ArrowUp, ArrowDown, AlertTriangle } from 'lucide-react';
-import { api, type GatewayStatusResponse, type SystemProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
+import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Undo2, Terminal, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
+import { api, type GatewayStatusResponse, type SystemProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { Switch } from '../../components/Switch';
@@ -10,6 +10,7 @@ import { Combobox, type ComboboxOption } from '../../components/Combobox';
 import { SegGroup } from '../../components/SegGroup';
 import { copyToClipboard } from '../../lib/clipboard';
 import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_HOST, DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS, DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS, PROXY_ACCESS_LOG_PERSIST_DAYS_MIN, PROXY_ACCESS_LOG_PERSIST_DAYS_MAX } from '../../lib/defaults';
+import { formatTimestamp } from '../../lib/format';
 
 import { FONT_MONO } from '../../lib/fonts';
 import { FONT_MONO_COLOR, SEC_TITLE } from '../../lib/pageStyle';
@@ -458,6 +459,13 @@ export const IngressPage: React.FC = () => {
    *  install time, so hiding it behind a fold costs the exact click the
    *  verification moment needs. */
   const [caDetailsOpen, setCaDetailsOpen] = useState(true);
+  /** Installed-root DETECTION — `null` until the operator asks for a pass. A
+   *  read-only enumeration (no polling, no persisted state): the trust chip
+   *  above answers "is OUR certificate trusted" and structurally cannot see a
+   *  root left behind by a CA rotation. */
+  const [caInv, setCaInv] = useState<CaInventoryResponse | null>(null);
+  const [caInvBusy, setCaInvBusy] = useState(false);
+  const [caInvError, setCaInvError] = useState<string | null>(null);
   /** Trust-route sub-tab of the trust step (step 1): `shell` = trust-store
    *  install/uninstall commands (system CA store — the default, every
    *  browser/CLI/tool), `code` = env-var injection (Node / Python CLIs,
@@ -571,6 +579,30 @@ export const IngressPage: React.FC = () => {
   useEffect(() => {
     loadCaTrust();
   }, [loadCaTrust]);
+
+  /** One detection pass, only when the operator asks for it. No cache and no
+   *  re-run on mount: the backend spawns OS trust tools, and "which roots are
+   *  installed" is a question you ask at the moment you are cleaning up. */
+  const detectInstalledCas = useCallback(() => {
+    setCaInvBusy(true);
+    setCaInvError(null);
+    api.getProxyCaInstalled()
+      .then(r => setCaInv(r))
+      .catch((err: unknown) => {
+        setCaInv(null);
+        setCaInvError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setCaInvBusy(false));
+  }, []);
+
+  /** Copy a row's removal command. Nothing here executes a delete: the parsed
+   *  identity is best-effort (platform tools answer in the OS locale), so the
+   *  last step stays with the operator. */
+  const copyRemoveCommand = useCallback((cmd: string) => {
+    void copyToClipboard(cmd).then(ok => {
+      if (ok) toast.success(t('ingressProxy.caInvCopied'));
+    });
+  }, [t, toast]);
 
   // Runtime status poll — the chip must reflect a FAILED start (the gateway
   // keeps serving; only the proxy is absent) as clearly as a running one.
@@ -813,6 +845,177 @@ export const IngressPage: React.FC = () => {
       ]
     : [];
 
+  // ── installed-root DETECTION panel (read-only, on demand) ──
+  // Every label below comes from `t()`: the backend deliberately emits machine
+  // tokens (store ids, reason codes) and never user-facing prose.
+  const caInvStoreLabel = (store: CaInventoryStoreId): string => {
+    switch (store) {
+      case 'win-user-root': return t('ingressProxy.caInvStoreWinUser');
+      case 'win-machine-root': return t('ingressProxy.caInvStoreWinMachine');
+      case 'darwin-login': return t('ingressProxy.caInvStoreMacLogin');
+      case 'darwin-system': return t('ingressProxy.caInvStoreMacSystem');
+      case 'darwin-system-roots': return t('ingressProxy.caInvStoreMacRoots');
+      case 'linux-anchor': return t('ingressProxy.caInvStoreLinuxAnchor');
+      case 'linux-bundle': return t('ingressProxy.caInvStoreLinuxBundle');
+      case 'linux-nss': return t('ingressProxy.caInvStoreLinuxNss');
+      default: {
+        const unmapped: never = store;
+        return unmapped;
+      }
+    }
+  };
+  const caInvHintText = (hint: CaRemoveHint): string => {
+    switch (hint) {
+      case 'elevation': return t('ingressProxy.caInvHintElevation');
+      case 'sourceAnchor': return t('ingressProxy.caInvHintSourceAnchor');
+      case 'nssNickname': return t('ingressProxy.caInvHintNssNickname');
+      case 'noIdentity': return t('ingressProxy.caInvHintNoIdentity');
+      case 'unsupported': return t('ingressProxy.caInvHintUnsupported');
+      default: {
+        const unmapped: never = hint;
+        return unmapped;
+      }
+    }
+  };
+  const caInvFailText = (reason: CaStoreFailure): string => {
+    switch (reason) {
+      case 'toolMissing': return t('ingressProxy.caInvFailToolMissing');
+      case 'notReadable': return t('ingressProxy.caInvFailNotReadable');
+      case 'unparsed': return t('ingressProxy.caInvFailUnparsed');
+      case 'tooLarge': return t('ingressProxy.caInvFailTooLarge');
+      default: {
+        const unmapped: never = reason;
+        return unmapped;
+      }
+    }
+  };
+  const caInvRows = caInv?.certs ?? [];
+  const caInvOrphans = caInvRows.filter(r => !r.isActive).length;
+  const caInvActiveInstalled = caInvRows.some(r => r.isActive);
+  // What the pass could NOT see. Listed verbatim so an `unknown` answer always
+  // carries its cause — "could not check" with no reason is a support ticket.
+  const caInvUnreadable = (caInv?.stores ?? []).filter(s => s.status === 'unreadable');
+  const caInvColumns: ScrollTableColumn[] = [
+    { key: 'state', label: t('ingressProxy.caInvColState'), width: 92 },
+    { key: 'cert', label: t('ingressProxy.caInvColCert'), width: '32%' },
+    { key: 'store', label: t('ingressProxy.caInvColStore'), width: '28%' },
+    { key: 'sha1', label: t('ingressProxy.caInvColSha1'), width: 150 },
+    { key: 'action', label: t('ingressProxy.caInvColAction') },
+  ];
+  const caInvPanel = (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+        <button className="btn btn-sm" style={{ gap: '6px' }} disabled={caInvBusy} onClick={detectInstalledCas}>
+          <ScanSearch size={12} style={caInvBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+          <span>{t('ingressProxy.caInvDetect')}</span>
+        </button>
+        {caInv?.state === 'ok' && (
+          <span>
+            {t('ingressProxy.caInvSummary', { total: String(caInvRows.length), orphans: String(caInvOrphans) })}
+            {caInv.checkedAt > 0 && ` · ${t('ingressProxy.caInvCheckedAt', { time: formatTimestamp(caInv.checkedAt) })}`}
+          </span>
+        )}
+        <InfoTip text={t('ingressProxy.caInvHint')} />
+      </div>
+      {caInvError && (
+        <div style={{ fontSize: 'var(--text-xs)', color: '#f87171' }}>{t('ingressProxy.caInvError', { error: caInvError })}</div>
+      )}
+      {/* An unreadable pass is NEVER an empty result: say so, name the stores. */}
+      {caInv?.state === 'unknown' && (
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('ingressProxy.caInvUnknown')}</div>
+      )}
+      {caInv?.state === 'ok' && caInv.activeThumbprintSha1 && !caInvActiveInstalled && (
+        // The inverse gap: the CA this gateway signs with is NOT in any store we
+        // could read. Every client behind the proxy fails its TLS handshake.
+        <div style={{ fontSize: 'var(--text-xs)', color: '#f87171' }}>{t('ingressProxy.caInvActiveMissing')}</div>
+      )}
+      {/* Only when the active root IS installed: otherwise the line above already
+          says the more serious thing, and "5 orphans here" next to "the CA you
+          sign with is not installed" reads as a contradiction. */}
+      {caInv?.state === 'ok' && caInvActiveInstalled && caInvOrphans > 0 && (
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+          {t('ingressProxy.caInvOrphanWarn', { count: String(caInvOrphans) })}
+        </div>
+      )}
+      {caInv?.state === 'ok' && caInv.truncated && (
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('ingressProxy.caInvTruncated')}</div>
+      )}
+      {caInv?.state === 'ok' && caInvRows.length === 0 && (
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('ingressProxy.caInvEmpty')}</div>
+      )}
+      {caInvRows.length > 0 && (
+        <ScrollTable columns={caInvColumns} minWidth={640} maxHeight={240}>
+          {caInvRows.map(row => (
+            <tr key={`${row.store}:${row.location}:${row.thumbprintSha1}`}>
+              <td>
+                <span
+                  className="badge"
+                  style={{
+                    fontSize: 'var(--text-2xs)',
+                    border: '1px solid var(--divider)',
+                    background: 'var(--chip-bg)',
+                    color: row.isActive ? 'var(--accent-emerald)' : 'var(--accent-amber)',
+                  }}
+                >
+                  {t(row.isActive ? 'ingressProxy.caInvRowActive' : 'ingressProxy.caInvRowOrphan')}
+                </span>
+              </td>
+              <td>
+                <div style={{ ...FONT_MONO_COLOR, fontFamily: FONT_MONO }}>{row.commonName}</div>
+                <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', wordBreak: 'break-all' }}>{row.subject}</div>
+              </td>
+              <td>
+                <div>{caInvStoreLabel(row.store)}</div>
+                <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', wordBreak: 'break-all' }}>{row.location}</div>
+              </td>
+              <td>
+                <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }} title={row.thumbprintSha1}>
+                  {row.thumbprintSha1.slice(0, 16)}…
+                </span>
+              </td>
+              <td>
+                {row.isActive ? (
+                  // The root this gateway signs with is never a cleanup target:
+                  // deleting it breaks every client mid-flight.
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('ingressProxy.caInvActiveLocked')}</span>
+                ) : row.removeCommand ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <button
+                      className="btn btn-sm btn-icon"
+                      title={row.removeCommand}
+                      onClick={() => copyRemoveCommand(row.removeCommand!)}
+                    >
+                      <Copy size={12} />
+                    </button>
+                    {row.removeHint && (
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{caInvHintText(row.removeHint)}</span>
+                    )}
+                  </div>
+                ) : (
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                    {caInvHintText(row.removeHint ?? 'unsupported')}
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </ScrollTable>
+      )}
+      {caInvUnreadable.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+          {caInvUnreadable.map(s => (
+            <div key={`${s.store}:${s.location}`}>
+              <span style={{ fontFamily: FONT_MONO }}>{s.location}</span>
+              {' — '}
+              {caInvFailText(s.reason ?? 'notReadable')}
+              {s.detail ? `: ${s.detail}` : ''}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   // ── CA trust chip (tri-state: `unknown` is NOT a failure) ──
   const caTrustLabel = caTrust?.trusted === true
     ? t('ingressProxy.caTrustTrusted')
@@ -961,6 +1164,10 @@ export const IngressPage: React.FC = () => {
               </div>
             </details>
           )}
+          {/* Installed-root detection lives HERE, next to the fingerprint: the
+              moment an operator checks which root is installed is the moment a
+              leftover from an older CA is worth seeing. */}
+          {caInvPanel}
         </div>
       ),
     },

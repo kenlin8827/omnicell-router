@@ -17,6 +17,7 @@ import { MemoryRouter } from 'react-router-dom';
 const getConfig = vi.fn();
 const resolveIngressProxyRules = vi.fn();
 const getProxyCaMeta = vi.fn();
+const getProxyCaInstalled = vi.fn();
 const copyToClipboard = vi.fn();
 const getSystemProxy = vi.fn();
 const disableSystemProxy = vi.fn();
@@ -27,6 +28,7 @@ vi.mock('../../lib/api', () => ({
     resolveIngressProxyRules: (...a: unknown[]) => resolveIngressProxyRules(...a),
     getStatus: vi.fn(async () => ({ ingressProxy: { running: true } })),
     getProxyCaMeta: (...a: unknown[]) => getProxyCaMeta(...a),
+    getProxyCaInstalled: (...a: unknown[]) => getProxyCaInstalled(...a),
     getProxyCaTrust: vi.fn(async () => ({})),
     getSystemProxy: (...a: unknown[]) => getSystemProxy(...a),
     getProxyTimeline: vi.fn(async () => ({ events: [], total: 0 })),
@@ -34,7 +36,6 @@ vi.mock('../../lib/api', () => ({
     saveConfig: vi.fn(async () => ({ status: 'ok' })),
     tightenIngressProxyRules: vi.fn(async () => ({ status: 'ok', rules: [], intercept: 'claims', warnings: [] })),
     clearLiveTraffic: vi.fn(async () => ({})),
-    deleteProxyHistory: vi.fn(async () => ({})),
     enableSystemProxy: vi.fn(async () => ({})),
     disableSystemProxy: (...a: unknown[]) => disableSystemProxy(...a),
   },
@@ -324,5 +325,121 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     expect(await screen.findByRole('button', { name: 'Restore' })).toBeTruthy();
     // Pointing the OS at a port nobody listens on must never be one click away.
     expect(screen.queryByRole('button', { name: 'Set System Proxy' })).toBeNull();
+  });
+});
+
+/**
+ * The CA inventory panel is a DETECTION surface: one button, one pass, no timer.
+ * These tests pin what the operator is allowed to conclude from it —
+ *
+ *   - an orphan row offers the command that removes it, the active row offers
+ *     NOTHING (deleting the signing root breaks every issued certificate),
+ *   - "the CA I sign with is in no store" is said OUT LOUD, because that state
+ *     makes every intercepted TLS handshake fail,
+ *   - a pass that could read nothing says so instead of rendering an empty,
+ *     reassuring table.
+ */
+describe('IngressPage — installed CA detection', () => {
+  const ORPHAN_COMMAND = 'certutil -user -delstore Root 1234abcd1234abcd1234abcd1234abcd1234abcd';
+  const ACTIVE_SHA1 = 'aaaa1111bbbb2222cccc3333dddd4444eeee5555';
+  const REPORT = {
+    state: 'ok' as const,
+    activeThumbprintSha1: ACTIVE_SHA1,
+    checkedAt: 1_800_000_000_000,
+    truncated: false,
+    stores: [{ store: 'win-user-root' as const, location: 'HKCU\Software\Microsoft\SystemCertificates\Root', status: 'ok' as const, matched: 2 }],
+    certs: [
+      {
+        store: 'win-user-root' as const,
+        location: 'HKCU\Software\Microsoft\SystemCertificates\Root',
+        thumbprintSha1: ACTIVE_SHA1,
+        subject: 'CN=OmniCellRouter Proxy CA, OU=CA 2b6f2b44',
+        commonName: 'OmniCellRouter Proxy CA',
+        isActive: true,
+      },
+      {
+        store: 'win-user-root' as const,
+        location: 'HKCU\Software\Microsoft\SystemCertificates\Root',
+        thumbprintSha1: '1234abcd1234abcd1234abcd1234abcd1234abcd',
+        subject: 'CN=OmniCellRouter Forward Proxy CA',
+        commonName: 'OmniCellRouter Forward Proxy CA',
+        isActive: false,
+        removeCommand: ORPHAN_COMMAND,
+        removeHint: 'elevation' as const,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    getConfig.mockReset().mockResolvedValue(CONFIG);
+    resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
+    getProxyCaMeta.mockReset().mockResolvedValue(undefined);
+    getSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
+    disableSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    // `copyToClipboard` is a promise of "did it land"; the page distinguishes the
+    // two answers, so the mock must answer one.
+    copyToClipboard.mockReset().mockResolvedValue(true);
+    getProxyCaInstalled.mockReset();
+  });
+
+  it('lists the roots on demand, never before the button is pressed', async () => {
+    getProxyCaInstalled.mockResolvedValue(REPORT);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
+    expect(getProxyCaInstalled).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: /Detect installed certs/i }));
+
+    // The ACTIVE row is labelled and carries no removal affordance at all.
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(screen.getByText('Orphan')).toBeTruthy();
+    // The action cell is titled with the COMMAND it copies, so a hover shows
+    // the destructive text before anyone clicks.
+    expect(screen.getAllByTitle(ORPHAN_COMMAND)).toHaveLength(1);
+    expect(screen.getByText('In use — not removable')).toBeTruthy();
+  });
+
+  it('hands out the orphan command on copy, and never one for the active root', async () => {
+    getProxyCaInstalled.mockResolvedValue(REPORT);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Detect installed certs/i }));
+    fireEvent.click(await screen.findByTitle(ORPHAN_COMMAND));
+
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(copyToClipboard.mock.calls[0]?.[0]).toBe(ORPHAN_COMMAND);
+  });
+
+  it('says the signing CA is missing when no store holds it', async () => {
+    getProxyCaInstalled.mockResolvedValue({
+      ...REPORT,
+      certs: [REPORT.certs[1]!],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Detect installed certs/i }));
+    expect(await screen.findByText(/no readable trust store has it installed/i)).toBeTruthy();
+    // ...and the orphan line stays quiet: two contradictory sentences is a bug.
+    expect(screen.queryByText(/are NOT the CA this gateway signs with/i)).toBeNull();
+  });
+
+  it('a pass that read nothing warns instead of showing a clean table', async () => {
+    getProxyCaInstalled.mockResolvedValue({ state: 'unknown', activeThumbprintSha1: null, checkedAt: 0, truncated: false, certs: [], stores: [] });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Detect installed certs/i }));
+    expect(await screen.findByText(/NOT proof that nothing is installed/i)).toBeTruthy();
+  });
+
+  it('surfaces a failed request instead of an empty result', async () => {
+    getProxyCaInstalled.mockRejectedValue(new Error('HTTP 500'));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Detect installed certs/i }));
+    expect(await screen.findByText(/Detection failed: HTTP 500/i)).toBeTruthy();
   });
 });

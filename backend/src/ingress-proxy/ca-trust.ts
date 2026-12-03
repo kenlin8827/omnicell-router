@@ -25,7 +25,7 @@ import { runCommand, type CommandResult } from '../utils/run-command.js';
  */
 
 /** Trust-anchor directories used by the mainstream Linux distro families. */
-const LINUX_CA_DIRS = [
+export const LINUX_CA_DIRS = [
   '/usr/local/share/ca-certificates', // Debian/Ubuntu — update-ca-certificates
   '/etc/pki/ca-trust/source/anchors', // Fedora/RHEL — update-ca-trust
   '/etc/pki/trust/anchors', // SUSE
@@ -33,10 +33,10 @@ const LINUX_CA_DIRS = [
 
 /** NSS databases Chromium/Electron consult on Linux (`certutil -d sql:<db>`).
  *  A distro bundle update does NOT reach these, so they need their own check. */
-const LINUX_NSS_DATABASES = [path.join(os.homedir(), '.pki', 'nssdb'), '/etc/pki/nssdb'];
+export const LINUX_NSS_DATABASES = [path.join(os.homedir(), '.pki', 'nssdb'), '/etc/pki/nssdb'];
 
 /** Merged bundles `update-ca-certificates` / `update-ca-trust` regenerate. */
-const LINUX_CA_BUNDLES = [
+export const LINUX_CA_BUNDLES = [
   '/etc/ssl/certs/ca-certificates.crt',
   '/etc/pki/tls/certs/ca-bundle.crt',
   '/etc/ssl/ca-bundle.pem',
@@ -55,7 +55,19 @@ export interface LinuxTrustStores {
   nssDbs: string[];
 }
 
-type CommandRunner = (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandResult>;
+/**
+ * The host store set the Linux paths name. Declared once so the trust probe and
+ * the installed-CA inventory (`ca-inventory.ts`) read the SAME directories — a
+ * second list there would let "is our CA trusted" and "which OCR roots are
+ * installed" disagree about where a verifier looks.
+ */
+export const DEFAULT_LINUX_TRUST_STORES: LinuxTrustStores = {
+  dirs: LINUX_CA_DIRS,
+  bundles: LINUX_CA_BUNDLES,
+  nssDbs: LINUX_NSS_DATABASES,
+};
+
+export type CommandRunner = (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandResult>;
 
 let commandRunner: CommandRunner = runCommand;
 
@@ -63,6 +75,13 @@ let commandRunner: CommandRunner = runCommand;
  *  exercised without touching the host's real trust stores). */
 export function setCaTrustCommandRunner(runner: CommandRunner | undefined): void {
   commandRunner = runner ?? runCommand;
+}
+
+/** The runner the platform probes actually use. The installed-CA inventory goes
+ *  through this accessor instead of keeping its own seam, so a test that swaps
+ *  the runner covers both probes. */
+export function caTrustCommand(): CommandRunner {
+  return commandRunner;
 }
 
 /** The PEM body of the FIRST certificate in `pem`, whitespace-stripped. */
@@ -93,6 +112,68 @@ function readCaPem(caPath?: string): string | null {
 }
 
 /**
+ * Recursion floor for an anchor directory. Distros group anchors per vendor in
+ * subdirectories (`<dir>/<org>/<name>.crt`), so a flat `readdir` silently
+ * misses an anchor — and then reports the store as clean.
+ */
+const ANCHOR_WALK_DEPTH = 2;
+
+/**
+ * Every regular file under an anchor directory, following subdirectories.
+ *
+ * The two blind lists are the reason this is not `readdir().filter()`: a
+ * directory we could not enter (`blind`) and a directory the walk deliberately
+ * did not enter (`unswept`, past the depth cap) both mean "nobody looked there".
+ * A caller that reads only `files` and calls the store clean is lying.
+ *
+ * Lives here, not in `ca-inventory.ts`, because the TRUST probe and the
+ * INVENTORY must walk the same tree: a vendored anchor the probe does not read
+ * reports "not trusted" for a root that IS installed, and an anchor the
+ * inventory does not read reports a clean store that is not.
+ */
+export function anchorFiles(
+  dir: string,
+  depth = ANCHOR_WALK_DEPTH,
+): { files: string[]; blind: string[]; unswept: string[] } {
+  const files: string[] = [];
+  const blind: string[] = [];
+  const unswept: string[] = [];
+  const walk = (current: string, remaining: number): void => {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(current);
+    } catch {
+      blind.push(current);
+      return;
+    }
+    for (const entry of entries) {
+      const file = path.join(current, entry);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(file);
+        if (stat.isSymbolicLink()) {
+          // An anchor is often a symlink into the cert package. Read the TARGET:
+          // the body is the identity, and `lstat` would report the link as a
+          // (non-regular) file and drop it.
+          stat = fs.statSync(file);
+        }
+      } catch {
+        blind.push(file);
+        continue;
+      }
+      if (stat.isDirectory()) {
+        if (remaining > 0) walk(file, remaining - 1);
+        else unswept.push(file);
+        continue;
+      }
+      if (stat.isFile()) files.push(file);
+    }
+  };
+  walk(dir, depth);
+  return { files, blind, unswept };
+}
+
+/**
  * Linux trust: an anchor FILE carries the exact certificate, the merged bundle
  * carries the exact body, and Chromium/Electron read the NSS databases that a
  * distro bundle update never reaches. Any exact hit is proof; a store that
@@ -104,7 +185,7 @@ function readCaPem(caPath?: string): string | null {
  */
 async function probeLinuxCaTrusted(
   caPem: string | null,
-  stores: LinuxTrustStores = { dirs: LINUX_CA_DIRS, bundles: LINUX_CA_BUNDLES, nssDbs: LINUX_NSS_DATABASES },
+  stores: LinuxTrustStores = DEFAULT_LINUX_TRUST_STORES,
 ): Promise<CaTrust> {
   if (!caPem) return 'unknown';
   let checked = false;
@@ -112,19 +193,14 @@ async function probeLinuxCaTrusted(
    *  absence either — the requested root could be sitting in it. */
   let blind = false;
   for (const dir of stores.dirs) {
-    let entries: string[];
-    try {
-      if (!fs.existsSync(dir)) continue;
-      entries = fs.readdirSync(dir);
-    } catch {
-      blind = true; // unreadable anchor dir = this check did not run
-      continue;
-    }
+    if (!fs.existsSync(dir)) continue;
+    // Recursive: a vendored anchor one level down IS installed, and a flat
+    // listing would answer "not trusted" for a root the verifier accepts.
+    const walked = anchorFiles(dir);
+    if (walked.blind.length > 0) blind = true; // unreadable dir/entry = this check did not run
     checked = true;
-    for (const entry of entries) {
+    for (const file of walked.files) {
       try {
-        const file = path.join(dir, entry);
-        if (!fs.statSync(file).isFile()) continue;
         if (pemBundleContainsCa(fs.readFileSync(file, 'utf8'), caPem)) return true;
       } catch {
         blind = true; // unreadable entry: not a hit, and not proof of absence

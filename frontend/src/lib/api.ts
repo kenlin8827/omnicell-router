@@ -738,6 +738,76 @@ export interface CaTrustResponse {
 }
 
 /**
+ * Installed-root DETECTION — mirrors the backend contracts
+ * `CaInventoryReport` / `CaInstalledRoot` / `CaInventoryStore`
+ * (ingress-proxy/ca-inventory.ts).
+ *
+ * Detection, not monitoring: one read-only pass per request, no cached state.
+ * `state: 'unknown'` means NO store could be read — render it as "could not
+ * check", never as "nothing installed": an empty list is evidence only when
+ * `state` is `'ok'`.
+ *
+ * `thumbprintSha1` is the delete identity every platform store uses. It is NOT
+ * `CaMeta.fingerprintSha256` — different hash, different purpose.
+ */
+export type CaInventoryStoreId =
+  | 'win-user-root'
+  | 'win-machine-root'
+  | 'darwin-login'
+  | 'darwin-system'
+  | 'darwin-system-roots'
+  | 'linux-anchor'
+  | 'linux-bundle'
+  | 'linux-nss';
+
+/** Why a row carries no removal command (i18n key suffix `caInvHint_<code>`). */
+export type CaRemoveHint = 'elevation' | 'sourceAnchor' | 'nssNickname' | 'noIdentity' | 'unsupported';
+
+/** Why a store produced no answer (i18n key suffix `caInvFail_<code>`). */
+export type CaStoreFailure = 'toolMissing' | 'notReadable' | 'unparsed' | 'tooLarge';
+
+/** One OCR root as found in ONE store (the same certificate can sit in several). */
+export interface CaInstalledRoot {
+  store: CaInventoryStoreId;
+  /** Concrete location: a file path, an NSS db path or a keychain path. */
+  location: string;
+  /** SHA-1, lowercase hex, no separators — the delete identity. */
+  thumbprintSha1: string;
+  subject: string;
+  commonName: string;
+  notBefore?: string;
+  notAfter?: string;
+  /** True for the certificate this gateway signs with right now. */
+  isActive: boolean;
+  removeCommand?: string;
+  removeHint?: CaRemoveHint;
+}
+
+/** One consulted store: `skipped` = absent on this host, `unreadable` = no answer. */
+export interface CaInventoryStore {
+  store: CaInventoryStoreId;
+  location: string;
+  status: 'ok' | 'skipped' | 'unreadable';
+  reason?: CaStoreFailure;
+  /** The platform tool's own error line — diagnostic detail, never a label. */
+  detail?: string;
+  /** Certificates this store contributed to `certs` (absent on non-`ok` rows). */
+  matched?: number;
+}
+
+export interface CaInventoryResponse {
+  state: 'ok' | 'unknown';
+  platform: string;
+  checkedAt: number;
+  activeThumbprintSha1: string | null;
+  activeSubject: string | null;
+  certs: CaInstalledRoot[];
+  stores: CaInventoryStore[];
+  /** True when the row cap cut the list short. */
+  truncated: boolean;
+}
+
+/**
  * Ingress-proxy rule table (backend ingress-proxy/rules.ts, ADR-0018 second
  * revision).
  *
@@ -3046,6 +3116,29 @@ export const api = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { status: _status, ...trust } = (await res.json()) as CaTrustResponse & { status?: string };
     return trust;
+  },
+
+  /**
+   * WHICH OCR roots are installed (on-demand detection, never cached). The
+   * trust route above finds ONE fingerprint and cannot see leftovers from a CA
+   * rotation; this lists every root the stores hold and marks the active one.
+   */
+  async getProxyCaInstalled(): Promise<CaInventoryResponse> {
+    const res = await fetch('/api/admin/proxy/ingress/ca/installed');
+    if (!res.ok) {
+      // The admin envelope carries the reason (`{success:false,message}`). Showing
+      // only `HTTP 400` would hide WHY the pass refused to run.
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { message?: string };
+        if (body?.message) detail = body.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(detail);
+    }
+    const { status: _status, ...report } = (await res.json()) as CaInventoryResponse & { status?: string };
+    return report;
   },
 
   /**

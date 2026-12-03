@@ -118,6 +118,16 @@ describe('CA trust probe — Linux stores', () => {
     assert.equal(await probeCaTrusted(caPath, 'linux', { dirs: [anchors], bundles: [], nssDbs: [] }), true);
   });
 
+  it('an anchor in a VENDOR SUBDIRECTORY is trusted too', async () => {
+    // Distros let packages drop the anchor one level down
+    // (`<dir>/<org>/<name>.crt`). A flat readdir answered "not trusted" for a
+    // root the verifier accepts — the same walk now serves the inventory.
+    const anchors = path.join(sandbox, 'anchors-nested');
+    fs.mkdirSync(path.join(anchors, 'omnicell'), { recursive: true });
+    fs.copyFileSync(caPath, path.join(anchors, 'omnicell', 'omnicell-router.crt'));
+    assert.equal(await probeCaTrusted(caPath, 'linux', { dirs: [anchors], bundles: [], nssDbs: [] }), true);
+  });
+
   it('a merged bundle carrying the exact body is trusted', async () => {
     const bundle = path.join(sandbox, 'ca-certificates.crt');
     fs.writeFileSync(bundle, caPem);
