@@ -79,8 +79,8 @@
 
 | 包 | 窗口表面 | 本 ADR 下的行为 |
 |---|---|---|
-| `cursor-gateway` | catalog 投影：`windowCap = caps?.contextWindow ?? 200 000`，仅当 `windowCap > 200 000` **且**阶梯含 `max` 时发出 `[200 000, windowCap]` + `context` 枚举 | 无代码改动——已消费 envelope。按本表，`pro`/`ultra` 自动获得双窗口选择器；`lite`/`plus`/`auto` 保持单窗口。 |
-| `qoder-gateway` | `catalogForConfig(host.catalog(), cfg)` | 无代码改动——消费 envelope。 |
+| `cursor-gateway` | catalog 投影：`context_token_limit` = 200K 默认档，`context_token_limit_for_max_mode` = 声明上限，`auto_context_max_tokens` = 上限 | 声明窗口高于 200K 且模型有 max 档位时，按厂商双轴词表发布：一对上下限 + `context` 枚举（`200k`…`1m`，大档标记 `increases_model_cost`），并按（窗口 × 档位）为每一行 `variants[]` 发一行——大档行 `is_max_mode`，预选行同时标两个模式的默认。200K 及以下、或无 max 档位时保持单一真实窗口、不发选择器。 |
+| `qoder-gateway` | catalog 投影：`max_input_tokens` = 声明上限，`context_config` = 厂商窗口阶梯 | 消费 envelope。`context_config` 镜像厂商的产品策略：即使 1M 模型也以 200K 为**默认**档，上限够用时加 400K / 1M，真实上限是顶档，200K 及以下的模型只给一档。上限四舍五入后与某档标签撞名时，该档改用原始 token 数作键，绝不静默覆盖真档。 |
 | `jetbrains-gateway` | Junie profile 文件：每个 profile 一个 `maxContextLength` | `JunieModelEntry.maxContextLength` 携带每个 id 的声明窗口；`buildJunieProfiles` 解析顺序：操作者 `junieMaxContextLength`（强制单一值）→ entry 窗口 → `128 000` 回退。setup 与模型表面刷新读取 `host.catalog?.()`。 |
 | `antigravity-gateway` | 无——纯重标别名；已安装客户端解析编译期 id/枚举表，其 256K/512K/900K 选择器是硬编码 UI，从不上线 | 不适用——无可发布。 |
 | `opencode` 客户端同步 | 物化 def 中没有窗口字段 | 不适用。 |
@@ -93,6 +93,11 @@
 - 声明窗口可能高估当前成员集能服务的量。这是有意接受的（规则 2）：阶梯是路由
   承诺，按请求钳制是安全网，弱成员是要暴露的操作者配置错误，不是用来掩盖的
   数字。
+- 200K **默认档**是客户端产品策略，不是网关事实：`cursor-gateway` 与
+  `qoder-gateway` 都把它作为普通模式窗口发布，因为厂商自己的目录就是这么做的
+  （Cursor 的 grok-4.7：256K 普通 / 500K Max；Qoder：1M 模型默认仍是 200K）。
+  声明窗口始终搭载在 max 模式 / 真实上限字段上，客户端可以自行调高，网关仍按
+  请求钳制。
 
 ## 被否决的替代方案
 
@@ -115,6 +120,9 @@
 - `backend/tests/routes/tiers-check-window.test.ts` —— `windowBelowRung`
   提示：低于阶梯的成员被报告，等于或高于的不报，无 catalog 窗口的成员视为
   "未声明"（不产生警告）。
-- `plugins/cursor-gateway/tests/catalog.test.ts` —— 双窗口规则（仅当上限高于
-  200K 且阶梯含 `max` 时发出 `200K` + 声明上限）已覆盖派生行；测试夹具无需
-  引用表常量。
+- `plugins/cursor-gateway/tests/catalog.test.ts` —— 双窗口规则（`200K` + 声明
+  上限成对出现、`context` 枚举、按（窗口 × 档位）展开的 variant 行，且仅当上限
+  高于 200K 且阶梯含 `max` 时出现）；测试夹具无需引用表常量。
+- `plugins/qoder-gateway/tests/catalog.test.ts` —— `context_config` 阶梯
+  （1M 模型默认仍是 200K、真实上限为顶档、200K 及以下只给一档、以及上限四舍
+  五入撞上档位标签时改用原始 token 数作键而不覆盖真档）。

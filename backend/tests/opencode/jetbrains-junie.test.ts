@@ -13,8 +13,14 @@ import { zipSync } from 'fflate';
 // therefore never evaluated without the package.
 const pluginDir = path.resolve(import.meta.dirname, '../../../plugins/jetbrains-gateway');
 const src = fs.existsSync(pluginDir) ? await import('../../../plugins/jetbrains-gateway/junie.js') : null;
+// The adapter half carries the catalog → entry-window glue (ADR-0041); its
+// module has no load-time side effects, so importing it is safe here.
+const adapterSrc = fs.existsSync(pluginDir)
+  ? await import('../../../plugins/jetbrains-gateway/adapter.js')
+  : null;
 /** Register a plugin-dependent block only when the package is present. */
 const d = src ? describe : null;
+const dad = adapterSrc ? describe : null;
 
 /**
  * The one-click JetBrains integration is mostly FILE SURGERY on a machine nobody has
@@ -827,5 +833,75 @@ d?.('writability probe', () => {
     fs.writeFileSync(file, 'x');
     assert.equal(isWritable(file), true);
     assert.equal(isWritable(path.join(dir, 'missing')), false);
+  });
+});
+
+/**
+ * ADR-0041 — the catalog → per-entry window seam. `buildJunieProfiles` is
+ * pinned above (operator override / entry window / fallback); what was NOT is
+ * the glue that reads `host.catalog()` into `JunieModelEntry.maxContextLength`.
+ * A broken lookup here silently reverts every profile to the blanket default,
+ * which is exactly the early-compaction bug the table exists to fix.
+ */
+dad?.('junie model list — declared windows', () => {
+  const { junieModelList } = adapterSrc!;
+  const catalog = {
+    capabilities: {
+      auto: { contextWindow: 128000 },
+      pro: { contextWindow: 400000 },
+      'xiaomi/mimo-v2.6-pro': { contextWindow: 1000000 },
+      'no-window': {},
+      'zero-window': { contextWindow: 0 },
+    },
+  };
+
+  it('attaches each id the window its capabilities declare, and nothing where none is stated', () => {
+    const entries = junieModelList(
+      {
+        modelListMode: 'custom',
+        models: ['auto', 'pro', 'no-window', 'zero-window', 'xiaomi/mimo-v2.6-pro'],
+      },
+      catalog,
+    );
+    assert.deepEqual(
+      entries.map((entry) => [entry.id, entry.maxContextLength]),
+      [
+        ['auto', 128000],
+        ['pro', 400000],
+        ['no-window', undefined],
+        // A 0 is "not stated", never a window a profile may be written with.
+        ['zero-window', undefined],
+        ['xiaomi/mimo-v2.6-pro', 1000000],
+      ],
+    );
+  });
+
+  it('looks the window up under the routed id, not the ocr/ spelling', () => {
+    const entries = junieModelList(
+      { modelListMode: 'custom', models: ['ocr/ultra'] },
+      { capabilities: { ultra: { contextWindow: 1000000 } } },
+    );
+    assert.deepEqual(
+      entries.map((entry) => [entry.id, entry.maxContextLength]),
+      [['ultra', 1000000]],
+    );
+  });
+
+  it('no catalog at all (an older host) leaves every entry on the package default', () => {
+    const entries = junieModelList({ modelListMode: 'custom', models: ['auto'] });
+    assert.deepEqual(
+      entries.map((entry) => [entry.id, entry.maxContextLength]),
+      [['auto', undefined]],
+    );
+  });
+
+  it('the default block carries the virtual ids with their declared windows', () => {
+    const byId = new Map(junieModelList({ modelListMode: 'default' }, catalog).map((entry) => [entry.id, entry.maxContextLength]));
+    assert.equal(byId.get('auto'), 128000);
+    assert.equal(byId.get('pro'), 400000);
+    // Rungs the gateway did not declare keep no window here: the profile writer
+    // applies the conservative fallback, this seam never invents one.
+    assert.equal(byId.get('lite'), undefined);
+    assert.equal(byId.get('ultra'), undefined);
   });
 });

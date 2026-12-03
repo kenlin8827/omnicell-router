@@ -233,11 +233,11 @@ export function gatewayCardShape(schema: PluginConfigFieldInfo[]): { modelList: 
   };
 }
 
-/** One row of an `aliases` field: a client model id mapped onto the model the
+/** One row of a `mappings` field: a client model id mapped onto the model the
  *  gateway actually serves, optionally at a pinned thinking level. The stored
  *  spelling is `clientId=target[@effort][#label]` (the same string a
  *  hand-written config carries). */
-export interface AliasRow {
+export interface MappingRow {
   clientId: string;
   target: string;
   /** Pinned thinking level ('' = the client's own value passes through). */
@@ -245,7 +245,7 @@ export interface AliasRow {
   label: string;
 }
 
-export function parseAliasSpec(spec: string): AliasRow | undefined {
+export function parseMappingSpec(spec: string): MappingRow | undefined {
   const eq = spec.indexOf('=');
   if (eq <= 0) return undefined;
   const clientId = spec.slice(0, eq).trim();
@@ -271,14 +271,14 @@ export function parseAliasSpec(spec: string): AliasRow | undefined {
 }
 
 /** Rows from stored specs, dropping entries that could never match. */
-export function parseAliasRows(specs: readonly string[]): AliasRow[] {
-  return specs.map(parseAliasSpec).filter((row): row is AliasRow => row !== undefined);
+export function parseMappingRows(specs: readonly string[]): MappingRow[] {
+  return specs.map(parseMappingSpec).filter((row): row is MappingRow => row !== undefined);
 }
 
 /** Client model ids a wildcard pattern selects (`*` = any run of characters,
- *  everything else literal, case-insensitive). Used by the alias table's batch
- *  add: `gemini-4*` fills one row per matching id the client reported. */
-export function matchAliasPattern(pattern: string, ids: readonly string[]): string[] {
+ *  everything else literal, case-insensitive). Used by the mapping table's
+ *  batch add: `gemini-4*` fills one row per matching id the client reported. */
+export function matchMappingPattern(pattern: string, ids: readonly string[]): string[] {
   const text = pattern.trim();
   if (!text) return [];
   const source = text
@@ -290,7 +290,7 @@ export function matchAliasPattern(pattern: string, ids: readonly string[]): stri
 }
 
 /** Stored spec for one edited row; '' for a row that is not yet complete. */
-export function formatAliasSpec(row: AliasRow): string {
+export function formatMappingSpec(row: MappingRow): string {
   const clientId = row.clientId.trim();
   const target = row.target.trim();
   if (!clientId || !target) return '';

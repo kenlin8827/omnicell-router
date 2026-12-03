@@ -13,7 +13,7 @@ import { api, opencodeApi, type ClientStatus, type ClientArtifact, type ApiKeyIt
 import { modelRefBadge } from '../lib/modelRefBadge';
 import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
 import { gatewayBaseUrl } from '../lib/gateway-url';
-import { formatAliasSpec, gatewayCardShape, gatewayModeValue, gatewayVocabulary, matchAliasPattern, parseAliasRows, parseGatewayCfg, pickLocaleText, SHARED_GATEWAY_CARD_KEYS, type AliasRow, type GatewayCfgDraft } from '../lib/plugin-config';
+import { formatMappingSpec, gatewayCardShape, gatewayModeValue, gatewayVocabulary, matchMappingPattern, parseMappingRows, parseGatewayCfg, pickLocaleText, SHARED_GATEWAY_CARD_KEYS, type MappingRow, type GatewayCfgDraft } from '../lib/plugin-config';
 import { pluginClientText, pluginWarningText } from '../lib/warnings';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import { useI18n } from '../i18n/I18nContext';
@@ -182,14 +182,14 @@ export const ClientsPage: React.FC = () => {
    *  values, so an empty map shows exactly what the plugin holds. Cleared by a
    *  successful save — the response's values are the new committed baseline. */
   const [cardEdits, setCardEdits] = useState<Record<string, Record<string, string | string[]>>>({});
-  /** Row drafts of an `aliases` field, keyed by PLUGIN id. A row table cannot
+  /** Row drafts of a `mappings` field, keyed by PLUGIN id. A row table cannot
    *  live in `cardEdits` as a spec array: a half-typed row (no target yet) is
    *  not a spec and would disappear on the next keystroke. The draft keeps row
    *  OBJECTS; only a save folds them back into `clientId=target[#label]`. */
-  const [aliasEdits, setAliasEdits] = useState<Record<string, { key: string; rows: AliasRow[] }>>({});
+  const [mappingEdits, setMappingEdits] = useState<Record<string, { key: string; rows: MappingRow[] }>>({});
   /** Batch-add draft per plugin: a wildcard over the client's reported ids and
    *  the OCR model every match should map to. */
-  const [aliasBatch, setAliasBatch] = useState<Record<string, { pattern: string; target: string }>>({});
+  const [mappingBatch, setMappingBatch] = useState<Record<string, { pattern: string; target: string }>>({});
   /** Schema + sections of each gateway plugin, kept so the card renders its
    *  `placement: 'card'` fields from the plugin's own declaration (no console
    *  knowledge of plugin keys). */
@@ -561,9 +561,9 @@ export const ClientsPage: React.FC = () => {
    *  re-snapshots the key's allowed list at save time, so it counts too. */
   const gatewayCatalogDirty = (draft: GatewayCfgDraft, pluginId: string): boolean => {
     const base = parseGatewayCfg(draft.values ?? {}, draft);
-    // The alias table is a catalog shape: saving it changes the labels the
+    // The mapping table is a catalog shape: saving it changes the labels the
     // client renders, so the client must re-read its list afterwards.
-    if (aliasEdits[pluginId]) return true;
+    if (mappingEdits[pluginId]) return true;
     return (
       draft.model !== base.model ||
       draft.forceModel !== base.forceModel ||
@@ -582,7 +582,7 @@ export const ClientsPage: React.FC = () => {
     const draft = gatewayCfg[pluginId];
     if (!draft) return false;
     // Without the declaration this card cannot know which keys exist: a save
-    // built from an empty schema would drop every operator value (the alias
+    // built from an empty schema would drop every operator value (the mapping
     // table included). Refuse until the config endpoint answered.
     if ((gatewaySchema[pluginId] ?? []).length === 0) {
       toast.error(t('clients.gatewaySchemaUnavailable'));
@@ -629,16 +629,16 @@ export const ClientsPage: React.FC = () => {
         modelListMode: gatewayModeValue(draft, draft.modelListMode),
         models,
       };
-      const aliasField = (gatewaySchema[pluginId] ?? []).find((field) => field.control === 'aliases');
-      const aliasRows = aliasEdits[pluginId];
+      const mappingField = (gatewaySchema[pluginId] ?? []).find((field) => field.control === 'mappings');
+      const mappingRows = mappingEdits[pluginId];
       const values: Record<string, unknown> = {
         ...Object.fromEntries(Object.entries(draft.values).filter(([key]) => declared.has(key))),
         // `placement: 'card'` fields are edited on this card; carry the overlay
         // through takeover-driven saves exactly like the explicit Save button.
         ...Object.fromEntries(Object.entries(cardEdits[pluginId] ?? {}).filter(([key]) => declared.has(key))),
         ...Object.fromEntries(Object.entries(shared).filter(([key]) => declared.has(key))),
-        ...(aliasField && aliasRows
-          ? { [aliasField.key]: aliasRows.rows.map(formatAliasSpec).filter(Boolean) }
+        ...(mappingField && mappingRows
+          ? { [mappingField.key]: mappingRows.rows.map(formatMappingSpec).filter(Boolean) }
           : {}),
         ...(draft.keyField ? { [draft.keyField]: picked.id } : {}),
       };
@@ -647,7 +647,7 @@ export const ClientsPage: React.FC = () => {
       // The response values are the new committed baseline; the card-owned
       // overlay has nothing left to shadow. A FAILED save keeps it for retry.
       setCardEdits((prev) => (prev[pluginId] ? { ...prev, [pluginId]: {} } : prev));
-      setAliasEdits((prev) => {
+      setMappingEdits((prev) => {
         if (!prev[pluginId]) return prev;
         const next = { ...prev };
         delete next[pluginId];
@@ -697,7 +697,7 @@ export const ClientsPage: React.FC = () => {
       !sameModelSelection(draft.models, base.models) ||
       draft.boundKeyId !== pickedId ||
       Object.keys(cardEdits[cardPluginId] ?? {}).length > 0 ||
-      !!aliasEdits[cardPluginId]
+      !!mappingEdits[cardPluginId]
     );
   };
 
@@ -1725,7 +1725,7 @@ export const ClientsPage: React.FC = () => {
                               options={[...new Set([value, ...listed])].filter(Boolean).map((id) => ({ value: id, label: id }))}
                               placeholder={label}
                             />
-                          ) : field.control === 'aliases' ? (
+                          ) : field.control === 'mappings' ? (
                             <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
                               {(() => {
                                 // The mapping table: the client's own model id
@@ -1736,18 +1736,18 @@ export const ClientsPage: React.FC = () => {
                                 const committedSpecs = Array.isArray(committed[field.key])
                                   ? (committed[field.key] as unknown[]).map(String)
                                   : [];
-                                const rows = aliasEdits[pluginId]?.rows ?? parseAliasRows(committedSpecs);
+                                const rows = mappingEdits[pluginId]?.rows ?? parseMappingRows(committedSpecs);
                                 // Client ids the hook observed in its own catalog
                                 // reads — the picker options AND the pattern source.
                                 const catalogIds = [...new Set(c.catalogIds ?? [])];
-                                const batch = aliasBatch[pluginId] ?? { pattern: '', target: '' };
+                                const batch = mappingBatch[pluginId] ?? { pattern: '', target: '' };
                                 const setBatch = (next: { pattern: string; target: string }): void =>
-                                  setAliasBatch((prev) => ({ ...prev, [pluginId]: next }));
-                                const setRows = (next: AliasRow[]): void => {
+                                  setMappingBatch((prev) => ({ ...prev, [pluginId]: next }));
+                                const setRows = (next: MappingRow[]): void => {
                                   setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-                                  setAliasEdits((prev) => ({ ...prev, [pluginId]: { key: field.key, rows: next } }));
+                                  setMappingEdits((prev) => ({ ...prev, [pluginId]: { key: field.key, rows: next } }));
                                 };
-                                const patchRow = (index: number, patch: Partial<AliasRow>): void =>
+                                const patchRow = (index: number, patch: Partial<MappingRow>): void =>
                                   setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
                                 // Declared thinking levels of a row's target: a
                                 // registered model offers only the ladder it declares
@@ -1769,10 +1769,10 @@ export const ClientsPage: React.FC = () => {
                                 return (
                                   <>
                                     <div style={{ ...rowGrid, color: 'var(--text-dim)' }}>
-                                      <span>{t('clients.aliasRowClientId')}</span>
-                                      <span>{t('clients.aliasRowTarget')}</span>
-                                      <span>{t('clients.aliasRowLevel')}</span>
-                                      <span>{t('clients.aliasRowLabel')}</span>
+                                      <span>{t('clients.mappingRowClientId')}</span>
+                                      <span>{t('clients.mappingRowTarget')}</span>
+                                      <span>{t('clients.mappingRowLevel')}</span>
+                                      <span>{t('clients.mappingRowLabel')}</span>
                                       <span />
                                     </div>
                                     {rows.map((row, index) => (
@@ -1810,7 +1810,7 @@ export const ClientsPage: React.FC = () => {
                                             patchRow(index, levelOptionsFor(target).includes(row.effort) ? { target } : { target, effort: '' });
                                           }}
                                           options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                                          placeholder={t('clients.aliasRowTarget')}
+                                          placeholder={t('clients.mappingRowTarget')}
                                           panelMinWidth={320}
                                         />
                                         <Combobox
@@ -1819,7 +1819,7 @@ export const ClientsPage: React.FC = () => {
                                           clearable
                                           onChange={(v) => patchRow(index, { effort: v ?? '' })}
                                           options={effortOptionList(t, levelOptionsFor(row.target)).filter((option) => option.value !== '')}
-                                          placeholder={t('clients.aliasRowLevel')}
+                                          placeholder={t('clients.mappingRowLevel')}
                                           panelMinWidth={200}
                                         />
                                         <input
@@ -1827,13 +1827,13 @@ export const ClientsPage: React.FC = () => {
                                           value={row.label}
                                           disabled={busy}
                                           onChange={(e) => patchRow(index, { label: e.target.value })}
-                                          placeholder={row.target ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '') : t('clients.aliasRowLabel')}
+                                          placeholder={row.target ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '') : t('clients.mappingRowLabel')}
                                         />
                                         <button
                                           type="button"
                                           disabled={busy}
                                           onClick={() => setRows(rows.filter((_, i) => i !== index))}
-                                          title={t('clients.aliasRowRemove')}
+                                          title={t('clients.mappingRowRemove')}
                                           style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)' }}
                                         >
                                           <X size={12} />
@@ -1841,7 +1841,7 @@ export const ClientsPage: React.FC = () => {
                                       </div>
                                     ))}
                                     {rows.length === 0 && (
-                                      <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('clients.aliasEmpty')}</span>
+                                      <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('clients.mappingEmpty')}</span>
                                     )}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                       <button
@@ -1850,7 +1850,7 @@ export const ClientsPage: React.FC = () => {
                                         disabled={busy}
                                         onClick={() => setRows([...rows, { clientId: '', target: '', effort: '', label: '' }])}
                                       >
-                                        {t('clients.aliasAdd')}
+                                        {t('clients.mappingAdd')}
                                       </button>
                                       <span style={{ width: 12 }} />
                                       <input
@@ -1859,8 +1859,8 @@ export const ClientsPage: React.FC = () => {
                                         value={batch.pattern}
                                         disabled={busy || catalogIds.length === 0}
                                         onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
-                                        placeholder={t('clients.aliasPatternPlaceholder')}
-                                        title={t('clients.aliasPatternHint')}
+                                        placeholder={t('clients.mappingPatternPlaceholder')}
+                                        title={t('clients.mappingPatternHint')}
                                       />
                                       {catalogIds.length > 0 ? (
                                         <Combobox
@@ -1869,7 +1869,7 @@ export const ClientsPage: React.FC = () => {
                                           disabled={busy}
                                           onChange={(v) => setBatch({ ...batch, target: v })}
                                           options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                                          placeholder={t('clients.aliasRowTarget')}
+                                          placeholder={t('clients.mappingRowTarget')}
                                           panelMinWidth={320}
                                         />
                                       ) : null}
@@ -1879,14 +1879,14 @@ export const ClientsPage: React.FC = () => {
                                         disabled={busy || catalogIds.length === 0 || !batch.pattern.trim()}
                                         onClick={() => {
                                           if (!batch.target) {
-                                            toast.error(t('clients.aliasPatternNeedsTarget'));
+                                            toast.error(t('clients.mappingPatternNeedsTarget'));
                                             return;
                                           }
-                                          const matches = matchAliasPattern(batch.pattern, catalogIds).filter(
+                                          const matches = matchMappingPattern(batch.pattern, catalogIds).filter(
                                             (id) => !rows.some((row) => row.clientId === id),
                                           );
                                           if (matches.length === 0) {
-                                            toast.error(t('clients.aliasPatternNoMatch'));
+                                            toast.error(t('clients.mappingPatternNoMatch'));
                                             return;
                                           }
                                           setRows([
@@ -1896,12 +1896,12 @@ export const ClientsPage: React.FC = () => {
                                           setBatch({ pattern: '', target: batch.target });
                                         }}
                                       >
-                                        {t('clients.aliasAddByPattern')}
+                                        {t('clients.mappingAddByPattern')}
                                       </button>
                                     </div>
                                     {catalogIds.length === 0 ? (
                                       <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                                        {t('clients.aliasCatalogEmpty')}
+                                        {t('clients.mappingCatalogEmpty')}
                                       </span>
                                     ) : null}
                                   </>

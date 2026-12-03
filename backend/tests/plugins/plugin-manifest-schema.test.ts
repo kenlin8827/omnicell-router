@@ -116,6 +116,7 @@ describe('configSchema: control vocabulary', () => {
           { key: 'label', type: 'string', control: 'text' },
           { key: 'model', type: 'string', control: 'model' },
           { key: 'models', type: 'string[]', control: 'models' },
+          { key: 'mappings', type: 'string[]', control: 'mappings' },
           { key: 'mode', type: 'enum', values: ['none', 'custom', 'follow'], control: 'segmented' },
         ],
         'plugin'

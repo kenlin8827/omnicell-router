@@ -6183,7 +6183,7 @@ export interface PluginConfigFieldInfo {
   enumLabels?: Record<string, string | Record<string, string>>;
   /** Widget from the closed console vocabulary (mirrors backend
    *  `PluginConfigControl`). Omitted = the type's default control. */
-  control?: 'text' | 'textarea' | 'model' | 'models' | 'aliases' | 'segmented' | 'apiKey';
+  control?: 'text' | 'textarea' | 'model' | 'models' | 'mappings' | 'segmented' | 'apiKey';
   /** Id of the plugin's `configSections` entry this field belongs to; omitted =
    *  the leading ungrouped block. */
   section?: string;
