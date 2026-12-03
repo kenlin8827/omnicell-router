@@ -4,7 +4,7 @@
 
 已实现——2026-12-02。
 
-管辖：`backend/src/snapshot/{types,view,media,store,bundle}.ts`（新模块）、
+管辖：`backend/src/snapshot/{types,view,media,media-fs,store,bundle,write-worker}.ts`（新模块）、
 `backend/src/pipeline/orchestrator.ts`（§2B' 请求冻结、§8B 逐请求快照写入）、
 `backend/src/server.ts`（`/api/admin/sessions/:id/snapshot*`、`/resume`、导入）、
 `backend/src/config/{types,index,schema}.ts` + `migrations/v10-to-v11.ts`（配置开关）、
@@ -85,6 +85,22 @@ system/developer 条目、含 `strict` / `parameters` / `description` 的工具�
 修复属于"实际发出去的东西"）、在 `applyCompression` 之前（压缩会就地改写工具输出，
 那是网关针对这一个上游做的有损投影——交接要带客户端本意）。冻结是存储私有的一次深
 拷贝，且只在平面开启时才做，故关闭时不占热路径开销。
+
+> 2026-12-03 修订：记录的**组装在主线程之外**完成。`recordTurn` 只克隆响应输出并把
+> 条目投递给写入 worker（`snapshot/write-worker.ts`——第二个编译入口，与历史删除
+> worker 同一处理）；base64 解码 + sha256、内容寻址媒体写入（Windows 上 `rename`
+> 重试是忙等）、上限判定与 `incomplete` 标记、`JSON.stringify`、
+> `Buffer.byteLength` 与追加全部在其线程执行。同机实测：4 MB 文本回合里请求路径
+> 的份额从 p50 ~4.1 ms / p95 ~23 ms 降到 ~0.36 ms / ~0.57 ms；全新的 2 MB 媒体
+> 载荷从 ~6.1 ms 降到 ~1.9 ms（剩余部分是投递给 worker 的结构化克隆）。清扫安全靠
+> **顺序**而非时序保证：worker 先**探测**摘要（sink 拒绝卸载，故不改写任何内容），
+> 主线程在**任何**载荷文件出现之前把它们钉进 `pendingMedia`——即使墙钟跳变恰好落在
+> 媒体写入窗口，也不可能收走该回合将引用的载荷。worker 无法启动或中途死亡时，串行
+> 内联链接管；已投递给死亡 worker 的回合**直接丢弃、绝不重试**，因为 worker 可能在
+> 死亡前已经追加了该行，而重复的转录行比缺失一行更糟（可观测性按失败开放处理）。
+> 优雅关停会在退出前 **await** `flush()`——受 `SNAPSHOT_SHUTDOWN_FLUSH_MS`（2 s）
+> 约束——因为组装搬到了另一个线程之后，fire-and-forget 的 flush 已无法跑赢
+> `process.exit()`。
 
 ### 4. 截断的一条记录是**错误**的记录——存储改为停机
 

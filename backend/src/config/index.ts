@@ -88,6 +88,14 @@ export const MAX_GRACE_SLEEPERS = 64;
  */
 export const RATE_LIMIT_CHECKPOINT_INTERVAL_MS = 30_000;
 
+/**
+ * Upper bound on the snapshot drain during a graceful shutdown. The record is
+ * assembled in the write worker, so the exit path must AWAIT it to land the
+ * last turn; the bound keeps a stalled disk from turning a restart into a hang
+ * (the plane fails open by contract, ADR-0038).
+ */
+export const SNAPSHOT_SHUTDOWN_FLUSH_MS = 2_000;
+
 const DEFAULT_CONFIG: RouterConfig = {
   port: parseInt(process.env.PORT || String(DEFAULT_GATEWAY_PORT), 10),
   host: process.env.HOST || '127.0.0.1',

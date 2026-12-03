@@ -27,8 +27,9 @@ import { sessionFileName } from '../../src/utils/session-file.js';
  *  - a bundle is refused WHOLE on a bad checksum, an undeclared entry, or a
  *    truncated transcript — never half-imported.
  *
- * Writes are asynchronous and chained (mirrors the routing ledger), so every
- * test `await store.flush()` before reading back.
+ * Writes are assembled off the request path (the write worker, or the inline
+ * chain as its fallback), so every test `await store.flush()` before reading
+ * back.
  */
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-snapshot-'));
@@ -335,11 +336,11 @@ describe('snapshot retention sweep', () => {
 
   it('keeps media whose turn line is still queued (clock jump past the grace)', async () => {
     const s = store();
-    // A turn is recorded: its payload is written SYNCHRONOUSLY while the line
-    // append is queued on the async chain. Age the payload past the grace
-    // window to simulate a wall-clock jump (system sleep) landing while the
-    // append I/O is still pending — the sweep must not treat the digest as an
-    // orphan just because the referencing line has not reached disk yet.
+    // The write worker registers the digest guard on this thread BEFORE it
+    // creates the payload, so by the time the payload is observable a clock
+    // jump (system sleep) landing while the line append is still pending can
+    // no longer make the sweep treat it as an orphan. Age it the moment it
+    // appears and sweep before the line is guaranteed durable.
     s.recordTurn({
       sessionId: 'sess_queued',
       turnIndex: 1,
@@ -349,8 +350,11 @@ describe('snapshot retention sweep', () => {
       request: snapshotRequestViewOf(requestWith({ image: true })),
       response: { status: 'completed', output: [], usage: { inputTokens: 0, outputTokens: 0 } },
     });
-    age(path.join(s.getDir(), 'media', `${sha}.png`));
-    s.sweep(); // synchronous — the append cannot have run in this same tick
+    const payload = path.join(s.getDir(), 'media', `${sha}.png`);
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(payload) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    age(payload);
+    s.sweep();
     expect(mediaFiles(s)).toEqual([`${sha}.png`]);
     await s.flush();
     // The landed transcript now references the payload; resume works.
@@ -375,6 +379,26 @@ describe('snapshot retention sweep', () => {
     age(path.join(s.getDir(), 'media', `${sha}.png`));
     s.sweep();
     expect(mediaFiles(s)).toEqual([]);
+  });
+
+  it('falls back to the inline chain when the write worker is gone', async () => {
+    const s = store();
+    // Force the production fallback: a worker error/exit permanently disables
+    // it for the lifetime of the store. Every later turn must still land.
+    (s as unknown as { abandonWorker: () => void }).abandonWorker();
+    s.recordTurn({
+      sessionId: 'sess_fallback',
+      turnIndex: 1,
+      requestId: 'r1',
+      ts: 1,
+      servedModel: 'm',
+      request: snapshotRequestViewOf(requestWith({ image: true })),
+      response: { status: 'completed', output: [], usage: { inputTokens: 0, outputTokens: 0 } },
+    });
+    await s.flush();
+    expect(s.read('sess_fallback')?.turns.length).toBe(1);
+    expect(mediaFiles(s)).toEqual([`${sha}.png`]);
+    expect(s.resumeView('sess_fallback')).not.toBeNull();
   });
 
   it('an unparseable transcript aborts collection for the pass (fail safe)', async () => {

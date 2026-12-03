@@ -4,7 +4,8 @@
 
 Implemented — 2026-12-02.
 
-Governs: `backend/src/snapshot/{types,view,media,store,bundle}.ts` (new module),
+Governs: `backend/src/snapshot/{types,view,media,media-fs,store,bundle,write-worker}.ts`
+(new module),
 `backend/src/pipeline/orchestrator.ts` (§2B' request freeze, §8B per-request
 snapshot write),
 `backend/src/server.ts` (`/api/admin/sessions/:id/snapshot*`, `/resume`, import),
@@ -111,6 +112,28 @@ upstream — a handoff must carry what the client meant, not the lossy projectio
 the gateway applied). The freeze is a private deep clone the store owns, taken
 only when the plane is enabled, so a disabled feature costs nothing on the hot
 path.
+
+> Amended 2026-12-03: the record is ASSEMBLED OFF the main thread. `recordTurn`
+> only clones the response output and posts the turn to a write worker
+> (`snapshot/write-worker.ts` — a second compiled entrypoint, same treatment as
+> the history-delete worker); base64 decode + sha256, the content-addressed
+> media write (whose Windows `rename` retry busy-waits), the cap check and
+> `incomplete` marker, `JSON.stringify`, `Buffer.byteLength` and the append all
+> run there. Measured on the same machine, the request path's share of a 4 MB
+> text turn fell from ~4.1 ms p50 / 23 ms p95 to ~0.36 ms / 0.57 ms; a fresh
+> 2 MB media payload from ~6.1 ms to ~1.9 ms (the remainder is the structured
+> clone into the worker). Sweep safety is preserved by ORDER, not by timing: the
+> worker first PROBES the digests (a sink that declines the offload, so nothing
+> is rewritten) and the main thread pins them in `pendingMedia` BEFORE any
+> payload file exists — even a wall-clock jump across the media-write window
+> cannot collect a payload the turn will reference. If the worker cannot be
+> spawned, or dies later, the serialized inline chain takes over; a turn posted
+> to a dead worker is DROPPED, never retried, because the worker may have
+> appended the line before dying and a duplicated transcript line is worse than
+> a missing one (fail-open observability). A graceful shutdown AWAITS `flush()`
+> before exiting — bounded by `SNAPSHOT_SHUTDOWN_FLUSH_MS` (2 s) — because a
+> fire-and-forget flush can no longer outlive `process.exit()` once the
+> assembly runs on another thread.
 
 ### 4. A truncated record is a WRONG record — the store halts instead
 

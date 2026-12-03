@@ -17,7 +17,7 @@ import { openFinOpsStore } from './trace/persist.js';
 import { openRateLimitEventStore, getRateLimitEventLog } from './ratelimit/event-log.js';
 import { openRateLimitWindowStore } from './ratelimit/window-store.js';
 import { getRateLimiter } from './ratelimit/rate-limiter.js';
-import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS } from './config/index.js';
+import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS, SNAPSHOT_SHUTDOWN_FLUSH_MS } from './config/index.js';
 import { openQuotaEventStore, getQuotaEventLog } from './quota/events.js';
 import { openFailureEventStore, getFailureEventLog } from './observability/failure-events.js';
 import { QuotaProber, setQuotaProber, getQuotaProber } from './quota/prober.js';
@@ -487,7 +487,13 @@ async function main() {
     process.exit(1);
   }
 
-  const shutdown = () => {
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) {
+      // A second signal must never wait on a stalled disk.
+      process.exit(0);
+    }
+    shuttingDown = true;
     // Flush FIRST: a throwing summary must never cost the snapshot its last
     // chance to reach the disk (breaker memory is durability-critical).
     breakerStore.flush();
@@ -495,11 +501,6 @@ async function main() {
     // flush the last window so a controlled restart doesn't strand an in-flight
     // tool loop one boundary short of re-anchoring. Synchronous, self-contained.
     orchestrator.getSessionManager().flushPersist();
-    // Session-snapshot appends are chained promises off the request path; give
-    // them a bounded chance to drain so a controlled restart does not lose the
-    // last turn. Best-effort (sync callers cannot await) — the line is already
-    // serialized, so this only waits on the fs write.
-    void orchestrator.getSnapshotStore().flush();
     // Quota: stop the scheduler, then flush pending snapshot writes
     // (the store debounces; a graceful exit should not lose the last cycles).
     getQuotaProber()?.stop();
@@ -514,6 +515,16 @@ async function main() {
     getRateLimiter().checkpoint();
     getRateLimiter().stopCheckpointing();
     getRateLimiter().closeWindowStore();
+    // Snapshot turns are assembled in the write WORKER, so a fire-and-forget
+    // flush cannot outlive `process.exit()` — the awaits below would never get
+    // an event-loop turn. Await it, bounded: a stalled disk must not turn a
+    // restart into a hang, and the plane fails open by contract.
+    await Promise.race([
+      orchestrator.getSnapshotStore().flush(),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, SNAPSHOT_SHUTDOWN_FLUSH_MS).unref?.();
+      }),
+    ]);
     // Graceful-shutdown observability: print a one-line summary for every
     // deduped warn key when the process is asked to exit. Operators get a
     // final view of "what was failing during this lifetime" without the

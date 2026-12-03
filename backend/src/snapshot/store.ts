@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { compiledSnapshotExe } from '../cli/paths.js';
 import { getEnvPaths } from '../config/env.js';
 import type { SessionSnapshotConfig } from '../config/types.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
@@ -7,6 +9,8 @@ import { sessionFileName } from '../utils/session-file.js';
 import { EXT_TO_MIME, MEDIA_FILE_RE, MEDIA_HASH_RE } from '../ir/media.js';
 import type { InputItem, OutputItem } from '../ir/types.js';
 import { offloadInputMedia, offloadOutputMedia, rehydrateInputMedia, rehydrateOutputMedia } from './media.js';
+import { ensureDirSync, storeMediaPayload } from './media-fs.js';
+import type { SnapshotWorkerResponse } from './write-worker.js';
 import {
   SNAPSHOT_SCHEMA,
   type SessionResumeView,
@@ -133,6 +137,18 @@ function parseLines(raw: string): SnapshotTurn[] {
   return turns;
 }
 
+/**
+ * Compiled sidecar: a plain path resolved against the compiled ENTRY ROOT — a
+ * snapshot cannot resolve a worker through `import.meta.url` (Bun issue
+ * #16869), so the worker ships as a SECOND entrypoint (`build-sidecar.ts`),
+ * and the root is the entries' common directory (`backend/src`). Dev /
+ * `node dist`: the URL form, which Bun maps `.js` → `.ts`.
+ */
+function createSnapshotWorker(): Worker {
+  if (compiledSnapshotExe()) return new Worker('./snapshot/write-worker.ts');
+  return new Worker(new URL('./write-worker.js', import.meta.url));
+}
+
 export class SessionSnapshotStore {
   private enabled: boolean;
   private rootDir: string;
@@ -152,6 +168,18 @@ export class SessionSnapshotStore {
    * out from under a queued turn.
    */
   private pendingMedia = new Map<string, number>();
+  /**
+   * Off-thread writer. Spawned lazily on the first recorded turn; a worker
+   * error or exit is permanent — the inline chain takes over again (fail-open,
+   * never a retry of the dropped turn: a duplicate line is worse than a
+   * missing one).
+   */
+  private worker?: Worker;
+  private workerDead = false;
+  private workerSeq = 0;
+  /** Digest keys pinned for a turn the worker is assembling right now. */
+  private readonly workerKeys = new Map<number, string[]>();
+  private readonly workerWaiters = new Map<number, () => void>();
 
   constructor(config?: SessionSnapshotConfig) {
     // Mirror DEFAULT_CONFIG exactly (single source): a bare `new
@@ -199,16 +227,20 @@ export class SessionSnapshotStore {
     } else {
       this.stopSweepTimer();
     }
+    this.postConfigToWorker();
   }
 
   /**
    * Record one completed model request. Writes nothing when disabled.
    *
-   * The append is ASYNCHRONOUS and fail-open, exactly like the capture archive:
-   * this runs on the response path, and a synchronous write would put disk
-   * latency in front of the client's answer for an observability side effect.
-   * The line is serialized synchronously (so a serialization throw is caught
-   * here, not as an unhandled rejection), then handed to the fs queue.
+   * The record is assembled and appended OFF the calling stack — in the write
+   * worker when it is available, in the serialized inline chain otherwise — so
+   * no base64 decode, sha256, media `writeFileSync`/rename or `JSON.stringify`
+   * of the turn runs before the caller returns. This runs on the response path
+   * of a streaming gateway: that work used to stall every OTHER in-flight
+   * stream for up to tens of milliseconds per completed turn (ADR-0038 §3).
+   * The response output is cloned here, synchronously, because the caller
+   * keeps mutating the live `ExecResult`.
    */
   public recordTurn(input: SnapshotTurnInput): boolean {
     if (!this.enabled) return false;
@@ -225,13 +257,6 @@ export class SessionSnapshotStore {
       output: sanitizeItems<OutputItem>(input.response.output),
       usage: structuredClone(input.response.usage),
     };
-
-    // Offload media AFTER sanitizing so the walk sees the clone's parts, and
-    // merge the entries the request and response halves contributed.
-    const reqMedia = offloadInputMedia(request.input, (raw, sha, ext) => this.storeMediaFile(raw, sha, ext));
-    const resMedia = offloadOutputMedia(response.output, (raw, sha, ext) => this.storeMediaFile(raw, sha, ext));
-    const media = { ...reqMedia.entries, ...resMedia.entries };
-
     const turn: SnapshotTurn = {
       schema: SNAPSHOT_SCHEMA,
       kind: 'turn',
@@ -246,11 +271,35 @@ export class SessionSnapshotStore {
       servedModel: input.servedModel,
       request,
       response,
-      ...(Object.keys(media).length ? { media } : {}),
     };
-
     const file = this.fileFor(input.sessionId);
+
+    const worker = this.ensureWorker();
+    if (worker) {
+      try {
+        const id = ++this.workerSeq;
+        // Structured-cloning the turn into the worker is a memcpy; the decode,
+        // hash, stringify and fs work all happen on the other thread.
+        worker.postMessage({ type: 'turn', id, sessionId: input.sessionId, file, turn });
+        return true;
+      } catch (err) {
+        console.warn(`[snapshot] write worker post failed: ${(err as Error).message}`);
+        this.abandonWorker();
+      }
+    }
+    return this.appendInline(input, turn, file);
+  }
+
+  /** Legacy main-thread path, used when the worker is unavailable. */
+  private appendInline(input: SnapshotTurnInput, turn: SnapshotTurn, file: string): boolean {
     try {
+      // Offload media AFTER sanitizing so the walk sees the clone's parts, and
+      // merge the entries the request and response halves contributed.
+      const reqMedia = offloadInputMedia(turn.request.input, (raw, sha, ext) => this.storeMediaFile(raw, sha, ext));
+      const resMedia = offloadOutputMedia(turn.response.output, (raw, sha, ext) => this.storeMediaFile(raw, sha, ext));
+      const media = { ...reqMedia.entries, ...resMedia.entries };
+      if (Object.keys(media).length) turn.media = media;
+
       const line = JSON.stringify(turn) + '\n';
       const bytes = Buffer.byteLength(line, 'utf8');
       if (bytes > this.maxTurnBytes) {
@@ -266,14 +315,7 @@ export class SessionSnapshotStore {
       // (sleep/resume) or a stalled disk can never let the hourly sweep
       // collect media whose transcript line has not landed yet.
       const mediaKeys = Object.keys(media);
-      for (const k of mediaKeys) this.pendingMedia.set(k, (this.pendingMedia.get(k) ?? 0) + 1);
-      const releaseMedia = (): void => {
-        for (const k of mediaKeys) {
-          const n = (this.pendingMedia.get(k) ?? 0) - 1;
-          if (n <= 0) this.pendingMedia.delete(k);
-          else this.pendingMedia.set(k, n);
-        }
-      };
+      this.pinMedia(mediaKeys);
       // Serialize the appends through one chain so two turns of the same
       // session can never interleave mid-line, and `flush()` can await them.
       // `appendFile` itself still fails open — an unhandled rejection would kill
@@ -282,8 +324,8 @@ export class SessionSnapshotStore {
       // is a real orphan for the next sweep.
       this.writeChain = this.writeChain
         .then(() => fs.promises.appendFile(file, line, 'utf8'))
-        .then(releaseMedia, (err: Error) => {
-          releaseMedia();
+        .then(() => this.releaseMedia(mediaKeys), (err: Error) => {
+          this.releaseMedia(mediaKeys);
           console.warn(`[snapshot] failed to append turn for ${input.sessionId}: ${err.message}`);
         });
       return true;
@@ -291,6 +333,99 @@ export class SessionSnapshotStore {
       // Fail-open: a snapshot problem must never break the inference path.
       console.warn(`[snapshot] failed to append turn for ${input.sessionId}: ${(err as Error).message}`);
       return false;
+    }
+  }
+
+  private ensureWorker(): Worker | undefined {
+    if (this.worker) return this.worker;
+    if (this.workerDead || !this.enabled) return undefined;
+    try {
+      const worker = createSnapshotWorker();
+      // Never hold the process open for an observability writer.
+      worker.unref?.();
+      worker.on('message', (message: SnapshotWorkerResponse) => this.onWorkerMessage(message));
+      worker.on('error', (err: Error) => {
+        console.warn(`[snapshot] write worker error: ${err.message}`);
+        this.abandonWorker();
+      });
+      worker.on('exit', (code: number) => {
+        if (!this.workerDead) console.warn(`[snapshot] write worker exited (${code}); inline writes take over`);
+        this.abandonWorker();
+      });
+      this.worker = worker;
+      this.postConfigToWorker();
+      return worker;
+    } catch (err) {
+      console.warn(`[snapshot] write worker unavailable: ${(err as Error).message}`);
+      this.workerDead = true;
+      return undefined;
+    }
+  }
+
+  private postConfigToWorker(): void {
+    try {
+      this.worker?.postMessage({ type: 'config', rootDir: this.rootDir, maxTurnBytes: this.maxTurnBytes });
+    } catch {
+      this.abandonWorker();
+    }
+  }
+
+  /**
+   * Drop the worker and everything only IT could finish. A turn already posted
+   * is lost (observability fails open) but never retried — the worker may have
+   * appended the line before dying, and a duplicate transcript line is worse
+   * than a missing one.
+   */
+  private abandonWorker(): void {
+    this.worker = undefined;
+    this.workerDead = true;
+    for (const keys of this.workerKeys.values()) this.releaseMedia(keys);
+    this.workerKeys.clear();
+    for (const resolve of this.workerWaiters.values()) resolve();
+    this.workerWaiters.clear();
+  }
+
+  private onWorkerMessage(message: SnapshotWorkerResponse): void {
+    // A late message from an abandoned worker must not re-pin digests that
+    // `abandonWorker` already released.
+    if (!this.worker) return;
+    if (message.type === 'media') {
+      // Pin BEFORE acknowledging: the worker does not write a payload or a
+      // referencing line until it sees the ack.
+      this.pinMedia(message.keys);
+      this.workerKeys.set(message.id, message.keys);
+      try {
+        this.worker?.postMessage({ type: 'media-ack', id: message.id });
+      } catch {
+        this.abandonWorker();
+      }
+    } else if (message.type === 'written') {
+      this.releaseMedia(this.workerKeys.get(message.id) ?? []);
+      this.workerKeys.delete(message.id);
+    } else if (message.type === 'halt') {
+      this.halted.add(message.sessionId);
+      this.releaseMedia(this.workerKeys.get(message.id) ?? []);
+      this.workerKeys.delete(message.id);
+    } else if (message.type === 'failed') {
+      this.releaseMedia(this.workerKeys.get(message.id) ?? []);
+      this.workerKeys.delete(message.id);
+      console.warn(`[snapshot] failed to append turn: ${message.message}`);
+    } else if (message.type === 'flushed') {
+      const resolve = this.workerWaiters.get(message.id);
+      this.workerWaiters.delete(message.id);
+      resolve?.();
+    }
+  }
+
+  private pinMedia(keys: string[]): void {
+    for (const key of keys) this.pendingMedia.set(key, (this.pendingMedia.get(key) ?? 0) + 1);
+  }
+
+  private releaseMedia(keys: string[]): void {
+    for (const key of keys) {
+      const n = (this.pendingMedia.get(key) ?? 0) - 1;
+      if (n <= 0) this.pendingMedia.delete(key);
+      else this.pendingMedia.set(key, n);
     }
   }
 
@@ -588,6 +723,20 @@ export class SessionSnapshotStore {
    */
   public async flush(): Promise<void> {
     await this.writeChain;
+    const worker = this.worker;
+    if (!worker) return;
+    const id = ++this.workerSeq;
+    await new Promise<void>((resolve) => {
+      this.workerWaiters.set(id, resolve);
+      try {
+        // Worker messages are ordered: this reply lands only after every turn
+        // posted before it has been appended (or halted/failed).
+        worker.postMessage({ type: 'flush', id });
+      } catch {
+        this.workerWaiters.delete(id);
+        resolve();
+      }
+    });
   }
 
   /**
@@ -753,43 +902,15 @@ export class SessionSnapshotStore {
   }
 
   /**
-   * Content-addressed media write. Deduped by `existsSync`: a screenshot
-   * resent across 20 turns lands once. Atomic tmp+rename so a crash never
-   * leaves a half-written payload under a valid digest name.
+   * Content-addressed media write (shared with the write worker so the two
+   * paths can never disagree about layout or dedup).
    */
   private storeMediaFile(raw: Buffer, sha256: string, ext: string): boolean {
-    const dir = path.join(this.rootDir, 'media');
-    const name = `${sha256}.${ext}`;
-    const fp = path.join(dir, name);
-    try {
-      if (fs.existsSync(fp)) return true;
-      this.ensureDir(dir);
-      const tmp = `${fp}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
-      try {
-        fs.writeFileSync(tmp, raw);
-        renameWithRetry(tmp, fp);
-      } catch {
-        try {
-          fs.rmSync(tmp, { force: true });
-        } catch {
-          // tmp already gone
-        }
-        return false;
-      }
-      return true;
-    } catch (err) {
-      console.warn(`[snapshot] media store error for ${name}: ${(err as Error).message}`);
-      return false;
-    }
+    return storeMediaPayload(this.rootDir, raw, sha256, ext);
   }
 
   private ensureDir(dir: string): void {
-    if (fs.existsSync(dir)) return;
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-    } catch {
-      // appendFile will fail open with a warn
-    }
+    ensureDirSync(dir);
   }
 
   private startSweepTimer(): void {
