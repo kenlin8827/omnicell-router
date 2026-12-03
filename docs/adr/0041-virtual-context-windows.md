@@ -95,7 +95,7 @@ is the lookup every producing surface uses; no surface re-declares a number.
 
 | Package | Window surface | Behaviour under this ADR |
 |---|---|---|
-| `cursor-gateway` | catalog projection: `context_token_limit` = the 200K default tier, `context_token_limit_for_max_mode` = the declared cap, `auto_context_max_tokens` = the cap | A declared window above 200K on a model that serves a max rung is published as the vendor's two-axis pair plus a `context` enum (`200k`…`1m`, the larger member `increases_model_cost`) and one `variants[]` row per (window, level) — large-tier rows `is_max_mode`, the pre-checked row flagged the default for both modes. At or below 200K, or with no max rung, one real window and no selector. |
+| `cursor-gateway` | catalog projection: `context_token_limit` = the 200K default tier, `context_token_limit_for_max_mode` = the declared cap, `auto_context_max_tokens` = the cap | A declared window above 200K on a model that serves a max rung is published as the vendor's two-axis pair plus a `context` enum (`200k`…`1m`, the larger member `increases_model_cost`) and one `variants[]` row per (window, level) — large-tier rows `is_max_mode`, the pre-checked row flagged the default for both modes. Every row carries a value for EVERY declared parameter (the pre-checked row's `thinking_level` is the synthetic `default`, which the gateway's reader drops): the client heals a missing parameter to its first enum value before matching, so a row omitting one can never match and the click snaps back to the default row (the 1M window was unselectable for exactly that reason). At or below 200K, or with no max rung, one real window and no selector. |
 | `qoder-gateway` | catalog projection: `max_input_tokens` = the declared cap, `context_config` = the vendor's window ladder | Consumes the envelope. `context_config` mirrors the vendor's product policy: 200K is the DEFAULT tier even on a 1M model, 400K / 1M are added when the cap serves them, the real cap is the top tier, and a model at or below 200K gets a single tier. A cap that rounds onto a ladder label keeps its raw count as the key, so no tier is silently overwritten. |
 | `jetbrains-gateway` | Junie profile files: one `maxContextLength` per profile | `JunieModelEntry.maxContextLength` carries the declared window per id; `buildJunieProfiles` resolves operator `junieMaxContextLength` (force ONE value) → entry window → `128 000` fallback. Setup and model-surface refresh read `host.catalog?.()`. |
 | `antigravity-gateway` | none — relabel-only aliases; the installed client resolves a compiled id/enum table and its 256K/512K/900K selector is hardcoded UI, never on the wire | N/A — nothing to publish. |
@@ -145,7 +145,8 @@ is the lookup every producing surface uses; no surface re-declares a number.
 - `plugins/cursor-gateway/tests/catalog.test.ts` — the multi-window rule
   (the `200K` + declared-cap pair, the `context` enum and the per-(window,
   level) variant rows appear only when the cap is above 200K and the ladder has
-  `max`; no fixture needs a table constant).
+  `max`; every variant carries a value for every declared parameter id; no
+  fixture needs a table constant).
 - `plugins/qoder-gateway/tests/catalog.test.ts` — the `context_config` ladder
   (200K default even on a 1M model, the real cap as the top tier, a single tier
   at or below 200K, and a cap that rounds onto a ladder label keeping its raw
