@@ -3394,7 +3394,7 @@ export const frFR: TranslationDict = {
     downloadOk: 'Téléchargement démarré',
     reloadFail: 'Échec du rechargement',
     colLoadedAt: 'Chargé à',
-    empty: 'Aucun plugin installé — déposez un paquet .zip dans le répertoire puis appuyez sur Recharger',
+    empty: 'Aucun plugin installé — installez depuis l’onglet « Marché aux plugins », ou déposez un paquet .zip dans le répertoire puis appuyez sur Recharger',
     searchPlaceholder: 'Filtrer par nom / description…',
     noMatch: 'Aucune correspondance',
     colName: 'Nom',
@@ -3565,8 +3565,8 @@ export const frFR: TranslationDict = {
     sourceEditFail: 'Impossible de mettre à jour la source',
     sourceAddTitle: 'Ajouter une source',
     sourceEditTitle: 'Modifier la source',
-    sourceFormHint: 'Une source est une portée plus un jeton facultatif, et enregistrer ne lance aucune analyse — analysez les sources pour reconstruire la liste.',
-    sourceTargetRenameHint: 'La portée est l’identité de la ligne et n’est pas modifiable — supprimez la source et ajoutez-la de nouveau sous le nouveau nom.',
+    sourceFormHint: 'Une source est une portée plus un jeton facultatif ; en ajouter une — ou changer sa portée ou son jeton — lance une analyse pour afficher ses dépôts.',
+    sourceTargetRenameHint: 'Changer la portée renomme cette source — libellé, jeton et date d’ajout sont conservés, et la nouvelle portée est analysée à l’enregistrement.',
     sourceRemoveConfirm: 'Supprimer la source {target} ?',
     sourceRemoveConfirmDetail: 'Son jeton est supprimé avec la ligne et ne pourra plus jamais être affiché. Ajoutez à nouveau la source pour en coller un nouveau.',
     sourceTokenKeep: 'Laisser vide pour conserver le jeton actuel',
@@ -3579,6 +3579,7 @@ export const frFR: TranslationDict = {
     sourceSaving: 'Enregistrement…',
     problem: {
       sample: 'Le fichier est une liste de dépôts GitHub :',
+      sourceOnly: 'Le registre officiel est indisponible — les cartes ci-dessous proviennent de vos sources analysées.',
       'no-registry': {
         title: 'Aucun registre de plugins',
         desc: 'La boutique lit sa liste de dépôts dans un fichier de registre. Créez-en un dans l’un des emplacements ci-dessous (le premier gagne), ou pointez OCR_PLUGIN_REGISTRY vers lui.',

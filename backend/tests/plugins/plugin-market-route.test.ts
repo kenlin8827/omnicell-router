@@ -257,6 +257,27 @@ describe('plugin market routes', () => {
     expect(JSON.parse(removed.body)).toMatchObject({ sources: [] });
   });
 
+  it('DELETE prunes the cards only the removed source could reach', async () => {
+    // A removed row must not leave a card offering a plugin whose only source
+    // no longer exists (§9) — the row and its list disappear together.
+    await app.inject({
+      method: 'POST',
+      url: '/api/admin/plugins/market/sources',
+      headers: { 'content-type': 'application/json' },
+      payload: { target: 'acme' },
+    });
+    const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: 'acme/widgets', id: 'widgets', ok: true, via: 'acme' }],
+    });
+    const removed = await app.inject({ method: 'DELETE', url: '/api/admin/plugins/market/sources?target=acme' });
+    expect(removed.statusCode).toBe(200);
+    expect(readSourceIndex()).toBeUndefined();
+  });
+
   it('edits a source through PATCH and never echoes its token', async () => {
     // ADR-0037 §8/§10: the VALUE never leaves the backend. Every source answer
     // is masked, including the one a WRITE answers with.

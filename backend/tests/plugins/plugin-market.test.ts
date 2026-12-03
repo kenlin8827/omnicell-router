@@ -17,6 +17,7 @@ import {
   normalizeRepo,
   parseRegistryText,
   addMarketSource,
+  pruneSourceIndexForRemovedSource,
   removeMarketSource,
   updateMarketSource,
   describeMarketSources,
@@ -236,6 +237,38 @@ export const plugins = [
     writeRegistry('export const plugins = [];');
     const snapshot = await loadMarket({ refresh: true, fetchImpl: marketFetch() } as never);
     expect(snapshot.problem?.code).toBe('empty-registry');
+  });
+
+  it('a broken official registry does NOT erase cards a scan found', async () => {
+    // The two halves are independent inputs (ADR-0037 §9): a curated file the
+    // gateway cannot read must not hide repositories a source scan already read.
+    writeRegistry('{ this is not json5 ');
+    const { writeSourceIndex } = await import('../../src/plugins/source-index.js');
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: REPO, id: 'widget-models', ok: true, via: 'acme' }],
+    });
+    const snapshot = await loadMarket({ refresh: true, fetchImpl: marketFetch() } as never);
+    expect(snapshot.problem?.code).toBe('malformed-registry');
+    expect(snapshot.registry).toBeUndefined();
+    expect(snapshot.rows.map((row) => row.repo)).toEqual([REPO]);
+    expect(snapshot.rows[0]!.origin).toBe('source');
+  });
+
+  it('an EMPTY official registry still shows the scanned half', async () => {
+    writeRegistry('export const plugins = [];');
+    const { writeSourceIndex } = await import('../../src/plugins/source-index.js');
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: REPO, id: 'widget-models', ok: true, via: 'acme' }],
+    });
+    const snapshot = await loadMarket({ refresh: true, fetchImpl: marketFetch() } as never);
+    expect(snapshot.problem?.code).toBe('empty-registry');
+    expect(snapshot.rows.map((row) => row.repo)).toEqual([REPO]);
   });
 });
 
@@ -524,6 +557,70 @@ describe('the market route setting', () => {
     expect(removeMarketSource('acme').sources).toEqual([]);
     // Removing an unknown target is idempotent, not an error.
     expect(removeMarketSource('missing').sources).toEqual([]);
+  });
+
+  describe('removing a source prunes its cards', () => {
+    it('drops the entries only the removed SCOPE could reach', async () => {
+      writeMarketSettings({ egress: 'direct', sources: [] });
+      addMarketSource({ target: 'acme' });
+      addMarketSource({ target: 'other' });
+      const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
+      writeSourceIndex({
+        source: 'file',
+        scanned: 2,
+        skipped: 0,
+        entries: [
+          { repo: REPO, id: 'widget-models', ok: true, via: 'acme' },
+          { repo: 'other/tool-models', id: 'tool-models', ok: true, via: 'other' },
+        ],
+      });
+      // A card backed only by the deleted row would otherwise keep offering a
+      // plugin whose only source no longer exists.
+      const settings = removeMarketSource('acme');
+      pruneSourceIndexForRemovedSource(settings.sources);
+      expect(readSourceIndex()?.entries.map((entry) => entry.repo)).toEqual(['other/tool-models']);
+    });
+
+    it('keeps an entry a remaining OVERLAPPING source still matches', async () => {
+      writeMarketSettings({ egress: 'direct', sources: [] });
+      addMarketSource({ target: 'acme' });
+      addMarketSource({ target: 'acme/widget-models' });
+      const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
+      writeSourceIndex({
+        source: 'file',
+        scanned: 2,
+        skipped: 0,
+        entries: [
+          { repo: REPO, id: 'widget-models', ok: true, via: 'acme' },
+          { repo: 'acme/other-repo', id: 'other-repo', ok: true, via: 'acme' },
+        ],
+      });
+      // The narrower row can still see REPO, so ITS card survives; `via` is a
+      // stale label here, which the next Sync re-derives.
+      const settings = removeMarketSource('acme');
+      pruneSourceIndexForRemovedSource(settings.sources);
+      expect(readSourceIndex()?.entries.map((entry) => entry.repo)).toEqual([REPO]);
+    });
+
+    it('clears the index when the LAST source goes', async () => {
+      writeMarketSettings({ egress: 'direct', sources: [] });
+      addMarketSource({ target: 'acme' });
+      const { writeSourceIndex, readSourceIndex, sourceIndexPath } = await import(
+        '../../src/plugins/source-index.js'
+      );
+      writeSourceIndex({
+        source: 'file',
+        scanned: 1,
+        skipped: 0,
+        entries: [{ repo: REPO, id: 'widget-models', ok: true, via: 'acme' }],
+      });
+      const settings = removeMarketSource('acme');
+      pruneSourceIndexForRemovedSource(settings.sources);
+      // "Ready, zero entries" would be a scan verdict with no scan behind it;
+      // the state goes back to not-built.
+      expect(readSourceIndex()).toBeUndefined();
+      expect(fs.existsSync(sourceIndexPath())).toBe(false);
+    });
   });
 
   it('folds the retired discoveryOrgs field into sources', () => {

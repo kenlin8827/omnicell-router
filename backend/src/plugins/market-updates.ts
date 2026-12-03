@@ -87,7 +87,11 @@ export async function checkPluginUpdates(deps: MarketDeps & { refresh?: boolean 
   const checkedAt = Date.now();
 
   const readProblem = snapshot.problem;
-  if (readProblem) {
+  // A broken OFFICIAL registry is not a broken update check: the scanned half
+  // is still in `snapshot.rows` (ADR-0037 §9), so an install a source points at
+  // keeps being compared. The problem travels with the answer for the page to
+  // state; only an EMPTY union leaves every install unmonitored for that reason.
+  if (readProblem && snapshot.rows.length === 0) {
     // Every installed plugin is unmonitored when nothing can be read — the page
     // shows the reason once, and the rows below say why they are not listed as
     // having an update.
@@ -142,5 +146,12 @@ export async function checkPluginUpdates(deps: MarketDeps & { refresh?: boolean 
     }
   }
 
-  return { updates, upToDate, unmonitored, stale: snapshot.stale, checkedAt };
+  return {
+    updates,
+    upToDate,
+    unmonitored,
+    stale: snapshot.stale,
+    checkedAt,
+    ...(readProblem ? { problem: { code: readProblem.code, message: readProblem.message } } : {}),
+  };
 }

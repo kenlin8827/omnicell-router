@@ -3374,7 +3374,7 @@ export const ptBR: TranslationDict = {
     downloadOk: 'Download iniciado',
     reloadFail: 'Falha ao recarregar',
     colLoadedAt: 'Carregado às',
-    empty: 'Nenhum plugin instalado — coloque um pacote .zip no diretório e pressione Recarregar',
+    empty: 'Nenhum plugin instalado — instale na aba "Mercado de plugins" ou coloque um pacote .zip no diretório e pressione Recarregar',
     searchPlaceholder: 'Filtrar por nome / descrição…',
     noMatch: 'Nenhuma correspondência',
     colName: 'Nome',
@@ -3545,8 +3545,8 @@ export const ptBR: TranslationDict = {
     sourceEditFail: 'Não foi possível atualizar a fonte',
     sourceAddTitle: 'Adicionar uma fonte',
     sourceEditTitle: 'Editar fonte',
-    sourceFormHint: 'Uma fonte é um escopo mais um token opcional, e salvar não escaneia nada — escaneie as fontes quando a lista precisar ser reconstruída.',
-    sourceTargetRenameHint: 'O escopo é a identidade da linha e não pode ser editado — remova a fonte e adicione-a de novo com o novo nome.',
+    sourceFormHint: 'Uma fonte é um escopo mais um token opcional; adicioná-la — ou mudar seu escopo ou token — executa uma varredura para que seus repositórios apareçam.',
+    sourceTargetRenameHint: 'Mudar o escopo renomeia esta fonte — rótulo, token e data de adição são mantidos, e o novo escopo é varrido ao salvar.',
     sourceRemoveConfirm: 'Remover a fonte {target}?',
     sourceRemoveConfirmDetail: 'O token é excluído junto com a linha e nunca mais poderá ser exibido. Adicione a fonte novamente para colar um novo.',
     sourceTokenKeep: 'Deixe em branco para manter o token atual',
@@ -3559,6 +3559,7 @@ export const ptBR: TranslationDict = {
     sourceSaving: 'Salvando…',
     problem: {
       sample: 'O arquivo é uma lista de repositórios do GitHub:',
+      sourceOnly: 'O registro oficial não está disponível — os cartões abaixo vêm das suas fontes verificadas.',
       'no-registry': {
         title: 'Nenhum registro de plugins',
         desc: 'A loja lê sua lista de repositórios de um arquivo de registro. Crie um em qualquer um dos locais abaixo (o primeiro vence) ou aponte OCR_PLUGIN_REGISTRY para ele.',

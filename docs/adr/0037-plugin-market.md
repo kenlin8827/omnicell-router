@@ -426,13 +426,20 @@ per source: `owner` / `owner/repo` / `owner/pattern*`
 **Discovery is N+1 by construction.** A listing returns repository METADATA, never
 file contents, so "is this a plugin?" costs one `plugin.json` read per candidate.
 That is why it is an explicit verb (**Sync**) writing an INDEX, never something a
-page load recomputes.
+page load recomputes. The console issues that same verb itself after a save that
+changes what a scan READS — a new source, a changed scope, a replaced or cleared
+token — so a just-added scope does not sit invisible behind a second,
+easily-missed click; a label-only save issues nothing.
 
 **Merge rules.** A repository present in BOTH stays ONE card and reads as
 `official` — the curated list is the stronger fact, and a scan must not relabel a
 deliberate entry. A repository whose manifest is missing or invalid is recorded by
 the scan but never becomes a card. The console offers a "third-party" filter for
-the case where the merged list is long.
+the case where the merged list is long. A registry that is missing, malformed or
+empty is a REPORTED problem, not an empty market: the scanned half was read from
+repositories the curated list knows nothing about, so it still becomes cards and
+the problem is stated ABOVE them. Only an empty UNION turns the page into the
+explanation — and the update check then reports every install as unmonitored.
 
 ### 9a. One id comes from one repository
 
@@ -484,10 +491,17 @@ and a row stamped by a previous rule is a miss (see §3). `auto` rows are cached
 like every other row; bypassing the cache for them instead cost a full GitHub
 re-read (up to five calls per card) on every read.
 
-**Re-syncing is the only write to the index.** There is no "clear" verb: a sync
-rewrites the file from the CURRENT sources, so removing every source and syncing
-empties it. An index left behind by a removed source is not a second truth — the
-next sync is.
+**A REMOVED source takes its cards with it.** Deleting a source row prunes the
+index of every entry no REMAINING source's scope can reach
+(`pruneSourceIndexForRemovedSource`) — an entry only the deleted scope could see
+is a card backed by nothing, still offering a plugin and naming a row the drawer
+no longer lists. The prune tests SCOPE, not attribution: an entry a remaining
+(overlapping) source still matches is KEPT, because `via` is a display label a
+rename or a shared label can misstate — the next sync re-derives it. Removing
+the last source clears the index entirely (the state returns to `not-built`)
+rather than leaving a "ready, zero entries" file. Everything else still comes
+from the explicit Sync: that remains the only verb that ADDS or RE-DERIVES
+entries, and a page load never recomputes the index.
 
 ### 10. Credentials are SCOPED, not pooled
 
@@ -544,15 +558,26 @@ The sources drawer is the ONLY editor of `<ocrHome>/plugins/market.json`'s
   with another row (two rows for one scope scan it twice). The entries a renamed
   row claimed are re-labelled (`relabelSourceEntries`), skipped only when the old
   name was ambiguous — the next Sync re-derives `via` anyway.
-- **A save scans nothing.** Sync is the only verb that costs N+1 requests, and
-  the dialog says so — otherwise "I saved and the list is unchanged" reads as a
-  broken save.
+- **A save that changes what a scan READS scans once, in the background.**
+  Adding a source, renaming its scope, or replacing/clearing its token issues the
+  SAME Sync verb (never a second pipeline), so a just-added scope cannot sit
+  invisible behind a second, easily-missed click; the row's outcome and the
+  drawer's syncing state are exactly the manual Sync's. A label-only edit writes
+  the row and scans nothing — the index still describes fields that did not
+  change. Sync stays the only verb the OPERATOR must remember: page loads never
+  recompute the index.
 - **A stored verdict describes the field values the scan ran with.** After an
   edit replaces a token OR its scope, or a remove deletes the row, the
   backend drops that row's outcome from the index (`forgetSourceOutcome`) and
   does NOT re-stamp `builtAt`: painting "this new token works" from a scan
   of the old one is
-  the one reassurance an operator must not get for free.
+  the one reassurance an operator must not get for free. A REMOVE additionally
+  prunes the cards no remaining scope can reach (§9) — the row and the list
+  disappear together in the same answer, so the console never renders a card
+  whose source is already gone.
+- **The drawer's Remove answers with the pruned state.** `DELETE` returns the
+  remaining sources; the page reloads the merged market through `onChanged`, so
+  the removed source's cards leave the grid without a manual Sync.
 - **`/plugins/market/settings` does not write `sources`.** The list has three
   verbs of its own, where a malformed row is a `400`; a whole-list write through
   the settings route would let normalization drop a bad row silently behind a

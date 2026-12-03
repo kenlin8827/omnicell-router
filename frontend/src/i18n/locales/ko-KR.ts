@@ -3373,7 +3373,7 @@ export const koKR: TranslationDict = {
     downloadOk: '다운로드를 시작했습니다',
     reloadFail: '다시 불러오기 실패',
     colLoadedAt: '로드 시각',
-    empty: '설치된 플러그인이 없습니다 — .zip 패키지를 플러그인 디렉터리에 넣고 다시 불러오기를 누르세요',
+    empty: '설치된 플러그인이 없습니다 — "플러그인 마켓"에서 설치하거나, .zip 패키지를 플러그인 디렉터리에 넣고 다시 불러오기를 누르세요',
     searchPlaceholder: '이름 / 설명으로 필터링…',
     noMatch: '일치 없음',
     colName: '이름',
@@ -3544,8 +3544,8 @@ export const koKR: TranslationDict = {
     sourceEditFail: '소스를 업데이트할 수 없습니다',
     sourceAddTitle: '소스 추가',
     sourceEditTitle: '소스 편집',
-    sourceFormHint: '소스는 범위와 선택적 토큰입니다. 저장은 스캔하지 않습니다 — 목록을 다시 만들려면 소스를 스캔하세요.',
-    sourceTargetRenameHint: '범위는 행의 식별자이므로 편집할 수 없습니다 — 소스를 삭제하고 새 이름으로 다시 추가하세요.',
+    sourceFormHint: '소스는 범위와 선택적 토큰입니다. 소스를 추가하거나 범위/토큰을 바꾸면 한 번 스캔해 해당 저장소를 바로 표시합니다.',
+    sourceTargetRenameHint: '범위를 바꾸면 이 소스의 이름이 바뀝니다 — 라벨, 토큰, 추가 날짜는 유지되며 저장할 때 새 범위를 한 번 스캔합니다.',
     sourceRemoveConfirm: '소스 {target}을(를) 삭제할까요?',
     sourceRemoveConfirmDetail: '토큰은 행과 함께 삭제되며 다시 표시할 수 없습니다. 다시 사용하려면 소스를 다시 추가하고 새 토큰을 붙여넣으세요.',
     sourceTokenKeep: '비워 두면 현재 토큰을 유지합니다',
@@ -3558,6 +3558,7 @@ export const koKR: TranslationDict = {
     sourceSaving: '저장 중…',
     problem: {
       sample: '이 파일은 GitHub 저장소의 목록입니다:',
+      sourceOnly: '공식 레지스트리를 사용할 수 없습니다 — 아래 카드는 스캔한 소스에서 가져왔습니다.',
       'no-registry': {
         title: '플러그인 레지스트리가 없습니다',
         desc: '마켓은 레지스트리 파일에서 저장소 목록을 읽습니다. 아래 위치 중 하나에 만들거나 OCR_PLUGIN_REGISTRY 로 지정하세요.',

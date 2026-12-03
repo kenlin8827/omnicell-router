@@ -782,7 +782,7 @@ export function PluginsMarketPage(): React.ReactElement {
         </div>
       ) : null}
 
-      {problem ? (
+      {problem && (snapshot?.rows.length ?? 0) === 0 ? (
         // The registry-error card can be tall (tried paths + a sample), so it
         // scrolls in the SAME region the grid does — one scroll owner per page.
         <div style={CARD_SCROLL}>
@@ -827,6 +827,25 @@ export function PluginsMarketPage(): React.ReactElement {
         </div>
       ) : (
         <>
+          {/* A broken OFFICIAL registry does not silence the scanned half
+              (ADR-0037 §9): the cards below came from the operator's own
+              sources, so the problem is a note above them — not a replacement
+              for the whole page. */}
+          {problem ? (
+            <div
+              className="sub-card"
+              style={{ borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, transparent)', margin: '0 0 14px' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)' }}>
+                <TriangleAlert size={14} aria-hidden />
+                {t(`pluginMarket.problem.${problem.code}.title`)}
+              </div>
+              <p style={{ margin: '8px 0 0', ...SUBTLE }}>{t('pluginMarket.problem.sourceOnly')}</p>
+              <div style={{ marginTop: 4, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {problem.message}
+              </div>
+            </div>
+          ) : null}
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '0 0 14px', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
               <Search

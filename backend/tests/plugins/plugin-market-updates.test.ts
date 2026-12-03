@@ -213,6 +213,31 @@ describe('version monitor', () => {
     expect(body.problem?.code).toBe('empty-registry');
     expect(body.updates).toEqual([]);
   });
+
+  it('still finds an update from a scanned source while the official registry is empty', async () => {
+    // The scanned half is independent of the curated one (ADR-0037 §9): an
+    // empty/broken registry is a REPORTED problem, not a reason to stop
+    // comparing an install a source points at.
+    await install('1.0.0');
+    recordPluginSource(ID, { repo: REPO, method: 'release', version: '1.0.0', installedAt: '2026-12-01T00:00:00Z' });
+    fs.mkdirSync(pluginsRoot(), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRoot(), 'registry.json'), JSON.stringify({ plugins: [] }), 'utf8');
+    process.env.OCR_PLUGIN_REGISTRY = path.join(pluginsRoot(), 'registry.json');
+    const { writeSourceIndex } = await import('../../src/plugins/source-index.js');
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: REPO, id: ID, ok: true, via: 'acme' }],
+    });
+
+    const { checkPluginUpdates } = await import('../../src/plugins/market-updates.js');
+    const snapshot = await checkPluginUpdates({ refresh: true, fetchImpl: marketFetch('1.4.2') });
+    expect(snapshot.problem?.code).toBe('empty-registry');
+    expect(snapshot.updates).toHaveLength(1);
+    expect(snapshot.updates[0]).toMatchObject({ id: ID, installedVersion: '1.0.0', availableVersion: '1.4.2' });
+    expect(snapshot.unmonitored).toEqual([]);
+  });
 });
 
 describe('upgrade verbs', () => {

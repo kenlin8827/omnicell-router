@@ -3465,8 +3465,8 @@ export const enUS: TranslationDict = {
     sourceEditFail: 'Could not update the source',
     sourceAddTitle: 'Add a source',
     sourceEditTitle: 'Edit source',
-    sourceFormHint: 'A source is a scope plus an optional token, and a save scans nothing — scan the sources when the list should be rebuilt.',
-    sourceTargetRenameHint: 'Changing the scope renames this source — its label, token and add date are kept, and nothing is scanned until you scan the sources.',
+    sourceFormHint: 'A source is a scope plus an optional token; adding one — or changing its scope or token — scans it once so its repositories appear.',
+    sourceTargetRenameHint: 'Changing the scope renames this source — its label, token and add date are kept, and the new scope is scanned when you save.',
     sourceRemoveConfirm: 'Remove the source {target}?',
     sourceRemoveConfirmDetail: 'Its token is deleted with the row and can never be shown again. Add the source back to paste a new one.',
     sourceTokenKeep: 'Leave blank to keep the current token',
@@ -3507,6 +3507,7 @@ export const enUS: TranslationDict = {
     sourceSaving: 'Saving…',
     problem: {
       sample: 'The file is a list of GitHub repositories:',
+      sourceOnly: 'The official registry is unavailable — the cards below come from your scanned sources.',
       'no-registry': {
         title: 'No plugin registry',
         desc: 'The market reads its repository list from a registry file. Create one at any of the locations below (the first one wins), or point OCR_PLUGIN_REGISTRY at it.',
@@ -3556,7 +3557,7 @@ export const enUS: TranslationDict = {
     downloadOk: 'Download started',
     reloadFail: 'Reload failed',
     colLoadedAt: 'Loaded At',
-    empty: 'No plugins installed — drop a .zip package into the plugins directory and press Reload',
+    empty: 'No plugins installed — install from the Plugin market tab, or drop a .zip package into the plugins directory and press Reload',
     searchPlaceholder: 'Filter by name / description…',
     noMatch: 'No matches',
     colName: 'Name',

@@ -180,6 +180,28 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
     });
   };
 
+  const sync = async (): Promise<void> => {
+    setSyncing(true);
+    try {
+      const state = await opencodeApi.refreshPluginMarketSourceIndex();
+      setSourceIndex(state);
+      setOutcomes(state.sources ?? []);
+      toast.success(
+        t('pluginMarket.sourceSynced', { found: String(state.count ?? 0), scanned: String(state.scanned ?? 0) })
+      );
+      onChanged?.();
+    } catch (err) {
+      // A REFUSED run (every source unreadable) still names each source: paint
+      // those rows so the failure lands where it can be fixed, not only in a
+      // toast that scrolls away.
+      const body = err instanceof OcApiError ? (err.body as { sources?: PluginMarketSourceScanOutcome[] }) : undefined;
+      if (Array.isArray(body?.sources) && body.sources.length > 0) setOutcomes(body.sources);
+      toast.error(`${t('pluginMarket.sourceSyncFail')}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const saveForm = async (): Promise<void> => {
     if (!form) return;
     const scope = form.mode === 'add' ? form.target : form.nextTarget;
@@ -192,6 +214,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
     const key = form.mode === 'add' ? 'add' : form.target;
     const wasEdit = form.mode === 'edit';
     const renamed = wasEdit && scope.trim().toLowerCase() !== form.target.toLowerCase();
+    const credentialsChanged = wasEdit && Boolean(form.token.trim() || form.clearToken);
     setBusy(key);
     try {
       const res = wasEdit
@@ -221,6 +244,11 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
       setForm(null);
       onChanged?.();
       toast.success(t(wasEdit ? 'pluginMarket.sourceEditOk' : 'pluginMarket.sourceAdded'));
+      // A save that changes what a scan READS (a new source, a changed scope, a
+      // replaced or cleared token) leaves the index describing fields that no
+      // longer exist. Run the SAME Sync verb once, in the background, so the
+      // just-saved scope shows its repositories without a second click.
+      if (!wasEdit || renamed || credentialsChanged) void sync();
     } catch (err) {
       const prefix = t(wasEdit ? 'pluginMarket.sourceEditFail' : 'pluginMarket.sourceAddFail');
       toast.error(`${prefix}: ${err instanceof Error ? err.message : String(err)}`);
@@ -246,6 +274,12 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
       const res = await opencodeApi.removePluginMarketSource(row.target);
       setSources(res.sources ?? []);
       setOutcomes((prev) => prev.filter((entry) => entry.target.toLowerCase() !== row.target.toLowerCase()));
+      // The backend PRUNED the index with the row (§9), so the summary line must
+      // not keep describing the larger list the deleted scope used to justify —
+      // and removing the last source leaves no index at all.
+      const state = await opencodeApi.getPluginMarketSourceIndex().catch(() => null);
+      setSourceIndex(state);
+      if (state) setOutcomes(state.sources ?? []);
       onChanged?.();
       toast.success(t('pluginMarket.sourceRemoved'));
     } catch (err) {
@@ -255,31 +289,10 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
     }
   };
 
-  const sync = async (): Promise<void> => {
-    setSyncing(true);
-    try {
-      const state = await opencodeApi.refreshPluginMarketSourceIndex();
-      setSourceIndex(state);
-      setOutcomes(state.sources ?? []);
-      toast.success(
-        t('pluginMarket.sourceSynced', { found: String(state.count ?? 0), scanned: String(state.scanned ?? 0) })
-      );
-      onChanged?.();
-    } catch (err) {
-      // A REFUSED run (every source unreadable) still names each source: paint
-      // those rows so the failure lands where it can be fixed, not only in a
-      // toast that scrolls away.
-      const body = err instanceof OcApiError ? (err.body as { sources?: PluginMarketSourceScanOutcome[] }) : undefined;
-      if (Array.isArray(body?.sources) && body.sources.length > 0) setOutcomes(body.sources);
-      toast.error(`${t('pluginMarket.sourceSyncFail')}: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   /** One line for the whole scan: what it produced, when, and what it had to
    *  skip. Absent index = "not synced yet", never a fake zero. */
   const scanSummary = ((): string => {
+    if (syncing) return t('pluginMarket.sourceSyncing');
     if (sourceIndex?.state === 'ready') {
       const parts = [
         t('pluginMarket.sourceSyncSummary', {
@@ -418,7 +431,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                   type="button"
                   className="btn btn-sm"
                   onClick={() => openEdit(row)}
-                  disabled={busyRow || form !== null}
+                  disabled={busyRow || syncing || form !== null}
                   title={t('pluginMarket.sourceEdit')}
                   aria-label={t('pluginMarket.sourceEdit')}
                 >

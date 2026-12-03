@@ -3373,7 +3373,7 @@ export const jaJP: TranslationDict = {
     downloadOk: 'ダウンロードを開始しました',
     reloadFail: '再読み込みに失敗しました',
     colLoadedAt: '読込時刻',
-    empty: 'プラグインが未インストール — .zip をプラグインディレクトリに置き「再読み込み」を押してください',
+    empty: 'プラグインが未インストール — 「プラグインストア」からインストールするか、.zip をプラグインディレクトリに置き「再読み込み」を押してください',
     searchPlaceholder: '名前 / 説明でフィルター…',
     noMatch: '一致なし',
     colName: '名前',
@@ -3544,8 +3544,8 @@ export const jaJP: TranslationDict = {
     sourceEditFail: 'ソースを更新できませんでした',
     sourceAddTitle: 'ソースを追加',
     sourceEditTitle: 'ソースを編集',
-    sourceFormHint: 'ソースはスコープと任意のトークンです。保存してもスキャンは行いません — 一覧を再構築するにはソースをスキャンしてください。',
-    sourceTargetRenameHint: 'スコープは行の識別子なので編集できません — ソースを削除し、新しい名前で追加し直してください。',
+    sourceFormHint: 'ソースはスコープと任意のトークンです。追加したとき、またはスコープやトークンを変更したときに一度スキャンし、そのリポジトリを表示します。',
+    sourceTargetRenameHint: 'スコープを変えるとこのソースの名前が変わります — ラベル・トークン・追加日は保持され、保存時に新しいスコープを一度スキャンします。',
     sourceRemoveConfirm: 'ソース {target} を削除しますか？',
     sourceRemoveConfirmDetail: 'トークンは行と一緒に削除され、二度と表示できません。再利用するにはソースを再追加して新しいトークンを貼り付けてください。',
     sourceTokenKeep: '空欄のままにすると現在のトークンを保持します',
@@ -3558,6 +3558,7 @@ export const jaJP: TranslationDict = {
     sourceSaving: '保存中…',
     problem: {
       sample: 'このファイルは GitHub リポジトリの一覧です:',
+      sourceOnly: '公式レジストリは利用できません — 以下のカードはスキャン済みのソースから取得したものです。',
       'no-registry': {
         title: 'プラグインレジストリがありません',
         desc: 'マーケットはレジストリファイルからリポジトリ一覧を読みます。以下のいずれかの場所に作成するか、OCR_PLUGIN_REGISTRY で指定してください。',

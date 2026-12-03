@@ -3372,7 +3372,7 @@ export const esES: TranslationDict = {
     downloadOk: 'Descarga iniciada',
     reloadFail: 'Error al recargar',
     colLoadedAt: 'Cargado a las',
-    empty: 'No hay plugins instalados — coloque un paquete .zip en el directorio y pulse Recargar',
+    empty: 'No hay plugins instalados — instálalos desde la pestaña "Mercado de plugins", o coloca un paquete .zip en el directorio y pulsa Recargar',
     searchPlaceholder: 'Filtrar por nombre / descripción…',
     noMatch: 'Sin coincidencias',
     colName: 'Nombre',
@@ -3543,8 +3543,8 @@ export const esES: TranslationDict = {
     sourceEditFail: 'No se pudo actualizar la fuente',
     sourceAddTitle: 'Añadir una fuente',
     sourceEditTitle: 'Editar fuente',
-    sourceFormHint: 'Una fuente es un ámbito más un token opcional, y guardar no analiza nada: escanea las fuentes cuando haya que reconstruir la lista.',
-    sourceTargetRenameHint: 'El ámbito es la identidad de la fila y no se puede editar: elimina la fuente y vuelve a añadirla con el nuevo nombre.',
+    sourceFormHint: 'Una fuente es un ámbito más un token opcional; añadirla — o cambiar su ámbito o token — ejecuta un análisis para que aparezcan sus repositorios.',
+    sourceTargetRenameHint: 'Cambiar el ámbito renombra esta fuente: se conservan la etiqueta, el token y la fecha de alta, y el nuevo ámbito se analiza al guardar.',
     sourceRemoveConfirm: '¿Eliminar la fuente {target}?',
     sourceRemoveConfirmDetail: 'Su token se elimina con la fila y no se podrá volver a mostrar. Vuelve a añadir la fuente para pegar uno nuevo.',
     sourceTokenKeep: 'Déjalo vacío para mantener el token actual',
@@ -3557,6 +3557,7 @@ export const esES: TranslationDict = {
     sourceSaving: 'Guardando…',
     problem: {
       sample: 'El archivo es una lista de repositorios de GitHub:',
+      sourceOnly: 'El registro oficial no está disponible: las tarjetas siguientes provienen de tus fuentes analizadas.',
       'no-registry': {
         title: 'No hay registro de plugins',
         desc: 'El mercado lee su lista de repositorios de un archivo de registro. Crea uno en cualquiera de las ubicaciones siguientes (gana la primera), o apunta OCR_PLUGIN_REGISTRY a él.',

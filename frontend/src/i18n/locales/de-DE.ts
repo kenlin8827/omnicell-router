@@ -3375,7 +3375,7 @@ export const deDE: TranslationDict = {
     downloadOk: 'Download gestartet',
     reloadFail: 'Neu laden fehlgeschlagen',
     colLoadedAt: 'Geladen am',
-    empty: 'Keine Plugins installiert — .zip-Paket in das Plugin-Verzeichnis legen und „Neu laden“ drücken',
+    empty: 'Keine Plugins installiert — installiere aus dem Tab „Plugin-Markt“ oder lege ein .zip-Paket in das Plugin-Verzeichnis und drücke „Neu laden“',
     searchPlaceholder: 'Name / Beschreibung filtern…',
     noMatch: 'Keine Treffer',
     colName: 'Name',
@@ -3546,8 +3546,8 @@ export const deDE: TranslationDict = {
     sourceEditFail: 'Quelle konnte nicht aktualisiert werden',
     sourceAddTitle: 'Quelle hinzufügen',
     sourceEditTitle: 'Quelle bearbeiten',
-    sourceFormHint: 'Eine Quelle ist ein Bereich plus ein optionales Token, und Speichern scannt nichts — Quellen scannen, wenn die Liste neu aufgebaut werden soll.',
-    sourceTargetRenameHint: 'Der Bereich ist die Identität der Zeile und nicht änderbar — Quelle entfernen und unter dem neuen Namen erneut hinzufügen.',
+    sourceFormHint: 'Eine Quelle ist ein Bereich plus ein optionales Token; Hinzufügen — oder eine Änderung von Bereich oder Token — scannt einmal, damit ihre Repositories erscheinen.',
+    sourceTargetRenameHint: 'Ein geänderter Bereich benennt diese Quelle um — Label, Token und Hinzufügedatum bleiben erhalten, und beim Speichern wird der neue Bereich einmal gescannt.',
     sourceRemoveConfirm: 'Quelle {target} entfernen?',
     sourceRemoveConfirmDetail: 'Ihr Token wird mit der Zeile gelöscht und kann nie wieder angezeigt werden. Zum Weiternutzen die Quelle erneut hinzufügen und ein neues Token einfügen.',
     sourceTokenKeep: 'Leer lassen, um das aktuelle Token zu behalten',
@@ -3560,6 +3560,7 @@ export const deDE: TranslationDict = {
     sourceSaving: 'Speichern…',
     problem: {
       sample: 'Die Datei ist eine Liste von GitHub-Repositories:',
+      sourceOnly: 'Das offizielle Register ist nicht verfügbar — die Karten unten stammen aus Ihren gescannten Quellen.',
       'no-registry': {
         title: 'Kein Plugin-Register',
         desc: 'Der Markt liest seine Repository-Liste aus einer Registerdatei. Lege sie an einem der folgenden Orte an (der erste gewinnt) oder richte OCR_PLUGIN_REGISTRY darauf.',

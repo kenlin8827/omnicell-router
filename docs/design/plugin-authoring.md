@@ -303,12 +303,14 @@ What to know before using it:
 - **Sync replaces the previous index.** It is a snapshot of the current sources.
 - **A repository in both lists stays ONE card and reads as Official** — your
   deliberate entry wins, and a scan never relabels it.
-- **Saving a source scans nothing.** Add and Edit only change the list; the
-  header's Sync is the verb that costs the N+1 reads. Replacing a token drops
-  that row's old scan verdict, so it reads "not scanned yet" rather than
-  reporting the previous token's result.
+- **Adding a source, or changing its scope or token, scans once automatically.**
+  Add and Edit write the list, and a save that changes what a scan READS then
+  issues the header's Sync verb in the background, so the new scope's
+  repositories appear without a second click. A label-only save scans nothing.
+  Replacing a token drops that row's old scan verdict, so it reads "not scanned
+  yet" rather than reporting the previous token's result.
 - **The scope is editable.** Change it in the same Edit dialog; the row keeps its
-  label, token and add date, and nothing is scanned until you run Sync. The new
+  label, token and add date, and saving scans the new scope once. The new
   scope must be a valid `owner` / `owner/repo` / `owner/pattern*` and must not
   collide with another source.
 

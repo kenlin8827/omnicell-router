@@ -3833,6 +3833,8 @@ hiddenBadge: string;
     problem: {
       /** The copy-paste registry shape shown when none is found. */
       sample: string;
+      /** A broken OFFICIAL registry beside cards a source scan still produced. */
+      sourceOnly: string;
       'no-registry': { title: string; desc: string };
       'malformed-registry': { title: string; desc: string };
       'empty-registry': { title: string; desc: string };

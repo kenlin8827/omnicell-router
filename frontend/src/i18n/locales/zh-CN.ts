@@ -3354,7 +3354,7 @@ export const zhCN: TranslationDict = {
     downloadOk: '已开始下载',
     reloadFail: '重载失败',
     colLoadedAt: '载入时间',
-    empty: '尚未安装任何插件 — 将 .zip 包放入插件目录后点击“重载”',
+    empty: '尚未安装任何插件 — 可在「插件市场」中浏览安装，或将 .zip 包放入插件目录后点击“重载”',
     searchPlaceholder: '按名称 / 描述过滤…',
     noMatch: '没有匹配项',
     colName: '名称',
@@ -3525,8 +3525,8 @@ export const zhCN: TranslationDict = {
     sourceEditFail: '更新源失败',
     sourceAddTitle: '添加插件源',
     sourceEditTitle: '编辑插件源',
-    sourceFormHint: '一个源等于「去哪里找」加可选的令牌；保存不会触发扫描——需要重建列表时请扫描源。',
-    sourceTargetRenameHint: '改范围等于给这个源改名——标签、令牌与添加时间都会保留；在你扫描源之前不会扫描任何东西。',
+    sourceFormHint: '一个源等于「去哪里找」加可选的令牌；添加源、或改动范围/令牌后会自动扫描一次，让它下面的仓库直接出现。',
+    sourceTargetRenameHint: '改范围等于给这个源改名——标签、令牌与添加时间都会保留；保存后会对新范围扫描一次。',
     sourceRemoveConfirm: '确定删除源 {target}？',
     sourceRemoveConfirmDetail: '它的令牌会随该行一起删除，且无法再次显示。要重新使用请再次添加该源并粘贴新的令牌。',
     sourceTokenKeep: '留空表示保持当前令牌',
@@ -3539,6 +3539,7 @@ export const zhCN: TranslationDict = {
     sourceSaving: '保存中…',
     problem: {
       sample: '该文件是 GitHub 仓库的列表：',
+      sourceOnly: '官方注册表暂不可用——以下卡片来自已扫描的插件源。',
       'no-registry': {
         title: '没有插件注册表',
         desc: '插件市场从注册表文件读取仓库列表。请在下列任一位置创建（先找到者生效），或用 OCR_PLUGIN_REGISTRY 指向它。',

@@ -7,6 +7,7 @@ import { compiledSnapshotExe } from '../cli/paths.js';
 import { githubHeaders } from '../harness/common/github.js';
 import { DEFAULT_REGISTRY_SYNC_INTERVAL_MS, PLUGIN_REGISTRY_MAX_BYTES, REGISTRY_SYNC_RETRY_MS } from '../config/defaults.js';
 import {
+  filterSourceIndex,
   sourceEntriesOf,
   readSourceIndex,
   writeSourceIndex,
@@ -122,7 +123,9 @@ export interface RegistrySource {
   origin: 'env' | 'home' | 'repo';
 }
 
-/** Why the market could not be read at all. */
+/** Why the OFFICIAL half of the market could not be read. With scanned rows
+ *  present this is advisory and rides beside them; with none it is fatal
+ *  (ADR-0037 §9: the two halves are independent inputs). */
 export interface RegistryProblem {
   code: 'no-registry' | 'malformed-registry' | 'empty-registry' | 'egress-unavailable';
   message: string;
@@ -1038,6 +1041,27 @@ export function removeMarketSource(target: string): MarketSettings {
 }
 
 /**
+ * Drop the index entries a removed source ALONE justified (ADR-0037 §9).
+ *
+ * `forgetSourceOutcome` forgets the row's VERDICT and keeps its entries on
+ * purpose, because one repository can be visible to two overlapping sources —
+ * but an entry NO remaining source's scope can reach is a card backed by
+ * nothing: it would keep offering a plugin whose only source was deleted,
+ * attributed to a row the drawer no longer lists. Only those are dropped. An
+ * entry a remaining scope still matches is KEPT, which is why the prune tests
+ * SCOPE rather than attribution (`via`): a rename or a shared label cannot be
+ * trusted to say which source found an entry.
+ *
+ * Removing the LAST source clears the index instead of leaving a
+ * "ready, zero entries" one. `builtAt` is never re-stamped — no scan ran.
+ */
+export function pruneSourceIndexForRemovedSource(remaining: readonly MarketSource[]): void {
+  // Scope, not attribution: `via` is a display label a rename or a shared label
+  // can misstate, while a scope a source still holds is a fact about reach.
+  filterSourceIndex((entry) => remaining.some((row) => sourceMatches(row.target, entry.repo)));
+}
+
+/**
  * Edit ONE source IN PLACE (ADR-0037 §11), including its SCOPE.
  *
  * `target` identifies the row being edited and `nextTarget` is the scope it
@@ -1436,6 +1460,8 @@ export interface PluginMarketSnapshot {
   /** The leg this read (and any install that follows it) uses. */
   egress: MarketEgress;
   registry?: RegistrySource;
+  /** The OFFICIAL registry's read problem. Fatal only when `rows` is empty —
+   *  otherwise the cards came from a scan and the problem is stated above them. */
   problem?: RegistryProblem;
   rows: PluginMarketRow[];
   fetchedAt?: number;
@@ -2075,7 +2101,13 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
     };
   }
   const registry = readRegistry();
-  if ('problem' in registry) {
+  // THE SCANNED HALF IS INDEPENDENT OF THE OFFICIAL ONE (ADR-0037 §9): a
+  // missing, malformed or empty registry file must not erase cards a source
+  // scan produced — those cards were read from repositories that have nothing
+  // to do with the curated list. The problem stays REPORTED beside the grid;
+  // only an empty UNION leaves the page with nothing but the explanation.
+  const scannedEntries = sourceEntriesOf(readSourceIndex());
+  if ('problem' in registry && scannedEntries.length === 0) {
     return {
       egress: settings.egress,
       problem: registry.problem,
@@ -2090,11 +2122,13 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
   // A repository present in BOTH appears ONCE and reads as `official` — it is in
   // the curated list, which is the stronger fact. The scanned row still exists in
   // the index; it simply does not become a second card.
-  const officialEntries = registry.entries.map((entry) => ({ ...entry, origin: 'official' as const }));
+  const officialEntries =
+    'problem' in registry ? [] : registry.entries.map((entry) => ({ ...entry, origin: 'official' as const }));
   const officialKeys = new Set(
-    registry.entries.map((entry) => `${entry.repo}${entry.subdir ? `@${entry.subdir}` : ''}`)
+    'problem' in registry
+      ? []
+      : registry.entries.map((entry) => `${entry.repo}${entry.subdir ? `@${entry.subdir}` : ''}`)
   );
-  const scannedEntries = sourceEntriesOf(readSourceIndex());
   const mergedEntries: NormalizedRegistryEntry[] = [
     ...officialEntries,
     // ...and the ones ONLY a scan found.
@@ -2158,7 +2192,8 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
   }
   return {
     egress: settings.egress,
-    registry: registry.source,
+    ...('source' in registry ? { registry: registry.source } : {}),
+    ...('problem' in registry ? { problem: registry.problem } : {}),
     rows,
     fetchedAt: now,
     stale,

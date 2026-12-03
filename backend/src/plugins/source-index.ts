@@ -139,7 +139,9 @@ function readLegacyPrivateIndex(): SourceIndex | undefined {
   }
 }
 
-/** Replace the index wholesale — a scan is the only writer. */
+/** Replace the index wholesale — a scan is the only writer that BUILDS it;
+ *  the removal prune (`pruneSourceIndexForRemovedSource`) only drops entries in
+ *  place and never re-stamps `builtAt`. */
 export function writeSourceIndex(index: Omit<SourceIndex, 'builtAt'>): SourceIndex {
   const withStamp: SourceIndex = { ...index, builtAt: new Date().toISOString() };
   try {
@@ -151,6 +153,33 @@ export function writeSourceIndex(index: Omit<SourceIndex, 'builtAt'>): SourceInd
     // A write failure must not fail discovery: the rows are still returned.
   }
   return withStamp;
+}
+
+/**
+ * Drop the entries a predicate rejects, keeping everything else (ADR-0037 §9).
+ *
+ * The removal prune is the one caller today: a deleted source takes the cards
+ * no remaining scope can reach with it. `builtAt` is NOT re-stamped — no scan
+ * ran — and an index that loses every entry is removed entirely, so the state
+ * reads `not-built` instead of `ready` with a zero count. The retired
+ * `private-index.json` goes once its successor is rewritten, same rule as
+ * `writeSourceIndex`.
+ */
+export function filterSourceIndex(keep: (entry: SourceIndexEntry) => boolean): void {
+  const index = readSourceIndex();
+  if (!index?.entries?.length) return;
+  const kept = index.entries.filter(keep);
+  if (kept.length === index.entries.length) return;
+  if (kept.length === 0) {
+    clearSourceIndex();
+    return;
+  }
+  try {
+    safeWriteJson(sourceIndexPath(), { ...index, entries: kept });
+    fs.rmSync(legacyPrivateIndexPath(), { force: true });
+  } catch {
+    // best effort, same rule as every other index write.
+  }
 }
 
 /** Drop the index — an operator clearing their sources expects the list gone,
@@ -175,9 +204,11 @@ export function clearSourceIndex(): void {
  * is deliberately NOT re-stamped: no scan ran, and a fresh timestamp would be a
  * second lie.
  *
- * The ENTRIES stay: they are the repositories a scan actually saw, and a
- * source's removal/widening only stops FUTURE scans (ADR-0037 §9). Dropping them
- * here would also delete cards another overlapping source still justifies.
+ * The ENTRIES stay HERE: they are the repositories a scan actually saw, and a
+ * scope EDIT only stops future scans (ADR-0037 §9). Dropping them from this
+ * function would also delete cards another overlapping source still justifies.
+ * A REMOVE is different and is handled by `pruneSourceIndexForRemovedSource`
+ * in `market.ts`, which keeps every entry a remaining scope can still reach.
  */
 export function forgetSourceOutcome(target: string): void {
   const index = readSourceIndex();

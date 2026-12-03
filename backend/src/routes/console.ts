@@ -5695,12 +5695,18 @@ export function registerConsoleRoutes(
     app.delete(`${prefix}/plugins/market/sources`, async (req, reply) => {
       const target = (req.query as { target?: string }).target ?? '';
       if (!target.trim()) return reply.code(400).send({ status: 'error', error: 'query.target is required' });
-      const { removeMarketSource, describeMarketSources } = await import('../plugins/market.js');
+      const { removeMarketSource, describeMarketSources, pruneSourceIndexForRemovedSource } = await import(
+        '../plugins/market.js'
+      );
       const settings = removeMarketSource(target);
       // A removed row has no verdict to keep — and a later re-add must not
       // inherit the deleted credential's answer.
       const { forgetSourceOutcome } = await import('../plugins/source-index.js');
       forgetSourceOutcome(target);
+      // And no card should outlive it either: an entry only this row's scope
+      // could reach is backed by nothing once the row is gone. Remaining
+      // sources keep their own cards.
+      pruneSourceIndexForRemovedSource(settings.sources);
       return { status: 'ok', egress: settings.egress, sources: describeMarketSources(settings.sources) };
     });
 
