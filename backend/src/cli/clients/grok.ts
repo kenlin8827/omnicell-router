@@ -14,7 +14,8 @@ import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 
 /**
- * Hook target: Grok CLI (xAI). Grok reads `~/.grok/config.toml`; custom
+ * Hook target: Grok Build TUI (formerly the xAI Grok CLI). Grok reads
+ * `~/.grok/config.toml`; custom
  * endpoints are `[model.<name>]` tables pointing at a `model_provider` (a
  * `[model_providers.<id>]` block) or a direct `base_url`. We register ONE
  * managed provider (`ocr`) on the gateway's OpenAI Chat Completions endpoint
@@ -27,7 +28,7 @@ import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 export class GrokClientAdapter implements ClientAdapter {
   name = 'grok' as const;
   hookKind = 'config' as const;
-  displayName = 'Grok CLI';
+  displayName = 'Grok Build CLI';
 
   /** Provider table id this adapter owns inside `[model_providers]`. */
   private static readonly PROVIDER_ID = 'ocr';

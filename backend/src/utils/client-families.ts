@@ -39,7 +39,9 @@ const CLIENT_PATTERNS: [RegExp, string, string][] = [
   [/cline/i, 'cline', 'Cline'],
   [/roo-?code/i, 'roo-code', 'Roo Code'],
   [/kilo-?code/i, 'kilo-code', 'Kilo Code'],
-  [/cursor/i, 'cursor', 'Cursor'],
+  // Cursor was renamed Grok Build (2026-11-30); the family id stays `cursor`
+  // because it is the machine key historical sessions already carry.
+  [/cursor/i, 'cursor', 'Grok Build (Cursor)'],
   [/windsurf/i, 'windsurf', 'Windsurf'],
   // Chat frontends
   [/cherrystudio/i, 'cherry-studio', 'Cherry Studio'],

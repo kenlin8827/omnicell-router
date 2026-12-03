@@ -127,20 +127,20 @@ ocr restart             # Restart gateway daemon
 # Client integrations (one-command setup)
 ocr setup claude        # Hook Claude Code to route via OCR
 ocr setup codex         # Hook Codex / OpenAI CLI to route via OCR
-ocr setup cursor-proxy  # Hook Cursor via the OCR ingress proxy + the cursor-gateway plugin (install it from the console first)
+ocr setup cursor-proxy  # Hook Grok Build (formerly Cursor) via the OCR ingress proxy + the cursor-gateway plugin (install it from the console first)
 ocr setup dsh           # Hook DeepSeek Harness to route via OCR
 ocr setup opencode      # Hook OpenCode to route via OCR
 ocr setup pi            # Hook Pi coding agent to route via OCR
 ocr setup openclaw      # Hook OpenClaw to route via OCR
 ocr setup omp           # Hook OMP (oh-my-pi) to route via OCR
 ocr setup kimi          # Hook Kimi Code CLI to route via OCR
-ocr setup grok          # Hook Grok CLI to route via OCR
+ocr setup grok          # Hook Grok Build CLI to route via OCR
 ocr setup workbuddy     # Hook WorkBuddy (models.json custom models) to route via OCR
 ocr setup qoder-proxy   # Hook Qoder via the OCR ingress proxy + the qoder-gateway plugin (install it from the console first)
 
 # Launch through the OCR-managed launchers (after setup)
-ocr cursor              # Start the Cursor IDE with the proxy env applied
-ocr cursor-agent        # Run the cursor-agent CLI with the proxy env applied
+ocr cursor              # Start the Grok Build desktop app (formerly Cursor) with the proxy env applied
+ocr cursor-agent        # Run the Grok Build CLI (legacy `cursor-agent`) with the proxy env applied
 ocr qoder               # Start the Qoder desktop app with the proxy env applied
 ocr qoder-cli           # Run the Qoder CLI with the proxy env applied
 

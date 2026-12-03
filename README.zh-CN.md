@@ -117,20 +117,20 @@ ocr restart             # 重启后台网关
 # 一键挂载各大客户端代理
 ocr setup claude        # 将 Claude Code / Claude Desktop 接入 OCR
 ocr setup codex         # 将 Codex / OpenAI CLI 接入 OCR
-ocr setup cursor-proxy  # 通过 OCR 前置代理 + Cursor Gateway 插件接入 Cursor
+ocr setup cursor-proxy  # 通过 OCR 前置代理 + cursor-gateway 插件接入 Grok Build（原 Cursor）
 ocr setup dsh           # 将 DeepSeek Harness 接入 OCR
 ocr setup opencode      # 将 OpenCode 路由无缝接入 OCR
 ocr setup pi            # 将 Pi 接入 OCR
 ocr setup openclaw      # 将 OpenClaw 接入 OCR
 ocr setup omp           # 将 OMP (oh-my-pi) 接入 OCR
 ocr setup kimi          # 将 Kimi Code CLI 接入 OCR
-ocr setup grok          # 将 Grok CLI 接入 OCR
+ocr setup grok          # 将 Grok Build CLI 接入 OCR
 ocr setup workbuddy     # 将 WorkBuddy（models.json 自定义模型）接入 OCR
 ocr setup qoder-proxy   # 通过 OCR 前置代理 + qoder-gateway 插件接入 Qoder
 
 # 通过 OCR 托管的启动脚本运行（setup 之后）
-ocr cursor              # 以代理环境启动 Cursor IDE
-ocr cursor-agent        # 以代理环境运行 cursor-agent CLI
+ocr cursor              # 以代理环境启动 Grok Build 桌面版（原 Cursor）
+ocr cursor-agent        # 以代理环境运行 Grok Build CLI（旧名 cursor-agent）
 ocr qoder               # 以代理环境启动 Qoder 桌面版
 ocr qoder-cli           # 以代理环境运行 qodercli CLI
 

@@ -26,7 +26,8 @@ export const HOSTS: HostDef[] = [
   { id: 'pi', label: 'Pi' },
   { id: 'dsh', label: 'DeepSeek Harness' },
   { id: 'omp', label: 'OMP' },
-  { id: 'cursor', label: 'Cursor' },
+  // Id keeps the pre-rebrand spelling; the label follows the product rename.
+  { id: 'cursor', label: 'Grok Build (Cursor)' },
   { id: 'gemini-cli', label: 'Gemini CLI' },
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'factory', label: 'Factory Droid' },
@@ -35,6 +36,6 @@ export const HOSTS: HostDef[] = [
   { id: 'amp', label: 'Amp' },
   { id: 'windsurf', label: 'Windsurf' },
   { id: 'zed', label: 'Zed' },
-  { id: 'grok', label: 'Grok' },
+  { id: 'grok', label: 'Grok Build CLI' },
   { id: 'openclaw', label: 'OpenClaw' },
 ];

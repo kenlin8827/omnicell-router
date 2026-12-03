@@ -1074,7 +1074,7 @@ export const ApiKeysPage: React.FC = () => {
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
             {(
               [
-                ['cursor', 'Cursor / IDE'],
+                ['cursor', 'Grok Build (Cursor) / IDE'],
                 ['python', 'Python · OpenAI'],
                 ['curl', 'cURL · OpenAI'],
                 ['claude', 'Claude Code'],
