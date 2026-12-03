@@ -27,11 +27,35 @@ import {
  *
  * ISOLATION: the cases below create and destroy the real directory names under
  * a private temp HOME, never the suite-wide sandbox root — two files running in
- * parallel would otherwise fight over `<ocrHome>/ingress-proxy`.
+ * parallel would otherwise fight over `<ocrHome>/ingress-proxy`. The
+ * machine-wide root these cases reach through `getSharedDataRootDir()` is the
+ * OPERATOR's trust anchor on a dev machine, so it must be the per-file sandbox
+ * copy: the isolated runner pins `OCR_SHARED_DATA_ROOT` (and `sandbox-home.ts`
+ * pins it for a directly-run file). Never delete or re-mint a CA outside that
+ * pin — the next gateway boot would mint a fresh one and every imported root
+ * would silently stop matching.
  */
 
 const SHARED = getSharedDataRootDir();
 const CA_FILES = ['ca.pem', 'ca-key.pem', 'leaf-key.pem'] as const;
+
+// Hard stop before any rmSync below: these cases delete and re-mint CAs in
+// SHARED, so refuse to run unless that path is the pinned sandbox copy. A
+// missing pin means the path is the operator's live trust anchor; deleting it
+// makes the next boot mint a fresh CA and silently invalidates every imported
+// root. Failing loudly here is the only safe answer — skip logic would hide
+// the misconfiguration.
+{
+  const pinned = process.env.OCR_SHARED_DATA_ROOT?.trim();
+  const rel = pinned ? path.relative(path.resolve(pinned), path.resolve(SHARED)) : 'unpinned';
+  if (!pinned || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(
+      `refusing to run: shared data root resolved to ${SHARED}, which is not inside the ` +
+        `OCR_SHARED_DATA_ROOT sandbox (${pinned ?? 'unset'}). Run this file through ` +
+        `scripts/test-isolated.ts or with the env var pinned to a throwaway directory.`,
+    );
+  }
+}
 
 function writeFakeCa(dir: string, marker: string): void {
   fs.mkdirSync(dir, { recursive: true });

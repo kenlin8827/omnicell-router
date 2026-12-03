@@ -29,6 +29,13 @@ export function getOcrHomeDir(): string {
  * `getOcrHomeDir()`.
  */
 export function getSharedDataRootDir(): string {
+  // OCR_SHARED_DATA_ROOT override: the sandbox substrate for suites that
+  // exercise the machine-wide root directly (CA adoption, data-dir migration).
+  // Without it such a suite deletes the operator's live trust anchor instead
+  // of a throwaway copy. Same override class as OCR_HOME / OCR_CA_DIR; unset
+  // in every real run. Empty/whitespace = unset.
+  const override = process.env.OCR_SHARED_DATA_ROOT?.trim();
+  if (override) return path.resolve(override);
   if (process.platform === 'win32') {
     const local = process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local');
     return path.join(local, 'omnicell-router');

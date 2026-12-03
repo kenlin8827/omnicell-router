@@ -15,6 +15,15 @@ fs.mkdirSync(path.join(home, 'envs', 'default'), { recursive: true });
 process.env.OCR_HOME = home;
 process.env.OCR_ENV = 'default';
 
+// The machine-wide data root (the MITM CA's home) is independent of OCR_HOME
+// on purpose, so a directly-run file would still mint/delete the operator's
+// trust anchor. Pin a private root too unless the isolated runner already did.
+if (!process.env.OCR_SHARED_DATA_ROOT?.trim()) {
+  const shared = path.join(home, 'shared');
+  fs.mkdirSync(shared, { recursive: true });
+  process.env.OCR_SHARED_DATA_ROOT = shared;
+}
+
 // The sandbox is the test's OWN artifact, so it must not outlive the process.
 // Under the isolated runner TEMP already points inside the per-file sandbox
 // (deleted on green), so this is belt-and-braces — but a directly-run file
