@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventRing, nextRingEventId, PROXY_ACCESS_RING_CAPACITY } from '../utils/event-ring.js';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES, DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS } from '../config/defaults.js';
 import { sanitizePlainHeadersForCapture } from '../observability/http-exchange.js';
+import { PROXY_BODY_REF_RE, PROXY_DAY_FILE_RE } from './traffic-files.js';
 
 /**
  * Ingress-proxy access log — the fourth observation ledger. Records EVERY
@@ -18,7 +20,11 @@ import { sanitizePlainHeadersForCapture } from '../observability/http-exchange.j
  * The ring is the hot view; events are ALSO persisted as daily JSONL files
  * under `<ocrHome>/ingress-proxy/access-log/` (`access-log-YYYYMMDD.jsonl`)
  * and reloaded into the ring on startup, so the console keeps history across
- * restarts. Auto-cleanup deletes files older than
+ * restarts. Persistence is BATCHED off the request path: rows queue in
+ * memory and land as one append per day file (100 ms tick, bounded queue),
+ * body decoding uses the async zlib threadpool, and spilled bodies stream to
+ * a raw file instead of blocking the event loop per chunk. Auto-cleanup
+ * deletes files older than
  * `ingressProxy.accessLog.persistDays` at startup and then daily.
  * Bodies are bounded per side by `ingressProxy.accessLog.bodyBytes` (absent =
  * the finite default `DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES`, 0 = headers only):
@@ -95,6 +101,27 @@ interface AccessLogSettings {
  */
 const MAX_INFLATE_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Persistence batching: day-file lines are queued and written in one append
+ * per batch instead of an open/write/close per exchange. The queue is bounded
+ * — a burst that outruns the timer forces an immediate flush rather than
+ * growing the heap, so the loss window stays at one timer tick.
+ */
+const PERSIST_FLUSH_DELAY_MS = 100;
+const PERSIST_MAX_QUEUED_LINES = 512;
+/**
+ * Spill-stream queue bound. Node's WriteStream buffers whatever is written
+ * while the disk drains; ignoring that would turn a fast download into an
+ * unbounded heap again. Past this ceiling the capture stops and the row is
+ * flagged truncated instead.
+ */
+const MAX_SPILL_PENDING_BYTES = 32 * 1024 * 1024;
+
+const gunzipAsync = promisify(zlib.gunzip);
+const brotliDecompressAsync = promisify(zlib.brotliDecompress);
+const inflateAsync = promisify(zlib.inflate);
+const inflateRawAsync = promisify(zlib.inflateRaw);
+
 let settingsReader: (() => AccessLogSettings | undefined) | undefined;
 
 /** Wired once by ingress-proxy/index.ts; reads the live config ref per event. */
@@ -128,6 +155,8 @@ export function clearProxyAccessLog(): void {
   // Operator "clear" means wipe: drop the ring, day files AND body files.
   const stale = listProxyAccessEvents();
   ring.clear();
+  // Unflushed rows belong to the files being wiped — never resurrect them.
+  discardQueuedPersistLines();
   try {
     for (const f of persistedFiles(persistDir)) fs.unlinkSync(f);
     if (persistDir) fs.rmSync(path.join(persistDir, 'bodies'), { recursive: true, force: true });
@@ -135,69 +164,6 @@ export function clearProxyAccessLog(): void {
     // Best effort — the ring is already clear.
   }
   removeBodyFiles(stale.flatMap((e) => [e.reqBodyFile, e.resBodyFile]));
-}
-
-/**
- * Delete EXACTLY these PERSISTED events: their day-JSONL lines and body
- * sidecars. The ring is deliberately untouched — history is a SCOPE over the
- * files, so a history delete must not punch holes in the live view (ADR-0017
- * §5: the same row can still exist in the other scope until it ages out).
- *
- * The console sends the ids it is displaying instead of a predicate, so the
- * filter logic stays in ONE place (the frontend) — a predicate copy here would
- * be a drift twin that silently deletes more than the operator sees. The
- * read-filter-write runs in one synchronous block: `persistEvent` appends
- * synchronously too, so no concurrent append can be lost inside the rewrite.
- *
- * Body sidecars are collected from the day lines being dropped: a history
- * delete addresses rows the 300-slot ring no longer holds, and their
- * `<day>/<id>-<side>.bin` files would otherwise be orphaned (the row is gone
- * from the console while the bytes stay on disk forever).
- */
-export function deletePersistedProxyEvents(ids: string[]): number {
-  const drop = new Set(ids);
-  if (drop.size === 0) return 0;
-  const dropped = new Set<string>();
-  const bodyRefs = new Set<string>();
-  if (persistDir) {
-    for (const f of persistedFiles(persistDir)) {
-      let text: string;
-      try {
-        text = fs.readFileSync(f, 'utf8');
-      } catch {
-        continue;
-      }
-      const kept: string[] = [];
-      let touched = false;
-      for (const line of text.split(/\r?\n/)) {
-        if (!line) continue;
-        let ev: ProxyAccessEvent | undefined;
-        try {
-          ev = JSON.parse(line) as ProxyAccessEvent;
-        } catch {
-          kept.push(line); // a torn line is not ours to judge
-          continue;
-        }
-        if (typeof ev.id === 'string' && drop.has(ev.id)) {
-          touched = true;
-          dropped.add(ev.id);
-          if (ev.reqBodyFile) bodyRefs.add(ev.reqBodyFile);
-          if (ev.resBodyFile) bodyRefs.add(ev.resBodyFile);
-          continue;
-        }
-        kept.push(line);
-      }
-      if (!touched) continue;
-      try {
-        if (kept.length === 0) fs.unlinkSync(f);
-        else fs.writeFileSync(f, kept.join('\n') + '\n');
-      } catch {
-        // Best effort: the file stays, the operator can retry the delete.
-      }
-    }
-  }
-  removeBodyFiles([...bodyRefs]);
-  return dropped.size;
 }
 
 /**
@@ -227,6 +193,11 @@ export function setProxyAccessLogPersistDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
 }
 
+/** The live persist root — the history-delete worker receives it via workerData. */
+export function proxyAccessLogPersistDir(): string | null {
+  return persistDir;
+}
+
 // ── raw binary body files ───────────────────────────────────────────────────
 // Binary bodies do NOT go inline as hex text: they are written as raw files
 // under `<dir>/bodies/<day>/<event>-<side>.bin` and referenced from the
@@ -241,14 +212,12 @@ function bodyFileTarget(id: string, ts: number, side: 'req' | 'res'): { path: st
   return { path: path.join(persistDir!, 'bodies', day, name), ref: `${day}/${name}` };
 }
 
-function writeBodyFile(id: string, ts: number, side: 'req' | 'res', buf: Buffer): string {
+async function writeBodyFile(id: string, ts: number, side: 'req' | 'res', buf: Buffer): Promise<string> {
   const target = bodyFileTarget(id, ts, side);
   fs.mkdirSync(path.dirname(target.path), { recursive: true });
-  fs.writeFileSync(target.path, buf);
+  await fs.promises.writeFile(target.path, buf);
   return target.ref;
 }
-
-const BODY_REF_RE = /^(\d{8})\/(pa-[a-z0-9-]+-(?:req|res))\.bin$/;
 
 /**
  * Absolute path of a persisted body, validated against the ref grammar (a
@@ -257,7 +226,7 @@ const BODY_REF_RE = /^(\d{8})\/(pa-[a-z0-9-]+-(?:req|res))\.bin$/;
  */
 export function proxyAccessBodyPath(ref: string): string | null {
   if (!persistDir) return null;
-  const m = BODY_REF_RE.exec(ref);
+  const m = PROXY_BODY_REF_RE.exec(ref);
   if (!m) return null;
   return path.join(persistDir, 'bodies', m[1], `${m[2]}.bin`);
 }
@@ -276,7 +245,7 @@ export function readProxyAccessBodyFile(ref: string): Buffer | null {
 function removeBodyFiles(refs: (string | undefined)[]): void {
   for (const ref of refs) {
     if (!ref) continue;
-    const m = BODY_REF_RE.exec(ref);
+    const m = PROXY_BODY_REF_RE.exec(ref);
     if (!m) continue;
     try {
       fs.unlinkSync(path.join(persistDir!, 'bodies', m[1], `${m[2]}.bin`));
@@ -294,7 +263,7 @@ function persistedFiles(dir: string | null): string[] {
   try {
     return fs
       .readdirSync(dir)
-      .filter((f) => /^access-log-\d{8}\.jsonl$/.test(f))
+      .filter((f) => PROXY_DAY_FILE_RE.test(f))
       .map((f) => path.join(dir, f))
       .sort();
   } catch {
@@ -348,7 +317,8 @@ function readDayLines(file: string): ProxyAccessEvent[] {
  * Retention is thousands of rows at most, so a full materialization per
  * request is cheap; bodies never leave the files here.
  */
-export function readProxyAccessHistory(opts: ProxyAccessHistoryOptions = {}): ProxyAccessEvent[] {
+export async function readProxyAccessHistory(opts: ProxyAccessHistoryOptions = {}): Promise<ProxyAccessEvent[]> {
+  await flushPersistedLines();
   const out: ProxyAccessEvent[] = [];
   for (const file of persistedFiles(persistDir).reverse()) { // newest day first
     for (const ev of readDayLines(file)) {
@@ -358,41 +328,128 @@ export function readProxyAccessHistory(opts: ProxyAccessHistoryOptions = {}): Pr
   return out;
 }
 
+interface QueuedLine {
+  file: string;
+  line: string;
+}
+
+let persistQueue: QueuedLine[] = [];
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+/** FIFO chain: batches complete in enqueue order (an append issued later must
+ *  never land before one issued earlier — the day file is an audit trail). */
+let persistChain: Promise<void> = Promise.resolve();
+
+function schedulePersistFlush(): void {
+  if (persistTimer !== undefined) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = undefined;
+    void flushPersistedLines();
+  }, PERSIST_FLUSH_DELAY_MS);
+  persistTimer.unref?.();
+}
+
+function groupByFile(batch: QueuedLine[]): Map<string, string[]> {
+  const groups = new Map<string, string[]>();
+  for (const { file, line } of batch) {
+    const lines = groups.get(file);
+    if (lines) lines.push(line);
+    else groups.set(file, [line]);
+  }
+  return groups;
+}
+
+/**
+ * Write every queued row, grouped into ONE append per day file, in call
+ * order. Resolves once the batch reached disk; failures are swallowed —
+ * observability never breaks the proxy path.
+ */
+function flushPersistedLines(): Promise<void> {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer);
+    persistTimer = undefined;
+  }
+  if (persistQueue.length > 0) {
+    const batch = persistQueue;
+    persistQueue = [];
+    for (const [file, lines] of groupByFile(batch)) {
+      const data = lines.join('');
+      persistChain = persistChain
+        .then(() => fs.promises.appendFile(file, data, 'utf8'))
+        .catch(() => {});
+    }
+  }
+  return persistChain;
+}
+
+/** Test seam: resolves when every queued row has reached the disk. */
+export function flushProxyAccessLogPersistence(): Promise<void> {
+  return flushPersistedLines();
+}
+
+/**
+ * Last-chance flush for the process 'exit' handler (Node allows only sync
+ * code there). A batch already handed to the async chain cannot be awaited
+ * here — the honest loss bound at exit is one in-flight batch.
+ */
+export function flushProxyAccessLogPersistenceSync(): void {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer);
+    persistTimer = undefined;
+  }
+  if (persistQueue.length === 0) return;
+  const batch = persistQueue;
+  persistQueue = [];
+  for (const [file, lines] of groupByFile(batch)) {
+    try {
+      fs.appendFileSync(file, lines.join(''));
+    } catch {
+      // Best effort at exit.
+    }
+  }
+}
+
+function discardQueuedPersistLines(): void {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer);
+    persistTimer = undefined;
+  }
+  persistQueue = [];
+}
+
 function persistEvent(ev: ProxyAccessEvent): void {
   if (!persistDir || !settings().persist) return;
+  let line: string;
   try {
-    fs.appendFileSync(dayFile(persistDir, ev.ts), JSON.stringify(ev) + '\n');
+    line = JSON.stringify(ev) + '\n';
   } catch {
-    // Disk trouble must never take the proxy path down.
+    return;
   }
+  persistQueue.push({ file: dayFile(persistDir, ev.ts), line });
+  if (persistQueue.length >= PERSIST_MAX_QUEUED_LINES) void flushPersistedLines();
+  else schedulePersistFlush();
 }
 
 /**
  * Reload persisted events into the ring and start the daily cleanup that
- * deletes day files older than `persistDays`. Files replay OLDEST-first in
- * chronological line order: EventRing.append trims the EARLIEST-appended
- * rows when over capacity, so chronological replay leaves the most recent
- * events resident (reversing the order would keep the stalest history and
- * evict the newest).
+ * deletes day files older than `persistDays`. Only the NEWEST
+ * PROXY_ACCESS_RING_CAPACITY rows are parsed: the ring cannot hold more, so
+ * scanning the whole retention window (7 days by default) at boot would pay
+ * for history it immediately evicts. Windows replay OLDEST-first in
+ * chronological line order (newer days are read backwards from the last
+ * line), since EventRing.append trims the EARLIEST-appended rows.
  */
 export function initProxyAccessLogPersistence(): void {
   if (!persistDir) return;
-  for (const f of persistedFiles(persistDir)) {
-    try {
-      const lines = fs.readFileSync(f, 'utf8').split('\n');
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line) continue;
-        try {
-          ring.append(JSON.parse(line) as ProxyAccessEvent);
-        } catch {
-          // A torn last line (crash mid-append) — skip it.
-        }
-      }
-    } catch {
-      // Unreadable file — skip.
-    }
+  const windows: ProxyAccessEvent[][] = [];
+  let need = PROXY_ACCESS_RING_CAPACITY;
+  for (const f of persistedFiles(persistDir).reverse()) { // newest day first
+    if (need <= 0) break;
+    const events = readDayLines(f); // newest first, torn tail skipped
+    const take = events.slice(0, need);
+    need -= take.length;
+    windows.unshift(take.reverse()); // back to chronological order
   }
+  for (const ev of windows.flat()) ring.append(ev);
   const cleanup = (): void => {
     const cutoff = Date.now() - settings().persistDays * 86_400_000;
     for (const f of persistedFiles(persistDir)) {
@@ -527,19 +584,21 @@ interface DecodedBody {
  * becomes a hex dump capped only when a bodyBytes cap is configured; text is
  * decoded with the declared charset when Node supports it (utf-8 fallback).
  */
-function decodeCaptureBody(parts: Buffer[], cap: number, encoding: string | undefined, contentType: string | undefined, truncated: boolean): DecodedBody {
+async function decodeCaptureBody(parts: Buffer[], cap: number, encoding: string | undefined, contentType: string | undefined, truncated: boolean): Promise<DecodedBody> {
   if (parts.length === 0) return { text: undefined };
   let buf = Buffer.concat(parts);
   try {
     if (!truncated && buf.length > 0) {
+      // Async zlib runs on the libuv threadpool: inflating a compressed body
+      // must never block the event loop that is also forwarding the proxy.
       const inflate = { maxOutputLength: MAX_INFLATE_BYTES };
-      if (encoding === 'gzip' || encoding === 'x-gzip') buf = zlib.gunzipSync(buf, inflate);
-      else if (encoding === 'br') buf = zlib.brotliDecompressSync(buf, inflate);
+      if (encoding === 'gzip' || encoding === 'x-gzip') buf = await gunzipAsync(buf, inflate);
+      else if (encoding === 'br') buf = await brotliDecompressAsync(buf, inflate);
       else if (encoding === 'deflate') {
         try {
-          buf = zlib.inflateSync(buf, inflate);
+          buf = await inflateAsync(buf, inflate);
         } catch {
-          buf = zlib.inflateRawSync(buf, inflate);
+          buf = await inflateRawAsync(buf, inflate);
         }
       }
     }
@@ -587,9 +646,10 @@ class BodyCapture {
   private buffered = 0;
   private total = 0;
   private spilled = false;
-  private spillFd: number | undefined;
+  private spillStream: fs.WriteStream | undefined;
   private spillRef: string | undefined;
   private spillMime: string | undefined;
+  private spillClosed: Promise<void> = Promise.resolve();
   private truncated = false;
 
   constructor(
@@ -605,11 +665,20 @@ class BodyCapture {
     this.total += chunk.length;
     if (this.cap === 0) return; // headers-only capture
     if (this.spilled) {
-      if (this.spillFd === undefined) {
+      const stream = this.spillStream;
+      if (!stream || stream.destroyed) {
         this.truncated = true; // the spill died mid-body — the tail is gone
         return;
       }
-      this.writeSpill(chunk);
+      if (stream.writableLength + chunk.length > MAX_SPILL_PENDING_BYTES) {
+        // Upstream outran the disk: stop capturing rather than queue the
+        // whole body in the heap (the same bound the inline cap promises).
+        this.truncated = true;
+        this.spillStream = undefined;
+        stream.destroy();
+        return;
+      }
+      stream.write(chunk);
       return;
     }
     if (this.buffered + chunk.length <= this.cap) {
@@ -618,7 +687,7 @@ class BodyCapture {
       return;
     }
     if (this.openSpill()) {
-      this.writeSpill(chunk);
+      this.spillStream!.write(chunk);
       return;
     }
     // No disk sink: keep what fits the cap, drop the tail, flag the row.
@@ -630,18 +699,20 @@ class BodyCapture {
     this.truncated = true;
   }
 
-  /** Decode this side: inline text/hex, or a raw body-file ref. */
-  finish(encoding: string | undefined, contentType: string | undefined): CapturedSide {
+  /** Decode this side: inline text/hex, or a raw body-file ref. Resolves once
+   *  a spilled/raw body file is fully on disk, so the JSONL row that
+   *  references it can never point at a half-written file. */
+  async finish(encoding: string | undefined, contentType: string | undefined): Promise<CapturedSide> {
     if (this.spilled) {
-      this.closeSpill();
+      await this.endSpill();
       return { fileRef: this.spillRef, fileMime: this.spillMime, truncated: this.truncated };
     }
-    const body = decodeCaptureBody(this.parts, this.cap, encoding, contentType, this.truncated);
+    const body = await decodeCaptureBody(this.parts, this.cap, encoding, contentType, this.truncated);
     if (body.hex && body.bytes) {
       // Binary content: a persisted body lands as a raw file, never inline.
       if (this.spill && persistDir) {
         try {
-          const ref = writeBodyFile(this.spill.id, this.spill.ts, this.spill.side, body.bytes);
+          const ref = await writeBodyFile(this.spill.id, this.spill.ts, this.spill.side, body.bytes);
           return { fileRef: ref, fileMime: body.mime, truncated: this.truncated };
         } catch {
           // Fall through to the inline hex dump.
@@ -652,17 +723,23 @@ class BodyCapture {
     return { text: body.text, truncated: this.truncated };
   }
 
-  /** Open the spill file and flush the buffered prefix into it. */
+  /** Open the spill file and hand the buffered prefix to its stream. */
   private openSpill(): boolean {
     if (!this.spill || !persistDir) return false;
     try {
       const target = bodyFileTarget(this.spill.id, this.spill.ts, this.spill.side);
       fs.mkdirSync(path.dirname(target.path), { recursive: true });
-      this.spillFd = fs.openSync(target.path, 'w');
+      const stream = fs.createWriteStream(target.path);
+      stream.on('error', () => {
+        // Disk trouble must never break the proxy path — stop capturing.
+        this.truncated = true;
+      });
+      this.spillClosed = new Promise<void>((resolve) => stream.once('close', resolve));
+      this.spillStream = stream;
       this.spillRef = target.ref;
       if (this.buffered > 0) {
         const prefix = Buffer.concat(this.parts);
-        fs.writeSync(this.spillFd, prefix);
+        stream.write(prefix);
         this.spillMime = sniffMime(prefix);
       }
       this.parts = [];
@@ -670,34 +747,35 @@ class BodyCapture {
       this.spilled = true;
       return true;
     } catch {
-      this.closeSpill();
+      this.spillStream = undefined;
       return false;
     }
   }
 
-  private writeSpill(chunk: Buffer): void {
+  /** End the spill stream and resolve once its fd is closed. */
+  private endSpill(): Promise<void> {
+    const stream = this.spillStream;
+    if (!stream) return this.spillClosed;
+    this.spillStream = undefined;
     try {
-      fs.writeSync(this.spillFd!, chunk);
+      stream.end();
     } catch {
-      // Disk trouble must never break the proxy path — stop spilling.
-      this.closeSpill();
       this.truncated = true;
+      stream.destroy();
     }
-  }
-
-  private closeSpill(): void {
-    if (this.spillFd === undefined) return;
-    try {
-      fs.closeSync(this.spillFd);
-    } catch {}
-    this.spillFd = undefined;
+    return this.spillClosed;
   }
 }
 
 export interface AccessTap {
   onReqChunk(chunk: Buffer): void;
   onResChunk(chunk: Buffer): void;
-  finish(status: number | undefined, responseHeaders: http.IncomingHttpHeaders | undefined, note?: string): void;
+  /** Lands the ledger row. The built-in tap returns a promise that resolves
+   *  once the row is in the ring (and, when a body spilled or persisted, once
+   *  its file is fully written); it never rejects. Plugin taps may keep a
+   *  synchronous `void` implementation — callers that only forward ignore the
+   *  value either way. */
+  finish(status: number | undefined, responseHeaders: http.IncomingHttpHeaders | undefined, note?: string): void | Promise<void>;
 }
 
 /** Create a tap for one decrypted exchange. Returns undefined when disabled. */
@@ -728,49 +806,74 @@ export function createAccessTap(args: {
     onResChunk(chunk: Buffer): void {
       resCap.push(chunk);
     },
-    finish(status, responseHeaders, note): void {
-      const reqSide = reqCap.finish(
-        headerValue(args.requestHeaders, 'content-encoding'),
-        headerValue(args.requestHeaders, 'content-type')
-      );
-      const resSide = resCap.finish(
-        headerValue(responseHeaders, 'content-encoding'),
-        headerValue(responseHeaders, 'content-type')
-      );
-      const ev: ProxyAccessEvent = {
-        id,
-        ts: started,
-        kind: 'http',
-        wire: args.wire,
-        host: args.host,
-        port: args.port,
-        method: args.method,
-        path: args.path,
-        status,
-        durationMs: Date.now() - started,
-        reqBytes: reqCap.byteCount,
-        respBytes: resCap.byteCount,
-        requestHeaders: sanitizePlainHeadersForCapture(args.requestHeaders),
-        responseHeaders: sanitizePlainHeadersForCapture(responseHeaders as Record<string, string | string[] | undefined>),
-        truncated: reqSide.truncated || resSide.truncated,
-        note,
-      };
-      for (const [side, fileKey, mimeKey, textKey, formatKey] of [
-        [reqSide, 'reqBodyFile', 'reqBodyMime', 'requestBody', 'reqBodyFormat'],
-        [resSide, 'resBodyFile', 'resBodyMime', 'responseBody', 'resBodyFormat'],
-      ] as const) {
-        if (side.fileRef !== undefined) {
-          ev[fileKey] = side.fileRef;
-          if (side.fileMime !== undefined) ev[mimeKey] = side.fileMime;
-        } else if (side.hex && side.bytes) {
-          // Not persisting — keep the hex dump inline in the ring.
-          ev[textKey] = toHexDump(side.bytes);
-          ev[formatKey] = 'hex';
-        } else if (side.text !== undefined) {
-          ev[textKey] = side.text;
+    async finish(status, responseHeaders, note): Promise<void> {
+      try {
+        const [reqSide, resSide] = await Promise.all([
+          reqCap.finish(
+            headerValue(args.requestHeaders, 'content-encoding'),
+            headerValue(args.requestHeaders, 'content-type')
+          ),
+          resCap.finish(
+            headerValue(responseHeaders, 'content-encoding'),
+            headerValue(responseHeaders, 'content-type')
+          ),
+        ]);
+        const ev: ProxyAccessEvent = {
+          id,
+          ts: started,
+          kind: 'http',
+          wire: args.wire,
+          host: args.host,
+          port: args.port,
+          method: args.method,
+          path: args.path,
+          status,
+          durationMs: Date.now() - started,
+          reqBytes: reqCap.byteCount,
+          respBytes: resCap.byteCount,
+          requestHeaders: sanitizePlainHeadersForCapture(args.requestHeaders),
+          responseHeaders: sanitizePlainHeadersForCapture(responseHeaders as Record<string, string | string[] | undefined>),
+          truncated: reqSide.truncated || resSide.truncated,
+          note,
+        };
+        for (const [side, fileKey, mimeKey, textKey, formatKey] of [
+          [reqSide, 'reqBodyFile', 'reqBodyMime', 'requestBody', 'reqBodyFormat'],
+          [resSide, 'resBodyFile', 'resBodyMime', 'responseBody', 'resBodyFormat'],
+        ] as const) {
+          if (side.fileRef !== undefined) {
+            ev[fileKey] = side.fileRef;
+            if (side.fileMime !== undefined) ev[mimeKey] = side.fileMime;
+          } else if (side.hex && side.bytes) {
+            // Not persisting — keep the hex dump inline in the ring.
+            ev[textKey] = toHexDump(side.bytes);
+            ev[formatKey] = 'hex';
+          } else if (side.text !== undefined) {
+            ev[textKey] = side.text;
+          }
         }
+        append(ev);
+      } catch {
+        // A broken body pipeline must still leave the exchange observable:
+        // the row lands without bodies rather than vanishing.
+        append({
+          id,
+          ts: started,
+          kind: 'http',
+          wire: args.wire,
+          host: args.host,
+          port: args.port,
+          method: args.method,
+          path: args.path,
+          status,
+          durationMs: Date.now() - started,
+          reqBytes: reqCap.byteCount,
+          respBytes: resCap.byteCount,
+          requestHeaders: sanitizePlainHeadersForCapture(args.requestHeaders),
+          responseHeaders: sanitizePlainHeadersForCapture(responseHeaders as Record<string, string | string[] | undefined>),
+          truncated: true,
+          note,
+        });
       }
-      append(ev);
     },
   };
 }

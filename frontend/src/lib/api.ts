@@ -630,6 +630,20 @@ export interface ProxyTimelineResponse {
   pages?: number;
 }
 
+/** The ONE history-delete task (single-flight, no job id): the gateway runs
+ *  at most one persisted rewrite at a time in a worker thread and reports it
+ *  through this record. `filesDone/filesTotal` drive the progress label;
+ *  `deleted` is the per-source count the completion toast shows. */
+export interface ProxyHistoryDeleteTask {
+  state: 'idle' | 'running' | 'done' | 'failed';
+  startedAt?: number;
+  finishedAt?: number;
+  filesDone: number;
+  filesTotal: number;
+  deleted: { proxy: number; plugins: Record<string, number> };
+  error?: string;
+}
+
 /** One RAW captured exchange in a client-gateway plugin's generic traffic
  *  feed (base64 bodies stripped by the route; decoded layers attached). */
 export interface PluginTrafficEvent {
@@ -2943,18 +2957,28 @@ export const api = {
 
   /** HISTORY delete by FILTER — deletes every persisted row matching the
    *  same filter vocabulary the history query uses, across ALL sources
-   *  (proxy day JSONL + plugin feeds). Returns per-source counts. */
-  async deleteProxyHistory(params: {
+   *  (proxy day JSONL + plugin feeds). The rewrite runs as ONE background
+   *  worker task: `started` means accepted (202), `busy` means one is already
+   *  running (409) — poll `getProxyHistoryDeleteStatus` for progress/counts. */
+  async startProxyHistoryDelete(params: {
     kind?: string;
     method?: string;
     status?: string;
     host?: string;
-  }): Promise<{ status: string; deleted: { proxy: number; plugins: Record<string, number> } }> {
+  }): Promise<{ status: 'started' | 'busy'; task: ProxyHistoryDeleteTask }> {
     const res = await fetch('/api/admin/proxy/ingress/log/history/delete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(params),
     });
+    if (res.status === 409) return { status: 'busy', task: (await res.json()).task };
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  /** The single history-delete task's current state. */
+  async getProxyHistoryDeleteStatus(): Promise<{ status: string; task: ProxyHistoryDeleteTask }> {
+    const res = await fetch('/api/admin/proxy/ingress/log/history/delete');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },

@@ -30,6 +30,7 @@ import { getWarnThrottle } from './observability/warn-throttle.js';
 import { closeAllMcpInspectSessions } from './harness/host/mcp-inspector.js';
 import { validateWebAuthStartup } from './auth/web-auth.js';
 import { startIngressProxy } from './ingress-proxy/index.js';
+import { flushProxyAccessLogPersistenceSync } from './ingress-proxy/access-log.js';
 import { setIngressProxyStatus } from './ingress-proxy/status.js';
 import { defaultBreakerStateStore } from './resilience/breaker-state.js';
 import { startHeadroomSidecar } from './compression/headroom-sidecar.js';
@@ -533,6 +534,9 @@ async function main() {
   process.on('exit', () => {
     breakerStore.flush();
     orchestrator.getSessionManager().flushPersist();
+    // Access-log rows are batched off the request path; the exit handler is
+    // the last synchronous chance to land the tail of the queue.
+    flushProxyAccessLogPersistenceSync();
     // The Clash core is OUR child (ADR-0022): a cooperative exit takes it with
     // us, exactly like the console's Stop. Synchronous by necessity; an
     // adopted (operator-owned) core has no in-memory pid and is left running.

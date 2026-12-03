@@ -9,6 +9,7 @@ import type { ClientGatewayPlugin, TrafficExchange } from '../../src/plugins/typ
 import {
   clearProxyAccessLog,
   createAccessTap,
+  flushProxyAccessLogPersistence,
   listProxyAccessEvents,
   setProxyAccessLogPersistDir,
   setProxyAccessLogSettingsReader,
@@ -217,12 +218,14 @@ describe('live-scope clear (traffic-live-clear)', () => {
   });
   it('hides a ring row from the live view without touching its day file', async () => {
     const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-pa-live-'));
+    await flushProxyAccessLogPersistence();
     setProxyAccessLogPersistDir(persistDir);
     clearProxyAccessLog();
     setProxyAccessLogSettingsReader(() => ({ enabled: true, persist: true, persistDays: 7 }));
     const tap = createAccessTap({ host: 'p.test', port: 80, method: 'GET', path: '/ring', requestHeaders: { host: 'p.test' } });
     expect(tap).toBeDefined();
-    tap!.finish(200, {});
+    await tap!.finish(200, {});
+    await flushProxyAccessLogPersistence();
     const row = listProxyAccessEvents()[0]!;
     const persisted = (): string[] =>
       fs.readdirSync(persistDir)
@@ -253,6 +256,7 @@ describe('live-scope clear (traffic-live-clear)', () => {
       .map((r) => r.ev.id);
     expect(histIds).toContain(row.id);
 
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     fs.rmSync(persistDir, { recursive: true, force: true });
   });
@@ -261,6 +265,20 @@ describe('live-scope clear (traffic-live-clear)', () => {
 
 describe('history clear (proxy/ingress/log/history/delete)', () => {
   const day = (): string => new Date().toISOString().slice(0, 10).replace(/-/g, '');
+
+  /** The delete is ONE background task (202 + poll, 409 while busy). */
+  const waitForDelete = async (): Promise<{ proxy: number; plugins: Record<string, number> }> => {
+    for (let i = 0; i < 200; i++) {
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log/history/delete' });
+      const task = (res.json() as {
+        task: { state: string; error?: string; deleted: { proxy: number; plugins: Record<string, number> } };
+      }).task;
+      if (task.state === 'done') return task.deleted;
+      if (task.state === 'failed') throw new Error(task.error ?? 'history delete failed');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error('history delete did not finish in time');
+  };
 
   it('deletes plugin rows under the default http kind filter', async () => {
     const d = day();
@@ -278,7 +296,9 @@ describe('history clear (proxy/ingress/log/history/delete)', () => {
       url: '/api/admin/proxy/ingress/log/history/delete',
       payload: { kind: 'http' },
     });
-    expect((res.json() as { deleted: { plugins: Record<string, number> } }).deleted.plugins[DECODER]).toBe(1);
+    expect(res.statusCode).toBe(202);
+    const deleted = await waitForDelete();
+    expect(deleted.plugins[DECODER]).toBe(1);
     expect(fs.existsSync(path.join(feedDir(), 'bodies', `${d}/cx-hist-req.bin`))).toBe(false);
     const feed = await app.inject({ method: 'GET', url: `/api/admin/plugin-traffic/${DECODER}` });
     expect((feed.json() as { events: unknown[] }).events).toHaveLength(0);
@@ -293,7 +313,9 @@ describe('history clear (proxy/ingress/log/history/delete)', () => {
       url: '/api/admin/proxy/ingress/log/history/delete',
       payload: { kind: 'connect' },
     });
-    expect((res.json() as { deleted: { plugins: Record<string, number> } }).deleted.plugins[DECODER]).toBeUndefined();
+    expect(res.statusCode).toBe(202);
+    const deleted = await waitForDelete();
+    expect(deleted.plugins[DECODER]).toBeUndefined();
     const feed = await app.inject({ method: 'GET', url: `/api/admin/plugin-traffic/${DECODER}` });
     expect((feed.json() as { events: unknown[] }).events).toHaveLength(1);
   });

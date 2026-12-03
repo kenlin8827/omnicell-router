@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Activity, RefreshCw, Eraser, Copy, Download, FileDown, Maximize2, Minimize2, ChevronDown, Inbox, Terminal } from 'lucide-react';
-import { api, type ProxyAccessEvent, type PluginTrafficEvent } from '../../lib/api';
+import { api, type ProxyAccessEvent, type PluginTrafficEvent, type ProxyHistoryDeleteTask } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { useConfirm } from '../../components/ConfirmProvider';
@@ -762,6 +762,10 @@ const TrafficLogCard: React.FC = () => {
   const [rows, setRows] = useState<UnifiedLogRow[]>([]);
   /** History scope: the exact server-side total (live pages locally instead). */
   const [serverTotal, setServerTotal] = useState(0);
+  /** The ONE history-delete task the gateway may run: while it is in flight
+   *  the clear button is disabled and its label doubles as the progress. */
+  const [deleting, setDeleting] = useState(false);
+  const [deleteProgress, setDeleteProgress] = useState({ done: 0, total: 0 });
 
   /** The merged timeline — already interleaved by the backend, newest first. */
   const merged = rows;
@@ -929,29 +933,25 @@ const TrafficLogCard: React.FC = () => {
         status: fStatus || undefined,
         host: fHost || undefined,
       };
-      let total = 0;
-      try {
-        const probe = await api.getProxyTimeline({ scope: 'history', page: 1, limit: 1, ...filters });
-        total = probe.total;
-      } catch {
-        // Probe failure never blocks the flow — the delete re-reports counts.
-      }
+      // The history table's own total IS the scope: the backend deletes what
+      // the same filter shows, across every persisted source.
       const ok = await confirmDialog({
         title: t('proxyLog.clearConfirmTitle'),
         description: [
           t('proxyLog.clearConfirmDesc'),
           t('proxyLog.clearPersistNote'),
-          t('proxyLog.clearPersistScope', { count: total }),
+          t('proxyLog.clearPersistScope', { count: serverTotal }),
         ].join('\n\n'),
         danger: true,
         confirmLabel: t('proxyLog.clear'),
       });
       if (!ok) return;
       try {
-        const res = await api.deleteProxyHistory(filters);
-        const n = res.deleted.proxy + Object.values(res.deleted.plugins).reduce((a, b) => a + b, 0);
-        toast.success(t('proxyLog.clearDone', { count: n }));
-        load();
+        // One task at a time, no job id: a second submit is answered `busy`
+        // and both paths end with the button disabled until the task reports.
+        const res = await api.startProxyHistoryDelete(filters);
+        if (res.status === 'busy') toast.error(t('proxyLog.deleteBusy'));
+        setDeleting(true);
       } catch (err) {
         toast.error(`${t('proxyLog.clear')}: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -981,7 +981,53 @@ const TrafficLogCard: React.FC = () => {
     } catch (err) {
       toast.error(`${t('proxyLog.clear')}: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [confirmDialog, toast, t, load, visible, merged.length, mode, fKind, fMethod, fStatus, fHost]);
+  }, [confirmDialog, toast, t, load, visible, merged.length, mode, fKind, fMethod, fStatus, fHost, serverTotal]);
+
+  // A task may still be running from this page's earlier visit or another tab:
+  // adopt it on mount instead of offering a second submit the gateway refuses.
+  useEffect(() => {
+    let cancelled = false;
+    api.getProxyHistoryDeleteStatus()
+      .then(({ task }) => {
+        if (!cancelled && task.state === 'running') {
+          setDeleting(true);
+          setDeleteProgress({ done: task.filesDone, total: task.filesTotal });
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  // Poll the singleton task while it runs. The completion is read from the
+  // task's own counts, then the persisted scope is re-fetched — history mode
+  // is a read of those files, so the table must show the rewrite's result.
+  useEffect(() => {
+    if (!deleting) return;
+    let cancelled = false;
+    const tick = async (): Promise<void> => {
+      let task: ProxyHistoryDeleteTask;
+      try {
+        ({ task } = await api.getProxyHistoryDeleteStatus());
+      } catch {
+        return; // transient read failure — the next tick retries
+      }
+      if (cancelled) return;
+      setDeleteProgress({ done: task.filesDone, total: task.filesTotal });
+      if (task.state === 'running') return;
+      setDeleting(false);
+      setDeleteProgress({ done: 0, total: 0 });
+      if (task.state === 'done') {
+        const n = task.deleted.proxy + Object.values(task.deleted.plugins).reduce((a, b) => a + b, 0);
+        toast.success(t('proxyLog.clearDone', { count: n }));
+      } else if (task.state === 'failed') {
+        toast.error(`${t('proxyLog.clear')}: ${task.error ?? ''}`);
+      }
+      load();
+    };
+    const iv = setInterval(() => void tick(), 700);
+    void tick();
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [deleting, toast, t, load]);
 
   return (
     <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -1026,11 +1072,17 @@ const TrafficLogCard: React.FC = () => {
           <button
             className="btn btn-sm"
             onClick={handleClear}
-            disabled={mode === 'live' ? visible.length === 0 : anyFilter ? false : serverTotal === 0}
+            disabled={deleting || (mode === 'live' ? visible.length === 0 : anyFilter ? false : serverTotal === 0)}
             title={mode === 'history' ? t('proxyLog.clearPersistHint') : undefined}
           >
-            <Eraser size={12} />
-            <span>{t('proxyLog.clear')}</span>
+            <Eraser size={12} style={deleting ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <span>
+              {deleting
+                ? deleteProgress.total > 0
+                  ? t('proxyLog.deleteProgress', { done: deleteProgress.done, total: deleteProgress.total })
+                  : t('proxyLog.deleting')
+                : t('proxyLog.clear')}
+            </span>
           </button>
         </div>
       </div>

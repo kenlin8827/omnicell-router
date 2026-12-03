@@ -11,10 +11,11 @@ import {
   setProxyAccessLogPersistDir,
   setProxyAccessLogSettingsReader,
   clearProxyAccessLog,
-  deletePersistedProxyEvents,
   forgetProxyAccessRingEvents,
+  flushProxyAccessLogPersistence,
   proxyAccessLogSettings,
 } from '../../src/ingress-proxy/access-log.js';
+import { runTrafficDelete } from '../../src/ingress-proxy/traffic-delete.worker.js';
 import { DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES } from '../../src/config/defaults.js';
 
 /**
@@ -28,7 +29,10 @@ import { DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES } from '../../src/config/defaults.j
 
 const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-pa-'));
 
-function tapFor(cap: number | undefined, persist: boolean): NonNullable<ReturnType<typeof createAccessTap>> {
+async function tapFor(cap: number | undefined, persist: boolean): Promise<NonNullable<ReturnType<typeof createAccessTap>>> {
+  // Drain the previous test's batch before wiping: a queued line must not
+  // land in the day file after the clear.
+  await flushProxyAccessLogPersistence();
   setProxyAccessLogPersistDir(persistDir);
   setProxyAccessLogSettingsReader(() => ({ enabled: true, bodyBytes: cap, persist, persistDays: 7 }));
   clearProxyAccessLog();
@@ -49,11 +53,11 @@ function pushInChunks(tap: { onResChunk(chunk: Buffer): void }, body: Buffer): v
 }
 
 describe('ingress-proxy access log: bounded body capture', () => {
-  it('spills an over-cap body to a raw file — full bytes, nothing dropped, no inline copy', () => {
-    const tap = tapFor(16, true);
+  it('spills an over-cap body to a raw file — full bytes, nothing dropped, no inline copy', async () => {
+    const tap = await tapFor(16, true);
     const body = Buffer.from('0123456789'.repeat(6)); // 60 bytes, cap 16
     pushInChunks(tap, body);
-    tap.finish(200, { 'content-type': 'text/plain' });
+    await tap.finish(200, { 'content-type': 'text/plain' });
 
     const [ev] = listProxyAccessEvents();
     assert.equal(ev.truncated, false, 'spilling keeps every byte — the row is not truncated');
@@ -65,11 +69,11 @@ describe('ingress-proxy access log: bounded body capture', () => {
     assert.deepEqual(Buffer.from(stored!), body, 'the spill file holds the complete body');
   });
 
-  it('truncates at the cap when there is no disk sink (bounded heap, no file)', () => {
-    const tap = tapFor(16, false);
+  it('truncates at the cap when there is no disk sink (bounded heap, no file)', async () => {
+    const tap = await tapFor(16, false);
     const body = Buffer.from('0123456789'.repeat(6));
     pushInChunks(tap, body);
-    tap.finish(200, { 'content-type': 'text/plain' });
+    await tap.finish(200, { 'content-type': 'text/plain' });
 
     const [ev] = listProxyAccessEvents();
     assert.equal(ev.truncated, true, 'dropped bytes must be visible on the row');
@@ -78,22 +82,22 @@ describe('ingress-proxy access log: bounded body capture', () => {
     assert.equal(ev.responseBody, '0123456789'.repeat(2).slice(0, 16), 'the in-cap prefix is kept');
   });
 
-  it('falls back to the finite default cap when the config omits bodyBytes', () => {
-    const tap = tapFor(undefined, false);
+  it('falls back to the finite default cap when the config omits bodyBytes', async () => {
+    const tap = await tapFor(undefined, false);
     assert.equal(proxyAccessLogSettings().bodyBytes, DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES);
     const body = Buffer.alloc(DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES + 1, 0x61);
     pushInChunks(tap, body);
-    tap.finish(200, { 'content-type': 'text/plain' });
+    await tap.finish(200, { 'content-type': 'text/plain' });
 
     const [ev] = listProxyAccessEvents();
     assert.equal(ev.truncated, true, 'the default cap is finite — an unbounded buffer is the bug');
     assert.equal(ev.responseBody?.length, DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES);
   });
 
-  it('keeps headers-only capture (bodyBytes 0) free of bodies and truncation', () => {
-    const tap = tapFor(0, true);
+  it('keeps headers-only capture (bodyBytes 0) free of bodies and truncation', async () => {
+    const tap = await tapFor(0, true);
     pushInChunks(tap, Buffer.from('ignored-body'));
-    tap.finish(204, { 'content-type': 'text/plain' });
+    await tap.finish(204, { 'content-type': 'text/plain' });
 
     const [ev] = listProxyAccessEvents();
     assert.equal(ev.truncated, false, 'headers-only is a deliberate choice, not truncation');
@@ -118,20 +122,24 @@ describe('scoped deletion: persisted-only vs ring-only', () => {
       .flatMap((f) => fs.readFileSync(path.join(persistDir, f), 'utf8').split('\n').filter(Boolean))
       .map((l) => (JSON.parse(l) as { id: string }).id);
 
-  it('persisted delete drops the day line + sidecar but leaves the live ring', () => {
+  it('persisted delete drops the day line + sidecar but leaves the live ring', async () => {
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     const keep = nextTap();
     // Past the cap so the bytes really live in a sidecar (that is what gets deleted).
     keep.onResChunk(Buffer.alloc(2048, 0x4b));
-    keep.finish(200, {});
+    await keep.finish(200, {});
     const drop = nextTap();
     drop.onResChunk(Buffer.alloc(2048, 0x44));
-    drop.finish(200, {});
+    await drop.finish(500, {});
+    await flushProxyAccessLogPersistence();
 
     const [dropEv, keepEv] = listProxyAccessEvents();
     assert.ok(dropEv && keepEv);
-    const dropped = deletePersistedProxyEvents([dropEv.id]);
-    assert.equal(dropped, 1, 'one persisted row matched the key');
+    // The worker's filter is the console's own vocabulary; status tells the
+    // two rows apart (the delete itself never sees the ring).
+    const dropped = runTrafficDelete({ proxyDir: persistDir, pluginDirs: [], filters: { status: '500' } });
+    assert.equal(dropped.proxy, 1, 'one persisted row matched the filter');
 
     const left = listProxyAccessEvents().map((e) => e.id);
     assert.deepEqual(left, [dropEv.id, keepEv.id], 'history is a scope over the files — the ring is untouched');
@@ -142,14 +150,16 @@ describe('scoped deletion: persisted-only vs ring-only', () => {
     assert.deepEqual(persistedIds(), [keepEv.id], 'the day file no longer holds the deleted copy');
   });
 
-  it('ring delete hides the live row but keeps the day line + sidecar', () => {
+  it('ring delete hides the live row but keeps the day line + sidecar', async () => {
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     const keep = nextTap();
     keep.onResChunk(Buffer.alloc(2048, 0x4b));
-    keep.finish(200, {});
+    await keep.finish(200, {});
     const drop = nextTap();
     drop.onResChunk(Buffer.alloc(2048, 0x44));
-    drop.finish(200, {});
+    await drop.finish(200, {});
+    await flushProxyAccessLogPersistence();
 
     const [dropEv, keepEv] = listProxyAccessEvents();
     assert.ok(dropEv && keepEv);
@@ -160,7 +170,8 @@ describe('scoped deletion: persisted-only vs ring-only', () => {
     assert.ok(readProxyAccessBodyFile(dropEv.resBodyFile!), 'history still owns the dropped row bytes');
   });
 
-  it('drops the sidecar of a persisted row the ring no longer holds', () => {
+  it('drops the sidecar of a persisted row the ring no longer holds', async () => {
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     const day = '20261113';
     const ref = `${day}/pa-evicted-req.bin`;
@@ -174,16 +185,18 @@ describe('scoped deletion: persisted-only vs ring-only', () => {
       }) + '\n'
     );
 
-    const ids = readProxyAccessHistory().map((e) => e.id);
+    const ids = (await readProxyAccessHistory()).map((e) => e.id);
     assert.deepEqual(ids, ['pa-evicted'], 'the ring is empty — the row exists only on disk');
-    assert.equal(deletePersistedProxyEvents(ids), 1, 'the persisted row is counted as deleted');
-    assert.equal(readProxyAccessHistory().length, 0, 'its day line is gone');
+    const dropped = runTrafficDelete({ proxyDir: persistDir, pluginDirs: [], filters: { host: 'h.test' } });
+    assert.equal(dropped.proxy, 1, 'the persisted row is counted as deleted');
+    assert.equal((await readProxyAccessHistory()).length, 0, 'its day line is gone');
     assert.equal(readProxyAccessBodyFile(ref), null, 'its sidecar goes with it, never orphaned');
   });
 });
 
 describe('persisted history: filtered newest-first scan', () => {
-  it('materializes the full day-JSONL history for the federated merge', () => {
+  it('materializes the full day-JSONL history for the federated merge', async () => {
+    await flushProxyAccessLogPersistence();
     setProxyAccessLogPersistDir(persistDir);
     setProxyAccessLogSettingsReader(() => ({ enabled: true, bodyBytes: 64, persist: true, persistDays: 7 }));
     clearProxyAccessLog();
@@ -199,20 +212,20 @@ describe('persisted history: filtered newest-first scan', () => {
       });
       assert.ok(t, 'the tap exists while the log is enabled');
       t.onResChunk(Buffer.from(`resp-${i}`));
-      t.finish(200 + i, { 'content-type': 'text/plain' });
+      await t.finish(200 + i, { 'content-type': 'text/plain' });
     }
 
-    const all = readProxyAccessHistory();
+    const all = await readProxyAccessHistory();
     assert.equal(all.length, 5);
     for (let i = 1; i < all.length; i++) {
       assert.ok(all[i - 1].ts >= all[i].ts, 'newest first');
     }
 
     // Server-side filters prune rows the same way the live view does.
-    const f = readProxyAccessHistory({ status: '204' });
+    const f = await readProxyAccessHistory({ status: '204' });
     assert.equal(f.length, 1);
     assert.equal(f[0].status, 204);
-    const none = readProxyAccessHistory({ host: 'nope.invalid' });
+    const none = await readProxyAccessHistory({ host: 'nope.invalid' });
     assert.equal(none.length, 0);
   });
 });

@@ -48,7 +48,9 @@ import {
   resolveHost,
 } from '../ingress-proxy/rules.js';
 import { listGatewayHosts, listClaimedEgress, claimEgressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
-import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, deletePersistedProxyEvents, forgetProxyAccessRingEvents, proxyAccessLogSettings, proxyAccessBodyPath, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
+import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, forgetProxyAccessRingEvents, flushProxyAccessLogPersistence, proxyAccessLogSettings, proxyAccessBodyPath, proxyAccessLogPersistDir, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
+import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
+import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
 import { getSystemProxyStatus, enableSystemProxy, disableSystemProxy, buildOverride, lanBypassHosts } from '../ingress-proxy/system-proxy.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
@@ -1344,7 +1346,7 @@ export function registerConsoleRoutes(
         | { source: 'proxy'; tsMs: number; ev: ProxyAccessEvent }
         | { source: string; tsMs: number; ex: TrafficExchange }
       > = [];
-      for (const ev of readProxyAccessHistory({
+      for (const ev of await readProxyAccessHistory({
         kind: kindF || undefined,
         method: methodF || undefined,
         status: statusF || undefined,
@@ -1356,7 +1358,7 @@ export function registerConsoleRoutes(
         const dir = path.join(trafficRoot(), id);
         let files: string[] = [];
         try {
-          files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse();
+          files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
         } catch {
           continue; // fresh plugin / unreadable feed dir — no history from it
         }
@@ -1424,7 +1426,7 @@ export function registerConsoleRoutes(
       const events: TrafficExchange[] = [];
       try {
         if (fs.existsSync(dir)) {
-          const files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse();
+          const files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
           for (const f of files) {
             if (events.length >= TRAFFIC_TAIL) break;
             const lines = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean);
@@ -1458,6 +1460,8 @@ export function registerConsoleRoutes(
   });
 
   app.post('/api/admin/proxy/ingress/log/clear', async () => {
+    // Drain first: a queued row must not resurrect a file this wipe deletes.
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     return { status: 'ok' };
   });
@@ -1469,109 +1473,33 @@ export function registerConsoleRoutes(
   // The console only holds ONE page of the persisted federation at a time, so
   // "what I see" and "what I asked to delete" would diverge; the console sends
   // the SAME filter vocabulary it queries with and the backend deletes every
-  // matching persisted row across ALL sources. The response reports per-source
-  // counts so the confirm toast is never a guess.
-  app.post('/api/admin/proxy/ingress/log/history/delete', async (req) => {
+  // matching persisted row across ALL sources.
+  //
+  // The rewrite parses and rewrites every retained day file, so it runs in a
+  // worker thread behind ONE single-flight task — never on the event loop, and
+  // never twice: a submit while one runs is 409 busy (there is no job id; one
+  // status record is the whole contract). The GET below reports progress and
+  // the per-source counts the confirm toast shows.
+  app.post('/api/admin/proxy/ingress/log/history/delete', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, string | undefined>;
-    const kindF = b.kind ?? '';
-    const methodF = b.method ?? '';
-    const statusF = b.status ?? '';
-    const hostF = (b.host ?? '').toLowerCase();
-
-    // Proxy side: ids → the persisted-row deleter (day files + body sidecars).
-    const ids = readProxyAccessHistory({
-      kind: kindF || undefined,
-      method: methodF || undefined,
-      status: statusF || undefined,
-      host: hostF || undefined,
-    }).map((e) => e.id);
-    const proxyDeleted = ids.length > 0 ? deletePersistedProxyEvents(ids) : 0;
-
-    // Plugin side: rewrite each feed's day files without the matching lines.
-    const deletedPlugins: Record<string, number> = {};
-    for (const { id } of trafficDecoders()) {
-      // Plugin rows are ALWAYS `http` (the console's `kindOf`): a CONNECT/WS
-      // filter cannot match them, but the default `http` filter must — the
-      // history table renders those rows, so refusing every kind filter left
-      // them behind after a clear (the "clear is not clean" bug).
-      if (kindF && kindF !== 'http') continue;
-      const dir = path.join(trafficRoot(), id);
-      let files: string[] = [];
-      try {
-        files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f));
-      } catch {
-        continue;
-      }
-      let removed = 0;
-      const bodyIds = new Set<string>();
-      for (const f of files) {
-        const abs = path.join(dir, f);
-        let kept: string[] = [];
-        try {
-          kept = fs.readFileSync(abs, 'utf8').split('\n').filter(Boolean);
-        } catch {
-          continue;
-        }
-        let touched = false;
-        const keptOut: string[] = [];
-        for (const line of kept) {
-          let ex: TrafficExchange;
-          try {
-            ex = JSON.parse(line) as TrafficExchange;
-          } catch {
-            keptOut.push(line); // a torn line survives deletion round-trips
-            continue;
-          }
-          const hit =
-            (!methodF || ex.method === methodF) &&
-            (!hostF || (ex.authority ?? '').toLowerCase() === hostF) &&
-            (!statusF || String((ex as { status?: number }).status ?? '') === statusF);
-          if (hit) {
-            touched = true;
-            removed++;
-            if (typeof (ex as { id?: unknown }).id === 'string') bodyIds.add((ex as { id: string }).id);
-            continue;
-          }
-          keptOut.push(line);
-        }
-        if (!touched) continue;
-        try {
-          if (keptOut.length === 0) fs.unlinkSync(abs);
-          else fs.writeFileSync(abs, keptOut.join('\n') + '\n');
-        } catch {
-          // Best effort — the row is gone from the feed view either way.
-        }
-      }
-      // Sidecar bytes are named `<day>/<id>-<side>.bin`: drop only the ones
-      // whose row just went away, never a neighbour's.
-      if (bodyIds.size > 0) {
-        const bodiesRoot = path.join(dir, 'bodies');
-        if (fs.existsSync(bodiesRoot)) {
-          for (const day of fs.readdirSync(bodiesRoot)) {
-            const dayDir = path.join(bodiesRoot, day);
-            let names: string[] = [];
-            try {
-              names = fs.readdirSync(dayDir);
-            } catch {
-              continue;
-            }
-            for (const name of names) {
-              const owner = name.replace(/-(?:req|res)\.bin$/, '');
-              if (!bodyIds.has(owner)) continue;
-              try {
-                fs.unlinkSync(path.join(dayDir, name));
-              } catch {
-                // Locked file (Windows) — the row is gone, the blob is orphaned.
-              }
-            }
-          }
-        }
-      }
-      if (removed > 0) deletedPlugins[id] = removed;
-    }
-    return { status: 'ok', deleted: { proxy: proxyDeleted, plugins: deletedPlugins } };
+    // Queued proxy rows must land before the worker enumerates day files, or
+    // a matching row enqueued before the click would survive the rewrite.
+    await flushProxyAccessLogPersistence();
+    const started = startHistoryDelete({
+      proxyDir: proxyAccessLogPersistDir(),
+      pluginDirs: trafficDecoders().map(({ id }) => ({ id, dir: path.join(trafficRoot(), id) })),
+      filters: {
+        kind: b.kind || undefined,
+        method: b.method || undefined,
+        status: b.status || undefined,
+        host: b.host ? b.host.toLowerCase() : undefined,
+      },
+    });
+    if (!started) return reply.code(409).send({ status: 'busy', task: historyDeleteStatus() });
+    return reply.code(202).send({ status: 'started', task: historyDeleteStatus() });
   });
 
+  app.get('/api/admin/proxy/ingress/log/history/delete', async () => ({ status: 'ok', task: historyDeleteStatus() }));
 
   // 3A1b. Explicit FULL wipe across BOTH scopes — ring, proxy day files +
   // bodies, and every plugin feed dir. This is an admin API, not either
@@ -1579,6 +1507,7 @@ export function registerConsoleRoutes(
   // (ADR-0017 §5). Gateway feeds are console-owned artifacts on disk, so they
   // are removed here rather than through the plugin.
   app.post('/api/admin/traffic-clear', async () => {
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     const cleared: string[] = [];
     for (const [id, gw] of listGateways()) {
@@ -1742,7 +1671,7 @@ export function registerConsoleRoutes(
     let days = 0;
     try {
       if (fs.existsSync(dir)) {
-        const files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse();
+        const files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
         for (const f of files) {
           if (events.length >= TRAFFIC_TAIL) break;
           days++;
