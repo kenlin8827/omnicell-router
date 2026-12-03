@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { fmtLatency } from './format';
+import { credentialDisplayName } from './credential-name';
 
 type TFn = (key: string, params?: Record<string, string | number>) => string;
 
@@ -18,6 +19,7 @@ const PROBE_HINT_KEY: Record<ProbeHintCode, string> = {
   upstreamError: 'op.probeHintUpstream',
   businessRejected: 'op.probeHintBusiness',
   endpointNotFound: 'op.probeHintNotFound',
+  egressRefused: 'op.probeHintEgressRefused',
 };
 
 /** Test-route 400 precondition reasonCodes → i18n keys (console.ts). */
@@ -69,7 +71,10 @@ export const composeProbeError = (r: TestProviderResult, t: TFn): string => {
     s += ` (${t('op.testRotatedCredentials', {
       n: r.triedCredentials.length,
       credentials: r.triedCredentials
-        .map((c) => c.label?.trim() || t('op.credentialUnnamed'))
+        .map((c) => credentialDisplayName(c, {
+          unnamed: t('op.credentialUnnamed'),
+          machineLogin: t('op.credentialMachineLogin'),
+        }))
         .join(', '),
     })})`;
   return s;
@@ -128,7 +133,8 @@ export interface ModelTestOutcome {
    *  which rotates the enabled chain until one key works). */
   credential?: { id: string; label?: string };
   /** Egress the probe actually used (backend vocabulary, api.ts). Absent =
-   *  unknown: a plugin wire owns its transport, so the core cannot observe it. */
+   *  unknown: nothing reported a leg (a plugin that owns its socket, e.g. a
+   *  spawned vendor daemon, cannot be observed by the core). */
   egress?: 'direct' | 'proxy';
   /** Redacted outbound-proxy origin; only with `egress: 'proxy'`. */
   egressProxy?: string;

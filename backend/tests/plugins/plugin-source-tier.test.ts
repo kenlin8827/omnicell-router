@@ -11,6 +11,7 @@ import {
   pluginPackageZip,
   pluginsRoot,
 } from '../../src/plugins/host.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 
 /**
  * The SOURCE tree is opt-in (ADR-0017 §6): the loader must not read a checkout
@@ -25,7 +26,7 @@ const ENTRY = 'export function createPlugin() { return { createProvider() {} }; 
 function packageZip(id: string, version: string, marker = ''): Uint8Array {
   return zipSync({
     'plugin.json': strToU8(
-      JSON.stringify({ id, name: id, version, apiVersion: 1, type: 'model-service', wires: [id] })
+      JSON.stringify({ id, name: id, version, apiVersion: SUPPORTED_PLUGIN_API, type: 'model-service', wires: [id] })
     ),
     'index.js': strToU8(
       marker
@@ -41,7 +42,7 @@ function writeSourceTree(root: string, id: string): string {
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, 'plugin.json'),
-    JSON.stringify({ id, name: id, version: '0.0.1', apiVersion: 1, type: 'model-service', wires: [id] })
+    JSON.stringify({ id, name: id, version: '0.0.1', apiVersion: SUPPORTED_PLUGIN_API, type: 'model-service', wires: [id] })
   );
   writeFileSync(join(dir, 'index.js'), ENTRY);
   return dir;
@@ -118,7 +119,7 @@ describe('in-process reload', () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, 'plugin.json'),
-      JSON.stringify({ id: 'reload-tree', name: 'reload-tree', version: '1.0.0', apiVersion: 1, type: 'model-service', wires: ['reload-tree'] })
+      JSON.stringify({ id: 'reload-tree', name: 'reload-tree', version: '1.0.0', apiVersion: SUPPORTED_PLUGIN_API, type: 'model-service', wires: ['reload-tree'] })
     );
     const entry = join(dir, 'index.js');
     writeFileSync(entry, 'export function createPlugin() { return { createProvider() { return { name: "BEFORE" }; } }; }');

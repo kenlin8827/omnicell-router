@@ -8,7 +8,7 @@ import {
   type OpencodeFlavor,
   resolveOpencodeConfigPath,
 } from './paths.js';
-import { CredentialStore, StoreUnreadableError, keyHashPrefix } from './types.js';
+import { CredentialStore, StoreUnreadableError, isMachineLoginValue, keyHashPrefix } from './types.js';
 import {
   DbOpener,
   OpencodeV2Store,
@@ -582,7 +582,10 @@ async function pushOcrIntoV1(ocr: CredentialStore, overrides: SyncOverrides): Pr
   let deduped = 0;
   const next: Record<string, OpenCodeAuthEntry> = { ...existing };
   for (const providerId of providerIds) {
-    const head = ocr.resolveKeyChain(providerId).find((c) => c.key); // active head, routable only
+    // The machine-login marker is not a secret: pushing it would write `ocr:machine`
+    // into the client's auth.json as if it were an API key, and every request through
+    // that client would fail with no hint why. Such a provider has nothing to share.
+    const head = ocr.resolveKeyChain(providerId).find((c) => c.key && !isMachineLoginValue(c.key));
     if (!head) continue; // nothing to push for this provider
     const existingKey = existingKeys.get(providerId.toLowerCase());
     const current = existingKey !== undefined ? existing[existingKey] : undefined;
@@ -668,8 +671,14 @@ async function pushOcrIntoV2(ocr: CredentialStore, overrides: SyncOverrides): Pr
   // Keys are collected per provider, in CHAIN order (the active head first,
   // then the fallbacks), because the write path must restore the client's
   // active credential to the OCR head after the keys land (see below).
+  //
+  // The machine-login marker (`ocr:machine`) is dropped HERE, per row, not only
+  // at the head: it is not a secret, and pushing it would write it into the
+  // client as if it were an API key — every request through that client would
+  // fail with no hint why. Dropping it only from the head still let it land as a
+  // fallback on a two-door provider.
   const chains = providerIds
-    .map((id) => ({ id, chain: ocr.resolveKeyChain(id) }))
+    .map((id) => ({ id, chain: ocr.resolveKeyChain(id).filter((c) => c.key && !isMachineLoginValue(c.key)) }))
     .filter((g) => g.chain.length > 0);
 
   // Def materialization — converge the client's `providers` slot BEFORE any

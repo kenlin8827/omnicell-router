@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
 import type { ProxyConfig } from '../../src/config/types.js';
-import type { MihomoChildLike } from '../../src/proxy/mihomo-sidecar.js';
-import { clearMihomoCoreLogs, mihomoCoreLogs } from '../../src/proxy/mihomo-logs.js';
+import type { MihomoChildLike } from '../../src/egress-proxy/mihomo-sidecar.js';
+import { clearMihomoCoreLogs, mihomoCoreLogs } from '../../src/egress-proxy/mihomo-logs.js';
 import {
   getMihomoStatus,
   mihomoLastErrorForTests,
@@ -15,7 +15,7 @@ import {
   startMihomoSidecar,
   stopMihomoSidecar,
   stopSpawnedMihomoSync,
-} from '../../src/proxy/mihomo-sidecar.js';
+} from '../../src/egress-proxy/mihomo-sidecar.js';
 
 function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-mihomo-side-'));

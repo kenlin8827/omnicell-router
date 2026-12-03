@@ -15,7 +15,7 @@ import {
   machineLegProxy,
   MIHOMO_GEO_ASSETS,
   rulesNeedGeo,
-} from '../../src/proxy/mihomo-geo.js';
+} from '../../src/egress-proxy/mihomo-geo.js';
 
 const dirs: string[] = [];
 

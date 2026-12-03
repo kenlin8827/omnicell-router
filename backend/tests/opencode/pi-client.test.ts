@@ -282,13 +282,16 @@ describe('Pi client adapter — model metadata', () => {
     await adapter.setup({ port: 4000, models: { main: 'auto' }, extraModels: ['lite', 'pro'] });
     const cfg = readJson(configPath);
     const lite = entryOf(cfg, 'lite');
-    expect(lite.contextWindow).toBe(128000); // own pool only
+    expect(lite.contextWindow).toBe(128000); // declared rung window (ADR-0041)
     expect(lite.maxTokens).toBe(16000);
     expect(lite.input).toBeUndefined(); // no image claim
     expect(lite.cost.input).toBe(1); // lite leader pricing
     expect(lite.reasoning).toBe(true); // ladder stays permissive
     const auto = entryOf(cfg, 'auto');
-    expect(auto.contextWindow).toBe(128000); // min across lite+pro union
+    expect(auto.contextWindow).toBe(128000); // declared min of the four rungs
+    // The pro row declares the RUNG window (400K), not the smallest member's
+    // 200K — member sizes are a catalog fact, the rung is a contract.
+    expect(entryOf(cfg, 'pro').contextWindow).toBe(400000);
     expect(auto.maxTokens).toBe(16000);
     expect(auto.input).toBeUndefined(); // lite-a lacks image — no claim
     expect(auto.cost.input).toBe(1); // first tier in ladder order (lite) leads

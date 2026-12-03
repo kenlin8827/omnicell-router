@@ -136,16 +136,77 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       assert.equal(clamped.values.previewBytes, 2048, 'below min 256 falls back to the default');
     });
 
-    it('rejects unknown plugins and schema-less plugins', async () => {
-      const { loadInstalledPlugins, applyPluginConfig } = await import('../../src/plugins/host.js');
+    it('rejects unknown plugins, and a package with no settings still gets the core switch', async () => {
+      const { loadInstalledPlugins, applyPluginConfig, getPluginConfig } = await import('../../src/plugins/host.js');
       await loadInstalledPlugins();
       await assert.rejects(() => applyPluginConfig('no-such-plugin', {}), /unknown or unloaded/);
-      // A plugin that ships no configSchema has nothing to configure, so writes
-      // are rejected. The id must track the dev tree's schema-less half
-      // (`workbuddy-models`; `qoder-models` gained one with the data-policy
-      // field): a rename here turns this into an "unknown or unloaded plugin"
-      // failure instead of the rejection under test.
-      await assert.rejects(() => applyPluginConfig('workbuddy-models', { x: 1 }), /no configurable fields/);
+      // A model-service package that ships NO `configSchema` of its own is no
+      // longer "nothing to configure": core injects the outbound-leg switch into
+      // every package that owns traffic (ADR-0022 amendment), so the drawer has
+      // exactly that one row and a write of any other key is dropped with a
+      // warning instead of rejected. `workbuddy-models` is the dev tree's
+      // schema-less half — a rename here turns this into "unknown or unloaded".
+      const cfg = getPluginConfig('workbuddy-models');
+      assert.ok(cfg, 'workbuddy-models must be loaded from the dev tree');
+      assert.deepEqual(cfg!.schema.map((f) => f.key), ['egress']);
+      assert.equal(cfg!.values.egress, 'inherit');
+      const applied = await applyPluginConfig('workbuddy-models', { x: 1, egress: 'direct' });
+      assert.equal(applied.values.egress, 'direct');
+      assert.ok(applied.warnings.some((w) => w.includes('x')), 'an undeclared key is dropped, not stored');
+    });
+
+    it('refuses egress "proxy" while the outbound proxy is off, and writes nothing', async () => {
+      // A gateway sent through the outbound proxy with none configured is a
+      // contradictory config: the dial would be REFUSED (502), so the save is
+      // rejected up front with the same advice instead of being discovered
+      // from a broken host. Nothing may be written on a refused save.
+      const { loadInstalledPlugins, applyPluginConfig } = await import('../../src/plugins/host.js');
+      const { initProxyConfig } = await import('../../src/utils/proxy.js');
+      await loadInstalledPlugins();
+      const before = fs.readFileSync(pluginConfigPath('cursor-gateway'), 'utf8');
+      initProxyConfig(undefined);
+      try {
+        await assert.rejects(
+          () => applyPluginConfig('cursor-gateway', { egress: 'proxy' }),
+          /no outbound proxy is configured/,
+        );
+      } finally {
+        initProxyConfig(undefined);
+      }
+      assert.equal(fs.readFileSync(pluginConfigPath('cursor-gateway'), 'utf8'), before);
+    });
+
+    it('accepts egress "direct" with the outbound proxy off (the leg needs no proxy)', async () => {
+      const { loadInstalledPlugins, applyPluginConfig } = await import('../../src/plugins/host.js');
+      const { initProxyConfig } = await import('../../src/utils/proxy.js');
+      await loadInstalledPlugins();
+      initProxyConfig(undefined);
+      try {
+        const applied = await applyPluginConfig('cursor-gateway', { egress: 'direct', logFrames: true, previewBytes: 4096 });
+        assert.equal(applied.values.egress, 'direct');
+      } finally {
+        initProxyConfig(undefined);
+      }
+    });
+
+    it('still saves unrelated fields when a stored config already says "proxy"', async () => {
+      // The guard refuses a TRANSITION, not a state: otherwise an install whose
+      // egress was saved while the proxy was on could not edit anything after
+      // the operator turned it off. The leg still refuses at dial time — that
+      // is `resolveDialEgress`'s job, not the save path's.
+      const { loadInstalledPlugins, applyPluginConfig } = await import('../../src/plugins/host.js');
+      const { initProxyConfig } = await import('../../src/utils/proxy.js');
+      await loadInstalledPlugins();
+      initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' } as never);
+      await applyPluginConfig('cursor-gateway', { egress: 'proxy' });
+      initProxyConfig(undefined);
+      try {
+        const applied = await applyPluginConfig('cursor-gateway', { egress: 'proxy', logFrames: false, previewBytes: 4096 });
+        assert.equal(applied.values.previewBytes, 4096);
+      } finally {
+        initProxyConfig(undefined);
+        await applyPluginConfig('cursor-gateway', { egress: 'inherit', logFrames: true, previewBytes: 4096 });
+      }
     });
   });
 }

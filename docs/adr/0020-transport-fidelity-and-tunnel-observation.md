@@ -2,11 +2,11 @@
 
 Date: 2026-12
 Status: Accepted
-Governs: `backend/src/forward-proxy/server.ts` (the MITM legs, the tunnels, the
-`Upgrade:` relay), `backend/src/forward-proxy/relay.ts` (`splice` + its tap),
-`backend/src/forward-proxy/ws-frames.ts` (the frame observer),
-`backend/src/forward-proxy/access-log.ts` (`recordProxyTunnel`),
-`backend/src/forward-proxy/sni.ts` (`peekClientHello`).
+Governs: `backend/src/ingress-proxy/server.ts` (the MITM legs, the tunnels, the
+`Upgrade:` relay), `backend/src/ingress-proxy/relay.ts` (`splice` + its tap),
+`backend/src/ingress-proxy/ws-frames.ts` (the frame observer),
+`backend/src/ingress-proxy/access-log.ts` (`recordProxyTunnel`),
+`backend/src/ingress-proxy/sni.ts` (`peekClientHello`).
 
 ## Context
 
@@ -129,3 +129,15 @@ wrong port — the same silent-wrong-target class the request leg already fixed.
   right for an HTTP leg, wrong for a WebSocket, and fatal for IMAP IDLE — and a
   per-surface default is a policy surface of its own. The fd bound is
   `maxConnections`; the half-dead peer is reaped by keepalive (§2).
+- **A WALL-CLOCK cap on one response leg is not an idle timeout**, and ADR-0018
+  Revision 6 added one (`INGRESS_PROXY_MAX_EXCHANGE_MS`). The distinction is
+  mechanical, not stylistic: an idle timeout asks "has this connection been quiet
+  long enough to be dead?", which §2 above answers correctly with a kernel probe;
+  the cap asks "has this ONE exchange outlived its ceiling?", which a peer that
+  vanished mid-response leaves as the only answerable question — measured on Bun
+  1.3.14, a killed client delivers nothing at all to the MITM inner leg (no
+  `req` 'aborted', no `res` 'close', no socket event, no write error, `destroyed`
+  stays false), so the origin socket streams into a reader that no longer exists
+  for the life of the process. The cap sits at 60 minutes — far above any
+  legitimate stream — and it closes the LEG, never the connection or the
+  tunnel's policy posture.

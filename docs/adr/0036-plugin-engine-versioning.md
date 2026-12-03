@@ -1,7 +1,7 @@
 # ADR-0036 — Plugin Engine Versioning: One Integer, One Refused Package
 
 - Status: Accepted (implemented), Amendment 1 — the engine version is the
-  contract version
+  contract version; Amendment 2 — the engine is 2
 - Date: 2026-11-24
 - Amended: 2026-11-27 — the `engines` semver window is REMOVED; see
   "Amendment 1" below. The Context, the console/install/load consequences and
@@ -64,7 +64,7 @@ there is no window to re-evaluate, no floor table, no ceiling.
 {
   "id": "qoder-models",
   "version": "0.5.0",
-  "apiVersion": 1
+  "apiVersion": 2
 }
 ```
 
@@ -131,18 +131,24 @@ is what `listInstalledPlugins()` and the console see.
 
 ### 5. Install: the bytes stay on disk
 
-`installPluginPackage` refuses an incompatible package **before touching disk**
-(nothing is written, nothing is half-installed), answering 400 with the core
-sentence. When a refusal still shows up — a file already present, a gateway that
-was downgraded under it — the install route treats it like any other row: the
-package stays, listed disabled, and the response carries the plugin list so the
-console can show it at once.
+`installPluginPackage` does not refuse an incompatible package: it **PARKS** it —
+the bytes are written, nothing is extracted, and the loader lists it as a
+disabled `incompatible` row (amended 2026-12-01, §7). The row adopts the package
+in place once either side is upgraded.
+
+The one refusal left is a swap that would **displace a package this host can
+run** (`assertInstallablePluginApi`). Install is over-the-top — the previous
+package file is replaced, and the rollback path below deliberately skips
+incompatible rows — so parking over a working install would trade a running
+plugin for a dead one with nothing to restore it from. Replacing a parked row
+with another parked row is allowed: neither copy can run, so there is nothing to
+protect.
 
 This is a deliberate difference from a **load failure**: a failed package is
 discarded (and the previous version restored), because a package that fails on
-every boot helps nobody. A refusal is just an ordinary install waiting for the
-other side to catch up, and discarding it only forces the operator to re-upload
-the same file after the upgrade.
+every boot helps nobody. A parked package is just an ordinary install waiting
+for the other side to catch up, and discarding it only forces the operator to
+re-upload the same file after the upgrade.
 
 ### 6. The console names which side to upgrade
 
@@ -178,12 +184,144 @@ Why it was removed:
 What survived, unchanged: the two-direction refusal with two distinct sentences,
 the disabled-row shape (`incompatible`, `wires: []`, not in the ledger),
 gate-before-disabled ordering, gate-before-`ensureUnpacked`, install-time
-refusal before disk, and the console badge. They were the point; the window was
+refusal before disk (its *install* half was later narrowed by Amendment 3; the
+load half stands), and the console badge. They were the point; the window was
 the vehicle.
 
-**Compatibility note.** No shipped package needed a change to keep loading: all
-seven declare `apiVersion: 1`, and the retired `engines` key is ignored rather
-than rejected. There is no migration step and no schema version bump.
+**Compatibility note.** No shipped package needed a change to keep loading at
+that time: all packages declared `apiVersion: 1`, and the retired `engines` key
+is ignored rather than rejected. There was no migration step and no schema
+version bump **for Amendment 1** (Amendment 2 below is one).
+
+## Amendment 2 — the engine is 2; the host egress seam replaced a method (2026-11-30)
+
+`PLUGIN_ENGINE_VERSION` is now **2** and `MIN_SUPPORTED_PLUGIN_API` moved with
+it (the bounds stay equal — one contract, no legacy), so a package declaring
+`apiVersion: 1` is refused at load (and parked, not refused, at install — see
+Amendment 3) with the `contract-too-old` sentence, becomes a disabled
+`incompatible: true` console row, and keeps its bytes. That is the mechanism
+working as intended; what follows is what earned it.
+
+**The break.** `ModelServicePluginHost.resolveProxy(url, match?) => string |
+undefined` was **removed** and replaced by `outboundProxy(target, match?) =>
+EgressVerdict` (ADR-0022). Two things changed together, and either alone would
+have been enough:
+
+- the NAME (`resolveProxy` → `outboundProxy`, which names the axis it answers
+  — the OUTBOUND leg — and stops colliding with the unrelated
+  `ClientGatewayPlugin.egressFor({ host })`, which is a per-host claim answer
+  on a different plane: one asks "which way does MY dial leave", the other
+  "which way does a client's connection to a host I claim leave");
+- the CONTRACT: the old one answered a bare string where `undefined` meant
+  direct — the exact spelling absence ADR-0009's vocabulary and the provider
+  axis both ban — and it could not say WHY a caller was direct. The verdict is
+  `{ mode: 'direct', reason } | { mode: 'proxy', url, origin, reason }`.
+
+A package that still calls `host.resolveProxy(...)` does not degrade: it throws
+`TypeError: host.resolveProxy is not a function` the first time its `probe()`
+runs. Core had no consumer of the old method (verified: zero non-fixture call
+sites), and the eight packages in `plugins/` were rebuilt for this change in the
+same pass — they are the only packages that exist today, so nothing outside that
+set had to move.
+
+> **Not a symmetric pair with `ingressProxy()`.** An earlier draft of this note
+> called the two host methods a pair ("inbound side / outbound side"). They are
+> not, and the wording is corrected here so it is not re-derived: the three
+> names live on three different planes.
+>
+> - `ClientAdapterHost.ingressProxy()` — the INBOUND listener's endpoint
+>   (`url` / `port` / `caPath`), handed to a Client Hub hook so it can write a
+>   client's `HTTP_PROXY` or launcher script. It is a config fact about a
+>   socket THIS gateway opens, answers no question about where bytes exit, and
+>   lives on the client-adapter host — a different SDK from the one that owns
+>   `outboundProxy`.
+> - `ModelServicePluginHost.egressProxyFor(target, match, egress)` (named `outboundProxy` when this bump landed) — the
+>   OUTBOUND leg for one upstream dial, on the provider/model axis (ADR-0022).
+>   It answers "which way does my call leave", for a package that dials itself.
+> - `ClientGatewayPlugin.egressFor({ host })` — the per-host egress answer for a
+>   host a live gateway CLAIMS (ADR-0018 Revision 5). Same axis as the rule
+>   table, not the same axis as a plugin's own dial.
+>
+> The actual inbound/outbound vocabulary for one connection is the forward
+> proxy's `ingress` / `egress` rule fields (ADR-0018) — that pair is real, and
+> it is about ONE transit connection, not about these host methods. `ingressProxy`
+> itself is the industry term for the listener (an ingress proxy vs. a reverse
+> proxy), so it is deliberately NOT renamed to `inboundProxy`.
+
+**State the cost honestly: the bump was CHOSEN, not forced.** The
+silent-direct defect below is a core dial path and is independent of this seam —
+keeping `resolveProxy` unchanged and adding `outboundProxy` beside it would have
+needed no bump at all (ADR-0017 §6 counts an added capability as additive). Two
+reasons made the removal the better trade, and neither is "the fix required it":
+
+1. a deprecated alias whose `undefined` conflates five distinct direct reasons
+   IS the legacy this record exists to avoid — `MIN_SUPPORTED_PLUGIN_API` is
+   equal to `SUPPORTED_PLUGIN_API` on purpose ("one contract, no legacy"), and
+   the surface should not carry a second, lying way to ask one question;
+2. the alias would have had no consumer to protect, so the compatibility it
+   bought was hypothetical while its cost (two entry points in the contract
+   forever) was real.
+
+Had a third-party package with real users called `resolveProxy`, the same
+reasoning would have pointed the other way: keep both, bump nothing, deprecate.
+
+**The migration, in full.** Republish the package with `apiVersion: 2` and
+`host.egressProxyFor(...)` (named `outboundProxy` when this bump landed; see
+ADR-0022's rename note) where it used to read `host.resolveProxy(...)`. Reading
+`mode` replaces truth-testing a string; `origin` replaces the caller's own
+`redactProxyUrl`; `reason` is new information, not a rename. Reinstalling the
+same file moves nothing — the refusal sentence says "update the plugin", and
+that is the only fix.
+
+**What is NOT a contract break** and therefore carries no bump: the egress
+SEMANTICS fix in ADR-0018 (a route that says `proxy` with no outbound proxy now
+answers 502 instead of silently dialing direct). A package's declaration
+(`egress: proxy`) reads exactly as before; what core does when it cannot honour
+that declaration changed, and that is core behaviour, not a surface a package
+can see.
+
+**Fixture rule.** Tests in this repo declare the engine as
+`apiVersion: SUPPORTED_PLUGIN_API`, never as a literal, so the next bump does
+not require editing them. A literal `apiVersion: 1` in a test is now either
+testing the retired contract on purpose or a mistake.
+
+## Amendment 3 — install parks; only a working install is protected (2026-12-01)
+
+§5 originally refused an incompatible package **before touching disk**. That is
+right about the LOAD (refused code must never run) and wrong about the INSTALL:
+the operator had already chosen the file, the package was not broken, and the
+only thing the refusal bought was a second upload of the same bytes after the
+upgrade that fixes the mismatch. Worse, the refusal framed a fact about code —
+"this build and this package disagree about the plugin surface" — as a decision
+the operator was not allowed to make.
+
+What changed:
+
+- `installPluginPackage` **parks** an incompatible package: bytes written, no
+  extraction, no import. The console shows it exactly as it shows a package that
+  became incompatible under a downgraded gateway — disabled, `incompatible: true`,
+  the core sentence naming the side that is behind. Nothing new was needed in
+  the console: the badge, the localized hint, the hidden switch and the
+  schema-without-import path all already existed for the load-time case.
+- `assertInstallablePluginApi` keeps ONE refusal: a package that would
+  **displace a package this host can run**. Install is over-the-top and the
+  install route's rollback deliberately skips incompatible rows (§5), so parking
+  over a working install would cost the operator a running plugin with no copy
+  left to restore it from. The sentence names that, and the remedy is the
+  explicit "uninstall first", not "you may not install this".
+- A parked row may be replaced by another parked package: neither copy can run,
+  so there is nothing to protect.
+
+What did NOT change: the load gate (still before the import and before
+`ensureUnpacked`), the row shape, the disabled-ledger exemption, the
+two-direction refusal sentences, and the rule that `apiVersion` is judged as a
+fact about code rather than offered to the operator as a preference. Rejected as
+a third option: load-and-warn, which would run a package whose mismatch is
+observed only by its failures.
+
+The ADR-0022 seam that earned the bump (`resolveProxy` → `outboundProxy`) is
+unchanged; this amendment is about what the installer does with a package it
+refuses to run, not about which packages those are.
 
 ## Consequences
 
@@ -192,6 +330,38 @@ than rejected. There is no migration step and no schema version bump.
 - The next engine bump is a real, public break: every package declaring the old
   contract stops loading, in a way the operator can see and act on.
 - A refused package is never silent. The old behaviour (throw once, then a list
-  without the package) is gone.
+  without the package) is gone, and since Amendment 3 the operator can park one
+  deliberately instead of having to re-upload it after the fix.
 - There is only ONE declaration of what a package targets, and only ONE reader
   of it, which is the property the window could not offer.
+
+> **Amendment 4 (2026-12-01): the typecheck gate covers EVERY package axis.**
+> `scripts/typecheck-plugins.ts` used to skip a package whose declared parts were
+> all `model-service`, on the reasoning that the two inbound axes drift first. The
+> gap cost exactly what a gate exists to prevent: `qoder-models` and
+> `workbuddy-models` still declared the RETIRED `LLMProvider` executor (a
+> `ChatCompletionRequest` parameter where `ChatPluginProvider` takes the Chat
+> contract, and no `sessionId` argument at all — the ADR-0033 `sessionId`
+> parameter), with `bun run typecheck` green throughout. It was invisible for a
+> second reason too: seven of `qoder-models`'s own backend imports pointed one
+> directory too deep, so their types never resolved and the drift hid behind
+> implicit `any`. Bun only transpiles, so nothing failed at runtime; the adapters
+> are called structurally.
+>
+> Neither the engine integer nor any package's `apiVersion` moves for this. The
+> live contract always required these shapes — the packages were non-conforming,
+> not targeted at an older engine — and the two packages are republished against
+> the SAME contract they always declared (`qoder-models` 0.5.6, `workbuddy-models`
+> 0.4.3). An axis the gate cannot see is an axis nobody is checking; the gate now
+> typechecks every `plugins/<id>/index.ts` that carries a `plugin.json`, and a
+> new package axis must be in scope the day it is introduced.
+>
+> The same pass removed a defect the skipped gate had been hiding in plain sight:
+> both packages read `UpstreamEventContext.sessionId`, a field that became
+> private (`#sessionId`) and exists only while request capture is on. The
+> conversation seed was therefore always `undefined` — a fresh wire session id per
+> call (busting the prompt-cache prefix and leaving `cache_retention`'s
+> per-conversation latch inert) and a `"undefined#<turn>"` request-id seed shared
+> by turn N of EVERY conversation. The seed now comes from the executor's
+> `sessionId` argument, which core has always passed and these packages ignored;
+> the context supplies only the fields it actually owns.

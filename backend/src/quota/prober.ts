@@ -1,9 +1,11 @@
 import type { RouterConfig } from '../config/types.js';
-import { keyHashPrefix } from '../opencode/credentials/types.js';
+import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/types.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from './cli-login.js';
 import { buildEffectivePlan, probePair, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
 import { getQuotaStore } from './store.js';
-import { clampProbeIntervalMs, DEFAULT_PROBE_INTERVAL_MS } from '../utils/probe-interval.js';
+import { clampProbeIntervalMs } from '../utils/probe-interval.js';
+import { DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_QUOTA_PROBE_INTERVAL_MS } from '../config/defaults.js';
+import { quotaCoverageGeneration } from './coverage-generation.js';
 
 /**
  * Due-based quota scheduler, shaped after
@@ -54,10 +56,15 @@ export interface QuotaRegistryView {
    */
   listStoredCredentials?(name: string): { keyHashPrefix: string; key: string }[];
   /**
-   * The plugin owns login and stores no OCR key (`authTypes: ['none']`).
-   * Quota still activates: one pair, the machine CLI login.
+   * `'none'` is among the plugin's declared methods: this provider may run on the
+   * login the plugin owns, so quota carries a machine-login row — beside the OCR
+   * keys when the plugin also declares a key door, in place of them when it does
+   * not. See `credentiallessOnly`.
    */
   credentialless?(name: string): boolean;
+  /** The plugin declares ONLY `none` — a stored OCR key means nothing to it, so
+   *  the machine-login row is that provider's only quota row. */
+  credentiallessOnly?(name: string): boolean;
 }
 
 /** Outcome of one manual refresh (the console button). */
@@ -73,6 +80,12 @@ export interface QuotaRefreshReport {
   /** Another cycle (timer tick or a second refresh) held the slot past the
    *  request budget — nothing was probed, the answer is honest, not a hang. */
   busy: boolean;
+  /** A refresh for this scope already ran inside the cooldown window: nothing
+   *  was probed and the stored snapshot is as fresh as a repeat would make it.
+   *  Present only when true (an ordinary report omits the key). */
+  cooldown?: boolean;
+  /** When the cooldown expires (epoch ms), rides with `cooldown`. */
+  nextAllowedAt?: number;
 }
 
 /** Per-pair scheduling state — deliberately tiny (no result caching here). */
@@ -96,6 +109,14 @@ const REFRESH_BUDGET_MS = 12_000;
 /** Manual refresh: per-probe HTTP timeout (the tick path keeps the engine's
  *  10 s default; the request budget must never be eaten by one dead endpoint). */
 const REFRESH_PROBE_TIMEOUT_MS = 8_000;
+/** Manual refresh cooldown, per scope. A second click inside the window answers
+ *  from the snapshot instead of re-probing: the numbers cannot have moved far
+ *  enough to be worth another upstream call, and the button must never become
+ *  a hammer (a script looping on the route would otherwise poll every pair at
+ *  request speed — the exact abuse the tick's due dates exist to prevent).
+ *  A per-pair refresh cools only its own pair; the whole-schedule refresh cools
+ *  the global slot. */
+const MANUAL_REFRESH_COOLDOWN_MS = 30_000;
 
 export interface QuotaProberDeps {
   registry: QuotaRegistryView;
@@ -121,26 +142,33 @@ export class QuotaProber {
   /** The one in-flight cycle — the timer tick and a manual refresh share it. */
   private current: Promise<unknown> | null = null;
   private plan: EffectiveQuotaPlan;
+  /** Coverage-input stamp the cached plan was built from (see `currentPlan`). */
+  private planGeneration: number;
   /** Pair key (`provider#prefix`) -> scheduling state. */
   private state = new Map<string, PairState>();
   /** ENGINE-LEVEL 429 gate (global — scheduling is engine-level logic). */
   private rateLimitedUntilMs = 0;
   private rateLimitStreak = 0;
+  /** Scope key (`*` or `provider#prefix`) -> epoch ms a manual refresh is next
+   *  allowed. Cleared by `resetScheduling` (tests / config reload storms). */
+  private readonly refreshCooldownUntil = new Map<string, number>();
 
   constructor(deps: QuotaProberDeps) {
     this.registry = deps.registry;
     this.configFn = deps.config;
     this.intervalMs =
-      deps.intervalMs ?? clampProbeIntervalMs(deps.config().quota?.intervalMs ?? DEFAULT_PROBE_INTERVAL_MS);
+      deps.intervalMs ?? clampProbeIntervalMs(deps.config().quota?.intervalMs ?? DEFAULT_QUOTA_PROBE_INTERVAL_MS);
     this.fetchImpl = deps.fetchImpl;
     this.nowFn = deps.now ?? Date.now;
     this.pluginLayer = deps.pluginLayer;
     this.plan = this.buildPlan();
+    this.planGeneration = quotaCoverageGeneration();
   }
 
   /** Rebuild the effective entry set (boot + every config save hot path). */
   public reloadConfig(): void {
     this.plan = this.buildPlan();
+    this.planGeneration = quotaCoverageGeneration();
   }
 
   private buildPlan(): EffectiveQuotaPlan {
@@ -153,10 +181,35 @@ export class QuotaProber {
   }
 
   /**
+   * The plan, rebuilt on first read after a coverage-input commit.
+   *
+   * The effective plan is a JOIN of three mutable universes (built-in table,
+   * operator config, loaded plugins + the provider defs that resolve a
+   * provider id to a wire), and the last two keep changing after boot: a
+   * plugin installed / reloaded / enabled in-process, or a provider-def
+   * mutation, commits a new universe. `reloadConfig` cannot be the only
+   * rebuild point for those — it is called by the config-save seams, which
+   * know nothing about a plugin swap — so the commit points PUSH a generation
+   * stamp (`quota/coverage-generation.ts`) and the readers below rebuild here.
+   *
+   * Lazy on purpose: a rebuild runs per console read / per tick, never from
+   * the middle of a plugin registry swap (an in-flight probe would otherwise
+   * observe a half-committed plugin set).
+   */
+  private currentPlan(): EffectiveQuotaPlan {
+    const generation = quotaCoverageGeneration();
+    if (generation !== this.planGeneration) {
+      this.plan = this.buildPlan();
+      this.planGeneration = generation;
+    }
+    return this.plan;
+  }
+
+  /**
    * Entries rejected at load (validation failures) — console surfaces them.
    */
   public getRejectedEntries(): { id: string; error: string }[] {
-    return this.plan.rejected;
+    return this.currentPlan().rejected;
   }
 
   public start(): void {
@@ -204,7 +257,7 @@ export class QuotaProber {
     scope?: { providerId?: string; keyHashPrefix?: string }
   ): QuotaPairCandidate[] {
     const out: QuotaPairCandidate[] = [];
-    for (const providerId of this.plan.byProvider.keys()) {
+    for (const providerId of this.currentPlan().byProvider.keys()) {
       if (scope?.providerId && providerId !== scope.providerId) continue;
       for (const pair of this.pairsOf(providerId)) {
         if (scope?.keyHashPrefix && pair.keyHashPrefix !== scope.keyHashPrefix) continue;
@@ -229,23 +282,32 @@ export class QuotaProber {
    *  then the registry chain, then the config-baked inference key (chain-less
    *  degeneracy). */
   private pairsOf(providerId: string): QuotaPairCandidate[] {
-    // One machine login is one account. Stray OCR keys are not extra rows.
-    if (this.registry.credentialless?.(providerId)) {
+    // One machine login is one account. A plugin that ignores OCR credentials
+    // entirely keeps that login as its only row; a plugin with two doors adds it
+    // beside the credentials, because both really are separate accounts.
+    if (this.registry.credentiallessOnly?.(providerId)) {
       return [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }];
     }
-    const stored = this.registry.listStoredCredentials?.(providerId);
-    if (stored && stored.length > 0) {
-      return stored.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }));
+    const machine: QuotaPairCandidate[] = this.registry.credentialless?.(providerId)
+      ? [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }]
+      : [];
+    // A stored machine-login row is the SAME account as `machine` above: it must not
+    // become a second pair, and its value is a marker rather than a token to probe.
+    const real = <T extends { key: string }>(rows: readonly T[] | undefined): T[] =>
+      (rows ?? []).filter((row) => !isMachineLoginValue(row.key));
+    const stored = real(this.registry.listStoredCredentials?.(providerId));
+    if (stored.length > 0) {
+      return [...machine, ...stored.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }))];
     }
-    const chain = this.registry.getCredentialChain(providerId);
-    if (chain && chain.length > 0) {
-      return chain.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }));
+    const chain = real(this.registry.getCredentialChain(providerId));
+    if (chain.length > 0) {
+      return [...machine, ...chain.map((c) => ({ providerId, keyHashPrefix: c.keyHashPrefix, key: c.key }))];
     }
     const baked = this.registry.getProviderApiKey(providerId);
-    if (baked) {
-      return [{ providerId, keyHashPrefix: keyHashPrefix(baked), key: baked }];
+    if (baked && !isMachineLoginValue(baked)) {
+      return [...machine, { providerId, keyHashPrefix: keyHashPrefix(baked), key: baked }];
     }
-    return [];
+    return machine;
   }
 
   /** Plan + run one cycle (the entry point the timer calls; also testable). */
@@ -273,7 +335,7 @@ export class QuotaProber {
     now: number,
     timeoutMs?: number
   ): Promise<{ rateLimited: boolean }> {
-    const target = this.plan.byProvider.get(pair.providerId);
+    const target = this.currentPlan().byProvider.get(pair.providerId);
     if (!target) return { rateLimited: false };
     const key = `${pair.providerId}#${pair.keyHashPrefix}`;
     const result = await probePair(target, {
@@ -296,14 +358,14 @@ export class QuotaProber {
       this.rateLimitedUntilMs = now + backoff;
     } else if (result.outcome.ok) {
       this.rateLimitStreak = 0;
-      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
+      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
       // Arm the next due date with jitter (spread, never a stampede).
       const jitter = 1 + (Math.random() * 2 - 1) * JITTER_FRACTION;
       this.state.set(key, { nextDueAtMs: now + Math.round(ttl * jitter), consecutiveFailures: 0 });
     } else {
       const st = this.state.get(key) ?? { nextDueAtMs: 0, consecutiveFailures: 0 };
       const failures = st.consecutiveFailures + 1;
-      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
+      const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
       const retry = Math.min(FAILURE_RETRY_BASE_MS * 2 ** Math.min(6, failures - 1), ttl);
       this.state.set(key, { nextDueAtMs: now + retry, consecutiveFailures: failures });
       // Probe failure ≠ quota failure: NO breaker record, NO suspect, NO
@@ -328,6 +390,7 @@ export class QuotaProber {
     this.state.clear();
     this.rateLimitedUntilMs = 0;
     this.rateLimitStreak = 0;
+    this.refreshCooldownUntil.clear();
   }
 
   /**
@@ -348,10 +411,19 @@ export class QuotaProber {
    * stay due for the next tick. The 429 rule still wins — an armed global gate
    * refuses the cycle, and a mid-cycle 429 stops it instead of hammering
    * shared quota endpoints.
+   *
+   * Cooldown: a scope that WAS probed by a manual refresh inside
+   * `MANUAL_REFRESH_COOLDOWN_MS` answers `cooldown` from the snapshot instead of
+   * probing again. Without it the button is an unbounded upstream poller (a
+   * script or a stuck click loop would call every pair at request speed);
+   * with it, the only way to exceed the tick's own cadence is at most one extra
+   * cycle per window. A `disabled`/`rateLimited`/`busy` answer never arms the
+   * cooldown, because nothing was probed.
    */
   public async refreshNow(
     opts: { providerId?: string; keyHashPrefix?: string; budgetMs?: number } = {}
   ): Promise<QuotaRefreshReport> {
+    const scopeKey = opts.providerId && opts.keyHashPrefix ? `${opts.providerId}#${opts.keyHashPrefix}` : '*';
     const deadline = this.nowFn() + (opts.budgetMs ?? REFRESH_BUDGET_MS);
     const release = await this.tryClaim(deadline);
     if (!release) return { probed: 0, pending: 0, rateLimited: false, disabled: false, busy: true };
@@ -364,6 +436,18 @@ export class QuotaProber {
       const now = this.nowFn();
       if (now < this.rateLimitedUntilMs) {
         return { probed: 0, pending: 0, rateLimited: true, disabled: false, busy: false };
+      }
+      const cooldownUntil = this.refreshCooldownUntil.get(scopeKey) ?? 0;
+      if (now < cooldownUntil) {
+        return {
+          probed: 0,
+          pending: 0,
+          rateLimited: false,
+          disabled: false,
+          busy: false,
+          cooldown: true,
+          nextAllowedAt: cooldownUntil,
+        };
       }
 
       // Invalidate only once the slot is OURS: doing it under a running cycle
@@ -381,6 +465,10 @@ export class QuotaProber {
           ? { providerId: opts.providerId, keyHashPrefix: opts.keyHashPrefix }
           : undefined;
       const candidates = this.duePairs(now, scope);
+      // Arm the cooldown BEFORE the probes: a cycle that fails halfway still
+      // performed upstream work, and re-clicking must not repeat it. The 429
+      // path is stricter anyway (the global gate outlives this window).
+      this.refreshCooldownUntil.set(scopeKey, now + MANUAL_REFRESH_COOLDOWN_MS);
       return await this.runManualCycle(candidates, deadline);
     } finally {
       release();
@@ -454,7 +542,7 @@ export class QuotaProber {
 
   /** Read-only view of the live plan (console coverage panel). */
   public getPlan(): EffectiveQuotaPlan {
-    return this.plan;
+    return this.currentPlan();
   }
 
   /** Latest stored snapshot for a pair (console badge join). */
@@ -463,9 +551,9 @@ export class QuotaProber {
   }
 
   public getTtlFor(providerId: string): number | undefined {
-    const target: QuotaTarget | undefined = this.plan.byProvider.get(providerId);
+    const target: QuotaTarget | undefined = this.currentPlan().byProvider.get(providerId);
     if (!target) return undefined;
-    return target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : 15 * 60_000;
+    return target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
   }
 }
 

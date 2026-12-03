@@ -7,7 +7,8 @@ import type { ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse
 import type { ClientAdapter } from '../cli/clients/base.js';
 import type { QuotaAdapterContext, QuotaProbeOutcome } from '../quota/types.js';
 import type { ProviderConfig } from '../config/types.js';
-import type { AccessTap } from '../forward-proxy/access-log.js';
+import type { AccessTap } from '../ingress-proxy/access-log.js';
+import type { EgressVerdict, PluginEgressMode } from '../utils/proxy.js';
 
 /**
  * OCR plugin system: vendor-specific protocol knowledge (native
@@ -36,10 +37,19 @@ import type { AccessTap } from '../forward-proxy/access-log.js';
 /** The three extension axes a plugin can occupy (ADR-0017 / ADR-0027). */
 export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter';
 
-/** The outbound leg a gateway declares for the hosts it claims (ADR-0018
+/** The outbound leg a package declares for the traffic it owns (ADR-0018
  *  precedence step 3). `inherit` — the spelling of "absent" — means the
- *  catch-all row still decides, so declaring a claim changes no routing. */
-export type PluginClaimEgress = 'inherit' | 'proxy' | 'direct';
+ *  catch-all row / the provider-model split still decides, so declaring a leg
+ *  changes no routing.
+ *
+ *  Same three-state choice the operator's settings switch and a model-service
+ *  package's `host.fetch` argument speak; there is ONE type for all of them
+ *  (`PluginEgressMode`), because a second structural declaration would drift the
+ *  moment either side grew a member (the rule `GatewayRelayTap` follows). The
+ *  word "claim" is deliberately absent from this name: only a client-gateway
+ *  claims hosts (ADR-0017), while every package that owns traffic declares a
+ *  leg. */
+export type PluginDeclaredEgress = PluginEgressMode;
 
 /**
  * One slot a package fills. `wires` belongs to a model-service part, `hosts`
@@ -51,14 +61,14 @@ export interface PluginPart {
   /** Wire names this part provides executors for (e.g. ['qoder']).
    *  Required non-empty on a model-service part, rejected elsewhere. */
   wires?: string[];
-  /** SNI hosts this part claims on the forward proxy. Required non-empty on a
+  /** SNI hosts this part claims on the ingress proxy. Required non-empty on a
    *  client-gateway part, rejected elsewhere. */
   hosts?: string[];
   /** Where the bytes of EXACTLY these hosts leave the machine. Vendor knowledge
    *  ("this endpoint is unreachable direct here"), never an address: the
    *  outbound proxy it means is the operator's `config.proxy`. Rejected on a
    *  wildcard claim, which would pin every host on the machine. */
-  egress?: PluginClaimEgress;
+  egress?: PluginDeclaredEgress;
 }
 
 export interface PluginManifest {
@@ -86,12 +96,12 @@ export interface PluginManifest {
   /** Wire names this plugin provides executors for (e.g. ['qoder']).
    *  Single-part form of `parts[].wires`; model-service only. */
   wires?: string[];
-  /** SNI hosts this client-gateway claims on the forward proxy (display
+  /** SNI hosts this client-gateway claims on the ingress proxy (display
    *  metadata only — the runtime truth is the module's `hosts`). Single-part
    *  form of `parts[].hosts`. */
   hosts?: string[];
   /** Outbound leg for the claimed hosts. Single-part form of `parts[].egress`. */
-  egress?: PluginClaimEgress;
+  egress?: PluginDeclaredEgress;
   /** Plain string, or a locale map ({"zh-CN": …, "en-US": …}) — the console
    *  picks by current UI locale and falls back to en-US / the raw value. */
   description?: string | Record<string, string>;
@@ -111,6 +121,24 @@ export interface PluginManifest {
    *  (`utils/popularity.ts`) stays host/core-only. */
   clientRank?: number;
   logo?: string;
+  /** Files/directories THIS package writes under `<ocrHome>/`, relative to that
+   *  directory (`plugins/workbuddy-auth.json`, `opencode-gateway.env-meta.json`).
+   *  The uninstall sweep deletes exactly these, so a package can be removed
+   *  without leaving login tokens, session maps or sidecars behind — and without
+   *  core guessing at name prefixes.
+   *
+   *  Enumerated by the AUTHOR because only the package knows what it wrote.
+   *  Accepted: a path inside `plugins/`, or a TOP-LEVEL entry whose name starts
+   *  with `<id>.` / `<id>-`; a path escaping `<ocrHome>` (`..`, absolute) or a
+   *  top-level name not prefixed with this id is a manifest error, so a
+   *  declaration can never reach outside what uninstall owns. A path UNDER
+   *  `plugins/` that another loaded package ALSO declares (`plugins/clients`,
+   *  the shared launcher dir every gateway writes its scripts into) is left in
+   *  place on uninstall — the sweep never deletes a sibling's live state. Keep
+   *  the legacy-named artifact listed when a file was renamed on disk: an
+   *  operator state file renamed would orphan a live login (AGENTS.md "plugin
+   *  ids" rule). */
+  state?: string[];
   /** Provider presets this plugin can pre-provision (shown on the plugins page). */
   presets?: PluginProviderPreset[];
   /** Release history shown by the console's Plugins page. Entries
@@ -164,10 +192,10 @@ export interface PluginConfigSection {
  *  a control, never a layout, ordering or markup: 'text' is the default for a
  *  `string`, 'textarea' a multi-line box, 'model' a single model-ref picker
  *  bound to the gateway catalog, 'models' a multi-pick list of model refs,
- *  'aliases' a row table of `client=target[#label]` mapping specs (a client's
+ *  'mappings' a row table of `client=target[#label]` mapping specs (a client's
  *  own model id on the left, an OCR model on the right).
  *  A control that cannot drive the field's type fails the manifest. */
-export type PluginConfigControl = 'text' | 'textarea' | 'model' | 'models' | 'aliases' | 'segmented' | 'apiKey';
+export type PluginConfigControl = 'text' | 'textarea' | 'model' | 'models' | 'mappings' | 'segmented' | 'apiKey';
 
 /** One flat field of a plugin's operator-facing configuration. Primitives
  *  only: the console renders string/number/boolean/string[]/enum inputs
@@ -326,8 +354,23 @@ export interface ChatPluginProvider {
 export interface ModelServicePlugin {
   /** Build the versioned Chat executor for one declared plugin wire. */
   createProvider(config: ProviderConfig): ChatPluginProvider;
+  /**
+   * Declares that EVERY upstream this wire dials goes through `host.fetch`
+   * (ADR-0022). The core then resolves the model-scoped proxy split for the
+   * wire exactly as it does for the four built-in transports, so the trace can
+   * stamp `egress` honestly instead of leaving it UNKNOWN.
+   *
+   * Absent = UNKNOWN, never `direct`: a plugin that owns its own socket (a
+   * spawned vendor daemon, a child process) is not redirected by the core, so
+   * the core must not claim a direction for it.
+   *
+   * Asking for this declaration is not a contract change — it is a new OPTIONAL
+   * member, so a package written before it keeps loading and keeps reporting
+   * UNKNOWN.
+   */
+  dialsViaHostFetch?: boolean;
   /** Model-catalog pull in PullResult shape (auto-pull.ts contract). */
-  pullModels?(id: string, opts: { pattern?: string; ids?: string[]; dryRun?: boolean }): Promise<{
+  pullModels?(id: string, opts: { pattern?: string; ids?: string[]; dryRun?: boolean; apiKey?: string }): Promise<{
     httpStatus: number;
     body: Record<string, unknown>;
   }>;
@@ -340,6 +383,18 @@ export interface ModelServicePlugin {
     httpStatus?: number;
     authHint?: boolean;
     upstreamBody?: string;
+    /**
+     * Where this probe's bytes left (ADR-0018 / ADR-0022 vocabulary), read from
+     * `host.egressProxyFor` — the no-dial twin of the `host.fetch` the probe
+     * already dialed with. Omitting it is legal (UNKNOWN) but pointless for an
+     * in-process wire: the core cannot see the hop, so the plugin is the only
+     * party that can report it without guessing. A plugin whose child process
+     * owns the socket must leave BOTH unset — the core never claims a direction
+     * for a dial it did not make.
+     */
+    egress?: 'direct' | 'proxy';
+    /** Redacted `scheme://host:port`; only with `egress: 'proxy'`. */
+    egressProxy?: string;
   }>;
   /** Web authorization (device flow) driven from the console connect card —
    *  the plugin is the ONLY owner of its vendor's login protocol; core just
@@ -350,18 +405,37 @@ export interface ModelServicePlugin {
     /** Begin a login session and return the authorize URL for the browser. */
     start(opts: PluginWebLoginOptions): Promise<{ authUrl: string }>;
     /** Poll the in-flight session once. done+token = login finished and the
-     *  plugin has already persisted its long-lived token bundle. */
-    poll(opts: PluginWebLoginOptions): Promise<{ done: boolean; error?: string; token?: string }>;
+     *  plugin has already persisted its long-lived token bundle.
+     *
+     *  `label` is the vendor account's display name, when the plugin can read
+     *  it from the account it just authorized. Core uses it ONLY as the initial
+     *  name of a NEW credential row (ADR-0006 amendment): a dedup hit keeps the
+     *  row's existing label, including an operator-cleared one, and the fixed
+     *  machine-login name is never touched. Advisory and best-effort — a login
+     *  without it still succeeds, and the row simply stays unnamed. */
+    poll(opts: PluginWebLoginOptions): Promise<{ done: boolean; error?: string; token?: string; label?: string }>;
     /** Optional manual completion for off-box authorization: the operator
      *  opens the authorize URL on another machine (or copies a token from the
      *  vendor console) and pastes the resulting token/code back. Absent = the
      *  vendor flow has no user-visible token — the console hides the paste
-     *  box and relies on poll alone. */
-    submit?(opts: PluginWebLoginOptions & { code: string }): Promise<{ ok: boolean; error?: string; token?: string }>;
+     *  box and relies on poll alone. `label` follows the same contract as the
+     *  poll result above. */
+    submit?(opts: PluginWebLoginOptions & { code: string }): Promise<{ ok: boolean; error?: string; token?: string; label?: string }>;
   };
 
   /** Ordered credential methods for the console connect card (see PluginAuthType). */
   authTypes?: PluginAuthType[];
+  /**
+   * Optional: is the login this plugin OWNS usable on this machine right now, and
+   * what command would fix it?
+   *
+   * Only meaningful for a plugin that declares `none` (its own login is a door).
+   * The console asks this BEFORE rendering that door's connect action, so an
+   * unusable login is stated up front instead of after a write. It must be CHEAP —
+   * a stat or a cached read, never a network round trip or a spawned process: it
+   * runs while a dialog opens.
+   */
+  localLogin?(providerId: string): { available: boolean; command?: string };
   /**
    * Quota-check capability (ADR-0009 L-e — plugin knowledge layer). A plugin
    * that knows its vendor's usage endpoint declares it here; the quota
@@ -451,6 +525,19 @@ export interface ModelServicePluginHost {
     errorBody?: string;
     provider?: string;
   };
+  /**
+   * The client-fault refusal for a request this wire cannot represent
+   * faithfully (ADR prompt-integrity gate): `400 unsupported_parameter` on
+   * every surface, never a silent drop. The class identity matters — the
+   * orchestrator's pool/explicit error paths test `instanceof`, so a plugin
+   * MUST throw this injected class rather than an object shaped like it.
+   */
+  IrUnsupportedError: new (code: string, message: string, protocol?: string) => Error & {
+    readonly code: string;
+    readonly statusCode: number;
+    readonly protocol?: string;
+    readonly name: string;
+  };
   /** Capture-plane emitters — same contract as observability/upstream-events.ts. */
   upstream: {
     requestOnce(ctx: unknown, args: { url: string; method: string; requestHeaders: Record<string, string>; requestBody: string; model?: string }): string | undefined;
@@ -459,7 +546,9 @@ export interface ModelServicePluginHost {
     failureGuard(ctx: unknown, exchangeId: string | undefined, url: string, method: string, fn: () => Promise<unknown>, model?: string): Promise<unknown>;
   };
   constants: {
-    /** Per-attempt upstream wall-clock cap (config default). */
+    /** Per-STEP upstream wall-clock cap for plugin wires (config default). The
+     *  plugin enforces it with no progress renewal, so it tracks the streamed
+     *  leg cap (60 min), never the smaller buffered one. */
     providerTimeoutMs: number;
   };
   /** Operator configuration, merged (defaults ← stored artifact, validated).
@@ -476,10 +565,10 @@ export interface ModelServicePluginHost {
    *  must resolve them from here (ADR-0017 §6). */
   pluginDir(): string;
   /**
-   * Egress-aware `fetch` — the ONLY way a model-service plugin may reach its
-   * upstream (ADR-0022). Wraps the core's `proxiedFetch`, so the operator's
-   * `proxy.includes` / `proxy.excludes` split, `proxy.enabled`, the
-   * `manual`/`mihomo` endpoint choice and the loopback bypass all apply to
+   * Egress-aware `fetch` — the ONLY way a model-service plugin may DIAL its
+   * upstream through the core (ADR-0022). Wraps the core's `proxiedFetch`, so
+   * the operator's `proxy.includes` / `proxy.excludes` split, `proxy.enabled`,
+   * the `manual`/`mihomo` endpoint choice and the loopback bypass all apply to
    * plugin wires exactly as they do to the four core transports.
    *
    * A plugin that calls the global `fetch` itself bypasses every one of those:
@@ -489,15 +578,73 @@ export interface ModelServicePluginHost {
    * this seam instead.
    *
    * `match` carries the logical caller so the include/exclude lists can
-   * evaluate provider- and model-scoped patterns. Omitting it makes the split
-   * answer `undefined` (allowlist needs a match), which is why every real call
-   * passes one.
+   * evaluate provider- and model-scoped patterns. Omitting it answers DIRECT
+   * with `reason: 'no-target'` (an allowlist needs a caller to test), which is
+   * why every real call passes one.
+   *
+   * `egress` is this package's own answer about the leg, applied BEFORE the
+   * split is read (ADR-0022 amendment). Omit it (`inherit`) and the split
+   * decides alone — that is the default, and what every call written before
+   * this argument existed gets. `'proxy'` names the operator's outbound proxy
+   * (the endpoint an `includes` hit would resolve to, never an address); with
+   * no usable endpoint it is a REFUSAL (502), never a silent direct dial.
+   * `'direct'` states the package needs no proxy.
    */
-  fetch: (url: string, init?: RequestInit, match?: { provider?: string; model?: string }) => Promise<Response>;
-  /** Resolve the proxy this plugin WOULD take for `url`, without dialing —
-   *  `undefined` means direct. Lets a plugin report its egress in a `probe()`
-   *  result without duplicating the matching rules core-side. */
-  resolveProxy: (url: string, match?: { provider?: string; model?: string }) => string | undefined;
+  fetch: (
+    url: string,
+    init?: RequestInit,
+    match?: { provider?: string; model?: string },
+    egress?: PluginEgressMode
+  ) => Promise<Response>;
+  /**
+   * The operator's outbound leg for ONE target, as FACTS: whether the split
+   * selects the proxy, why it did or did not, and where that proxy is. The
+   * plugin decides how to dial — a vendor daemon the core cannot reach can be
+   * pointed at `url` by the plugin that owns it, while an in-process wire keeps
+   * handing its requests to `fetch` above.
+   *
+   * The `For` suffix is the host SDK's convention for "compute X for y": this
+   * method takes a discriminant (`target` + `match` + `egress`) that decides
+   * which leg comes back, while the no-argument getters beside it
+   * (`ocrHome`, `pluginDir`, `config`, `ingressProxy`) name the value itself.
+   * It also keeps the METHOD distinct from the `egressProxy: string` field a
+   * `probe()` reports.
+   *
+   * Not to be confused with `ClientAdapterHost.ingressProxy()`, which is the
+   * INBOUND listener's endpoint handed to a Client Hub hook. The two are not an
+   * "inbound/outbound" pair and live on different SDKs: `ingressProxy()` says
+   * which socket THIS gateway opens, while this method answers where one of the
+   * package's OWN dials exits (see ADR-0036 Amendment 2 for the full plane
+   * breakdown). The ingress proxy's real `ingress` / `egress` pair (ADR-0018)
+   * describes ONE transit connection and is unrelated to either method.
+   *
+   * Never returns "unknown": `mode` is always decided, and `reason` names the
+   * single cause, so a `probe()` reports a true leg instead of inferring one
+   * from an absent field. `reason: 'plugin'` marks a leg the plugin-level
+   * answer decided, which lets the console tell "the split named me" from "the
+   * switch did".
+   *
+   * `egress` is the same optional answer `fetch` takes, with the same
+   * precedence, and it defaults to FOLLOW — this method is the NO-DIAL twin, and
+   * a daemon-backed plugin has no other way to ask (ADR-0022: "the leg as FACTS
+   * so the plugin can point it at the operator's proxy itself").
+   *
+   * `url` is the DIALABLE endpoint, userinfo included. It is never persisted,
+   * never logged (use `origin`), and never handed to a process OCR does not own
+   * — a credential-bearing proxy URL written into a third-party child process
+   * escapes the key lifecycle in ADR-0006, so that combination is documented as
+   * unsupported, never silently attempted.
+   *
+   * This is the provider/model axis only. Host-mapped rules (`ingressProxy.rules`)
+   * govern traffic that passes THROUGH the gateway, and `reject` is an admission
+   * verdict on that path — neither reaches a plugin's own dial, which is why the
+   * answer here is advisory rather than a gate the core can enforce.
+   */
+  egressProxyFor(
+    target: string,
+    match?: { provider?: string; model?: string },
+    egress?: PluginEgressMode
+  ): EgressVerdict;
   /** Model-pull services (the auto-pull.ts seams, host-implemented). */
   pull: {
     getProviderNode(id: string): { options?: { baseURL?: string; apiKey?: string } } | undefined;
@@ -513,7 +660,7 @@ export interface ModelServicePluginHost {
 /**
  * Client-gateway plugin contract (the second plugin type, ADR-0017).
  *
- * A gateway claims whole SNI hosts on the inbound forward proxy and handles
+ * A gateway claims whole SNI hosts on the inbound ingress proxy and handles
  * the DECRYPTED traffic of those hosts itself — native Connect/protobuf
  * wires (Cursor) etc. It sees node-http req/res on the h1 leg and the
  * http2 compatibility API (same shape) on the h2 leg; `handle` owns the
@@ -574,7 +721,7 @@ export interface ClientGatewayPlugin {
    * the machine reaches, and an egress opinion attached to it would pin
    * traffic this package does not own.
    */
-  egressFor?(info: { host: string }): PluginClaimEgress | undefined;
+  egressFor?(info: { host: string }): PluginDeclaredEgress | undefined;
 }
 
 /** One decrypted `Upgrade:` handshake handed to a client gateway. */
@@ -624,12 +771,68 @@ export type GatewayRelayTap = AccessTap;
  * (same rule as ModelServicePluginHost: a packaged plugin never imports
  * backend modules by path).
  */
+/**
+ * A client-gateway plugin's view of ONE addressed id's capabilities.
+ *
+ * The catalog is where a vendor client learns what a model can do before it
+ * shows a picker — its context budget, whether a thinking level exists, which
+ * levels, whether it takes an image. A gateway that fabricates those rows from
+ * constants lies to the client: a 1M-context model is advertised at 200K (so
+ * the client compacts early) and a reasoning model exposes no level at all (so
+ * the operator cannot pick one). Every field here is OPTIONAL and `undefined`
+ * means "not stated" — never "false", never a default to invent.
+ */
+export interface GatewayCatalogCapabilities {
+  /** Prompt window in tokens (models.dev `limit.context`). */
+  contextWindow?: number;
+  /** Max output tokens (models.dev `limit.output`). */
+  maxOutputTokens?: number;
+  /** Accepts image input. */
+  vision?: boolean;
+  /**
+   * The model reasons at all (models.dev `reasoning`, or a declared
+   * `reasoning_options` table). DISTINCT from `supportedEfforts`: a reasoning
+   * model can have no level control (toggle-only) and still think. `undefined`
+   * = not stated; `false` = the catalog says it does not reason.
+   */
+  thinking?: boolean;
+  /**
+   * The effort levels this id will actually serve, ascending. Absent = the id
+   * has no explicit level control (a non-reasoning model, or one that only
+   * toggles on/off); a non-empty array means a picker may offer exactly these.
+   * `none` is included ONLY when the vendor allows thinking-off.
+   */
+  supportedEfforts?: readonly string[];
+  /**
+   * Pinned effort siblings (`<id>-<variant>` / `<id>#<variant>`) the registry
+   * exposes. Each is routable on its own and pins its level, so a client that
+   * renders per-configuration rows can offer them without a level control —
+   * the same shape real vendor catalogs publish.
+   */
+  variants?: Array<{ id: string; effort: string }>;
+  /**
+   * The level this id serves when the client sends NONE — the registration's
+   * `defaultEffort` pin, clamped onto `supportedEfforts` exactly as the
+   * pipeline would clamp it. Absent = no pin (the vendor's own default
+   * governs), which is distinct from "the lowest level": a picker that has to
+   * pre-select something must not invent a level the operator never chose.
+   */
+  defaultEffort?: string;
+}
+
 /** Routing surface exposed to a client-gateway plugin. */
 export interface GatewayCatalog {
   /** Virtual model ids in canonical order (auto/lite/plus/pro/ultra). */
   virtualModels: string[];
   /** Registered model refs (gateway-visible ids, all kinds). */
   models: { id: string; label?: string }[];
+  /**
+   * Capabilities keyed by gateway-visible id (virtual ids and registered ids
+   * alike). ONE map, not a field on each entry: the advertised id is the
+   * lookup key at request time, and a virtual alias has no entry of its own in
+   * `models`. An id absent from the map is "not stated".
+   */
+  capabilities?: Record<string, GatewayCatalogCapabilities>;
 }
 
 export interface ClientGatewayHost {
@@ -652,7 +855,7 @@ export interface ClientGatewayHost {
   catalog(): GatewayCatalog;
   /**
    * Relay a decrypted exchange upstream through the CORE transport policy:
-   * `forwardProxy.rules` egress (direct / `proxy.url`) and upstream TLS trust
+   * `ingressProxy.rules` egress (direct / `proxy.url`) and upstream TLS trust
    * (ADR-0019), re-originating h2 faithfully with an h1 fallback. The gateway
    * owns capture via `tap`; it must never dial an origin itself.
    *
@@ -695,7 +898,7 @@ export interface ClientGatewayHost {
  * A client adapter is the Client Hub hook for ONE client — the thing that
  * writes a proxy env, a launcher script or a config file so a tool talks to the
  * gateway. It is self-contained runtime code plus the small facts only the host
- * knows: where OCR lives, what the LIVE forward-proxy endpoint is, and where
+ * knows: where OCR lives, what the LIVE ingress-proxy endpoint is, and where
  * the MITM CA sits. Everything else (spawning the client's CLI, parsing its
  * output, sidecar files) the plugin does itself, which is what makes a third
  * party able to add a client without a core release.
@@ -714,21 +917,27 @@ export interface ClientAdapterHost {
   /** Operator configuration, merged and validated (defaults ← stored artifact). */
   config(): Record<string, unknown>;
   /**
-   * The INBOUND forward-proxy endpoint from the runtime config snapshot, or
-   * `null` when `forwardProxy` is disabled. Resolved from the live snapshot,
+   * The INBOUND ingress-proxy endpoint from the runtime config snapshot, or
+   * `null` when `ingressProxy` is disabled. Resolved from the live snapshot,
    * never a fresh config read, so the advertised port is the one the running
    * proxy actually listens on.
+   *
+   * There is deliberately NO credential field (ADR-0008 §3): the inbound proxy
+   * authenticates nobody and binds loopback only, so a launcher must never
+   * embed a key in the proxy URL. The retired `requireCredential` was removed
+   * outright rather than pinned to `false` — a package still branching on it
+   * fails `typecheck-plugins` with the exact line, which is the point.
    */
-  forwardProxy(): { url: string; port: number; caPath: string; requireCredential: boolean } | null;
+  ingressProxy(): { url: string; port: number; caPath: string } | null;
   /** The MITM CA path this install uses, resolved even when the proxy is off. */
   caCertPath(): string;
   /**
-   * Is the inbound forward proxy LISTENING right now? A hook is only usable
+   * Is the inbound ingress proxy LISTENING right now? A hook is only usable
    * while it is, and the answer is runtime state the host owns (the proxy's
    * module singleton). A packaged adapter cannot derive it from the endpoint:
-   * `forwardProxy()` reports configuration, not liveness.
+   * `ingressProxy()` reports configuration, not liveness.
    */
-  forwardProxyStatus(): { running: boolean; port?: number; host?: string; error?: string };
+  ingressProxyStatus(): { running: boolean; port?: number; host?: string; error?: string };
   /**
    * Is the MITM root trusted by this machine's store? `trusted: 'unknown'`
    * means the probe could not run (unsupported platform, no store access) —
@@ -766,6 +975,48 @@ export interface ClientAdapterHost {
   /** Mint a key in that same store (the `ocr` command's own mint path). Null
    *  when creation fails — the hook then reports its own advisory. */
   createApiKey(opts: { name: string; description?: string }): { key: string } | null;
+  /**
+   * Egress-aware `fetch` — the ONLY way a hook may DIAL an external host
+   * (ADR-0022, same contract as `ModelServicePluginHost.fetch`).
+   *
+   * A hook that downloads a vendor artifact (a JetBrains agent archive, a
+   * client bundle) makes a REAL outbound request, and the global `fetch` it
+   * would otherwise reach for ignores every part of the operator's egress
+   * policy: `proxy.enabled`, the provider/model split, and this package's own
+   * leg switch. On a filtered network that is the difference between "setup
+   * works" and an unexplainable timeout, and the console has no way to see the
+   * hop the core never made.
+   *
+   * `match` carries the logical caller for the include/exclude lists (absent =
+   * no provider-scoped rule matches, so only the switch can select the proxy);
+   * `egress` is this package's own answer about the leg, applied before the
+   * split is read. Omitting both reproduces the historical behavior.
+   *
+   * OPTIONAL, so a hook written before this seam keeps working on any host:
+   * a package must fall back to the global `fetch` when it is absent (an older
+   * gateway), and the call site should say why in a comment. Adding it is
+   * additive — `PLUGIN_ENGINE_VERSION` does not move.
+   */
+  fetch?(
+    url: string,
+    init?: RequestInit,
+    match?: { provider?: string; model?: string },
+    egress?: PluginEgressMode
+  ): Promise<Response>;
+
+  /**
+   * The gateway catalog with per-id capabilities — the same snapshot the
+   * gateway half of a multi-part package sees (`ClientGatewayHost.catalog()`).
+   *
+   * A client-adapter hook that materializes model files into a vendor client
+   * (the jetbrains Junie profiles) needs the declared window per gateway id:
+   * the vendor stores ONE `maxContextLength`, and a blanket default truncates
+   * a 1M-context rung. OPTIONAL like `fetch?`: absent (an older gateway, or a
+   * package whose runtime host is adapter-only) means fall back to the
+   * package default, never a crash. Additive — `PLUGIN_ENGINE_VERSION` does not
+   * move.
+   */
+  catalog?(): GatewayCatalog;
 }
 
 /** Text or locale map — the same shape `description` / `warningLabels` use;

@@ -30,6 +30,7 @@ import {
 } from './surfaces/body-admission.js';
 import { createFastifyTransport } from './surfaces/transport-fastify.js';
 import { applyInboundLiveness } from './utils/server-liveness.js';
+import { clientFamiliesOf, type ClientFingerprint } from './utils/client-families.js';
 import { dispatchSurface } from './surfaces/dispatch.js';
 import { purgeResponseChainForSession } from './surfaces/responses.js';
 import fastify, { FastifyInstance, LogController } from 'fastify';
@@ -37,6 +38,7 @@ import cors from '@fastify/cors';
 import { RouterConfig, ProviderConfig } from './config/types.js';
 import { PipelineOrchestrator } from './pipeline/orchestrator.js';
 import { ProviderRegistry } from './providers/registry.js';
+import { normalizeSelectionStrategy } from './providers/selection.js';
 import { FinOpsTracker } from './metrics/finops-tracker.js';
 import { APP_VERSION } from './version.js';
 import { TraceTracker, type ExecutionTrace } from './trace/tracker.js';
@@ -60,12 +62,16 @@ import {
   sessionIdSourceOf,
   sessionTitleOf,
   type SessionRow,
-  boundCredentialLabelOf,
+  boundCredentialOf,
 } from './session/session-row.js';
 import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
-
-const TIER_RANK: Record<string, number> = { lite: 1, plus: 2, pro: 3, ultra: 4 };
+import { buildSessionBundle, parseSessionBundle, sessionBundleName, SessionBundleError } from './snapshot/bundle.js';
+import { buildMessageTree } from './snapshot/tree.js';
+import { HANDOFF_MODES, HANDOFF_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget } from './snapshot/handoff/index.js';
+import { summarizeHandoff } from './snapshot/handoff/summarize.js';
+import { IMPORT_BODY_LIMIT_BYTES } from './config/env-archive.js';
+import { TIER_RANK } from './types/router.js';
 
 /**
  * Live inbound grace-wait sleepers (see MAX_GRACE_SLEEPERS). Bun is
@@ -91,6 +97,7 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
   );
   const keyList = distinctTraceKeys(traces);
   const uaList = distinctTraceUserAgents(traces);
+  const famList = clientFamiliesOf(distinctTraceClientFingerprints(traces));
   const refList = distinctTraceClientRefs(traces);
   return {
     id,
@@ -118,6 +125,9 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
     apiKeys: keyList.length ? keyList : undefined,
     // DISTINCT client User-Agent strings (write order) — console display only.
     clients: uaList.length ? uaList : undefined,
+    // DISTINCT client families derived from those UAs (write order) — the
+    // console filter axis (display only, never identity).
+    ...(famList.length ? { clientFamilies: famList } : {}),
     // DISTINCT client-minted conversation ids (write order) — the alias half
     // of the gateway-id ↔ client-id mapping (ADR-0002 §1).
     clientRefs: refList.length ? refList : undefined,
@@ -169,6 +179,28 @@ function distinctTraceUserAgents(traces: ExecutionTrace[]): string[] {
       seen.add(ua);
       list.push(ua);
     }
+  }
+  return list;
+}
+
+/**
+ * Distinct client fingerprints across a session's traces (write order, first
+ * element = display anchor), pairing each request's self-declared
+ * `x-ocr-client` hint with the UA that request carried so family
+ * classification can prefer the hint PER REQUEST (a browser strips a
+ * script-set UA, but another caller on the same session may not declare one).
+ */
+function distinctTraceClientFingerprints(traces: ExecutionTrace[]): ClientFingerprint[] {
+  const seen = new Set<string>();
+  const list: ClientFingerprint[] = [];
+  for (const t of traces) {
+    const hint = t.request.clientHeaders?.clientHint;
+    const userAgent = t.request.clientHeaders?.userAgent;
+    if (!hint && !userAgent) continue;
+    const key = `${hint ?? ''}\u0000${userAgent ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ ...(hint ? { hint } : {}), ...(userAgent ? { userAgent } : {}) });
   }
   return list;
 }
@@ -1098,8 +1130,9 @@ export function createServer(
   // members/parent/variant) live under each model's `ocr` key:
   //  - concrete models: verbatim passthrough of the catalog record's
   //    capability fields;
-  //  - virtual refs (auto*/combos): the member envelope — safe-min limits,
-  //    intersection capability flags, leader cost, full effort ladder (the
+  //  - virtual refs (auto*/combos): the member envelope — tier aliases and
+  //    `auto` publish their DECLARED rung window (ADR-0041), combos the safe-min
+  //    limits; intersection capability flags, leader cost, full effort ladder (the
   //    gateway clamps per request and reports truth via X-OCR-Thinking-*).
   app.get('/v1/models', async (req) => {
     const policy = getModelAccessPolicy((req as any).authInfo?.keyConfig);
@@ -1174,10 +1207,10 @@ export function createServer(
       if (registry.resolveCombo(c.id).length === 0) continue;
       virtualModels[c.id] = {
         id: c.id,
-        description: `Custom model combo (${c.models.length} members, ${c.selection || 'priority'} selection)`,
+        description: `Custom model combo (${c.models.length} members, ${normalizeSelectionStrategy(c.selection)} selection)`,
         ...(await virtualModel(comboEnvelope(registry, listCatalogOnce, c), {
           kind: 'combo',
-          selection: c.selection || 'priority',
+          selection: normalizeSelectionStrategy(c.selection),
           members: c.models.map((raw) => (typeof raw === 'string' ? raw : raw?.id)).filter(Boolean),
         })),
       };
@@ -1379,6 +1412,8 @@ export function createServer(
       offset?: string;
       q?: string;
       apiKey?: string;
+      client?: string;
+      tier?: string;
       hideInternal?: string;
       hideOneShot?: string;
     };
@@ -1393,6 +1428,14 @@ export function createServer(
     // Per-application selector (same semantics as the capture sessions route):
     // exact client API-key id OR case-insensitive name substring.
     const ak = firstStr(query.apiKey).trim();
+    // Client-family selector: membership in the session's distinct family set
+    // (machine ids from utils/client-families.ts). The UA that produced the
+    // family is forgeable and display-only, so filtering happens on the derived
+    // family, never on a raw UA string.
+    const client = firstStr(query.client).trim().toLowerCase();
+    // Tier selector: exact `maxTier` (lite|plus|pro|ultra) — the session's
+    // ratchet ceiling, identical on live and reconstructed rows.
+    const tier = firstStr(query.tier).trim().toLowerCase();
     // Internal (gateway-loopback) rows: hidden unless the caller asks for
     // them. Filtered BEFORE pagination so `total` stays truthful.
     const hideInternal = firstStr(query.hideInternal) !== '0';
@@ -1418,6 +1461,7 @@ export function createServer(
       const sessTraces = traceTracker.getTracesBySession(s.id);
       const keyList = distinctTraceKeys(sessTraces);
       const uaList = distinctTraceUserAgents(sessTraces);
+      const famList = clientFamiliesOf(distinctTraceClientFingerprints(sessTraces));
       const refList = distinctTraceClientRefs(sessTraces);
       const row: SessionRow = {
         // Whitelisted entity projection (session-row.ts): the entity's
@@ -1440,6 +1484,9 @@ export function createServer(
         apiKeys: keyList.length ? keyList : undefined,
         // Client User-Agents (write order) — console display only (forgeable).
         clients: uaList.length ? uaList : undefined,
+        // Client families derived from those UAs (write order) — console
+        // filter axis; same derivation as reconstructed rows.
+        ...(famList.length ? { clientFamilies: famList } : {}),
         // Client-minted conversation ids (write order) — the alias half of the
         // gateway-id ↔ client-id mapping, derived from traces exactly like the
         // reconstructed rows so both shapes show the same pair.
@@ -1453,11 +1500,11 @@ export function createServer(
         idSource: sessionIdSourceOf(sessTraces, s.origin?.lookupType) ?? null,
         ...traceTracker.getSessionAggregates(s.id),
       };
-      const boundCredentialLabel = boundCredentialLabelOf(
+      const bound = boundCredentialOf(
         registry.getCredentialChain(row.currentProvider ?? ''),
         row.boundKeyHashPrefix
       );
-      return boundCredentialLabel ? { ...row, boundCredentialLabel } : row;
+      return { ...row, ...(bound.label ? { boundCredentialLabel: bound.label } : {}), ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}) };
     });
     const liveIds = new Set(live.map(s => s.id));
     const reconstructed = traceTracker
@@ -1467,9 +1514,12 @@ export function createServer(
     // Most recently active first — stable ordering for pagination. `q`
     // filters (case-insensitive substring) across session id, current model AND
     // its provider (both are rendered in that column), first user message,
-    // every app name and every client-minted conversation id (the alias half
-    // of the ADR-0002 §1 pair), applied BEFORE pagination.
-    // `apiKey` (ak) selects by membership in the session's distinct key set.
+    // every app name, every client FAMILY (id and label — never the raw UA,
+    // which is forgeable) and every client-minted conversation id (the alias
+    // half of the ADR-0002 §1 pair), applied BEFORE pagination.
+    // `apiKey` (ak) selects by membership in the session's distinct key set;
+    // `client` selects by membership in its distinct client-family set;
+    // `tier` selects the exact maxTier value.
     const all = [...live, ...reconstructed]
       .filter(s => {
         if (hideInternal && (s as { internal?: boolean }).internal) return false;
@@ -1479,6 +1529,11 @@ export function createServer(
         if (hideOneShot && s.traceCount <= 1) return false;
         const keys = s.apiKeys ?? [];
         if (ak && !keys.some(k => k.id === ak || k.name.toLowerCase().includes(ak.toLowerCase()))) return false;
+        // Client-family membership, applied BEFORE pagination so `total` stays
+        // truthful. An empty selector means "every client".
+        if (client && !(s.clientFamilies ?? []).some(f => f.id.toLowerCase() === client)) return false;
+        // Exact tier selector, also applied BEFORE pagination.
+        if (tier && String(s.maxTier ?? '').toLowerCase() !== tier) return false;
         return (
           !q ||
           s.id.toLowerCase().includes(q) ||
@@ -1492,6 +1547,9 @@ export function createServer(
             .toLowerCase()
             .includes(q) ||
           keys.some(k => k.name.toLowerCase().includes(q)) ||
+          (s.clientFamilies ?? []).some(
+            f => f.id.toLowerCase().includes(q) || f.label.toLowerCase().includes(q)
+          ) ||
           (s.clientRefs ?? []).some(r => r.id.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q))
         );
       })
@@ -1524,7 +1582,7 @@ export function createServer(
     const execution = currentModelOf(traces);
     // Same display identity join as the list rows: match the bound prefix
     // against the serving provider's live chain.
-    const boundCredentialLabel = boundCredentialLabelOf(
+    const bound = boundCredentialOf(
       orchestrator.getRegistry().getCredentialChain(execution.currentProvider ?? ''),
       session.boundKeyHashPrefix
     );
@@ -1541,7 +1599,8 @@ export function createServer(
       // the fallback) so list and detail cannot disagree.
       firstUserMessage: session.firstUserMessage ?? sessionTitleOf(traces),
       ...execution,
-      ...(boundCredentialLabel ? { boundCredentialLabel } : {}),
+      ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+      ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
       traceCount: traces.length,
       recentTraces: traces.slice(-5),
     };
@@ -1607,11 +1666,25 @@ export function createServer(
       req.log.warn(err, 'capture cascade delete errored — left to retention sweep');
     }
 
+    // Cascade: drop this session's snapshot transcript (ADR-0038). The store
+    // keys by session id, so one file covers the whole conversation; its
+    // content-addressed media is SHARED by digest across sessions, so it is
+    // left to the retention sweep rather than deleted here (another live
+    // session may reference the same payload). Fails soft — a locked file must
+    // not turn a successful delete into a 500.
+    let snapshotDeleted = false;
+    try {
+      snapshotDeleted = orchestrator.getSnapshotStore().deleteSession(id);
+    } catch (err) {
+      req.log.warn(err, 'snapshot cascade delete errored — left to retention sweep');
+    }
+
     return {
       status: 'ok',
       message: `Session '${id}' and its traces have been successfully cleared`,
       capturesDeleted,
       chainNodesDeleted,
+      snapshotDeleted,
     };
   });
 
@@ -1630,6 +1703,245 @@ export function createServer(
       data: traces,
     };
   });
+
+  // 3F-bis. Session snapshot handoff (ADR-0038): read the semantic transcript,
+  // build a transport-neutral resume payload, or download a portable bundle.
+  // The transcript only exists when `sessionSnapshots.enabled` is on; every
+  // route fails soft to a plain "not found" when the plane never recorded it.
+  app.get('/api/admin/sessions/:id/snapshot', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap) {
+      return reply.status(404).send({
+        error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    return { object: 'session_snapshot', ...snap };
+  });
+
+  app.get('/api/admin/sessions/:id/resume', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const resume = orchestrator.getSnapshotStore().resumeView(id);
+    if (!resume) {
+      // Either no transcript, or one that halted mid-session — both mean "you
+      // cannot faithfully continue this conversation from here".
+      const snap = orchestrator.getSnapshotStore().read(id);
+      return reply.status(409).send({
+        error: {
+          message: snap?.incomplete
+            ? `Session '${id}' is incomplete (${snap.incomplete.reason}) — resuming would drop history`
+            : `No complete snapshot transcript for session '${id}'`,
+          type: 'invalid_request_error',
+        },
+      });
+    }
+    return { object: 'session_resume', ...resume };
+  });
+
+  /**
+   * Message TREE of a stored session (ADR-0038 §8 / ADR-0039). The console's
+   * message-level list/tree view reads this: `nodes` is the deduped message map,
+   * `commits` the per-request chain, `branched` flags a non-linear conversation.
+   * The tree is DERIVED from the stored prefixes (the wire names no parent), so
+   * this is the one place that derivation runs.
+   */
+  app.get('/api/admin/sessions/:id/snapshot/tree', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap) {
+      return reply.status(404).send({
+        error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    const tree = buildMessageTree(id, snap.turns);
+    return {
+      object: 'session_message_tree',
+      sessionId: id,
+      incomplete: snap.incomplete ?? null,
+      branched: tree.branched,
+      roots: tree.roots,
+      commits: tree.commits,
+      nodes: tree.nodes,
+      media: tree.media,
+    };
+  });
+
+  /**
+   * Migration preview (ADR-0039): what a handoff to `target` would produce —
+   * message counts, the title, the resolved paths — WITHOUT writing anything.
+   * The operator confirms against this before the real migration runs, because
+   * a wrong working directory files the session under the wrong project.
+   */
+  app.get('/api/admin/sessions/:id/handoff/preview', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { target?: string; workingDir?: string };
+    const target = (query.target ?? 'pi') as HandoffTarget;
+    if (!HANDOFF_TARGETS.includes(target)) {
+      return reply.status(400).send({ error: { message: `Unknown handoff target '${String(target)}'`, type: 'invalid_request_error' } });
+    }
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap) {
+      return reply.status(404).send({ error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' } });
+    }
+    // Default the suggested directory to the gateway's own cwd so the field is
+    // never empty; the operator can (and usually should) change it.
+    const workingDir = typeof query.workingDir === 'string' && query.workingDir.trim() ? query.workingDir.trim() : process.cwd();
+    const tree = buildMessageTree(id, snap.turns);
+    const preview = { target, workingDir, incomplete: snap.incomplete ?? null, messages: tree.commits.reduce((n, c) => n + c.outputNodes.length, 0), branches: tree.commits.filter((c) => !c.extendsPrevious).length };
+    return { object: 'session_handoff_preview', sessionId: id, ...preview };
+  });
+
+  /**
+   * JSONL export (ADR-0039): the SAME session file a pi/omp migration would
+   * write, returned as a download instead of filed under the client's home.
+   * The working directory only rides in the session header's `cwd` (the file
+   * lands wherever the operator saves it), so it defaults to the gateway's own
+   * cwd. opencode has no JSONL session format — its export is the migration's
+   * `session import` path.
+   */
+  app.get('/api/admin/sessions/:id/handoff/export', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { target?: string; workingDir?: string; mode?: string; model?: string };
+    const target = query.target ?? 'pi';
+    if (target !== 'pi' && target !== 'omp') {
+      return reply.status(400).send({
+        error: { message: `JSONL export targets are pi and omp — '${target}' has no JSONL session format`, type: 'invalid_request_error' },
+      });
+    }
+    const mode = (query.mode ?? 'fork') as HandoffMode;
+    if (!HANDOFF_MODES.includes(mode)) {
+      return reply.status(400).send({ error: { message: `mode must be one of ${HANDOFF_MODES.join(', ')}`, type: 'invalid_request_error' } });
+    }
+    try {
+      const out = await exportJsonlSession(orchestrator.getSnapshotStore(), {
+        sessionId: id,
+        target,
+        mode,
+        model: typeof query.model === 'string' ? query.model : undefined,
+        summarize: summarizeHandoff,
+        ...(typeof query.workingDir === 'string' && query.workingDir.trim() ? { workingDir: query.workingDir.trim() } : {}),
+      });
+      return reply
+        .header('Content-Disposition', `attachment; filename="${out.fileName}"`)
+        .type('application/x-ndjson')
+        .send(out.body);
+    } catch (err) {
+      const code = err instanceof HandoffError ? err.code : 500;
+      return reply.status(code).send({ error: { message: (err as Error).message, type: 'invalid_request_error' } });
+    }
+  });
+
+  /**
+   * Migrate a session into another client as a NEW session (ADR-0039). pi/omp
+   * get a JSONL session file under `<agentDir>/sessions/<slug>/`; opencode goes
+   * through its own `session import`. Never mutates the gateway's state, and a
+   * failure leaves nothing half-written.
+   */
+  app.post('/api/admin/sessions/:id/handoff', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { target?: string; workingDir?: string; agentDir?: string; mode?: string; model?: string };
+    const target = (body.target ?? '') as HandoffTarget;
+    if (!HANDOFF_TARGETS.includes(target)) {
+      return reply.status(400).send({
+        error: { message: `target must be one of ${HANDOFF_TARGETS.join(', ')}`, type: 'invalid_request_error' },
+      });
+    }
+    const mode = (body.mode ?? 'fork') as HandoffMode;
+    if (!HANDOFF_MODES.includes(mode)) {
+      return reply.status(400).send({ error: { message: `mode must be one of ${HANDOFF_MODES.join(', ')}`, type: 'invalid_request_error' } });
+    }
+    try {
+      const result = await migrateSession(orchestrator.getSnapshotStore(), {
+        sessionId: id,
+        target,
+        mode,
+        model: typeof body.model === 'string' ? body.model : undefined,
+        summarize: summarizeHandoff,
+        workingDir: String(body.workingDir ?? ''),
+        ...(body.agentDir ? { agentDir: body.agentDir } : {}),
+      });
+      return { status: 'ok', ...result };
+    } catch (err) {
+      const code = err instanceof HandoffError ? err.code : 500;
+      return reply.status(code).send({ error: { message: (err as Error).message, type: 'invalid_request_error' } });
+    }
+  });
+
+  app.get('/api/admin/sessions/:id/snapshot/export', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const bytes = buildSessionBundle(orchestrator.getSnapshotStore(), id);
+      const filename = sessionBundleName(id);
+      return reply
+        .header('Content-Disposition', `attachment; filename="${filename}"`)
+        .type('application/zip')
+        .send(Buffer.from(bytes));
+    } catch (err) {
+      const code = err instanceof SessionBundleError ? err.code : 500;
+      return reply.status(code).send({
+        error: { message: (err as Error).message, type: 'invalid_request_error' },
+      });
+    }
+  });
+
+  // Media referenced by a snapshot transcript, served for the replay view and
+  // for a consumer that fetched a resume payload but not the whole bundle.
+  app.get('/api/admin/sessions/:id/snapshot/media/:hash', async (req, reply) => {
+    const { hash } = req.params as { id: string; hash: string };
+    const store = orchestrator.getSnapshotStore();
+    const data = store.readMedia(hash);
+    const meta = store.mediaMeta(hash);
+    if (!data || !meta) return reply.status(404).send({ error: { message: 'media not found', type: 'invalid_request_error' } });
+    return reply.type(meta.contentType).send(data);
+  });
+
+  // 3F-ter. Import a portable session bundle (ADR-0038). The body is the raw
+  // zip (Content-Type untrusted, same posture as the env-archive import). The
+  // whole bundle is verified before anything is written — a tampered or
+  // truncated archive is refused whole, never half-imported. `?sessionId=`
+  // re-homes the conversation onto a caller-chosen id (deduping into an
+  // existing one would silently append to another conversation, so a collision
+  // is a 409, never an overwrite).
+  app.post<{ Querystring: { sessionId?: string } }>(
+    '/api/admin/sessions/import',
+    { bodyLimit: IMPORT_BODY_LIMIT_BYTES },
+    async (req, reply) => {
+      const body = req.body as unknown;
+      if (!Buffer.isBuffer(body)) {
+        return reply.status(400).send({
+          error: { message: 'Import body must be a session bundle zip (.ocr_session.zip)', type: 'invalid_request_error' },
+        });
+      }
+      let parsed: ReturnType<typeof parseSessionBundle>;
+      try {
+        parsed = parseSessionBundle(new Uint8Array(body));
+      } catch (err) {
+        const code = err instanceof SessionBundleError ? err.code : 400;
+        return reply.status(code).send({ error: { message: (err as Error).message, type: 'invalid_request_error' } });
+      }
+      const store = orchestrator.getSnapshotStore();
+      const targetId = (req.query.sessionId ?? '').trim() || parsed.manifest.sessionId;
+      if (!targetId || targetId.length > 200) {
+        return reply.status(400).send({ error: { message: 'Invalid target session id', type: 'invalid_request_error' } });
+      }
+      if (store.read(targetId) || orchestrator.getSessionManager()?.getSession(targetId)) {
+        return reply.status(409).send({
+          error: {
+            message: `Session '${targetId}' already exists — refusing to merge a bundle into a live conversation`,
+            type: 'invalid_request_error',
+          },
+        });
+      }
+      try {
+        const result = store.importBundle(parsed.turns, parsed.media, targetId);
+        return { status: 'ok', sessionId: targetId, ...result };
+      } catch (err) {
+        return reply.status(500).send({
+          error: { message: `Import failed: ${(err as Error).message}`, type: 'invalid_request_error' },
+        });
+      }
+    }
+  );
 
   // 3G. Global Request Trajectory Queries (with optional session_id / model
   // filter, time-window & pagination). `model` is an exact match on the

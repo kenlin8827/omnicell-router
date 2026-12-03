@@ -7,7 +7,7 @@ import type { ProxyConfig } from '../../src/config/types.js';
  * A probe must REPORT the egress it took, not just succeed or fail.
  *
  * The model-scoped proxy split (`proxy.includes` / `proxy.excludes`) is the only
- * table that governs upstream calls, while `forwardProxy.rules` is host-scoped
+ * table that governs upstream calls, while `ingressProxy.rules` is host-scoped
  * and never touches gateway-originated traffic. Both mistakes — rules written in
  * the wrong table, or an exclude-only config, which proxies nothing — produce a
  * perfectly healthy-looking test that silently went direct. The `egress` limb is
@@ -77,6 +77,27 @@ describe('probe egress stamp', () => {
     expect(res.egress).toBe('proxy');
     // Origin only — credentials in the proxy URL must never reach the console.
     expect(res.egressProxy).toBe('http://127.0.0.1:9');
+  });
+
+  it('an unusable endpoint for a DEMANDED proxy reports wantsProxy with NO egress', async () => {
+    // `no-endpoint` resolves to `direct` in the verdict, but nothing was dialed.
+    // Two lies are possible here and both are caught: reporting `egress: 'direct'`
+    // (the console would print "this provider goes direct") and reporting a dead
+    // host (`unreachable` sends the operator to DNS/firewall while the fix is on
+    // the proxy page).
+    initProxyConfig({ enabled: true, url: 'not-a-url', includes: ['p4/*'] } as ProxyConfig);
+    const res = await probeProvider({
+      baseURL: 'https://api.example.com/v1',
+      apiKey: 'k',
+      model: 'm1',
+      kind: 'openai-chat',
+      provider: 'p4',
+      timeoutMs: 1500,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.wantsProxy).toBe(true);
+    expect(res.egress).toBeUndefined();
+    expect(res.hintCode).toBe('egressRefused');
   });
 
   it('a model that the split excludes reports direct', async () => {

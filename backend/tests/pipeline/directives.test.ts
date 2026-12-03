@@ -266,8 +266,13 @@ describe('applyEffortDirectives', () => {
     assert.equal(step.changed, true);
     assert.equal(step.clamped, true, 'an ask the ladder cannot reach is ledger-marked as clamped');
 
-    const pin = applyEffortDirectives(['effort_none' as never], 'low', ['high', 'max'], true);
-    assert.notEqual(pin.effort, 'none', 'a below-floor pin may not re-open the forbidden level');
+    // A PIN is the ASK, not the serve: it is written verbatim and the SERVING
+    // plane enforces the always-think floor (execution rewire +
+    // resolveServedEffort never send `none` to a disableable:false model).
+    const pin = applyEffortDirectives(['effort_set:none'], 'low', ['high', 'max'], true);
+    assert.equal(pin.effort, 'none', 'the ask stays the user pin — the floor is routing-time truth');
+    assert.equal(pin.pinned, true);
+    assert.equal(pin.changed, true);
 
     // Empty resolved ladder (contradictory data): no rung to clamp to, so the
     // directive stays a no-op rather than inventing one.
@@ -407,7 +412,7 @@ describe('absolute pins (tier-<level> / effort-<level>)', () => {
     assert.equal(last.tier, 'ultra');
   });
 
-  it('pins effort absolutely, capability-clamped like a client field', () => {
+  it('pins effort as the raw ask; the serving model maps and clamps it', () => {
     const r = applyEffortDirectives(['effort_set:high'], 'low');
     assert.equal(r.effort, 'high');
     assert.equal(r.pinned, true);
@@ -416,11 +421,15 @@ describe('absolute pins (tier-<level> / effort-<level>)', () => {
     const floored = applyEffortDirectives(['effort_set:none'], 'medium');
     assert.equal(floored.effort, 'none');
     assert.equal(floored.direction, 'down');
-    // Capability clamp is honest: the served level is what the model can do.
-    const clamped = applyEffortDirectives(['effort_set:max'], 'low', ['low', 'medium']);
-    assert.equal(clamped.effort, 'medium');
-    assert.equal(clamped.clamped, true);
-    assert.equal(clamped.suffix, 'effort-max');
+    // A PIN is an absolute ASK, written verbatim: the SERVING model translates
+    // it through its own effortMap and then clamps degraded-or-equal, exactly
+    // like a client's explicit field. Clamping against the pre-pick model here
+    // would bypass a `high→xhigh` map and read an arbitrary pool head's ladder.
+    const deferred = applyEffortDirectives(['effort_set:max'], 'low', ['low', 'medium']);
+    assert.equal(deferred.effort, 'max', 'the ask is the pin, not a pre-pick clamp');
+    assert.equal(deferred.clamped, false);
+    assert.equal(deferred.changed, true);
+    assert.equal(deferred.suffix, 'effort-max');
     // No explicit effort control at all: no-op, still ledgered as applied.
     const none = applyEffortDirectives(['effort_set:high'], 'low', []);
     assert.equal(none.effort, 'low');

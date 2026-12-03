@@ -5,8 +5,9 @@ import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
-import { Combobox } from '../components/Combobox';
-import { sortModelOptions } from '../lib/model-options';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { sortModelOptions, modelOption } from '../lib/model-options';
+import { DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
 
 /**
  * /auto — Auto virtual-model routing (decision layer).
@@ -19,7 +20,7 @@ export const AutoPage: React.FC = () => {
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   const [decisionOutcome, setDecisionOutcome] = useState<{ ts: number; modelId: string; ok: boolean; error?: string } | null>(null);
 
   useEffect(() => {
@@ -31,7 +32,7 @@ export const AutoPage: React.FC = () => {
     // through registry.getModel, so virtual aliases/combos/variants would
     // leave it permanently inert.
     api.listGatewayModels().then(ms =>
-      setModelOptions(sortModelOptions(ms.filter(m => m.kind === 'model').map(m => ({ value: m.id, label: m.id }))))
+      setModelOptions(sortModelOptions(ms.filter(m => m.kind === 'model').map(m => modelOption(m.id, m.name))))
     ).catch(() => {});
     // Last decision wire attempt — a failure stays visible until a real attempt
     // succeeds (cache hits never clear it). Light poll so the warning tracks
@@ -128,6 +129,29 @@ export const AutoPage: React.FC = () => {
               ))}
             </div>
             <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.modeHint')}</div>
+            {/* Cost-mode failure policy (ADR-0001 §2): only meaningful under the
+                cost pin, so it renders only then. The soft default lets a
+                failing Lite answer rise to Plus after the failure — capped at
+                Plus, never preemptively; 'never' is a hard Lite pin. Hot knob. */}
+            {(config.routing?.mode ?? 'smart') === 'cost' && (
+              <div style={{ marginTop: '4px' }}>
+                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px' }}>{t('auto.costEscalationLabel')}</div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  {(['to_fallback_tier', 'never'] as const).map(v => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={(config.routing?.costEscalation ?? DEFAULT_ROUTING_COST_ESCALATION) === v ? 'btn btn-primary' : 'btn'}
+                      style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                      onClick={() => setConfig({ ...config, routing: { ...(config.routing || {}), costEscalation: v } })}
+                    >
+                      {t(v === 'never' ? 'auto.costEscalationNever' : 'auto.costEscalationFallback')}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.costEscalationHint')}</div>
+              </div>
+            )}
           </div>
 
           {/* Card B: Layer 2 Decision + decision cache */}
@@ -204,7 +228,9 @@ export const AutoPage: React.FC = () => {
             {(layer2.enabled ?? false) && decisionOutcome && !decisionOutcome.ok && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)', padding: '6px 8px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)' }}>
                 <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>
+                {/* Upstream error bodies are unbroken JSON (request ids, tokens):
+                    break anywhere and drop the flex min-width so they wrap. */}
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                   {t('auto.decisionLastFail', {
                     error: decisionOutcome.error || 'unknown',
                     time: new Date(decisionOutcome.ts).toLocaleTimeString(),
@@ -274,9 +300,12 @@ export const AutoPage: React.FC = () => {
               { to: '/cache', label: t('auto.linkCache') },
               { to: '/sessions', label: t('auto.linkSessions') },
             ]).map(l => (
-              <Link key={l.to} to={l.to} className="btn" style={{ fontSize: 'var(--text-sm)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span>{l.label}</span>
-                <ArrowRight size={13} />
+              /* .btn is nowrap by default (an atomic action label), but these are
+                 multi-word navigation links: a narrow card must wrap the label
+                 instead of pushing the text past the card edge. */
+              <Link key={l.to} to={l.to} className="btn" style={{ fontSize: 'var(--text-sm)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', whiteSpace: 'normal', textAlign: 'left' }}>
+                <span style={{ flex: 1, minWidth: 0 }}>{l.label}</span>
+                <ArrowRight size={13} style={{ flexShrink: 0 }} />
               </Link>
             ))}
           </div>

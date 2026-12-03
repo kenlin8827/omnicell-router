@@ -6,7 +6,7 @@ import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { modelRefBadge } from '../lib/modelRefBadge';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 
 import { FONT_MONO } from '../lib/fonts';
 
@@ -31,7 +31,7 @@ export interface SmartAssignCandidate {
 interface SmartAssignDialogProps {
   clientName: string;
   targets: SmartAssignTarget[];
-  models: { id: string; kind?: string; members?: number; wire?: string }[];
+  models: { id: string; name?: string; kind?: string; members?: number; wire?: string }[];
   /** Why the candidate list looks the way it does (key-permission scoping). */
   scopeHint?: string;
   onClose: () => void;
@@ -86,8 +86,7 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
         models
           .filter(m => m.kind !== 'variant')
           .map(m => ({
-          value: m.id,
-          label: m.id,
+          ...modelOption(m.id, m.name, { configBound: true }),
           kind: m.kind,
           meta: m.kind === 'combo' && m.members !== undefined ? t('models.memberCount', { n: m.members }) : undefined,
           ...modelRefBadge(m.kind, t),

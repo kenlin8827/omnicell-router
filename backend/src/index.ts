@@ -11,17 +11,17 @@ import { PipelineOrchestrator } from './pipeline/orchestrator.js';
 
 import { catalogRepository } from './opencode/catalog/repository.js';
 import { initProxyConfig } from './utils/proxy.js';
-import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './proxy/mihomo-sidecar.js';
+import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
 import { openFinOpsStore } from './trace/persist.js';
 import { openRateLimitEventStore, getRateLimitEventLog } from './ratelimit/event-log.js';
 import { openRateLimitWindowStore } from './ratelimit/window-store.js';
 import { getRateLimiter } from './ratelimit/rate-limiter.js';
-import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS } from './config/index.js';
+import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS, SNAPSHOT_SHUTDOWN_FLUSH_MS } from './config/index.js';
 import { openQuotaEventStore, getQuotaEventLog } from './quota/events.js';
 import { openFailureEventStore, getFailureEventLog } from './observability/failure-events.js';
 import { QuotaProber, setQuotaProber, getQuotaProber } from './quota/prober.js';
-import { providerUsesCliLogin } from './quota/cli-login.js';
+import { providerMayUseLocalLogin, providerUsesCliLogin } from './quota/cli-login.js';
 import { getQuotaStore } from './quota/store.js';
 import { keyHashPrefix, type CredentialStore } from './opencode/credentials/types.js';
 import { expandEnvTemplate, getProviderNodeById, listConfigProviders } from './opencode/user-config.js';
@@ -29,8 +29,9 @@ import { getEnvPaths, resolveEnvName } from './config/env.js';
 import { getWarnThrottle } from './observability/warn-throttle.js';
 import { closeAllMcpInspectSessions } from './harness/host/mcp-inspector.js';
 import { validateWebAuthStartup } from './auth/web-auth.js';
-import { startForwardProxy } from './forward-proxy/index.js';
-import { setForwardProxyStatus } from './forward-proxy/status.js';
+import { startIngressProxy } from './ingress-proxy/index.js';
+import { flushProxyAccessLogPersistenceSync } from './ingress-proxy/access-log.js';
+import { setIngressProxyStatus } from './ingress-proxy/status.js';
 import { defaultBreakerStateStore } from './resilience/breaker-state.js';
 import { startHeadroomSidecar } from './compression/headroom-sidecar.js';
 import { wireFor } from './providers/wire.js';
@@ -395,7 +396,8 @@ async function main() {
         // L-d origin containment anchor: a model-less provider has no registry
         // config, so fall back to its provider-defs node (the single def truth).
         getProviderBaseUrl: (name) => registry.getProviderConfig(name)?.baseUrl ?? providerDefBaseUrl(name),
-        credentialless: (name) => providerUsesCliLogin(name),
+        credentialless: (name) => providerMayUseLocalLogin(name),
+        credentiallessOnly: (name) => providerUsesCliLogin(name),
         listStoredCredentials: (name) => {
           if (!credentialStore) return [];
           try {
@@ -426,6 +428,17 @@ async function main() {
 
   const { app } = createServer(config, false, registry, orchestrator);
 
+  // Plugin-market REGISTRY pull (ADR-0037 §12): one unref'd timer, armed unless
+  // the operator opted out. It re-pulls the OFFICIAL list (a constant URL — this
+  // repository's own plugins/registry.json) on an interval so an idle gateway
+  // still has a fresh list for the update badge and upgrades; with the pull off
+  // it is a no-op — no timer, no network.
+  void import('./plugins/market.js')
+    .then(({ startRegistrySyncScheduler }) => {
+      startRegistrySyncScheduler();
+    })
+    .catch((err: any) => console.warn(`[OCR] plugin registry sync not started: ${err?.message ?? err}`));
+
   try {
     await app.listen({ port: config.port, host: config.host });
     // A supervisor-spawned gateway must self-register: the pid/info files
@@ -449,24 +462,24 @@ async function main() {
     // even before its first refresh. Failures cache like successes.
     void import('./cli/clients/index.js').then(m => m.getAllClientStatuses()).catch(() => {});
 
-    // Inbound forward proxy (HTTP_PROXY / HTTPS_PROXY server) — opt-in.
+    // Inbound ingress proxy (HTTP_PROXY / HTTPS_PROXY server) — opt-in.
     // Fault-tolerance contract: started WITHOUT awaiting the boot path — a
     // failing / slow proxy must never block or crash the gateway. Failures are
     // logged here and surfaced on the Proxy Access page via /api/admin/status.
-    if (config.forwardProxy?.enabled) {
-      const fpCfg = config.forwardProxy;
+    if (config.ingressProxy?.enabled) {
+      const fpCfg = config.ingressProxy;
       const fpHost = fpCfg.host || '127.0.0.1';
-      void startForwardProxy(fpCfg, orchestrator)
+      void startIngressProxy(fpCfg, orchestrator)
         .then((fp) => {
-          setForwardProxyStatus({ running: true, port: fp.port, host: fpHost, startedAt: Date.now() });
+          setIngressProxyStatus({ running: true, port: fp.port, host: fpHost, startedAt: Date.now() });
           console.log(
-            `👉 Forward Proxy    : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
+            `👉 Ingress Proxy     : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
           );
         })
         .catch((fpErr: any) => {
           const message = fpErr?.message || String(fpErr);
-          setForwardProxyStatus({ running: false, error: message });
-          console.warn(`[OCR] Forward proxy failed to start (gateway continues without it): ${message}`);
+          setIngressProxyStatus({ running: false, error: message });
+          console.warn(`[OCR] Ingress proxy failed to start (gateway continues without it): ${message}`);
         });
     }
   } catch (err) {
@@ -474,7 +487,13 @@ async function main() {
     process.exit(1);
   }
 
-  const shutdown = () => {
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) {
+      // A second signal must never wait on a stalled disk.
+      process.exit(0);
+    }
+    shuttingDown = true;
     // Flush FIRST: a throwing summary must never cost the snapshot its last
     // chance to reach the disk (breaker memory is durability-critical).
     breakerStore.flush();
@@ -496,6 +515,16 @@ async function main() {
     getRateLimiter().checkpoint();
     getRateLimiter().stopCheckpointing();
     getRateLimiter().closeWindowStore();
+    // Snapshot turns are assembled in the write WORKER, so a fire-and-forget
+    // flush cannot outlive `process.exit()` — the awaits below would never get
+    // an event-loop turn. Await it, bounded: a stalled disk must not turn a
+    // restart into a hang, and the plane fails open by contract.
+    await Promise.race([
+      orchestrator.getSnapshotStore().flush(),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, SNAPSHOT_SHUTDOWN_FLUSH_MS).unref?.();
+      }),
+    ]);
     // Graceful-shutdown observability: print a one-line summary for every
     // deduped warn key when the process is asked to exit. Operators get a
     // final view of "what was failing during this lifetime" without the
@@ -516,6 +545,9 @@ async function main() {
   process.on('exit', () => {
     breakerStore.flush();
     orchestrator.getSessionManager().flushPersist();
+    // Access-log rows are batched off the request path; the exit handler is
+    // the last synchronous chance to land the tail of the queue.
+    flushProxyAccessLogPersistenceSync();
     // The Clash core is OUR child (ADR-0022): a cooperative exit takes it with
     // us, exactly like the console's Stop. Synchronous by necessity; an
     // adopted (operator-owned) core has no in-memory pid and is left running.

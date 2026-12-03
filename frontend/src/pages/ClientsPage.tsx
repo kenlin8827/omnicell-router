@@ -13,9 +13,9 @@ import { api, opencodeApi, type ClientStatus, type ClientArtifact, type ApiKeyIt
 import { modelRefBadge } from '../lib/modelRefBadge';
 import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
 import { gatewayBaseUrl } from '../lib/gateway-url';
-import { formatAliasSpec, gatewayCardShape, gatewayModeValue, gatewayVocabulary, matchAliasPattern, parseAliasRows, parseGatewayCfg, pickLocaleText, SHARED_GATEWAY_CARD_KEYS, type AliasRow, type GatewayCfgDraft } from '../lib/plugin-config';
+import { formatMappingSpec, gatewayCardShape, gatewayModeValue, gatewayVocabulary, matchMappingPattern, parseMappingRows, parseGatewayCfg, pickLocaleText, SHARED_GATEWAY_CARD_KEYS, type MappingRow, type GatewayCfgDraft } from '../lib/plugin-config';
 import { pluginClientText, pluginWarningText } from '../lib/warnings';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -43,7 +43,6 @@ const supportsExtraModels = (name: string): boolean =>
 const CLIENT_REASON_KEY: Record<string, string> = {
   not_active: 'clients.clientErrNotActive',
   takeover_lost: 'clients.clientErrTakeoverLost',
-  proxy_credential_required: 'clients.gatewayKeyRequired',
 };
 
 type TFn = (key: string, params?: Record<string, string | number>) => string;
@@ -151,7 +150,7 @@ export const ClientsPage: React.FC = () => {
   /** Per-client per-slot model selection ('auto' = intelligent routing default) */
   const [modelSel, setModelSel] = useState<Record<string, Record<string, string>>>({});
   /** Gateway-routable models (virtual + registered) from /v1/models */
-  const [models, setModels] = useState<{ id: string; tier?: string; kind?: string; members?: number; efforts?: string[] }[]>([]);
+  const [models, setModels] = useState<{ id: string; name?: string; tier?: string; kind?: string; members?: number; efforts?: string[] }[]>([]);
   /** Gateway API keys (Claude auth token writer) */
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   /** Per-client selected API key id — setup resolves the plaintext secret via
@@ -183,14 +182,14 @@ export const ClientsPage: React.FC = () => {
    *  values, so an empty map shows exactly what the plugin holds. Cleared by a
    *  successful save — the response's values are the new committed baseline. */
   const [cardEdits, setCardEdits] = useState<Record<string, Record<string, string | string[]>>>({});
-  /** Row drafts of an `aliases` field, keyed by PLUGIN id. A row table cannot
+  /** Row drafts of a `mappings` field, keyed by PLUGIN id. A row table cannot
    *  live in `cardEdits` as a spec array: a half-typed row (no target yet) is
    *  not a spec and would disappear on the next keystroke. The draft keeps row
    *  OBJECTS; only a save folds them back into `clientId=target[#label]`. */
-  const [aliasEdits, setAliasEdits] = useState<Record<string, { key: string; rows: AliasRow[] }>>({});
+  const [mappingEdits, setMappingEdits] = useState<Record<string, { key: string; rows: MappingRow[] }>>({});
   /** Batch-add draft per plugin: a wildcard over the client's reported ids and
    *  the OCR model every match should map to. */
-  const [aliasBatch, setAliasBatch] = useState<Record<string, { pattern: string; target: string }>>({});
+  const [mappingBatch, setMappingBatch] = useState<Record<string, { pattern: string; target: string }>>({});
   /** Schema + sections of each gateway plugin, kept so the card renders its
    *  `placement: 'card'` fields from the plugin's own declaration (no console
    *  knowledge of plugin keys). */
@@ -276,7 +275,7 @@ export const ClientsPage: React.FC = () => {
     targets: SmartAssignTarget[];
     /** Candidate basis: gateway models, permission-scoped to the client's
      *  selected API key when one is picked. */
-    basis: { id: string; kind?: string; members?: number; wire?: string }[];
+    basis: { id: string; name?: string; kind?: string; members?: number; wire?: string }[];
     scopeHint: string;
   } | null>(null);
 
@@ -298,7 +297,7 @@ export const ClientsPage: React.FC = () => {
    *  behind the overlay. */
   const [zoomClient, setZoomClient] = useState<string | null>(null);
   /** Access-mode tabs: 'hook' = setup adapters writing tokens/models into the
-   *  client's own config, 'proxy' = forward-proxy hooks (service env or launcher
+   *  client's own config, 'proxy' = ingress-proxy hooks (service env or launcher
    *  scripts), 'manual' = the hookup guide for anything the gateway can't auto-hook. */
   const [activeTab, setActiveTab] = useState<'hook' | 'proxy' | 'manual'>('hook');
   /** Manual-tab connectivity probe: optional API key draft + last result. */
@@ -311,7 +310,7 @@ export const ClientsPage: React.FC = () => {
    *  snippet helper owns the origin/daemon fallbacks and the viewer host). */
   const [port, setPort] = useState<string>('');
   const gwBase = gatewayBaseUrl(port ? Number(port) : undefined);
-  /** Inbound forward-proxy runtime state — the proxy-tab prerequisite banner
+  /** Inbound ingress-proxy runtime state — the proxy-tab prerequisite banner
    *  reads it (null = older gateway without the field, banner suppressed). */
   const [fpEnabled, setFpEnabled] = useState<boolean | null>(null);
   const [fpRunning, setFpRunning] = useState<boolean | null>(null);
@@ -347,8 +346,8 @@ export const ClientsPage: React.FC = () => {
       // 'config' (keeps the API-key gate) rather than as a keyless proxy hook.
       setClients(sorted.map(c => ({ ...c, hookKind: c.hookKind ?? 'config' })));
       if (data.port) setPort(String(data.port));
-      setFpEnabled(data.forwardProxy ? data.forwardProxy.enabled : null);
-      setFpRunning(data.forwardProxy ? data.forwardProxy.running : null);
+      setFpEnabled(data.ingressProxy ? data.ingressProxy.enabled : null);
+      setFpRunning(data.ingressProxy ? data.ingressProxy.running : null);
       // Seed selections from the client config's current slot values (don't clobber unsaved edits)
       setModelSel(prev => {
         const next = { ...prev };
@@ -479,9 +478,9 @@ export const ClientsPage: React.FC = () => {
   }, []);
 
   // The proxy-tab prerequisite banner reads a mount-time snapshot, but the
-  // forward proxy can come up AFTER this page loaded (gateway restart with
-  // forwardProxy.enabled, or a re-enable). While the proxy tab is the active
-  // view, poll JUST the forward-proxy state (same 4s cadence as the Proxy
+  // ingress proxy can come up AFTER this page loaded (gateway restart with
+  // ingressProxy.enabled, or a re-enable). While the proxy tab is the active
+  // view, poll JUST the ingress-proxy state (same 4s cadence as the Proxy
   // Access page) so a banner that no longer matches reality clears itself;
   // switching tabs stops the poll — no standing background traffic.
   useEffect(() => {
@@ -490,8 +489,8 @@ export const ClientsPage: React.FC = () => {
     const tick = () => api.getStatus()
       .then(s => {
         if (!alive) return;
-        setFpEnabled(s.forwardProxy ? s.forwardProxy.enabled : null);
-        setFpRunning(s.forwardProxy ? s.forwardProxy.running : null);
+        setFpEnabled(s.ingressProxy ? s.ingressProxy.enabled : null);
+        setFpRunning(s.ingressProxy ? s.ingressProxy.running : null);
       })
       .catch(() => {});
     tick();
@@ -562,9 +561,9 @@ export const ClientsPage: React.FC = () => {
    *  re-snapshots the key's allowed list at save time, so it counts too. */
   const gatewayCatalogDirty = (draft: GatewayCfgDraft, pluginId: string): boolean => {
     const base = parseGatewayCfg(draft.values ?? {}, draft);
-    // The alias table is a catalog shape: saving it changes the labels the
+    // The mapping table is a catalog shape: saving it changes the labels the
     // client renders, so the client must re-read its list afterwards.
-    if (aliasEdits[pluginId]) return true;
+    if (mappingEdits[pluginId]) return true;
     return (
       draft.model !== base.model ||
       draft.forceModel !== base.forceModel ||
@@ -583,7 +582,7 @@ export const ClientsPage: React.FC = () => {
     const draft = gatewayCfg[pluginId];
     if (!draft) return false;
     // Without the declaration this card cannot know which keys exist: a save
-    // built from an empty schema would drop every operator value (the alias
+    // built from an empty schema would drop every operator value (the mapping
     // table included). Refuse until the config endpoint answered.
     if ((gatewaySchema[pluginId] ?? []).length === 0) {
       toast.error(t('clients.gatewaySchemaUnavailable'));
@@ -630,16 +629,16 @@ export const ClientsPage: React.FC = () => {
         modelListMode: gatewayModeValue(draft, draft.modelListMode),
         models,
       };
-      const aliasField = (gatewaySchema[pluginId] ?? []).find((field) => field.control === 'aliases');
-      const aliasRows = aliasEdits[pluginId];
+      const mappingField = (gatewaySchema[pluginId] ?? []).find((field) => field.control === 'mappings');
+      const mappingRows = mappingEdits[pluginId];
       const values: Record<string, unknown> = {
         ...Object.fromEntries(Object.entries(draft.values).filter(([key]) => declared.has(key))),
         // `placement: 'card'` fields are edited on this card; carry the overlay
         // through takeover-driven saves exactly like the explicit Save button.
         ...Object.fromEntries(Object.entries(cardEdits[pluginId] ?? {}).filter(([key]) => declared.has(key))),
         ...Object.fromEntries(Object.entries(shared).filter(([key]) => declared.has(key))),
-        ...(aliasField && aliasRows
-          ? { [aliasField.key]: aliasRows.rows.map(formatAliasSpec).filter(Boolean) }
+        ...(mappingField && mappingRows
+          ? { [mappingField.key]: mappingRows.rows.map(formatMappingSpec).filter(Boolean) }
           : {}),
         ...(draft.keyField ? { [draft.keyField]: picked.id } : {}),
       };
@@ -648,7 +647,7 @@ export const ClientsPage: React.FC = () => {
       // The response values are the new committed baseline; the card-owned
       // overlay has nothing left to shadow. A FAILED save keeps it for retry.
       setCardEdits((prev) => (prev[pluginId] ? { ...prev, [pluginId]: {} } : prev));
-      setAliasEdits((prev) => {
+      setMappingEdits((prev) => {
         if (!prev[pluginId]) return prev;
         const next = { ...prev };
         delete next[pluginId];
@@ -698,7 +697,7 @@ export const ClientsPage: React.FC = () => {
       !sameModelSelection(draft.models, base.models) ||
       draft.boundKeyId !== pickedId ||
       Object.keys(cardEdits[cardPluginId] ?? {}).length > 0 ||
-      !!aliasEdits[cardPluginId]
+      !!mappingEdits[cardPluginId]
     );
   };
 
@@ -884,7 +883,8 @@ export const ClientsPage: React.FC = () => {
   }, [agents]);
 
   /**
-   * `product` narrows a family card's action to ONE product (JetBrains IDEs).
+   * `product` narrows a family card's action to ONE product (JetBrains IDEs,
+   * Qoder editions).
    * `acknowledgeRunning` carries the operator's consent for acting on a client
    * that is running right now: the backend refuses with `ide_running` first, the
    * dialog below asks, and only the SECOND call carries the flag.
@@ -1211,15 +1211,22 @@ export const ClientsPage: React.FC = () => {
   };
 
   const modelOptions = sortModelOptions(models
-    .map(m => ({
-      value: m.id,
-      label: m.id === 'auto' ? t('clients.modelAuto') : m.id,
-      kind: m.kind,
-      meta: m.kind === 'combo' && m.members !== undefined
-        ? t('models.memberCount', { n: m.members })
-        : undefined,
-      ...modelRefBadge(m.kind, t),
-    })));
+    .map(m => {
+      // Config-bound pickers: the panel reads name-first (id on its second
+      // line), but the TRIGGER keeps the id — that string is what the client
+      // config file receives, so it must stay readable on the closed control.
+      const disp = modelOption(m.id, m.name, { configBound: true });
+      return {
+        ...disp,
+        label: m.id === 'auto' ? t('clients.modelAuto') : disp.label,
+        triggerLabel: m.id === 'auto' ? t('clients.modelAuto') : disp.triggerLabel,
+        kind: m.kind,
+        meta: m.kind === 'combo' && m.members !== undefined
+          ? t('models.memberCount', { n: m.members })
+          : undefined,
+        ...modelRefBadge(m.kind, t),
+      };
+    }));
 
   /** Slot options with an echoed-but-unlisted value (e.g. a manual foreign pin
    *  like `anthropic/claude-x`) kept visible at the top — the trigger would
@@ -1357,7 +1364,10 @@ export const ClientsPage: React.FC = () => {
     // checkmark marks what is on), so present entries must remain pickable
     // for un-toggling inside the panel. Filter by catalog kind for badges,
     // never by id prefix: registered ids may legally start with "auto".
-    models.map(m => ({ value: m.id, label: m.id, ...modelRefBadge(m.kind, t) }));
+    // Each pick is written verbatim into the client's model list, so the row
+    // is config-bound: id as the trigger/tag text, name on the panel's first
+    // line.
+    models.map(m => ({ ...modelOption(m.id, m.name, { configBound: true }), ...modelRefBadge(m.kind, t) }));
 
   /** Clear the whole custom model draft in one click (chips are per-model; bulk reset needs its own affordance):
    *  concrete picks empty out, the virtual draft returns to "untouched" (adapter default block). */
@@ -1573,7 +1583,7 @@ export const ClientsPage: React.FC = () => {
                         }}
                         options={models
                           .filter((model) => !draft.models.includes(model.id))
-                          .map((model) => ({ value: model.id, label: model.id }))}
+                          .map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
                         placeholder={t('clients.addModel')}
                         panelMinWidth={320}
                       />
@@ -1715,7 +1725,7 @@ export const ClientsPage: React.FC = () => {
                               options={[...new Set([value, ...listed])].filter(Boolean).map((id) => ({ value: id, label: id }))}
                               placeholder={label}
                             />
-                          ) : field.control === 'aliases' ? (
+                          ) : field.control === 'mappings' ? (
                             <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
                               {(() => {
                                 // The mapping table: the client's own model id
@@ -1726,18 +1736,18 @@ export const ClientsPage: React.FC = () => {
                                 const committedSpecs = Array.isArray(committed[field.key])
                                   ? (committed[field.key] as unknown[]).map(String)
                                   : [];
-                                const rows = aliasEdits[pluginId]?.rows ?? parseAliasRows(committedSpecs);
+                                const rows = mappingEdits[pluginId]?.rows ?? parseMappingRows(committedSpecs);
                                 // Client ids the hook observed in its own catalog
                                 // reads — the picker options AND the pattern source.
                                 const catalogIds = [...new Set(c.catalogIds ?? [])];
-                                const batch = aliasBatch[pluginId] ?? { pattern: '', target: '' };
+                                const batch = mappingBatch[pluginId] ?? { pattern: '', target: '' };
                                 const setBatch = (next: { pattern: string; target: string }): void =>
-                                  setAliasBatch((prev) => ({ ...prev, [pluginId]: next }));
-                                const setRows = (next: AliasRow[]): void => {
+                                  setMappingBatch((prev) => ({ ...prev, [pluginId]: next }));
+                                const setRows = (next: MappingRow[]): void => {
                                   setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-                                  setAliasEdits((prev) => ({ ...prev, [pluginId]: { key: field.key, rows: next } }));
+                                  setMappingEdits((prev) => ({ ...prev, [pluginId]: { key: field.key, rows: next } }));
                                 };
-                                const patchRow = (index: number, patch: Partial<AliasRow>): void =>
+                                const patchRow = (index: number, patch: Partial<MappingRow>): void =>
                                   setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
                                 // Declared thinking levels of a row's target: a
                                 // registered model offers only the ladder it declares
@@ -1759,10 +1769,10 @@ export const ClientsPage: React.FC = () => {
                                 return (
                                   <>
                                     <div style={{ ...rowGrid, color: 'var(--text-dim)' }}>
-                                      <span>{t('clients.aliasRowClientId')}</span>
-                                      <span>{t('clients.aliasRowTarget')}</span>
-                                      <span>{t('clients.aliasRowLevel')}</span>
-                                      <span>{t('clients.aliasRowLabel')}</span>
+                                      <span>{t('clients.mappingRowClientId')}</span>
+                                      <span>{t('clients.mappingRowTarget')}</span>
+                                      <span>{t('clients.mappingRowLevel')}</span>
+                                      <span>{t('clients.mappingRowLabel')}</span>
                                       <span />
                                     </div>
                                     {rows.map((row, index) => (
@@ -1799,8 +1809,8 @@ export const ClientsPage: React.FC = () => {
                                             // than store a pin that never applies.
                                             patchRow(index, levelOptionsFor(target).includes(row.effort) ? { target } : { target, effort: '' });
                                           }}
-                                          options={models.map((model) => ({ value: model.id, label: model.id }))}
-                                          placeholder={t('clients.aliasRowTarget')}
+                                          options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
+                                          placeholder={t('clients.mappingRowTarget')}
                                           panelMinWidth={320}
                                         />
                                         <Combobox
@@ -1809,7 +1819,7 @@ export const ClientsPage: React.FC = () => {
                                           clearable
                                           onChange={(v) => patchRow(index, { effort: v ?? '' })}
                                           options={effortOptionList(t, levelOptionsFor(row.target)).filter((option) => option.value !== '')}
-                                          placeholder={t('clients.aliasRowLevel')}
+                                          placeholder={t('clients.mappingRowLevel')}
                                           panelMinWidth={200}
                                         />
                                         <input
@@ -1817,13 +1827,13 @@ export const ClientsPage: React.FC = () => {
                                           value={row.label}
                                           disabled={busy}
                                           onChange={(e) => patchRow(index, { label: e.target.value })}
-                                          placeholder={row.target ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '') : t('clients.aliasRowLabel')}
+                                          placeholder={row.target ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '') : t('clients.mappingRowLabel')}
                                         />
                                         <button
                                           type="button"
                                           disabled={busy}
                                           onClick={() => setRows(rows.filter((_, i) => i !== index))}
-                                          title={t('clients.aliasRowRemove')}
+                                          title={t('clients.mappingRowRemove')}
                                           style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)' }}
                                         >
                                           <X size={12} />
@@ -1831,7 +1841,7 @@ export const ClientsPage: React.FC = () => {
                                       </div>
                                     ))}
                                     {rows.length === 0 && (
-                                      <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('clients.aliasEmpty')}</span>
+                                      <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('clients.mappingEmpty')}</span>
                                     )}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                       <button
@@ -1840,7 +1850,7 @@ export const ClientsPage: React.FC = () => {
                                         disabled={busy}
                                         onClick={() => setRows([...rows, { clientId: '', target: '', effort: '', label: '' }])}
                                       >
-                                        {t('clients.aliasAdd')}
+                                        {t('clients.mappingAdd')}
                                       </button>
                                       <span style={{ width: 12 }} />
                                       <input
@@ -1849,8 +1859,8 @@ export const ClientsPage: React.FC = () => {
                                         value={batch.pattern}
                                         disabled={busy || catalogIds.length === 0}
                                         onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
-                                        placeholder={t('clients.aliasPatternPlaceholder')}
-                                        title={t('clients.aliasPatternHint')}
+                                        placeholder={t('clients.mappingPatternPlaceholder')}
+                                        title={t('clients.mappingPatternHint')}
                                       />
                                       {catalogIds.length > 0 ? (
                                         <Combobox
@@ -1858,8 +1868,8 @@ export const ClientsPage: React.FC = () => {
                                           value={batch.target}
                                           disabled={busy}
                                           onChange={(v) => setBatch({ ...batch, target: v })}
-                                          options={models.map((model) => ({ value: model.id, label: model.id }))}
-                                          placeholder={t('clients.aliasRowTarget')}
+                                          options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
+                                          placeholder={t('clients.mappingRowTarget')}
                                           panelMinWidth={320}
                                         />
                                       ) : null}
@@ -1869,14 +1879,14 @@ export const ClientsPage: React.FC = () => {
                                         disabled={busy || catalogIds.length === 0 || !batch.pattern.trim()}
                                         onClick={() => {
                                           if (!batch.target) {
-                                            toast.error(t('clients.aliasPatternNeedsTarget'));
+                                            toast.error(t('clients.mappingPatternNeedsTarget'));
                                             return;
                                           }
-                                          const matches = matchAliasPattern(batch.pattern, catalogIds).filter(
+                                          const matches = matchMappingPattern(batch.pattern, catalogIds).filter(
                                             (id) => !rows.some((row) => row.clientId === id),
                                           );
                                           if (matches.length === 0) {
-                                            toast.error(t('clients.aliasPatternNoMatch'));
+                                            toast.error(t('clients.mappingPatternNoMatch'));
                                             return;
                                           }
                                           setRows([
@@ -1886,12 +1896,12 @@ export const ClientsPage: React.FC = () => {
                                           setBatch({ pattern: '', target: batch.target });
                                         }}
                                       >
-                                        {t('clients.aliasAddByPattern')}
+                                        {t('clients.mappingAddByPattern')}
                                       </button>
                                     </div>
                                     {catalogIds.length === 0 ? (
                                       <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                                        {t('clients.aliasCatalogEmpty')}
+                                        {t('clients.mappingCatalogEmpty')}
                                       </span>
                                     ) : null}
                                   </>
@@ -1957,7 +1967,7 @@ export const ClientsPage: React.FC = () => {
             );
           })()
         ) : (
-          <Link className="btn btn-sm" to={plugin?.installed ? `/plugins?plugin=${pluginId}` : '/plugins'}>
+          <Link className="btn btn-sm" to={plugin?.installed ? `/plugins/installed?plugin=${pluginId}` : '/plugins/installed'}>
             {plugin?.installed ? t('clients.gatewayConfigureModels') : t('clients.gatewayInstallPlugin')}
           </Link>
         )}
@@ -2208,14 +2218,14 @@ export const ClientsPage: React.FC = () => {
                   : fpRunning === false
                     ? 'clients.fpPrereqDown'
                     : 'clients.warnCaNotTrusted',
-                { path: caPath || '<appData>/forward-proxy/ca.pem' },
+                { path: caPath || '<appData>/ingress-proxy/ca.pem' },
               )}
             </span>
             <Link
-              to={fpEnabled === false || fpRunning === false ? '/proxy-access' : '/proxy-access?view=wizard'}
+              to={fpEnabled === false || fpRunning === false ? '/proxy/ingress' : '/proxy/ingress?view=wizard'}
               style={{ color: 'var(--accent)', textDecoration: 'none', flexShrink: 0 }}
             >
-              {t(fpEnabled === false || fpRunning === false ? 'nav.proxyAccess' : 'forwardProxy.helpTitle')} →
+              {t(fpEnabled === false || fpRunning === false ? 'nav.proxyAccess' : 'ingressProxy.helpTitle')} →
             </Link>
           </div>
         )}
@@ -2445,15 +2455,16 @@ export const ClientsPage: React.FC = () => {
                         only its members carry. */}
                     {renderGatewayCatalog(c)}
 
-                    {/* Family products: a HORIZONTAL tab strip replaces the old
-                        vertical stack of nested panels. Each IDE is still taken
-                        over (and restored) on its own config root, JBR truststore
-                        and ACP directory, so its files, trust state and action
-                        stay together. Only the selected IDE's detail body mounts
-                        — one clear focus instead of a tall wall of open panels.
-                        Status deliberately lives in the detail, not as a dot on
-                        the tab: an unlabelled 7px dot needs a hover to decode and
-                        reads as noise, while the detail states it in plain text. */}
+                    {/* Family products: a HORIZONTAL tab strip, one tab per
+                        detected product. Each product keeps its own install,
+                        artifacts, trust state and action together — an IDE's
+                        config root with its JBR truststore, a Qoder edition's
+                        launcher pair with its own data home. Only the selected
+                        product's detail body mounts — one clear focus instead
+                        of a tall wall of open panels. Status deliberately lives
+                        in the detail, not as a dot on the tab: an unlabelled
+                        7px dot needs a hover to decode and reads as noise,
+                        while the detail states it in plain text. */}
                     {!!c.products?.length && (() => {
                       const chosenId = activeProduct[c.name];
                       const selected = c.products.find(p => p.id === chosenId) ?? c.products[0];
@@ -2509,17 +2520,20 @@ export const ClientsPage: React.FC = () => {
                                       </span>
                                     )}
                                     <span style={{ flex: 1 }} />
+                                    {/* Vocabulary follows the CARD's hookKind, same as the
+                                        collapsed badge: a launcher product reports launcher
+                                        state ("ready"), never takeover state. */}
                                     {p.hooked ? (
-                                      <span className="badge badge-success">{t('overview.hooked')}</span>
+                                      <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
                                     ) : (
-                                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>{t('overview.notHooked')}</span>
+                                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>{t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}</span>
                                     )}
                                   </div>
                                   <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-                                    {t('clients.configPath')}
+                                    {t(c.hookKind === 'launcher' ? 'clients.launcherPaths' : 'clients.configPath')}
                                     {/* The artifacts list already starts with the
-                                        settings file; the raw path is the fallback
-                                        for a product the IDE never ran. */}
+                                        settings file / primary launcher; the raw path is
+                                        the fallback for a product nothing ran yet. */}
                                     {p.artifacts.length ? p.artifacts.map(renderArtifact) : (
                                       <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: '3px' }}>
                                         {p.configPath}
@@ -2533,12 +2547,12 @@ export const ClientsPage: React.FC = () => {
                                     </span>
                                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                       {p.caTrusted === true ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color={p.caTrusted === false && p.hooked ? 'var(--accent-rose)' : 'var(--text-dim)'} />}
-                                      {/* Trust is per IDE install (JBR reads its own cacerts,
-                                          not the OS store), so an UNHOOKED IDE legitimately
-                                          lacks the alias — setup imports it. A hooked IDE's
-                                          absence is fixed by re-running setup for THAT
-                                          product (idempotent); the proxy-access wizard's
-                                          OS-store instructions would never reach JBR. */}
+                                      {/* Trust is per product install (a JetBrains IDE
+                                          reads its own JBR cacerts, Qoder its Electron/Node
+                                          stack), so an UNHOOKED product legitimately
+                                          lacks the material — setup checks/imports it. A
+                                          hooked product's absence is fixed by re-running
+                                          setup for THAT product (idempotent). */}
                                       {!p.hooked && p.caTrusted !== true ? (
                                         pluginClientText(clientTextOf(c)?.family?.ca, lang) && pluginClientText(clientTextOf(c)?.family?.ca_not_hooked, lang) ? (
                                           <span>{pluginClientText(clientTextOf(c)?.family?.ca, lang)} {pluginClientText(clientTextOf(c)?.family?.ca_not_hooked, lang)}</span>
@@ -2573,15 +2587,21 @@ export const ClientsPage: React.FC = () => {
                                         )
                                       )}
                                     </span>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                      {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
-                                      <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
-                                    </span>
+                                    {/* Launcher products never provision an ACP agent, so
+                                        an "agent: none" row would be noise there. */}
+                                    {(c.hookKind !== 'launcher' || p.agent) && (
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                        {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                                        <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
+                                      </span>
+                                    )}
                                   </div>
                                   {/* Backup is reversible state, not a metric: only its
                                       ABSENCE under a live takeover is actionable — teardown
-                                      could no longer restore the operator's own file. */}
-                                  {p.hooked && !p.backupExists && (
+                                      could no longer restore the operator's own file.
+                                      Config-rewrite hooks only; launcher hooks never write
+                                      a backup, so the row would be a false alarm there. */}
+                                  {c.hookKind === 'config' && p.hooked && !p.backupExists && (
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                                       <AlertTriangle size={12} style={{ flexShrink: 0 }} />
                                       <span>{t('clients.backupMissingWarn')}</span>
@@ -2595,7 +2615,9 @@ export const ClientsPage: React.FC = () => {
                                       disabled={loading}
                                     >
                                       {p.hooked ? <Undo2 size={12} /> : <ArrowUpRight size={12} />}
-                                      <span>{p.hooked ? t('clients.teardownBtn') : t('clients.setupBtn')}</span>
+                                      <span>{t(p.hooked
+                                        ? (c.hookKind === 'launcher' ? 'clients.launcherTeardownBtn' : 'clients.teardownBtn')
+                                        : (c.hookKind === 'launcher' ? 'clients.launcherSetupBtn' : 'clients.setupBtn'))}</span>
                                     </button>
                                     {/* Same re-hook as the plain hooked card, scoped to
                                         this product: re-run its setup with the CURRENTLY
@@ -2604,16 +2626,17 @@ export const ClientsPage: React.FC = () => {
                                     {p.hooked && (() => {
                                       const gatewayPlugin = c.catalogPlugin ? gatewayPlugins[c.catalogPlugin] : undefined;
                                       const pluginBlocked = !!c.catalogPlugin && gatewayPlugin !== undefined && !gatewayPlugin.loaded;
+                                      const rehookLabel = t(c.hookKind === 'launcher' ? 'clients.launcherRehookBtn' : 'clients.rehookBtn');
                                       return (
                                         <button
                                           className="btn btn-sm"
                                           disabled={loading || pluginBlocked}
                                           title={pluginBlocked ? t('clients.gatewayPluginRequired', { client: c.displayName }) : t('clients.rehookTitle')}
-                                          aria-label={t('clients.rehookBtn')}
+                                          aria-label={rehookLabel}
                                           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'setup', p.id, { resync: true }); }}
                                         >
                                           <RefreshCw size={12} />
-                                          <span>{t('clients.rehookBtn')}</span>
+                                          <span>{rehookLabel}</span>
                                         </button>
                                       );
                                     })()}
@@ -2626,16 +2649,18 @@ export const ClientsPage: React.FC = () => {
                       );
                       return panels;
                     })()}
-                    {c.hookKind === 'launcher' ? (
+                    {c.products?.length ? null : c.hookKind === 'launcher' ? (
                       // Launcher hooks own scripts, not a config file: every
                       // launcher setup writes is listed with its own existence
                       // mark (the CLI launcher only exists while the vendor CLI
-                      // is installed).
+                      // is installed). A family card omits this list — every
+                      // product panel already enumerates its own scripts, so
+                      // the card-level copy would repeat each path once more.
                       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
                         {t('clients.launcherPaths')}
                         {[{ path: c.configPath, exists: c.exists }, ...(c.artifacts ?? [])].map(renderArtifact)}
                       </div>
-                    ) : c.products?.length ? null : (
+                    ) : (
                       <>
                         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
                           {t('clients.configPath')}
@@ -2678,7 +2703,7 @@ export const ClientsPage: React.FC = () => {
                         {/* Per-client hint from the owning package's
                             `clientText.hint`; core adapters keep the generic
                             console copy (`clients.caHint`). */}
-                        {pluginClientText(clientTextOf(c)?.hint, lang, { caPath: caPath || '<appData>/forward-proxy/ca.pem' }) ?? t('clients.caHint', { caPath: caPath || '<appData>/forward-proxy/ca.pem' })}
+                        {pluginClientText(clientTextOf(c)?.hint, lang, { caPath: caPath || '<appData>/ingress-proxy/ca.pem' }) ?? t('clients.caHint', { caPath: caPath || '<appData>/ingress-proxy/ca.pem' })}
                       </div>
                     )}
 

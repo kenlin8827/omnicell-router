@@ -472,6 +472,113 @@ describe('GET /api/admin/credential-store — credential list ordering', () => {
   });
 });
 
+describe('the machine-login marker row — visible, nameable, manageable', () => {
+  const MARKER = 'ocr:machine';
+
+  it('is a real row in the credential list, and is reported as the machine login', async () => {
+    const p = credPaths();
+    seedOcr(p, {
+      'qoder-cli-cn': [
+        { id: 'c-key', key: 'dt-real-browser-token', active: true },
+        { id: 'c-machine', key: MARKER, active: false },
+      ],
+    });
+    bindStore(p);
+
+    const res = await app.inject({ method: 'GET', url: '/api/admin/credential-store' });
+    const rows = res
+      .json()
+      .store.credentials.find((a: { providerId: string }) => a.providerId === 'qoder-cli-cn').credentials;
+
+    // Visible like any credential — that is what gives the operator an escape hatch.
+    expect(rows.map((r: { id: string }) => r.id)).toEqual(['c-key', 'c-machine']);
+    const marker = rows.find((r: { id: string }) => r.id === 'c-machine');
+    // Flagged (so the console names it) and NOT masked (it is not a secret).
+    expect(marker.machineLogin).toBe(true);
+    expect(marker.maskedKey).toBeUndefined();
+    // The real key keeps its mask.
+    expect(rows.find((r: { id: string }) => r.id === 'c-key').maskedKey).toBeTruthy();
+  });
+
+  it('refuses a rename: its name is fixed, not operator-editable', async () => {
+    const p = credPaths();
+    seedOcr(p, { 'qoder-cli-cn': [{ id: 'c-machine', key: MARKER }] });
+    bindStore(p);
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine',
+      payload: { label: 'renamed' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().reasonCode).toBe('fixed_credential_name');
+    // The stored row is untouched.
+    const stored = readOcrFile(p).providers['qoder-cli-cn'][0];
+    expect(stored.label).toBeUndefined();
+  });
+
+  it('is disableable — closing the door must stay possible', async () => {
+    const p = credPaths();
+    seedOcr(p, { 'qoder-cli-cn': [{ id: 'c-machine', key: MARKER }] });
+    bindStore(p);
+
+    const off = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine/disable',
+    });
+    expect(off.statusCode).toBe(200);
+    expect(off.json().credentials.find((c: { id: string }) => c.id === 'c-machine').disabled).toBe(true);
+
+    const on = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine/enable',
+    });
+    expect(on.statusCode).toBe(200);
+    expect(on.json().credentials.find((c: { id: string }) => c.id === 'c-machine').disabled).toBe(false);
+  });
+
+  it('a delete is NOT anchored as a takedown — reconnect must not land disabled', async () => {    const p = credPaths();
+    seedOcr(p, { 'qoder-cli-cn': [{ id: 'c-machine', key: MARKER }] });
+    bindStore(p);
+
+    const del = await app.inject({
+      method: 'DELETE',
+      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine?clientRevoke=0',
+    });
+    expect(del.statusCode).toBe(200);
+    // A real key anchors `disabled` so a client re-import cannot undo the delete. The
+    // marker has no client copy and is re-created by `connect-local` — anchoring it
+    // would make that reconnect land parked.
+    expect(del.json().takedownAnchored).toBe(false);
+    expect(readOcrFile(p).providers['qoder-cli-cn'] ?? []).toHaveLength(0);
+  });
+});
+
+describe('OcrStore — concurrent writers never lose an update', () => {
+  // `save()` is readFile → mutate one provider → atomic rename with NO `await`
+  // in that window, so Node runs each mutator to completion before the next
+  // starts and the read-modify-write cannot interleave. What makes that window
+  // load-bearing is the SAME-PROVIDER case: a lost write there does not just
+  // lose a row, it loses a row the operator asked for (two tabs, or a connect
+  // racing the sync engine). An injected `await` between `load()` and `save()`
+  // fails this test; the distinct-provider case would pass either way, which is
+  // exactly why it is not the one pinned here.
+  it('concurrent writes to the SAME provider keep every row', async () => {
+    const p = credPaths();
+    bindStore(p);
+    const { getCredentialStore } = await import('../../src/opencode/credentials/index.js');
+    const store = await getCredentialStore();
+
+    await Promise.all(
+      Array.from({ length: 10 }, (_v, i) => store.connectKey('conc-same', `sk-same-${i}`))
+    );
+
+    const rows = readOcrFile(p).providers['conc-same'] as { key: string }[];
+    expect(rows).toHaveLength(10);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(10);
+  });
+});
+
 describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppression', () => {
   it('create with key: key → the local store, auth.json untouched, config node written', async () => {
     const p = credPaths();
@@ -1022,6 +1129,41 @@ describe('every connected provider is model-manageable — the defs node is the 
     const list = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/zedprov/models' });
     expect(list.statusCode).toBe(200);
     expect(Object.keys(list.json().models)).toEqual(['glm-manual']);
+  });
+
+  it('PATCH model preserves an operator-authored suppressReasoningEffort', async () => {
+    // The edit dialog manages ONLY `reasoningField` but always submits the
+    // compatibility block, and the route's "presence = full replace" would
+    // silently erase the suppress switch an operator (or plugin) wrote into
+    // the defs file — the host goes back to receiving `reasoning_effort` it
+    // rejects. A console save must not destroy the half it cannot edit.
+    const p = credPaths();
+    seedOcr(p, { zedprov: [{ id: 'c1', key: 'sk-managed-key' }] });
+    writeJsonc(p, {
+      providers: {
+        zedprov: {
+          package: '@opencode-ai/provider/openai-compatible',
+          models: {
+            'quirky-host': {
+              id: 'quirky-host',
+              compatibility: { suppressReasoningEffort: true },
+            },
+          },
+        },
+      },
+    });
+    bindStore(p);
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/opencode/providers/zedprov/models/quirky-host',
+      payload: { compatibility: { reasoningField: 'thinking.type' } },
+    });
+    expect(res.statusCode).toBe(200);
+    const node = readJsoncProviders(p).zedprov;
+    expect(node.models['quirky-host'].compatibility).toEqual({
+      suppressReasoningEffort: true,
+      reasoningField: 'thinking.type',
+    });
   });
 
   it('connect auto-fills: node created with the catalog baseURL, live pull fired (best-effort)', async () => {

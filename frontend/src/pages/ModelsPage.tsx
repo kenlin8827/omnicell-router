@@ -55,6 +55,8 @@ const hasCapability = (m: OpenCodeModelView): boolean =>
 
 // Outline badges: transparent fill, border derived from the text hue (the
 // bg param is legacy at call sites — kept for signature stability).
+// whiteSpace: nowrap — a pill never breaks mid-text (CJK allows a break
+// between any two characters); squeezed badges wrap as whole units instead.
 const badgeStyle = (color: string, _bg: string): React.CSSProperties => ({
   background: 'transparent',
   color,
@@ -66,6 +68,7 @@ const badgeStyle = (color: string, _bg: string): React.CSSProperties => ({
   display: 'inline-flex',
   alignItems: 'center',
   gap: 4,
+  whiteSpace: 'nowrap',
 });
 
 /** Header-cell metrics handed to ScrollTable — the head row itself lives outside the scroll body. */
@@ -108,6 +111,10 @@ export const ModelsPage: React.FC = () => {
   // other and with the search / provider filters.
   const [onlyLocked, setOnlyLocked] = useState(false);
   const [onlyHidden, setOnlyHidden] = useState(false);
+  /** Model-type filter (ADR-0035 §3d). `''` = all; a value keeps rows whose
+   *  `type` matches. `chat` also matches a row with no `type` (the documented
+   *  default), so the common case is reachable without a second toggle. */
+  const [typeFilter, setTypeFilter] = useState('');
   const [sort, setSort] = useState<SortKey>('default');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
@@ -187,6 +194,12 @@ export const ModelsPage: React.FC = () => {
       // flag filter composes with search/provider
       if (onlyLocked && !lockedIds.has(rowLockKey(m))) return false;
       if (onlyHidden && m.disabled !== true) return false;
+      // type filter (ADR-0035 §3d): a row with no `type` IS `chat` (the
+      // documented default), so 'chat' must match it too.
+      if (typeFilter) {
+        const k = m.type ?? 'chat';
+        if (k !== typeFilter) return false;
+      }
       if (!q) return true;
       return (
         m.id.toLowerCase().includes(q) ||
@@ -212,7 +225,22 @@ export const ModelsPage: React.FC = () => {
         break;
     }
     return list;
-  }, [models, query, provider, onlyLocked, onlyHidden, lockedIds, sort]);
+  }, [models, query, provider, onlyLocked, onlyHidden, lockedIds, sort, typeFilter]);
+
+  /** Kinds actually present in the current list, with counts, in enum order. The
+   *  filter only offers what exists (a stale enum value must not be a dead
+   *  choice). */
+  const typeOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of models) {
+      const k = m.type ?? 'chat';
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const order = ['chat', 'image', 'video', 'embedding', 'reranking', 'decision', 'transcription', 'speech', 'realtime', 'extraction', 'audio'];
+    return [...counts.entries()]
+      .sort((a, b) => (order.indexOf(a[0]) + 1 || 999) - (order.indexOf(b[0]) + 1 || 999))
+      .map(([k, n]) => ({ type: k, count: n }));
+  }, [models]);
 
   const lockedCount = useMemo(
     () => models.filter((m) => lockedIds.has(rowLockKey(m))).length,
@@ -276,6 +304,26 @@ export const ModelsPage: React.FC = () => {
               })),
             ]}
           />
+          {/* Model-type filter (ADR-0035 §3d). Only offered when the page's OWN
+              rows span more than one type — a deployment whose models are all
+              chat (the common case) gets no dead control, and "there is exactly
+              one type" never hides the filter on a list that needs it. */}
+          {typeOptions.length > 1 && (
+            <Combobox
+              style={{ fontSize: 'var(--text-sm)', width: 200, cursor: 'pointer' }}
+              value={typeFilter}
+              onChange={(v) => { setTypeFilter(v); setPage(1); }}
+              clearable
+              options={[
+                { value: '', label: t('models.filterAllTypes') },
+                ...typeOptions.map((k) => ({
+                  value: k.type,
+                  label: t(`models.type_${k.type}`),
+                  meta: `(${k.count})`,
+                })),
+              ]}
+            />
+          )}
           <Combobox
             style={{ fontSize: 'var(--text-sm)', width: 'auto', cursor: 'pointer' }}
             value={sort}
@@ -480,6 +528,15 @@ export const ModelsPage: React.FC = () => {
                       {m.modalities?.input?.includes('audio') && <span style={badgeStyle('var(--hue-pink)', 'var(--hue-pink-soft)')}><AudioLines size={10} />{t('models.badgeAudio')}</span>}
                       {m.modalities?.input?.includes('video') && <span style={badgeStyle('var(--hue-blue)', 'var(--hue-blue-soft)')}><Video size={10} />{t('models.badgeVideo')}</span>}
                       {m.temperature && <span style={badgeStyle('var(--hue-orange)', 'var(--hue-orange-soft)')}><Thermometer size={10} />{t('models.badgeTemperature')}</span>}
+                      {/* A non-chat `type` is the reason the row is OUT of the text
+                          routing pool, so it must be visible (ADR-0035 §3d).
+                          Uses --hue-pink: the only defined hue not already taken
+                          by another badge in this row. */}
+                      {m.type && m.type !== 'chat' && (
+                        <span style={badgeStyle('var(--hue-pink)', 'var(--hue-pink-soft)')} title={t('models.typeHint')}>
+                          {t(`models.type_${m.type}`)}
+                        </span>
+                      )}
                       {!hasCapability(m) && <span style={{ color: 'var(--text-dim)' }}>—</span>}
                       {m.disabled === true && <span style={badgeStyle('var(--text-dim)', 'var(--chip-bg)')}>{t('models.hiddenBadge')}</span>}
                       {m.providerDisabled === true && (

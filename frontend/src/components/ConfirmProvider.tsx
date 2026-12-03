@@ -15,15 +15,40 @@ export interface ConfirmOptions {
   cancelLabel?: string;
   /** Opt-in: blur the page behind the overlay. Default: dim only, no blur. */
   blur?: boolean;
+  /**
+   * ONE extra decision that belongs to the same confirmation (e.g. "also
+   * remove the plugin's settings"). A second dialog for a second question is
+   * worse: the operator has already committed to the action, and an extra
+   * modal reads as a nag rather than a choice.
+   *
+   * Only `useConfirmChoice` can read `checked` — the plain `useConfirm`
+   * resolves the confirmation alone, so a caller that ignores the box cannot
+   * silently act on it.
+   */
+  checkbox?: { label: string; defaultChecked?: boolean };
+}
+
+/** What a confirmation resolved to: the button, plus the optional box. */
+export interface ConfirmChoiceResult {
+  confirmed: boolean;
+  checked: boolean;
 }
 
 export type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
+/** Same dialog, keeping the checkbox answer (`checked` is false when the
+ *  options declared no box). */
+export type ConfirmChoiceFn = (options: ConfirmOptions) => Promise<ConfirmChoiceResult>;
 
-const ConfirmContext = createContext<ConfirmFn | null>(null);
+interface ConfirmController {
+  confirm: ConfirmFn;
+  confirmChoice: ConfirmChoiceFn;
+}
+
+const ConfirmContext = createContext<ConfirmController | null>(null);
 
 interface ActiveConfirm {
   options: ConfirmOptions;
-  resolve: (value: boolean) => void;
+  resolve: (value: ConfirmChoiceResult) => void;
 }
 
 /**
@@ -36,22 +61,33 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const { t } = useI18n();
   const [active, setActive] = useState<ActiveConfirm | null>(null);
   const activeRef = useRef<ActiveConfirm | null>(null);
+  const [checked, setChecked] = useState(false);
+  /** Mirrors `checked` for `close`, which runs from key handlers and the
+   *  backdrop — a closure over state would read the value from its render. */
+  const checkedRef = useRef(false);
+  checkedRef.current = checked;
   const backdrop = useBackdropDismiss(() => close(false));
   useBodyScrollLock(!!active);
 
-  const confirm = useCallback<ConfirmFn>((options) => {
-    return new Promise<boolean>((resolve) => {
+  const confirmChoice = useCallback<ConfirmChoiceFn>((options) => {
+    return new Promise<ConfirmChoiceResult>((resolve) => {
       const entry = { options, resolve };
       activeRef.current = entry;
+      setChecked(!!options.checkbox?.defaultChecked);
       setActive(entry);
     });
   }, []);
+
+  const confirm = useCallback<ConfirmFn>(
+    async (options) => (await confirmChoice(options)).confirmed,
+    [confirmChoice]
+  );
 
   const close = useCallback((result: boolean) => {
     const entry = activeRef.current;
     if (!entry) return;
     activeRef.current = null;
-    entry.resolve(result);
+    entry.resolve({ confirmed: result, checked: result && !!entry.options.checkbox && checkedRef.current });
     setActive(null);
   }, []);
 
@@ -71,7 +107,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const warn = !danger && !!o?.warning;
 
   return (
-    <ConfirmContext.Provider value={confirm}>
+    <ConfirmContext.Provider value={{ confirm, confirmChoice }}>
       {children}
       {o && (
         <div
@@ -135,6 +171,27 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 )}
               </div>
             </div>
+            {o.checkbox && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  fontSize: 'var(--text-sm)',
+                  color: 'var(--text-main)',
+                  lineHeight: 'var(--leading-snug)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => setChecked(e.target.checked)}
+                  style={{ marginTop: 2, flexShrink: 0 }}
+                />
+                <span style={{ wordBreak: 'break-word' }}>{o.checkbox.label}</span>
+              </label>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button className="btn" onClick={() => close(false)}>
                 {o.cancelLabel ?? t('common.cancel')}
@@ -157,5 +214,13 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
 export const useConfirm = (): ConfirmFn => {
   const ctx = useContext(ConfirmContext);
   if (!ctx) throw new Error('useConfirm must be used within a ConfirmProvider');
-  return ctx;
+  return ctx.confirm;
+};
+
+/** The same dialog, keeping the `checkbox` answer. Use it when the options
+ *  declare one — `useConfirm` drops it on purpose. */
+export const useConfirmChoice = (): ConfirmChoiceFn => {
+  const ctx = useContext(ConfirmContext);
+  if (!ctx) throw new Error('useConfirmChoice must be used within a ConfirmProvider');
+  return ctx.confirmChoice;
 };

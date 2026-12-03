@@ -15,9 +15,11 @@
  * internal field invisible by default instead of leaking on the next edit.
  */
 import type { CallCredential } from '../opencode/credentials/types.js';
+import { isMachineLoginValue } from '../opencode/credentials/types.js';
 import type { ClientConversationRef, ConversationSession } from './session-manager.js';
 import type { ExecutionTrace, TraceTracker } from '../trace/tracker.js';
 import type { CaptureKeyIdentity } from '../capture/recorder.js';
+import type { SessionClientFamily } from '../utils/client-families.js';
 
 /**
  * How the client addressed a session's turns, derived from persisted traces
@@ -170,7 +172,7 @@ export type SessionIdSource = 'gateway' | 'client';
  * `SessionLookupType` (types/router.ts) and the resolver's layer comments.
  */
 const CLIENT_NAMED_LOOKUP_TYPES: ReadonlySet<string> = new Set([
-  'explicit_header',   // 1. x-session-id / x-conversation-id / router_options.session_id
+  'explicit_header',   // 1. x-session-id / x-session-affinity / session_id / router_options.session_id
   'embedded_user_id',  // 2. Claude Code metadata.user_id → cc_<uuid>
   'request_user',      // 3. RETIRED — bare OpenAI request.user, still read for pre-removal trace rows
   'header_fallback',   // 9. vendor x-<app>-session-id rename of a fresh mint
@@ -221,10 +223,23 @@ export interface SessionRow extends SessionEntityView, SessionAggregates {
    * in that provider's chain; the console then falls back to the prefix.
    */
   boundCredentialLabel?: string;
+  /**
+   * True when the bound credential is this machine's own CLI login. Its NAME is fixed
+   * (the console refuses to rename it) and it has no stored label, so without this flag
+   * a caller could not tell it apart from an unnamed credential.
+   */
+  boundCredentialMachineLogin?: boolean;
   /** Distinct client API-key identities, write order (first = display anchor). */
   apiKeys?: CaptureKeyIdentity[];
   /** Distinct client User-Agents, write order (console display only). */
   clients?: string[];
+  /**
+   * Distinct client FAMILIES derived from `clients` (write order), the axis the
+   * console filters on. Ids are machine keys (`opencode`, `claude-code`, `pi`,
+   * `unknown`, …) from the canonical classifier in utils/client-families.ts;
+   * labels are English fallbacks. Display/filter only — never identity.
+   */
+  clientFamilies?: SessionClientFamily[];
   /**
    * Client-minted conversation ids seen on this session's turns (write order,
    * first = display anchor), derived from the traces' `request.clientRef`. The
@@ -236,19 +251,24 @@ export interface SessionRow extends SessionEntityView, SessionAggregates {
 }
 
 /**
- * Operator label for a bound credential, matched against the serving
- * provider's LIVE registry chain at serialization time. The session entity
- * persists only the display-safe `boundKeyHashPrefix` (ADR-0002 §3); labels
- * are credential-store metadata that can be renamed without touching any
- * session, so the join happens on read. `undefined` = unnamed credential, no
- * chain (mock/stub or provider gone), or the credential left the chain — the
- * console then falls back to the prefix.
+ * Display identity of the credential a session is bound to, matched against the serving
+ * provider's LIVE registry chain at serialization time. The session entity persists only
+ * the display-safe `boundKeyHashPrefix` (ADR-0002 §3); labels are credential-store
+ * metadata that can be renamed without touching any session, so the join happens on read.
+ * No entry / an entry with no label = unnamed — the console then falls back to the prefix.
+ *
+ * `machineLogin` rides along because that row's NAME is fixed (the console refuses to
+ * rename it) and it carries no stored label, so a caller given only `label` could never
+ * tell "unnamed" from "this machine's login". It is detected from the marker VALUE
+ * (`isMachineLoginValue`) — the whole identity of that chain member — so `CallCredential`
+ * needs no extra field.
  */
-export function boundCredentialLabelOf(
+export function boundCredentialOf(
   chain: readonly CallCredential[] | undefined,
   keyHashPrefix: string | undefined
-): string | undefined {
-  if (!keyHashPrefix) return undefined;
-  const label = chain?.find(c => c.keyHashPrefix === keyHashPrefix)?.label?.trim();
-  return label || undefined;
+): { label?: string; machineLogin: boolean } {
+  const entry = keyHashPrefix ? chain?.find((c) => c.keyHashPrefix === keyHashPrefix) : undefined;
+  const machineLogin = entry ? isMachineLoginValue(entry.key) : false;
+  const label = entry?.label?.trim();
+  return { ...(label ? { label } : {}), machineLogin };
 }

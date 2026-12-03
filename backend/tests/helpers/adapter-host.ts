@@ -1,12 +1,12 @@
 import { getOcrHomeDir } from '../../src/cli/paths.js';
 import {
   probeClientVersion,
-  resolveForwardProxyEndpoint,
+  resolveIngressProxyEndpoint,
   resolveGatewayBaseUrl,
 } from '../../src/cli/clients/base.js';
-import { CA_CN, caCertPath } from '../../src/forward-proxy/ca.js';
-import { getForwardProxyStatus } from '../../src/forward-proxy/status.js';
-import { probeCaTrustedCached } from '../../src/forward-proxy/ca-trust.js';
+import { CA_CN, caCertPath } from '../../src/ingress-proxy/ca.js';
+import { getIngressProxyStatus } from '../../src/ingress-proxy/status.js';
+import { probeCaTrustedCached } from '../../src/ingress-proxy/ca-trust.js';
 import { createApiKey, listApiKeys } from '../../src/auth/api-keys.js';
 import type { ClientAdapterHost } from '../../src/plugins/types.js';
 
@@ -18,7 +18,7 @@ import type { ClientAdapterHost } from '../../src/plugins/types.js';
  * Deliberately not a mock: package code is exercised against the live config
  * snapshot, the live proxy singleton and the real CA probes, so a test can
  * only pass when the seam behaves as the host would make it behave. Callers
- * override single seams (`config`, `forwardProxy`) to pin a scenario.
+ * override single seams (`config`, `ingressProxy`) to pin a scenario.
  */
 export function testAdapterHost(overrides: Partial<ClientAdapterHost> = {}): ClientAdapterHost {
   return {
@@ -26,9 +26,9 @@ export function testAdapterHost(overrides: Partial<ClientAdapterHost> = {}): Cli
     ocrHome: () => getOcrHomeDir(),
     pluginDir: () => '',
     config: () => ({}),
-    forwardProxy: () => resolveForwardProxyEndpoint(),
+    ingressProxy: () => resolveIngressProxyEndpoint(),
     caCertPath: () => caCertPath(),
-    forwardProxyStatus: () => getForwardProxyStatus(),
+    ingressProxyStatus: () => getIngressProxyStatus(),
     caTrust: (caPath?: string, opts?: { force?: boolean }) =>
       probeCaTrustedCached(caPath || caCertPath(), opts).then((r) => ({ trusted: r.trusted })),
     caCommonName: () => CA_CN,

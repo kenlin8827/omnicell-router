@@ -19,7 +19,7 @@ import { InfoTip } from '../components/InfoTip';
 import { api, type ApiKeyItem, type ApiKeyModelAccess, type GatewayStatusResponse } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { modelRefBadge } from '../lib/modelRefBadge';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import {
   LimitsEditor,
   compileLimitDrafts,
@@ -74,7 +74,7 @@ const ENTRY_PATTERN = /^[A-Za-z0-9._:/\-]+(\*[A-Za-z0-9._:/\-]*)*$/;
 const ModelAccessPicker: React.FC<{
   mode: AccessMode;
   models: string[];
-  gatewayModels: { id: string; owned_by: string; kind?: string; members?: number }[];
+  gatewayModels: { id: string; name?: string; owned_by: string; kind?: string; members?: number }[];
   onModeChange: (m: AccessMode) => void;
   onModelsChange: (models: string[]) => void;
 }> = ({ mode, models, gatewayModels, onModeChange, onModelsChange }) => {
@@ -133,7 +133,7 @@ const ModelAccessPicker: React.FC<{
             style={{ cursor: 'pointer' }}
             value={models}
             onChange={onModelsChange}
-            options={sortModelOptions(gatewayModels.map((o) => ({ value: o.id, label: o.id, kind: o.kind, meta: o.kind === 'combo' && o.members !== undefined ? t('models.memberCount', { n: o.members }) : o.owned_by, ...modelRefBadge(o.kind, t) })))}
+            options={sortModelOptions(gatewayModels.map((o) => ({ ...modelOption(o.id, o.name, { configBound: true }), kind: o.kind, meta: o.kind === 'combo' && o.members !== undefined ? t('models.memberCount', { n: o.members }) : o.owned_by, ...modelRefBadge(o.kind, t) })))}
             placeholder={t('apiKeys.accessAddPlaceholder')}
           />
           <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
@@ -376,7 +376,7 @@ export const ApiKeysPage: React.FC = () => {
   };
 
   // Gateway model catalog — lazy-loaded when a picker first needs it.
-  const [gatewayModels, setGatewayModels] = useState<{ id: string; owned_by: string; kind?: string; members?: number }[]>([]);
+  const [gatewayModels, setGatewayModels] = useState<{ id: string; name?: string; owned_by: string; kind?: string; members?: number }[]>([]);
 
   useEffect(() => {
     const pickerVisible =
@@ -1074,7 +1074,7 @@ export const ApiKeysPage: React.FC = () => {
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
             {(
               [
-                ['cursor', 'Cursor / IDE'],
+                ['cursor', 'Grok Build (Cursor) / IDE'],
                 ['python', 'Python · OpenAI'],
                 ['curl', 'cURL · OpenAI'],
                 ['claude', 'Claude Code'],

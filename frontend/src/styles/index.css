@@ -1132,6 +1132,28 @@ details.tool-call > summary::-webkit-details-marker {
   box-shadow: none;
 }
 
+/* INERT chip — a chip-shaped fact, not a control: the model-service's declared
+   axes and wires on a MARKET card. It is a <span>, so it has no click target to
+   advertise; the shared `.chip` chrome (raising shadow, lift on hover, pressed
+   accent) is button language and reads as "you can toggle me". `.chip--inert`
+   keeps the shape — same padding, radius and mono type, so a row of facts lines
+   up with the rows around it — and drops every interactive signal.
+   Colour is `--text-dim`, one step quieter than a real chip, because these are
+   annotations beside the card's actual actions. */
+.chip--inert {
+  cursor: default;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-dim);
+}
+.chip--inert:hover {
+  background: transparent;
+  border-color: var(--card-border);
+  color: var(--text-dim);
+  transform: none;
+  box-shadow: none;
+}
+
 /* Single-select radio cards (components/RadioGroup.tsx). Native inputs keep the semantics;
    the card carries focus/hover/selected state through the shared theme tokens. */
 .radio-group {

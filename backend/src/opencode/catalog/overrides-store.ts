@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CatalogCost, CatalogLimit, CatalogModalities } from './types.js';
+import type { CatalogCost, CatalogLimit, CatalogModalities, CatalogModelType } from './types.js';
 import { getOcrStorePath } from './ocr-store.js';
 import type { ReasoningEffort } from '../../types/router.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
@@ -58,6 +58,15 @@ export interface OverrideEntry {
   protocols?: string[];
   /** Named thinking-level variants (UI short shape `{id, effort}` — materialized to the def shape at aggregation). */
   variants?: { id: string; effort: string }[];
+  /**
+   * Manual correction of the model's `type` (see `CatalogModelType`). The
+   * catalog source publishes one type; a reseller row whose type the source gets
+   * wrong — or a genuinely dual-use model (a Gemini `*-image` that also answers
+   * text) the operator wants in the TEXT pool — is fixed HERE, because the
+   * routing admission reads the type and there is no other editing plane. `null`
+   * clears the override (follow the catalog/def).
+   */
+  type?: CatalogModelType | null;
 }
 
 export interface OverrideStore {
@@ -142,6 +151,10 @@ export function upsertOverride(providerId: string, modelId: string, entry: Overr
       else merged.defaultEffort = entry.defaultEffort;
     }
     if (entry.variants !== undefined) merged.variants = entry.variants;
+    if (entry.type !== undefined) {
+      if (entry.type === null) delete merged.type;
+      else merged.type = entry.type;
+    }
     store.models[overrideKey(providerId, modelId)] = merged;
     persist(store);
     return { success: true };

@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Wallet, RefreshCw } from 'lucide-react';
-import { api, type QuotaOverview, type QuotaWindow, type CredentialQuotaView } from '../lib/api';
+import type { QuotaWindow, CredentialQuotaView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur } from '../lib/format';
+import { credentialDisplayName } from '../lib/credential-name';
 import { byQuotaUrgency, headlineWindow } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
+import { useQuotaOverview } from '../lib/useQuotaOverview';
 
 import { FONT_MONO } from '../lib/fonts';
 /**
@@ -28,13 +30,12 @@ import { FONT_MONO } from '../lib/fonts';
  * Hover continuity across the chip→panel gap is kept by a 250ms close delay
  * shared between the chip wrapper and the panel.
  *
- * Data: polls GET /api/admin/quota every 60s (the snapshot is written by the
- * probe scheduler, so a minute-granularity lamp is the freshest honest view)
- * and re-fetches whenever the panel opens; the header's refresh button runs
- * the same synchronous manual refresh as the quota page (shared
- * lib/useQuotaRefresh), so a stale number never forces a navigation. The chip
- * lamp mirrors the scarcest headline window across all pairs (rose <10%,
- * amber <25%).
+ * Data: the shared quota snapshot (lib/useQuotaOverview) — one poller and one
+ * request serve this peek and the /quota page — re-read every 60 s and whenever
+ * the panel opens; the header's refresh button runs the same synchronous manual
+ * refresh as the quota page (shared lib/useQuotaRefresh), so a stale number
+ * never forces a navigation. The chip lamp mirrors the scarcest headline window
+ * across all pairs (rose <10%, amber <25%).
  */
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO };
@@ -47,7 +48,8 @@ export const QuotaPeek: React.FC = () => {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
-  const [data, setData] = useState<QuotaOverview | null>(null);
+  // Same shared snapshot as the /quota page: one poller, one request.
+  const { data, refresh: refreshOverview } = useQuotaOverview();
   const btnRef = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -100,26 +102,16 @@ export const QuotaPeek: React.FC = () => {
     setOpen(true);
   }, [cancelClose]);
 
-  const load = useCallback(() => {
-    api.getQuotaOverview().then(setData).catch(() => {
-      // Gateway unreachable or quota route missing — the lamp stays dim.
-    });
-  }, []);
-
+  // Opening the panel reads once immediately; the shared 60 s poller covers
+  // the rest, and a failed read leaves the last good numbers in place.
   useEffect(() => {
-    load();
-    const iv = setInterval(load, 60000);
-    return () => clearInterval(iv);
-  }, [load]);
-
-  useEffect(() => {
-    if (open) load();
-  }, [open, load]);
+    if (open) void refreshOverview();
+  }, [open, refreshOverview]);
 
   // Same manual refresh as the quota page header (one shared hook): the POST
-  // invalidates + probes inside the request, then `load` re-reads the fresh
-  // snapshot — the peek never needs to wait for its own 60 s poll.
-  const { refresh, isRefreshing } = useQuotaRefresh(load);
+  // invalidates + probes inside the request, then the shared key is re-read —
+  // the peek never needs to wait for the next poll.
+  const { refresh, isRefreshing } = useQuotaRefresh(refreshOverview);
 
   // Same urgency-first order as the quota page, narrowed by the status
   // segment (the healthy default hides sync-failed pairs).
@@ -284,6 +276,13 @@ export const QuotaPeek: React.FC = () => {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: 'min(60vh, 460px)', overflowY: 'auto' }}>
                   {rows.map((r) => {
+                    // The row's name, through the ONE resolver: this surface used to
+                    // read `r.label` directly, so the machine-login pair (no stored
+                    // label) showed as nothing at all.
+                    const pairName = credentialDisplayName(r, {
+                      unnamed: r.maskedKey || `#${r.keyHashPrefix.slice(0, 6)}`,
+                      machineLogin: t('op.credentialMachineLogin'),
+                    });
                     const windows = r.quota?.windows ?? [];
                     const w = headlineWindow(windows);
                     const balance = w ? undefined : windows.find((x) => x.nameCode === 'balance');
@@ -344,7 +343,7 @@ export const QuotaPeek: React.FC = () => {
                         key={`${r.providerId}#${r.keyHashPrefix}`}
                         className="quota-peek-row"
                         style={{ padding: '8px 10px', minWidth: 0 }}
-                        title={`${r.providerId}${r.label ? ` · ${r.label}` : ''}${failed ? ` — ${failed}` : ''}`}
+                        title={`${r.providerId}${pairName ? ` · ${pairName}` : ''}${failed ? ` — ${failed}` : ''}`}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '10px', minWidth: 0 }}>
                           <span

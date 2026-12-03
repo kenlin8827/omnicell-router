@@ -7,7 +7,7 @@ import { createServer } from '../../src/server.js';
  * Regression guard: the console is wildcard-served under /admin/ so ANY React
  * page — present or future — returns 200 text/html on a DIRECT request
  * (browser refresh / deep link) instead of 401 (auth hook) or 404. This was
- * the /proxy-access incident. Also pins: router precedence keeps
+ * the /proxy/ingress incident. Also pins: router precedence keeps
  * /admin/assets/* on the static handler (never HTML), and `/` redirects
  * into the console.
  */
@@ -19,7 +19,7 @@ describe('SPA route serving (refresh-safe deep links)', () => {
       '/admin/',
       '/admin/tiers',
       '/admin/sessions',
-      '/admin/proxy-access',
+      '/admin/proxy/ingress',
       '/admin/some-future-page',
     ]) {
       const res = await app.inject({ method: 'GET', url: route });

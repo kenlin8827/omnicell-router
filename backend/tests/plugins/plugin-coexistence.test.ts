@@ -18,6 +18,7 @@ import {
   syncPluginPresets,
   uninstallPlugin,
 } from '../../src/plugins/host.js';
+import { getOcrHomeDir } from '../../src/cli/paths.js';
 import { bundlePluginDir } from '../../src/plugins/pack.js';
 import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import { readProviderDefsFile, writeProviderDefs } from '../../src/opencode/provider-defs.js';
@@ -48,6 +49,8 @@ const IDS = [
   'coexist-assets',
   'coexist-changelog',
   'coexist-changelog-broken',
+  'life-cycle-share-a',
+  'life-cycle-share-b',
 ];
 
 /** The refusal sentence for a contract newer than this engine, built from the
@@ -96,21 +99,54 @@ afterEach(async () => {
 });
 
 describe('plugin coexistence: official vs third-party', () => {
-  it('refuses another contract version — at install and at load', async () => {
+  it('PARKS another contract version at install, and keeps refusing it at load', async () => {
     const id = 'coexist-newer';
     const mismatched = packageZip(id, '1.0.0', SUPPORTED_PLUGIN_API + 1);
-    expect(() => installPluginPackage(mismatched)).toThrow(TOO_NEW);
-    expect(existsSync(join(pluginsRoot(), `${id}.zip`))).toBe(false);
+    // ADR-0036 §5 (amended): the bytes land — a fresh id has nothing to
+    // displace — and the loader turns the package into a disabled row that
+    // adopts it in place once the mismatch is resolved.
+    installPluginPackage(mismatched);
+    expect(existsSync(join(pluginsRoot(), `${id}.zip`))).toBe(true);
 
-    mkdirSync(pluginsRoot(), { recursive: true });
-    writeFileSync(join(pluginsRoot(), `${id}.zip`), mismatched);
     // `loadInstalledPlugins()` returns only the LIVE load result; an
     // incompatible package is a console row, never a loaded plugin.
     expect((await loadInstalledPlugins()).some((v) => v.id === id)).toBe(false);
     const view = listInstalledPlugins().find((v) => v.id === id);
     expect(view?.loaded).toBe(false);
     expect(view?.disabled).toBe(true);
+    expect(view?.incompatible).toBe(true);
     expect(view?.error ?? '').toMatch(TOO_NEW);
+  });
+
+  it('refuses an incompatible upload that would DISPLACE a working install', () => {
+    // Install is over-the-top and the console's rollback path deliberately
+    // skips incompatible rows, so parking over a package that WORKS would trade
+    // a running plugin for a dead one with nothing to restore it from.
+    const id = 'coexist-survivor';
+    installPluginPackage(packageZip(id, '1.0.0'));
+    let message = '';
+    try {
+      installPluginPackage(packageZip(id, '2.0.0', SUPPORTED_PLUGIN_API + 1));
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toMatch(TOO_NEW);
+    expect(message).toMatch(/refused to replace the working/);
+
+    // The working install is untouched — bytes and version both.
+    const kept = unzipSync(new Uint8Array(readFileSync(join(pluginsRoot(), `${id}.zip`))))['plugin.json'];
+    expect(JSON.parse(new TextDecoder().decode(kept)).version).toBe('1.0.0');
+  });
+
+  it('lets a parked row be replaced by another parked package', () => {
+    // Neither copy can run, so the "protect the working install" rule does not
+    // apply: an operator re-uploading a newer file for the same id is not
+    // forced to uninstall the dead one first.
+    const id = 'coexist-newer';
+    installPluginPackage(packageZip(id, '1.0.0', SUPPORTED_PLUGIN_API + 1));
+    installPluginPackage(packageZip(id, '2.0.0', SUPPORTED_PLUGIN_API + 1));
+    const zip = unzipSync(new Uint8Array(readFileSync(join(pluginsRoot(), `${id}.zip`))))['plugin.json'];
+    expect(JSON.parse(new TextDecoder().decode(zip)).version).toBe('2.0.0');
   });
 
   it('lets the bundled package win over an installed copy of the same id', async () => {
@@ -144,10 +180,16 @@ describe('plugin coexistence: official vs third-party', () => {
     const id = 'coexist-tombstone';
     writeBundled(id, '1.0.0');
     expect((await loadInstalledPlugins()).find((v) => v.id === id)?.loaded).toBe(true);
+    // The extraction tree of a tombstoned package is app-owned scratch, not the
+    // operator's file: it goes with the tombstone, or the next release gets
+    // adopted from a stale tree.
+    const unpacked = join(pluginsRoot(), 'unpacked', id);
+    expect(existsSync(unpacked)).toBe(true);
 
     const result = await uninstallPlugin(id);
     expect(result.removed).toEqual([]);
     expect(existsSync(join(pluginsRoot(), 'bundled', `${id}.zip`))).toBe(true);
+    expect(existsSync(unpacked)).toBe(false);
 
     await loadInstalledPlugins();
     const row = listInstalledPlugins().find((v) => v.id === id);
@@ -374,7 +416,7 @@ describe('install → uninstall lifecycle', () => {
   const PROVIDER = 'life-cycle-provider';
 
   /** A package whose manifest declares one preset provider. */
-  function presetPackage(version = '1.0.0'): Uint8Array {
+  function presetPackage(version = '1.0.0', extra: Record<string, unknown> = {}): Uint8Array {
     return zipSync({
       'plugin.json': strToU8(
         JSON.stringify({
@@ -394,6 +436,7 @@ describe('install → uninstall lifecycle', () => {
               displayName: 'Life Cycle',
             },
           ],
+          ...extra,
         })
       ),
       'index.js': strToU8('export function createPlugin() { return { createProvider() {} }; }'),
@@ -473,30 +516,145 @@ describe('install → uninstall lifecycle', () => {
     expect(defOf(PROVIDER)).toBeUndefined();
   });
 
-  it('leaves NOTHING behind on uninstall (config included)', async () => {
-    installPluginPackage(presetPackage('1.0.0'));
+  it('takes a preset id back when a def we wrote drifts to a bare core-wire stub', async () => {
+    // Regression for the sibling of the test above: once a def is in the
+    // registration ledger, a LATER rewrite to the boot bind sweep's bare
+    // `{"protocols":["openai-chat"]}` stub used to be skipped forever because
+    // the ledger branch was consulted before the bare-stub rule. The provider
+    // then stayed on a core wire and every web-login click answered
+    // "provider '<id>' is not on a plugin wire with a web-login capability".
+    const wire = 'life-cycle-wire';
+    const pluginWirePackage = (): Uint8Array =>
+      zipSync({
+        'plugin.json': strToU8(
+          JSON.stringify({
+            id: ID,
+            name: 'Life Cycle',
+            version: '1.0.0',
+            apiVersion: SUPPORTED_PLUGIN_API,
+            type: 'model-service',
+            wires: [wire],
+            presets: [
+              { presetId: 'life-cycle-preset', providerId: PROVIDER, protocol: wire, baseUrl: 'https://example.invalid/v1', displayName: 'Life Cycle' },
+            ],
+          })
+        ),
+        'index.js': strToU8('export function createPlugin() { return { createProvider() {} }; }'),
+        'package.json': strToU8(JSON.stringify({ type: 'module' })),
+      });
+
+    installPluginPackage(pluginWirePackage());
+    await loadInstalledPlugins();
+    expect(await syncPluginPresets()).toEqual([PROVIDER]);
+    expect(defOf(PROVIDER)?.protocols).toEqual([wire]);
+
+    // A later boot bind sweep replaces the node we wrote with a bare stub.
+    writeProviderDefs({ ...(readProviderDefsFile()?.providers ?? {}), [PROVIDER]: { protocols: ['openai-chat'] } });
+
+    expect(await syncPluginPresets()).toContain(PROVIDER);
+    expect(defOf(PROVIDER)).toMatchObject({
+      name: 'Life Cycle',
+      protocols: [wire],
+      settings: { baseURL: 'https://example.invalid/v1' },
+    });
+  });
+
+  it('leaves NOTHING behind on uninstall (settings kept unless asked)', async () => {
+    installPluginPackage(presetPackage('1.0.0', { state: [`plugins/${ID}-state.json`] }));
     await loadInstalledPlugins();
     await syncPluginPresets();
     await applyPluginConfig(ID, { greeting: 'set-before-uninstall' });
     const configFile = join(pluginsRoot(), 'config', `${ID}.json`);
     expect(existsSync(configFile)).toBe(true);
+    // A declared artifact plus the console-owned traffic feed (which the package
+    // never declares — the console writes it).
+    const stateFile = join(getOcrHomeDir(), 'plugins', `${ID}-state.json`);
+    writeFileSync(stateFile, '{"session":"stale"}');
+    const feedDir = join(getOcrHomeDir(), 'plugins', 'traffic', ID);
+    mkdirSync(feedDir, { recursive: true });
+    writeFileSync(join(feedDir, '2026-01-01.jsonl'), '{}');
 
     const result = await uninstallPlugin(ID);
     await loadInstalledPlugins();
 
-    // every artifact named in the response, plus the config, is gone
+    // every artifact named in the response is gone
     expect(result.removed.some((f) => f.endsWith(`${ID}.zip`))).toBe(true);
     expect(result.removed.some((f) => f.endsWith(join('unpacked', ID)))).toBe(true);
-    expect(result.removed.some((f) => f.endsWith(`${ID}.json`))).toBe(true);
     expect(existsSync(join(pluginsRoot(), `${ID}.zip`))).toBe(false);
     expect(existsSync(join(pluginsRoot(), 'unpacked', ID))).toBe(false);
-    expect(existsSync(configFile)).toBe(false);
-    // no empty `plugins/config/` dir either
-    expect(existsSync(join(pluginsRoot(), 'config'))).toBe(false);
+    // declared state + the feed go: a reinstall must not inherit a stale token
+    // file or last month's traffic.
+    expect(existsSync(stateFile)).toBe(false);
+    expect(existsSync(feedDir)).toBe(false);
     expect(defOf(PROVIDER)).toBeUndefined();
-    // nothing in the plugins root still mentions the id
-    const leftovers = readdirSync(pluginsRoot()).filter((name) => name.includes(ID));
-    expect(leftovers).toEqual([]);
+    // The SETTINGS survive by default — that is what makes a reinstall resume
+    // the operator's values instead of the manifest defaults.
+    expect(existsSync(configFile)).toBe(true);
+    expect(result.kept).toContain(configFile);
+  });
+
+  it('keeps a shared declared state path another loaded plugin still declares', async () => {
+    // Every gateway hook writes its launcher into the SAME `plugins/clients`
+    // dir (a package cannot name a sibling's `<id>-` file), so two plugins
+    // declaring it is the ordinary case. Uninstalling one must NOT delete the
+    // shared dir that the survivor still depends on.
+    const share = 'plugins/clients';
+    const sharedDir = join(getOcrHomeDir(), 'plugins', 'clients');
+    mkdirSync(sharedDir, { recursive: true });
+    writeFileSync(join(sharedDir, 'life-cycle-share-a-launch.cmd'), 'x');
+    writeFileSync(join(sharedDir, 'life-cycle-share-b-launch.cmd'), 'x');
+    for (const pid of ['life-cycle-share-a', 'life-cycle-share-b']) {
+      installPluginPackage(zipSync({
+        'plugin.json': strToU8(JSON.stringify({
+          id: pid, name: pid, version: '1.0.0', apiVersion: SUPPORTED_PLUGIN_API,
+          type: 'model-service', wires: [pid], state: [share],
+        })),
+        'index.js': strToU8('export function createPlugin() { return { createProvider() {} }; }'),
+      }));
+    }
+    await loadInstalledPlugins();
+
+    // Remove only A; B is still loaded and still declares the shared dir.
+    const result = await uninstallPlugin('life-cycle-share-a');
+    expect(result.removed).not.toContain(sharedDir);
+    expect(result.kept).toContain(sharedDir);
+    // The survivor's launcher (and the shared dir itself) are intact.
+    expect(existsSync(sharedDir)).toBe(true);
+    expect(existsSync(join(sharedDir, 'life-cycle-share-b-launch.cmd'))).toBe(true);
+
+    // The real caller reloads after uninstall, so A leaves the loaded set.
+    await loadInstalledPlugins();
+
+    // Now B is the last holder: uninstalling it DOES sweep the shared path.
+    const last = await uninstallPlugin('life-cycle-share-b');
+    expect(last.removed).toContain(sharedDir);
+    expect(existsSync(sharedDir)).toBe(false);
+  });
+
+  it('purges the settings artifact only when the operator asks', async () => {
+    installPluginPackage(presetPackage('1.0.0'));
+    await loadInstalledPlugins();
+    await applyPluginConfig(ID, { greeting: 'set-before-purge' });
+    const configFile = join(pluginsRoot(), 'config', `${ID}.json`);
+    expect(existsSync(configFile)).toBe(true);
+
+    const result = await uninstallPlugin(ID, { purgeConfig: true });
+    expect(result.removed).toContain(configFile);
+    expect(result.kept).not.toContain(configFile);
+    expect(existsSync(configFile)).toBe(false);
+    // No empty `plugins/config/` left either.
+    expect(existsSync(join(pluginsRoot(), 'config'))).toBe(false);
+  });
+
+  it('rejects a state path that would reach outside the OCR home', async () => {
+    // The packager refuses these, and the sweep re-guards the same rule, so a
+    // hand-placed zip cannot delete anything core owns.
+    for (const bad of ['../outside.json', '/etc/passwd', 'C:/Windows/x', 'plugins', 'plugins/config', 'team-other/x.json']) {
+      expect(
+        () => installPluginPackage(presetPackage('1.0.0', { state: [bad] })),
+        bad
+      ).toThrow(/state entry/);
+    }
   });
 
   it('UPGRADES by installing over the top — config and providers survive', async () => {
@@ -517,11 +675,28 @@ describe('install → uninstall lifecycle', () => {
     expect(defOf(PROVIDER)).toBeDefined();
   });
 
-  it('a re-install AFTER uninstall starts from the manifest defaults', async () => {
+  it('a re-install AFTER uninstall resumes the settings (that is the default)', async () => {
+    // Uninstall keeps `config/<id>.json` on purpose: a reinstall is how a plugin
+    // is restored or upgraded, and landing on the manifest defaults would
+    // silently discard the operator's values. The explicit clean slate is
+    // `purgeConfig`, covered by its own case.
     installPluginPackage(presetPackage('1.0.0'));
     await loadInstalledPlugins();
-    await applyPluginConfig(ID, { greeting: 'gone-with-the-uninstall' });
+    await applyPluginConfig(ID, { greeting: 'kept-across-reinstall' });
     await uninstallPlugin(ID);
+    await loadInstalledPlugins();
+
+    installPluginPackage(presetPackage('1.0.0'));
+    await loadInstalledPlugins();
+    const { getPluginConfig } = await import('../../src/plugins/host.js');
+    expect(getPluginConfig(ID).values).toMatchObject({ greeting: 'kept-across-reinstall' });
+  });
+
+  it('a re-install AFTER a purging uninstall starts from the manifest defaults', async () => {
+    installPluginPackage(presetPackage('1.0.0'));
+    await loadInstalledPlugins();
+    await applyPluginConfig(ID, { greeting: 'gone-with-the-purge' });
+    await uninstallPlugin(ID, { purgeConfig: true });
     await loadInstalledPlugins();
 
     installPluginPackage(presetPackage('1.0.0'));
@@ -791,7 +966,6 @@ describe('preset registration: wire repair, protocol guard, ledger hygiene', () 
     // What the console delete route does: remove the def, tombstone its id.
     deleteProviderDef(PROVIDER);
     forgetProviderRegistration(PROVIDER);
-
     // ANY plugin install/reload re-runs registration for every plugin; the
     // tombstone is the only thing that keeps the operator's delete honest.
     expect(await syncPluginPresets()).toEqual([]);

@@ -101,7 +101,7 @@ function envSizeBytes(name: string): number {
       // absent = contributes nothing
     }
   }
-  for (const d of [p.dataDir, p.modelsDir, p.catalogDir, p.tracesDir, p.captureDir]) {
+  for (const d of [p.dataDir, p.modelsDir, p.catalogDir, p.tracesDir, p.captureDir, p.snapshotsDir]) {
     total += dirSizeBestEffort(d);
   }
   return total;

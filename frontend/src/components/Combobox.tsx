@@ -14,8 +14,28 @@ import {
 export interface ComboboxOption {
   value: string;
   label: string;
+  /**
+   * Dim second line under `label` (e.g. a model's id under its display name).
+   * A row is two lines ONLY for options that set it — an option without a
+   * secondary fact keeps the one-line height, so a list never mixes row
+   * heights at random.
+   */
+  sublabel?: string;
+  /**
+   * What the closed trigger shows INSTEAD of `label` (the panel still shows
+   * `label` + `sublabel`). For pickers whose value is written into a client
+   * config the id is the contract, so the trigger must keep it visible even
+   * though the list reads name-first.
+   */
+  triggerLabel?: string;
   /** Right-aligned auxiliary text (e.g. model count, "not connected" marker). */
   meta?: string;
+  /**
+   * Hover-bubble text, when it should differ from `meta` — or exist without any
+   * inline meta at all (e.g. a row whose path already rides the `sublabel`).
+   * Falls back to `meta`; placement is the same as every other option bubble.
+   */
+  tip?: string;
   /** Tiny outline chip at the far right, after `meta` — the row's kind tag
    *  (e.g. model-ref kind). Pair with `badgeColor`. */
   badge?: string;
@@ -81,7 +101,7 @@ type ComboboxBaseProps = {
    * Never render `meta` inline — not in the trigger, not in the panel rows.
    * Meta still drives the per-option hover bubble (`data-tip`). For long
    * sentence descriptions that would truncate into noise (e.g. the
-   * forward-proxy ingress rows); short tags like member counts should stay
+   * ingress-proxy ingress rows); short tags like member counts should stay
    * inline and NOT set this.
    */
   hoverMetaOnly?: boolean;
@@ -157,6 +177,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
       (o) =>
         o.label.toLowerCase().includes(q) ||
         o.value.toLowerCase().includes(q) ||
+        (o.sublabel || '').toLowerCase().includes(q) ||
         (o.meta || '').toLowerCase().includes(q)
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -308,7 +329,8 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
             <span className="combobox-tags">
               {values.map((v) => {
                 const opt = options.find((o) => o.value === v);
-                const label = opt?.label ?? v;
+                // A config-bound option tags its ID, same rule as the trigger.
+                const label = opt ? (opt.triggerLabel ?? opt.label) : v;
                 return (
                   <span key={v} className="combobox-tag">
                     <span className="combobox-tag-label">{label}</span>
@@ -355,7 +377,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
               color: selected ? 'var(--text-main)' : 'var(--text-dim)',
             }}
           >
-            {selected ? selected.label : (placeholder ?? '')}
+            {selected ? (selected.triggerLabel ?? selected.label) : (placeholder ?? '')}
           </span>
         )}
         {!hideMetaInTrigger && selected?.meta && (
@@ -475,7 +497,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     key={o.value || `idx-${i}`}
                     role="option"
                     aria-selected={isSelected}
-                    data-tip={o.meta}
+                    data-tip={o.tip ?? o.meta}
                     data-tip-side={hoverMetaOnly ? 'right' : undefined}
                     onMouseEnter={() => setActive(i)}
                     onClick={() => pick(o)}
@@ -486,9 +508,31 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                   >
                     {o.swatch && <SwatchDot color={o.swatch} />}
                     {o.icon}
-                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {o.label}
-                    </span>
+                    {o.sublabel ? (
+                      // Two-line row: the label is the human name, the sublabel
+                      // the machine id — the same reading order as the /models
+                      // table. Only rows that HAVE a second fact grow, so the
+                      // list keeps a one-line default height.
+                      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.label}</span>
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            fontSize: 'var(--text-2xs)',
+                            lineHeight: 'var(--leading-14)',
+                            color: 'var(--text-dim)',
+                          }}
+                        >
+                          {o.sublabel}
+                        </span>
+                      </span>
+                    ) : (
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {o.label}
+                      </span>
+                    )}
                     {!hoverMetaOnly && o.meta && (
                       <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 1, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.meta}</span>
                     )}

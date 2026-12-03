@@ -696,7 +696,7 @@ fn persist_window_bounds(
 
 /// Saved geometry: the NORMAL bounds (physical, outer) and whether the window
 /// was maximized. `bounds` is `None` when no usable rect was persisted (a
-/// first-run maximize): the restore path falls back to the 75% default.
+/// first-run maximize): the restore path falls back to the 80% default.
 #[derive(Clone, Copy)]
 struct WindowGeometry {
     bounds: Option<(i32, i32, u32, u32)>,
@@ -708,7 +708,7 @@ struct WindowGeometry {
 /// A file without the `maximized` flag predates state persistence and could
 /// only have stored a maximized rect as a normal size (the app-always-opens-
 /// fullscreen bug), so its bounds are NOT trustworthy: ignore them once and
-/// reopen at the 75% default. The next close writes flag-bearing bounds, so
+/// reopen at the 80% default. The next close writes flag-bearing bounds, so
 /// this migration happens at most once per install.
 fn load_window_geometry(home: &std::path::Path) -> Option<WindowGeometry> {
     let v: serde_json::Value = serde_json::from_str(
@@ -1269,14 +1269,14 @@ fn boot(app: &tauri::App) -> Result<(), String> {
     // tray menu afterwards.
     offer_first_run_choices(app, &home, &sidecar, !autostart_launch);
 
-    // First-run default = 75% of the primary monitor (logical), clamped to a
+    // First-run default = 80% of the primary monitor (logical), clamped to a
     // usable minimum. After the first session the SAVED bounds take over
     // (remember-my-geometry), so this only shapes the first impression.
     let (mut default_w, mut default_h) = (1320.0f64, 880.0f64);
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let scale = monitor.scale_factor();
-        default_w = (monitor.size().width as f64 / scale * 0.75).round().max(1024.0);
-        default_h = (monitor.size().height as f64 / scale * 0.75).round().max(680.0);
+        default_w = (monitor.size().width as f64 / scale * 0.80).round().max(1024.0);
+        default_h = (monitor.size().height as f64 / scale * 0.80).round().max(680.0);
     }
 
     if !health_ok(PORT) {
@@ -1352,6 +1352,12 @@ fn boot(app: &tauri::App) -> Result<(), String> {
         .decorations(false)
         .inner_size(default_w, default_h)
         .visible(!autostart_launch)
+        // Tauri's internal drag-drop handler REPLACES WebView2's on Windows, so
+        // HTML5 DnD (draggable + dragstart/dragover/drop) never fires there —
+        // combo reordering and Playground image drops died on the desktop build
+        // while working in a browser. The frontend consumes only HTML5 DnD (no
+        // DragDropEvent listeners), so handing the handler back to WebView2 is safe.
+        .disable_drag_drop_handler()
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {

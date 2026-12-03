@@ -47,6 +47,47 @@ export interface CatalogReasoningOption {
   [k: string]: unknown;
 }
 
+/**
+ * A model's KIND (what it is FOR) — the single-value enum copied verbatim from
+ * the models.dev schema (`ModelTypeV2Values`). OCR names the field `type`, the
+ * SAME word models.dev publishes, so there is one vocabulary: the upstream
+ * spelling, the stored field, and the console all say `type`.
+ *
+ * One model has exactly ONE type in models.dev (multi-capability lives in
+ * `modalities` / `capabilities`). Admission therefore needs a single value: it
+ * answers "is this model's PRIMARY use chat?", which a multi-valued category
+ * set cannot express without an ordering convention.
+ */
+export const CATALOG_MODEL_TYPES = [
+  'chat',
+  'image',
+  'video',
+  'embedding',
+  'reranking',
+  'decision',
+  'transcription',
+  'speech',
+  'realtime',
+  'extraction',
+  // Non-speech audio generation (music, sound effects); text-to-speech is `speech`.
+  'audio',
+] as const;
+export type CatalogModelType = (typeof CATALOG_MODEL_TYPES)[number];
+
+/** The types that belong in the TEXT routing pool. */
+export const TEXT_MODEL_TYPES: ReadonlySet<CatalogModelType> = new Set(['chat']);
+
+/**
+ * Is this model type a text-chat model? An ABSENT value is `chat` (the
+ * models.dev documented default). Any value NOT in `CATALOG_MODEL_TYPES` — a
+ * source drift or a future type — is treated as NON-TEXT, so it can never
+ * silently enter the text pool; the caller reports the exclusion.
+ */
+export function isTextModelType(type: string | undefined): boolean {
+  if (type === undefined) return true;
+  return TEXT_MODEL_TYPES.has(type as CatalogModelType);
+}
+
 export interface CatalogModel {
   id: string;
   name?: string;
@@ -73,6 +114,13 @@ export interface CatalogModel {
   tool_call?: boolean;
   temperature?: boolean;
   /**
+   * models.dev `type` — the model's single PRIMARY use (the `CatalogModelType`
+   * enum). Absent = `chat`, the documented default. Read through
+   * `isTextModelType()`; a value outside the enum is source drift and is
+   * treated as non-text.
+   */
+  type?: string;
+  /**
    * Override-only capability flag (no catalog source publishes role support):
    * `supportsDeveloperRole` — see ModelRegistration for the semantics. Kept
    * for config forward-compatibility; currently inert because the IR -> Chat
@@ -90,10 +138,13 @@ export interface CatalogModel {
   /**
    * models.dev `reasoning_options` — the model's real reasoning-tier declaration,
    * kept verbatim (the shape varies per vendor): `{type:'effort', values:[...]}`
-   * = exact tier table / `{type:'budget_tokens', min}` = continuous budget /
-   * `{type:'toggle'}` = on-off only. boot-direct derives
+   * = exact tier table / `{type:'budget_tokens', min, max}` = a reasoning-token
+   * WINDOW (the window maps onto the ladder; `min`/`max` bound it, they do not
+   * declare tiers) / `{type:'toggle'}` = on/off only. An EMPTY array is itself a
+   * declaration ("reasoning, but no caller-visible level control"), distinct
+   * from `undefined` ("nothing stated"). boot-direct derives
    * supportedReasoningEfforts from this instead of assuming "boolean expands
-   * into the full ladder".
+   * into the full ladder"; see ADR-0035 §3a–3e.
    */
   reasoningOptions?: CatalogReasoningOption[];
   /**

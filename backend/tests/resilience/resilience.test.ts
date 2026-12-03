@@ -78,6 +78,23 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     assert.equal(diagnosis.retryAfterSeconds, 45);
   });
 
+  it('a gateway-side egress refusal never cools a healthy provider', () => {
+    // The provider axle REFUSES the dial when `proxy.includes` demands the proxy
+    // and no endpoint is usable (utils/proxy.ts). The error carries `status: 502`,
+    // so without its own branch it classifies as a counted gateway failure — and
+    // a mistyped `proxy.url` would trip the breaker on a perfectly healthy model.
+    const err = Object.assign(
+      new Error('Outbound proxy: this provider is routed through the proxy (proxy.includes), but no usable proxy endpoint is configured'),
+      { code: 'outbound_egress_refused', status: 502 }
+    );
+    const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+    assert.equal(diagnosis.shouldTripBreaker, false);
+    assert.equal(diagnosis.hardTrip, false);
+    assert.equal(diagnosis.isInPlaceRetriable, false);
+    // Failover stays allowed (the include is provider/model-scoped).
+    assert.equal(diagnosis.isRetriable, true);
+  });
+
   it('should keep short-burst 429 soft (in-place retry, no hard trip)', () => {
     const err429short = new UpstreamError({
       message: 'Rate limit reached for requests per minute',

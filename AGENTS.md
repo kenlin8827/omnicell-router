@@ -6,7 +6,7 @@ Guidance for AI coding agents. Repo conventions only — architecture decisions 
 
 OmniCellRouter (OCR) — a local LLM gateway / cascaded router. Bun workspaces: `backend/` (Fastify + pino) and `frontend/` (React + Vite).
 
-Before touching environments/bootstrap, credentials, or provider definitions, query the current ADRs (`docs/adr/`): ADR-0007 (environment book-sets, bootstrap, controlled-restart switching, export/import), ADR-0006 (the OCR file as the single credential truth, credential sync clients, key-hash identity), ADR-0005 (direct execution, execution topology, credential chains), and ADR-0010 (provider-def ownership — `<ocrHome>/providers.json` is the single def truth; `opencode.jsonc` is a sync-client materialization target). Before touching model-addressing vocabulary — the `modelRef` wording (gateway-visible id namespace, four kinds: auto alias / combo id / registered id / variant sibling id — tagged `kind` by the console catalog), `ModelRegistration` as the resolved physical record, tier-membership or combo types, or the request `model` field resolution — query ADR-0003 (model addressing and tier membership). The historical `ModelRef`/`ModelIdentity` TYPE NAMES never shipped in code — do not reintroduce them. The model-profile mechanism (`modelProfiles`, `ModelProfileConfig`, `ModelProfileBinding`, `slot:` link tags, `refreshProfileBindings`, the `/model-profiles` page) was REMOVED in ADR-0031 — client agent assignment is the clients-page rows (`agentModels`) + smart-assign only; do not reintroduce any profile vocabulary. Before touching tier/effort escalation, the `@ocr-*` directive surface, or the route-entry experience table, query ADR-0011 (scrub-everywhere / apply-last-user-message, per-turn overlays that never touch the ratchet, automatic machinery never steps down, directives never write back) and the syntax reference in `docs/design/directives.md`. Before touching quota tracking — the (provider × keyHashPrefix) pair model, the built-in declaration table / code adapters / the `quotaProbes:` config section, the probe DSL constructs and banned classes, the iron rules (they bind ONLY operator config), or the quota_events ledger — query ADR-0009 (layered quota knowledge, declarative probing, credential-anchored activation). Before touching forward-proxy policy — `forwardProxy.rules`, the `ingress` (`intercept` / `passthrough` / `reject`) and `egress` (`direct` / `proxy`) vocabulary, the admission-gate ordering, the retired `viaOutboundProxy` / `bypassHosts` / `mitmHosts` keys, or the OS proxy bypass list — query ADR-0018 (ONE ordered first-match table, TWO single-axis fields per row: `ingress` = intercepted (the default) / blind tunnel / 403 on admission, `egress` = direct / through the outbound proxy; loopback always direct + passthrough; unmatched fails open to the pre-ADR defaults; `reject` rows answer 403 before any tunnel or certificate; the table has exactly ONE spelling — a row without `ingress`/`egress` is invalid and reported, never translated, and undeclared section keys are dropped on load, never folded). Health vocabulary is layer-disciplined: `CLOSED/HALF_OPEN/OPEN` belong to the CircuitBreaker; model-level aggregation reads `available/recovering/unavailable` (ADR-0004; eviction fires only on `unavailable`, ADR-0002). Before touching protocol conversion, the canonical IR (`backend/src/ir/`), surface↔wire adapters, streaming event lifecycle, or tool-call markup recovery — query ADR-0033 (vendor-neutral canonical IR), ADR-0034 (scoped DeepSeek-v4 / opencode zen markup recovery), and `docs/design/protocol-matrix.md`.
+Before touching environments/bootstrap, credentials, or provider definitions, query the current ADRs (`docs/adr/`): ADR-0007 (environment book-sets, bootstrap, controlled-restart switching, export/import), ADR-0006 (the OCR file as the single credential truth, credential sync clients, key-hash identity), ADR-0005 (direct execution, execution topology, credential chains), and ADR-0010 (provider-def ownership — `<ocrHome>/providers.json` is the single def truth; `opencode.jsonc` is a sync-client materialization target). Before touching model-addressing vocabulary — the `modelRef` wording (gateway-visible id namespace, four kinds: auto alias / combo id / registered id / variant sibling id — tagged `kind` by the console catalog), `ModelRegistration` as the resolved physical record, tier-membership or combo types, or the request `model` field resolution — query ADR-0003 (model addressing and tier membership). The historical `ModelRef`/`ModelIdentity` TYPE NAMES never shipped in code — do not reintroduce them. The model-profile mechanism (`modelProfiles`, `ModelProfileConfig`, `ModelProfileBinding`, `slot:` link tags, `refreshProfileBindings`, the `/model-profiles` page) was REMOVED in ADR-0031 — client agent assignment is the clients-page rows (`agentModels`) + smart-assign only; do not reintroduce any profile vocabulary. Before touching tier/effort escalation, the `@ocr-*` directive surface, or the route-entry experience table, query ADR-0011 (scrub-everywhere / apply-last-user-message, per-turn overlays that never touch the ratchet, automatic machinery never steps down, directives never write back) and the syntax reference in `docs/design/directives.md`. Before touching quota tracking — the (provider × keyHashPrefix) pair model, the built-in declaration table / code adapters / the `quotaProbes:` config section, the probe DSL constructs and banned classes, the iron rules (they bind ONLY operator config), or the quota_events ledger — query ADR-0009 (layered quota knowledge, declarative probing, credential-anchored activation). Before touching ingress-proxy policy — `ingressProxy.rules`, the `ingress` (`intercept` / `passthrough` / `reject`) and `egress` (`direct` / `proxy`) vocabulary, the admission-gate ordering, the retired `viaOutboundProxy` / `bypassHosts` / `mitmHosts` keys, or the OS proxy bypass list — query ADR-0018 (ONE ordered first-match table, TWO single-axis fields per row: `ingress` = intercepted (the default) / blind tunnel / 403 on admission, `egress` = direct / through the outbound proxy; loopback always direct + passthrough; unmatched fails open to the pre-ADR defaults; `reject` rows answer 403 before any tunnel or certificate; the table has exactly ONE spelling — a row without `ingress`/`egress` is invalid and reported, never translated, and undeclared section keys are dropped on load, never folded). Health vocabulary is layer-disciplined: `CLOSED/HALF_OPEN/OPEN` belong to the CircuitBreaker; model-level aggregation reads `available/recovering/unavailable` (ADR-0004; eviction fires only on `unavailable`, ADR-0002). Before touching protocol conversion, the canonical IR (`backend/src/ir/`), surface↔wire adapters, streaming event lifecycle, or tool-call markup recovery — query ADR-0033 (vendor-neutral canonical IR), ADR-0034 (scoped DeepSeek-v4 / opencode zen markup recovery), and `docs/design/protocol-matrix.md`.
 
 Before touching observation-scope vocabulary — the `session` / `turn` / `request` / `exchange` / `event` ladder, the `requestId` vs `exchangeId` split, the write-time turn boundary, the console Turns column, or capture event naming — query `docs/design/glossary.md` and ADR-0024 first. Bare `turn` means one user prompt; an `exchange` is ONE HTTP request/response pair, never a container; `direction` is only `client | upstream` and names the leg, not a vector. `turn` is a WRITE-TIME attribute: `turnIndex` per session (allocated once at the admission gate by the structural rule in `capture/turn-boundary.ts`, with `isPromptStart` / `turnDecision` provenance, no `turnId`, `null` first-class), stamped on every capture event and trace record of the request — readers copy it and NEVER re-derive a boundary from prompt text or message counts. It is observational only — never a rate-limit, billing or quota key (ADR-0023 budgets are per `request`). The read plane is `CaptureRequestSummary.exchanges[]` bucketed by `(leg, attempt)`; the capture archive root is `capture/` (`CAPTURE_SCHEMA = 2` — the version rides on the data, never on the root name), and `traces.db` is `DB_VERSION = 3`. Schema evolution is a registered chain, one class per hop, one file per class under `capture/migrate/steps/`: the engine resolves a hop by `(from, to)`, builds a fresh instance per file (so `begin()` planning state is never shared) and calls `begin()` per hop over that hop's input shape and rewrites cold files atomically in place at boot and on the hourly sweep — never a new root, never a read-time branch. `V1ToV2Migrate` (`steps/v1-to-v2.ts`) is a real step, not a tombstone: schema 1 is the unmarked baseline, the step replays the SAME structural turn rule over the bodies the archive already recorded, and for archives that predate the gateway ids it rebuilds the request boundary off the recorded span sequence (`traceId` is connection scope, `spanId` is the exchange anchor) instead of guessing — stamping `migratedFrom: 1` so reconstructed identity is never mistaken for a gate stamp. A sequence it cannot close is repaired in place instead of set aside — orphan request with `NO_TURN`, second request over an unfinished one, stray response attached, mid-request file kept — because the pass must never cost the operator data it already has. There is no seal, no `capture-archive/`, no side channel: nothing leaves the live root. The retired spellings `roundNumber` / `totalRounds` / `CaptureRoundIndexEntry` / `gatewayResponse` / `CaptureTurnSummary` / `/turn?id=` do not exist in code — do not reintroduce any of them.
 
@@ -107,10 +107,10 @@ simply gets a confusing error.
   `Retry-After` rides with it (§10.2.3 scopes that field to 503/429, and nothing about the
   request is wrong), and the answer is written before the socket is closed.
 - The surface registry (`surfaces/table.ts`) is never imported from a module inside the
-  config graph (`config/index.ts` → quota/plugin host → `forward-proxy/server.ts`): the
+  config graph (`config/index.ts` → quota/plugin host → `ingress-proxy/server.ts`): the
   registry imports the surface modules, which import config, so the edge closes a load-time
   cycle and a surface module as entry dies on `Cannot access 'responsesSurface' before
-  initialization`. `ForwardProxyDeps.detectSurface` is injected at boot for exactly this
+  initialization`. `IngressProxyDeps.detectSurface` is injected at boot for exactly this
   reason; an un-injected proxy logs that its early refusal degraded to the body gate.
 - A 415 carries the negotiation field its cause owns: `Accept-Encoding` for a coding
   refusal, `Accept` for a media-type refusal, and NEVER both (§15.5.16 pairs each cause
@@ -179,7 +179,7 @@ A plugin id is a path component (`<pluginsRoot>/<id>.zip`, `unpacked/<id>/`, `pl
 packager REFUSES a manifest whose id differs from its directory name, so the two always move together.
 Two plugins of the same vendor are two different halves of the same product, and the id says which:
 
-- `-gateway` — the INBOUND half: claims the vendor's SNI hosts on the forward proxy (ADR-0017).
+- `-gateway` — the INBOUND half: claims the vendor's SNI hosts on the ingress proxy (ADR-0017).
 - `-models` — the OUTBOUND half: a model-service executor giving OCR the vendor's models
   (transport, credential chain, catalog, quota).
 
@@ -235,16 +235,146 @@ rg -n '//.*[\x{4e00}-\x{9fff}]|\*.*[\x{4e00}-\x{9fff}]' backend/src frontend/src
 rg -n '[\x{4e00}-\x{9fff}]' docs/adr/*.md docs/design/*.md docs/reviews/*.md README.md DEVELOPMENT.md AGENTS.md
 ```
 
+## Naming — `For` suffix, and three planes that must not be confused
+
+**A function that needs a discriminant to know WHAT to answer takes `For`; a
+getter that names the value itself does not.** The host SDK already follows this
+and new methods must too:
+
+- `egressProxyFor(target, match, egress)` — which leg comes back depends on the
+  arguments. (`egressProxy` alone would collide with the `egressProxy: string`
+  report field.)
+- `ingressProxy()`, `ocrHome()`, `pluginDir()`, `config()`, `caCertPath()` — no
+  arguments, no `For`. Object inputs that merely parameterize a lookup keep the
+  bare name when the name already says everything (`gatewayBaseUrl(apiKey?)`).
+
+**Three proxy names live on three planes and are NOT an inbound/outbound pair:**
+
+| Name | Plane |
+|---|---|
+| `ClientAdapterHost.ingressProxy()` / `ingressProxy.*` config section | the INBOUND listener this gateway opens |
+| `ModelServicePluginHost.egressProxyFor(...)` | the OUTBOUND leg of ONE dial a package makes |
+| `ClientGatewayPlugin.egressFor({ host })` | the egress for a host a gateway CLAIMS |
+
+The real `ingress` / `egress` pair is the ingress proxy's **rule-row fields**
+(ADR-0018) and describes one transit connection.
+
+**Nothing carries the old spellings.** The rename is total on every contract
+surface, not a partial sweep:
+
+| Retired | Now |
+|---|---|
+| `forwardProxy` config section (disk + runtime) | `ingressProxy` (v10 migration moves it) |
+| `ClientAdapterHost.forwardProxy()` / `forwardProxyStatus()` | `ingressProxy()` / `ingressProxyStatus()` |
+| `ModelServicePluginHost.outboundProxy()` | `egressProxyFor()` |
+| `outboundProxyUrl()` (core) | `egressEndpointUrl()` |
+| `isOutboundProxyEnabled()` | `isEgressProxyEnabled()` |
+| `ForwardProxy*` types / `DEFAULT_FORWARD_PROXY_*` / `FORWARD_PROXY_*` | `IngressProxy*` / `DEFAULT_INGRESS_PROXY_*` / `INGRESS_PROXY_*` |
+| `liveForwardProxy` / `setLiveForwardProxy` | `liveIngressProxy` / `setLiveIngressProxy` |
+| `/api/admin/forward-proxy/*`, `/api/admin/system-proxy/*`, `/api/admin/ingress-proxy-log/*` | `/api/admin/proxy/ingress/*`, `/api/admin/proxy/system/*`, `/api/admin/proxy/ingress/log/*` |
+| pages `/proxy-access`, `/proxy-log`, `/proxy-upstream`, `/proxy-patterns`, `/proxy-mihomo` | `/proxy/ingress`, `/proxy/ingress-log`, `/proxy/egress`, `/proxy/egress-patterns`, `/proxy/clash` (old paths redirect) |
+| components `ProxyAccessPage`, `ProxyLogPage`, `ProxyPatternsPage`, `ProxyPage`, `MihomoPage`, `SystemProxyPage` | `pages/proxy/{IngressPage, IngressLogPage, EgressPatternsPage, EgressPage, ClashPage, SystemPage}` |
+| i18n namespace `forwardProxy.*` | `ingressProxy.*` |
+| plugin reason codes `forwardProxyDisabled` / `forwardProxyCaMissing` | `ingressProxyDisabled` / `ingressProxyCaMissing` |
+
+**Prose uses the same words.** There is no "industry term" exception: a comment
+or UI string that describes THIS product's listener says **ingress proxy**, and
+one that describes the outbound leg says **egress proxy**. Leaving
+`Forward-proxy listen port` in `defaults.ts` while the config key is
+`ingressProxy.port` is the same drift as leaving the key itself.
+
+**A published IDENTIFIER is renamed by keeping a compatibility path, never by
+freezing the old spelling forever.** Two cases, and the rule for each:
+
+- `CA_CN` — a value used only when MINTING. Renaming it is safe because
+  `ensureCa` returns an existing bundle verbatim (never re-signs) and every trust
+  probe matches the certificate by FINGERPRINT, not by subject. So it reads
+  `OmniCellRouter Proxy CA`; an install created under the old name keeps working
+  with the CN it already has. Anything that must *name* the live certificate —
+  the console's macOS removal command — reads `CaMeta.subject` at render time
+  instead of hardcoding a constant.
+- `JETBRAINS_CA_ALIAS` — a key a THIRD PARTY stores. A new install writes
+  `ocr-ingress-proxy`; teardown deletes BOTH that and
+  `JETBRAINS_CA_ALIAS_LEGACY` (`ocr-forward-proxy`), because `keytool -delete` is
+  alias-exact and a store hooked by an older release still holds the old alias.
+  Setup never writes the legacy name; only cleanup reads it.
+
+A legacy identifier therefore carries a comment saying why it exists and who
+still reads it, so the next reader deletes it only when support for those
+installs is dropped.
+
+`ForwardProxyConfig` is NOT kept as an alias — the frozen `v0-to-v1` step types
+its old disk key with `IngressProxyConfig`, because what is frozen is the
+transform, not a type spelling.
+
+**When a rename touches i18n, run the verifier.** `tsc` does NOT catch a
+namespace rename: `t()` takes a loose key, so 111 keys went dangling while
+typecheck stayed green. `bun --no-env-file scripts/verify-frontend-i18n.ts`
+reports `dangling` and `declared-but-unreferenced` — both must be
+`[]`/expected-only after any locale or namespace change.
+
 ## Frontend conventions
 
 - `frontend/src/lib/api.ts` mirrors backend response types 1:1 **by the backend contract name** (`CredentialMeta`, `CredentialHealth`, …). Never weld a consuming page/panel prefix onto the wire type; module prefixes are reserved for genuinely different entities (`CredentialStore*` = the key repository).
 - **Dropdowns: always `Combobox`, never native `<select>`** (native popups can't be themed). Use `frontend/src/components/Combobox.tsx`: `value: string`, `onChange: (v: string) => void`, `options: { value, label, meta?, swatch? }[]`, optional `placeholder` / `clearable`; filter input only appears when `options.length > 8`.
+- **A model picker never shows a bare id when the def has a name.** Every model dropdown builds its rows with `modelOption(id, name)` from `frontend/src/lib/model-options.ts` — the ONE display rule: name on the primary line plus the gateway-visible id on `sublabel`, and ONE line (id only) when the def has no name or its "name" merely repeats the id (case-insensitively — catalog pulls title-case ids). Never branch on `name === id` at a call site, and never hand-build `label: m.id` for a model list. Picking a value that is WRITTEN into a client/plugin config (slot pins, agent rows, combo members, allowed-model lists) passes `{ configBound: true }` so the closed trigger keeps showing the id — that string is the contract with the target file, and the name only ever leads the PANEL row.
 - **Tables that scroll: always `ScrollTable`, and never a sticky `<th>`.** The header is a normal
   row OUTSIDE the scrolling body, so the scrollbar belongs to the body and rows never slide under a
   floating head; column widths are measured from the body's first row, so the head stays aligned
   under either `auto` or `fixed` body layout (`fill` for flex parents, `maxHeight` for dialogs,
   `minWidth` for a sideways floor). Page-level tables keep a plain header row too. Reference
   consumers: `pages/HarnessPage.tsx` (MCP parameters) and `pages/ModelsPage.tsx`.
+
+## Console and module naming — one axis name, end to end
+
+**Module directories carry the same axis word as the console and the config.**
+The backend has exactly two proxy modules, and their names now say which
+direction each faces (they used to be `forward-proxy/` and `proxy/`, i.e. two
+"proxy" directories meaning opposite things):
+
+| Directory | Plane | Imported as |
+|---|---|---|
+| `backend/src/ingress-proxy/` | the listener this gateway OPENS (rules, CA, access log, OS-proxy snapshot) | `../ingress-proxy/*.js` |
+| `backend/src/egress-proxy/` | the Clash core behind the outbound endpoint (binary, subscriptions, nodes, PAC) | `../egress-proxy/*.js` |
+
+That is the same word pair as `config.yaml` (`ingressProxy` / `proxy`), the
+console (`/proxy/ingress` / `/proxy/egress`) and the admin API
+(`/api/admin/proxy/ingress` / `/api/admin/proxy/mihomo`).
+
+**A console surface has FOUR names (URL, page file, exported component, admin
+API prefix) and they are derived from each other**, never chosen separately:
+
+**`/<seg>` → `pages/<PascalSegment>Page.tsx` → `<PascalSegment>Page` →
+`/api/admin/<seg>`. A page whose URL has a parent segment lives in a DIRECTORY
+named after that parent, and then the component drops the parent from its own
+name** — the directory carries it:
+
+```
+/proxy/ingress           pages/proxy/IngressPage.tsx           IngressPage
+/proxy/ingress-log       pages/proxy/IngressLogPage.tsx        IngressLogPage
+/proxy/egress            pages/proxy/EgressPage.tsx            EgressPage
+/proxy/egress-patterns   pages/proxy/EgressPatternsPage.tsx    EgressPatternsPage
+/proxy/clash             pages/proxy/ClashPage.tsx             ClashPage
+/proxy/system            pages/proxy/SystemPage.tsx            SystemPage
+```
+
+- Families are NESTED under one parent, not flattened into sibling top-level
+  segments — both for pages (`/proxy/*`) and for admin APIs
+  (`/api/admin/proxy/{ingress,ingress/log,ingress/ca,mihomo,system}`). The
+  `mihomo` family already lived under `/api/admin/proxy`, so a flat
+  `/ingress-proxy` prefix would have been a SECOND spelling for one feature set.
+- Only a family gets a directory. A flat page (`/sessions`) stays
+  `pages/SessionsPage.tsx` — creating `pages/sessions/` for a single file buys
+  nothing.
+- The direction words are fixed: `ingress` = the listener this gateway opens;
+  `egress` = where outbound calls leave. Prose follows them too — see the frozen
+  external identifiers listed above, which are the only exceptions.
+- A renamed URL keeps a `<Navigate replace />` row in `App.tsx`, one hop per
+  historical rename, so a bookmark from any era resolves in a single redirect.
+  Never delete those rows when a page is renamed again.
+
+Reference implementation: `frontend/src/App.tsx` (the `/proxy` block) and
+`frontend/src/components/Layout.tsx` (same order, same paths).
 
 ## Single-source constants — no drift twins
 
@@ -253,9 +383,9 @@ everywhere else. Re-declaring the same literal locally (config fallback + runtim
 backend + frontend mirror, provider × provider) is a drift twin: identical today, silently
 divergent after the next edit.
 
-- Backend defaults live in `backend/src/config/defaults.ts` (provider timeout, forward-proxy
+- Backend defaults live in `backend/src/config/defaults.ts` (provider timeout, ingress-proxy
   port, headroom port/timeout, maxBodyBytes, the gateway/admin body tiers, layer2 timeout,
-  route-entries cap, forward-proxy hang guard). Config defaults, runtime fallbacks and CLI
+  route-entries cap, ingress-proxy hang guard). Config defaults, runtime fallbacks and CLI
   fallbacks all import from there.
 - Frontend mirrors of backend defaults live in `frontend/src/lib/defaults.ts`; when a backend
   default changes, update the mirror in the **same** commit (header of that file says so).

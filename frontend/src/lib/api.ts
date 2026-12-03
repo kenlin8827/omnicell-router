@@ -1,4 +1,6 @@
 import type { Lang } from '../i18n/types';
+import type { ReasoningEffort } from './effort';
+import type { SelectionStrategy } from './selection';
 
 /** Credential methods a plugin's connect card may offer (backend PluginAuthType). */
 export type PluginAuthType = 'none' | 'webLogin' | 'key';
@@ -15,6 +17,32 @@ export interface ProjectsResponse {
   status: 'ok';
   activeId: string | null;
   projects: ProjectItem[];
+}
+
+/** One checkout git reports for a project's repository (backend WorktreeEntry). */
+export interface WorktreeItem {
+  path: string;
+  name: string;
+  branch?: string;
+  head?: string;
+  main: boolean;
+  bare?: boolean;
+  detached?: boolean;
+  locked?: boolean;
+  prunable?: boolean;
+}
+
+export interface WorktreesResponse {
+  status: 'ok';
+  isGitRepo: boolean;
+  error?: string;
+  root?: string;
+  worktrees: WorktreeItem[];
+}
+
+export interface ProjectBranchItem {
+  name: string;
+  current: boolean;
 }
 
 // Mirrors backend FinOpsStats (backend/src/metrics/finops-tracker.ts getStats)
@@ -523,8 +551,8 @@ export interface GatewayStatusResponse {
    * as the inline config-baked default credential instead of a bare #hash.
    */
   credentialHashes?: { provider: string; keyHashPrefix: string }[];
-  /** Inbound forward-proxy runtime status (backend forward-proxy/status.ts). */
-  forwardProxy?: {
+  /** Inbound ingress-proxy runtime status (backend ingress-proxy/status.ts). */
+  ingressProxy?: {
     enabled: boolean;
     /** ADR-0019: upstream certificate verification is OFF — a standing risk. */
     upstreamInsecure?: boolean;
@@ -543,7 +571,7 @@ export interface ClientRosterResponse {
 }
 
 
-/** One row of the forward-proxy access log (backend forward-proxy/access-log.ts). */
+/** One row of the ingress-proxy access log (backend ingress-proxy/access-log.ts). */
 export interface ProxyAccessEvent {
   id: string;
   ts: number;
@@ -602,6 +630,20 @@ export interface ProxyTimelineResponse {
   pages?: number;
 }
 
+/** The ONE history-delete task (single-flight, no job id): the gateway runs
+ *  at most one persisted rewrite at a time in a worker thread and reports it
+ *  through this record. `filesDone/filesTotal` drive the progress label;
+ *  `deleted` is the per-source count the completion toast shows. */
+export interface ProxyHistoryDeleteTask {
+  state: 'idle' | 'running' | 'done' | 'failed';
+  startedAt?: number;
+  finishedAt?: number;
+  filesDone: number;
+  filesTotal: number;
+  deleted: { proxy: number; plugins: Record<string, number> };
+  error?: string;
+}
+
 /** One RAW captured exchange in a client-gateway plugin's generic traffic
  *  feed (base64 bodies stripped by the route; decoded layers attached). */
 export interface PluginTrafficEvent {
@@ -648,7 +690,7 @@ export interface PluginTrafficResponse {
   events: PluginTrafficEvent[];
 }
 
-/** OS system-proxy ownership state (backend forward-proxy/system-proxy.ts). */
+/** OS system-proxy ownership state (backend ingress-proxy/system-proxy.ts). */
 export interface SystemProxyStatus {
   platform: string;
   supported: boolean;
@@ -670,7 +712,7 @@ export interface SystemProxyStatus {
 
 /**
  * Persisted MITM CA identity — mirrors the backend contract `CaMeta`
- * (forward-proxy/ca.ts `describeCa`). Never key material.
+ * (ingress-proxy/ca.ts `describeCa`). Never key material.
  */
 export interface CaMeta {
   /** Absolute path of the PEM clients must trust. */
@@ -683,7 +725,7 @@ export interface CaMeta {
 
 /**
  * Platform trust state of the MITM CA — mirrors the backend
- * `GET /api/admin/proxy/ca/trust` answer. `unknown` means the probe could not
+ * `GET /api/admin/proxy/ingress/ca/trust` answer. `unknown` means the probe could not
  * run (missing platform tool / permissions), NOT "not trusted".
  */
 export interface CaTrustResponse {
@@ -696,7 +738,77 @@ export interface CaTrustResponse {
 }
 
 /**
- * Forward-proxy rule table (backend forward-proxy/rules.ts, ADR-0018 second
+ * Installed-root DETECTION — mirrors the backend contracts
+ * `CaInventoryReport` / `CaInstalledRoot` / `CaInventoryStore`
+ * (ingress-proxy/ca-inventory.ts).
+ *
+ * Detection, not monitoring: one read-only pass per request, no cached state.
+ * `state: 'unknown'` means NO store could be read — render it as "could not
+ * check", never as "nothing installed": an empty list is evidence only when
+ * `state` is `'ok'`.
+ *
+ * `thumbprintSha1` is the delete identity every platform store uses. It is NOT
+ * `CaMeta.fingerprintSha256` — different hash, different purpose.
+ */
+export type CaInventoryStoreId =
+  | 'win-user-root'
+  | 'win-machine-root'
+  | 'darwin-login'
+  | 'darwin-system'
+  | 'darwin-system-roots'
+  | 'linux-anchor'
+  | 'linux-bundle'
+  | 'linux-nss';
+
+/** Why a row carries no removal command (i18n key suffix `caInvHint_<code>`). */
+export type CaRemoveHint = 'elevation' | 'sourceAnchor' | 'nssNickname' | 'noIdentity' | 'unsupported';
+
+/** Why a store produced no answer (i18n key suffix `caInvFail_<code>`). */
+export type CaStoreFailure = 'toolMissing' | 'notReadable' | 'unparsed' | 'tooLarge';
+
+/** One OCR root as found in ONE store (the same certificate can sit in several). */
+export interface CaInstalledRoot {
+  store: CaInventoryStoreId;
+  /** Concrete location: a file path, an NSS db path or a keychain path. */
+  location: string;
+  /** SHA-1, lowercase hex, no separators — the delete identity. */
+  thumbprintSha1: string;
+  subject: string;
+  commonName: string;
+  notBefore?: string;
+  notAfter?: string;
+  /** True for the certificate this gateway signs with right now. */
+  isActive: boolean;
+  removeCommand?: string;
+  removeHint?: CaRemoveHint;
+}
+
+/** One consulted store: `skipped` = absent on this host, `unreadable` = no answer. */
+export interface CaInventoryStore {
+  store: CaInventoryStoreId;
+  location: string;
+  status: 'ok' | 'skipped' | 'unreadable';
+  reason?: CaStoreFailure;
+  /** The platform tool's own error line — diagnostic detail, never a label. */
+  detail?: string;
+  /** Certificates this store contributed to `certs` (absent on non-`ok` rows). */
+  matched?: number;
+}
+
+export interface CaInventoryResponse {
+  state: 'ok' | 'unknown';
+  platform: string;
+  checkedAt: number;
+  activeThumbprintSha1: string | null;
+  activeSubject: string | null;
+  certs: CaInstalledRoot[];
+  stores: CaInventoryStore[];
+  /** True when the row cap cut the list short. */
+  truncated: boolean;
+}
+
+/**
+ * Ingress-proxy rule table (backend ingress-proxy/rules.ts, ADR-0018 second
  * revision).
  *
  * ONE ordered table, first match wins. Each row carries TWO fields splitting
@@ -715,7 +827,7 @@ export type RuleIngress = 'intercept' | 'passthrough' | 'reject';
  * The interception posture (ADR-0018 Revision 4) — `'claims'` (default) decrypts
  * only plugin-claimed hosts and explicit `ingress: intercept` rows; `'all'` is
  * the machine-wide audit posture. Parity-checked against the backend's
- * `INTERCEPT_POSTURES` by `forward-proxy-console-vocabulary-parity.test.ts`.
+ * `INTERCEPT_POSTURES` by `ingress-proxy-console-vocabulary-parity.test.ts`.
  */
 export type InterceptPosture = 'claims' | 'all';
 
@@ -726,7 +838,7 @@ export type RuleEgress = 'direct' | 'proxy';
 export type RuleExit = 'direct' | 'proxy' | 'reject';
 
 /** One row of the rule table. `match` is a glob over the bare hostname. */
-export interface ForwardProxyRule {
+export interface IngressProxyRule {
   match: string;
   ingress: RuleIngress;
   egress: RuleEgress;
@@ -739,7 +851,8 @@ export type RuleWarningCode =
   | 'no-catch-all'
   | 'catch-all-intercepts'
   | 'proxy-rule-without-proxy'
-  | 'claim-owns-egress';
+  | 'claim-owns-egress'
+  | 'claim-proxy-without-proxy';
 
 export interface RuleWarning {
   code: RuleWarningCode;
@@ -772,7 +885,7 @@ export interface HostDecision {
 
 export interface RulesResolveResponse {
   status: string;
-  rules: ForwardProxyRule[];
+  rules: IngressProxyRule[];
   warnings: RuleWarning[];
   /** `config.proxy.enabled` — a `proxy` row is inert while this is false. */
   proxyEnabled: boolean;
@@ -821,10 +934,10 @@ export interface ClaimHostOutcome {
   ruleIndex?: number;
 }
 
-/** `POST /api/admin/forward-proxy/tighten` — the catch-all rewritten to a blind tunnel. */
+/** `POST /api/admin/proxy/ingress/tighten` — the catch-all rewritten to a blind tunnel. */
 export interface TightenRulesResponse {
   status: string;
-  rules: ForwardProxyRule[];
+  rules: IngressProxyRule[];
   intercept: InterceptPosture;
   warnings: RuleWarning[];
 }
@@ -913,8 +1026,8 @@ export interface TraceRecord {
      * served-below-asked flag. Absent on traces recorded before these
      * fields existed.
      */
-    requestedEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-    actualEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+    requestedEffort?: ReasoningEffort;
+    actualEffort?: ReasoningEffort;
     reasoningDegraded?: boolean;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
      *  (l2-decision / entry / directive / model default; legacy rows from the
@@ -1315,6 +1428,97 @@ export interface CaptureArchiveSummary {
 // session-row CONTRACT, not the internal ConversationSession: a row is an
 // execution view, so `pinnedModel`/`pinnedProvider` (routing anchors) and
 // session `origin` are absent by design.
+/** One message node in a stored session's derived tree (ADR-0038 §8). */
+export interface SessionTreeNode {
+  id: string;
+  parentId: string | null;
+  kind: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'reasoning' | 'system' | 'image' | 'other';
+  item: Record<string, unknown>;
+  commitId: string;
+  ts: number;
+  /**
+   * Monotonic creation order across the whole tree. The ONLY correct sort key for
+   * a list reading: `ts` is per-turn (every item of a turn shares it) and `id` is
+   * a content hash.
+   */
+  seq: number;
+  /** Content-addressed media keys this node references (served by the media route). */
+  media?: string[];
+}
+
+/** One commit (one stored snapshot record) as a chain link in the derived tree. */
+export interface SessionTreeCommit {
+  id: string;
+  turnIndex: number | null;
+  ts: number;
+  /** How the turn ended: `completed` | `aborted` | `failed` (ADR-0040). */
+  outcome: 'completed' | 'aborted' | 'failed';
+  abortReason?: 'client-abort' | 'upstream-error' | 'client-native-error';
+  inputCount: number;
+  inputNodes: string[];
+  outputNodes: string[];
+  /** False = this record did not extend its predecessor (branch/regenerate/compaction). */
+  extendsPrevious: boolean;
+  /** True = the input RETREATED (a strict, shorter prefix) — a revert/edit-resend. */
+  reverted: boolean;
+  branchDepth: number;
+}
+
+/** The derived message tree the console renders as list or tree. */
+export interface SessionMessageTree {
+  object: 'session_message_tree';
+  sessionId: string;
+  incomplete: { reason: string; turnIndex: number | null } | null;
+  branched: boolean;
+  roots: string[];
+  commits: SessionTreeCommit[];
+  nodes: Record<string, SessionTreeNode>;
+  media: Record<string, { sha256: string; ext: string; mediaType: string; bytes: number }>;
+}
+
+/** Clients a stored session can be migrated into (ADR-0039). */
+export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode';
+
+/**
+ * Migration modes (ADR-0039 §8): `fork` = full verbatim branch; `compact` =
+ * a picked model summarizes the conversation (agent-style compaction) and the
+ * summary replaces it; `trim` = mechanical trimming, no model calls.
+ */
+export type SessionHandoffMode = 'fork' | 'compact' | 'trim';
+
+/** What a non-fork mode did (ADR-0039 §8), discriminated by `kind`. */
+export type SessionHandoffCompression =
+  | {
+      kind: 'trim';
+      thinkingParts: number;
+      imageParts: number;
+      truncatedToolResults: number;
+      charsBefore: number;
+      charsAfter: number;
+    }
+  | { kind: 'compact'; model: string; messagesBefore: number; charsBefore: number; charsAfter: number };
+
+export interface SessionHandoffPreview {
+  object: 'session_handoff_preview';
+  sessionId: string;
+  target: SessionHandoffTarget;
+  workingDir: string;
+  incomplete: { reason: string; turnIndex: number | null } | null;
+  messages: number;
+  branches: number;
+}
+
+export interface SessionHandoffResult {
+  status: 'ok';
+  target: SessionHandoffTarget;
+  mode: SessionHandoffMode;
+  sessionId: string;
+  location: string;
+  messages: number;
+  skippedMedia: string[];
+  compression: SessionHandoffCompression | null;
+}
+
 export interface SessionRecord {
   id: string;
   /** Gateway-internal loopback row (reserved `ocr-internal:` session id —
@@ -1371,6 +1575,12 @@ export interface SessionRecord {
    * render `boundKeyHashPrefix` instead.
    */
   boundCredentialLabel?: string;
+  /**
+   * True when the bound credential is this machine's own CLI login: its name is fixed
+   * and it has no stored label, so `boundCredentialLabel` is absent for it and the
+   * prefix fallback would be wrong.
+   */
+  boundCredentialMachineLogin?: boolean;
   /** Requests whose model differs from the previous request (chronological). */
   switchCount: number;
   /** Cumulative input tokens across the session's traces. */
@@ -1418,8 +1628,8 @@ export interface SessionRecord {
    * so the UI words it as a "last turn" sample. Absent when the session has
    * no traces or the last trace predates the fields.
    */
-  lastRequestedEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  lastActualEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  lastRequestedEffort?: ReasoningEffort;
+  lastActualEffort?: ReasoningEffort;
   lastEffortSource?: 'client' | 'l2-decision' | 'entry' | 'directive' | 'default' | 'escalation';
   lastReasoningDegraded?: boolean;
   /** Distinct client API-key identities (applications) seen on this
@@ -1428,6 +1638,13 @@ export interface SessionRecord {
   /** Distinct client User-Agent strings seen on this session's traces,
    *  write order (display-only fingerprint; forgeable, never identity). */
   clients?: string[];
+  /**
+   * Distinct client FAMILIES derived from `clients` (write order), the axis
+   * the sessions filter uses. `id` is the backend machine key (`opencode`,
+   * `claude-code`, `pi`, `unknown`, …), `label` the English fallback; the
+   * console localizes known ids and shows the raw label otherwise.
+   */
+  clientFamilies?: { id: string; label: string; fingerprints: string[] }[];
   /**
    * Client-minted conversation ids seen on this session's turns, write order
    * (first = display anchor). The `id` field above remains the GATEWAY session
@@ -1507,14 +1724,18 @@ export interface TierMemberRule {
   effortMap?: Record<string, string>;
 }
 
-/** Dry-run save-check warnings overlap across tiers / orphan rules. */
+/** Dry-run save-check warnings: orphan rule / dead combo / window below the rung. */
 export interface TierCheckWarning {
-  kind: 'overlap' | 'orphan';
+  kind: 'overlap' | 'orphan' | 'deadCombo' | 'windowBelowRung';
   tiers?: string[];
   count?: number;
   sampleIds?: string[];
   tier?: string;
   pattern?: string;
+  /** windowBelowRung: the member id whose real window is below its rung. */
+  model?: string;
+  window?: number;
+  rung?: number;
 }
 
 export interface ComboMemberView {
@@ -1526,13 +1747,15 @@ export interface ComboMemberView {
   inputPrice?: number;
   outputPrice?: number;
   breakerState?: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | string;
+  /** thinking-level translation for THIS member (client requested → upstream); missing level = passthrough */
+  effortMap?: Partial<Record<ReasoningEffort, ReasoningEffort>>;
 }
 
 export interface ComboView {
   id: string;
   active?: boolean;
   disabled?: boolean;
-  selection: 'priority' | 'weighted' | 'round_robin' | string;
+  selection: SelectionStrategy;
   members: ComboMemberView[];
   note?: string;
 }
@@ -1783,7 +2006,7 @@ export interface HeadroomSidecarOpResult {
   code: string | null;
 }
 
-// ---- mihomo outbound core (backend: proxy/mihomo-sidecar.ts, ADR-0022) ----
+// ---- mihomo outbound core (backend: egress-proxy/mihomo-sidecar.ts, ADR-0022) ----
 
 export interface MihomoSubscription {
   id: string;
@@ -2010,6 +2233,13 @@ export interface MihomoCoreLogLine {
   ts: number;
   stream: 'stdout' | 'stderr' | 'gateway';
   text: string;
+}
+
+/** Incremental tail of the core log ring: `reset` = replace the local copy
+ *  (cursor evicted/cleared, or first poll); otherwise append `lines`. */
+export interface MihomoLogSlice {
+  lines: MihomoCoreLogLine[];
+  reset: boolean;
 }
 
 export interface InstallMihomoResult {
@@ -2797,25 +3027,35 @@ export const api = {
     for (const k of ['kind', 'method', 'status', 'host'] as const) {
       if (params[k]) q.set(k, params[k]!);
     }
-    const res = await fetch(`/api/admin/proxy-log?${q}`);
+    const res = await fetch(`/api/admin/proxy/ingress/log?${q}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
 
   /** HISTORY delete by FILTER — deletes every persisted row matching the
    *  same filter vocabulary the history query uses, across ALL sources
-   *  (proxy day JSONL + plugin feeds). Returns per-source counts. */
-  async deleteProxyHistory(params: {
+   *  (proxy day JSONL + plugin feeds). The rewrite runs as ONE background
+   *  worker task: `started` means accepted (202), `busy` means one is already
+   *  running (409) — poll `getProxyHistoryDeleteStatus` for progress/counts. */
+  async startProxyHistoryDelete(params: {
     kind?: string;
     method?: string;
     status?: string;
     host?: string;
-  }): Promise<{ status: string; deleted: { proxy: number; plugins: Record<string, number> } }> {
-    const res = await fetch('/api/admin/proxy-log/history/delete', {
+  }): Promise<{ status: 'started' | 'busy'; task: ProxyHistoryDeleteTask }> {
+    const res = await fetch('/api/admin/proxy/ingress/log/history/delete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(params),
     });
+    if (res.status === 409) return { status: 'busy', task: (await res.json()).task };
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  /** The single history-delete task's current state. */
+  async getProxyHistoryDeleteStatus(): Promise<{ status: string; task: ProxyHistoryDeleteTask }> {
+    const res = await fetch('/api/admin/proxy/ingress/log/history/delete');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -2861,12 +3101,12 @@ export const api = {
     return res.json();
   },
   async getSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/system-proxy');
+    const res = await fetch('/api/admin/proxy/system');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
   async getProxyCaMeta(): Promise<CaMeta> {
-    const res = await fetch('/api/admin/proxy/ca/meta');
+    const res = await fetch('/api/admin/proxy/ingress/ca/meta');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     // The route answers `{ status: 'ok', ...CaMeta }`; `status` is transport
     // bookkeeping (a non-ok answer throws above), not part of the contract.
@@ -2879,23 +3119,46 @@ export const api = {
    * installing the certificate.
    */
   async getProxyCaTrust(force = false): Promise<CaTrustResponse> {
-    const res = await fetch(`/api/admin/proxy/ca/trust${force ? '?force=1' : ''}`);
+    const res = await fetch(`/api/admin/proxy/ingress/ca/trust${force ? '?force=1' : ''}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { status: _status, ...trust } = (await res.json()) as CaTrustResponse & { status?: string };
     return trust;
   },
 
   /**
-   * Lint + dry-run the forward-proxy rule table (ADR-0018). The backend runs the
+   * WHICH OCR roots are installed (on-demand detection, never cached). The
+   * trust route above finds ONE fingerprint and cannot see leftovers from a CA
+   * rotation; this lists every root the stores hold and marks the active one.
+   */
+  async getProxyCaInstalled(): Promise<CaInventoryResponse> {
+    const res = await fetch('/api/admin/proxy/ingress/ca/installed');
+    if (!res.ok) {
+      // The admin envelope carries the reason (`{success:false,message}`). Showing
+      // only `HTTP 400` would hide WHY the pass refused to run.
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { message?: string };
+        if (body?.message) detail = body.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(detail);
+    }
+    const { status: _status, ...report } = (await res.json()) as CaInventoryResponse & { status?: string };
+    return report;
+  },
+
+  /**
+   * Lint + dry-run the ingress-proxy rule table (ADR-0018). The backend runs the
    * SAME resolver the proxy legs use, so the preview can never disagree with the
    * live decision. Pass `rules` to test UNSAVED edits.
    */
-  async resolveForwardProxyRules(args: {
+  async resolveIngressProxyRules(args: {
     host?: string;
-    rules?: ForwardProxyRule[];
+    rules?: IngressProxyRule[];
     intercept?: InterceptPosture;
   }): Promise<RulesResolveResponse> {
-    const res = await fetch('/api/admin/forward-proxy/rules/resolve', {
+    const res = await fetch('/api/admin/proxy/ingress/rules/resolve', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(args),
@@ -2909,20 +3172,20 @@ export const api = {
    * the catch-all becomes a blind tunnel (same egress) and `intercept` goes to
    * `claims`. Only the operator can trigger it — nothing runs on boot.
    */
-  async tightenForwardProxyRules(): Promise<TightenRulesResponse> {
-    const res = await fetch('/api/admin/forward-proxy/tighten', { method: 'POST' });
+  async tightenIngressProxyRules(): Promise<TightenRulesResponse> {
+    const res = await fetch('/api/admin/proxy/ingress/tighten', { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
 
   /**
    * Point the OS proxy at one of OCR's local endpoints. `forward` (default) is
-   * the inbound forward proxy on the Proxy access page; `clash` is the Clash
+   * the inbound ingress proxy on the Proxy access page; `clash` is the Clash
    * core's mixed port. ONE snapshot slot: switching endpoints rewrites the OS
    * pointer and keeps the pre-OCR snapshot for restore.
    */
   async enableSystemProxy(target: 'forward' | 'clash' = 'forward'): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/system-proxy/enable', {
+    const res = await fetch('/api/admin/proxy/system/enable', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ target }),
@@ -2941,7 +3204,7 @@ export const api = {
   },
 
   async disableSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/system-proxy/disable', { method: 'POST' });
+    const res = await fetch('/api/admin/proxy/system/disable', { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -3379,12 +3642,17 @@ export const api = {
     return json;
   },
 
-  /** The core's captured stdout/stderr, oldest first (bounded ring, memory-only). */
-  async getMihomoLogs(): Promise<MihomoCoreLogLine[]> {
-    const res = await fetch('/api/admin/proxy/mihomo/logs');
+  /** The core's captured stdout/stderr, oldest first (bounded ring, memory-only).
+   *  `after` = the last row id already held: only newer rows come back. */
+  async getMihomoLogs(after?: string): Promise<MihomoLogSlice> {
+    const q = after ? `?after=${encodeURIComponent(after)}` : '';
+    const res = await fetch(`/api/admin/proxy/mihomo/logs${q}`);
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw mihomoError(json, res.status);
-    return Array.isArray(json.lines) ? json.lines : [];
+    return {
+      lines: Array.isArray(json.lines) ? (json.lines as MihomoCoreLogLine[]) : [],
+      reset: json.reset === true,
+    };
   },
 
   async clearMihomoLogs(): Promise<void> {
@@ -3640,6 +3908,10 @@ export const api = {
   async listGatewayModels(): Promise<{
     id: string;
     owned_by: string;
+    /** Human label from the provider def (ADR-0010 single def truth). May be
+     *  the id-derived fallback the def writer stamps — pickers must not assume
+     *  it is distinct from `id` (see `lib/model-options.ts` `modelOptionLabel`). */
+    name?: string;
     tiers?: string[];
     kind?: string;
     members?: number;
@@ -3652,6 +3924,7 @@ export const api = {
     return (json?.models || []).map((m: any) => ({
       id: m.id,
       owned_by: m.owned_by || '',
+      name: typeof m.name === 'string' && m.name.trim() !== '' ? m.name : undefined,
       tiers: Array.isArray(m.tiers) ? m.tiers : [],
       kind: m.kind || undefined,
       members: typeof m.members === 'number' ? m.members : undefined,
@@ -3859,18 +4132,25 @@ export const api = {
   },
 
   async getSessions(
-    limit?: number,
-    offset = 0,
-    q?: string,
-    apiKey?: string,
-    hideInternal = true,
-    hideOneShot = false
+    options: {
+      limit?: number;
+      offset?: number;
+      q?: string;
+      apiKey?: string;
+      client?: string;
+      tier?: string;
+      hideInternal?: boolean;
+      hideOneShot?: boolean;
+    } = {}
   ): Promise<{ sessions: SessionRecord[]; total: number }> {
+    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false } = options;
     const qs = new URLSearchParams();
     if (limit !== undefined) qs.set('limit', String(limit));
     qs.set('offset', String(offset));
     if (q) qs.set('q', q);
     if (apiKey) qs.set('apiKey', apiKey);
+    if (client) qs.set('client', client);
+    if (tier) qs.set('tier', tier);
     // Backend default hides internal rows; send '0' explicitly to include them.
     qs.set('hideInternal', hideInternal ? '1' : '0');
     // Single-request (client helper) rows: the BACKEND default shows them and
@@ -3891,6 +4171,73 @@ export const api = {
     const json = await res.json();
     // /api/admin/sessions/:id/traces responds { object, sessionId, total, data }
     return json.data || [];
+  },
+
+  /**
+   * Message-level tree of a stored session (ADR-0038 §8).
+   *
+   * `null` means "this session genuinely has no transcript" — a 404, which is
+   * NORMAL because the plane is opt-in and pre-snapshot sessions never recorded
+   * one. Any OTHER failure (500, malformed body, network) is rethrown: swallowing
+   * it as `null` would render a broken gateway as "no transcript", which reads as
+   * "nothing was recorded" and tells the operator the wrong thing.
+   */
+  async getSessionMessageTree(sessionId: string): Promise<SessionMessageTree | null> {
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/snapshot/tree`);
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { error?: { message?: string } };
+        if (body?.error?.message) detail = body.error.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as SessionMessageTree;
+  },
+
+  /** Preview a conversation handoff to another client (ADR-0039). */
+  async previewSessionHandoff(
+    sessionId: string,
+    target: SessionHandoffTarget,
+    workingDir?: string
+  ): Promise<SessionHandoffPreview> {
+    const qs = new URLSearchParams({ target });
+    if (workingDir) qs.set('workingDir', workingDir);
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/handoff/preview?${qs.toString()}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || `preview failed (${res.status})`);
+    return json as SessionHandoffPreview;
+  },
+
+  /** Migrate a session into another client as a NEW session (ADR-0039). */
+  async migrateSession(
+    sessionId: string,
+    body: { target: SessionHandoffTarget; workingDir: string; mode?: SessionHandoffMode; model?: string; agentDir?: string }
+  ): Promise<SessionHandoffResult> {
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/handoff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || `migration failed (${res.status})`);
+    return json as SessionHandoffResult;
+  },
+
+  /** Download URL of a session transcript as a pi/omp session JSONL (ADR-0039). */
+  sessionJsonlExportUrl(
+    sessionId: string,
+    target: 'pi' | 'omp',
+    workingDir: string,
+    mode: SessionHandoffMode = 'fork',
+    model?: string
+  ): string {
+    const qs = new URLSearchParams({ target, workingDir, mode });
+    if (model) qs.set('model', model);
+    return `/api/admin/sessions/${encodeURIComponent(sessionId)}/handoff/export?${qs.toString()}`;
   },
 
   /**
@@ -4169,14 +4516,89 @@ export const api = {
     return res.json();
   },
 
+  /** Linked checkouts of the project's repository, derived live (never stored). */
+  async listWorktrees(projectId: string): Promise<WorktreesResponse> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  async listProjectBranches(projectId: string): Promise<{ status: 'ok'; branches: ProjectBranchItem[] }> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/branches`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  async createWorktree(
+    projectId: string,
+    input: { path: string; branch: string; createBranch?: boolean; baseRef?: string }
+  ): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
+  /** Remove a linked worktree; a dirty checkout throws with `code: 'dirty'` unless forced. */
+  async removeWorktree(projectId: string, input: { path: string; force?: boolean }): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const e = new Error(err.message || `HTTP ${res.status}`) as Error & { code?: string };
+      e.code = typeof err.code === 'string' ? err.code : undefined;
+      throw e;
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
+  async pruneWorktrees(projectId: string): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees/prune`, { method: 'POST' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
+  async setWorktreeLock(projectId: string, input: { path: string; locked: boolean }): Promise<WorktreeItem[]> {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(projectId)}/worktrees/lock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return data.worktrees ?? [];
+  },
+
   /**
-   * Installed artifacts + untracked directories, reconciled per copy. With `projectId`, the scan
-   * resolves PROJECT-scope roots against that project's path instead of the gateway cwd — the
-   * same re-scan `/plan` does, so the project tab lists what that project holds.
+   * Installed artifacts + untracked directories, reconciled per copy. With `projectId` /
+   * `projectRoot`, the scan resolves PROJECT-scope roots against that workspace instead of the
+   * gateway cwd — the same re-scan `/plan` does, so the project tab lists what that workspace holds.
    */
-  async harnessInventory(params?: { projectId?: string }): Promise<HarnessInventoryResponse> {
+  async harnessInventory(params?: { projectId?: string; projectRoot?: string }): Promise<HarnessInventoryResponse> {
     const search = new URLSearchParams();
     if (params?.projectId) search.set('projectId', params.projectId);
+    if (params?.projectRoot) search.set('projectRoot', params.projectRoot);
     const qs = search.toString();
     const res = await fetch(`/api/admin/harness/inventory${qs ? `?${qs}` : ''}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4232,6 +4654,8 @@ export const api = {
     action: 'remove';
     /** Project whose roots resolve `project`-scope copies; absent = the gateway cwd. */
     projectId?: string;
+    /** The workspace the project view is scoped to — main space or a linked worktree. */
+    projectRoot?: string;
     items: {
       artifactId: string | null;
       copies: { scope: 'global' | 'project'; host: string; path: string }[];
@@ -4464,9 +4888,17 @@ export const api = {
   },
 
   /** Read ONE existing MCP server back as a launch (env/header KEY NAMES only). */
-  async harnessMcpEntry(params: { host: string; name: string; scope?: 'global' | 'project'; projectId?: string }): Promise<HarnessMcpEntry> {
+  async harnessMcpEntry(params: {
+    host: string;
+    name: string;
+    scope?: 'global' | 'project';
+    projectId?: string;
+    /** The workspace whose landing holds the entry (main space or a linked worktree). */
+    projectRoot?: string;
+  }): Promise<HarnessMcpEntry> {
     const search = new URLSearchParams({ host: params.host, name: params.name, scope: params.scope ?? 'global' });
     if (params.projectId) search.set('projectId', params.projectId);
+    if (params.projectRoot) search.set('projectRoot', params.projectRoot);
     const res = await fetch(`/api/admin/harness/mcp/entry?${search.toString()}`);
     const data = await res.json();
     if (!res.ok) {
@@ -4521,8 +4953,10 @@ export const api = {
     /** The manifest record to keep in sync; absent for a runtime-installed (discovered) entry. */
     artifactId?: string;
     scope?: 'global' | 'project';
-    /** Project root resolution for `project` scope (the backend maps it to the project path). */
+    /** Project attribution for `project` scope. */
     projectId?: string;
+    /** Landing resolution for `project` scope: the selected workspace (main space or worktree). */
+    projectRoot?: string;
     confirm?: boolean;
   }): Promise<{
     status: string;
@@ -5019,8 +5453,8 @@ export const api = {
    * pair directory with per-pair quota views + served usage, the release
    * coverage plan, rejected quotaProbes entries, and the burn-event ledger.
    */
-  async getQuotaOverview(): Promise<QuotaOverview> {
-    const res = await fetch('/api/admin/quota');
+  async getQuotaOverview(signal?: AbortSignal): Promise<QuotaOverview> {
+    const res = await fetch('/api/admin/quota', { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -5046,6 +5480,8 @@ export const api = {
     probed?: number;
     pending?: number;
     rateLimited?: boolean;
+    /** Epoch ms the scope may be refreshed again (rides `reasonCode: 'cooldown'`). */
+    nextAllowedAt?: number;
   }> {
     const res = await fetch('/api/admin/quota/refresh', {
       method: 'POST',
@@ -5481,6 +5917,256 @@ export interface PluginViewInfo {
   incompatible?: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Plugin marketplace (ADR-0037) — mirrors backend/src/plugins/market.ts
+// ---------------------------------------------------------------------------
+
+/** Where the market's registry came from. */
+export interface PluginMarketRegistrySource {
+  file: string;
+  /** `env` / `home` / `repo` — the precedence tier that answered. */
+  origin: 'env' | 'home' | 'repo';
+}
+
+/** Why the market could not be read at all (no registry / malformed / empty). */
+export interface PluginMarketProblem {
+  code: 'no-registry' | 'malformed-registry' | 'empty-registry' | 'egress-unavailable';
+  message: string;
+  tried: string[];
+}
+
+/** Where an installable package lives. */
+export interface PluginMarketPackage {
+  url: string;
+  version?: string;
+  kind: 'release' | 'repo';
+}
+
+/** The installed package of the same id, as a market card needs it. */
+export interface PluginMarketInstalledState {
+  version: string;
+  loaded: boolean;
+  disabled: boolean;
+  incompatible: boolean;
+  updateAvailable: boolean;
+}
+
+/** One card of the plugin marketplace (backend `PluginMarketRow`). */
+export interface PluginMarketRow {
+  /** Stable card key — `<repo>@<subdir>`. */
+  key: string;
+  repo: string;
+  ref?: string;
+  subdir?: string;
+  url: string;
+  id?: string;
+  name?: string;
+  version?: string;
+  apiVersion?: number;
+  description?: string | Record<string, string>;
+  types?: string[];
+  wires?: string[];
+  hosts?: string[];
+  changelog?: PluginChangelogEntry[];
+  presets?: PluginProviderPresetInfo[];
+  logo?: boolean;
+  /** GitHub stars; `null` = the source states none (never "zero"). */
+  stars: number | null;
+  updatedAt?: string;
+  /** False when this gateway's engine could not run the package. */
+  compatible?: boolean;
+  /** `release` = download the published zip; `code` = build from repository source. */
+  method: PluginMarketMethod;
+  /** Which registry this card came from — `official` (the committed list) or
+   *  `source` (found by a scan). The console badges an official card. */
+  origin?: PluginMarketOrigin;
+  /** A `source` card's source label (else target) — shown instead of a generic
+   *  "source" badge, because the useful answer is WHICH source. */
+  originLabel?: string;
+  /** `code` only: whether `git` + `bun` are present on this machine. */
+  buildReady?: boolean;
+  /** `code` only: the branch a "latest source" build pins to. */
+  codeBranch?: string;
+  /** `code` only: version tags, newest first — the older versions on offer. */
+  codeTags?: string[];
+  /** The version an UPGRADE would land when the entry pins a `code` ref (the
+   *  card's own `version` describes the pin; an upgrade follows the branch). */
+  upgradeVersion?: string;
+  package?: PluginMarketPackage;
+  packageError?: string;
+  /** SAME-ID COLLISION: another repository in this market declares the same
+   *  plugin `id`. The id is the install identity, so either install would replace
+   *  the other — the console disables Install and names the peers. */
+  conflict?: { id: string; repos: string[] };
+  installed?: PluginMarketInstalledState;
+  error?: string;
+  fetchedAt: number;
+}
+
+/** How a registry entry is installed (mirrors backend `PluginInstallMethod`). */
+export type PluginMarketMethod = 'code' | 'release';
+
+/** ONE monitored plugin: installed, and its repository has a newer version. */
+export interface PluginUpdateInfo {
+  id: string;
+  name: string;
+  installedVersion: string;
+  availableVersion: string;
+  repo: string;
+  subdir?: string;
+  method: PluginMarketMethod;
+  /** `code` only: the ref an upgrade would rebuild from. */
+  ref?: string;
+  /** `code` only: whether the rebuild can run on this machine. */
+  buildReady?: boolean;
+  row: PluginMarketRow;
+}
+
+/** The version monitor (backend `checkPluginUpdates`). */
+export interface PluginUpdateSnapshot {
+  status: string;
+  updates: PluginUpdateInfo[];
+  upToDate: Array<{ id: string; name: string; version: string; repo?: string }>;
+  /** Installed plugins no registry entry describes — not monitorable. */
+  unmonitored: Array<{ id: string; name: string; version: string }>;
+  /** Set when the market could not be read at all. */
+  problem?: { code: string; message: string };
+  stale: boolean;
+  checkedAt: number;
+}
+
+/** One result of a bulk upgrade run. */
+export interface PluginUpgradeResult {
+  id: string;
+  ok: boolean;
+  from: string;
+  to: string;
+  error?: string;
+}
+
+export interface PluginMarketSnapshot {
+  status: string;
+  /** The leg this read (and any install following it) uses. */
+  egress: PluginMarketEgress;
+  registry?: PluginMarketRegistrySource;
+  problem?: PluginMarketProblem;
+  rows: PluginMarketRow[];
+  fetchedAt?: number;
+  stale: boolean;
+  /** The OFFICIAL registry pull, when it is on (ADR-0037 §12). */
+  registrySync?: PluginMarketRegistrySync & { url: string };
+}
+
+/** Where a market read goes out (`<ocrHome>/plugins/market.json`). */
+export type PluginMarketEgress = 'direct' | 'proxy';
+
+/** The market's persisted setting (mirrors backend `MarketSettings`, with the
+ *  source rows MASKED: the stored shape carries the token value and never leaves
+ *  the backend, ADR-0037 §8). */
+export interface PluginMarketSettings {
+  status?: string;
+  egress: PluginMarketEgress;
+  /** The sources a sync scans, as the console may see them. Empty = nothing to scan. */
+  sources: PluginMarketSourceView[];
+  /** The official registry URL the gateway pulls (ADR-0037 §12). A CONSTANT on
+   *  the backend — shown here, never accepted from the console. The retired
+   *  editable field's name (`registryUrl`) is deliberately not reused. */
+  officialRegistryUrl?: string;
+  /** Whether the official pull is on. Operator opt-out; absent on an older
+   *  backend means ON (the shipped default). */
+  registrySyncEnabled?: boolean;
+  /** The file a successful pull overwrites (display only). */
+  registryFile?: string;
+  registrySync?: PluginMarketRegistrySync;
+  path?: string;
+}
+
+/** What the last official-registry pull did (backend `RegistrySyncState`). */
+export interface PluginMarketRegistrySync {
+  /** The URL the last attempt used. */
+  url?: string;
+  /** ISO time of the last successful write or 304 revalidation. */
+  syncedAt?: string;
+  /** The registry file the pull writes. */
+  file: string;
+  /** Why the last attempt failed. A failure never blanks the market — the file
+   *  already on disk keeps serving — so this is shown as a note, not an error. */
+  lastError?: string;
+  lastErrorAt?: string;
+}
+
+/** Which registry a card came from: `official` = the committed registry,
+ *  `source` = found by scanning a configured source. */
+export type PluginMarketOrigin = 'official' | 'source';
+
+/** The index a scan produced (backend `source-index.ts`). */
+export interface PluginMarketSourceIndexEntry {
+  repo: string;
+  id: string;
+  name?: string;
+  version?: string;
+  description?: string | Record<string, string>;
+  ok: boolean;
+  /** The source that found it (label, else target). */
+  via?: string;
+}
+
+/** One source's outcome on the last scan (mirrors backend `SourceScanOutcome`).
+ *  Reachability is a property of the ROW, so the console reads it here instead of
+ *  running a separate probe: the scan already asked GitHub once per source. */
+export interface PluginMarketSourceScanOutcome {
+  target: string;
+  label?: string;
+  authenticated: boolean;
+  scanned: number;
+  found: number;
+  notPlugins: number;
+  /** Visible in the listing but NOT readable (`403`): a permission answer, never
+   *  "not a plugin". The token can see the name while `Contents` stays No access. */
+  forbidden?: number;
+  /** The repositories behind `forbidden`, so the fix names them. */
+  forbiddenRepos?: string[];
+  /** A source-level failure (`401` expired, `404` not visible), else absent. */
+  error?: string;
+}
+
+export interface PluginMarketSourceIndexState {
+  state: 'ready' | 'not-built';
+  builtAt?: string;
+  count?: number;
+  scanned?: number;
+  skipped?: number;
+  /** Visible but NOT a plugin (readable, no usable plugin.json). */
+  notPlugins?: number;
+  /** Visible but not readable (`403`) — a permission answer, not "no manifest". */
+  forbidden?: number;
+  label?: string;
+  source?: 'file' | 'env' | 'none';
+  /** How many sources the union was built from. */
+  sourceCount?: number;
+  /** Per-source outcome of the scan that wrote this index, keyed by `target`. */
+  sources?: PluginMarketSourceScanOutcome[];
+  entries?: PluginMarketSourceIndexEntry[];
+}
+/** ONE configured SOURCE (ADR-0037 §9/§11), masked when it carries a token.
+ *  A source is a SCOPE first and a token second: the token is optional, and an
+ *  empty one means "public repositories only". */
+export interface PluginMarketSourceView {
+  /** `owner`, `owner/repo` or `owner/pattern*`. */
+  target: string;
+  label?: string;
+  addedAt?: string;
+  /** Whether this row carries its own token. */
+  authenticated: boolean;
+  /** `github_pat_…abcd` when authenticated; the value never leaves the backend. */
+  hint?: string;
+}
+
+export interface PluginMarketSources {
+  status?: string;
+  sources: PluginMarketSourceView[];
+}
+
 /** One operator-facing plugin setting, mirroring backend/src/plugins/types.ts. */
 export interface PluginConfigFieldInfo {
   key: string;
@@ -5497,7 +6183,7 @@ export interface PluginConfigFieldInfo {
   enumLabels?: Record<string, string | Record<string, string>>;
   /** Widget from the closed console vocabulary (mirrors backend
    *  `PluginConfigControl`). Omitted = the type's default control. */
-  control?: 'text' | 'textarea' | 'model' | 'models' | 'aliases' | 'segmented' | 'apiKey';
+  control?: 'text' | 'textarea' | 'model' | 'models' | 'mappings' | 'segmented' | 'apiKey';
   /** Id of the plugin's `configSections` entry this field belongs to; omitted =
    *  the leading ungrouped block. */
   section?: string;
@@ -5635,6 +6321,8 @@ export interface CatalogSourceDataModelRecord {
   id: string;
   name?: string;
   protocols?: string[];
+  /** models.dev `type` — 'chat' (default) vs image/embedding/speech/… */
+  type?: string;
   reasoning?: boolean;
   tool_call?: boolean;
   temperature?: boolean;
@@ -5720,7 +6408,10 @@ export type ProbeHintCode =
   | 'rateLimited'
   | 'upstreamError'
   | 'businessRejected'
-  | 'endpointNotFound';
+  | 'endpointNotFound'
+  /** Nothing was dialed: `proxy.includes` demanded the proxy and no endpoint is
+   *  usable, so the dial was REFUSED (the fix is on the proxy page). */
+  | 'egressRefused';
 
 /** Result of the one-shot provider/model connectivity probe (POST .../test).
  * Mirror of backend ProbeResult (opencode/probe.ts) — machine limbs only;
@@ -5750,15 +6441,25 @@ export interface TestProviderResult {
   upstreamBody?: string;
   /**
    * Egress the probe ACTUALLY took (ADR-0018 / ADR-0022 vocabulary): `direct`
-   * straight out of the machine, `proxy` through the outbound proxy whose
-   * redacted origin rides in `egressProxy`. Absent = UNKNOWN (plugin wire with
-   * its own transport), never read as direct.
+   * = the operator's model-scoped split did not select the proxy, `proxy` =
+   * through the outbound proxy whose redacted origin rides in `egressProxy`.
+   * Absent = UNKNOWN (nothing reported a leg — a plugin that owns its socket,
+   * e.g. a spawned vendor daemon), never read as direct.
+   *
+   * `direct` is a statement about the SPLIT, not about the machine's address:
+   * the runtime's own `fetch` still honours `HTTP_PROXY`/`HTTPS_PROXY` from the
+   * environment, so a gateway launched behind such an export lands its direct
+   * verdicts on that proxy.
    *
    * This is the ground truth behind the include/exclude split: a rule that
    * never matched this provider shows up here as `direct`.
    */
   egress?: 'direct' | 'proxy';
   egressProxy?: string;
+  /** The dial was REFUSED before any socket existed (proxy DEMANDED, no usable
+   *  endpoint). `egress` is absent then — nothing was dialed — and this flag
+   *  carries what was asked for. */
+  wantsProxy?: boolean;
   /** Provider-level rotation: candidates tried, in order (only when > 1). */
   triedModels?: string[];
   /** Credential rotation: masked rows tried, in order (only when > 1). */
@@ -5776,6 +6477,14 @@ export interface OpenCodeModelView {
   connected: boolean;
   id: string;
   name?: string;
+  /**
+   * The model `type` (models.dev's enum: chat/image/video/embedding/
+   * reranking/decision/transcription/speech/realtime/extraction/audio).
+   * Absent = `chat` (the documented default). This is the ADMISSION field: a
+   * non-chat model never enters the text routing pool, so the list must be able
+   * to show and filter it.
+   */
+  type?: string;
   attachment?: boolean;
   reasoning?: boolean;
   tool_call?: boolean;
@@ -5838,6 +6547,12 @@ export interface CredentialMeta {
   routable: boolean;
   keyHashPrefix?: string;
   maskedKey?: string;
+  /**
+   * This row carries the machine-login marker (`ocr:machine`), not a secret. Render it
+   * with its own label instead of a mask, and withhold "copy key" — but every route
+   * still applies: disabling or deleting it is how the operator closes that door.
+   */
+  machineLogin?: boolean;
   /**
    * Spread weight for the deterministic new-session hash spread (integers >= 1,
    * absent = 1). OCR-file rows carry it; opencode v2 rows never do.
@@ -5995,6 +6710,9 @@ export interface QuotaPairRow {
   label?: string;
   /** `maskSecret()` output — the readable identity when no label is set. */
   maskedKey?: string;
+  /** This pair IS the provider's own CLI login (`cli-login`): no stored row, no
+   *  operator-set name, so the console renders its fixed localized name. */
+  machineLogin?: boolean;
   covered: boolean;
   quota?: CredentialQuotaView;
   usage?: QuotaPairUsage;
@@ -6601,8 +7319,9 @@ export const opencodeApi = {
     return `/api/admin/plugins/${encodeURIComponent(id)}/logo`;
   },
 
-  async uninstallPlugin(id: string): Promise<{ status: string; removed: string[]; providersRemoved?: string[]; devOnly?: boolean; plugins: PluginViewInfo[] }> {
-    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/uninstall`, { method: 'DELETE' });
+  async uninstallPlugin(id: string, opts: { purgeConfig?: boolean } = {}): Promise<{ status: string; removed: string[]; providersRemoved?: string[]; kept?: string[]; devOnly?: boolean; plugins: PluginViewInfo[] }> {
+    const query = opts.purgeConfig ? '?purgeConfig=1' : '';
+    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/uninstall${query}`, { method: 'DELETE' });
     const parsed = (await res.json()) as { status: string; error?: string; removed: string[]; plugins: PluginViewInfo[] };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
     return parsed;
@@ -6622,8 +7341,9 @@ export const opencodeApi = {
     version?: string;
     replacedVersion?: string;
     registered?: string[];
-    /** Engine-refused package: INSTALLED (listed, disabled) but answers nothing
-     *  until one side is updated — a green toast over this row is forbidden. */
+    /** Engine-incompatible package: PARKED (stored, listed, disabled) but
+     *  answers nothing until one side is updated — a green toast over this row
+     *  is forbidden (ADR-0036 §5). */
     incompatible?: boolean;
     error?: string;
   }> {
@@ -6646,7 +7366,7 @@ export const opencodeApi = {
       incompatible?: boolean;
     };
     if (!res.ok || parsed.status !== 'ok') {
-      // An engine-INCOMPATIBLE package is INSTALLED (listed, disabled) and its
+      // An engine-INCOMPATIBLE package is PARKED (listed, disabled) and its
       // bytes stay, so the row has to reach the page with the error: a thrown
       // message would leave the operator looking at a list without it.
       if (parsed.plugins?.length) {
@@ -6660,6 +7380,199 @@ export const opencodeApi = {
   async reloadPlugins(): Promise<{ status: string; plugins: PluginViewInfo[]; registered: string[] }> {
     return ocJson(
       await fetch('/api/admin/plugins/reload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+    );
+  },
+
+  /** The registry-driven marketplace snapshot (ADR-0037). Cached server-side for
+   *  thirty minutes per card; `refresh` re-reads every repository now. */
+  async getPluginMarket(opts: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<PluginMarketSnapshot> {
+    const query = opts.refresh ? '?refresh=1' : '';
+    return ocJson(await fetch(`/api/admin/plugins/market${query}`, opts.signal ? { signal: opts.signal } : undefined));
+  },
+
+  /** A market card's cached logo — served from the gateway's disk cache, never
+   *  hot-linked from GitHub. */
+  pluginMarketLogoUrl(key: string): string {
+    return `/api/admin/plugins/market/logo?key=${encodeURIComponent(key)}`;
+  },
+
+  /** The configured SOURCES (never a token value). */
+  async getPluginMarketSources(): Promise<PluginMarketSources> {
+    return ocJson(await fetch('/api/admin/plugins/market/sources'));
+  },
+
+  /** The market's own setting: the leg, the sources (masked), and the official
+   *  registry pull's state. */
+  async getPluginMarketSettings(): Promise<PluginMarketSettings> {
+    return ocJson(await fetch('/api/admin/plugins/market/settings'));
+  },
+
+  /** Add ONE source. `target` is `owner`, `owner/repo` or `owner/pattern*`;
+   *  `token` is OPTIONAL — an empty one scans public repositories only. */
+  async addPluginMarketSource(input: { target: string; token?: string; label?: string }): Promise<PluginMarketSources> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/sources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      })
+    );
+  },
+
+  /** Edit ONE source in place. `target` is the row's identity (not editable);
+   *  `label`/`token` take `undefined` = keep, `null` = clear, a string = replace.
+   *  The token VALUE never reaches the console, so a form can only ever say
+   *  keep/replace/clear — never "this is the current one". */
+  async updatePluginMarketSource(input: {
+    target: string;
+    /** Rename the row's SCOPE. Omitted = keep the current scope. */
+    nextTarget?: string;
+    label?: string | null;
+    token?: string | null;
+  }): Promise<PluginMarketSources> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/sources', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      })
+    );
+  },
+
+  async removePluginMarketSource(target: string): Promise<PluginMarketSources> {
+    return ocJson(
+      await fetch(`/api/admin/plugins/market/sources?target=${encodeURIComponent(target)}`, { method: 'DELETE' })
+    );
+  },
+
+  /** The market's discovered index (repositories its SOURCES found). */
+  async getPluginMarketSourceIndex(): Promise<PluginMarketSourceIndexState> {
+    return ocJson(await fetch('/api/admin/plugins/market/source-index'));
+  },
+
+  /** Rebuild the index from the configured SOURCES. One listing + one manifest
+   *  read per candidate, so this is an explicit verb and never runs on a page
+   *  load. */
+  async refreshPluginMarketSourceIndex(): Promise<PluginMarketSourceIndexState> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/source-index/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+    );
+  },
+
+  async putPluginMarketSettings(patch: {
+    egress?: PluginMarketEgress;
+    /** Turn the official registry pull on or off (the URL itself is fixed). */
+    registrySync?: boolean;
+  }): Promise<PluginMarketSettings> {
+    return ocJson(
+      await fetch('/api/admin/plugins/market/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+    );
+  },
+
+  /** Install from the market: the backend downloads the package the repository
+   *  publishes (or BUILDS it from source for a `code` row) and lands it through
+   *  the SAME pipeline an upload takes. */
+  async installPluginFromMarket(repo: string, opts: { ref?: string } = {}): Promise<{
+    status: string;
+    id: string;
+    plugins: PluginViewInfo[];
+    version?: string;
+    replacedVersion?: string;
+    registered?: string[];
+    incompatible?: boolean;
+    error?: string;
+  }> {
+    const res = await fetch(`/api/admin/plugins/market/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, ...(opts.ref ? { ref: opts.ref } : {}) }),
+    });
+    return this.installResponse(res);
+  },
+
+  /** Shared parser for the market/upgrade verbs, which answer the same body an
+   *  upload does — including a PARKED package riding its rows on the error. */
+  async installResponse(res: Response): Promise<{
+    status: string;
+    id: string;
+    plugins: PluginViewInfo[];
+    version?: string;
+    replacedVersion?: string;
+    registered?: string[];
+    incompatible?: boolean;
+    error?: string;
+  }> {
+    const text = await res.text();
+    const parsed = (text ? JSON.parse(text) : {}) as {
+      status: string;
+      id?: string;
+      error?: string;
+      plugins?: PluginViewInfo[];
+      version?: string;
+      replacedVersion?: string;
+      registered?: string[];
+      incompatible?: boolean;
+    };
+    if (!res.ok || parsed.status !== 'ok') {
+      // A parked (engine-incompatible) package rides the error with its rows so
+      // the page does not lose the row it just created. Only a body that
+      // CARRIES rows is re-thrown with them attached.
+      if (parsed.plugins?.length) {
+        throw Object.assign(new Error(parsed.error ?? `HTTP ${res.status}`), { plugins: parsed.plugins });
+      }
+      throw new Error(parsed.error ?? `HTTP ${res.status}${text ? '' : ' (empty response)'}`);
+    }
+    return { ...parsed, id: parsed.id ?? '', plugins: parsed.plugins ?? [] };
+  },
+
+  /** The version monitor: every installed plugin a registry entry describes,
+   *  compared against that repository's current manifest version. */
+  async getPluginUpdates(opts: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<PluginUpdateSnapshot> {
+    return ocJson(
+      await fetch(
+        `/api/admin/plugins/updates${opts.refresh ? '?refresh=1' : ''}`,
+        opts.signal ? { signal: opts.signal } : undefined
+      )
+    );
+  },
+
+  /** Upgrade ONE installed plugin from the repository it came from. `ref` pins a
+   *  `code` rebuild (and makes a downgrade an explicit choice). */
+  async upgradePlugin(id: string, opts: { ref?: string } = {}): Promise<{
+    status: string;
+    id: string;
+    plugins: PluginViewInfo[];
+    version?: string;
+    replacedVersion?: string;
+    incompatible?: boolean;
+    error?: string;
+  }> {
+    const query = opts.ref ? `?ref=${encodeURIComponent(opts.ref)}` : '';
+    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/upgrade${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    return this.installResponse(res);
+  },
+
+  /** Upgrade every plugin whose registry row is newer. Sequential server-side:
+   *  one failure leaves the packages before it upgraded and names the failure. */
+  async upgradeAllPlugins(): Promise<{ status: string; results: PluginUpgradeResult[]; plugins: PluginViewInfo[] }> {
+    return ocJson(
+      await fetch('/api/admin/plugins/upgrades/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
@@ -6815,7 +7728,7 @@ export const opencodeApi = {
     );
   },
 
-  async listModels(params?: { provider?: string; connected?: boolean; maintained?: boolean }): Promise<{
+  async listModels(params?: { provider?: string; connected?: boolean; maintained?: boolean; type?: string }): Promise<{
     status: string;
     source: string;
     total: number;
@@ -6825,6 +7738,7 @@ export const opencodeApi = {
     if (params?.provider) qs.set('provider', params.provider);
     if (params?.connected) qs.set('connected', '1');
     if (params?.maintained) qs.set('maintained', '1');
+    if (params?.type) qs.set('type', params.type);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return ocJson(await fetch(`/api/admin/opencode/models${suffix}`));
   },
@@ -6858,13 +7772,36 @@ export const opencodeApi = {
    * is ALSO the key its own CLI uses, so adding an credential must not repoint it).
    * The reply mirrors backend console.ts `connect` inline.
    */
-  /** Enable a preset whose plugin owns login. No credential is written. */
-  async connectLocal(id: string): Promise<{ status: string; success: boolean; connected: boolean }> {
+  /** Enable a preset whose plugin owns login. No credential is written.
+   *
+   *  This door has no fallback credential, so a lane that cannot read its models is
+   *  NOT connected: the backend answers 409 `local_login_unavailable` and this call
+   *  rejects, letting the caller show a refusal instead of a false "connected". */
+  async connectLocal(id: string): Promise<{
+    status: string;
+    success: boolean;
+    connected: boolean;
+    /** Defs node created by this call. */
+    nodeCreated?: boolean;
+    /** Models written by the connect-time auto-fill. */
+    modelsFilled?: number;
+    /** A non-credential pull failure — the connection still stands. */
+    fillWarning?: string;
+  }> {
     return ocJson(
       await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/connect-local`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
+      })
+    );
+  },
+
+  /** Is the plugin's own login usable here? Cheap stat, asked before the door. */
+  async localLoginStatus(id: string): Promise<{ supported: boolean; available?: boolean; command?: string }> {
+    return ocJson(
+      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/local-login`, {
+        headers: { Accept: 'application/json' },
       })
     );
   },
@@ -6879,6 +7816,12 @@ export const opencodeApi = {
     deduped?: boolean;
     credential?: CredentialMeta;
     headPreserved?: CredentialMeta;
+    /** Defs node created by this call. */
+    nodeCreated?: boolean;
+    /** Models written by the connect-time auto-fill. */
+    modelsFilled?: number;
+    /** Why the auto-fill could not run — the connection still stands. */
+    fillError?: string;
     message?: string;
   }> {
     return ocJson(
@@ -6904,27 +7847,60 @@ export const opencodeApi = {
   },
 
   /** Poll the in-flight web-login once. done = finished; the backend has
-   *  already wired the token into the credential store. */
-  async webLoginPoll(providerId: string): Promise<{ done: boolean; connected?: boolean; error?: string }> {
+   *  already wired the token into the credential store and pulled the model book. */
+  async webLoginPoll(providerId: string): Promise<{
+    done: boolean;
+    connected?: boolean;
+    error?: string;
+    modelsFilled?: number;
+    fillError?: string;
+  }> {
     const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/poll`, {
       headers: { Accept: 'application/json' },
     });
-    const json = (await res.json().catch(() => ({}))) as { done?: boolean; connected?: boolean; error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      done?: boolean;
+      connected?: boolean;
+      error?: string;
+      modelsFilled?: number;
+      fillError?: string;
+    };
     if (!res.ok) throw new Error(json.error ?? `web-login poll failed (${res.status})`);
-    return { done: Boolean(json.done), connected: json.connected, error: json.error };
+    return {
+      done: Boolean(json.done),
+      connected: json.connected,
+      error: json.error,
+      modelsFilled: json.modelsFilled,
+      fillError: json.fillError,
+    };
   },
 
   /** Manually complete a web login: the operator pastes a token/code obtained
    *  off-box. connected=false carries the plugin's rejection reason. */
-  async webLoginSubmit(providerId: string, code: string): Promise<{ connected: boolean; error?: string }> {
+  async webLoginSubmit(providerId: string, code: string): Promise<{
+    connected: boolean;
+    error?: string;
+    modelsFilled?: number;
+    fillError?: string;
+  }> {
     const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
     });
-    const json = (await res.json().catch(() => ({}))) as { connected?: boolean; error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      connected?: boolean;
+      error?: string;
+      modelsFilled?: number;
+      fillError?: string;
+    };
     if (!res.ok) throw new Error(json.error ?? `web-login submit failed (${res.status})`);
-    return { connected: Boolean(json.connected), error: json.error };
+    return {
+      connected: Boolean(json.connected),
+      error: json.error,
+      modelsFilled: json.modelsFilled,
+      fillError: json.fillError,
+    };
   },
   async testProvider(
     id: string,
@@ -7062,6 +8038,8 @@ export const opencodeApi = {
     skipped?: number;
     success?: boolean;
     hint?: string;
+    /** Already-defined models whose stale `disabled` flag was cleared. */
+    cleared?: number;
     models: OpenCodeModelView[] | string[];
   }> {
     // Failure bodies (pull_* reasonCodes + machine params) arrive on the

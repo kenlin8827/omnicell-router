@@ -90,12 +90,14 @@ ledger records `directive_ignored { cause: 'explicit_choice' }`.
 - **Effort** baseline = the effective ask already in play: the client's value, else the
   experience-table hit / L2 injection, else the served model's `defaultEffort`. So the step is
   relative to what the turn would otherwise have served — symmetric with the tier axis, which steps
-  from the post-ratchet decision. The result is capability-clamped (degraded-or-equal, the same rule
-  as the rest of the effort machinery) and written before model matching so an effort-aware pick can
-  honour it. Provenance becomes `effortSource: 'directive'` (surfaced as
-  `X-OCR-Thinking-Source: directive`).
+  from the post-ratchet decision. A STEP is range-clamped against the pre-pick model's declared
+  ladder; a PIN is written verbatim as the ask and the SERVING model translates (`effortMap`) and
+  clamps it, exactly like a client's explicit field. Either result is written before model matching
+  so an effort-aware pick can honour it. Provenance becomes `effortSource: 'directive'` (surfaced
+  as `X-OCR-Thinking-Source: directive`).
 - Clamps: tier ∈ `[lite, ultra]`, effort ∈ `[none, max]`; a clipped step is reported as
-  `clamped: true` in the ledger and `reasoningDegraded` is computed against the directive's ask.
+  `clamped: true` in the ledger. A pin's capability clamp is routing-time truth, reported as
+  `reasoningDegraded` (`X-OCR-Thinking-Degraded`), not as ledger `clamped`.
 
 ## 5. Precedence
 
@@ -112,7 +114,7 @@ plus baseline
 
 | subsystem | interaction |
 | --- | --- |
-| experience table | a directive turn is hashed on the scrubbed prompt (no double rows) but **never** written back; a pure "continue" turn has no prompt identity at all, so it cannot hit or rewrite a row |
+| experience table | a directive turn is hashed on the scrubbed prompt (no double rows) but **never** written back — enforced at the `l2_confident` write gate, which a changed directive skips; a pure "continue" turn has no prompt identity at all, so it cannot hit or rewrite a row |
 | session ratchet | untouched by construction (overlay applied after it) |
 | L2 decision layer | tier proposals keep their monotonic "up only" behaviour; `classifier.layer2.effortFloor` (default `low`) bounds the model's own effort answer, clamped values are ledgered as `effort_change` |
 | resilience / failover | unaffected — the directive only changes the requested tier/effort, so breaker filtering, in-place retry and cross-tier escalation behave normally |
@@ -145,5 +147,8 @@ the Think column's "Asked by: @ocr directive".
   (`supportedReasoningEfforts: []`, `supportsReasoningEffort: false`) makes effort directives
   no-ops. A model declaring **neither** field is different: the step is still raised into the
   request, then honestly degraded by the executor (`reasoningDegraded`, `actualEffort: 'none'`).
+  An always-think model (`disableable: false`) floors a `none` ask/pin to its lowest declared
+  rung at the serving plane, and the pair stays wire-visible: `X-OCR-Thinking-Requested: none`
+  next to `X-OCR-Thinking-Actual: <rung>` (degraded `false` — an up-floor is not a downgrade).
 - **Directive-only history entries**: older directive-bearing messages in the resent history are
   scrubbed and never applied again.

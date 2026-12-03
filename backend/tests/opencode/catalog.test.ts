@@ -15,6 +15,7 @@ import { resetCredentialStoreForTests } from '../../src/opencode/credentials/fac
 import { isAllowedLogoUrl, localLogoApiPath, getLogoCached, writeLogoCache } from '../../src/opencode/catalog/logos.js';
 import { resolveSources, parseByType, normalizeOpenAICompatible, normalizeMapped } from '../../src/opencode/catalog/sources/registry.js';
 import { effortLadderFor } from '../../src/providers/boot-direct.js';
+import { catalogDisableable } from '../../src/opencode/catalog/reasoning-declaration.js';
 import { modelsDevBlock } from '../../src/providers/virtual-meta.js';
 import { EFFORT_LADDER } from '../../src/types/router.js';
 import type { CatalogModel } from '../../src/opencode/catalog/types.js';
@@ -114,6 +115,48 @@ describe('Catalog sources & repository', () => {
     expect(modelsDevLogoUrl('deepseek')).toBe('https://models.dev/logos/deepseek.svg');
   });
 
+  it('keeps an EMPTY reasoning_options array as a declared "always-on, no control" fact', () => {
+    // models.dev requires reasoning_options when reasoning:true, and [] means
+    // "always-on, the caller has no level control". Folding [] into undefined
+    // would let the legacy boolean expansion advertise all seven levels on
+    // 971 always-on catalog rows (ADR-0035 rule 3) — the value must survive.
+    const [p] = normalizeModelsDev({
+      minimax: {
+        name: 'MiniMax',
+        models: {
+          'MiniMax-M2': { reasoning: true, reasoning_options: [] },
+          'MiniMax-M3': { reasoning: true, reasoning_options: [{ type: 'toggle' }] },
+          'legacy': { reasoning: true }, // field genuinely absent
+        },
+      },
+    });
+    const byId = (id: string) => p.models.find((m) => m.id === id);
+    expect(byId('MiniMax-M2')?.reasoningOptions).toEqual([]);
+    expect(byId('MiniMax-M3')?.reasoningOptions).toEqual([{ type: 'toggle' }]);
+    expect(byId('legacy')?.reasoningOptions).toBeUndefined();
+    // The resolver must then advertise no levels for the always-on row.
+    expect(effortLadderFor(byId('MiniMax-M2'), true)).toEqual([]);
+  });
+
+  it("captures models.dev `type` so non-text models can be excluded", () => {
+    // `modalities.output` is not a substitute: embedding/ASR rows declare
+    // `output: ['text']`, so only the `type` distinguishes them.
+    const [p] = normalizeModelsDev({
+      openai: {
+        name: 'OpenAI',
+        models: {
+          'gpt-5': { reasoning: true, modalities: { input: ['text'], output: ['text'] } },
+          'text-embedding-3': { type: 'embedding', modalities: { input: ['text'], output: ['text'] } },
+          'whisper-1': { type: 'transcription', modalities: { input: ['audio'], output: ['text'] } },
+        },
+      },
+    });
+    const byId = (id: string) => p.models.find((m) => m.id === id);
+    expect(byId('gpt-5')?.type).toBeUndefined(); // absent = chat default
+    expect(byId('text-embedding-3')?.type).toBe('embedding');
+    expect(byId('whisper-1')?.type).toBe('transcription');
+  });
+
   it('translates catalog npm to a protocol id and leaves unknown packages alone', () => {
     const records = normalizeModelsDev({
       zen: {
@@ -210,7 +253,7 @@ describe('Catalog sources & repository', () => {
     expect(models[1].temperature).toBeUndefined();
   });
 
-  it('maps reasoning_options to supportedReasoningEfforts (effort intersect / budget full ladder / toggle)', () => {
+  it('maps reasoning_options to supportedReasoningEfforts (effort intersect / budget window / toggle / always-on)', () => {
     // effort: intersect with EFFORT_LADDER ('max' is declared on the anthropic wire and survives the intersection)
     expect(
       effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'effort', values: ['low', 'high', 'max'] }] } as CatalogModel, true)
@@ -218,24 +261,119 @@ describe('Catalog sources & repository', () => {
     expect(
       effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'effort', values: ['unknown-level'] }] } as CatalogModel, true)
     ).toEqual([]); // empty intersection → explicit "no level control" (never undefined)
+    // budget → the window maps onto the ladder (a budget IS a control on the
+    // native-budget wire). The ladder stays INSIDE the window: `min > 0` drops
+    // `none` (zero out of range) AND `minimal` (512 < 1024); `max` drops levels
+    // beyond the funded window. Nothing is invented — every rung is a budget the
+    // model accepts.
     expect(
       effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 1024 }] } as CatalogModel, true)
-    ).toEqual(EFFORT_LADDER); // continuous budget → full ladder
+    ).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens' }] } as CatalogModel, true)
+    ).toEqual(EFFORT_LADDER); // no min ⇒ zero legal
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 0, max: 24576 }] } as CatalogModel, true)
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high']); // xhigh 32768 > 24576 dropped
     expect(effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'toggle' }] } as CatalogModel, true)).toEqual([]);
-    // legacy data with no reasoning_options: fall back to the boolean-expanded ladder
+    // toggle + budget (Gemini 2.5 Flash / claude-haiku): off exists (toggle) AND
+    // the window is a real control — the ladder is served, `none` included.
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'toggle' }, { type: 'budget_tokens', min: 0, max: 24576 }] } as CatalogModel, true)
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high']);
+    // EMPTY options = models.dev's "always-on, no caller control" — NOT the
+    // legacy boolean expansion, or 971 catalog rows would advertise 7 levels.
+    expect(effortLadderFor({ id: 'm', reasoningOptions: [] } as CatalogModel, true)).toEqual([]);
+    // legacy data with NO options field at all: the boolean expands
     expect(effortLadderFor({ id: 'm' } as CatalogModel, true)).toEqual(EFFORT_LADDER);
     expect(effortLadderFor({ id: 'm' } as CatalogModel, false)).toBeUndefined();
+  });
+
+  it('restores the none rung from a declared toggle beside a table (claude-opus-5 shape)', () => {
+    // models.dev spells "off exists" as a `toggle` when the effort table omits
+    // `none`; the ladder must carry it so a client off reaches the wire.
+    expect(
+      effortLadderFor(
+        { id: 'm', reasoningOptions: [{ type: 'toggle' }, { type: 'effort', values: ['low', 'high', 'max'] }] } as CatalogModel,
+        true
+      )
+    ).toEqual(['none', 'low', 'high', 'max']);
+    // A table that ALREADY spells none is unchanged (no duplicate rung).
+    expect(
+      effortLadderFor(
+        { id: 'm', reasoningOptions: [{ type: 'toggle' }, { type: 'effort', values: ['none', 'low'] }] } as CatalogModel,
+        true
+      )
+    ).toEqual(['none', 'low']);
+  });
+
+  it('derives the always-think fact from table SHAPE, and reads budget.min ONLY for a budget-only row', () => {
+    // A budget-ONLY row's `min` is the window's lower bound: `min > 0` means a
+    // zero budget is out of range ⇒ the model always thinks (Gemini 2.5 Pro,
+    // Anthropic native shape). `min ≤ 0` ⇒ zero is legal ⇒ off exists.
+    expect(
+      catalogDisableable({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 128 }] } as CatalogModel)
+    ).toBe(false);
+    expect(
+      catalogDisableable({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 0 }] } as CatalogModel)
+    ).toBe(true);
+    // …but `min` beside an EFFORT TABLE is a relay's thinking-ON floor, not the
+    // off fact (162 rows: effort:[low..max] + budget_min:1024, all disableable).
+    expect(
+      catalogDisableable({
+        id: 'm',
+        reasoningOptions: [{ type: 'effort', values: ['low', 'medium', 'high'] }, { type: 'budget_tokens', min: 1024 }],
+      } as CatalogModel)
+    ).toBe(false); // table without none and no toggle ⇒ always-think, regardless of min
+    expect(
+      catalogDisableable({
+        id: 'm',
+        reasoningOptions: [{ type: 'toggle' }, { type: 'effort', values: ['low', 'high'] }, { type: 'budget_tokens', min: 1024 }],
+      } as CatalogModel)
+    ).toBe(true); // toggle beside the table ⇒ off
+    // The REAL always-think table shape (no toggle, no budget): OpenAI gpt-5.
+    expect(
+      catalogDisableable({ id: 'm', reasoningOptions: [{ type: 'effort', values: ['low', 'high'] }] } as CatalogModel)
+    ).toBe(false);
+    // toggle ⇒ off allowed; table carrying none ⇒ off allowed.
+    expect(catalogDisableable({ id: 'm', reasoningOptions: [{ type: 'toggle' }] } as CatalogModel)).toBe(true);
+    expect(
+      catalogDisableable({ id: 'm', reasoningOptions: [{ type: 'effort', values: ['none', 'high'] }] } as CatalogModel)
+    ).toBe(true);
+  });
+
+  it('maps a budget window onto the ladder; a budget-only row is not "no control"', () => {
+    // A budget IS a control (it becomes the native thinking budget on Gemini /
+    // Anthropic). The ladder stays INSIDE the window on both ends: `max` caps
+    // the top rung, `min` raises the bottom (a rung whose budget is below the
+    // vendor floor is one it rejects), and `min > 0` with no toggle forbids
+    // `none` entirely. Never an invented rung: each maps to a real budget.
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 0, max: 24576 }] } as CatalogModel, true)
+    ).toEqual(['none', 'minimal', 'low', 'medium', 'high']);
+    // min 1024 rejects `none` (zero out of range) AND `minimal` (512 < 1024).
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 1024 }] } as CatalogModel, true)
+    ).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    // Gemini 2.5 Pro: min 128 (minimal 512 ≥ 128, so it survives), max 32768.
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 128, max: 32768 }] } as CatalogModel, true)
+    ).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
+    // A tiny ceiling keeps a rung instead of an empty ladder.
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', max: 100 }] } as CatalogModel, true)
+    ).toEqual(['none']);
+    // `none` stays available when a toggle says off exists, even with min > 0.
+    expect(
+      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'toggle' }, { type: 'budget_tokens', min: 1024 }] } as CatalogModel, true)
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
   });
 
   it('withholds none from EVERY ladder branch when the def says the model always thinks (ADR-0035)', () => {
     const noNone = [...EFFORT_LADDER].filter((e) => e !== 'none');
     // Boolean-only expansion: the bare reasoning flag must not re-admit none.
     expect(effortLadderFor({ id: 'm', reasoningDisableable: false } as CatalogModel, true)).toEqual(noNone);
-    // budget_tokens expansion: same withholding.
-    expect(
-      effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'budget_tokens', min: 1024 }], reasoningDisableable: false } as CatalogModel, true)
-    ).toEqual(noNone);
-    // A stale table carrying none: stripped, the rest survives in order.
+    // A STALE table carrying none on a declared always-think model: stripped.
     expect(
       effortLadderFor({ id: 'm', reasoningOptions: [{ type: 'effort', values: ['none', 'low', 'high'] }], reasoningDisableable: false } as CatalogModel, true)
     ).toEqual(['low', 'high']);
@@ -273,6 +411,62 @@ describe('Catalog sources & repository', () => {
       reasoningOptions: [{ type: 'effort', values: ['none', 'low'] }],
     } as CatalogModel);
     expect(open.reasoning_options).toEqual([{ type: 'effort', values: ['none', 'low'] }]);
+    // A `toggle` carried beside the table asserts OFF is available — exactly
+    // what an always-think model denies — so it is dropped, and a table that
+    // empties under the none-strip becomes the honest empty declaration.
+    const toggled = modelsDevBlock({
+      id: 'm',
+      reasoning: true,
+      reasoningOptions: [{ type: 'toggle' }, { type: 'effort', values: ['none', 'low', 'high'] }],
+      reasoningDisableable: false,
+    } as CatalogModel);
+    expect(toggled.reasoning_options).toEqual([{ type: 'effort', values: ['low', 'high'] }]);
+    const emptied = modelsDevBlock({
+      id: 'm',
+      reasoning: true,
+      reasoningOptions: [{ type: 'toggle' }],
+      reasoningDisableable: false,
+    } as CatalogModel);
+    expect(emptied.reasoning_options).toEqual([]); // always-on, no toggle advertised
+  });
+
+  it('the PUBLISHED block derives the always-think fact from the declaration (parity with routing)', () => {
+    // A raw models.dev row carries no `reasoningDisableable`; routing derives
+    // "always-think" from the table shape. The published block must do the SAME
+    // or it advertises `none` on a model that 400s it (display≠routing).
+    const noNone = modelsDevBlock({
+      id: 'gpt-6-astra',
+      reasoning: true,
+      reasoningOptions: [{ type: 'effort', values: ['minimal', 'low', 'medium', 'high'] }],
+    } as CatalogModel);
+    // The table never had `none`, so nothing to strip — but the routing ladder
+    // (minimal..high) matches, and no `none` is invented by the block.
+    expect(noNone.reasoning_options).toEqual([{ type: 'effort', values: ['minimal', 'low', 'medium', 'high'] }]);
+    expect((noNone.reasoning_options as { values: string[] }[])[0].values).not.toContain('none');
+    // A toggle beside a no-none table on an ALWAYS-THINK row: the derived fact
+    // drops the toggle (which asserts off) even though the row never set the
+    // field. This is the exact drift the derived read closes.
+    const derived = modelsDevBlock({
+      id: 'm',
+      reasoning: true,
+      reasoningOptions: [{ type: 'effort', values: ['low', 'high'] }], // no toggle, no none
+    } as CatalogModel);
+    expect(derived.reasoning_options).toEqual([{ type: 'effort', values: ['low', 'high'] }]);
+    // A table carrying `none` PLUS a budget: the budget does NOT cancel the
+    // always-think derivation (only a toggle or a budget at the `effort` level
+    // would; here a table without a toggle and with a budget is NOT always-think
+    // — so this row is actually off-ALLOWED because it spells `none` explicitly).
+    // Verified: a derivation that returns `true` from the table's `none` keeps
+    // the row verbatim.
+    const relay = modelsDevBlock({
+      id: 'm',
+      reasoning: true,
+      reasoningOptions: [{ type: 'effort', values: ['none', 'low', 'medium', 'high'] }, { type: 'budget_tokens', min: 1024 }],
+    } as CatalogModel);
+    expect(relay.reasoning_options).toEqual([
+      { type: 'effort', values: ['none', 'low', 'medium', 'high'] },
+      { type: 'budget_tokens', min: 1024 },
+    ]);
   });
 
   it('preserves explicit temperature:false through fill-missing merge (first non-blank wins)', () => {
@@ -368,7 +562,11 @@ describe('Catalog sources & repository', () => {
     expect(store?.providers[0].id).toBe('anthropic');
     expect(store?.providers[0].models[0].cost?.input).toBe(1);
 
-    // corrupt file → treated as absent (rebuild path kicks in)
+    // A version other than 6 is discarded (rebuild path kicks in).
+    fs.writeFileSync(process.env.OCR_CATALOG_PATH!, JSON.stringify({ version: 5, sig: 'x', builtAt: Date.now(), providers: [] }), 'utf8');
+    expect(readOcrStore()).toBeNull();
+
+    // corrupt file → treated as absent
     fs.writeFileSync(process.env.OCR_CATALOG_PATH!, '{broken', 'utf8');
     expect(readOcrStore()).toBeNull();
   });

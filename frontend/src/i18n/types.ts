@@ -87,10 +87,13 @@ export interface TranslationDict {
     /** PROXY glyph: through the outbound proxy (the redacted endpoint is
      *  appended on its own tip line by the component). */
     proxy: string;
-    /** DIRECT glyph: straight out of this machine, no outbound proxy. */
+    /** DIRECT glyph: the model-scoped allowlist did not select the proxy for
+     *  this model. NOT a claim about the machine's own address — the runtime's
+     *  `fetch` still honours HTTP_PROXY/HTTPS_PROXY from the environment. */
     direct: string;
-    /** Unobserved egress — legacy row, or a transport (plugin executor) that
-     *  never reports its dial base. Never worded as "direct". */
+    /** Unobserved egress — legacy row, or a transport that owns its own socket
+     *  (e.g. a plugin's spawned vendor daemon) and reports no leg. Never
+     *  worded as "direct". */
     unknown: string;
   };
   pagination: {
@@ -136,7 +139,6 @@ export interface TranslationDict {
     temperatureLabel: string;
     effortLabel: string;
     effortPlaceholder: string;
-    effortNone: string;
     promptPresetLabel: string;
     promptPresetManage: string;
     promptPresetSave: string;
@@ -335,6 +337,8 @@ export interface TranslationDict {
     captures: string;
     settings: string;
     pluginsManage: string;
+    pluginsMarket: string;
+    pluginsUpdates: string;
     environments: string;
     yaml: string;
     auto: string;
@@ -345,7 +349,7 @@ export interface TranslationDict {
     /** Nav label: the built-in Clash panel under Proxy Management. */
     proxyMihomo: string;
     /** Nav label: the machine-wide OS proxy page (one slot; the target is the
-     *  inbound forward proxy or the Clash egress). */
+     *  inbound ingress proxy or the Clash egress). */
     systemProxy: string;
     /** Nav label: the inbound proxy's traffic log page (the observation half
      *  of the inbound capability; the settings page owns the rules). Kept to
@@ -393,7 +397,7 @@ export interface TranslationDict {
     /** Sidebar footer toast after the gateway base URL is copied. */
     footerUrlCopied: string;
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
-     *  chip's aria-label), prober-off notice, and empty-directory line. */
+     *  chip's aria-label), sync-off notice, and empty-directory line. */
     quotaPeekTitle: string;
     quotaPeekOff: string;
     quotaPeekNoPairs: string;
@@ -544,12 +548,15 @@ export interface TranslationDict {
     selPriority: string;
     selWeighted: string;
     selRoundRobin: string;
-    selectionHint: string;
     defaultsHint: string;
     membersTitle: string;
     membersHint: string;
     addMemberPlaceholder: string;
-    addMemberBtn: string;
+    quickAdd: string;
+    quickPreview: string;
+    quickNoMatch: string;
+    quickExists: string;
+    quickConfirm: string;
     effortMapBtn: string;
     effortMapEditTitle: string;
     effortPassthrough: string;
@@ -562,7 +569,6 @@ export interface TranslationDict {
     clearMembersHint: string;
     clearMembersConfirmTitle: string;
     clearMembersConfirmDesc: string;
-    moveTop: string;
     dragSort: string;
     membersEmpty: string;
     saveCheckTitle: string;
@@ -571,13 +577,13 @@ export interface TranslationDict {
     saveCheckContinue: string;
     saveCheckBack: string;
     membersCount: string;
-    filterPlaceholder: string;
     memberWeightHint: string;
     pickModelBtn: string;
     pickEmptyHint: string;
     comboBadge: string;
     comboMemberCount: string;
     saveCheckDeadCombo: string;
+    saveCheckWindowBelowRung: string;
   };
   op: {
     title: string;
@@ -588,6 +594,9 @@ export interface TranslationDict {
     badgeOauth: string;
     modelsCount: string;
     updateKey: string;
+    /** The action that switches a credential's auth method (key ↔ web login). */
+    /** Tooltip for the method switch: what moving between doors changes. */
+    switchMethodTip: string;
     saveKey: string;
     updateKeyPrompt: string;
     keyUpdated: string;
@@ -629,6 +638,15 @@ export interface TranslationDict {
     webLoginSubmitBtn: string;
     connectOk: string;
     connectLocalOk: string;
+    /** The retry action on a failed connect attempt (plugin connect card). */
+    retryConnect: string;
+    connectLocalNoLogin: string;
+    connectLocalNoLoginInDialog: string;
+    connectLocalRefused: string;
+    switchToWebLogin: string;
+    loginReady: string;
+    connectModelsFilled: string;
+    connectModelsFailed: string;
     testBtn: string;
     testing: string;
     /** {n} slot receives a fmtLatency duration label ("3.5s"), not raw ms. */
@@ -659,6 +677,8 @@ export interface TranslationDict {
     probeHintUpstream: string;
     probeHintBusiness: string;
     probeHintNotFound: string;
+    /** The provider axle REFUSED because the proxy was demanded and absent. */
+    probeHintEgressRefused: string;
     /** {n} slot receives a fmtLatency duration label ("30s"), not raw ms. */
     probeTimeout: string;
     probeUnreachable: string;
@@ -766,6 +786,7 @@ export interface TranslationDict {
     pmVariants: string;
     pmUnset: string;
     pmEffortNone: string;
+    pmEffortMinimal: string;
     pmEffortLow: string;
     pmEffortMedium: string;
     pmEffortHigh: string;
@@ -896,7 +917,6 @@ export interface TranslationDict {
     reasonStoreUnreadable: string;
     reasonWriteFailed: string;
     /** Per-credential drill-down (KeysPage provider cards). */
-    credentialSoleServingTip: string;
     /** Chain head = opencode's own key + failover priority head, not the only serving row. */
     credentialDefaultTip: string;
     /** Tip for the pin-to-top affordance (credential reorder). */
@@ -916,6 +936,10 @@ export interface TranslationDict {
     credentialDisableTip: string;
     credentialEnable: string;
     credentialEnableTip: string;
+    /** The `ocr:machine` row: this machine's own CLI login, not a real secret. */
+    credentialMachineLogin: string;
+    credentialMachineLoginFixedName: string;
+    credentialMachineLoginQuotaTip: string;
     credentialDisabledOk: string;
     credentialEnabled: string;
     /** Per-provider credential maintenance (enlarged table dialog on KeysPage). */
@@ -953,6 +977,7 @@ export interface TranslationDict {
     quotaResets: string;
     quotaNoData: string;
     quotaBadgeDeclared: string;
+    /** Tooltip lines: staleness cause, and the covered-but-not-yet-synced state. */
     quotaStaleSince: string;
     quotaUnverified: string;
     quotaVerified: string;
@@ -1050,6 +1075,21 @@ hiddenBadge: string;
     badgeAudio: string;
     badgeVideo: string;
     badgeTemperature: string;
+    /** Kind filter label ("All Kinds"). */
+    filterAllTypes: string;
+    /** Tooltip explaining that a non-chat kind never joins the text pool. */
+    typeHint: string;
+    type_chat: string;
+    type_image: string;
+    type_video: string;
+    type_embedding: string;
+    type_reranking: string;
+    type_decision: string;
+    type_transcription: string;
+    type_speech: string;
+    type_realtime: string;
+    type_extraction: string;
+    type_audio: string;
     srcOpencode: string;
     srcModelsDev: string;
     srcOpenrouter: string;
@@ -1372,6 +1412,52 @@ hiddenBadge: string;
     /** View-mode toggle for the request-detail list — each string names the
      *  shape a click switches TO (tree bands vs one flat grid). */
     viewTree: string;
+    /** Message-level view (ADR-0039): the transcript, not the request list. */
+    messagesTitle: string;
+    messagesBranched: string;
+    msgViewList: string;
+    msgViewTree: string;
+    openMessages: string;
+    messagesDialogTitle: string;
+    messagesNoTranscript: string;
+    messagesNoTranscriptHint: string;
+    messagesLoadFailed: string;
+    messagesOpenSnapshotSettings: string;
+    msgUser: string;
+    msgAssistant: string;
+    msgToolCall: string;
+    msgToolResult: string;
+    msgThinking: string;
+    msgSystem: string;
+    msgImage: string;
+    msgOther: string;
+    msgInterruptedCount: string;
+    msgRevertedCount: string;
+    handoffTitle: string;
+    handoffDirPlaceholder: string;
+    handoffHint: string;
+    handoffRunFork: string;
+    handoffRunCompact: string;
+    handoffRunTrim: string;
+    handoffModeMenuTip: string;
+    handoffRunning: string;
+    handoffDone: string;
+    handoffLocation: string;
+    handoffSkippedMedia: string;
+    handoffBlockedIncomplete: string;
+    handoffPickProjectFirst: string;
+    handoffExport: string;
+    handoffExportHint: string;
+    handoffExported: string;
+    handoffModeForkHint: string;
+    handoffModeCompactHint: string;
+    handoffModeTrimHint: string;
+    handoffModelPlaceholder: string;
+    handoffModelPanelHintMigrate: string;
+    handoffModelPanelHintExport: string;
+    handoffTrimmed: string;
+    handoffSummarized: string;
+    handoffSummarizing: string;
     viewFlat: string;
     detailTitle: string;
     viewDetail: string;
@@ -1434,6 +1520,8 @@ hiddenBadge: string;
     tierNameUltra: string;
     entryModeCombo: string;
     entryModeComboHint: string;
+    /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
+    tierAll: string;
     thSwitches: string;
     thTurns: string;
     /** Tooltip: turns = distinct user prompts; tool-loop requests excluded */
@@ -1454,6 +1542,10 @@ hiddenBadge: string;
     switchPrefixLegend: string;
     filterPlaceholder: string;
     apiKeyAll: string;
+    /** Client-family selector: the "all clients" entry. */
+    clientAll: string;
+    /** Client-family selector: the fallback family for unrecognized User-Agents. */
+    clientOther: string;
     hideInternal: string;
     hideInternalTip: string;
     /** Toggle: hide sessions that carry a single request (client helper calls). */
@@ -1666,20 +1758,29 @@ hiddenBadge: string;
     pageSubtitle: string;
     disabledBanner: string;
     refreshNow: string;
-    /** Tooltip/aria of the per-card refresh: probe THIS pair only. */
+    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+     *
+     *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
+     *  console's health-check vocabulary (breaker half-open probes, model test,
+     *  node latency), and the backend mechanism name `QuotaProber` stays
+     *  internal — the UI must not spend the same word on two different things. */
     refreshPair: string;
-    /** Toast after a manual refresh finished: `{n}` pairs probed inside the
+    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
      *  request, the re-read snapshot already carries their fresh numbers. */
     refreshDone: string;
-    /** Toast when the request budget ran out: `{n}` probed now, `{pending}`
+    /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
     refreshPartial: string;
     /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
     refreshRateLimited: string;
     /** Toast when another cycle (tick or a second refresh) held the slot past
-     *  the request budget — nothing was probed this time. */
+     *  the request budget — nothing was synced this time. */
     refreshBusy: string;
-    /** Toast when the refresh call itself failed (prober disabled, network). */
+    /** Toast when this scope was already refreshed inside the cooldown window:
+     *  nothing was synced and the snapshot is shown instead. `sec` = seconds
+     *  until the scope may sync again. */
+    refreshCooldown: string;
+    /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: string;
     searchPlaceholder: string;
     pairsEmpty: string;
@@ -1696,6 +1797,8 @@ hiddenBadge: string;
     sumPairs: string;
     sumLow: string;
     sumNextReset: string;
+    /** Badge words. `probed` is the backend badge STATE name; the wording is
+     *  "synced" (see `refreshPair`). */
     stateProbed: string;
     stateDeclared: string;
     stateUnverified: string;
@@ -1705,7 +1808,7 @@ hiddenBadge: string;
     stateFailed: string;
     /** A covered pair with no numbers and no failure record. */
     neverProbed: string;
-    /** Probe-failure reason words (closed backend vocabulary). */
+    /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: string;
     failStatus: string;
     failShape: string;
@@ -1725,7 +1828,7 @@ hiddenBadge: string;
     verdictUnreadable: string;
     /** Prefix for the upstream's own sentence, quoted verbatim as evidence. */
     upstreamSaid: string;
-    /** Qualifies meters that are the last good read while the probe fails. */
+    /** Qualifies meters that are the last good read while the sync fails. */
     staleNumbers: string;
     /** Window value: absolute used/total plus the remaining percent, labeled. */
     windowUsedOf: string;
@@ -1796,6 +1899,7 @@ hiddenBadge: string;
     glossTierPro: string;
     glossTierUltra: string;
     glossEffortNone: string;
+    glossEffortMinimal: string;
     glossEffortLow: string;
     glossEffortMedium: string;
     glossEffortHigh: string;
@@ -2002,6 +2106,38 @@ hiddenBadge: string;
     created: string;
     deleted: string;
     switchSuccess: string;
+  };
+  worktrees: {
+    manage: string;
+    title: string;
+    subtitle: string;
+    main: string;
+    selectPlaceholder: string;
+    noGit: string;
+    noLinked: string;
+    create: string;
+    existingBranch: string;
+    newBranch: string;
+    branch: string;
+    current: string;
+    baseBranch: string;
+    branchName: string;
+    branchPlaceholder: string;
+    branchNamePlaceholder: string;
+    path: string;
+    pathHelp: string;
+    created: string;
+    remove: string;
+    removeConfirm: string;
+    forceRemoveConfirm: string;
+    removed: string;
+    lock: string;
+    unlock: string;
+    locked: string;
+    prunable: string;
+    detached: string;
+    prune: string;
+    pruned: string;
   };
   harness: {
     subtitle: string;
@@ -2449,20 +2585,20 @@ hiddenBadge: string;
     gatewayModelList: string;
     gatewayDefaultModel: string;
     gatewayForceModel: string;
-    aliasRowClientId: string;
-    aliasRowTarget: string;
-    aliasRowLevel: string;
-    aliasRowLabel: string;
-    aliasRowRemove: string;
-    aliasAddByPattern: string;
-    aliasPatternPlaceholder: string;
-    aliasPatternHint: string;
-    aliasCatalogEmpty: string;
-    aliasPatternNoMatch: string;
-    aliasPatternNeedsTarget: string;
+    mappingRowClientId: string;
+    mappingRowTarget: string;
+    mappingRowLevel: string;
+    mappingRowLabel: string;
+    mappingRowRemove: string;
+    mappingAddByPattern: string;
+    mappingPatternPlaceholder: string;
+    mappingPatternHint: string;
+    mappingCatalogEmpty: string;
+    mappingPatternNoMatch: string;
+    mappingPatternNeedsTarget: string;
     gatewaySchemaUnavailable: string;
-    aliasAdd: string;
-    aliasEmpty: string;
+    mappingAdd: string;
+    mappingEmpty: string;
     gatewayCatalogPrefix: string;
     gatewaySaveDropped: string;
     gatewayAutoSaveHint: string;
@@ -2551,7 +2687,7 @@ hiddenBadge: string;
     smartScopeEmpty: string;
     /** Hook-tab roster filter placeholder */
     filterPh: string;
-    /** Proxy-tab prerequisite banners (inbound forward proxy off / not running) */
+    /** Proxy-tab prerequisite banners (inbound ingress proxy off / not running) */
     fpPrereqOff: string;
     fpPrereqDown: string;
     /** Agent inventory fetch in flight (opencode). */
@@ -2616,6 +2752,7 @@ hiddenBadge: string;
     savedNotice: string;
     navNet: string;
     navCapture: string;
+    navSnapshots: string;
     navResponses: string;
     navWebAuth: string;
     navMenu: string;
@@ -2648,6 +2785,13 @@ hiddenBadge: string;
     capRedactSecrets: string;
     capPrivacyHint: string;
     capHotHint: string;
+    snapTitle: string;
+    snapEnable: string;
+    snapRetention: string;
+    snapMaxTotal: string;
+    snapMaxTurn: string;
+    snapPrivacyHint: string;
+    snapHotHint: string;
     respTitle: string;
     respPersistEnable: string;
     respPersistHint: string;
@@ -2756,7 +2900,7 @@ hiddenBadge: string;
     /** Status detail: the master switch is off, so the rules do nothing. */
     disabledHint: string;
     /** Scope boundary: these rules are the ONLY thing that proxies an upstream
-     *  call; the inbound forward-proxy rule table is host-scoped and never
+     *  call; the inbound ingress-proxy rule table is host-scoped and never
      *  applies to gateway-originated traffic. */
     scopeHint: string;
     /** Allowlist reminder: an exclude-only config proxies nothing. */
@@ -2769,9 +2913,9 @@ hiddenBadge: string;
     /** Apply button, `{n}` = number of ticked patterns (disabled at 0). */
     quickAddApply: string;
   };
-  /** The inbound forward-proxy ACCESS page (ProxyAccessPage): CA trust, the
+  /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the
    *  setup wizard and the OS-proxy controls. Rule-table keys live under
-   *  `forwardProxy`. */
+   *  `ingressProxy`. */
   proxy: {
     title: string;
     saveBtn: string;
@@ -2796,7 +2940,6 @@ hiddenBadge: string;
     mihomoAutoStart: string;
     mihomoAutoStartHint: string;
     tabGeneral: string;
-    tabSettings: string;
     tabMihomo: string;
     reinstall: string;
     alreadyRunning: string;
@@ -2814,7 +2957,6 @@ hiddenBadge: string;
     notInstalled: string;
     running: string;
     stopped: string;
-    version: string;
     pid: string;
     mixedPort: string;
     controllerPort: string;
@@ -3125,7 +3267,7 @@ hiddenBadge: string;
     notRunning: string;
     direct: string;
   };
-  forwardProxy: {
+  ingressProxy: {
     secListener: string;
     secLog: string;
     title: string;
@@ -3133,10 +3275,8 @@ hiddenBadge: string;
     savedNotice: string;
     savedHotNotice: string;
     enable: string;
-    requireCredential: string;
     stateOn: string;
     stateOff: string;
-    requireCredentialHint: string;
     hint: string;
     port: string;
     ruleTable: string;
@@ -3161,6 +3301,7 @@ hiddenBadge: string;
     ruleMoveDown: string;
     ruleDormant: string;
     ruleProxyOff: string;
+    ruleClaimProxyOff: string;
     ruleUpstreamInsecure: string;
     ruleNoCatchAll: string;
     ruleCatchAllIntercepts: string;
@@ -3200,6 +3341,43 @@ hiddenBadge: string;
     caCardFingerprint: string;
     caCardValidUntil: string;
     caCardCopied: string;
+    /** Installed-root DETECTION (read-only, on demand — never monitoring). */
+    caInvDetect: string;
+    caInvHint: string;
+    caInvSummary: string;
+    caInvError: string;
+    caInvUnknown: string;
+    caInvOrphanWarn: string;
+    caInvActiveMissing: string;
+    caInvCheckedAt: string;
+    caInvTruncated: string;
+    caInvEmpty: string;
+    caInvCopied: string;
+    caInvActiveLocked: string;
+    caInvRowActive: string;
+    caInvRowOrphan: string;
+    caInvColState: string;
+    caInvColCert: string;
+    caInvColStore: string;
+    caInvColSha1: string;
+    caInvColAction: string;
+    caInvStoreWinUser: string;
+    caInvStoreWinMachine: string;
+    caInvStoreMacLogin: string;
+    caInvStoreMacSystem: string;
+    caInvStoreMacRoots: string;
+    caInvStoreLinuxAnchor: string;
+    caInvStoreLinuxBundle: string;
+    caInvStoreLinuxNss: string;
+    caInvHintElevation: string;
+    caInvHintSourceAnchor: string;
+    caInvHintNssNickname: string;
+    caInvHintNoIdentity: string;
+    caInvHintUnsupported: string;
+    caInvFailToolMissing: string;
+    caInvFailNotReadable: string;
+    caInvFailUnparsed: string;
+    caInvFailTooLarge: string;
     caTrustHint: string;
     caTrustTrusted: string;
     caTrustNotTrusted: string;
@@ -3240,7 +3418,6 @@ hiddenBadge: string;
     helpStep3Code: string;
     helpStep4: string;
     helpStep4Code: string;
-    helpStep3Auth: string;
     helpNotes: string;
     step2Title: string;
     step3Title: string;
@@ -3264,6 +3441,9 @@ hiddenBadge: string;
     clearPersistHint: string;
     clearPersistNote: string;
     clearPersistScope: string;
+    deleting: string;
+    deleteProgress: string;
+    deleteBusy: string;
     histFilterHint: string;
     modeLive: string;
     modeHistory: string;
@@ -3318,7 +3498,7 @@ hiddenBadge: string;
     sysStateStale: string;
     sysStateUnsupported: string;
     sysStaleHint: string;
-    /** Config-tab warning when the forward proxy is off but the OS proxy still
+    /** Config-tab warning when the ingress proxy is off but the OS proxy still
      *  points at OCR (or a snapshot is pending): badge / hint / direct restore. */
     sysRestoreBarTitle: string;
     sysRestoreBarHint: string;
@@ -3412,9 +3592,23 @@ hiddenBadge: string;
     selWeighted: string;
     selRoundRobin: string;
     members: string;
-    addMember: string;
+    /** Placeholder for the always-present blank add-row at the list bottom. */
+    addRowPlaceholder: string;
+    memberCount: string;
+    /** Add-row toggle that swaps the model picker for the wildcard input. */
+    quickAdd: string;
     patternPlaceholder: string;
+    /** Commit-button label while the wildcard box has no usable hit yet. */
     patternAdd: string;
+    /** Tooltip of the quick-add toggle: preview first, existing members skipped. */
+    patternHint: string;
+    /** Caption for the preview chips that are already in the chain. */
+    patternSkipped: string;
+    /** Wildcard hit, but nothing left to add. */
+    patternAllPresent: string;
+    /** Live hit-list line before the operator confirms the bulk append. */
+    patternPreview: string;
+    patternConfirm: string;
     patternAdded: string;
     patternNoMatch: string;
     noteLabel: string;
@@ -3451,6 +3645,13 @@ hiddenBadge: string;
     testFailed: string;
     testInactive: string;
   };
+  /** The plugin family's tab strip: one nav entry, three views of one subject. */
+  pluginFamily: {
+    label: string;
+    installed: string;
+    market: string;
+    updates: string;
+  };
   pluginPage: {
     title: string;
     desc: string;
@@ -3462,12 +3663,16 @@ hiddenBadge: string;
     install: string;
     installing: string;
     installOk: string;
+    /** An upload stored on disk but refused at load (ADR-0036 parking). */
+    installParked: string;
     installFail: string;
     download: string;
     downloadFail: string;
     downloadOk: string;
     uninstall: string;
     uninstallConfirm: string;
+    /** Uninstall also removes the provider defs the package registered. */
+    uninstallPurgeConfig: string;
     uninstallConfirmDetail: string;
     uninstallOk: string;
     uninstallFail: string;
@@ -3509,8 +3714,16 @@ hiddenBadge: string;
     configInvalid: string;
     configWarnings: string;
     configEmpty: string;
+    /** The core-injected outbound-leg switch (ADR-0018 Revision 5) on a
+     *  client-gateway: its host-leg sentence and the three state labels. */
     egressTitle: string;
     egressDesc: string;
+    /** The same switch on a MODEL-SERVICE package, where the traffic is the
+     *  wire's own dials rather than claimed hosts (ADR-0022 amendment). A
+     *  separate pair because "every host this plugin claims" would be a false
+     *  sentence on a package that claims no host. */
+    egressWireTitle: string;
+    egressWireDesc: string;
     egressInherit: string;
     egressProxy: string;
     egressDirect: string;
@@ -3518,6 +3731,207 @@ hiddenBadge: string;
     configModeQuick: string;
     configModeAdvanced: string;
     configExpand: string;
+  };
+  /** The registry-driven marketplace (ADR-0037): one card per GitHub repository
+   *  the operator's `plugins/registry.json` names. */
+  pluginMarket: {
+    title: string;
+    desc: string;
+    refresh: string;
+    refreshHint: string;
+    loadFail: string;
+    backToInstalled: string;
+    /** Entry point for a plugin AUTHOR: the guide that explains how to write a
+     *  plugin and get the repository listed (a GitHub URL — a packaged install
+     *  has no local `docs/`). */
+    authorGuide: string;
+    authorGuideHint: string;
+    authorGuideLead: string;
+    empty: string;
+    noMatch: string;
+    count: string;
+    /** The same label for EXACTLY one. English and the Romance/Germanic locales
+     *  inflect, so `{n} plugins` renders as "1 plugins" — this key exists to say
+     *  "1 plugin" without a pluralization library. Rendered with NO arguments. */
+    countOne: string;
+    searchPlaceholder: string;
+    filterInstalled: string;
+    /** Only the plugins a SOURCE scan found — the official registry's rows are
+     *  excluded. `{n}` is how many the current market has. */
+    filterScanned: string;
+    /** Tooltip: what "third-party" means, since the label is now a category. */
+    filterScannedHint: string;
+    install: string;
+    update: string;
+    installed: string;
+    updateBadge: string;
+    installedDetail: string;
+    incompatible: string;
+    incompatibleHint: string;
+    unreadable: string;
+    noDescription: string;
+    /** Same plugin `id` claimed by more than one repository — the id is the
+     *  install identity, so neither card is installable until one is removed. */
+    conflictBadge: string;
+    conflictHint: string;
+    noPackage: string;
+    source: string;
+    fromRelease: string;
+    fromRepo: string;
+    stars: string;
+    /** Where the registry was read from — `{origin}` is one of the three
+     *  `registryOrigin` labels, `{file}` the absolute path. */
+    registryFrom: string;
+    registryOrigin: {
+      env: string;
+      home: string;
+      repo: string;
+    };
+    /** The OFFICIAL registry pull (ADR-0037 §12): the read-only URL, the switch
+     *  and the last attempt's verdict. A failed pull keeps the local file
+     *  serving, so the failure is reported beside this field and never as a
+     *  market problem. */
+    registryUrlTitle: string;
+    registryUrlDesc: string;
+    registrySyncOn: string;
+    registrySyncOnHint: string;
+    registrySyncOff: string;
+    registrySyncOffHint: string;
+    /** The collapsed panel's toggle (it is closed by default). */
+    registryPanelExpand: string;
+    registryPanelCollapse: string;
+    registrySynced: string;
+    registrySyncedAt: string;
+    registrySyncFailed: string;
+    registrySaveFail: string;
+    stale: string;
+    fetchedAt: string;
+    /** The market's leg switch: read GitHub directly or through the outbound proxy. */
+    egressDirect: string;
+    egressDirectHint: string;
+    egressProxy: string;
+    egressProxyHint: string;
+    egressSaved: string;
+    egressSaveFail: string;
+    /** How the registry entry is installed: the published zip, or a source build. */
+    method: {
+      release: string;
+      code: string;
+    };
+    methodHint: {
+      release: string;
+      code: string;
+    };
+    /** `code` rows: where the build reads from, and whether it can run here. */
+    buildFromSource: string;
+    buildToolsReady: string;
+    buildToolsMissing: string;
+    buildToolsMissingShort: string;
+    /** `code` rows: the version picker (latest = the branch, older = a tag). */
+    versionLatest: string;
+    versionTag: string;
+    problem: {
+      /** The copy-paste registry shape shown when none is found. */
+      sample: string;
+      /** A broken OFFICIAL registry beside cards a source scan still produced. */
+      sourceOnly: string;
+      'no-registry': { title: string; desc: string };
+      'malformed-registry': { title: string; desc: string };
+      'empty-registry': { title: string; desc: string };
+      /** `egress: 'proxy'` with no usable endpoint — refused, never direct. */
+      'egress-unavailable': { title: string; desc: string };
+    };
+    sourceButton: string;
+    sourceSync: string;
+    official: string;
+    fromSourceHint: string;
+    fromSource: string;
+    officialHint: string;
+    /** Why re-scanning costs an API call per repository, and that it REPLACES
+     *  the previous index. Used as the sync button's tooltip. */
+    sourceSyncHint: string;
+    /** Sync button in-progress label and the result/failure toasts. */
+    sourceSyncing: string;
+    sourceSynced: string;
+    sourceSyncFail: string;
+    /** Visible but not a plugin — answers "I authorised a lot, why so few?". */
+    sourceSyncNotPlugins: string;
+    sourceSyncSummary: string;
+    sourceSyncNotBuilt: string;
+    sourceSyncAt: string;
+    sourceEdit: string;
+    sourceEditOk: string;
+    sourceEditFail: string;
+    sourceAddTitle: string;
+    sourceEditTitle: string;
+    sourceFormHint: string;
+    sourceTargetRenameHint: string;
+    sourceRemoveConfirm: string;
+    sourceRemoveConfirmDetail: string;
+    sourceTokenKeep: string;
+    sourceTokenReplace: string;
+    sourceTokenClear: string;
+    sourceScanOk: string;
+    sourceScanNotPlugins: string;
+    /** Visible in the listing but not READABLE (`403`) — a permission answer. */
+    sourceScanForbidden: string;
+    sourceScanNever: string;
+    sourceListEmpty: string;
+    /** Drawer form state. */
+    sourceSaving: string;
+    sourceTitle: string;
+    sourceSubtitle: string;
+    sourceDesc: string;
+    sourceListTitle: string;
+    sourceListDesc: string;
+    sourceTarget: string;
+    sourceTargetPlaceholder: string;
+    sourceTargetHint: string;
+    sourceLabel: string;
+    sourceLabelPlaceholder: string;
+    sourceAdd: string;
+    sourceAdded: string;
+    sourceAddFail: string;
+    sourceRemove: string;
+    sourceRemoved: string;
+    sourceRemoveFail: string;
+    sourceTargetRequired: string;
+    sourceToken: string;
+    sourceTokenPlaceholder: string;
+    sourceTokenHint: string;
+    sourcePublic: string;
+    sourcePublicHint: string;
+    sourceAuth: string;
+    sourceAuthHint: string;
+    sourceHintOn: string;
+    sourceHintOff: string;
+  };
+  /** The version monitor (ADR-0037 §7): installed plugins vs. their repositories. */
+  pluginUpdates: {
+    title: string;
+    desc: string;
+    check: string;
+    checking: string;
+    loadFail: string;
+    upgrade: string;
+    upgradeAll: string;
+    upgradingAll: string;
+    nothingToUpgrade: string;
+    noUpdates: string;
+    noneCurrent: string;
+    sectionAvailable: string;
+    sectionCurrent: string;
+    sectionUnmonitored: string;
+    unmonitoredDesc: string;
+    colInstalled: string;
+    colAvailable: string;
+    colSource: string;
+    upgradedOne: string;
+    upgradedAll: string;
+    upgradedSome: string;
+    upgradeFail: string;
+    checkedAt: string;
+    toMarket: string;
   };
   downloads: {
     title: string;
@@ -3727,6 +4141,10 @@ hiddenBadge: string;
     modeCost: string;
     modeQuality: string;
     modeHint: string;
+    costEscalationLabel: string;
+    costEscalationFallback: string;
+    costEscalationNever: string;
+    costEscalationHint: string;
     layer2Title: string;
     layer2Enable: string;
     l2ModelLabel: string;
@@ -4059,7 +4477,6 @@ hiddenBadge: string;
     disconnect: string;
     connected: string;
     disconnected: string;
-    serverInfo: string;
     instructions: string;
     estTokens: string;
     tabTools: string;
@@ -4084,7 +4501,6 @@ hiddenBadge: string;
     getPrompt: string;
     templateUriHint: string;
     result: string;
-    rawResult: string;
     statusOk: string;
     statusToolError: string;
     durationMs: string;

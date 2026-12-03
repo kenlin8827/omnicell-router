@@ -5,12 +5,17 @@ import { redactUpstreamBody } from '../../observability/upstream-body-redaction.
 import type { CatalogModel } from './types.js';
 import { wireFor } from '../../providers/wire.js';
 import { isPluginWire } from '../../providers/plugin-wires.js';
+import { isMachineLoginValue } from '../credentials/types.js';
 
 /**
  * Model pull engine for provider definitions (providers.json).
  *
- * Two paths, chosen automatically by console routes AND the periodic
+ * Three paths, chosen automatically by console routes AND the periodic
  * auto-pull scheduler (catalog.autoPullModels + catalog.autoPullPatterns):
+ *  - plugin:   plugin-owned model-service wire → the plugin's own pullModels()
+ *              (no /models route exists on that transport class — qoder's
+ *              exchange host answers 404; its catalog lives on the signed
+ *              /algo gateway, which only the plugin can fetch)
  *  - live:     provider has baseURL + credential → pull its own /v1/models
  *  - catalog:  otherwise → static merged catalog (builtin → extensions)
  *  - merged:   BUILTIN providers (first-party catalog coverage) with a live
@@ -56,7 +61,12 @@ export async function pullLiveModels(id: string, opts: { pattern?: string; ids?:
   const { getCredentialStore } = await import('../credentials/index.js');
   const store = await getCredentialStore();
   const inlineKey = expandEnvTemplate(def?.options?.apiKey);
-  const key = inlineKey || store.resolveKey(id)?.key;
+  // The machine-login marker (`ocr:machine`) is not a secret: sending it as a
+  // Bearer token would guarantee a 401 on a provider whose real door is the CLI
+  // login it stands for. Treat it as "no key" so the caller takes the door that
+  // owns the login instead of the /models route that cannot use one.
+  const stored = store.resolveKey(id)?.key;
+  const key = inlineKey || (isMachineLoginValue(stored) ? undefined : stored);
   if (!key) {
     return {
       httpStatus: 400,
@@ -188,9 +198,13 @@ export async function pullCatalogModels(id: string, opts: { pattern?: string; id
 
 export interface AutoPullEntry {
   providerId: string;
-  mode: 'live' | 'catalog' | 'merged' | 'skipped';
+  mode: 'live' | 'catalog' | 'merged' | 'plugin' | 'skipped';
   pulled: number;
   skipped?: number;
+  /** Already-defined models whose stale `disabled` flag was cleared by this
+   *  sweep (plugin pulls only) — the defs file changed without any new model,
+   *  so the routing pool still needs a resync. */
+  cleared?: number;
   error?: string;
 }
 
@@ -283,7 +297,7 @@ export async function autoPullProviderModels(): Promise<AutoPullEntry[]> {
   // Phase 1 — concurrent FETCH (network only, no writes): resolve each
   // provider's candidate model list from its own /v1/models or the catalog.
   const jobs = await Promise.all(
-    listConfigProviders().map(async (v): Promise<{ id: string; mode: AutoPullEntry['mode']; models: CatalogModel[]; error?: string }> => {
+    listConfigProviders().map(async (v): Promise<{ id: string; mode: AutoPullEntry['mode']; models: CatalogModel[]; error?: string; pluginWire?: string; pattern?: string; apiKey?: string }> => {
       // Opt-in gate: an undeclared provider is never swept — no fetch, no
       // catalog lookup, no writes. This is what keeps an aggregator gateway's
       // full upstream list from being materialized every sync period.
@@ -291,6 +305,36 @@ export async function autoPullProviderModels(): Promise<AutoPullEntry[]> {
       if (!pattern) return { id: v.id, mode: 'skipped', models: [] };
       const def = getProviderNodeById(v.id);
       if (!def) return { id: v.id, mode: 'skipped', models: [] };
+      // Plugin-provided model-service wire: the model source is the plugin's
+      // own pullModels() — a /models GET cannot exist on this transport class
+      // (qoder's exchange host answers 404 by design; its catalog lives on the
+      // signed /algo gateway). Same dispatch as autoPullProvider (console pull,
+      // connect-time fill); the fetch itself runs in Phase 2 because a plugin
+      // pull writes as it goes and writes must stay serial.
+      const { primaryProtocol, normalizeProtocols } = await import('../../providers/protocols-field.js');
+      const protocols = normalizeProtocols(def?.protocols ?? def?.package ?? def?.npm);
+      const wire = protocols.length > 0 ? wireFor(primaryProtocol(protocols)) : 'unroutable';
+      if (isPluginWire(wire)) {
+        // Same rule as the live path below: inline template first, then the
+        // store's active row. A plugin that can run credentialless treats an
+        // absent key as "this machine's own login"; one that cannot answers
+        // with its own refusal, which the sweep reports as data.
+        //
+        // The machine-login marker is NOT a secret: handing `ocr:machine` to a
+        // plugin as `apiKey` would sign the vendor request with the literal
+        // marker and earn a guaranteed 401. Absent is the honest answer.
+        const storedKey = credStore.resolveKey(v.id)?.key;
+        const pluginKey = expandEnvTemplate(def?.options?.apiKey) ||
+          (storedKey && !isMachineLoginValue(storedKey) ? storedKey : undefined);
+        return {
+          id: v.id,
+          mode: 'plugin',
+          models: [],
+          pluginWire: wire,
+          pattern,
+          ...(pluginKey ? { apiKey: pluginKey } : {}),
+        };
+      }
       const baseURL = expandEnvTemplate(def?.options?.baseURL);
       if (baseURL) {
         try {
@@ -305,7 +349,10 @@ export async function autoPullProviderModels(): Promise<AutoPullEntry[]> {
         }
       }
       const inlineKey = expandEnvTemplate(def?.options?.apiKey);
-      const key = inlineKey || credStore.resolveKey(v.id)?.key;
+      // Same marker rule as `pullLiveModels`: a machine-login row carries no
+      // token, so it must not become a Bearer header here either.
+      const storedKey = credStore.resolveKey(v.id)?.key;
+      const key = inlineKey || (isMachineLoginValue(storedKey) ? undefined : storedKey);
       if (baseURL && key) {
         // Builtin (first-party catalog) providers merge: the static catalog is
         // the metadata-authoritative base, the live list only tops up ids the
@@ -367,6 +414,46 @@ export async function autoPullProviderModels(): Promise<AutoPullEntry[]> {
   for (const job of jobs) {
     if (job.mode === 'skipped') {
       out.push({ providerId: job.id, mode: 'skipped', pulled: 0, ...(job.error ? { error: job.error } : {}) });
+      continue;
+    }
+    if (job.mode === 'plugin') {
+      // Serial like every other write: a plugin pull fetches AND upserts, and
+      // defs writes must never interleave. ADD-ONLY still holds — the plugin's
+      // pullModels skips ids already defined in the defs file. A missing
+      // plugin surfaces as data; the sweep never throws.
+      const { getModelServicePlugin } = await import('../../plugins/host.js');
+      const plugin = job.pluginWire ? getModelServicePlugin(job.pluginWire) : undefined;
+      if (!plugin?.pullModels) {
+        out.push({
+          providerId: job.id,
+          mode: 'plugin',
+          pulled: 0,
+          error: `the ${job.pluginWire} plugin is not installed (console /plugins)`,
+        });
+        continue;
+      }
+      try {
+        const res = await plugin.pullModels(job.id, { pattern: job.pattern, ...(job.apiKey ? { apiKey: job.apiKey } : {}) });
+        const body = res.body;
+        const failed = body?.success === false || res.httpStatus >= 400;
+        const cleared = Number(body?.cleared ?? 0);
+        out.push({
+          providerId: job.id,
+          mode: 'plugin',
+          pulled: failed ? 0 : Number(body?.pulled ?? 0),
+          ...(!failed && cleared > 0 ? { cleared } : {}),
+          ...(failed
+            ? { error: String(body?.error ?? body?.reasonCode ?? `HTTP ${res.httpStatus}`) }
+            : { skipped: Number(body?.skipped ?? 0) }),
+        });
+      } catch (err) {
+        out.push({
+          providerId: job.id,
+          mode: 'plugin',
+          pulled: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       continue;
     }
     if (job.error) {
@@ -491,7 +578,18 @@ export async function autoPullProvider(
     if (!plugin?.pullModels) {
       return { httpStatus: 400, body: { success: false, error: `the ${npmWire} plugin is not installed (console /plugins)` } };
     }
-    return plugin.pullModels(id, opts);
+    // A plugin pull IS a credential-bearing call: it asks the vendor for the
+    // model list, and that list belongs to whichever account is active. Without
+    // the key here, a provider authorized only in the console could never fill
+    // its own catalog. Same rule as the sweep and the live pull: inline template
+    // first, then the store's active row. The machine-login marker is not a
+    // secret (it would sign the request with `ocr:machine` and 401), so it is
+    // treated as "no key" here exactly as in the sweep and the live pull.
+    const pullStore = await getCredentialStore();
+    const storedPullKey = pullStore.resolveKey(id)?.key;
+    const pullKey = expandEnvTemplate(def?.options?.apiKey) ||
+      (storedPullKey && !isMachineLoginValue(storedPullKey) ? storedPullKey : undefined);
+    return plugin.pullModels(id, { ...opts, ...(pullKey ? { apiKey: pullKey } : {}) });
   }
   // B4: live capability keyed on the BOUND store (pullLiveModels resolves the
   // same way — one source, no live/catalog branch mismatch). P3-5: capability
@@ -594,11 +692,19 @@ export async function ensureConnectedProviderBook(
   }
   let res = await autoPullProvider(id, {});
   if (!res.body?.success) {
-    res = await pullCatalogModels(id, {}); // static catalog fallback (live fetch failed)
+    // The static catalog is a FALLBACK, not a success. Keeping its `pulled: 0`
+    // and dropping the live error would report "connected, 0 models, no problem"
+    // for a lane that actually answered 401 — the operator would have no idea the
+    // account was rejected. The live failure stays primary; a fallback that found
+    // nothing is reported as that failure, not as an empty-but-happy result.
+    const liveError = String(res.body?.error ?? 'model auto-fill failed');
+    const fallback = await pullCatalogModels(id, {});
+    const fallbackPulled = fallback.body?.pulled ?? 0;
+    return {
+      nodeCreated,
+      pulled: fallbackPulled,
+      ...(fallbackPulled > 0 ? {} : { fillError: liveError }),
+    };
   }
-  return {
-    nodeCreated,
-    pulled: res.body?.pulled ?? 0,
-    ...(res.body?.success ? {} : { fillError: String(res.body?.error ?? 'model auto-fill failed') }),
-  };
+  return { nodeCreated, pulled: res.body?.pulled ?? 0 };
 }

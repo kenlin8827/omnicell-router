@@ -111,5 +111,19 @@ describe('capture writes only a real handle', () => {
     expect(SessionManager.explicitSessionId({ 'x-session-id': 'pg_abd354d1ea624eab' })).toBe('pg_abd354d1ea624eab');
     expect(SessionManager.explicitSessionId({ 'x-session-id': '   ' })).toBeUndefined();
     expect(SessionManager.explicitSessionId(undefined)).toBeUndefined();
+
+    // pi sends its conversation id under the affinity spellings; a blank
+    // earlier name must fall through, not mask them.
+    expect(SessionManager.explicitSessionId({ 'x-session-affinity': 'pi-conv-1' })).toBe('pi-conv-1');
+    expect(SessionManager.explicitSessionId({ session_id: 'pi-conv-2' })).toBe('pi-conv-2');
+    expect(SessionManager.explicitSessionId({ 'x-session-id': '  ', session_id: 'pi-conv-3' })).toBe('pi-conv-3');
+
+    // Per-request ids never name a conversation: pi's Codex websocket leg
+    // stamps session-id with the request id, so that pairing is ignored.
+    expect(SessionManager.explicitSessionId({ 'session-id': 'req-9', 'x-client-request-id': 'req-9' })).toBeUndefined();
+    // A session-id that is NOT the request id stays a conversation header.
+    expect(SessionManager.explicitSessionId({ 'session-id': 'conv-9', 'x-client-request-id': 'req-9' })).toBe('conv-9');
+    // x-client-request-id alone is never a session key.
+    expect(SessionManager.explicitSessionId({ 'x-client-request-id': 'req-9' })).toBeUndefined();
   });
 });

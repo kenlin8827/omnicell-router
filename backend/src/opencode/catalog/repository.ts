@@ -237,8 +237,16 @@ export class CatalogRepository {
     console.log(`[OCR] Catalog store: ${this.ocrLoadOrigin} (${this.ocr?.length ?? 0} providers) — ${getOcrStorePath()}`);
     // Auto-pull models for custom providers in the background (ADD-ONLY,
     // gated by catalog.autoPullModels + the per-provider autoPullPatterns
-    // whitelist) — boot completes without waiting for it.
-    void this.autoPullSafely();
+    // whitelist) — boot completes without waiting for it. The boot fire waits
+    // for the plugin host's first load: catalog start precedes
+    // loadInstalledPlugins(), and a plugin-owned wire answers the pull through
+    // its own pullModels() — sweeping first would read every plugin wire as
+    // "plugin is not installed".
+    void (async () => {
+      const { pluginsReady } = await import('../../plugins/host.js');
+      await pluginsReady;
+      await this.autoPullSafely();
+    })();
   }
 
   /** Auto-pull sweep with full failure containment (scheduler + boot hook). */
@@ -252,6 +260,14 @@ export class CatalogRepository {
         // The defs file just changed — resync the live pool so the new models
         // are routable (and visible in the matrix) without a restart/console hit.
         requestPoolRefresh();
+      }
+      // Stale `disabled` flags cleared on defined models change the defs file
+      // with no new model — the pool must resync too, or a previously hidden
+      // model stays excluded from routing until the next restart.
+      const cleared = results.reduce((n, r) => n + (r.cleared ?? 0), 0);
+      if (cleared > 0) {
+        console.log(`[OCR] Auto model pull: cleared stale hidden flags on ${cleared} model(s)`);
+        if (pulled === 0) requestPoolRefresh();
       }
     } catch {
       // best effort — next sync period retries
@@ -831,6 +847,12 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
           model.variants = entry.variants
             .filter((v) => v.id && v.effort)
             .map((v) => ({ id: v.id, settings: { reasoningEffort: v.effort } }));
+        }
+        // Operator type correction — the ONLY editing plane for admission, since
+        // the routing pool decides on the model's type (e.g. opt a genuinely
+        // dual-use image model into the text pool).
+        if (entry.type !== undefined && entry.type !== null) {
+          model.type = entry.type;
         }
       }
     }

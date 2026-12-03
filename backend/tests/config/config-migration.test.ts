@@ -217,4 +217,93 @@ describe('config schema evolution (ADR-0016)', () => {
     const empty = migrateConfig({ schemaVersion: 3, client: { port: 4700 } }).disk as Record<string, Record<string, unknown>>;
     assert.equal('profileMemory' in ((empty.routing ?? {}) as Record<string, unknown>), false);
   });
+
+  it('v6 → v7: both weighted selection values become "weighted_round_robin", nothing else moves', () => {
+    const { disk, fromVersion, warnings } = migrateConfig({
+      schemaVersion: 6,
+      routing: {
+        tiers: {
+          exclude: ['blocked/*'],
+          plus: { selection: 'weighted', members: [{ pattern: 'p/a', weight: 3 }] },
+          pro: { selection: 'round_robin', members: [] },
+          ultra: { selection: 'priority', members: [] },
+          lite: { members: [] },
+        },
+        combos: [
+          { id: 'c1', selection: 'weighted', models: [{ id: 'p/a', weight: 3 }] },
+          { id: 'c2', selection: 'priority', models: ['p/a'] },
+        ],
+      },
+    });
+    assert.equal(fromVersion, 6);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing;
+    const tiers = routing.tiers as Record<string, unknown>;
+    const plus = tiers.plus as Record<string, unknown>;
+    assert.equal(plus.selection, 'weighted_round_robin');
+    // Sibling fields are untouched — only the enum spelling moved.
+    assert.deepEqual(plus.members, [{ pattern: 'p/a', weight: 3 }]);
+    // v6 `round_robin` meant BURSTY WEIGHTED slots, not equal turns — it must keep
+    // its weight proportions, so it moves to the smooth weighted rotation too.
+    assert.equal((tiers.pro as Record<string, unknown>).selection, 'weighted_round_robin');
+    assert.equal((tiers.ultra as Record<string, unknown>).selection, 'priority');
+    assert.equal((tiers.lite as Record<string, unknown>).selection, undefined);
+    assert.deepEqual(tiers.exclude, ['blocked/*']);
+    const combos = routing.combos as Array<Record<string, unknown>>;
+    assert.equal(combos[0].selection, 'weighted_round_robin');
+    assert.equal(combos[1].selection, 'priority');
+    assert.ok(warnings.some((w) => w.includes('weighted_round_robin')));
+    assert.ok(warnings.some((w) => w.includes('`round_robin`')));
+
+    // The runtime view is canonical too — registry and console read through it.
+    const flat = toRuntimeConfig(disk) as unknown as RouterConfig;
+    assert.equal(flat.tiers?.plus?.selection, 'weighted_round_robin');
+    assert.equal(flat.combos?.[0].selection, 'weighted_round_robin');
+
+    // Unknown spellings are left to loadConfig's cleaners, never rewritten,
+    // and an absent routing tree is never created by the step.
+    const weird = migrateConfig({
+      schemaVersion: 6,
+      routing: { tiers: { plus: { selection: 'weird' } } },
+    }).disk as Record<string, unknown>;
+    const weirdTiers = (weird.routing as Record<string, unknown>).tiers as Record<string, Record<string, unknown>>;
+    assert.equal(weirdTiers.plus.selection, 'weird');
+    const empty = migrateConfig({ schemaVersion: 6, client: { port: 4700 } }).disk as Record<string, unknown>;
+    assert.equal('routing' in empty, false);
+  });
+
+  it('v7 → v8: a combo member `effortMap` round-trips untouched (identity step), nothing else moves', () => {
+    const combos = [
+      { id: 'c1', models: [{ id: 'p/a', effortMap: { none: 'high', max: 'medium' } }] },
+      { id: 'c2', models: ['p/b'] },
+    ];
+    const before = {
+      schemaVersion: 7,
+      routing: { tiers: { lite: { members: ['p/a'] } }, combos },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(before));
+    assert.equal(fromVersion, 7);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing;
+    // Per-member key survives verbatim; no combo-level key is materialised
+    // (identity, never a rewrite).
+    assert.deepEqual(routing.combos, combos);
+    assert.equal('effortMap' in (routing.combos as Array<Record<string, unknown>>)[1], false);
+    assert.deepEqual((routing.tiers as Record<string, unknown>).lite, { members: ['p/a'] });
+    assert.ok(warnings.some((w) => w.includes('routing.combos[].models[].effortMap')));
+
+    // Runtime view carries it through, so the registry/console read it.
+    const flat = toRuntimeConfig(disk) as unknown as RouterConfig;
+    const member0 = flat.combos?.[0].models[0];
+    assert.deepEqual(member0 && typeof member0 === 'object' ? member0.effortMap : undefined, { none: 'high', max: 'medium' });
+    assert.equal(typeof flat.combos?.[1].models[0], 'string');
+  });
+
+  it('v7 → v8 is idempotent and never creates a routing tree', () => {
+    const raw = { schemaVersion: 7, client: { port: 4700 } };
+    const once = migrateConfig(structuredClone(raw)).disk as Record<string, unknown>;
+    assert.equal('routing' in once, false);
+    const twice = migrateConfig(structuredClone(once)).disk as Record<string, unknown>;
+    assert.deepEqual(twice, once);
+  });
 });

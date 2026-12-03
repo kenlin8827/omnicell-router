@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare } from 'lucide-react';
 import { api } from '../lib/api';
-import { sortModelOptions } from '../lib/model-options';
+import { sortModelOptions, modelOption } from '../lib/model-options';
 import type { WebAuthConfigView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Switch } from '../components/Switch';
-import { Combobox } from '../components/Combobox';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
 import { Dialog } from '../components/Dialog';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS } from '../lib/defaults';
@@ -30,6 +31,12 @@ export const SettingsPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const confirmDialog = useConfirm();
+  // Deep link from another surface (e.g. the sessions transcript dialog's
+  // "no transcript" hint jumps here with ?section=snapshots) — scroll to the
+  // named section once the config has painted, since the section only exists
+  // after `loading` clears.
+  const [searchParams] = useSearchParams();
+  const sectionParam = searchParams.get('section');
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -38,10 +45,10 @@ export const SettingsPage: React.FC = () => {
   // `@ocr-*` directive cheat-sheet dialog (opened from the namespace group)
   const [showDirCheat, setShowDirCheat] = useState(false);
   // Registered physical models for the System One default-model picker
-  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   // Translation picker: tier aliases first (cheap → expensive; `auto` deliberately
   // absent — an internal call must not escalate), then registered models.
-  const [translationModelOptions, setTranslationModelOptions] = useState<{ value: string; label: string }[]>([]);
+  const [translationModelOptions, setTranslationModelOptions] = useState<ComboboxOption[]>([]);
   // Chain-probe in flight (the picker's "test" button).
   const [probing, setProbing] = useState(false);
   // Navigation style — browser-local like the theme, so this card applies on
@@ -77,7 +84,7 @@ export const SettingsPage: React.FC = () => {
     // resolves through registry.getModel at request time. The translation
     // picker reuses the same list behind the four tier aliases.
     api.listGatewayModels().then(ms => {
-      const models = sortModelOptions(ms.filter(m => m.kind === 'model').map(m => ({ value: m.id, label: m.id })));
+      const models = sortModelOptions(ms.filter(m => m.kind === 'model').map(m => modelOption(m.id, m.name)));
       setModelOptions(models);
       setTranslationModelOptions([
         ...['lite', 'plus', 'pro', 'ultra'].map(id => ({ value: id, label: id })),
@@ -85,6 +92,22 @@ export const SettingsPage: React.FC = () => {
       ]);
     }).catch(() => {});
   }, []);
+
+  // Honour a `?section=` deep link once the content is on screen. Runs when
+  // `loading` flips so it lands AFTER the section exists; the param is read
+  // again here (not captured) so a later navigation re-triggers it. Declared
+  // with the other hooks — the render below early-returns while `loading`, so
+  // a hook placed past that exit would run one fewer time on the first render
+  // and React would throw "Rendered more hooks than during the previous render".
+  useEffect(() => {
+    if (loading || !sectionParam) return;
+    const el = document.getElementById(`settings-${sectionParam}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('settings-jump-flash');
+    void el.offsetWidth;
+    el.classList.add('settings-jump-flash');
+  }, [loading, sectionParam]);
 
   // Pending-change detection for the Console Access block. The password field
   // counts as dirty as soon as it holds text (it never round-trips, so there is
@@ -202,6 +225,20 @@ export const SettingsPage: React.FC = () => {
       maxSessionMB: 512,
       storeMedia: true,
       ...(config.requestCapture || {}),
+      ...patch,
+    },
+  });
+  // Session-snapshot handoff store (SessionSnapshotConfig, ADR-0038): same
+  // whole-node discipline as requestCapture — the backend shallow-merges each
+  // top-level section, so every write rebuilds the complete node.
+  const patchSessionSnapshots = (patch: Record<string, unknown>) => setConfig({
+    ...config,
+    sessionSnapshots: {
+      enabled: true,
+      retentionDays: 30,
+      maxTotalMB: 1024,
+      maxTurnMB: 8,
+      ...(config.sessionSnapshots || {}),
       ...patch,
     },
   });
@@ -342,6 +379,7 @@ export const SettingsPage: React.FC = () => {
   const NAV = [
     { key: 'net', label: t('settings.navNet'), icon: Globe, color: 'var(--accent)' },
     { key: 'capture', label: t('settings.navCapture'), icon: Archive, color: 'var(--accent)' },
+    { key: 'snapshots', label: t('settings.navSnapshots'), icon: MessagesSquare, color: 'var(--accent)' },
     { key: 'responses', label: t('settings.navResponses'), icon: Database, color: 'var(--accent-emerald)' },
     { key: 'defaults', label: t('settings.navDefaults'), icon: Cpu, color: 'var(--accent-violet)' },
     { key: 'routeentries', label: t('settings.navRouteEntries'), icon: Waypoints, color: 'var(--accent-violet)' },
@@ -544,6 +582,63 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Section 2b: Session snapshots — the conversation HANDOFF plane
+              (ADR-0038). A different observation plane from requestCapture:
+              one canonical-request record per completed model request, not a
+              byte-faithful debug log. */}
+          <div id="settings-snapshots" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Archive size={14} />
+              {t('settings.snapTitle')}
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+              <span>{t('settings.snapEnable')}</span>
+              <Switch
+                checked={config.sessionSnapshots?.enabled ?? true}
+                onChange={v => patchSessionSnapshots({ enabled: v })}
+              />
+            </label>
+            {config.sessionSnapshots?.enabled && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.snapRetention')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.sessionSnapshots?.retentionDays ?? 30}
+                    onChange={e => patchSessionSnapshots({ retentionDays: parseInt(e.target.value) || 30 })}
+                    className="input"
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.snapMaxTotal')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.sessionSnapshots?.maxTotalMB ?? 1024}
+                    onChange={e => patchSessionSnapshots({ maxTotalMB: parseInt(e.target.value) || 1024 })}
+                    className="input"
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.snapMaxTurn')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.sessionSnapshots?.maxTurnMB ?? 8}
+                    onChange={e => patchSessionSnapshots({ maxTurnMB: parseInt(e.target.value) || 8 })}
+                    className="input"
+                  />
+                </div>
+              </div>
+            )}
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('settings.snapPrivacyHint')}
+              <br />
+              {t('settings.snapHotHint')}
+            </div>
+          </div>
+
           {/* Section 3: Responses wire stateful chain */}
           <div id="settings-responses" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-emerald)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -566,7 +661,7 @@ export const SettingsPage: React.FC = () => {
 
           {/* Body admission caps (ADR-0008) — the two numbers a 413 names. The
               inference cap is ONE ceiling for all four wires on both legs (native
-              listener + the agent-CLI leg through the forward proxy), so it cannot
+              listener + the agent-CLI leg through the ingress proxy), so it cannot
               be set per wire; the console cap covers /api/admin/* except the two
               upload routes, which declare larger caps of their own. MiB in the
               field, bytes on disk; clamped server-side to BODY_LIMIT_*. */}

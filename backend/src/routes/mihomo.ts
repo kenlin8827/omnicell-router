@@ -13,16 +13,16 @@ import tls from 'node:tls';
 import type { FastifyInstance } from 'fastify';
 import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig } from '../config/index.js';
-import { osProxyBypasses, readOsProxyEndpoint } from '../forward-proxy/system-proxy.js';
-import type { OsProxyEndpoint } from '../forward-proxy/system-proxy.js';
-import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../proxy/manual-node-spec.js';
+import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
+import type { OsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
+import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
-import { installMihomoBinary } from '../proxy/mihomo-binary.js';
-import { MihomoClient, MihomoControllerError } from '../proxy/mihomo-client.js';
-import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchForLeg, geoReport, rulesNeedGeo } from '../proxy/mihomo-geo.js';
-import { clearMihomoCoreLogs, mihomoCoreLogs } from '../proxy/mihomo-logs.js';
-import { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../proxy/mihomo-config.js';
-import { fetchSubscriptionYaml, importRulesFromYaml, readCachedProviderYaml } from '../proxy/mihomo-rules-import.js';
+import { installMihomoBinary } from '../egress-proxy/mihomo-binary.js';
+import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
+import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchForLeg, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
+import { clearMihomoCoreLogs, mihomoCoreLogsSince } from '../egress-proxy/mihomo-logs.js';
+import { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
+import { fetchSubscriptionYaml, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
 import {
   getMihomoStatus,
   mihomoWorkDir,
@@ -31,9 +31,9 @@ import {
   startMihomoSidecar,
   stopMihomoSidecar,
   type MihomoOpResult,
-} from '../proxy/mihomo-sidecar.js';
+} from '../egress-proxy/mihomo-sidecar.js';
 import { DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
-import { PAC_PATH, buildPacScript } from '../proxy/mihomo-pac.js';
+import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
  * Asset transfers the gateway is running right now, keyed by leg (`core`,
@@ -228,7 +228,16 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // Memory-only and deliberately independent of the controller: a core that
   // just died still has its last lines here. An adopted core was not spawned
   // by this process, so it contributes nothing.
-  app.get('/api/admin/proxy/mihomo/logs', async () => ({ status: 'ok', lines: mihomoCoreLogs() }));
+  // `after` = the last row id the console holds; only newer rows come back.
+  // A cursor the ring no longer contains answers `reset: true` with the full
+  // tail, so an evicted (or cleared) history re-primes instead of appending.
+  app.get('/api/admin/proxy/mihomo/logs', async (req) => {
+    const after = (req.query as Record<string, unknown> | undefined)?.after;
+    return {
+      status: 'ok',
+      ...mihomoCoreLogsSince(typeof after === 'string' && after ? after : undefined),
+    };
+  });
 
   app.delete('/api/admin/proxy/mihomo/logs', async () => {
     clearMihomoCoreLogs();

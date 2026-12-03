@@ -156,6 +156,7 @@ receives is `clientResponse` — named by its LEG, the same coordinate as
 | `traceId`, `spanId` | `requestId`, `clientRequestId` | ADR-0021 |
 | `direction: 'gateway'` | `purpose: 'l2-decision'` | no network leg exists |
 | bare `event` outside the capture plane | `ledger event` | the three observation ledgers hold ledger events |
+| `probe` in user-facing quota text | `sync` / `refresh` | `probe` is the console's health-check word (breaker half-open probes, model test, node latency); the quota mechanism keeps `QuotaProber` internally but renders "sync" (ADR-0009) |
 
 ## 6. Known exceptions
 

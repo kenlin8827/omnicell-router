@@ -2,11 +2,11 @@
 
 日期：2026-12
 状态：已接受
-治理对象：`backend/src/forward-proxy/server.ts`（MITM 各腿、隧道、`Upgrade:`
-中继）、`backend/src/forward-proxy/relay.ts`（`splice` 及其 tap）、
-`backend/src/forward-proxy/ws-frames.ts`（帧观测器）、
-`backend/src/forward-proxy/access-log.ts`（`recordProxyTunnel`）、
-`backend/src/forward-proxy/sni.ts`（`peekClientHello`）。
+治理对象：`backend/src/ingress-proxy/server.ts`（MITM 各腿、隧道、`Upgrade:`
+中继）、`backend/src/ingress-proxy/relay.ts`（`splice` 及其 tap）、
+`backend/src/ingress-proxy/ws-frames.ts`（帧观测器）、
+`backend/src/ingress-proxy/access-log.ts`（`recordProxyTunnel`）、
+`backend/src/ingress-proxy/sni.ts`（`peekClientHello`）。
 
 ## 背景
 
@@ -109,3 +109,4 @@ note 里。
   30 秒对 HTTP 腿合适、对 WebSocket 不合适、对 IMAP IDLE 是致命的，而逐面默认
   值本身就是一层策略面。描述符上限由 `maxConnections` 承担；半死对端由
   keepalive 回收（§2）。
+- **一条响应腿上的墙钟上限不是空闲超时**，而 ADR-0018 修订 6 就加了这么一个（`INGRESS_PROXY_MAX_EXCHANGE_MS`）。这个区别是机械的，不是修辞的：空闲超时问「这条连接安静得够久了吗，够久就是死了」，上面 §2 用内核探测正确回答了它；上限问「这**一次**交换是否已经超出它的天花板」，而一个在响应中途消失的对端只给得出这一个可回答的问题——在 Bun 1.3.14 上实测，被杀的客户端对 MITM 内层腿什么都不投递（没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，`destroyed` 一直是 false），于是源站 socket 在整个进程生命周期里往一个已经不存在的读者写。上限放在 60 分钟——远高于任何合法流——而且它关的是**这条腿**，从不关连接，也不动隧道的策略姿态。

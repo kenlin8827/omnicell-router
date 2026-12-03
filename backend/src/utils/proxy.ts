@@ -13,7 +13,9 @@ import { nodeProxiedFetch } from './proxy-node.js';
  *   3. includes — the ALLOWLIST: only a matching provider/model is proxied. An
  *      empty (or absent) list proxies NOTHING — no rule configured means no
  *      outbound proxy (ADR-0022 amendment 2026-12).
- *   4. undefined — direct; Bun fetch then still honors HTTP_PROXY/HTTPS_PROXY/NO_PROXY.
+ *   4. direct — and the verdict says WHY (`EgressDirectReason`), so a caller can
+ *      report an honest leg instead of guessing from an absence. Bun fetch still
+ *      honors HTTP_PROXY/HTTPS_PROXY/NO_PROXY on a direct dial.
  *
  * List patterns match BOTH the composite `provider/modelId` and the bare model id,
  * so one syntax covers both levels: `providerName/asterisk` (slash-star) selects
@@ -21,6 +23,11 @@ import { nodeProxiedFetch } from './proxy-node.js';
  * to any provider; a bare `claude-*` matches the model id (no wildcard = substring). Calls without a match target (catalog/logo sync) are
  * unlisted: a call with no match target is never proxied, because the empty
  * includes list is direct.
+ *
+ * Before any of that, a caller may pass a {@link PluginEgressMode} — the operator's
+ * plugin-level switch, folded by the host SDK — which this resolver applies as a
+ * single decision. Omitting it (`'inherit'`) leaves the provider/model split in
+ * charge, which is the default for every core dial.
  *
  * proxiedFetch passes the resolved proxy via Bun's fetch `proxy` option
  * (verified on bun 1.3.14). Node's fetch ignores that option, so the Node
@@ -90,14 +97,19 @@ export function isBunRuntime(): boolean {
  * The endpoint `proxy.enabled` actually dials, with no include/exclude gate.
  * `manual` uses `proxy.url`. `mihomo` uses the loopback mixed-port (ADR-0022)
  * and ignores `proxy.url`.
+ *
+ * Returns BOTH names for the endpoint, because the validation parse has them
+ * anyway: `url` is dialable (userinfo included), `origin` is display-safe
+ * (`URL.origin` drops userinfo). One parse, no second redaction helper call.
  */
-function globalProxyUrl(): string | undefined {
+function globalProxyEndpoint(): { url: string; origin: string } | undefined {
   const cfg = activeConfig;
   if (cfg?.mode === 'mihomo') {
     const port = cfg.mihomo?.mixedPort;
     const controller = cfg.mihomo?.controllerPort;
     if (!Number.isInteger(port) || port! < 1 || port! > 65535 || port === controller) return undefined;
-    return `http://127.0.0.1:${port}`;
+    const url = `http://127.0.0.1:${port}`;
+    return { url, origin: url };
   }
   const url = (cfg?.url || '').trim();
   if (!url) return undefined;
@@ -106,6 +118,7 @@ function globalProxyUrl(): string | undefined {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('scheme');
+    return { url, origin: parsed.origin };
   } catch {
     if (!warnedInvalidProxyUrl) {
       console.warn(`[Proxy] Invalid proxy.url "${url}" — expected http(s)://[user:pass@]host:port; ignoring proxy (direct).`);
@@ -113,40 +126,183 @@ function globalProxyUrl(): string | undefined {
     }
     return undefined;
   }
-  return url;
 }
 
 /**
- * The outbound proxy URL with NO provider/model gating — `proxy.enabled` +
- * `proxy.url`, nothing else.
+ * The outbound proxy endpoint with NO provider/model gating — `proxy.enabled` +
+ * the effective endpoint, nothing else.
  *
- * `resolveProxyUrl` answers "which proxy for THIS provider/model" (includes /
+ * `resolveEgress` answers "which leg for THIS provider/model" (includes /
  * excludes). Callers that already decided the egress themselves — the
- * forward-proxy transit legs after the egress table (ADR-0018) — must not be
+ * ingress-proxy transit legs after the egress table (ADR-0018) — must not be
  * re-gated by a list that was never about hosts.
+ *
+ * Named `egress` (not `outbound`): "outbound" is the HOST SDK's axis
+ * (`egressProxyFor`, ADR-0022), while this answers the core's own question —
+ * where this machine's egress proxy is. It is the single place that turns
+ * `proxy.enabled` + the endpoint into a dialable string; nothing else should
+ * re-derive it.
  */
-export function outboundProxyUrl(): string | undefined {
+export function egressEndpointUrl(): string | undefined {
   const cfg = activeConfig;
   if (!cfg || cfg.enabled !== true) return undefined;
-  return globalProxyUrl();
+  return globalProxyEndpoint()?.url;
 }
 
 /**
- * Resolve the proxy URL for a target. `match` identifies the logical caller
- * ({ provider, model }) for list evaluation; omit it for unlisted infra calls.
- * Returns undefined for direct connections.
+ * Why a target resolved DIRECT. Six values, not one `undefined`: a caller that
+ * cannot tell "the proxy is off" from "your rule excluded me" cannot report an
+ * honest egress, and the ONE spelling of absence (`undefined` = direct) is the
+ * silent trap this union closes.
+ *
+ * - `disabled`    — `proxy.enabled` is not true; nothing is proxied at all.
+ * - `loopback`    — a local target is never proxied (cycle safety).
+ * - `exclude`     — an `proxy.excludes` pattern matched this caller.
+ * - `no-target`   — the caller supplied no `{ provider, model }` to test.
+ * - `unlisted`    — the includes allowlist does not cover this caller (no list
+ *   configured, or no pattern matched). The caller goes direct either way and
+ *   the operator's fix is the same — add a matching include — so the two are
+ *   deliberately NOT split into a second value.
+ * - `no-endpoint` — an include DID name this caller (or the plugin asked for the
+ *   proxy) and there is nothing usable to dial: `proxy.url` is missing/invalid,
+ *   no valid `mihomo.mixedPort`, or `proxy.enabled` is off while the demand
+ *   stands. This is a REFUSAL, not a fallback: `proxiedFetch` throws
+ *   {@link OUTBOUND_REFUSED_MESSAGE} (502) instead of dialing direct, because a
+ *   direct dial would put the operator's real address on traffic they
+ *   explicitly asked to proxy — the silent leak the host axle already refuses.
+ *   Remove the include (or fix the endpoint) to go direct deliberately.
+ * - `plugin`      — no list decided this leg; the plugin-level switch or the
+ *   package's own request did (ADR-0022 amendment). "My split did not apply" and
+ *   "the plugin asked for direct" are different operator fixes, so they are not
+ *   the same value.
+ *
+ * Each remaining value is a different operator fix, which is why they are not
+ * collapsed into one `undefined`.
+ */
+export type EgressDirectReason =
+  | 'disabled'
+  | 'loopback'
+  | 'exclude'
+  | 'no-target'
+  | 'unlisted'
+  | 'no-endpoint'
+  | 'plugin';
+
+/**
+ * A plugin's own answer about the outbound leg, passed through `host.fetch` and
+ * `host.egressProxyFor` (ADR-0022 amendment).
+ *
+ * Named `Egress` rather than `Proxy` on purpose: `ProxyMode` / `proxy.mode` is
+ * already taken in this repo for "manual URL or mihomo core" (the ENDPOINT
+ * choice, `config/types.ts`), while this is the LEG choice — through the
+ * outbound proxy, around it, or whatever the provider/model split says.
+ *
+ * `'inherit'` — the default, and what an omitted argument means — states the
+ * package has no opinion: the operator's plugin-level switch decides, then the
+ * provider/model split, exactly as before this mode existed. `'proxy'` names the
+ * operator's outbound proxy (the same endpoint an `includes` hit resolves to,
+ * never an address); `'direct'` states the package needs no proxy.
+ */
+export type PluginEgressMode = 'inherit' | 'proxy' | 'direct';
+
+/**
+ * The egress verdict for ONE target — the single resolution point for the
+ * provider/model axis (ADR-0018 / ADR-0022). Explicit by construction: a caller
+ * reads `mode`, never the absence of a field.
+ *
+ * A proxied verdict carries BOTH names for its endpoint, because they have
+ * different audiences: `url` is dialable (userinfo included) and `origin` is
+ * display-safe (userinfo stripped). A caller that renders or reports takes
+ * `origin`; only a caller that DIALS may read `url`, and it must never persist
+ * or forward it.
+ *
+ * `wantsProxy` is the INTENT, kept separate from `mode` for one case only:
+ * `no-endpoint` means "this caller was demanded to use the proxy and there is
+ * nothing to dial". The dialing helper refuses it, but a caller that only REPORTS
+ * must not render that as a direct dial — nothing was dialed. Read `mode` for the
+ * leg, `wantsProxy` for what the operator asked for.
+ *
+ * `reason: 'plugin'` says the plugin-level answer decided this leg rather than
+ * the provider/model split.
+ */
+export type EgressVerdict =
+  | { mode: 'direct'; reason: EgressDirectReason; wantsProxy?: boolean }
+  | { mode: 'proxy'; url: string; origin: string; reason: 'include' | 'plugin' };
+
+/** Resolve the egress for a target. `match` identifies the logical caller
+ *  ({ provider, model }) for list evaluation; omit it for unlisted infra calls.
+ *
+ *  `egress` is the plugin-level answer (ADR-0022 amendment), already folded by
+ *  the host SDK so the operator's switch and the package's own request never
+ *  both speak. Its ladder, and nothing more:
+ *
+ *  1. loopback stays direct — cycle safety is not a setting;
+ *  2. `'proxy'` names the operator's endpoint, and a missing one is
+ *     `no-endpoint` (a refusal), never a silent direct dial;
+ *  3. `'direct'` goes direct, reported as `plugin`;
+ *  4. `'inherit'` (or omitted) is the untouched default: the provider/model
+ *     split decides exactly as it did before this argument existed.
+ */
+export function resolveEgress(
+  targetUrl: string,
+  match?: { provider?: string; model?: string },
+  egress?: PluginEgressMode
+): EgressVerdict {
+  const cfg = activeConfig;
+  if (isLoopbackUrl(targetUrl)) return { mode: 'direct', reason: 'loopback' };
+  if (egress === 'proxy') {
+    const endpoint = cfg?.enabled === true ? globalProxyEndpoint() : undefined;
+    return endpoint
+      ? { mode: 'proxy', url: endpoint.url, origin: endpoint.origin, reason: 'plugin' }
+      : { mode: 'direct', reason: 'no-endpoint', wantsProxy: true };
+  }
+  if (egress === 'direct') return { mode: 'direct', reason: 'plugin' };
+  // An EXCLUDE is its own explicit "go direct" demand on this caller, so it is
+  // resolved FIRST — before the global switch is read. Otherwise turning
+  // `proxy.enabled` off would mask an exclude as `no-endpoint` (refused) and a
+  // provider the operator deliberately pinned to direct would start failing.
+  // Precedence is the ADR-0022 one: excludes, then the allowlist.
+  if (cfg?.excludes?.length && cfg.excludes.some((p) => patternHits(p, match))) {
+    return { mode: 'direct', reason: 'exclude' };
+  }
+  // An EXPLICIT include is the operator's demand for the proxy on this caller,
+  // and it outranks the global switch's off state: turning `proxy.enabled` off
+  // while an include still names a provider must NOT silently send that
+  // provider out over the machine's real address. It resolves to `no-endpoint`
+  // (refused at dial time) so the operator either fixes the proxy or removes the
+  // include deliberately.
+  const included =
+    !!cfg?.includes?.length && !!match && cfg.includes.some((p) => patternHits(p, match));
+  if (!cfg || cfg.enabled !== true) {
+    return included
+      ? { mode: 'direct', reason: 'no-endpoint', wantsProxy: true }
+      : { mode: 'direct', reason: 'disabled' };
+  }
+  if (!cfg.includes?.length) return { mode: 'direct', reason: 'unlisted' };
+  if (!match) return { mode: 'direct', reason: 'no-target' };
+  // No list, or a list that does not cover this caller: same leg, same operator
+  // fix (add a matching include), so ONE reason covers both.
+  if (!included) return { mode: 'direct', reason: 'unlisted' };
+  const endpoint = globalProxyEndpoint();
+  return endpoint
+    ? { mode: 'proxy', url: endpoint.url, origin: endpoint.origin, reason: 'include' }
+    : { mode: 'direct', reason: 'no-endpoint', wantsProxy: true };
+}
+
+/**
+ * The proxy URL for a target, or `undefined` for direct — the PROJECTION of
+ * {@link resolveEgress} that every dial site consumes. New seams take the
+ * verdict; this stays because handing a string to `fetch({ proxy })` is what
+ * the transport needs. Never re-derive the lists here: one resolver, one
+ * answer.
  */
 export function resolveProxyUrl(
   targetUrl: string,
-  match?: { provider?: string; model?: string }
+  match?: { provider?: string; model?: string },
+  egress?: PluginEgressMode
 ): string | undefined {
-  const cfg = activeConfig;
-  if (!cfg || cfg.enabled !== true) return undefined; // opt-in: off unless explicitly enabled
-  if (isLoopbackUrl(targetUrl)) return undefined;
-
-  if (cfg.excludes?.length && cfg.excludes.some((p) => patternHits(p, match))) return undefined;
-  if (!cfg.includes?.length || !match) return undefined;
-  return cfg.includes.some((p) => patternHits(p, match)) ? globalProxyUrl() : undefined;
+  const verdict = resolveEgress(targetUrl, match, egress);
+  return verdict.mode === 'proxy' ? verdict.url : undefined;
 }
 
 /**
@@ -163,15 +319,62 @@ export function redactProxyUrl(url: string): string {
   }
 }
 
-/** fetch wrapper honoring proxy.url + includes/excludes matching. */
+/**
+ * The provider axle's refusal when the operator DEMANDED the proxy and the
+ * machine has no usable endpoint (`no-endpoint`: `proxy.enabled` is on, an
+ * include matched this provider/model, but the endpoint is missing or
+ * unparseable). This is NOT a fallback candidate: dialing direct here would put
+ * the operator's real IP on a request they explicitly asked to route through
+ * their proxy — the exact silent leak the host axle already refuses with
+ * {@link EGRESS_UNAVAILABLE_MESSAGE}. Spelled once, mirrored from that message so
+ * both axles name the same fix.
+ */
+export const OUTBOUND_REFUSED_MESSAGE =
+  'Outbound proxy: this call is routed through the proxy (proxy.includes, or the plugin\'s own egress setting), but no usable ' +
+  'proxy endpoint is configured — enable `proxy.enabled` with a valid URL (or a mihomo core), fix the endpoint, ' +
+  'or remove the include / set the plugin to direct to go direct.';
+
+/** The error a refused provider dial throws. Status 502 so every surface maps it
+ *  to a gateway failure instead of a 499/abort, and `errorBody` carries the
+ *  operator fix. */
+export class OutboundEgressRefusedError extends Error {
+  status = 502;
+  code = 'outbound_egress_refused';
+  errorBody: string;
+  constructor(target: string) {
+    super(OUTBOUND_REFUSED_MESSAGE);
+    this.name = 'OutboundEgressRefusedError';
+    this.errorBody = OUTBOUND_REFUSED_MESSAGE;
+    void target;
+  }
+}
+
+/** fetch wrapper honoring proxy.url + includes/excludes matching. `egress` is
+ *  the plugin-level answer folded by the host SDK (see {@link PluginEgressMode}). */
 export async function proxiedFetch(
   url: string,
   init: RequestInit = {},
-  match?: { provider?: string; model?: string }
+  match?: { provider?: string; model?: string },
+  egress?: PluginEgressMode
 ): Promise<Response> {
-  const proxy = resolveProxyUrl(url, match);
-  if (!proxy) return fetch(url, init);
-  return fetchViaProxy(url, init, proxy);
+  const verdict = resolveEgress(url, match, egress);
+  if (verdict.mode === 'proxy') return fetchViaProxy(url, init, verdict.url);
+  // `no-endpoint` — the operator asked for the proxy on this provider and there
+  // is nothing to dial. REFUSE: a direct dial would leak the real IP on exactly
+  // the traffic they tried to protect. Every other direct reason (disabled /
+  // loopback / exclude / unlisted / no-target) is a genuine "go direct".
+  if (verdict.reason === 'no-endpoint') throw new OutboundEgressRefusedError(url);
+  // A `direct` verdict hands the request to the runtime's own `fetch`, which is
+  // NOT necessarily the machine's address: Bun honours `HTTP_PROXY` /
+  // `HTTPS_PROXY` from the environment around every call, and `mihomo.ts`
+  // documents the same for `node:http`/`node:https`. So an install launched
+  // behind a shell export lands its direct verdicts on that proxy's rules. This
+  // seam does not scrub the variables (an operator's launch environment is not
+  // ours to rewrite), which is why `egress: 'direct'` means "the operator's
+  // model-scoped split did not select the proxy" — never a claim about the
+  // machine's own IP. A proxy-bypass guarantee needs an explicit `fetchViaProxy`
+  // or a scrubbed child, not a direct verdict.
+  return fetch(url, init);
 }
 
 /**

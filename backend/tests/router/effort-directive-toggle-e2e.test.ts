@@ -115,4 +115,69 @@ describe('Effort directives on a no-level-control model — orchestrator seam', 
     assert.equal(r.modelUsed, 'always-think');
     assert.notEqual(r.actualEffort, 'none', 'the vendor forbids thinking-off — a directive must not re-open it');
   });
+
+  it('a DECLARED no-control model ([], toggle/always-on) is served "nothing in play", never a rewritten none', async () => {
+    // The models.dev always-on rows resolve to supportedReasoningEfforts: [].
+    // A client ask of `high` is a level the model cannot honour; the honest
+    // serve is "send nothing, let the vendor decide". Rewriting it to `none`
+    // put `reasoning_effort: 'none'` on the chat wire — a positive off nobody
+    // asked for. `actualEffort` must be undefined (nothing served) and flagged
+    // degraded, distinct from an UNDECLARED set (which still clamps to none).
+    const { orch } = harness([{ id: 'always-on', tier: 'plus', supportedReasoningEfforts: [] }]);
+    const r = await processIR(orch, {
+      model: 'always-on',
+      messages: [user('hello')],
+      reasoning_effort: 'high',
+    } as ChatCompletionRequest);
+    assert.equal(r.modelUsed, 'always-on');
+    assert.equal(r.actualEffort, undefined, 'nothing was served — no fabricated none');
+    assert.equal(r.reasoningDegraded, true, 'the ask was not honoured');
+  });
+
+  it('an explicit `none` on a declared no-control model mirrors exactly (no degradation)', async () => {
+    const { orch } = harness([{ id: 'always-on', tier: 'plus', supportedReasoningEfforts: [] }]);
+    const r = await processIR(orch, {
+      model: 'always-on',
+      messages: [user('hello')],
+      reasoning_effort: 'none',
+    } as ChatCompletionRequest);
+    assert.equal(r.actualEffort, 'none');
+    assert.equal(r.reasoningDegraded, false);
+  });
+
+  it('an explicit `none` on a table WITHOUT none is OMITTED, never forwarded (OpenAI gpt-5 / Gemini 3.x 400)', async () => {
+    // The model DECLARES [minimal..high] and no `none`: sending
+    // reasoning_effort:'none' / thinkingBudget:0 to such a model returns HTTP
+    // 400 on the official APIs. The honest serve is to send nothing and let the
+    // vendor's default govern — reported as nothing-server, degraded.
+    const { orch } = harness([{ id: 'no-none', tier: 'plus', supportedReasoningEfforts: ['minimal', 'low', 'medium', 'high'] }]);
+    const r = await processIR(orch, {
+      model: 'no-none',
+      messages: [user('hello')],
+      reasoning_effort: 'none',
+    } as ChatCompletionRequest);
+    assert.equal(r.actualEffort, undefined, 'none was not sent to a model that refuses it');
+    assert.equal(r.reasoningDegraded, true, 'the ask was not honoured — say so');
+  });
+
+  it('a real level on a table WITHOUT none is served unchanged (not degraded)', async () => {
+    const { orch } = harness([{ id: 'no-none', tier: 'plus', supportedReasoningEfforts: ['minimal', 'low', 'medium', 'high'] }]);
+    const r = await processIR(orch, {
+      model: 'no-none',
+      messages: [user('hello')],
+      reasoning_effort: 'medium',
+    } as ChatCompletionRequest);
+    assert.equal(r.actualEffort, 'medium');
+    assert.equal(r.reasoningDegraded, false);
+  });
+
+  it('an OMITTED effort on a table WITHOUT none is not flagged as degraded', async () => {
+    const { orch } = harness([{ id: 'no-none', tier: 'plus', supportedReasoningEfforts: ['minimal', 'low', 'medium', 'high'] }]);
+    const r = await processIR(orch, {
+      model: 'no-none',
+      messages: [user('hello')],
+    } as ChatCompletionRequest);
+    assert.equal(r.actualEffort, undefined);
+    assert.equal(r.reasoningDegraded, false, 'nothing was asked, so nothing was degraded');
+  });
 });

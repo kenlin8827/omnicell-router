@@ -7,7 +7,7 @@
  * and an abort is inherently a socket-level event.
  *
  * Runtime × mechanism matrix (probed 2026-10-12 against BOTH implementations;
- * forward-proxy.test.ts:360 is the governing note — R-8 "Bun abort-mode
+ * ingress-proxy.test.ts:360 is the governing note — R-8 "Bun abort-mode
  * fidelity"):
  *
  *   M1 client-destroy (socket.destroy() on the CLIENT side):

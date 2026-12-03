@@ -495,8 +495,12 @@ export function canonicalToAnthropicPayload(ir: CanonicalRequest, model: ModelRe
     ? ir.reasoning.budgetTokens
     : undefined;
   if ((effort && effort !== 'none') || explicitBudget !== undefined) {
-    // Anthropic enforces a 1024-token minimum for thinking.budget_tokens.
-    const budget = explicitBudget ?? Math.max(1024, EFFORT_TO_BUDGET[effort as ReasoningEffort]);
+    // Anthropic enforces a 1024-token minimum for thinking.budget_tokens: a
+    // smaller value is rejected with HTTP 400. The floor applies to EVERY path
+    // — a catalog/`max_thinking_tokens` budget as well as the effort ladder —
+    // so an explicit value below 1024 is raised, not forwarded ({ type:'disabled' }
+    // is the only legitimate way to ask for "off").
+    const budget = Math.max(1024, explicitBudget ?? EFFORT_TO_BUDGET[effort as ReasoningEffort]);
     if (budget > 0) {
       maxTokens = Math.max(maxTokens, budget + 1024);
       thinking = { type: 'enabled', budget_tokens: budget };

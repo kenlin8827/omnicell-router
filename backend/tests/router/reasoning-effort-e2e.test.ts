@@ -21,6 +21,7 @@ function configWithEffortTiers(
     supportedReasoningEfforts?: readonly ReasoningEffort[];
     supportsReasoningEffort?: boolean;
     reasoningDisableable?: boolean;
+    effortMap?: Partial<Record<ReasoningEffort, ReasoningEffort>>;
   }>
 ): RouterConfig {
   return {
@@ -37,6 +38,7 @@ function configWithEffortTiers(
       supportedReasoningEfforts: m.supportedReasoningEfforts,
       ...(m.supportsReasoningEffort !== undefined ? { supportsReasoningEffort: m.supportsReasoningEffort } : {}),
       ...(m.reasoningDisableable !== undefined ? { reasoningDisableable: m.reasoningDisableable } : {}),
+      ...(m.effortMap !== undefined ? { effortMap: m.effortMap } : {}),
       wire: 'openai-chat',
     })),
   };
@@ -178,6 +180,120 @@ describe('End-to-End: orchestrator surfaces the resolved thinking effort', () =>
     assert.strictEqual(result.actualEffort, 'high', 'but actual effort reflects what was served');
     assert.strictEqual(result.reasoningDegraded, true);
   });
+
+  it("a directly-addressed combo applies EACH member's OWN effortMap (ADR-0003)", async () => {
+    // Each member of a composition carries its own thinking-level table —
+    // different members may map the same rung differently. When the request
+    // names the combo directly there is no tier `combo:<id>` ref rule to
+    // inherit a table from, so the served member's own table is the one
+    // applied — BEFORE the capability clamp, and it never influences choice.
+    const cfg = configWithEffortTiers([
+      { id: 'combo-a', tier: 'plus', supportedReasoningEfforts: ['medium', 'high'] },
+      { id: 'combo-b', tier: 'plus', supportedReasoningEfforts: ['medium', 'high'] },
+    ]);
+    cfg.combos = [
+      {
+        id: 'my-combo',
+        selection: 'priority',
+        models: [{ id: 'combo-a', effortMap: { none: 'high', max: 'medium' } }, 'combo-b'],
+      },
+    ];
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+
+    // none → high: the served member's own table maps it above the ask, so NOT a degradation.
+    const up = await processIR(orch, {
+      model: 'my-combo',
+      messages: [{ role: 'user', content: 'think hard' }],
+      reasoning_effort: 'none',
+    } as ChatCompletionRequest);
+    assert.strictEqual(up.modelUsed, 'combo-a', 'the table never reorders the composition');
+    assert.strictEqual(up.requestedEffort, 'none');
+    assert.strictEqual(up.actualEffort, 'high');
+    assert.strictEqual(up.reasoningDegraded, false);
+
+    // max → medium: a real step down, reported truthfully.
+    const down = await processIR(orch, {
+      model: 'my-combo',
+      messages: [{ role: 'user', content: 'think hard' }],
+      reasoning_effort: 'max',
+    } as ChatCompletionRequest);
+    assert.strictEqual(down.modelUsed, 'combo-a');
+    assert.strictEqual(down.requestedEffort, 'max');
+    assert.strictEqual(down.actualEffort, 'medium');
+    assert.strictEqual(down.reasoningDegraded, true);
+
+    // A member WITHOUT its own table is pure passthrough (then capability-clamped).
+    cfg.combos = [{ id: 'plain-combo', selection: 'priority', models: ['combo-a'] }];
+    const plainReg = new ProviderRegistry(cfg, true);
+    const plainOrch = new PipelineOrchestrator(cfg, plainReg, new FinOpsTracker());
+    const plain = await processIR(plainOrch, {
+      model: 'plain-combo',
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoning_effort: 'high',
+    } as ChatCompletionRequest);
+    assert.strictEqual(plain.actualEffort, 'high');
+    assert.strictEqual(plain.reasoningDegraded, false);
+  });
+});
+
+describe('End-to-End: an effort PIN is translated like a client field', () => {
+  // Regression: the PIN branch used to capability-clamp against the PRE-PICK
+  // model before matching. That bypassed the serving model's effortMap (a pin
+  // at `high` could never reach a `high→xhigh` translation) and trusted an
+  // arbitrary pool head's ladder. The pin is now the raw ask; the serving
+  // pipeline maps and clamps it exactly like a client's explicit field.
+
+  it("reaches a level only the serving model's effortMap can translate to", async () => {
+    const cfg = configWithEffortTiers([
+      {
+        id: 'sparse-map',
+        tier: 'plus',
+        supportedReasoningEfforts: ['low', 'medium', 'xhigh'],
+        effortMap: { high: 'xhigh' },
+      },
+    ]);
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+    const result = await processIR(orch, {
+      model: 'auto',
+      messages: [{ role: 'user', content: '@ocr-effort-high think about quorum overlap' }],
+    } as ChatCompletionRequest);
+    assert.strictEqual(result.requestedEffort, 'high', 'the pin is the ask, verbatim');
+    assert.strictEqual(result.actualEffort, 'xhigh', 'the serving model maps the ask before clamping');
+    assert.strictEqual(result.effortSource, 'directive');
+    assert.strictEqual(result.reasoningDegraded, false, 'a map-up serve is not a degradation');
+  });
+
+  it('translates through the map on the session-pinned path too', async () => {
+    const cfg = configWithEffortTiers([
+      {
+        id: 'sparse-map',
+        tier: 'plus',
+        supportedReasoningEfforts: ['low', 'medium', 'xhigh'],
+        effortMap: { high: 'xhigh' },
+      },
+    ]);
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+    const first = await processIR(orch, {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'plan the scheduler refactor' }],
+    } as ChatCompletionRequest);
+    assert.strictEqual(first.modelUsed, 'sparse-map');
+    const result = await processIR(orch, {
+      model: 'auto',
+      messages: [
+        { role: 'user', content: 'plan the scheduler refactor' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: '@ocr-effort-high go one level deeper' },
+      ],
+    } as ChatCompletionRequest);
+    assert.strictEqual(result.modelUsed, 'sparse-map', 'the session pin is followed');
+    assert.strictEqual(result.requestedEffort, 'high');
+    assert.strictEqual(result.actualEffort, 'xhigh');
+    assert.strictEqual(result.effortSource, 'directive');
+  });
 });
 
 describe('End-to-End: always-think withholding survives an explicit none ask (ADR-0035)', () => {
@@ -198,6 +314,10 @@ describe('End-to-End: always-think withholding survives an explicit none ask (AD
     } as ChatCompletionRequest);
     assert.strictEqual(result.modelUsed, 'always-think');
     assert.strictEqual(result.actualEffort, 'low', 'an always-think model must never serve the forbidden none');
+    // The pair the Thinking-* wire block reports: ask recorded verbatim, an
+    // up-floor is NOT a degradation — so the floor is visible, not silent.
+    assert.strictEqual(result.requestedEffort, 'none');
+    assert.strictEqual(result.reasoningDegraded, false);
   });
 
   it('a plain model that allows off still mirrors an explicit none ask', async () => {

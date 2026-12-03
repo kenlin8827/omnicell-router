@@ -1,22 +1,31 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronsUpDown, ListTree, Rows3, Users, RefreshCw, Archive, BarChart3, Check, ChevronDown, ChevronRight, Copy, Eye, GitBranch, Laptop, Maximize2, Minimize2, Server, User, Waypoints, Wrench, Search, Trash2, X } from 'lucide-react';
-import { api, type SessionRecord, type TraceRecord } from '../lib/api';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronsUpDown, Download, ListTree, MessagesSquare, Package, Rows3, Scissors, Users, RefreshCw, Archive, BarChart3, Check, ChevronDown, ChevronRight, Copy, Eye, GitBranch, GitFork, Laptop, Maximize2, Minimize2, Server, User, Waypoints, Wrench, Search, Trash2, X } from 'lucide-react';
+import { api, type ProjectItem, type SessionRecord, type TraceRecord, type SessionMessageTree, type SessionHandoffTarget, type SessionHandoffMode, type SessionHandoffResult } from '../lib/api';
 import { formatReason, type Translate } from '../lib/reason';
 import { formatCost, formatCostCompact, formatSessionId, decodeRate, formatSpeed, fmtDur, fmtLatency, lastActiveParts } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
-import { clientDisplayName } from '../lib/clientDetect';
+import { startDownload } from '../lib/download-manager';
+import { isDesktopShell } from '../lib/download';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
-import { Combobox } from '../components/Combobox';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { DROPDOWN_PANEL_Z, dropdownSurfaceStyle, dropdownOptionStyle, positionDropdown, type DropdownPosition } from '../components/dropdown';
+import { modelOption, sortModelOptions } from '../lib/model-options';
 import { Dialog } from '../components/Dialog';
 import { Pagination } from '../components/Pagination';
 import { ScrollTable, stickyBodyCell, type ScrollTableColumn } from '../components/ScrollTable';
 import { Descriptions } from '../components/Descriptions';
+import { SessionMessageView } from '../components/SessionMessageView';
+import { reconcileProjectSelection } from '../components/ProjectPicker';
+import { WorkspacePicker } from '../components/WorkspacePicker';
 import { EgressIcon } from '../components/EgressIcon';
+import { BrandIcon } from '../components/BrandIcons';
 
 import { FONT_MONO } from '../lib/fonts';
+import { credentialDisplayName } from '../lib/credential-name';
 const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
 /** Tier display: show the tier's own name (Lite / Plus / Pro / Ultra), not opaque numbers. */
@@ -40,6 +49,15 @@ const TIER_FULL_LABEL: Record<SessionRecord['maxTier'], string> = {
   pro: 'tierPolicy.tierPro',
   ultra: 'tierPolicy.tierUltra',
 };
+
+/** Handoff modes as menu rows (ADR-0039 §8): the migrate button carries its own
+ *  mode dropdown — the mode verb is the button label, the hint explains it in
+ *  the menu — instead of a separate segmented control. */
+const HANDOFF_MODE_ROWS = [
+  { value: 'fork', labelKey: 'sessions.handoffRunFork', hintKey: 'sessions.handoffModeForkHint', icon: GitFork },
+  { value: 'compact', labelKey: 'sessions.handoffRunCompact', hintKey: 'sessions.handoffModeCompactHint', icon: Package },
+  { value: 'trim', labelKey: 'sessions.handoffRunTrim', hintKey: 'sessions.handoffModeTrimHint', icon: Scissors },
+] as const;
 
 /**
  * One labeled stat line inside the merged tokens cell. The fixed-width dim
@@ -883,6 +901,230 @@ export const SessionsPage: React.FC = () => {
     trailOpen: boolean;
     summaryOpen: boolean;
   } | null>(null);
+  // Message-level conversation view (ADR-0039): the snapshot plane's derived
+  // message tree, fetched on demand. null = no transcript (plane off / old
+  // session), and the message section simply does not render.
+  const [messageTree, setMessageTree] = useState<SessionMessageTree | null>(null);
+  /**
+   * The message/transcript dialog is its OWN surface (`messagesFor`), not a card
+   * buried inside the session-detail dialog: the two answer different questions
+   * (what was SAID vs. what each REQUEST cost), and stacking them produced a
+   * scroller inside a scroller with the transcript pushed below two expanded
+   * cards. `messagesLoading` distinguishes "fetching" from "this session has no
+   * snapshot" (the plane is opt-in, so 404 is normal and must not look broken).
+   */
+  const [messagesFor, setMessagesFor] = useState<SessionRecord | null>(null);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  /** Non-404 load failure for the transcript dialog (404 = genuinely no transcript). */
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  // Handoff panel state (ADR-0039): target + working dir are operator choices
+  // (the gateway cannot see the client's cwd), so they live in the dialog.
+  const [handoffTarget, setHandoffTarget] = useState<SessionHandoffTarget>('pi');
+  /**
+   * Migration mode (ADR-0039 §8): `fork` copies every part verbatim;
+   * `compact` has a picked model summarize the conversation agent-style (the
+   * summary replaces it in the target); `trim` mechanically strips bulk with
+   * no model calls. The mode applies to BOTH the migration and the header's
+   * JSONL export, so the downloaded file matches what would be written.
+   */
+  const [handoffMode, setHandoffMode] = useState<SessionHandoffMode>('fork');
+  /**
+   * `compact` mode only: the summarizer model last picked in the action-time
+   * menu. Never shipped as a default — the menu opens on the migrate/export
+   * click and pre-checks this value, so every run passes through an explicit
+   * pick (the cost decision) before any model call is made.
+   */
+  const [handoffModel, setHandoffModel] = useState('');
+  const [handoffModelOptions, setHandoffModelOptions] = useState<ComboboxOption[]>([]);
+  /**
+   * Working directory for the new client session, chosen as PROJECT + WORKSPACE
+   * instead of typed by hand — the projects page already owns "which directories
+   * does this operator work in", and a free-text path is how a session silently
+   * lands under the wrong project (pi and omp bucket sessions by exactly this
+   * directory). The workspace axis is the project's main space (its own path) or
+   * a linked git worktree, derived live; `handoffWorkspacePath` empty = main
+   * space. The migrate button stays disabled until a project resolves a path.
+   */
+  const [handoffProjectId, setHandoffProjectId] = useState('');
+  const [handoffWorkspacePath, setHandoffWorkspacePath] = useState('');
+  const [handoffProjects, setHandoffProjects] = useState<ProjectItem[]>([]);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffResult, setHandoffResult] = useState<SessionHandoffResult | null>(null);
+  const handoffDir = useMemo(
+    () => handoffWorkspacePath || (handoffProjects.find((p) => p.id === handoffProjectId)?.path ?? ''),
+    [handoffWorkspacePath, handoffProjects, handoffProjectId]
+  );
+  // Summarizer menu (ADR-0039 §8): compact's model pick happens AT ACTION
+  // TIME — clicking the migrate button or the header export opens a model
+  // list anchored to that control, and picking a model starts the action with
+  // it immediately. The footer carries no standing picker (it read as abrupt
+  // and ate the row's width); the pick itself is the run's explicit cost
+  // confirmation, so no hidden default ever runs.
+  const [summarizerFor, setSummarizerFor] = useState<'migrate' | 'export' | null>(null);
+  const [summarizerPos, setSummarizerPos] = useState<DropdownPosition | null>(null);
+  const [summarizerFilter, setSummarizerFilter] = useState('');
+  const [summarizerHover, setSummarizerHover] = useState<number | null>(null);
+  const summarizerAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const summarizerPanelRef = useRef<HTMLDivElement>(null);
+  const summarizerInputRef = useRef<HTMLInputElement>(null);
+  const migrateBtnRef = useRef<HTMLButtonElement>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const closeSummarizer = useCallback(() => {
+    setSummarizerFor(null);
+    setSummarizerPos(null);
+    setSummarizerFilter('');
+    setSummarizerHover(null);
+    summarizerAnchorRef.current = null;
+  }, []);
+  const openSummarizer = (purpose: 'migrate' | 'export', anchor: HTMLButtonElement | null) => {
+    summarizerAnchorRef.current = anchor;
+    setSummarizerPos(anchor ? positionDropdown(anchor, 320, 360) : null);
+    setSummarizerFilter('');
+    setSummarizerHover(null);
+    setSummarizerFor(purpose);
+  };
+  useEffect(() => {
+    if (!summarizerFor) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      closeSummarizer();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [summarizerFor, closeSummarizer]);
+  useEffect(() => {
+    if (!summarizerFor) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (summarizerPanelRef.current?.contains(target) || summarizerAnchorRef.current?.contains(target)) return;
+      closeSummarizer();
+    };
+    const onReflow = () => {
+      setSummarizerPos(summarizerAnchorRef.current ? positionDropdown(summarizerAnchorRef.current, 320, 360) : null);
+    };
+    window.addEventListener('scroll', onReflow, true);
+    window.addEventListener('resize', onReflow);
+    document.addEventListener('pointerdown', onDown);
+    return () => {
+      window.removeEventListener('scroll', onReflow, true);
+      window.removeEventListener('resize', onReflow);
+      document.removeEventListener('pointerdown', onDown);
+    };
+  }, [summarizerFor, closeSummarizer]);
+  useEffect(() => {
+    if (summarizerFor) summarizerInputRef.current?.focus();
+  }, [summarizerFor]);
+  const summarizerOptions = useMemo(() => {
+    const q = summarizerFilter.trim().toLowerCase();
+    if (!q) return handoffModelOptions;
+    return handoffModelOptions.filter((o) =>
+      `${o.label} ${o.sublabel ?? ''} ${o.value}`.toLowerCase().includes(q)
+    );
+  }, [handoffModelOptions, summarizerFilter]);
+  /** Run the migration. `modelOverride` is the just-picked summarizer — the
+   *  state update has not landed yet when the pick handler fires. */
+  const runMigration = async (modelOverride?: string) => {
+    if (!messagesFor) return;
+    const model = modelOverride ?? handoffModel;
+    setHandoffBusy(true);
+    setHandoffResult(null);
+    try {
+      const result = await api.migrateSession(messagesFor.id, {
+        target: handoffTarget,
+        workingDir: handoffDir,
+        mode: handoffMode,
+        ...(handoffMode === 'compact' ? { model } : {}),
+      });
+      setHandoffResult(result);
+      toast.success(
+        t('sessions.handoffDone', { target: handoffTarget, n: String(result.messages) })
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+  /** Download the session JSONL. Same override contract as `runMigration`. */
+  const runExport = async (modelOverride?: string) => {
+    if (!messagesFor) return;
+    const model = modelOverride ?? handoffModel;
+    const result = await startDownload({
+      url: api.sessionJsonlExportUrl(
+        messagesFor.id,
+        handoffTarget === 'omp' ? 'omp' : 'pi',
+        handoffDir,
+        handoffMode,
+        handoffMode === 'compact' ? model : undefined
+      ),
+      fallbackName: `${messagesFor.id}.jsonl`,
+    });
+    if (result.ok) {
+      // The desktop shell shows the saved path in the Download Center; only a
+      // plain browser needs the toast.
+      if (!isDesktopShell()) toast.success(t('sessions.handoffExported'));
+    } else if (!result.canceled) {
+      toast.error(result.error ?? t('common.failed'));
+    }
+  };
+  /** A summarizer pick IS the run: close the menu, remember the pick, act. */
+  const pickSummarizer = (model: string) => {
+    const purpose = summarizerFor;
+    setHandoffModel(model);
+    closeSummarizer();
+    if (purpose === 'migrate') void runMigration(model);
+    else if (purpose === 'export') void runExport(model);
+  };
+  // Mode dropdown (the migrate button's chevron): a portal panel anchored to
+  // the chevron, dismissed on Escape / outside pointerdown and re-anchored on
+  // scroll/resize — the console's one dropdown-panel contract (dropdown.ts,
+  // same rules the tier quick-add popover applies).
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [modeMenuPos, setModeMenuPos] = useState<DropdownPosition | null>(null);
+  const [modeMenuHover, setModeMenuHover] = useState<SessionHandoffMode | null>(null);
+  const modeMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const modeMenuRef = useRef<HTMLDivElement>(null);
+  const placeModeMenu = useCallback(() => {
+    setModeMenuPos(modeMenuBtnRef.current ? positionDropdown(modeMenuBtnRef.current, 320, 300) : null);
+  }, []);
+  const closeModeMenu = useCallback(() => {
+    setModeMenuOpen(false);
+    setModeMenuPos(null);
+    setModeMenuHover(null);
+  }, []);
+  // Escape belongs to the panel while it is open — the shared Dialog's own
+  // window listener would otherwise close the whole transcript dialog.
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      closeModeMenu();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [modeMenuOpen, closeModeMenu]);
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (modeMenuRef.current?.contains(target) || modeMenuBtnRef.current?.contains(target)) return;
+      closeModeMenu();
+    };
+    const onReflow = () => placeModeMenu();
+    window.addEventListener('scroll', onReflow, true);
+    window.addEventListener('resize', onReflow);
+    document.addEventListener('pointerdown', onDown);
+    return () => {
+      window.removeEventListener('scroll', onReflow, true);
+      window.removeEventListener('resize', onReflow);
+      document.removeEventListener('pointerdown', onDown);
+    };
+  }, [modeMenuOpen, placeModeMenu, closeModeMenu]);
+  // The selected mode drives the migrate button's own label/icon, and the same
+  // state feeds the header's JSONL export — one choice, both actions.
+  const handoffModeRow = HANDOFF_MODE_ROWS.find((r) => r.value === handoffMode) ?? HANDOFF_MODE_ROWS[0];
   // (Backdrop dismiss + Escape + body scroll lock come from the shared
   // Dialog shell; the modal renders only while `timeline` is set.)
   // Request-detail order: false = chronological (oldest turn band / row
@@ -917,6 +1159,18 @@ export const SessionsPage: React.FC = () => {
   // from the URL so /usage row clicks arrive pre-filtered.
   const [apiKeyFilter, setApiKeyFilter] = useState(searchParams.get('apiKey') || '');
   const [apiKeyOptions, setApiKeyOptions] = useState<{ id: string; name: string }[]>([]);
+  // Per-client selector (server-side ?client=, filtered on the derived client
+  // FAMILY id, never the raw User-Agent — the UA is a forgeable fingerprint,
+  // the family is the display/filter key). Initialized from the URL so a
+  // cross-page jump can arrive pre-filtered.
+  const [clientFilter, setClientFilter] = useState(searchParams.get('client') || '');
+  // Family options are ACCUMULATED from every page load and never pruned:
+  // while a filter is active only its families come back, so rebuilding the
+  // list from the current page alone would collapse the dropdown to one entry.
+  const [clientOptions, setClientOptions] = useState<{ id: string; label: string }[]>([]);
+  // Exact-value selector (server-side ?tier=), URL seeded so a cross-page jump
+  // can arrive pre-filtered.
+  const [tierFilter, setTierFilter] = useState(searchParams.get('tier') || '');
   // Gateway-internal rows (console translation/probe loopback calls, reserved
   // `ocr-internal:` session ids) — server-side filter, ON by default. Disabled
   // when arriving with a `?q=` deep link (the playground's session chip) so the
@@ -959,22 +1213,33 @@ export const SessionsPage: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.getSessions(
-        pageSize,
-        (page - 1) * pageSize,
-        filter || undefined,
-        apiKeyFilter || undefined,
+      const res = await api.getSessions({
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        q: filter || undefined,
+        apiKey: apiKeyFilter || undefined,
+        client: clientFilter || undefined,
+        tier: tierFilter || undefined,
         hideInternal,
-        hideOneShot
-      );
+        hideOneShot,
+      });
       setSessions(res.sessions);
       setTotal(res.total);
+      setClientOptions(prev => {
+        const byId = new Map(prev.map(o => [o.id, o]));
+        for (const s of res.sessions) {
+          for (const f of s.clientFamilies ?? []) {
+            if (!byId.has(f.id)) byId.set(f.id, f);
+          }
+        }
+        return byId.size === prev.length ? prev : [...byId.values()];
+      });
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, filter, apiKeyFilter, hideInternal, hideOneShot]);
+  }, [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, hideInternal, hideOneShot]);
 
   useEffect(() => {
     loadData();
@@ -1021,6 +1286,52 @@ export const SessionsPage: React.FC = () => {
     },
     [t, toast]
   );
+
+  /**
+   * Open the MESSAGE dialog for one session (ADR-0039) — its own surface, not a
+   * card inside the request-detail dialog. Resets the handoff form and fetches
+   * the tree on demand; a session with no snapshot transcript (plane off, or a
+   * pre-snapshot session) lands `messageTree: null` and the dialog explains it
+   * instead of showing an empty box.
+   */
+  const openMessages = useCallback(async (s: SessionRecord) => {
+    setMessagesFor(s);
+    setMessageTree(null);
+    setMessagesError(null);
+    setHandoffResult(null);
+    setHandoffProjectId('');
+    setHandoffWorkspacePath('');
+    setMessagesLoading(true);
+    // Projects load in parallel: they are the picker's source for the handoff
+    // working directory. A failure here must not block reading the transcript —
+    // the picker just shows its own "add a project" affordance.
+    void api
+      .listProjects()
+      .then((data) => {
+        setHandoffProjects(data.projects);
+        setHandoffProjectId((prev) => prev || reconcileProjectSelection(null, data.projects, data.activeId));
+      })
+      .catch(() => setHandoffProjects([]));
+    // Same for the compact mode's summarizer options: the gateway-visible chat
+    // models. `systemone` rows are decision-wire only — no chat surface can
+    // address them, so they could never return a summary.
+    void api
+      .listGatewayModels()
+      .then((ms) =>
+        setHandoffModelOptions(sortModelOptions(ms.filter((m) => m.wire !== 'systemone').map((m) => modelOption(m.id, m.name))))
+      )
+      .catch(() => setHandoffModelOptions([]));
+    try {
+      const tree = await api.getSessionMessageTree(s.id);
+      setMessageTree(tree);
+    } catch (err) {
+      // A real failure (not the normal "no transcript" 404) — surface it instead
+      // of letting the empty state claim nothing was ever recorded.
+      setMessagesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMessagesLoading(false);
+    }
+  }, []);
 
   /** Clear ALL sessions (live routing state + every trace, incl. durable store). */
   const clearAll = useCallback(async () => {
@@ -1340,6 +1651,36 @@ export const SessionsPage: React.FC = () => {
             ]}
             style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 180 }}
           />
+          <Combobox
+            value={clientFilter}
+            onChange={v => {
+              setClientFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: '', label: t('sessions.clientAll') },
+              ...clientOptions.map(o => ({
+                value: o.id,
+                label: o.id === 'unknown' ? t('sessions.clientOther') : o.label,
+              })),
+            ]}
+            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 180 }}
+          />
+          <Combobox
+            value={tierFilter}
+            onChange={v => {
+              setTierFilter(v);
+              setPage(1);
+            }}
+            options={[
+              { value: '', label: t('sessions.tierAll') },
+              ...(Object.keys(TIER_LABEL) as SessionRecord['maxTier'][]).map(tier => ({
+                value: tier,
+                label: t(TIER_LABEL[tier]),
+              })),
+            ]}
+            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 130 }}
+          />
           <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 180, maxWidth: 420 }}>
             <Search
               size={12}
@@ -1655,7 +1996,8 @@ export const SessionsPage: React.FC = () => {
                       textAlign: 'center',
                     }}
                   >
-                    {(s.apiKeys && s.apiKeys.length > 0) || (s.clients && s.clients.length > 0) ? (
+                    {(s.apiKeys && s.apiKeys.length > 0) ||
+                    (s.clientFamilies && s.clientFamilies.length > 0) ? (
                       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '4px' }}>
                         {s.apiKeys?.map(k => (
                           <span
@@ -1680,10 +2022,10 @@ export const SessionsPage: React.FC = () => {
                             {k.name}
                           </span>
                         ))}
-                        {s.clients?.map(ua => (
+                        {s.clientFamilies?.map(f => (
                           <span
-                            key={ua}
-                            title={t('sessions.clientTip', { ua })}
+                            key={f.id}
+                            title={t('sessions.clientTip', { id: f.fingerprints.join(' · ') })}
                             style={{
                               fontSize: 'var(--text-2xs)',
                               lineHeight: 'var(--leading-14)',
@@ -1698,7 +2040,7 @@ export const SessionsPage: React.FC = () => {
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {clientDisplayName(ua)}
+                            {f.id === 'unknown' ? t('sessions.clientOther') : f.label}
                           </span>
                         ))}
                       </div>
@@ -1725,7 +2067,7 @@ export const SessionsPage: React.FC = () => {
                           display: 'block',
                           marginTop: '3px',
                           fontSize: 'var(--text-2xs)',
-                          fontFamily: s.boundCredentialLabel ? undefined : FONT_MONO,
+                          fontFamily: s.boundCredentialLabel || s.boundCredentialMachineLogin ? undefined : FONT_MONO,
                           lineHeight: 'var(--leading-14)',
                           padding: '1px 6px',
                           borderRadius: '4px',
@@ -1739,7 +2081,13 @@ export const SessionsPage: React.FC = () => {
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {s.boundCredentialLabel || `#${s.boundKeyHashPrefix}`}
+                        {credentialDisplayName(
+                          {
+                            label: s.boundCredentialLabel,
+                            machineLogin: s.boundCredentialMachineLogin,
+                          },
+                          { unnamed: `#${s.boundKeyHashPrefix}`, machineLogin: t('op.credentialMachineLogin') },
+                        )}
                       </span>
                     )}
                   </td>
@@ -2033,6 +2381,26 @@ export const SessionsPage: React.FC = () => {
                         <Archive size={13} />
                       </span>
                     )}
+                    {/* Direct entry to the message-level transcript + handoff
+                        (ADR-0039) — its OWN dialog. Without this the feature was
+                        reachable only by scrolling the request-detail dialog past
+                        two expanded cards, which read as "not implemented". */}
+                    <span
+                      role="button"
+                      aria-label={t('sessions.openMessages')}
+                      title={t('sessions.openMessages')}
+                      onClick={() => void openMessages(s)}
+                      style={{
+                        color: 'var(--text-dim)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        cursor: 'pointer',
+                      }}
+                      onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
+                      onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
+                    >
+                      <MessagesSquare size={13} />
+                    </span>
                     </span>
                   </td>
                 </tr>
@@ -2237,7 +2605,13 @@ export const SessionsPage: React.FC = () => {
                   open or collapsed (it used to sit in the subtitle, where the
                   gap below it read as an orphan, and then in the grid, where
                   collapsing the card hid it entirely). No label — the mono
-                  quote is self-evident. Same copy affordance as the row's. */}
+                  quote is self-evident. Same copy affordance as the row's.
+
+                  Open vs collapsed is the read-depth signal: a collapsed card
+                  stays compact (single ellipsized line), while an open card is
+                  asking to be READ, so the title wraps to its full capped text
+                  instead of hiding the part the operator opened the dialog to
+                  see. */}
               {timeline.session.firstUserMessage && (
                 <div style={{ padding: '2px 12px 9px', minWidth: 0 }}>
                   <span
@@ -2247,9 +2621,10 @@ export const SessionsPage: React.FC = () => {
                       cursor: 'copy',
                       fontFamily: FONT_MONO,
                       fontSize: 'var(--text-sm)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
+                      whiteSpace: timeline.summaryOpen ? 'pre-wrap' : 'nowrap',
+                      overflow: timeline.summaryOpen ? 'visible' : 'hidden',
+                      textOverflow: timeline.summaryOpen ? 'clip' : 'ellipsis',
+                      overflowWrap: 'anywhere',
                     }}
                     onClick={async () => {
                       const ok = await copyToClipboard(timeline.session.firstUserMessage!);
@@ -2535,6 +2910,11 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                 </div>
               )}
             </div>
+            {/* Message-level conversation and handoff live in their OWN dialog
+                (`openMessages`), not as cards here: the two surfaces answer
+                different questions, and stacking them produced a scroller
+                inside a scroller with the transcript pushed below two expanded
+                cards. */}
             {/* Model-switch trail — the SAME card shell as the summary above
                 (border + rounded + fold header), because it was the only
                 section floating loose inside the dialog body. Its header is a
@@ -3002,6 +3382,497 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                 )}
               </div>
             </>)}
+        </Dialog>
+      )}
+
+      {/* Message / transcript dialog (ADR-0039) — its own surface. Two parts:
+          the message-level list/tree of what was SAID, and the handoff card that
+          turns this conversation into a NEW session in pi/omp/opencode. Kept
+          separate from the request-detail dialog above because stacking the two
+          produced a scroller inside a scroller. */}
+      {messagesFor && (
+        <Dialog
+          title={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <MessagesSquare size={16} color="var(--accent)" />
+              {t('sessions.messagesDialogTitle')}
+            </span>
+          }
+          subtitle={
+            <span style={{ fontFamily: FONT_MONO, wordBreak: 'break-all' }}>{messagesFor.id}</span>
+          }
+          // JSONL export lives in the HEADER, not the footer: it is a read-plane
+          // action on the transcript (download a copy), while the footer is the
+          // handoff pipeline's own row. The SAME session file a pi/omp migration
+          // would write — downloaded instead of filed under the client's home.
+          // OpenCode has no JSONL session format, so it exports the pi flavor
+          // (the canonical one).
+          headerActions={
+            messageTree && !messageTree.incomplete ? (
+              <button
+                ref={exportBtnRef}
+                type="button"
+                className="btn btn-sm"
+                style={{ display: 'inline-flex', alignItems: 'center' }}
+                disabled={!handoffDir}
+                data-tip={handoffDir ? t('sessions.handoffExportHint') : undefined}
+                title={!handoffDir ? t('sessions.handoffPickProjectFirst') : undefined}
+                aria-label={t('sessions.handoffExport')}
+                onClick={() => {
+                  // Compact asks for its summarizer at click time, anchored to
+                  // THIS button: the pick runs the export, nothing is parked in
+                  // the footer.
+                  if (handoffMode === 'compact') openSummarizer('export', exportBtnRef.current);
+                  else void runExport();
+                }}
+              >
+                <Download size={13} />
+              </button>
+            ) : undefined
+          }
+          onClose={() => {
+            closeModeMenu();
+            closeSummarizer();
+            setMessagesFor(null);
+          }}
+          closeLabel={t('common.close')}
+          width={960}
+          maxSize={{ height: '88vh' }}
+          // Handoff lives in the dialog FOOTER, not in the body flow: it is the
+          // action of this dialog (everything above is reading material), it must
+          // stay reachable while the transcript scrolls, and parking it in the
+          // body meant the two scrolling regions fought over the height. `null`
+          // hides it entirely when there is nothing to hand off (no transcript,
+          // a load failure, or a cap-halted session).
+          footerLeft={
+            messageTree && !messageTree.incomplete ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  // ONE line, never an internal wrap: the Dialog footer wraps the
+                  // two slots as whole units when space runs out. A slot that also
+                  // wrapped internally staircased at desktop width (measured: a
+                  // 167 px slot stacked the label above the target picker while
+                  // the footer still had 735 px to spend). Same shrink discipline
+                  // as the right slot: the label is fixed, the target picker may
+                  // give up width — without `minWidth: 0` the combobox's content
+                  // width wins over the footer's and overflows the card.
+                  minWidth: 0,
+                  maxWidth: '100%',
+                }}
+              >
+                <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', flexShrink: 0 }}>
+                  {t('sessions.handoffTitle')}
+                </span>
+                {/* Definite `width`, not `flex-basis`: the footer's intrinsic
+                    sizing honours a width but ignores a basis, so a basis-only
+                    picker collapsed to its trigger text (measured: 63 px). */}
+                <div style={{ flex: '1 1 auto', width: 120, minWidth: 0, maxWidth: 160 }}>
+                  <Combobox
+                    value={handoffTarget}
+                    onChange={v => {
+                      setHandoffTarget(v as SessionHandoffTarget);
+                      setHandoffResult(null);
+                    }}
+                    options={[
+                      { value: 'pi', label: 'Pi', icon: <BrandIcon name="pi" size={14} /> },
+                      { value: 'omp', label: 'OMP', icon: <BrandIcon name="omp" size={14} /> },
+                      { value: 'opencode', label: 'OpenCode', icon: <BrandIcon name="opencode" size={14} /> },
+                    ]}
+                  />
+                </div>
+              </div>
+            ) : null
+          }
+          footerRight={
+            messageTree && !messageTree.incomplete ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  // ONE line as well — the picker and its button are one control
+                  // pair, and an internally wrapping slot broke them onto two
+                  // rows inside a 282 px box while the footer had plenty of room.
+                  // The Dialog footer wraps this whole slot instead when space
+                  // runs out. `minWidth: 0` keeps both children shrinkable: a
+                  // bare `width: 340` on the picker wrapper once clipped the
+                  // button past the card at a 400 px viewport, so the picker
+                  // keeps a 260 px width and gives width up first.
+                  minWidth: 0,
+                  maxWidth: '100%',
+                }}
+              >
+                {/* The working directory comes from the console's PROJECT + WORKSPACE
+                    axes, never a typed path: pi/omp bucket sessions by exactly this
+                    directory, so a typo files the conversation under a project that
+                    does not exist. The picker also owns "new project" / "new
+                    worktree", so the operator never has to leave this dialog. */}
+                {/* Definite `width` for the same reason as the target picker: the
+                    footer's intrinsic sizing ignores `flex-basis`. 460 px fits the
+                    project combo, the workspace combo and both manage buttons on
+                    one line (measured); below that the Dialog footer wraps this
+                    whole slot onto its own row. */}
+                <div style={{ flex: '1 1 auto', width: 460, minWidth: 0, maxWidth: 560 }} data-tip={t('sessions.handoffHint')}>
+                  <WorkspacePicker
+                    projects={handoffProjects}
+                    projectId={handoffProjectId}
+                    workspacePath={handoffWorkspacePath}
+                    onChange={(next) => {
+                      setHandoffProjectId(next.projectId);
+                      setHandoffWorkspacePath(next.workspacePath);
+                      setHandoffResult(null);
+                    }}
+                    onProjectsChange={(projects, activeId) => {
+                      setHandoffProjects(projects);
+                      const next = reconcileProjectSelection(handoffProjectId, projects, activeId);
+                      if (next !== handoffProjectId) setHandoffWorkspacePath('');
+                      setHandoffProjectId(next);
+                    }}
+                    placeholder={t('sessions.handoffDirPlaceholder')}
+                    buttonHeight={30}
+                  />
+                </div>
+                {/* Split control: the main half RUNS the migration in the mode
+                    the button names (the glyph is the last confirmation of what
+                    is about to be written); the chevron opens the mode list —
+                    the mode lives ON the action instead of occupying a
+                    separate segmented control, and the menu is where each
+                    mode's full explanation fits. `stretch` keeps both halves
+                    one height. Compact defers its ONE remaining choice to
+                    click time: the click opens the summarizer menu anchored
+                    here, and picking a model starts the run with it. */}
+                <span style={{ display: 'inline-flex', alignItems: 'stretch', flexShrink: 0 }}>
+                  <button
+                    ref={migrateBtnRef}
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={handoffBusy || !handoffDir}
+                    data-tip={handoffDir || undefined}
+                    // Native title only for the DISABLED-without-prerequisite state: browsers show it
+                    // without dispatching mouse events, and the instant data-tip bubble cannot
+                    // answer on a control that swallows them. Enabled hovering gets the themed
+                    // bubble with the exact destination instead of two stacked tooltips.
+                    title={!handoffBusy && !handoffDir ? t('sessions.handoffPickProjectFirst') : undefined}
+                    style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => {
+                      if (handoffMode === 'compact') openSummarizer('migrate', migrateBtnRef.current);
+                      else void runMigration();
+                    }}
+                  >
+                    {React.createElement(handoffModeRow.icon, { size: 13 })}
+                    {handoffBusy
+                      ? handoffMode === 'compact'
+                        ? t('sessions.handoffSummarizing')
+                        : t('sessions.handoffRunning')
+                      : t(handoffModeRow.labelKey)}
+                  </button>
+                  <button
+                    ref={modeMenuBtnRef}
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={handoffBusy}
+                    aria-haspopup="menu"
+                    aria-expanded={modeMenuOpen}
+                    aria-label={t('sessions.handoffModeMenuTip')}
+                    data-tip={t('sessions.handoffModeMenuTip')}
+                    style={{
+                      borderTopLeftRadius: 0,
+                      borderBottomLeftRadius: 0,
+                      borderLeft: '1px solid rgba(0,0,0,0.25)',
+                      padding: '0 7px',
+                    }}
+                    onClick={() => {
+                      if (modeMenuOpen) {
+                        closeModeMenu();
+                        return;
+                      }
+                      placeModeMenu();
+                      setModeMenuOpen(true);
+                    }}
+                  >
+                    <ChevronDown size={13} />
+                  </button>
+                </span>
+                {modeMenuOpen && modeMenuPos && createPortal(
+                  <div
+                    ref={modeMenuRef}
+                    role="menu"
+                    aria-label={t('sessions.handoffModeMenuTip')}
+                    style={{
+                      position: 'fixed',
+                      ...modeMenuPos,
+                      zIndex: DROPDOWN_PANEL_Z,
+                      ...dropdownSurfaceStyle,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      minWidth: 320,
+                      maxWidth: 380,
+                    }}
+                  >
+                    {HANDOFF_MODE_ROWS.map((row) => {
+                      const RowIcon = row.icon;
+                      const current = handoffMode === row.value;
+                      return (
+                        <button
+                          key={row.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={current}
+                          onMouseEnter={() => setModeMenuHover(row.value)}
+                          onClick={() => {
+                            setHandoffMode(row.value);
+                            setHandoffResult(null);
+                            closeModeMenu();
+                          }}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'stretch',
+                            gap: 3,
+                            padding: '8px 10px',
+                            border: 'none',
+                            borderRadius: 6,
+                            background: current || modeMenuHover === row.value ? 'var(--accent-bg)' : 'transparent',
+                            color: 'var(--text-main)',
+                            textAlign: 'left',
+                            whiteSpace: 'normal',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              fontSize: 'var(--text-sm)',
+                              fontWeight: 'var(--font-semibold)',
+                            }}
+                          >
+                            <RowIcon size={13} />
+                            {t(row.labelKey)}
+                            <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
+                              {current ? <Check size={13} color="var(--accent)" /> : null}
+                            </span>
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 'var(--text-2xs)',
+                              color: 'var(--text-dim)',
+                              lineHeight: 'var(--leading-normal)',
+                            }}
+                          >
+                            {t(row.hintKey)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>,
+                  document.body
+                )}
+                {summarizerFor && summarizerPos && createPortal(
+                  <div
+                    ref={summarizerPanelRef}
+                    role="menu"
+                    aria-label={t('sessions.handoffModelPlaceholder')}
+                    style={{
+                      position: 'fixed',
+                      ...summarizerPos,
+                      zIndex: DROPDOWN_PANEL_Z,
+                      ...dropdownSurfaceStyle,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      minWidth: 320,
+                      maxWidth: 380,
+                    }}
+                  >
+                    {/* The pick IS the run: state it up front so the cost is
+                        never a surprise. */}
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                      {summarizerFor === 'export'
+                        ? t('sessions.handoffModelPanelHintExport')
+                        : t('sessions.handoffModelPanelHintMigrate')}
+                    </span>
+                    <div style={{ position: 'relative' }}>
+                      <Search
+                        size={12}
+                        style={{
+                          position: 'absolute',
+                          left: 9,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          color: 'var(--text-dim)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                      <input
+                        ref={summarizerInputRef}
+                        className="input"
+                        value={summarizerFilter}
+                        placeholder={t('sessions.handoffModelPlaceholder')}
+                        onChange={(e) => setSummarizerFilter(e.target.value)}
+                        style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', paddingLeft: 26, width: '100%' }}
+                      />
+                    </div>
+                    <div
+                      role="listbox"
+                      style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 300 }}
+                    >
+                      {summarizerOptions.map((o, i) => (
+                        <div
+                          key={o.value}
+                          role="option"
+                          aria-selected={handoffModel === o.value}
+                          onMouseEnter={() => setSummarizerHover(i)}
+                          onClick={() => pickSummarizer(o.value)}
+                          style={{
+                            ...dropdownOptionStyle,
+                            background: summarizerHover === i ? 'var(--accent-bg)' : 'transparent',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {o.label}
+                            </span>
+                            {o.sublabel && (
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  fontSize: 'var(--text-2xs)',
+                                  lineHeight: 'var(--leading-14)',
+                                  color: 'var(--text-dim)',
+                                }}
+                              >
+                                {o.sublabel}
+                              </span>
+                            )}
+                          </span>
+                          {handoffModel === o.value ? <Check size={13} color="var(--accent)" /> : null}
+                        </div>
+                      ))}
+                      {summarizerOptions.length === 0 && (
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', padding: '6px 10px' }}>
+                          {t('common.noResults')}
+                        </span>
+                      )}
+                    </div>
+                  </div>,
+                  document.body
+                )}              </div>
+            ) : null
+          }
+        >
+          {messagesLoading ? (
+            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('common.loading')}</div>
+          ) : messagesError ? (
+            // A genuine load failure — say it failed (with the reason) rather than
+            // reusing the "no transcript" empty state, which would be a lie.
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 'var(--text-sm)',
+                color: 'var(--accent-rose)',
+                lineHeight: 'var(--leading-normal)',
+              }}
+            >
+              <span>{t('sessions.messagesLoadFailed')}</span>
+              <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', wordBreak: 'break-all' }}>
+                {messagesError}
+              </span>
+            </div>
+          ) : !messageTree ? (
+            // The snapshot plane is opt-in (`sessionSnapshots.enabled`), so an
+            // absent transcript is the NORMAL case for a session that predates it
+            // or ran while the plane was off — say so instead of an empty box,
+            // and make the hint actionable (it names a page the operator can
+            // actually open, not just a settings section they must hunt for).
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                fontSize: 'var(--text-sm)',
+                color: 'var(--text-dim)',
+                lineHeight: 'var(--leading-normal)',
+              }}
+            >
+              <span>{t('sessions.messagesNoTranscript')}</span>
+              <span style={{ fontSize: 'var(--text-xs)' }}>{t('sessions.messagesNoTranscriptHint')}</span>
+              <button
+                type="button"
+                className="btn"
+                style={{ alignSelf: 'flex-start', marginTop: 2 }}
+                onClick={() => {
+                  setMessagesFor(null);
+                  navigate('/settings?section=snapshots');
+                }}
+              >
+                {t('sessions.messagesOpenSnapshotSettings')}
+              </button>
+            </div>
+          ) : (
+            // The transcript IS the dialog: it fills the whole body and owns the
+            // only scroller. No wrapper card (that made the reading area sit in a
+            // box inside a box) and no max-height of its own (the Dialog body
+            // already hands over the remaining space, see its flex `1 1 auto`).
+            <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: '1 1 auto' }}>
+              <SessionMessageView tree={messageTree} />
+              {handoffResult && (
+                <div
+                  style={{
+                    flexShrink: 0,
+                    marginTop: 8,
+                    fontFamily: FONT_MONO,
+                    fontSize: 'var(--text-2xs)',
+                    color: 'var(--accent-emerald)',
+                    overflowWrap: 'anywhere',
+                  }}
+                >
+                  {t('sessions.handoffLocation', { path: handoffResult.location })}
+                  {handoffResult.compression?.kind === 'trim' && (
+                    <div style={{ color: 'var(--text-muted)' }}>
+                      {t('sessions.handoffTrimmed', {
+                        think: String(handoffResult.compression.thinkingParts),
+                        img: String(handoffResult.compression.imageParts),
+                        tools: String(handoffResult.compression.truncatedToolResults),
+                        before: String(handoffResult.compression.charsBefore),
+                        after: String(handoffResult.compression.charsAfter),
+                      })}
+                    </div>
+                  )}
+                  {handoffResult.compression?.kind === 'compact' && (
+                    <div style={{ color: 'var(--text-muted)' }}>
+                      {t('sessions.handoffSummarized', {
+                        n: String(handoffResult.compression.messagesBefore),
+                        model: handoffResult.compression.model,
+                        before: String(handoffResult.compression.charsBefore),
+                        after: String(handoffResult.compression.charsAfter),
+                      })}
+                    </div>
+                  )}
+                  {handoffResult.skippedMedia.length > 0 && (
+                    <div style={{ color: 'var(--accent-amber)' }}>
+                      {t('sessions.handoffSkippedMedia', { n: String(handoffResult.skippedMedia.length) })}
+                    </div>
+                  )}
+                </div>
+              )}
+              {messageTree.incomplete && (
+                <div style={{ flexShrink: 0, marginTop: 8, fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)' }}>
+                  {t('sessions.handoffBlockedIncomplete')}
+                </div>
+              )}
+            </div>
+          )}
         </Dialog>
       )}
     </div>

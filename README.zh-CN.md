@@ -117,20 +117,20 @@ ocr restart             # 重启后台网关
 # 一键挂载各大客户端代理
 ocr setup claude        # 将 Claude Code / Claude Desktop 接入 OCR
 ocr setup codex         # 将 Codex / OpenAI CLI 接入 OCR
-ocr setup cursor-proxy  # 通过 OCR 前置代理 + Cursor Gateway 插件接入 Cursor
+ocr setup cursor-proxy  # 通过 OCR 前置代理 + cursor-gateway 插件接入 Grok Build（原 Cursor）
 ocr setup dsh           # 将 DeepSeek Harness 接入 OCR
 ocr setup opencode      # 将 OpenCode 路由无缝接入 OCR
 ocr setup pi            # 将 Pi 接入 OCR
 ocr setup openclaw      # 将 OpenClaw 接入 OCR
 ocr setup omp           # 将 OMP (oh-my-pi) 接入 OCR
 ocr setup kimi          # 将 Kimi Code CLI 接入 OCR
-ocr setup grok          # 将 Grok CLI 接入 OCR
+ocr setup grok          # 将 Grok Build CLI 接入 OCR
 ocr setup workbuddy     # 将 WorkBuddy（models.json 自定义模型）接入 OCR
 ocr setup qoder-proxy   # 通过 OCR 前置代理 + qoder-gateway 插件接入 Qoder
 
 # 通过 OCR 托管的启动脚本运行（setup 之后）
-ocr cursor              # 以代理环境启动 Cursor IDE
-ocr cursor-agent        # 以代理环境运行 cursor-agent CLI
+ocr cursor              # 以代理环境启动 Grok Build 桌面版（原 Cursor）
+ocr cursor-agent        # 以代理环境运行 Grok Build CLI（旧名 cursor-agent）
 ocr qoder               # 以代理环境启动 Qoder 桌面版
 ocr qoder-cli           # 以代理环境运行 qodercli CLI
 
@@ -247,7 +247,7 @@ main();
 | **`auto-plus`** | 强制主力梯队 | 强制路由至 `plus` 标准主力池（~$2.00 ~ $3.00 / M tokens），默认通用工程代码主力基准线。 |
 | **`auto-pro`** | 强制专家梯队 | 强制路由至 `pro` 深度推理专家池（~$3.00 ~ $8.00 / M tokens），解决数学推演、长上下文架构重构。 |
 | **`auto-ultra`** | 强制前沿梯队 | 强制路由至 `ultra` 前沿顶尖池（≥ $8.00 / M tokens），支撑多文件全自主智能体长循环。 |
-| *Custom Combos* | 自定义组合池 | 依照设定策略（`priority`, `weighted`, `round_robin`）在组合成员内分发，成员故障严格在池内故障转移。 |
+| *Custom Combos* | 自定义组合池 | 依照设定策略（`priority` = 配置序链首, `weighted_round_robin` = 平滑加权轮转, `round_robin` = 等权轮转且忽略权重）在组合成员内分发，成员故障严格在池内故障转移。 |
 | *物理模型* | 直连穿透调用 | 任意已注册物理模型名（如 `deepseek-chat`, `kimi-k2.7-code`），绕过梯队仲裁直接透传上游。 |
 
 ---
@@ -345,6 +345,19 @@ main();
 | `/v1/sessions` | `GET` | 查看活跃多轮会话状态、锁定梯队与绑定模型。 |
 | `/v1/traces` | `GET` | 分页查询请求执行轨迹。 |
 | `/v1/metrics` | `GET` | 查看实时 FinOps 统计、梯队流量占比与累计成本节约。 |
+
+---
+
+## 插件：安装与投稿
+
+OCR **不随发行携带任何插件**（ADR-0032）——集成是运维方自己添加的。控制台的**插件市场**读取一份 GitHub 仓库注册表，每个插件一张卡片，安装该仓库发布的包（或按条目声明的 `method` 从源码构建）。已安装插件会与其仓库比对监测，升级走同一条安装管线。
+
+如果你在编写插件，或想把自己的仓库列入市场：
+
+**→ [编写插件并把自有插件仓库注册到 OCR 插件市场](docs/design/zh-CN/plugin-authoring.md)**
+（[English](docs/design/plugin-authoring.md)）
+
+该指南涵盖清单契约、打包入口规则、两种获取方式（`release` / `code`），以及如何提交 `plugins/registry.json` 条目。
 
 ---
 

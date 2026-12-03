@@ -9,7 +9,7 @@
 
 当时有两个同时悬空的问题，而它们其实是同一个问题：
 
-1. `forwardProxy.unresolvedModel`（ADR-0003 §7a）是**一套活在传输配置里的第二套模型寻址政策**。它的三个动词各自复制了一个已有归属的机制——`fail` 复刻了 `#variant` 的 404 契约，`direct` 复刻了代理自己就有的逐字节透传，modelRef 复刻了组合与档位别名。它唯一没有孪生兄弟的部分是逐主机覆写表，而它唯一的真实场景（“这个 host 的目录我不镜像”）是关于**厂商**的事实，不是全局政策。
+1. `ingressProxy.unresolvedModel`（ADR-0003 §7a）是**一套活在传输配置里的第二套模型寻址政策**。它的三个动词各自复制了一个已有归属的机制——`fail` 复刻了 `#variant` 的 404 契约，`direct` 复刻了代理自己就有的逐字节透传，modelRef 复刻了组合与档位别名。它唯一没有孪生兄弟的部分是逐主机覆写表，而它唯一的真实场景（“这个 host 的目录我不镜像”）是关于**厂商**的事实，不是全局政策。
 2. MITM 腿**自己懂模型流量**：拦截器自己识别标准协议面并派发进管线。于是“这条请求归谁”有两个答案——插件注册表（host 认领）和拦截器（路径表）。
 
 (1) 的实际代价：一个专属控制台页、一个导航项、八个语言命名空间、一个带三条 YAML 注释的配置键、一个测试文件、一个 `DirectForwardPlan` 结果形状、一个只服务 `direct` 的传输执行器，以及一段必须自问“我是不是在 MITM 腿上”的 orchestrator 分支。(2) 的实际代价：网关插件可以认领 host，却永远无法**拥有标准协议面**，因为拦截器已经先把它们拿走了。
@@ -18,7 +18,7 @@
 
 ### 1. 未知名机制是删除，不是废弃
 
-`forwardProxy.unresolvedModel`、`pipeline/unresolved-model.ts`、`UnresolvedModelConfig` 类型、`DirectForwardPlan` 结果、`surfaces/direct-forward.ts`、`directMiss` 路径、控制台页面、它的路由、导航项与语言命名空间**都不存在**。不接受、不翻译、不警告。
+`ingressProxy.unresolvedModel`、`pipeline/unresolved-model.ts`、`UnresolvedModelConfig` 类型、`DirectForwardPlan` 结果、`surfaces/direct-forward.ts`、`directMiss` 路径、控制台页面、它的路由、导航项与语言命名空间**都不存在**。不接受、不翻译、不警告。
 
 走完全部解析阶段仍未命中的模型名，交由分类器决定——**每一条腿都一样**，MITM 也不例外。这就是全部行为。管线里不再有任何“MITM 特殊”的姿态，orchestrator 也不再打听自己在哪条腿上。
 
@@ -66,8 +66,8 @@
 ## 后果
 
 - **删除项。** 一个控制台页面 + 路由 + 导航项、八条语言文案、一个配置键（en/zh 各三条 YAML 注释）、一个 223 行测试文件、`forward-proxy.test.ts` 中的一个测试块、`config-migration.test.ts` 中的一条断言、`pipeline/unresolved-model.ts`、`surfaces/direct-forward.ts`、`DirectForwardPlan`、`directForward`、`directMiss`、`ProcessContext.unresolvedModel`、`TransportContext.relayUpstream` 的唯一调用方。
-- **`forwardProxy` 段回归纯传输。** 规则、准入、TLS 信任、访问日志、端口/地址/CA 目录。其中不再有任何东西决定一个模型名意味着什么。
-- **拦截器没有派发分支。** `forward-proxy/interceptor.ts` 就是 `findGateway` → `handle` → 否则 `return false`。它答不了“这条请求是什么”，只能答“谁拥有它”——所以未来任何协议面要进 MITM 腿，都必须过一行网关。
+- **`ingressProxy` 段回归纯传输。** 规则、准入、TLS 信任、访问日志、端口/地址/CA 目录。其中不再有任何东西决定一个模型名意味着什么。
+- **拦截器没有派发分支。** `ingress-proxy/interceptor.ts` 就是 `findGateway` → `handle` → 否则 `return false`。它答不了“这条请求是什么”，只能答“谁拥有它”——所以未来任何协议面要进 MITM 腿，都必须过一行网关。
 - **被代理客户端的未知名，不再是 404，也不再是直通。** 它像任何未注册名字一样走路由：分类器决定。想要硬失败的运维去注册那个名字，或用会映射它的插件。
 - **`listGatewayHosts()` 原样返回通配。** 它是认领词汇，不是解析后的主机清单；需要具体主机的消费方自行过滤 `'*'`。规则表的 `claimed` 原因仍是精确匹配，所以通配网关不会悄悄把每个 host 翻成 `intercept`——MITM 决策仍然归规则表。
 - **`dist/` 构建产物在下一次构建前仍带废弃字符串**；它们是生成物、运行时不会被读取，也不构成任何兼容承诺。
@@ -75,7 +75,7 @@
 
 ## 第一个按精确 host 认领的包：`opencode-gateway`
 
-代理模式是两个半边，互不替代：**入口**让客户端的流量进入 forwardProxy（把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 写进 OpenCode 的托管服务），**归属**决定这些流量是什么意思。本节讲后者。自 ADR-0028 起两个半边同属一个包 `plugins/opencode-gateway/`——入口是它的 `client-adapter` part，下面这些认领是它的 `client-gateway` part。
+代理模式是两个半边，互不替代：**入口**让客户端的流量进入 ingressProxy（把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 写进 OpenCode 的托管服务），**归属**决定这些流量是什么意思。本节讲后者。自 ADR-0028 起两个半边同属一个包 `plugins/opencode-gateway/`——入口是它的 `client-adapter` part，下面这些认领是它的 `client-gateway` part。
 
 `plugins/opencode-gateway/` 是第一个按**精确 host**（而非通配）认领的包，它钉住了三条该保留的边界：
 

@@ -50,7 +50,18 @@ const spawnArgs = [
 if (bunTarget) {
   spawnArgs.push('--target', bunTarget);
 }
-spawnArgs.push('../backend/src/index.ts', '--outfile', outfile);
+// The traffic-delete worker is a SECOND entrypoint: a compiled snapshot
+// cannot resolve a worker through `import.meta.url` (Bun issue #16869), so the
+// orchestrator spawns it by plain path, which Bun resolves against the entries'
+// common directory (`backend/src`). Dropping this entry breaks history delete.
+// The snapshot write worker needs the same treatment for the same reason.
+spawnArgs.push(
+  '../backend/src/index.ts',
+  '../backend/src/ingress-proxy/traffic-delete.worker.ts',
+  '../backend/src/snapshot/write-worker.ts',
+  '--outfile',
+  outfile,
+);
 
 const proc = Bun.spawn(spawnArgs, { stdout: 'inherit', stderr: 'inherit' });
 process.exit(await proc.exited);

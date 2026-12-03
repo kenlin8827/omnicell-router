@@ -51,6 +51,28 @@ export interface ProviderConfig {
    * Disabled when unset.
    */
   ttftTimeoutMs?: number;
+  /**
+   * Per-model extra request-body fields, merged LAST into the outbound JSON
+   * (def `body` / `options.body`, operator-authored). This is the escape hatch
+   * for an upstream quirk the generic wire cannot express — e.g. a host that
+   * wants `enable_thinking: true` instead of OpenAI's `reasoning_effort`.
+   * Present only when the provider's def declares `body` for the model.
+   */
+  body?: Record<string, unknown>;
+  /**
+   * Request-side compatibility quirks the generic wire cannot infer. Today one
+   * fact: how this upstream expresses a thinking level. `reasoningField` names
+   * the request field the upstream reads (`enable_thinking`, `thinking`,
+   * `reasoning.effort`, …); when set, the chat adapter translates
+   * `reasoning_effort` INTO that field, which is what makes a DeepSeek/Qwen/Kimi
+   * upstream — that does NOT read `reasoning_effort` — actually controllable
+   * instead of silently ignoring or 400-ing. `suppressReasoningEffort: true`
+   * drops the field entirely for an upstream that rejects it.
+   */
+  compatibility?: {
+    reasoningField?: string;
+    suppressReasoningEffort?: boolean;
+  };
 }
 
 export interface ModelRegistration {
@@ -105,7 +127,7 @@ export interface ModelRegistration {
    */
   supportedReasoningEfforts?: readonly ReasoningEffort[];
   /** Legacy boolean; if true and `supportedReasoningEfforts` is unset, the model
-   *  is treated as supporting the FULL `EFFORT_LADDER` (all 6 levels, `none`
+   *  is treated as supporting the FULL `EFFORT_LADDER` (all 7 levels, `none`
    *  included) — see `modelSupportsEfforts` in types/router.ts. */
   supportsReasoningEffort?: boolean;
   /** The vendor's on/off fact (ADR-0035): `false` = the model ALWAYS thinks;
@@ -120,6 +142,30 @@ export interface ModelRegistration {
    * hand-registered models with no catalog data).
    */
   temperature?: boolean;
+  /**
+   * Per-model extra request-body fields (def `body`), merged LAST into the
+   * outbound JSON for an openai-chat upstream. The escape hatch for a host
+   * quirk the generic wire cannot express — e.g. `{ enable_thinking: true }`
+   * or `{ thinking: { type: 'enabled' } }` instead of OpenAI's
+   * `reasoning_effort`. Absent when the model def declares no `body`.
+   */
+  body?: Record<string, unknown>;
+  /**
+   * Per-model request-side compatibility quirks (def `compatibility`). The one
+   * fact today: how this upstream expresses a thinking level.
+   *  - `reasoningField` — the request field the host actually reads
+   *    (`enable_thinking`, `thinking`, `reasoning.effort`, …). When set, the
+   *    chat adapter TRANSLATES `reasoning_effort` into that field, which is what
+   *    makes a DeepSeek/Qwen/Kimi host controllable instead of silently
+   *    ignoring or 400-ing the OpenAI spelling.
+   *  - `suppressReasoningEffort: true` — drop the field entirely for a host
+   *    that rejects it. NOT editable in the console model form, so a console
+   *    save preserves it from the existing def (only `reasoningField` is
+   *    form-managed; a save must not erase the half it cannot edit).
+   * A per-provider `ProviderConfig.compatibility` is the fallback when the model
+   * carries none.
+   */
+  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean };
   /**
    * Developer-role capability flag, retained for config forward-compatibility.
    * The OpenAI `developer` role (o1 series) is accepted by OpenAI official
@@ -193,21 +239,35 @@ export interface ModelVariant {
 
 /**
  * Combo member entry — bare string (config order = failover chain order,
- * weight 1) or an object carrying an explicit weight for the weighted /
- * round_robin selection strategies.
+ * weight 1) or an object carrying an explicit rotation share for the
+ * `weighted_round_robin` selection strategy (ignored by `round_robin`).
  */
 export interface ComboModelRef {
   id: string;
   weight?: number; // >= 1, default 1
+  /**
+   * Per-model thinking-level translation (client-requested → upstream value),
+   * e.g. `{ none: 'high', low: 'high' }`. Missing key = passthrough. Each
+   * combo model carries ITS OWN table — one composition may mix models with
+   * different ladders, so a single block-wide table would flatten them.
+   * Resolution (ADR-0003): a `combo:<id>` ref rule's own `effortMap` wins
+   * block-wide and this member table fills in when the rule declares none;
+   * a directly-addressed combo uses this member table and falls back to the
+   * serving model's home-tier translation. Never a key-wise merge, and it
+   * never influences WHICH member serves.
+   */
+  effortMap?: EffortMap;
 }
 
 /**
  * Custom model combo (user-composed virtual model): the client sends the
  * combo id as `model` and the gateway executes against the member list.
  * Routing/breaker semantics stay per member; `selection` only decides who
- * leads the pool (priority = config order / weighted = weight-random /
- * round_robin = rotating weighted slots) — failover always walks config
- * order. No cross-tier escalation: the user's composition is authoritative.
+ * leads the pool (priority = config order / weighted_round_robin = smooth
+ * weighted round-robin / round_robin = equal sequential rotation ignoring
+ * weights) —
+ * failover always walks config order. No cross-tier escalation: the user's
+ * composition is authoritative.
  */
 export interface ComboConfig {
   id: string; // client-visible virtual model name, e.g. 'my-combo'
@@ -215,8 +275,11 @@ export interface ComboConfig {
    *  requests naming it are rejected (not usable). Stays registered so the
    *  request path can tell "disabled" apart from "unknown name". */
   disabled?: boolean;
-  selection?: 'priority' | 'weighted' | 'round_robin'; // default 'priority'
-  models: (string | ComboModelRef)[]; // ordered: first = preferred leader
+  /** Primary-pick strategy: `priority` / `weighted_round_robin` (smooth
+   *  weighted rotation) / `round_robin` (equal rotation, weights ignored).
+   *  Any other or absent value resolves to `priority`. */
+  selection?: 'priority' | 'weighted_round_robin' | 'round_robin'; // default 'priority'
+  models: (string | ComboModelRef)[]; // ordered: first = preferred leader; object form carries weight + per-model effortMap
   note?: string; // free-form remark, console-display only (never routed)
 }
 
@@ -247,7 +310,9 @@ export interface FallbackConfig {
  */
 export interface TierMemberRule {
   pattern: string;
-  /** >= 1, default 1 — reserved for weighted / round_robin selection (v1 UI does not expose). */
+  /** >= 1, default 1 — orders the failover chain (higher leads) and is the
+   *  rotation share under `weighted_round_robin` selection (`round_robin`
+   *  ignores it). */
   weight?: number;
   /**
    * Inline thinking-level translation (client-requested → upstream
@@ -257,10 +322,11 @@ export interface TierMemberRule {
    */
   effortMap?: EffortMap;
   /**
-   * Runtime-projection-only flag (combo expansion sets it; config sanitize
-   * never reads it): match the pattern as an EXACT id instead of a substring
-   * glob — expanded combo members must not claim longer sibling ids
-   * (`p/v4` must not pool `p/v4-pro`).
+   * Runtime-projection-only flag (combo expansion and markExactFullIds set
+   * it; config sanitize never reads it): match the pattern as an EXACT id
+   * instead of a substring glob — expanded combo members and hand-written
+   * registered full ids must not claim longer sibling ids (`p/v4` must not
+   * pool `p/v4-pro`).
    */
   exact?: boolean;
 }
@@ -268,7 +334,7 @@ export interface TierMemberRule {
 export interface TierPolicy {
   /** explicit member list — routing's ONLY pool-membership source. */
   members?: TierMemberRule[];
-  selection?: 'priority' | 'weighted' | 'round_robin'; // primary-pick strategy (see ProviderRegistry.pickPrimary)
+  selection?: 'priority' | 'weighted_round_robin' | 'round_robin'; // primary-pick strategy (see ProviderRegistry.pickPrimary)
 }
 
 export interface TiersConfig {
@@ -289,8 +355,19 @@ export interface TiersConfig {
 
 export type RoutingMode = 'smart' | 'cost' | 'quality';
 
+/**
+ * cost mode's escalation policy after a lite failure (ADR-0001 §1).
+ * - 'to_fallback_tier' (default) — cost = cheapest tier that WORKS: a failing
+ *   JSON contract / retry failover may escalate to the fallback tier, capped
+ *   at `plus` (never pro/ultra). Never upgrades preemptively.
+ * - 'never' — hard lite pin: a failing request stays at lite.
+ * Client `router_options.forceTier` always wins over either value.
+ */
+export type CostEscalation = 'to_fallback_tier' | 'never';
+
 export interface RoutingConfig {
-  mode: RoutingMode; // smart = rules/Layer2 decision layer cascade (default); cost = always lite; quality = always pro
+  mode: RoutingMode; // smart = rules/Layer2 decision layer cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
+  costEscalation?: CostEscalation; // cost-mode failure escalation; missing = 'to_fallback_tier'
 }
 
 export interface OpenCodeConfig {
@@ -573,8 +650,8 @@ export interface MihomoConfig {
  * 2026-12). A call with no `{ provider, model }` match target (catalog sync,
  * logo fetch, update check) is ALWAYS direct — `*` does not reach it either;
  * the connectivity probe DOES carry a match target and is gated normally.
- * Host-scoped `forwardProxy.rules` rows are a different vocabulary and use
- * `outboundProxyUrl()`, which has no list gate (ADR-0018 §4).
+ * Host-scoped `ingressProxy.rules` rows are a different vocabulary and use
+ * `egressEndpointUrl()`, which has no list gate (ADR-0018 §4).
  */
 export interface ProxyConfig {
   enabled?: boolean; // master switch; default false — arms the allowlist, never routes by itself
@@ -586,7 +663,7 @@ export interface ProxyConfig {
 }
 
 /**
- * What happens at INGRESS for a forward-proxy rule row (ADR-0018, second
+ * What happens at INGRESS for an ingress-proxy rule row (ADR-0018, second
  * revision — the two-field shape):
  *
  *   `intercept`   → MITM the connection (a SPECIFIC row means it; on the
@@ -622,8 +699,8 @@ export type RuleEgress = 'direct' | 'proxy';
 /** The EXIT half of a decision — where the bytes go (`RuleDecision.action`). */
 export type RuleExit = 'direct' | 'proxy' | 'reject';
 
-/** One row of the forward-proxy rule table — ordered, first match wins. */
-export interface ForwardProxyRule {
+/** One row of the ingress-proxy rule table — ordered, first match wins. */
+export interface IngressProxyRule {
   /** Glob over the BARE hostname (port is not matched; `*` crosses dots). */
   match: string;
   /** What happens at ingress (see RuleIngress). */
@@ -633,7 +710,7 @@ export interface ForwardProxyRule {
 }
 
 /**
- * Inbound forward proxy (the HTTP_PROXY / HTTPS_PROXY server).
+ * Inbound ingress proxy (the HTTP_PROXY / HTTPS_PROXY server).
  *
  * INTERCEPTION IS DECIDED (ADR-0018 Revision 4): a proxied TLS connection is
  * MITM'd with a locally generated CA only when a rule row says `intercept`, when
@@ -658,15 +735,30 @@ export interface ForwardProxyRule {
  * Scope: traffic this gateway proxies or relays for a client. The gateway's own
  * upstream calls keep their provider/model-scoped `proxy:` policy, so a reject
  * rule can never silence inference.
+ *
+ * No credential: the inbound proxy authenticates NOBODY (ADR-0008 §3). It is a
+ * loopback-only transport, and the ONLY identity it ever reasons about comes
+ * from the client-gateway plugin's own settings (`accountKeyId`) at the moment
+ * a claimed host's model traffic is dispatched. Proxy admission therefore has
+ * nothing to answer — which is why `host` is pinned to loopback and why the
+ * retired `ingressProxy.requireCredential` switch no longer exists.
  */
-export interface ForwardProxyConfig {
+export interface IngressProxyConfig {
   enabled?: boolean; // master switch; default false (opt-in — full-capture MITM must be enabled consciously)
   port?: number; // listen port; default 4555
-  host?: string; // listen address; default '127.0.0.1' (loopback-only)
+  /**
+   * Listen address; default '127.0.0.1'. MUST be a literal loopback address:
+   * the inbound proxy carries NO credential of its own (ADR-0008 §3), so a
+   * listener reachable from another machine would be an unauthenticated
+   * full-capture MITM proxy. A non-loopback value fails the start with an
+   * explanatory error (the console shows it on the Proxy Access card); reach a
+   * remote client with a tunnel (SSH port-forward / socat), not a wide bind.
+   */
+  host?: string;
   /**
    * Access log for the transparent-forward path: records EVERY non-intercepted
    * HTTP exchange (and CONNECT tunnel decisions) in a memory ring, viewable on
-   * the console /proxy-log page. Bodies are capped per side (a larger body
+   * the console /proxy/ingress-log page. Bodies are capped per side (a larger body
    * spills to a raw body file while persisting); headers pass the shared
    * credential deny-list. Hot-applies on save.
    */
@@ -677,17 +769,17 @@ export interface ForwardProxyConfig {
      *  (`DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES`, 1 MiB), 0 = headers only. An
      *  overflow spills the whole body to a raw file when persisting. */
     bodyBytes?: number;
-    /** Persist events as daily JSONL under <ocrHome>/forward-proxy/access-log/; default true. */
+    /** Persist events as daily JSONL under <ocrHome>/ingress-proxy/access-log/; default true. */
     persist?: boolean;
     /** Day-file retention for auto-cleanup; default 7. */
     persistDays?: number;
   };
   /**
-   * The rule table (see ForwardProxyRule). Absent = every host takes the
+   * The rule table (see IngressProxyRule). Absent = every host takes the
    * unmatched fallback (catch-all egress, blind tunnel unless claimed — see
    * `intercept`). Hot-applies on save.
    */
-  rules?: ForwardProxyRule[];
+  rules?: IngressProxyRule[];
   /**
    * Interception posture (see InterceptPosture; ADR-0018 Revision 4). Default
    * `'claims'`: only plugin-claimed hosts and explicit `ingress: intercept`
@@ -700,17 +792,7 @@ export interface ForwardProxyConfig {
    * are destroyed immediately. Default 512, clamp 16..8192. Hot-applies on save.
    */
   maxConnections?: number;
-  /**
-   * Require an OCR API key on EVERY proxy connection, loopback included
-   * (default false). With this on, identity always travels with the client
-   * (`Proxy-Authorization: Basic <any>:<keySecret>`) and the client-gateway
-   * bound-key fallback (`accountKeyId`) stops applying — no process that can
-   * reach the loopback port can spend a bound key. Hot-applies on save; with
-   * no enabled key every request is refused (407), so the listener never
-   * degrades to open.
-   */
-  requireCredential?: boolean;
-  caDir?: string; // MITM CA dir; default ~/.omnicell-router/forward-proxy
+  caDir?: string; // MITM CA dir; default ~/.omnicell-router/ingress-proxy
   /**
    * Upstream TLS trust for the proxy's ORIGIN legs (ADR-0019).
    *
@@ -729,6 +811,16 @@ export interface ForwardProxyConfig {
     insecure?: boolean;
   };
 }
+
+/**
+ * The pre-rename TYPE name is gone on purpose.
+ *
+ * `v0-to-v1.ts` is frozen against behaviour, not against a type spelling: its
+ * disk shape still names the old KEY `forwardProxy` (that is what an old file
+ * carries), but it types that value with `IngressProxyConfig`, the same
+ * structural type it always was. Keeping a `ForwardProxyConfig` alias would be
+ * a second name for one thing.
+ */
 
 /**
  * Layer 2 decision layer configuration. The decision layer calls a REGISTERED model over the
@@ -759,7 +851,7 @@ export interface Layer2DecisionConfig {
   collectEnabled?: boolean;
   /**
    * L2-decided thinking level (ADR-0012): the decision layer's System One call
-   * also asks for an effort level (6-level ladder) for requests that omit
+   * also asks for an effort level (7-level ladder) for requests that omit
    * `reasoning_effort`. Default FALSE — a decision model-decided level spends
    * thinking tokens nobody explicitly ordered, so it is opt-in. The
    * decision cache namespaces on this flag, so toggling never resurrects
@@ -1113,6 +1205,41 @@ export interface TracePersistConfig {
 }
 
 /**
+ * Session-snapshot handoff store (ADR-0038). The semantic, turn-level transcript
+ * of a conversation — the canonical request as the provider leg saw it (post
+ * admission-scrub, pre-compression) plus the canonical response — written at the
+ * trace seam so a conversation can be MOVED to another instance.
+ *
+ * Distinct from `requestCapture`: that plane is a byte-faithful DEBUG log
+ * (O(turns²) growth, date-partitioned, 7-day clock, secret-redacted) and is the
+ * wrong shape to hand a conversation on. This plane is incremental (one line per
+ * turn, ~O(turns)), content-addressed media, and exportable as a bundle.
+ *
+ * Default ON — unlike `requestCapture` / `responses.persist`, this plane is the
+ * PREREQUISITE for the console's message list/tree view and for handoff, so
+ * defaulting it off would ship a feature that looks unimplemented. Turning a
+ * log plane off costs a copy; turning this off costs the feature.
+ *
+ * NO secret redaction, by decision: the transcript is a fidelity instrument —
+ * a resumed conversation should carry exactly what the model saw, and blanket
+ * redaction would silently rewrite history. The privacy bound is the retention
+ * window and the size caps; an operator who needs nothing on disk disables the
+ * plane.
+ */
+export interface SessionSnapshotConfig {
+  enabled?: boolean; // master switch; default true
+  dir?: string; // default: <env>/snapshots
+  retentionDays?: number; // default 30; session files older than today-N are swept (at boot + hourly)
+  maxTotalMB?: number; // default 1024; oldest sessions deleted first when the dir exceeds the budget
+  /**
+   * Per-turn ceiling (default 8 MB). A turn bigger than this is refused and the
+   * session is marked INCOMPLETE (export refuses) rather than storing a partial
+   * history — a handoff that silently lost a tool result is worse than no handoff.
+   */
+  maxTurnMB?: number;
+}
+
+/**
  * Daemon-process log rotation (size-based). Only applies when the gateway is
  * started via `ocr start` — a manual `bun backend/src/index.ts` logs to its
  * own console and bypasses rotation entirely.
@@ -1291,11 +1418,13 @@ export interface RouterConfig {
   webAuth?: WebAuthConfig;
   opencode?: OpenCodeConfig;
   proxy?: ProxyConfig;
-  forwardProxy?: ForwardProxyConfig;
+  ingressProxy?: IngressProxyConfig;
   compression?: CompressionConfig;
   /** Request capture (audit log). */
   requestCapture?: RequestCaptureConfig;
   tracePersist?: TracePersistConfig;
+  /** Session-snapshot handoff store (ADR-0038). */
+  sessionSnapshots?: SessionSnapshotConfig;
   logging?: LoggingConfig;
   catalog?: CatalogConfig;
   tiers?: TiersConfig;
@@ -1355,7 +1484,7 @@ export interface RouterConfig {
    * forks (an entry overriding a built-in must name it via `override:`).
    */
   quotaProbes?: Record<string, QuotaProbeConfigEntry[]>;
-  /** Quota scheduler knobs (enabled default-on; intervalMs default 60s). */
+  /** Quota scheduler knobs (enabled default-on; intervalMs default 30s). */
   quota?: QuotaConfig;
 }
 

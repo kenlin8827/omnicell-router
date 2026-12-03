@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { normalizePluginParts, validatePluginManifest } from '../../src/plugins/manifest.js';
+import { normalizePluginParts, validatePluginManifest, SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 
 /**
  * Multi-part manifests (ADR-0028).
@@ -17,7 +17,7 @@ const base = (extra: Record<string, unknown>): Record<string, unknown> => ({
   id: 'demo',
   name: 'Demo',
   version: '0.0.1',
-  apiVersion: 1,
+  apiVersion: SUPPORTED_PLUGIN_API,
   ...extra,
 });
 

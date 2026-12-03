@@ -1,9 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { DispatchingProvider } from '../../src/providers/executors/dispatch.js';
 import { initProxyConfig } from '../../src/utils/proxy.js';
 import { claimPluginWires } from '../../src/providers/plugin-wires.js';
+import { installPluginPackage } from '../../src/plugins/host.js';
+import { loadInstalledPlugins } from '../../src/plugins/host.js';
+import { bundlePluginDir } from '../../src/plugins/pack.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import type { LLMProvider } from '../../src/providers/base.js';
 import type { ModelRegistration, ProviderConfig, ProxyConfig, RouterConfig } from '../../src/config/types.js';
 
@@ -46,14 +53,14 @@ describe('ProviderRegistry.egressFor', () => {
     initProxyConfig(undefined);
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'disabled' });
   });
 
   it('enabled proxy with no include rule = direct (nothing configured, nothing proxied)', () => {
     proxy({ enabled: true, url: 'http://user:pass@proxy.example:8080' });
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'unlisted' });
     initProxyConfig(undefined);
   });
 
@@ -69,7 +76,7 @@ describe('ProviderRegistry.egressFor', () => {
     proxy({ enabled: true, url: 'http://proxy.example:8080', includes: ['*'], excludes: ['p/*'] });
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'exclude' });
     initProxyConfig(undefined);
   });
 
@@ -78,7 +85,7 @@ describe('ProviderRegistry.egressFor', () => {
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('https://p.example/v1'));
     registry.registerProvider('q', dialingProvider('https://q.example/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'unlisted' });
     assert.deepEqual(registry.egressFor(model('q')), { mode: 'proxy', origin: 'http://proxy.example:8080' });
     initProxyConfig(undefined);
   });
@@ -87,7 +94,18 @@ describe('ProviderRegistry.egressFor', () => {
     proxy({ enabled: true, url: 'http://proxy.example:8080', includes: ['p/*'] });
     const registry = makeRegistry();
     registry.registerProvider('p', dialingProvider('http://127.0.0.1:11434/v1'));
-    assert.deepEqual(registry.egressFor(model()), { mode: 'direct' });
+    assert.deepEqual(registry.egressFor(model()), { mode: 'direct', reason: 'loopback' });
+    initProxyConfig(undefined);
+  });
+
+  it('a demanded-but-endpointless proxy = UNKNOWN, never direct (the dial is refused, no leg taken)', () => {
+    // include names p, but proxy.enabled is off → resolveEgress returns
+    // `no-endpoint`; proxiedFetch throws and nothing is dialed, so the trace
+    // must stay UNKNOWN rather than claim a direct dial that never happened.
+    proxy({ enabled: false, url: 'http://proxy.example:8080', includes: ['p/*'] });
+    const registry = makeRegistry();
+    registry.registerProvider('p', dialingProvider('https://api.example.com/v1'));
+    assert.equal(registry.egressFor(model()), undefined);
     initProxyConfig(undefined);
   });
 
@@ -164,6 +182,46 @@ describe('DispatchingProvider.dialBaseFor', () => {
       assert.equal(dispatch.dialBaseFor(wireModel('qoder')), undefined);
     } finally {
       claimPluginWires([]);
+    }
+  });
+
+  /**
+   * A plugin wire that DECLARES `dialsViaHostFetch` dials through the core's
+   * `proxiedFetch`, so the split really does govern it and the trace may stamp
+   * the leg. The declaration is what separates it from a socket-owning plugin:
+   * guessing one from the other would either claim a leg the core never took or
+   * hide a leg it did take.
+   */
+  it('a plugin wire that declared dialsViaHostFetch answers its base (egress observable)', async () => {
+    const id = 'egress-declaring-plugin';
+    const src = mkdtempSync(join(tmpdir(), 'ocr-egress-plugin-'));
+    try {
+      writeFileSync(
+        join(src, 'plugin.json'),
+        JSON.stringify({ id, name: id, version: '1.0.0', apiVersion: SUPPORTED_PLUGIN_API, type: 'model-service', wires: [id] })
+      );
+      writeFileSync(
+        join(src, 'index.ts'),
+        'export function createPlugin(host: any) {\n' +
+          '  return { dialsViaHostFetch: true, createProvider() { return {}; } };\n' +
+          '}\n'
+      );
+      installPluginPackage(await bundlePluginDir(src));
+      await loadInstalledPlugins();
+      const dispatch = new DispatchingProvider(poolConfig, { [id]: 'https://declared.example/v1' });
+      assert.equal(dispatch.dialBaseFor(wireModel(id)), 'https://declared.example/v1');
+      // The registry seam sees it too, so the trace stamps instead of `—`.
+      proxy({ enabled: true, url: 'http://proxy.example:8080', includes: ['d/*'] });
+      const registry = makeRegistry();
+      registry.registerProvider('d', dispatch, undefined, poolConfig);
+      assert.deepEqual(registry.egressFor({ ...model('d'), wire: id } as ModelRegistration), {
+        mode: 'proxy',
+        origin: 'http://proxy.example:8080',
+      });
+      initProxyConfig(undefined);
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+      await loadInstalledPlugins();
     }
   });
 

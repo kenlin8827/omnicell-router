@@ -5,23 +5,35 @@
  * backend default changes, update the mirror here in the same commit.
  */
 
+/**
+ * The pair identity of a provider's OWN login on the quota page. Mirrors backend
+ * `quota/cli-login.ts#CLI_LOGIN_QUOTA_PREFIX`. A literal here would be a drift twin:
+ * the row would silently stop being labelled the moment the backend spelling moved.
+ */
+export const CLI_LOGIN_PAIR_PREFIX = 'cli-login';
+
 /** `requestCapture.maxBodyBytes` backend default (16 MB per body). */
 export const DEFAULT_MAX_BODY_BYTES = 16_777_216;
 
-/** `forwardProxy.port` backend default. */
-export const DEFAULT_FORWARD_PROXY_PORT = 4555;
+/** `ingressProxy.port` backend default. */
+export const DEFAULT_INGRESS_PROXY_PORT = 4555;
 
-/** `forwardProxy.host` backend default (loopback only). */
-export const DEFAULT_FORWARD_PROXY_HOST = '127.0.0.1';
+/** `ingressProxy.host` backend default (loopback only). */
+export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';
 
-/** `forwardProxy.maxConnections` backend default (concurrent proxied exchanges).
- *  Mirrors backend `DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS` (backend/src/config/defaults.ts). */
-export const DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS = 512;
+/** `ingressProxy.maxConnections` backend default (concurrent proxied exchanges).
+ *  Mirrors backend `DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS` (backend/src/config/defaults.ts). */
+export const DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS = 512;
 
-/** `forwardProxy.accessLog.persistDays` backend default (day-file retention). */
+/** `ingressProxy.accessLog.persistDays` backend default (day-file retention). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 
-/** `forwardProxy.accessLog.bodyBytes` backend default (per-side inline cap, 1 MiB). */
+/** Clash core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
+ *  (backend/src/utils/event-ring.ts). The console caps its merged incremental
+ *  tail at the same number so it never renders more than the ring holds. */
+export const MIHOMO_LOG_RING_CAPACITY = 500;
+
+/** `ingressProxy.accessLog.bodyBytes` backend default (per-side inline cap, 1 MiB). */
 export const DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES = 1_048_576;
 
 /** Traffic feed drawers render at most this many bytes of a token-addressed
@@ -90,6 +102,12 @@ export const DEFAULT_GATEWAY_PORT = 4000;
  *  Update both copies in the same commit. */
 export const DEFAULT_DEV_PORT = 4700;
 
+/** Console port for the Vite dev server (`bun run dev`) — mirrors backend
+ *  `DEFAULT_DEV_CONSOLE_PORT`. Bound with `strictPort`, so a busy port aborts
+ *  the dev stack instead of silently serving the console on 5174 while the
+ *  launcher's banner still says 5173. Update both copies in the same commit. */
+export const DEFAULT_DEV_CONSOLE_PORT = 5173;
+
 /** `circuitBreaker.activeProbing.intervalMs` backend default — mirrors backend
  *  `DEFAULT_PROBE_INTERVAL_MS` (backend/src/utils/probe-interval.ts, shared by
  *  the health prober and the quota prober). */
@@ -130,13 +148,13 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
 /** The core-injected outbound-leg switch — mirrors backend
- *  `GATEWAY_EGRESS_CONFIG_KEY` / `GATEWAY_EGRESS_VALUES`
+ *  `PLUGIN_EGRESS_CONFIG_KEY` / `PLUGIN_EGRESS_VALUES`
  *  (backend/src/plugins/manifest.ts). Its wording is CONSOLE chrome, not package
  *  content, so the drawer translates it from the i18n tables and therefore has
  *  to recognize the field by key and value set. Update both in the same commit;
- *  `forward-proxy-console-vocabulary-parity.test.ts` pins the two lists. */
-export const GATEWAY_EGRESS_CONFIG_KEY = 'egress';
-export const GATEWAY_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
+ *  `ingress-proxy-console-vocabulary-parity.test.ts` pins the two lists. */
+export const PLUGIN_EGRESS_CONFIG_KEY = 'egress';
+export const PLUGIN_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
 
 /** `client.bodyLimits.maxBytes` backend default (32 MiB) — mirrors
  *  `GATEWAY_MAX_BODY_BYTES` (backend/src/config/defaults.ts), the inference-plane
@@ -153,3 +171,16 @@ export const DEFAULT_ADMIN_MAX_BODY_BYTES = 8_388_608;
  *  server-side on load, so the console shows the same floor and ceiling. */
 export const BODY_LIMIT_MIN_BYTES = 65_536;
 export const BODY_LIMIT_MAX_BYTES = 536_870_912;
+
+/** Member rotation weight ceiling — mirrors backend `MAX_MEMBER_WEIGHT`
+ *  (backend/src/providers/selection.ts). The backend clamps every weight on
+ *  read; the console clamps its inputs to the same ceiling so a displayed
+ *  rotation share never diverges from the effective one. Update both in the
+ *  same commit. */
+export const MEMBER_WEIGHT_MAX = 1_000_000;
+
+/** `routing.costEscalation` backend default (ADR-0001 §2) — under a cost-mode
+ *  pin, a failing lite answer may escalate after the failure (capped at plus)
+ *  unless this is `'never'`. Mirrors backend `DEFAULT_CONFIG.routing`. Update
+ *  both in the same commit. */
+export const DEFAULT_ROUTING_COST_ESCALATION = 'to_fallback_tier';

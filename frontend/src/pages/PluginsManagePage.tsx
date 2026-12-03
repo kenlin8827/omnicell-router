@@ -7,13 +7,14 @@ import { Combobox } from '../components/Combobox';
 import { Drawer } from '../components/Drawer';
 import { Prose } from '../components/Prose';
 import { PluginConfigDrawer } from '../components/PluginConfigDrawer';
+import { PluginFamilyNav, usePendingPluginUpdates } from '../components/PluginFamilyNav';
 import { opencodeApi, type PluginViewInfo } from '../lib/api';
 import { isDesktopShell } from '../lib/download';
 import { startDownload } from '../lib/download-manager';
 import { useI18n } from '../i18n/I18nContext';
 import { pickLocaleText } from '../lib/plugin-config';
 import { useToast } from '../components/ToastProvider';
-import { useConfirm } from '../components/ConfirmProvider';
+import { useConfirmChoice } from '../components/ConfirmProvider';
 import { FONT_MONO } from '../lib/fonts';
 
 /**
@@ -59,7 +60,9 @@ const DETAIL_CLAMP: React.CSSProperties = {
 export function PluginsManagePage(): React.ReactElement {
   const { t, lang } = useI18n();
   const toast = useToast();
-  const confirmDialog = useConfirm();
+  /** Uninstall asks ONE extra question in the same dialog (keep the settings or
+   *  not), so it needs the answer the plain `useConfirm` drops on purpose. */
+  const confirmChoice = useConfirmChoice();
   const [plugins, setPlugins] = useState<PluginViewInfo[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -67,6 +70,8 @@ export function PluginsManagePage(): React.ReactElement {
   const [installing, setInstalling] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  /** The family strip's pending count — read once, silent on failure. */
+  const pendingUpdates = usePendingPluginUpdates();
 
   /** Settings drawer target. Non-null mounts the shared drawer, which loads the
    *  plugin's schema/values itself. */
@@ -88,18 +93,22 @@ export function PluginsManagePage(): React.ReactElement {
   }, [load]);
 
   const uninstall = async (id: string): Promise<void> => {
-    // Uninstall is destructive BEYOND the package: it deletes the plugin's
-    // settings and every provider def it registered (including models that were
-    // auto-pulled), so the confirmation names the full scope.
-    const ok = await confirmDialog({
+    // Uninstall is destructive BEYOND the package: it removes every artifact the
+    // plugin wrote (state, sidecars, traffic feeds, launchers) and every provider
+    // def it registered — including models that were auto-pulled. The plugin's
+    // SETTINGS are kept by default (that is what makes a reinstall land on the
+    // operator's values instead of the manifest defaults), so removing them is a
+    // separate, explicit choice in the SAME dialog.
+    const choice = await confirmChoice({
       title: t('pluginPage.uninstallConfirm').replace('{name}', id),
       description: t('pluginPage.uninstallConfirmDetail'),
       danger: true,
       confirmLabel: t('pluginPage.uninstall'),
+      checkbox: { label: t('pluginPage.uninstallPurgeConfig'), defaultChecked: false },
     });
-    if (!ok) return;
+    if (!choice.confirmed) return;
     try {
-      const res = await opencodeApi.uninstallPlugin(id);
+      const res = await opencodeApi.uninstallPlugin(id, { purgeConfig: choice.checked });
       setPlugins(res.plugins ?? []);
       toast.success(t('pluginPage.uninstallOk').replace('{name}', id));
     } catch (err) {
@@ -120,27 +129,34 @@ export function PluginsManagePage(): React.ReactElement {
   /** One picker, N packages: the install endpoint takes a single .zip body
    *  (per-package rollback included), so a batch is N sequential uploads. A
    *  failed package must not swallow the rest — collect its reason and keep
-   *  going, then report the failures in one toast. */
+   *  going, then report the failures in one toast. Parked packages are reported
+   *  separately: nothing failed, but nothing runs either. */
   const install = async (files: File[]): Promise<void> => {
     setInstalling(true);
     const failures: string[] = [];
+    const parked: string[] = [];
     try {
       for (const file of files) {
         try {
           const res = await opencodeApi.installPlugin(await file.arrayBuffer());
           setPlugins(res.plugins ?? []);
-          // An engine-refused package still answers 200 (it lands as a
-          // DISABLED row), so the green toast must be gated on the refusal
-          // flag — a green "installed" over a red row is the one reading an
-          // operator must not be left with.
+          // An engine-incompatible package answers 200 and lands as a DISABLED
+          // row, so the green toast must be gated on the flag — a green
+          // "installed" over a dead row is the one reading an operator must not
+          // be left with.
           if (res.incompatible) {
-            failures.push(`${file.name}: ${res.error ?? res.id}`);
+            // PARKED, not refused (ADR-0036 §5): the bytes landed and the row
+            // is listed as disabled. Honest wording, not an error: re-uploading
+            // moves nothing, and the row adopts the package by itself once the
+            // side the sentence names is updated.
+            parked.push(`${file.name}: ${t('pluginPage.installParked', { name: res.id, reason: res.error ?? '' })}`);
           } else {
             toast.success(t('pluginPage.installOk').replace('{name}', res.id));
           }
         } catch (err) {
-          // A refused install still changed the list (an incompatible package
-          // lands as a disabled row), so take its rows before reporting why.
+          // A 4xx here means NOTHING landed (engine refusal of a swap that
+          // would displace a working install, a bad zip, an ownership clash),
+          // but the row list may ride the error when the loader reported one.
           const rows = (err as { plugins?: PluginViewInfo[] }).plugins;
           if (rows) setPlugins(rows);
           failures.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
@@ -152,6 +168,9 @@ export function PluginsManagePage(): React.ReactElement {
     }
     if (failures.length > 0) {
       toast.error(`${t('pluginPage.installFail')}: ${failures.join('; ')}`);
+    }
+    if (parked.length > 0) {
+      toast.warning(parked.join('; '));
     }
   };
 
@@ -189,7 +208,8 @@ export function PluginsManagePage(): React.ReactElement {
     }
   };
 
-  // `/plugins?plugin=cursor-gateway` (a fallback link on the client card) opens
+  // `/plugins/installed?plugin=cursor-gateway` (a fallback link on the client
+  // card) opens
   // that plugin's settings drawer without duplicating the model editor here.
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
@@ -215,6 +235,7 @@ export function PluginsManagePage(): React.ReactElement {
 
   return (
     <>
+      <PluginFamilyNav pendingUpdates={pendingUpdates} />
       <div style={HEADER}>
         <div style={TITLE}>
           <Puzzle size={16} aria-hidden />
@@ -311,9 +332,10 @@ export function PluginsManagePage(): React.ReactElement {
                   the full text plus where the plugin was loaded from. */}
               {p.error ? (
                 <div style={{ ...DETAIL_CLAMP, color: 'var(--accent-rose)' }} title={p.error}>
-                  {/* A refused package gets the localised ACTION first: the core
-                      sentence names which side is behind, but "update the
-                      gateway or the plugin" is what the operator has to do. */}
+                  {/* An engine-incompatible package gets the localised ACTION
+                      first: the core sentence names which side is behind, but
+                      "update the gateway or the plugin" is what the operator
+                      has to do. */}
                   {p.incompatible ? (
                     <>
                       {t('pluginPage.incompatibleHint', { version: p.version, name: p.name })}

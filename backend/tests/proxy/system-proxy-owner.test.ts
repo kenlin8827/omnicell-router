@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeProxyServer, planSystemProxyAction, lanBypassHosts, osProxyBypasses } from '../../src/forward-proxy/system-proxy.js';
+import { normalizeProxyServer, planSystemProxyAction, lanBypassHosts, osProxyBypasses } from '../../src/ingress-proxy/system-proxy.js';
 
 /**
  * The System Proxy card's only authoritative input is the OS setting itself —
@@ -26,7 +26,7 @@ describe('system proxy ownership read', () => {
 });
 
 /**
- * ONE snapshot slot, two OCR endpoints (inbound forward proxy / Clash mixed
+ * ONE snapshot slot, two OCR endpoints (inbound ingress proxy / Clash mixed
  * port). The plan is the safety-critical decision: only a FIRST enable may
  * read the OS into the snapshot — once we own it, re-enabling or switching
  * must never re-snapshot, or the user's original settings are lost forever.

@@ -39,6 +39,7 @@ import { Switch } from '../components/Switch';
 import { MD_COMPONENTS, MD_PLUGINS } from '../components/Prose';
 import { copyToClipboard } from '../lib/clipboard';
 import { FONT_MONO } from '../lib/fonts';
+import { modelOption } from '../lib/model-options';
 import type { PlaygroundPreset, PlaygroundPresetQuestion } from '../i18n/types';
 import { decodeRate, formatRate } from '../lib/format';
 import { EFFORT_LADDER, EFFORT_I18N_KEY, type ReasoningEffort } from '../lib/effort';
@@ -88,12 +89,30 @@ const HDR = {
   genMs: 'X-OCR-Gen-MS',
   thinkRequested: 'X-OCR-Thinking-Requested',
   thinkActual: 'X-OCR-Thinking-Actual',
+  thinkDegraded: 'X-OCR-Thinking-Degraded',
   thinkSource: 'X-OCR-Thinking-Source',
 } as const;
 
 /** Decision wire only: which limb served the call (native passthrough vs
  *  chat-model conversion). Absent on every other surface. */
 const HDR_SYSTEMONE_UPSTREAM = 'X-OCR-Systemone-Upstream';
+
+/** Self-declared client id header (backend/src/utils/client-families.ts
+ *  `CLIENT_HINT_HEADER`). Carries the same value as the outbound UA. */
+const HDR_CLIENT_HINT = 'X-Ocr-Client';
+
+/** Self-declared client id on every gateway call this page makes.
+ *
+ *  Sent BOTH as `User-Agent` and as the `X-Ocr-Client` hint, because a browser
+ *  webview SILENTLY DROPS a script-set `User-Agent` on `fetch` (the browser
+ *  sends its own, which the console classifies as `unknown` / `Mozilla/5.0`) —
+ *  verified empirically. The custom header survives, and the backend prefers
+ *  it over the UA for family classification. The `<product>/<version>` shape is
+ *  what `clientFamilyOf` matches in both channels, and the copied cURL samples
+ *  carry the same value so a pasted sample reproduces the request that was
+ *  actually sent. Display-only, exactly like every other UA (ADR-0002): never
+ *  an identity or routing input. */
+const PG_CLIENT_ID = `OmniCellRouter-Playground/${__APP_VERSION__}`;
 
 /** The presets live in the i18n dictionary — clone before they enter editable
  *  state so a form edit can never mutate the active language's table. */
@@ -480,14 +499,20 @@ const saveDecisionStore = (active: string, conversations: PgDecisionConversation
   } catch { /* best-effort */ }
 };
 
-const mintPlaygroundSessionId = (): string => `pg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+/** `crypto.randomUUID` exists only in secure contexts (HTTPS / localhost); a
+ *  console opened over a LAN address (plain http) has no such method, so every
+ *  id minted during render must fall back instead of crashing the page. */
+const pgUid = (): string =>
+  globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+const mintPlaygroundSessionId = (): string => `pg_${pgUid().replace(/-/g, '').slice(0, 16)}`;
 
 /** A conversation that does not exist yet — the empty-store seed and the
  *  target of "new conversation". */
 const emptyChatConversation = (): PgChatConversation => {
   const now = Date.now();
   return {
-    id: crypto.randomUUID().replace(/-/g, '').slice(0, 12),
+    id: pgUid().replace(/-/g, '').slice(0, 12),
     title: '',
     sessionId: mintPlaygroundSessionId(),
     turns: [],
@@ -527,7 +552,7 @@ const seedChatConversation = (): PgChatConversation | undefined => {
 const emptyDecisionConversation = (preset?: PlaygroundPreset): PgDecisionConversation => {
   const now = Date.now();
   return {
-    id: crypto.randomUUID().replace(/-/g, '').slice(0, 12),
+    id: pgUid().replace(/-/g, '').slice(0, 12),
     title: '',
     presetId: preset?.id ?? '',
     stateInput: preset?.state ?? '',
@@ -564,6 +589,10 @@ interface TurnFacts {
   /** Gateway-reported decode window; absent on buffered (non-streamed) turns. */
   genMs?: string;
   thinking?: string;
+  /** The ask as recorded by the gateway (absent when the client sent none). */
+  thinkingRequested?: string;
+  /** Gateway flag: the served level fell below the ask. */
+  thinkingDegraded?: string;
   thinkingSource?: string;
 }
 
@@ -669,6 +698,8 @@ const readFacts = (get: (name: string) => string | undefined, status: number): T
   latencyMs: nonEmpty(get(HDR.latency)),
   genMs: nonEmpty(get(HDR.genMs)),
   thinking: nonEmpty(get(HDR.thinkActual)) ?? nonEmpty(get(HDR.thinkRequested)),
+  thinkingRequested: nonEmpty(get(HDR.thinkRequested)),
+  thinkingDegraded: nonEmpty(get(HDR.thinkDegraded)),
   thinkingSource: nonEmpty(get(HDR.thinkSource)),
 });
 
@@ -897,7 +928,9 @@ const FactChip: React.FC<{
    *  its label and first ~20 mono characters, the full value lives in the title.
    *  Omitted = the pill is exactly as wide as its content. */
   maxWidth?: number;
-}> = ({ label, value, tip, onOpen, maxWidth }) => (
+  /** Amber value — a degraded serve (the gateway reported requested ≠ actual). */
+  warn?: boolean;
+}> = ({ label, value, tip, onOpen, maxWidth, warn }) => (
   <span style={chipStyle} title={tip ?? `${label}: ${value}`}>
     {label}
     {onOpen ? (
@@ -907,6 +940,7 @@ const FactChip: React.FC<{
         style={{
           ...chipValueStyle,
           ...(maxWidth !== undefined ? { maxWidth } : {}),
+          ...(warn ? { color: 'var(--accent-amber)' } : {}),
           background: 'none',
           border: 'none',
           padding: 0,
@@ -921,7 +955,11 @@ const FactChip: React.FC<{
         {value}
       </button>
     ) : (
-      <span style={{ ...chipValueStyle, ...(maxWidth !== undefined ? { maxWidth } : {}) }}>{value}</span>
+      <span
+        style={{ ...chipValueStyle, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(warn ? { color: 'var(--accent-amber)' } : {}) }}
+      >
+        {value}
+      </span>
     )}
   </span>
 );
@@ -1194,6 +1232,20 @@ const TurnBubble: React.FC<{
       ? `${inboundProtocol} → ${facts.protocol}`
       : facts.protocol
     : undefined;
+  // Thinking chip: shows the ASK → SERVE pair whenever the two differ (a
+  // capability downgrade AND an up-floor / effortMap raise are both worth
+  // seeing), amber only for a true degradation (served below the ask) —
+  // same convention as the sessions table's `req→act` cell.
+  const thinkingPair =
+    facts?.thinkingRequested !== undefined && facts.thinking !== facts.thinkingRequested;
+  const thinkingWarn = thinkingPair && facts?.thinkingDegraded === 'true';
+  const thinkingValue = facts?.thinking
+    ? thinkingPair
+      ? `${facts.thinkingRequested} → ${facts.thinking}${facts.thinkingSource ? ` · ${facts.thinkingSource}` : ''}`
+      : facts.thinkingSource
+        ? `${facts.thinking} · ${facts.thinkingSource}`
+        : facts.thinking
+    : undefined;
   // The corner is an ARRAY, not fixed slots: a turn offers a different set
   // depending on where it sits (the last turn has nothing after it to revert,
   // a pending turn offers nothing at all), and laying them out by index keeps
@@ -1361,10 +1413,11 @@ const TurnBubble: React.FC<{
           {facts?.failover === 'true' && facts.failoverPath && facts.failoverPath.split(' -> ').length > 1 && (
             <FactChip label={t('chat.factFailover')} value={facts.failoverPath} maxWidth={240} />
           )}
-          {facts?.thinking && (
+          {thinkingValue && (
             <FactChip
               label={t('chat.factThinking')}
-              value={facts.thinkingSource ? `${facts.thinking} · ${facts.thinkingSource}` : facts.thinking}
+              value={thinkingValue}
+              warn={thinkingWarn}
               maxWidth={160}
             />
           )}
@@ -1709,6 +1762,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   /** id → resolved upstream wire (console catalog). The CHAT surface can only
    *  address non-`systemone` models, so the picker warns before a doomed call. */
   const [wireById, setWireById] = useState<Record<string, string>>({});
+  /** Human model labels from the console catalog (same source as `wireById`):
+   *  the /v1/models picker source carries ids only. */
+  const [nameById, setNameById] = useState<Record<string, string>>({});
   /** id → supported effort levels (from console catalog). */
   const [effortsByModel, setEffortsByModel] = useState<Record<string, string[]>>({});
 
@@ -2215,7 +2271,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const load = async () => {
       try {
         const res = await fetch('/v1/models', {
-          headers: activeKey ? { Authorization: `Bearer ${activeKey}` } : undefined,
+          headers: {
+            'User-Agent': PG_CLIENT_ID,
+            [HDR_CLIENT_HINT]: PG_CLIENT_ID,
+            ...(activeKey ? { Authorization: `Bearer ${activeKey}` } : {}),
+          },
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as { data?: { id: string; owned_by?: string }[] };
@@ -2253,12 +2313,15 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         if (!alive) return;
         const wMap: Record<string, string> = {};
         const eMap: Record<string, string[]> = {};
+        const nMap: Record<string, string> = {};
         for (const row of rows) {
           if (row.wire) wMap[row.id] = row.wire;
           if (row.efforts?.length) eMap[row.id] = row.efforts;
+          if (row.name) nMap[row.id] = row.name;
         }
         setWireById(wMap);
         setEffortsByModel(eMap);
+        setNameById(nMap);
       })
       .catch(() => { });
     return () => {
@@ -2352,7 +2415,12 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     try {
       const res = await fetch(proto.path, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeKey}` },
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': PG_CLIENT_ID,
+          [HDR_CLIENT_HINT]: PG_CLIENT_ID,
+          Authorization: `Bearer ${activeKey}`,
+        },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -2534,7 +2602,13 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     try {
       const res = await fetch(wire.path, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeKey}`, 'x-session-id': playgroundSessionId },
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': PG_CLIENT_ID,
+          [HDR_CLIENT_HINT]: PG_CLIENT_ID,
+          Authorization: `Bearer ${activeKey}`,
+          'x-session-id': playgroundSessionId,
+        },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -2851,6 +2925,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const body = JSON.stringify(elideDataUrls(buildRequestBody(messages, systemPrompt.trim()))).replace(/'/g, "'\\''");
     const curl = `curl -sS ${window.location.origin}${wire.path} \\
   -H "Content-Type: application/json" \\
+  -H "User-Agent: ${PG_CLIENT_ID}" \\
+  -H "${HDR_CLIENT_HINT}: ${PG_CLIENT_ID}" \\
   -H "Authorization: Bearer ${activeKey ? escapeDoubleQuoted(activeKey) : '<API_KEY>'}" \\
   -H "x-session-id: ${playgroundSessionId}" \\
   -d '${body}'`;
@@ -2937,6 +3013,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const body = JSON.stringify(built.body).replace(/'/g, "'\\''");
     const curl = `curl -sS ${window.location.origin}/v1/systemone \\
   -H "Content-Type: application/json" \\
+  -H "User-Agent: ${PG_CLIENT_ID}" \\
+  -H "${HDR_CLIENT_HINT}: ${PG_CLIENT_ID}" \\
   -H "Authorization: Bearer ${activeKey ? escapeDoubleQuoted(activeKey) : '<API_KEY>'}" \\
   -H "x-session-id: ${playgroundSessionId}" \\
   -d '${body}'`;
@@ -2965,7 +3043,13 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     try {
       const res = await fetch('/v1/systemone', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeKey}`, 'x-session-id': playgroundSessionId },
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': PG_CLIENT_ID,
+          [HDR_CLIENT_HINT]: PG_CLIENT_ID,
+          Authorization: `Bearer ${activeKey}`,
+          'x-session-id': playgroundSessionId,
+        },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -3024,7 +3108,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     if (!name) { toast.error(t('chat.promptPresetNameRequired')); return; }
     const next: PromptPreset[] = [
       ...promptPresets.filter((p) => p.name !== name),
-      { id: crypto.randomUUID(), name, content: systemPrompt },
+      { id: pgUid(), name, content: systemPrompt },
     ];
     setPromptPresets(next);
     savePromptPresets(next);
@@ -3576,8 +3660,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   options={modelOptions.map((m) => {
                     const wire = wireById[m.id];
                     return {
-                      value: m.id,
-                      label: m.id,
+                      ...modelOption(m.id, nameById[m.id]),
                       meta: m.owned_by,
                       // 'openai' is the unremarkable default — badge only what
                       // changes how the request is served (translation / no chat at all).

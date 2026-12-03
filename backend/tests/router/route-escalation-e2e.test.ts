@@ -10,6 +10,7 @@ import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
 import { registerConsoleRoutes } from '../../src/routes/console.js';
 import { ChatCompletionRequest, ChatCompletionMessage } from '../../src/types/openai.js';
+import type { RouterConfig } from '../../src/config/types.js';
 import { promptHashOf, getRouteEntryStore } from '../../src/router/route-entries.js';
 import { flushRoutingLedgerForTests } from '../../src/router/routing-ledger.js';
 import { applyDirectivesConfig } from '../../src/pipeline/directive-gate.js';
@@ -401,5 +402,80 @@ describe('Absolute pins — @ocr-tier-<level> / @ocr-effort-<level> (mock mode)'
     assert.equal(applied?.detail?.token, '@ocr-tier-pro');
     assert.equal(applied?.detail?.ignoredSteps, 2);
     assert.equal(applied?.detail?.ignoredCause, 'pin_wins');
+  });
+});
+
+describe('Experience table — directives never write back, even on an L2-confident turn (ADR-0011 §2)', () => {
+  // The write gate is `layerUsed === 'layer2' && confidence >= 0.85`; the
+  // production suite cannot mint a genuinely confident L2 judgment, so the
+  // decision seam is stubbed. Everything downstream — directive application,
+  // execution, the write gate itself — runs for real.
+  function l2Harness() {
+    const cfg = {
+      port: 0,
+      host: '127.0.0.1',
+      baselineModel: 'l2-plus',
+      fallback: { enabled: false, maxRetries: 0, escalateTier: 'plus', injectErrorContext: false },
+      models: [
+        {
+          id: 'l2-plus',
+          provider: 'mock',
+          upstreamModel: 'l2-plus',
+          tier: 'plus',
+          pricing: { input: 1, output: 2, cacheRead: 0.5 },
+          supportedReasoningEfforts: ['low', 'high'],
+          wire: 'openai-chat',
+        },
+        {
+          id: 'l2-pro',
+          provider: 'mock',
+          upstreamModel: 'l2-pro',
+          tier: 'pro',
+          pricing: { input: 1, output: 2, cacheRead: 0.5 },
+          wire: 'openai-chat',
+        },
+      ],
+    } as unknown as RouterConfig;
+    const reg = new ProviderRegistry(cfg, true);
+    const orch = new PipelineOrchestrator(cfg, reg, new FinOpsTracker());
+    (orch as unknown as { routeAutoDecision: () => Promise<unknown> }).routeAutoDecision = async () => ({
+      targetTier: 'plus',
+      confidence: 0.93,
+      reason: 'stubbed confident L2 decision (test)',
+      reasonCode: 'layer2',
+      layerUsed: 'layer2',
+      needsSchemaValidation: false,
+    });
+    return orch;
+  }
+
+  it('control: a directive-free confident turn IS learned', async () => {
+    const orch = l2Harness();
+    const prompt = 'confident L2 control prompt about consistent hashing';
+    const r = await processIR(orch, { model: 'auto', messages: [user(prompt)] } as ChatCompletionRequest);
+    assert.equal(r.modelUsed, 'l2-plus');
+    const row = getRouteEntryStore().peek(promptHashOf(prompt));
+    assert.equal(row?.source, 'l2_confident');
+    assert.equal(row?.tier, 'plus');
+  });
+
+  it('a tier-directive turn writes NOTHING back, even when L2 is confident', async () => {
+    const orch = l2Harness();
+    const prompt = 'confident L2 tier-directive prompt about vector clocks';
+    const r = await processIR(orch, { model: 'auto', messages: [user(`@ocr-tier-up ${prompt}`)] } as ChatCompletionRequest);
+    assert.equal(r.tierUsed, 'pro', 'the directive acted on this turn');
+    assert.equal(
+      getRouteEntryStore().peek(promptHashOf(prompt)),
+      undefined,
+      'the directive tier must not be baked into the experience table'
+    );
+  });
+
+  it('an effort-pin turn writes NOTHING back either', async () => {
+    const orch = l2Harness();
+    const prompt = 'confident L2 effort-pin prompt about Raft log compaction';
+    const r = await processIR(orch, { model: 'auto', messages: [user(`@ocr-effort-high ${prompt}`)] } as ChatCompletionRequest);
+    assert.equal(r.effortSource, 'directive', 'the pin acted on this turn');
+    assert.equal(getRouteEntryStore().peek(promptHashOf(prompt)), undefined);
   });
 });

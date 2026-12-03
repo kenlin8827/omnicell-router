@@ -8,6 +8,14 @@ import {
   setActiveProject,
   validateProjectPath,
 } from '../projects/store.js';
+import {
+  listWorktrees,
+  listBranches,
+  addWorktree,
+  removeWorktree,
+  pruneWorktrees,
+  setWorktreeLock,
+} from '../projects/worktrees.js';
 import { retargetProjectRoot } from '../harness/host/manifest.js';
 
 export function registerProjectRoutes(app: FastifyInstance): void {
@@ -110,6 +118,134 @@ export function registerProjectRoutes(app: FastifyInstance): void {
     }
 
     return { status: 'ok', activeId: result.activeId };
+  });
+
+  // ---- Worktrees ------------------------------------------------------------------------------
+  // Read + CRUD over `git worktree`, derived live per request. Every route resolves the repo from
+  // the PROJECT record, never from the request: the console only ever names a project id, and the
+  // mutation module re-validates the target against a fresh listing.
+
+  const projectOf = (id: string) => getProject(id);
+
+  // Linked checkouts of the project's repository (main checkout included, `main: true`).
+  app.get('/api/admin/projects/:id/worktrees', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = projectOf(id);
+    if (!project) {
+      reply.code(404);
+      return { status: 'error', code: 'not_found', message: `project '${id}' not found` };
+    }
+    const data = await listWorktrees(project.path);
+    return { status: 'ok', ...data };
+  });
+
+  // Local branches, for the create-worktree form. A non-git project answers 400 with git's reason.
+  app.get('/api/admin/projects/:id/branches', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = projectOf(id);
+    if (!project) {
+      reply.code(404);
+      return { status: 'error', code: 'not_found', message: `project '${id}' not found` };
+    }
+    const data = await listBranches(project.path);
+    if (!data.ok) {
+      reply.code(400);
+      return { status: 'error', code: 'git_failed', message: data.message };
+    }
+    return { status: 'ok', branches: data.branches };
+  });
+
+  app.post('/api/admin/projects/:id/worktrees', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body || {}) as { path?: unknown; branch?: unknown; createBranch?: unknown; baseRef?: unknown };
+    if (typeof body.path !== 'string' || typeof body.branch !== 'string' || !body.path.trim() || !body.branch.trim()) {
+      reply.code(400);
+      return { status: 'error', code: 'bad_request', message: 'path and branch are required' };
+    }
+    if (body.createBranch !== undefined && typeof body.createBranch !== 'boolean') {
+      reply.code(400);
+      return { status: 'error', code: 'bad_request', message: 'createBranch must be a boolean' };
+    }
+    if (body.baseRef !== undefined && typeof body.baseRef !== 'string') {
+      reply.code(400);
+      return { status: 'error', code: 'bad_request', message: 'baseRef must be a string' };
+    }
+    const project = projectOf(id);
+    if (!project) {
+      reply.code(404);
+      return { status: 'error', code: 'not_found', message: `project '${id}' not found` };
+    }
+    const result = await addWorktree(project.path, {
+      path: body.path.trim(),
+      branch: body.branch.trim(),
+      createBranch: body.createBranch === true,
+      baseRef: typeof body.baseRef === 'string' ? body.baseRef : undefined,
+    });
+    if (!result.ok) {
+      reply.code(400);
+      return { status: 'error', code: 'git_failed', message: result.message };
+    }
+    return { status: 'ok', worktrees: result.worktrees };
+  });
+
+  app.delete('/api/admin/projects/:id/worktrees', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body || {}) as { path?: unknown; force?: unknown };
+    if (typeof body.path !== 'string' || !body.path.trim()) {
+      reply.code(400);
+      return { status: 'error', code: 'bad_request', message: 'path is required' };
+    }
+    if (body.force !== undefined && typeof body.force !== 'boolean') {
+      reply.code(400);
+      return { status: 'error', code: 'bad_request', message: 'force must be a boolean' };
+    }
+    const project = projectOf(id);
+    if (!project) {
+      reply.code(404);
+      return { status: 'error', code: 'not_found', message: `project '${id}' not found` };
+    }
+    const result = await removeWorktree(project.path, body.path, body.force === true);
+    if (!result.ok) {
+      // `dirty` is a state-dependent refusal the console answers with an explicit force retry.
+      reply.code(result.code === 'dirty' ? 409 : 400);
+      return { status: 'error', code: result.code ?? 'git_failed', message: result.message };
+    }
+    return { status: 'ok', worktrees: result.worktrees };
+  });
+
+  app.post('/api/admin/projects/:id/worktrees/prune', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = projectOf(id);
+    if (!project) {
+      reply.code(404);
+      return { status: 'error', code: 'not_found', message: `project '${id}' not found` };
+    }
+    const result = await pruneWorktrees(project.path);
+    if (!result.ok) {
+      reply.code(400);
+      return { status: 'error', code: 'git_failed', message: result.message };
+    }
+    return { status: 'ok', worktrees: result.worktrees };
+  });
+
+  app.post('/api/admin/projects/:id/worktrees/lock', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body || {}) as { path?: unknown; locked?: unknown };
+    if (typeof body.path !== 'string' || !body.path.trim() || typeof body.locked !== 'boolean') {
+      reply.code(400);
+      return { status: 'error', code: 'bad_request', message: 'path and locked are required' };
+    }
+    const project = projectOf(id);
+    if (!project) {
+      reply.code(404);
+      return { status: 'error', code: 'not_found', message: `project '${id}' not found` };
+    }
+    const result = await setWorktreeLock(project.path, body.path, body.locked);
+    if (!result.ok) {
+      reply.code(400);
+      return { status: 'error', code: 'git_failed', message: result.message };
+    }
+    return { status: 'ok', worktrees: result.worktrees };
   });
 }
 

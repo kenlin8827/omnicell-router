@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
+import { modelOption } from '../lib/model-options';
 import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 
@@ -80,6 +81,9 @@ export const GuardrailsPage: React.FC = () => {
   // Credential roster source: the bound store's masked credentials, fetched once
   // per page. null = not tried, [] = none/unreadable.
   const [storeCredentials, setStoreCredentials] = useState<CredentialHealth[] | null>(null);
+  /** Human labels for the model drill-down. Breaker rows carry ids only, so the
+   *  name map comes from the console catalog (one read per page). */
+  const [modelNameById, setModelNameById] = useState<Record<string, string>>({});
 
   // Localized option rows are rebuilt per language; the code→key table is static.
   const scopeOptions = useMemo(
@@ -102,6 +106,14 @@ export const GuardrailsPage: React.FC = () => {
   // list must be present at first paint — fetch on mount (self-guarded).
   useEffect(() => {
     loadStoreCredentials();
+    api
+      .listGatewayModels()
+      .then((rows) => {
+        const map: Record<string, string> = {};
+        for (const row of rows) if (row.name) map[row.id] = row.name;
+        setModelNameById(map);
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -143,7 +155,11 @@ export const GuardrailsPage: React.FC = () => {
         pairBreakers,
         storeCredentials ?? [],
         status?.credentialHashes ?? [],
-        { unnamed: t('op.credentialUnnamed'), configKey: t('guardrails.configKey') }
+        {
+          unnamed: t('op.credentialUnnamed'),
+          configKey: t('guardrails.configKey'),
+          machineLogin: t('op.credentialMachineLogin'),
+        }
       ),
     [modelBreakers, pairBreakers, storeCredentials, status, t]
   );
@@ -190,8 +206,10 @@ export const GuardrailsPage: React.FC = () => {
     }
     return [...seen]
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([value, provider]) => ({ value, label: value, meta: provider }));
-  }, [allItems, providerFilter]);
+      // A filter row WRITES nothing, so the name can lead and the id ride the
+      // second line (that id is what the operator then greps for in traces).
+      .map(([value, provider]) => ({ ...modelOption(value, modelNameById[value]), meta: provider }));
+  }, [allItems, providerFilter, modelNameById]);
 
   // Drill-down selector: every store credential that has at least one card,
   // cascaded by the provider pick. Owners and the masked key ride in `meta` —

@@ -47,9 +47,9 @@ export interface DaemonInfo {
 /** How an adapter applies its hook. `config` rewrites the client's own config
  *  file to point at the gateway; `launcher` publishes proxy launch scripts;
  *  `service-env` sets a managed service's environment; `proxy-config` rewrites
- *  the client's own config file to point at the inbound forward proxy (no API
+ *  the client's own config file to point at the inbound ingress proxy (no API
  *  key, no launcher script — the file IS the takeover, undone on teardown).
- *  The last three are forward-proxy hooks: no key is written, traffic rides the
+ *  The last three are ingress-proxy hooks: no key is written, traffic rides the
  *  inbound proxy. */
 export type ClientHookKind = 'config' | 'launcher' | 'service-env' | 'proxy-config';
 
@@ -140,10 +140,11 @@ export interface ClientHookStatus {
 }
 
 /**
- * One product instance inside a FAMILY adapter — one installed JetBrains IDE,
- * say. Status is per instance because each product owns its own config root
- * and truststore, so "hooked" is never a family-wide verdict: IDEA can be
- * taken over while GoLand is untouched on the same machine.
+ * One product instance inside a FAMILY adapter — one installed JetBrains IDE
+ * or one Qoder edition, say. Status is per instance because each product owns
+ * its own install and config surface, so "hooked" is never a family-wide
+ * verdict: IDEA can be taken over while GoLand is untouched on the same
+ * machine, and the Qoder CN launcher can exist beside the international one.
  */
 export interface ClientProductStatus {
   /** Stable product key (`intellij-idea`, `goland`) — the console's row key and the `--product`/`product` action target. */

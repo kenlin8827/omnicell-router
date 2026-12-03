@@ -82,9 +82,9 @@ kimi 条目从同一次响应中读取两个窗口：顶层 `usage` 对象给出
 
 ### 7. 调度
 
-due-based，形照主动健康 prober（借思路不借代码）：固定 tick（默认 60 秒，`quota.intervalMs` 钳 [10 秒, 1 小时]）先**零副作用**地规划本周期探测（纯 plan 可断言），再顺序执行；每对下次到期 = verifiedAt + 条目 cacheTtl，±15% 抖动；每 tick 至多 6 次探测。被覆盖凭据的首见即排（这就是激活随凭据）。**任何探测吃到 429 即 arm 引擎级全局退避**（指数，5 分钟基、3 小时顶），暂停整个调度器——额度端点是共享基础设施，一次封顶响应意味着全体放慢。总开关 `quota.enabled: false` 停止一切出网探测；盘上快照照常展示（过期逻辑不变）。
+due-based，形照主动健康 prober（借思路不借代码）：固定 tick（默认 30 秒，`quota.intervalMs` 钳 [10 秒, 1 小时]）先**零副作用**地规划本周期探测（纯 plan 可断言），再顺序执行；每对下次到期 = verifiedAt + 条目 cacheTtl，±15% 抖动；每 tick 至多 6 次探测。默认 cacheTtl：订阅窗口 5 分钟、余额/额度面 2 分钟（均可在条目上覆盖，钳 [60 秒, 24 小时]）；tick 只查到期列表，因此 30 秒节奏不增加任何上游调用。余额面用更短窗口，因为现金池随每次消费变化，而窗口上限按厂商自身更慢的周期更新。被覆盖凭据的首见即排（这就是激活随凭据）。**任何探测吃到 429 即 arm 引擎级全局退避**（指数，5 分钟基、3 小时顶），暂停整个调度器——额度端点是共享基础设施，一次封顶响应意味着全体放慢。总开关 `quota.enabled: false` 停止一切出网探测；盘上快照照常展示（过期逻辑不变）。
 
-控制台的手动刷新**不改变**这个节奏：先失效到期时间（单对或整个调度），再在**请求内**多跑一轮探测，于是 await 该请求的页面可以直接重读到新数字，不必等下一个 tick。这一轮刻意有界——12 秒墙钟预算 + 每探测 8 秒超时，且**不受**每 tick 上限约束（人明确要新数字，就给全部被覆盖配对）——预算来不及的配对仍处于到期态，留给常规 tick。429 规则依然优先：已置位的闸门直接拒绝手动作业，作业中途吃到 429 立即停止。周期互斥——手动与 tick 共用同一个槽位；探测进行中触发的 tick 直接**跳过**（不排队：到期状态仍在，下一次 tick 重新规划即可），而手动刷新若发现槽位被占，只等待到自己的预算为止，随后返回 `busy` 而不是把 HTTP 请求挂住。interval 定时器**永不重启**：节奏由到期时间表达，不由 tick 相位表达——手动刷新与 tick 一样重排到期，于是下一次 tick 自然发现无到期项。
+控制台的手动刷新**不改变**这个节奏：先失效到期时间（单对或整个调度），再在**请求内**多跑一轮探测，于是 await 该请求的页面可以直接重读到新数字，不必等下一个 tick。同一范围在 30 秒冷却窗内的第二次刷新返回 `cooldown`（带 `nextAllowedAt`）且不探测——冷却按 `provider#prefix` 计，整调度刷新冷却全局槽位，`disabled` / `rateLimited` / `busy` 的回答不激活冷却（因为什么都没探）。没有这层下限时，按钮就是一个无上限的上游轮询器：脚本或连点循环会以请求速度打遍所有配对，而这正是 tick 到期时间要防的滥用。这一轮刻意有界——12 秒墙钟预算 + 每探测 8 秒超时，且**不受**每 tick 上限约束（人明确要新数字，就给全部被覆盖配对）——预算来不及的配对仍处于到期态，留给常规 tick。429 规则依然优先：已置位的闸门直接拒绝手动作业，作业中途吃到 429 立即停止。周期互斥——手动与 tick 共用同一个槽位；探测进行中触发的 tick 直接**跳过**（不排队：到期状态仍在，下一次 tick 重新规划即可），而手动刷新若发现槽位被占，只等待到自己的预算为止，随后返回 `busy` 而不是把 HTTP 请求挂住。interval 定时器**永不重启**：节奏由到期时间表达，不由 tick 相位表达——手动刷新与 tick 一样重排到期，于是下一次 tick 自然发现无到期项。
 
 ### 8. 失败语义与路由面防火墙
 
@@ -96,7 +96,11 @@ due-based，形照主动健康 prober（借思路不借代码）：固定 tick�
 
 ### 9. 消费面
 
-控制台：`CredentialHealth` 叠加层（每个返回凭证的响应都带，ADR-0006 §9 契约）新增附加键 `quota?: CredentialQuotaView`——四态徽章、逐窗口条 + 重置倒计时、血统（`entryId`、`source`、`plan`、过期态）在 tooltip。该键缺席 = *未覆盖*，与 `unverified` 徽章（已覆盖尚无结果）刻意不同。独立**额度页**（`/admin/quota`）渲染跨服务商目录：服务商被覆盖的每个已连接配对（配对枚举 = 绑定凭据存储的凭据 ∪ registry 链 ∪ config 烘焙 key，仅展示安全前缀；未覆盖服务商不出行），携徽章、窗口条、套餐、血统与其归属用量联查（trace 环上的 `getCredentialPairUsageStats`）。版本覆盖面清单（覆盖/激活二分保持可检视）、被拒的 `quotaProbes:` 条目（校验失败上报，绝不吞）与近期烧穿事件账由 `GET /api/admin/quota` 按诊断契约供给（`coverage / rejected / pairs / events`）——页面本体保持单一目录面，不内嵌这三张清单。配对的可读身份是操作员设的凭据 label；**未命名**凭据用其掩码密钥（`maskSecret`，与凭据清单显示同一串——"这是哪把 key"直接用操作员自己贴过的东西回答）——存储机器 id 永远不是展示名（链上 label 曾回退到 `credentialId` UUID），展示安全密钥散列只留在 tooltip 与搜索里。`POST /api/admin/quota/refresh` 重排一对或整个调度，然后在请求内跑**一轮有界**探测（预算见 §7）——页面 await 后重读，手动刷新即可看到新数字，无需等 tick。两种范围都由 UI 提供：页头（整个调度）与每张卡片（仅该配对——额度按 provider × 凭据计，故只需一次上游请求），外加侧边栏 peek 里同一全局动作的副本。`frontend/src/lib/api.ts` 按后端契约名 1:1 镜像（`CredentialQuotaView`、`QuotaPairRow`、`QuotaWindow`、`QuotaBadgeState`、`QuotaSource`）。原始密钥在任何界面上都不出现（只有展示安全前缀）；UI 文案全走 `t()`。
+控制台：`CredentialHealth` 叠加层（每个返回凭证的响应都带，ADR-0006 §9 契约）新增附加键 `quota?: CredentialQuotaView`——四态徽章、逐窗口条 + 重置倒计时、血统（`entryId`、`source`、`plan`、过期态）在 tooltip。该键缺席 = *未覆盖*，与 `unverified` 徽章（已覆盖尚无结果）刻意不同。独立**额度页**（`/admin/quota`）渲染跨服务商目录：服务商被覆盖的每个已连接配对（配对枚举 = 绑定凭据存储的凭据 ∪ registry 链 ∪ config 烘焙 key，仅展示安全前缀；未覆盖服务商不出行），携徽章、窗口条、套餐、血统与其归属用量联查（trace 环上的 `getCredentialPairUsageStats`）。版本覆盖面清单（覆盖/激活二分保持可检视）、被拒的 `quotaProbes:` 条目（校验失败上报，绝不吞）与近期烧穿事件账由 `GET /api/admin/quota` 按诊断契约供给（`coverage / rejected / pairs / events`）——页面本体保持单一目录面，不内嵌这三张清单。配对的可读身份是操作员设的凭据 label；**未命名**凭据用其掩码密钥（`maskSecret`，与凭据清单显示同一串——"这是哪把 key"直接用操作员自己贴过的东西回答）——存储机器 id 永远不是展示名（链上 label 曾回退到 `credentialId` UUID），展示安全密钥散列只留在 tooltip 与搜索里。`POST /api/admin/quota/refresh` 重排一对或整个调度，然后在请求内跑**一轮有界**探测（预算见 §7）——页面 await 后重读，手动刷新即可看到新数字，无需等 tick。两种范围都由 UI 提供：页头（整个调度）与每张卡片（仅该配对——额度按 provider × 凭据计，故只需一次上游请求），外加侧边栏 peek 里同一全局动作的副本。额度页与 Keys 页的连接标签页共读**同一个**快照源，每 60 秒刷新（单一共享 SWR key + 在途去重，两个界面绝不重复轮询）；标签页隐藏或弹窗打开时暂停轮询。该轮询只读——重读后端快照，绝不从客户端探测上游。`frontend/src/lib/api.ts` 按后端契约名 1:1 镜像（`CredentialQuotaView`、`QuotaPairRow`、`QuotaWindow`、`QuotaBadgeState`、`QuotaSource`）。原始密钥在任何界面上都不出现（只有展示安全前缀）；UI 文案全走 `t()`。
+
+## 用词——内部叫 probe，界面叫 sync
+
+机制本身是 prober（`QuotaProber`、`probePair`、`cacheTtl`），失败理由是封闭词汇 `QuotaProbeFailure`，这些标识保留原拼写。但所有**渲染出来的词**一律写「同步 / 刷新」：徽章是 `已同步`，失败是 `同步失败`，弹窗是《最后一次同步响应》，禁用横幅写「额度同步已关闭」。理由不是文风，而是本控制台已经把 "probe" 用在了健康检查上（熔断半开探测、模型测试、节点测速、规则试匹配）——同一个界面词不能同时命名两种机制。probe 指活性探测，sync 指「读厂商自己的用量面并存快照」。
 
 ## IP 纪律（备案约束）
 
@@ -109,3 +113,29 @@ due-based，形照主动健康 prober（借思路不借代码）：固定 tick�
 - 禁例列表在加载时可强制，因为它是结构性的：拼不出的东西就跑不起来；坏的用户条目大声落到 `/api/admin/quota.rejected`，不会半工作。
 - 额度可见性永远不会搁浅流量：探测结果只是展示证据；推理侧额度烧穿维持既有熔断语义，另得一本持久事件账本。
 - 测试：`quota-dsl`（构件、禁类、逐条目 fixture）、`quota-engine`（铁律、计划合并、探测执行、MiniMax 语义、调度器、事件联动、trace 配对）。
+
+## 修订——机器登录配对与存放凭证并列（2026-11-30）
+
+上面的 L-e 规则写的是「只声明 `none` 的插件不存放 OCR key」，而每个调用方都把它读成「这个 provider 永远只有一条 `cli-login` 配对」。插件现在可以同时声明 `none` **和** `key`（或 `webLogin`）：机器登录仍是一扇门，运营者另外还能同一个 provider 存若干凭证，每条都是独立账号。见 ADR-0006《修订——插件可以无凭证运行，同时接受存放的凭证》。
+
+额度词汇按同样的两个问题分开：
+
+- `credentiallessOnly`（窄谓词 `pluginDeclinesCredentials`）→ 该 provider 只有一条 `cli-login` 配对，其它一律没有。残留的存放 key 继续不可见，与从前一致。
+- `credentialless`（`pluginRunsCredentialless`）→ `cli-login` 那条配对与每条存放凭证的配对**并列**发出（先取 store 链，再取 registry 链，最后取配置烘焙的 key）。两边确实各自是独立账号、独立预算，把它们合成一条就会藏掉运营者真正在花的那份凭证。
+
+机器行上的空 `key` 保持原意：`quotaCheck` 忽略它，改读插件自己持有的登录；带凭证的行仍然把真实 key 交给同一个 adapter。
+
+测试：`resilience/quota-engine.test.ts` 钉住 `credentialless` 钩子形状；`backend/tests/providers/boot-direct-credential-store.test.ts` 的 `(d) two doors` 钉住同一拆分的 boot 侧。
+
+## 修订 — 输入提交时重建计划（2026-12-01）
+
+有效计划是三块**持续变化**的宇宙的 JOIN：内置表、用户 `quotaProbes:` 条目，以及 L-e 的「已加载插件集合 + 把 provider id 解析成 wire 的 provider defs」。前两块会随配置保存重读（`reloadConfig()`），后两块则在**自己的**原子交换点提交（插件宿主的 registry 提交、`refreshDirectPool` 覆盖每一次 def 变更），而这两处都不知道额度层的存在。
+
+于是启动时算好的计划会一直描述启动那一刻的宇宙。症状：某个 provider 的 `quotaCheck` 能力插件在进程内变成已加载之后，它仍然是 `covered: false`——Quota 页面**根本不渲染这一行**（未覆盖的配对是刻意不渲染的），尽管该 provider 已连接、路由正常，`/api/admin/quota.coverage` 里也从不出现它。这不是罕见情形：启动那次加载可能被 contract 门槛拒掉一个包，几秒后匹配的替代包经控制台（安装/重载/启用）落地；任何「先启动、后装插件」的流程都会命中。
+
+修法与 `claimPluginWires` 同形——生产者 PUSH、消费者 ASK。`quota/coverage-generation.ts`（叶子模块，无任何 import）持有一个单调计数器；插件宿主的 registry 提交与 `refreshDirectPool` 各自推动它；`QuotaProber` 记住自己缓存计划所依据的戳，在戳变动后的首次读取时重建计划。所有读取（调度器的 `duePairs` / `runOne`、`getPlan`、`getTtlFor`、`getRejectedEntries`）都走同一个访问器，因此覆盖表、调度与控制台的 `covered` 标记会一起翻转。
+
+两条性质值得写明，它们都是承重的：
+
+- 重建是**惰性**的，绝不在插件 registry 交换的中途触发——在飞的探测或派发绝不允许观察到半提交的插件集合。
+- `reloadConfig()` 保留且仍是**立即**重建（配置保存必须落地，哪怕戳没动），并顺带盖上新的戳，使下一次读取不会重复重建一次。

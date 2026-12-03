@@ -20,13 +20,13 @@ The host read `manifest.type`, imported the entry once, and validated the one sh
 
 OpenCode proxy mode broke the assumption. It is one product with two halves on two DIFFERENT axes:
 
-- a `client-adapter` — the ingress that writes `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` into OpenCode's managed service, without which its traffic never reaches the forward proxy (OpenCode runs on Bun and ignores the OS proxy setting); and
+- a `client-adapter` — the ingress that writes `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` into OpenCode's managed service, without which its traffic never reaches the ingress proxy (OpenCode runs on Bun and ignores the OS proxy setting); and
 - a `client-gateway` — the claims and request handling for the model hosts it reaches.
 
 Neither half is useful alone. Under the one-axis rule the only options were:
 
 1. **Two packages.** What ADR-0027 §5 originally shipped. It worked, but the operator had to install `opencode-proxy` (which does nothing without a gateway) and `opencode-gateway` (which can never see a request without the ingress), and the Client Hub row of the first pointed at a product the second owned.
-2. **One package, one fake type.** Impossible: the two halves need different host seams (`forwardProxy`/`caCertPath` vs `chat`/`relayUpstream`) and different lifecycle calls (register an adapter vs stage a gateway).
+2. **One package, one fake type.** Impossible: the two halves need different host seams (`ingressProxy`/`caCertPath` vs `chat`/`relayUpstream`) and different lifecycle calls (register an adapter vs stage a gateway).
 3. **Fold one axis into the other.** Rejected in ADR-0027 §5 for a reason that still holds: a `client-adapter` has no claim, and a `client-gateway` has no setup/teardown, so either direction would give a part capabilities its contract says it does not have.
 
 The axis list was never meant to be a taxonomy of PACKAGE KINDS. It is a list of independent capabilities, and nothing about "one capability per axis" requires "one axis per package".
@@ -38,7 +38,7 @@ The axis list was never meant to be a taxonomy of PACKAGE KINDS. It is a list of
 ```jsonc
 {
   "id": "opencode-gateway",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "parts": [
     { "type": "client-adapter" },
     { "type": "client-gateway", "hosts": ["api.openai.com", "api.anthropic.com"] }

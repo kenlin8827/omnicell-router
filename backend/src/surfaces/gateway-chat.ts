@@ -2,8 +2,8 @@ import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { dispatchSurface } from './dispatch.js';
 import { chatSurface } from './chat.js';
 import type { ModelAccessGate, TransportContext } from './types.js';
-import type { GatewayChatSink } from '../plugins/types.js';
-import { TIER_LADDER } from '../providers/virtual-meta.js';
+import type { GatewayCatalog, GatewayChatSink } from '../plugins/types.js';
+import { GatewayCatalogProjection } from './gateway-catalog.js';
 import { loadConfig } from '../config/index.js';
 import type { ApiKeyConfig } from '../config/types.js';
 import { checkModelAccess, getModelAccessPolicy } from '../auth/model-access.js';
@@ -14,7 +14,7 @@ import { recordRateLimitEvent } from '../ratelimit/event-log.js';
 /**
  * In-process chat seam for client-gateway plugins (ADR-0017).
  *
- * `startForwardProxy` wires the services once with the live orchestrator; a
+ * `startIngressProxy` wires the services once with the live orchestrator; a
  * gateway then runs ONE canonical OpenAI-shaped completion through the SAME
  * `dispatchSurface` pipeline as /v1/chat/completions — model resolution,
  * tiers, breakers, captures all apply — and receives exactly the SSE frames
@@ -49,13 +49,13 @@ export interface GatewayChatServices {
     signal: AbortSignal | undefined,
     opts?: GatewayChatRunOptions
   ): Promise<void>;
-  /** Current routing surface for AvailableModels-style fabrication. */
-  catalog(): { virtualModels: string[]; models: { id: string; label?: string }[] };
+  /** Current routing surface (+ capability map) for AvailableModels-style fabrication. */
+  catalog(): GatewayCatalog;
 }
 
 let services: GatewayChatServices | undefined;
 
-/** Wired once by forward-proxy/index.ts (it holds the orchestrator). */
+/** Wired once by ingress-proxy/index.ts (it holds the orchestrator). */
 export function setGatewayChatServices(s: GatewayChatServices | undefined): void {
   services = s;
 }
@@ -87,15 +87,14 @@ export function buildGatewayChatServices(
   orchestrator: PipelineOrchestrator,
   resolveKey: GatewayKeyResolver = lookupConfiguredKey
 ): GatewayChatServices {
+  // ONE projection per boot: the capability map is rebuilt in the background
+  // when the registry drifts, so the synchronous `catalog()` seam stays free
+  // of per-request aggregation.
+  const catalog = new GatewayCatalogProjection(orchestrator.getRegistry(), async () =>
+    (await import('../opencode/catalog/repository.js')).catalogRepository.list()
+  );
   return {
-    catalog: () => ({
-      // Canonical display order: auto spans the TIER_LADDER escalation rungs.
-      virtualModels: ['auto', ...TIER_LADDER],
-      models: orchestrator
-        .getRegistry()
-        .getAllModels()
-        .map((m) => ({ id: m.id, label: m.upstreamModel })),
-    }),
+    catalog: () => catalog.get(),
     run: async (body, sink, signal, opts) => {
       const boundKeyId = opts?.keyId?.trim() ?? '';
       const key = resolveGatewayKey(boundKeyId, resolveKey);
@@ -103,12 +102,13 @@ export function buildGatewayChatServices(
         // No identity = no OCR routing. Vendor-native requests never reach this
         // seam, so passthrough keeps working without a key; only our own
         // inference is refused. This is the policy split: proxy admission is
-        // transport, model usage is keyed.
+        // transport (it carries no identity at all, ADR-0008 §3), model usage is
+        // keyed.
         sink.onJson(401, {
           error: {
             message: boundKeyId
               ? `Bound API key '${boundKeyId}' is missing, disabled or expired — pick a valid key in Client Hub`
-              : 'OCR routing requires an API key: send one as the forward-proxy credential or bind one in Client Hub',
+              : 'OCR routing requires an API key: bind one to this plugin in Client Hub (proxy admission carries no credential)',
             type: 'invalid_request_error',
             code: 'invalid_api_key',
           },

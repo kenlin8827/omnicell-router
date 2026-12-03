@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ExecutionResult } from '../../src/types/router.js';
-import { buildChatOcrHeaders, buildSystemoneOcrHeaders } from '../../src/surfaces/ocr-headers.js';
+import { buildChatOcrHeaders, buildChatOcrCompletionFacts, buildSystemoneOcrHeaders } from '../../src/surfaces/ocr-headers.js';
 
 /**
  * Unit coverage for the frozen X-OCR header sink (ProtocolSurface contract
@@ -103,7 +103,7 @@ describe('buildChatOcrHeaders — frozen base set', () => {
 });
 
 describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
-  it('4. requestedEffort none or undefined suppresses all three Thinking headers', () => {
+  it('4. requestedEffort none-or-undefined suppresses the Thinking headers', () => {
     for (const effort of ['none', undefined] as const) {
       const headers = buildChatOcrHeaders(
         chatResult({ requestedEffort: effort, actualEffort: effort, reasoningDegraded: true }),
@@ -113,6 +113,25 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
       assert.equal('X-OCR-Thinking-Actual' in headers, false, `requested=${effort}`);
       assert.equal('X-OCR-Thinking-Degraded' in headers, false, `requested=${effort}`);
     }
+  });
+
+  it('4b. a none ask that was NOT served as none still reports the pair', () => {
+    // ADR-0035 floor / a member effortMap can serve a real level on a `none`
+    // ask; suppressing the block with the ask hid that serve entirely.
+    const floored = buildChatOcrHeaders(
+      chatResult({ requestedEffort: 'none', actualEffort: 'low', effortSource: 'directive' }),
+      'auto'
+    );
+    assert.equal(floored['X-OCR-Thinking-Requested'], 'none');
+    assert.equal(floored['X-OCR-Thinking-Actual'], 'low');
+    assert.equal(floored['X-OCR-Thinking-Degraded'], 'false', 'an up-floor is not a degradation');
+    assert.equal(floored['X-OCR-Thinking-Source'], 'directive');
+    // The streaming leg carries the same block in the completion summary.
+    const facts = buildChatOcrCompletionFacts(
+      chatResult({ requestedEffort: 'none', actualEffort: 'low', effortSource: 'directive' })
+    );
+    assert.equal(facts['X-OCR-Thinking-Requested'], 'none');
+    assert.equal(facts['X-OCR-Thinking-Actual'], 'low');
   });
 
   it('5. requested effort adds exactly the three Thinking headers after the base set', () => {
@@ -201,7 +220,7 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
 
 describe('buildChatOcrHeaders — stub tolerance (frozen ?? / || defaults)', () => {
   it('9. partial stub result never throws and lands on contract defaults', () => {
-    // Mirrors forward-proxy test stubs: fields beyond tier/model absent.
+    // Mirrors ingress-proxy test stubs: fields beyond tier/model absent.
     const stub = { response: {}, tierUsed: 'plus', fallbackOccurred: false } as unknown as ExecutionResult;
     const headers = buildChatOcrHeaders(stub, 'stub-fallback');
     assert.equal(headers['X-OCR-Tier'], 'plus');

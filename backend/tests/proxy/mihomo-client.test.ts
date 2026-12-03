@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { MihomoClient, MihomoControllerError } from '../../src/proxy/mihomo-client.js';
+import { MihomoClient, MihomoControllerError } from '../../src/egress-proxy/mihomo-client.js';
 
 describe('MihomoClient', () => {
   const SECRET = 'unit-test-secret';

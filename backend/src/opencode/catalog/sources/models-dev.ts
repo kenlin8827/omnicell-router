@@ -43,10 +43,19 @@ export function normalizeModelsDev(raw: Record<string, any>): CatalogProviderRec
           // false with unknown, leaving the provider layer unable to strip the
           // param (upstream 400 "`temperature` is deprecated").
           temperature: m.temperature === true ? true : m.temperature === false ? false : undefined,
-          reasoningOptions:
-            Array.isArray(m.reasoning_options) && m.reasoning_options.length > 0
-              ? m.reasoning_options
-              : undefined,
+          // `reasoning_options` is required by models.dev whenever
+          // `reasoning: true`, and an EMPTY array is a real declaration:
+          // "always-on, the caller has no level control". Folding `[]` into
+          // `undefined` would erase that and let the legacy boolean expansion
+          // advertise all seven levels on 971 always-on rows (ADR-0035 rule 3).
+          // Keep the array verbatim (`[]` included); a source that truly omits
+          // the field stays `undefined`.
+          reasoningOptions: Array.isArray(m.reasoning_options) ? m.reasoning_options : undefined,
+          // models.dev publishes the model type as `type` (its `ModelTypeV2`
+          // enum: chat/image/embedding/…). OCR stores it under the SAME name —
+          // one vocabulary from upstream to the wire. `modalities.output` is NOT
+          // a substitute: an embedding or ASR row declares `output: ['text']`.
+          type: m.type ? String(m.type) : undefined,
           interleaved: m.interleaved && typeof m.interleaved === 'object' ? m.interleaved : undefined,
           structured_output: m.structured_output === true || undefined,
           status: m.status || undefined,

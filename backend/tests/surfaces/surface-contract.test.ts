@@ -25,7 +25,7 @@ import { responseIR } from '../helpers/ir.js';
  *
  * It deliberately does NOT pin the table's membership (four wires is not a
  * law) and does NOT re-assert wire byte identity — that stays the job of the
- * per-wire surface and forward-proxy suites. This file only checks the
+ * per-wire surface and ingress-proxy suites. This file only checks the
  * contract BETWEEN a surface and the machinery that dispatches it.
  */
 

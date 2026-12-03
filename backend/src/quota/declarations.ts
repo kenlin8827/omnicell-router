@@ -1,4 +1,5 @@
 import type { QuotaCodeAdapter, QuotaProbeEntry } from './types.js';
+import { DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS } from '../config/defaults.js';
 
 /**
  * Built-in declaration table (L-b) — ships with the release, keyed by the OCR
@@ -40,6 +41,9 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
         total: { firstOf: [{ path: 'total_balance' }, { path: 'totalBalance' }] },
       },
     },
+    // Credit/balance pool — volatile with spend, but upstream balance endpoints
+    // are cost-sensitive, so it refreshes on the shorter balance cadence.
+    cacheTtlMs: DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS,
     builtin: true,
   },
   {
@@ -61,7 +65,7 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
         },
       ],
     },
-    cacheTtlMs: 15 * 60_000,
+    cacheTtlMs: DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS,
     builtin: true,
   },
   {
@@ -84,7 +88,7 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
         },
       ],
     },
-    cacheTtlMs: 15 * 60_000,
+    cacheTtlMs: DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS,
     builtin: true,
   },
   {
@@ -293,7 +297,7 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
         },
       ],
     },
-    cacheTtlMs: 15 * 60_000,
+    cacheTtlMs: DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS,
     builtin: true,
   },
   {
@@ -314,7 +318,7 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
         },
       ],
     },
-    cacheTtlMs: 15 * 60_000,
+    cacheTtlMs: DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS,
     builtin: true,
   },
 ];

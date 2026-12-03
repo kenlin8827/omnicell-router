@@ -16,6 +16,7 @@ import {
 import { MINIMAX_ADAPTER } from '../../src/quota/adapters/minimax.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from '../../src/quota/cli-login.js';
 import { QuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
+import { noteQuotaCoverageInputsChanged } from '../../src/quota/coverage-generation.js';
 import { QuotaSnapshotStore, setQuotaStoreForTests } from '../../src/quota/store.js';
 import { QuotaEventLog, setQuotaEventLogForTests } from '../../src/quota/events.js';
 import { CircuitBreakerManager } from '../../src/resilience/circuit-breaker-manager.js';
@@ -25,6 +26,7 @@ import { TraceTracker } from '../../src/trace/tracker.js';
 import type { RouterConfig } from '../../src/config/types.js';
 import type { CredentialPaths } from '../../src/opencode/credentials/paths.js';
 import type { QuotaProbeConfigEntry } from '../../src/quota/types.js';
+import { DEFAULT_QUOTA_CACHE_TTL_MS } from '../../src/config/defaults.js';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -91,7 +93,7 @@ describe('quota iron rules (config layer)', () => {
   it('cacheTtl clamps to [60s, 24h]', () => {
     assert.equal(clampTtl(1), QUOTA_TTL_FLOOR);
     assert.equal(clampTtl(999 * 3_600_000), QUOTA_TTL_CEIL);
-    assert.equal(clampTtl(undefined), 15 * 60_000);
+    assert.equal(clampTtl(undefined), DEFAULT_QUOTA_CACHE_TTL_MS);
   });
 });
 const QUOTA_TTL_FLOOR = 60_000;
@@ -166,6 +168,40 @@ describe('quota effective plan', () => {
     );
     assert.equal(plan.byProvider.get('qoder-cn')?.kind, 'dsl', 'operator entry (L-d) wins');
     assert.equal(plan.byProvider.has('lonely'), false, 'no capable plugin = no coverage');
+  });
+
+  it('a capability that lands AFTER boot still covers its provider (plan rebuilt lazily)', () => {
+    // Coverage inputs keep changing after boot: a plugin installed / reloaded /
+    // enabled inside the running process, and any provider-def mutation. Their
+    // commit points bump the generation stamp, and the plan must be re-derived
+    // on the next read — a plan frozen at construction is how a CONNECTED
+    // provider ended up with no quota row at all (production, 2026-12-01).
+    let capable = false;
+    const adapter = {
+      id: 'plugin:qoder-models',
+      providerIds: ['qoder-cn'],
+      probe: async () => ({ ok: true as const, windows: [] }),
+    };
+    const prober = new QuotaProber({
+      registry: fakeRegistry({ 'qoder-cn': [{ keyHashPrefix: 'KQ', key: 'sk-q' }] }),
+      pluginLayer: {
+        candidateIds: () => ['qoder-cn'],
+        adapterFor: (pid) => (capable && pid === 'qoder-cn' ? adapter : undefined),
+      },
+      config: () => baseCfg(),
+    });
+    assert.equal(prober.getPlan().byProvider.has('qoder-cn'), false, 'boot universe: no capable plugin yet');
+    assert.deepEqual(prober.planProbes(1000), [], 'nothing is due while the provider is uncovered');
+
+    capable = true;
+    noteQuotaCoverageInputsChanged();
+
+    assert.equal(prober.getPlan().byProvider.has('qoder-cn'), true, 'the post-boot plugin load is picked up');
+    assert.deepEqual(
+      prober.planProbes(1000).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
+      ['qoder-cn#KQ'],
+      'the scheduler probes the newly covered pair without a restart'
+    );
   });
 
   it('probePair runs a plugin adapter unchanged (same adapter contract)', async () => {
@@ -1119,6 +1155,75 @@ describe('quota prober scheduling', () => {
       assert.deepEqual(report, { probed: 0, pending: 1, rateLimited: false, disabled: false, busy: false });
       assert.equal(calls, 0);
       assert.equal(prober.planProbes(10_100).length, 1, 'the pair is still due → the tick picks it up');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('a second manual refresh inside the cooldown answers `cooldown` without probing', async () => {
+    const tmp = sandboxPaths('quota-refresh-cooldown');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      let calls = 0;
+      let clock = 10_000;
+      const prober = new QuotaProber({
+        registry: fakeRegistry({ deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }] }),
+        config: () => baseCfg(),
+        fetchImpl: okFetch(() => calls++),
+        now: () => clock,
+      });
+      assert.equal((await prober.refreshNow()).probed, 1);
+      assert.equal(calls, 1);
+
+      // Inside the window (30 s): the answer is honest, and no second probe runs.
+      clock = 10_000 + 29_999;
+      const again = await prober.refreshNow();
+      assert.equal(again.probed, 0);
+      assert.equal(again.cooldown, true, 'the cooldown verdict rides the report');
+      assert.equal(again.nextAllowedAt, 10_000 + 30_000);
+      assert.equal(calls, 1, 'a cooled-down refresh never reaches the upstream');
+
+      // Past the window the scope is refreshable again.
+      clock = 10_000 + 30_001;
+      assert.equal((await prober.refreshNow()).probed, 1);
+      assert.equal(calls, 2);
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('the cooldown is scoped: a pair refresh does not block the whole-schedule one', async () => {
+    const tmp = sandboxPaths('quota-refresh-cooldown-scope');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      let calls = 0;
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [
+            { keyHashPrefix: 'K1', key: 'sk-1' },
+            { keyHashPrefix: 'K2', key: 'sk-2' },
+          ],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: okFetch(() => calls++),
+        now: () => 10_000,
+      });
+      const one = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K1' });
+      assert.equal(one.probed, 1);
+      assert.equal(calls, 1);
+
+      // K1 is cooled down…
+      const cooled = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K1' });
+      assert.equal(cooled.cooldown, true);
+      assert.equal(calls, 1);
+
+      // …but the global scope was never refreshed, so it still probes K1 + K2.
+      const global = await prober.refreshNow();
+      assert.equal(global.cooldown, undefined);
+      assert.equal(global.probed, 2);
+      assert.equal(calls, 3);
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });

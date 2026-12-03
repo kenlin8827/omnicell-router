@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync } from 'node:fs';
-import { DEFAULT_DEV_PORT } from './src/lib/defaults';
+import { DEFAULT_DEV_CONSOLE_PORT, DEFAULT_DEV_PORT } from './src/lib/defaults';
 
 // Single source of truth for the app version: the repository root package.json.
 // Injected at build time as the global __APP_VERSION__ (declared in src/vite-env.d.ts).
@@ -22,9 +22,18 @@ export default defineConfig({
   server: {
     // Bind ALL interfaces: the default `localhost` binding can land on ::1
     // only (Windows resolves localhost to IPv4 first in some resolvers),
-    // leaving 127.0.0.1:5173 refused and the console blank.
+    // leaving 127.0.0.1 refused and the console blank. The wildcard is also
+    // why scripts/dev.ts probes 0.0.0.0 AND :: — on Windows a bind to one
+    // address does not reveal a listener on the other.
     host: true,
-    port: 5173,
+    port: DEFAULT_DEV_CONSOLE_PORT,
+    // Never wander to the next free port. `scripts/dev.ts` announces ONE
+    // console URL and refuses to boot a second stack on a busy port; without
+    // this, a leftover Vite from an older session keeps the announced port and
+    // the new console silently lands on 5174 — so the page an operator is
+    // looking at can be polling a backend that already died, while the error
+    // names only the port. A busy port must abort the stack, not disguise it.
+    strictPort: true,
     proxy: {
       // Dev API target = the gateway the dev stack started. scripts/dev.ts
       // resolves ONE port for both children and injects it as PORT here, so

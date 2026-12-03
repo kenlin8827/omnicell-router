@@ -18,6 +18,8 @@ export interface ProjectPickerProps {
   /** Show text label next to the manage icon button (e.g. in page toolbars). */
   showManageLabel?: boolean;
   comboboxContainerStyle?: React.CSSProperties;
+  /** Outer row style — lets a composing picker (WorkspacePicker) make this one share a flex row. */
+  rootStyle?: React.CSSProperties;
   buttonHeight?: number;
 }
 
@@ -42,6 +44,7 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
   placeholder,
   showManageLabel = false,
   comboboxContainerStyle,
+  rootStyle,
   buttonHeight,
 }) => {
   const { t } = useI18n();
@@ -68,7 +71,7 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
   return (
     <>
       {projects.length === 0 ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: buttonHeight ?? 30 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: buttonHeight ?? 30, ...rootStyle }}>
           <button
             type="button"
             className="btn btn-sm"
@@ -86,7 +89,7 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
           <InfoTip text={t('harness.noProjectsAvailable')} variant="warning" />
         </div>
       ) : (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', ...rootStyle }}>
           <div style={comboboxContainerStyle ?? { flex: 1, minWidth: 0 }}>
             <Combobox
               value={value}
@@ -101,7 +104,7 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
             type="button"
             className="btn btn-sm btn-ghost"
             onClick={openManage}
-            title={t('harness.manageProjects')}
+            data-tip={t('harness.manageProjects')}
             aria-label={t('harness.manageProjects')}
             style={
               buttonHeight || showManageLabel

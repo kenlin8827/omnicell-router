@@ -17,6 +17,10 @@
  *   - Streaming is an event union with item lifecycle, not a chat chunk.
  */
 
+// Type-only (erased at runtime): the ladder has ONE authority, `EFFORT_LADDER`
+// in types/router (ADR-0003); mirroring a literal union here was a drift twin.
+import type { ReasoningEffort } from '../types/router.js';
+
 /** Conversion-surface protocol ids. The core shapes are literal for readers;
  *  the plugin half is OPEN — an OCR-native bare protocol name or any wire a
  *  loaded model-service plugin declares is a valid carrier (ADR-0033
@@ -74,7 +78,7 @@ export interface TextConfig {
 }
 
 export interface ReasoningParams {
-  effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  effort?: ReasoningEffort;
   /** Explicit token budget (Anthropic thinking.budget_tokens / Responses max_tokens). */
   budgetTokens?: number;
   include?: boolean;
@@ -339,6 +343,13 @@ export interface Usage {
   audioOutputTokens?: number;
   acceptedPredictionTokens?: number;
   rejectedPredictionTokens?: number;
+  /**
+   * What the VENDOR says this exchange committed, in USD (stamped by a
+   * model-service plugin from the upstream's own billing). When present it
+   * wins over token-count x catalog pricing for every cost booking — a static
+   * price table is an estimate, this is the invoice.
+   */
+  vendorCostUsd?: number;
 }
 
 export interface AssistantMessageItem {

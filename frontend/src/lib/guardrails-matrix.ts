@@ -1,4 +1,5 @@
 import type { BreakerInfo, CredentialHealth } from './api';
+import { credentialDisplayName } from './credential-name';
 
 /**
  * Pure (model × credential) matrix builder for the guardrails grid
@@ -62,6 +63,8 @@ export interface MatrixLabels {
   unnamed: string;
   /** Display name for the provider's config-baked key. */
   configKey: string;
+  /** Name of the machine-login row (i18n key: credentialMachineLogin). */
+  machineLogin: string;
 }
 
 /**
@@ -159,7 +162,7 @@ export function buildPairCards(
         // KeysPage convention (credentialName): unlabeled rows read the
         // credentialUnnamed stand-in — never the raw internal credentialId,
         // never an invented name.
-        label: a.label?.trim() || labels.unnamed,
+        label: credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin }),
         synthetic: false,
         maskedKey: a.maskedKey,
         suspect: a.suspect,
@@ -193,7 +196,9 @@ export function buildPairCards(
       provider: p.provider,
       prefix: p.keyHashPrefix,
       credentialId: a?.id,
-      label: a ? a.label?.trim() || labels.unnamed : isServingKey ? labels.configKey : `#${p.keyHashPrefix}`,
+      label: a
+        ? credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin })
+        : isServingKey ? labels.configKey : `#${p.keyHashPrefix}`,
       synthetic: false,
       unmatched: !a && !isServingKey,
       maskedKey: a?.maskedKey,

@@ -127,20 +127,20 @@ ocr restart             # Restart gateway daemon
 # Client integrations (one-command setup)
 ocr setup claude        # Hook Claude Code to route via OCR
 ocr setup codex         # Hook Codex / OpenAI CLI to route via OCR
-ocr setup cursor-proxy  # Hook Cursor via the OCR forward proxy + the cursor-gateway plugin (install it from the console first)
+ocr setup cursor-proxy  # Hook Grok Build (formerly Cursor) via the OCR ingress proxy + the cursor-gateway plugin (install it from the console first)
 ocr setup dsh           # Hook DeepSeek Harness to route via OCR
 ocr setup opencode      # Hook OpenCode to route via OCR
 ocr setup pi            # Hook Pi coding agent to route via OCR
 ocr setup openclaw      # Hook OpenClaw to route via OCR
 ocr setup omp           # Hook OMP (oh-my-pi) to route via OCR
 ocr setup kimi          # Hook Kimi Code CLI to route via OCR
-ocr setup grok          # Hook Grok CLI to route via OCR
+ocr setup grok          # Hook Grok Build CLI to route via OCR
 ocr setup workbuddy     # Hook WorkBuddy (models.json custom models) to route via OCR
-ocr setup qoder-proxy   # Hook Qoder via the OCR forward proxy + the qoder-gateway plugin (install it from the console first)
+ocr setup qoder-proxy   # Hook Qoder via the OCR ingress proxy + the qoder-gateway plugin (install it from the console first)
 
 # Launch through the OCR-managed launchers (after setup)
-ocr cursor              # Start the Cursor IDE with the proxy env applied
-ocr cursor-agent        # Run the cursor-agent CLI with the proxy env applied
+ocr cursor              # Start the Grok Build desktop app (formerly Cursor) with the proxy env applied
+ocr cursor-agent        # Run the Grok Build CLI (legacy `cursor-agent`) with the proxy env applied
 ocr qoder               # Start the Qoder desktop app with the proxy env applied
 ocr qoder-cli           # Run the Qoder CLI with the proxy env applied
 
@@ -149,7 +149,7 @@ ocr teardown opencode   # Restore OpenCode to direct connection
 ocr teardown claude     # Restore Claude to direct connection
 ```
 
-Plugins are **optional and never distributed** with the app: the forward-proxy integrations
+Plugins are **optional and never distributed** with the app: the ingress-proxy integrations
 (`cursor-gateway`, `qoder-gateway`, `jetbrains-gateway`, OpenCode proxy mode) and the model
 services (`qoder-models`, `workbuddy-models`) are installed from the console's **Plugins** page
 (upload the zip from `bun run plugins:build` -> `.plugin-dist/`), never shipped in the installer
@@ -256,7 +256,7 @@ Clients can request models through four distinct addressing modalities (ADR-0003
 | **`plus`** | Forced Virtual Tier | Serves exclusively from the `plus` workhorse pool (~$2.00 ~ $3.00 / M tokens). Default general-purpose engineering baseline. |
 | **`pro`** | Forced Virtual Tier | Serves exclusively from the `pro` reasoning specialist pool (~$3.00 ~ $8.00 / M tokens) for deep mathematical proofs and complex refactors. |
 | **`ultra`** | Forced Virtual Tier | Serves from the `ultra` frontier tier (≥ $8.00 / M tokens) for large-scale multi-file codebases and complex autonomous agent loops. |
-| *Custom Combos* | Virtual Model Sets | Composed model groups with configured selection strategies (`priority`, `weighted`, `round_robin`). Fails over strictly within combo members. |
+| *Custom Combos* | Virtual Model Sets | Composed model groups with configured selection strategies (`priority` = config-order head, `weighted_round_robin` = smooth weighted rotation, `round_robin` = equal rotation ignoring weights). Fails over strictly within combo members. |
 | *Direct Physical Models* | Direct Passthrough | Any registered upstream physical identifier (e.g. `deepseek-chat`, `claude-3-7-sonnet-20250219`). Bypasses tier arbitration. |
 
 ---
@@ -354,6 +354,25 @@ Every proxied response carries diagnostic metadata:
 | `/v1/sessions` | `GET` | Lists active multi-turn sessions, pinned models, and turn counts. |
 | `/v1/traces` | `GET` | Paginated query of recent request execution traces. |
 | `/v1/metrics` | `GET` | Real-time FinOps metrics, tier distribution, and cumulative cost savings. |
+
+---
+
+## Plugins: Installing and Publishing
+
+OCR ships no plugins (ADR-0032) — an integration is something the operator adds.
+The console's **Plugin Market** reads a registry of GitHub repositories, shows one
+card per plugin, and installs the package that repository publishes (or builds it
+from source, per the entry's `method`). Installed plugins are monitored against
+their repositories, and upgrades land through the same install pipeline.
+
+If you are writing a plugin, or want your own repository listed in the market:
+
+**→ [Writing a Plugin and Publishing It to the Plugin Market](docs/design/plugin-authoring.md)**
+([中文](docs/design/zh-CN/plugin-authoring.md))
+
+That guide covers the manifest contract, the packaged-entry rules, the two
+acquisition methods (`release` / `code`), and how to propose a `plugins/registry.json`
+entry.
 
 ---
 

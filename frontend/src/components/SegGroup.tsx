@@ -36,8 +36,12 @@ export const SegGroup: React.FC<{
   options: { value: string; label?: string; title?: string; icon?: React.ReactNode }[];
   size?: 'sm' | 'md' | 'lg';
   embedded?: 'start' | 'end';
-  /** Fixed control height (px or CSS length). Use it when the group shares a row with `.btn` and
-   *  `.input`, whose padding-derived heights never match the segment metrics. */
+  /** Fixed control height (px or CSS length). Only for a row where the NEIGHBOURS are pinned to the
+   *  same number (`HarnessPage`'s header band sets it on its `.btn-sm`s too). To merely share a row
+   *  with `.btn`/`.input`, put `alignItems: 'stretch'` on the row instead and leave this unset: a
+   *  `.btn` derives its height from padding + line-height, so any number pinned here alone is a
+   *  height that drifts on the next type-metric change — a 30px switch beside 35.19px buttons sat
+   *  2.6px short at both edges and read as a control that was not on the same line. */
   height?: number | string;
   /** Overrides the size's own minimum width per option button — use it to widen the hit targets
    *  of very short labels (Request / Hex) beyond the `sm`/`md`/`lg` floor. */

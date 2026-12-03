@@ -1,10 +1,10 @@
 import type http from 'node:http';
-import type { ClientGatewayPlugin, PluginClaimEgress } from './types.js';
+import type { ClientGatewayPlugin, PluginDeclaredEgress } from './types.js';
 
 /**
  * Registry of client-gateway plugins (the second plugin type, ADR-0017).
  *
- * A client gateway CLAIMS SNI hosts on the inbound forward proxy
+ * A client gateway CLAIMS SNI hosts on the inbound ingress proxy
  * (e.g. `api2.cursor.sh`) and answers/relays the decrypted traffic of those
  * hosts itself, speaking the vendor's native wire (Connect/protobuf for
  * Cursor). Claims are host-scoped and opt-in by plugin installation — the
@@ -38,7 +38,7 @@ import type { ClientGatewayPlugin, PluginClaimEgress } from './types.js';
  *
  * The registry is a plain module-level map, rebuilt atomically by the plugin
  * host on every load/reload (same pattern as plugins/host.ts's registry):
- * readers (forward-proxy TLS terminator, interceptor) never observe a
+ * readers (ingress-proxy TLS terminator, interceptor) never observe a
  * half-swapped set.
  */
 
@@ -60,8 +60,8 @@ const claimEgress = new Map<string, ClaimEgressSources>();
 /** What the non-code tiers said about this gateway's hosts. `operator` is the
  *  value stored in `plugins/config/<id>.json`; it outranks the code. */
 export interface ClaimEgressSources {
-  manifest?: PluginClaimEgress;
-  operator?: PluginClaimEgress;
+  manifest?: PluginDeclaredEgress;
+  operator?: PluginDeclaredEgress;
 }
 
 /** The three tiers, RUNTIME data so the console mirror can be parity-checked
@@ -111,7 +111,7 @@ export function stageGateway(
  * is left alone — the switch is a vote about the transport under it, not a
  * reason to hand the plugin a new one. The staging side needs no write because
  * the rebuild re-reads the stored config, which this call runs after. */
-export function setGatewayOperatorEgress(id: string, egress?: PluginClaimEgress): void {
+export function setGatewayOperatorEgress(id: string, egress?: PluginDeclaredEgress): void {
   const value = egress && egress !== 'inherit' ? egress : undefined;
   const manifest = claimEgress.get(id)?.manifest;
   if (!value && !manifest) claimEgress.delete(id);
@@ -215,7 +215,7 @@ export function claimEgressFor(
 /** The gateway's own per-host answer. A throwing hook is silence, not a
  *  routing decision: a plugin bug must not strand the transport of the host it
  *  claims (same contract as `match()` declining in `accepts()`). */
-function codeEgress(gw: ClientGatewayPlugin, host: string): PluginClaimEgress | undefined {
+function codeEgress(gw: ClientGatewayPlugin, host: string): PluginDeclaredEgress | undefined {
   if (!gw.egressFor) return undefined;
   try {
     const v = gw.egressFor({ host });

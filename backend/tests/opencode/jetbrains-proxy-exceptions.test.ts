@@ -20,7 +20,7 @@ const d = src ? describe : null;
  * carries no CA constant of its own, so the test names the value it wants the
  * issuer check to match.
  */
-const CA_COMMON_NAME = 'OmniCellRouter Forward Proxy CA';
+const CA_COMMON_NAME = 'OmniCellRouter Proxy CA';
 
 /**
  * The proxy hook has TWO failure modes that only show up on a real machine and
@@ -135,7 +135,7 @@ Your keystore contains 4 entries
 Alias name: Analytics.Services.JetBrains.Com.Cn
 Creation date: 2026-01-01
 Owner: CN=analytics.services.jetbrains.com.cn
-Issuer: CN=OmniCellRouter Forward Proxy CA
+Issuer: CN=OmniCellRouter Proxy CA
 Certificate fingerprints:
 \t SHA1: 11:22
 
@@ -145,11 +145,11 @@ Issuer: CN=Corporate Root CA
 
 Alias name: other.example.com
 Owner: CN=other.example.com
-Issuer: CN=OmniCellRouter Forward Proxy CA
+Issuer: CN=OmniCellRouter Proxy CA
 
 Alias name: api.jetbrains.ai
 Owner: CN=api.jetbrains.ai
-Issuer: CN=OmniCellRouter Forward Proxy CA
+Issuer: CN=OmniCellRouter Proxy CA
 `;
 
 d?.('purgePinnedMitmCerts', () => {
@@ -182,16 +182,16 @@ d?.('purgePinnedMitmCerts', () => {
           'echo Your keystore contains 4 entries',
           'echo.',
           'echo Alias name: Analytics.Services.JetBrains.Com.Cn',
-          'echo Issuer: CN=OmniCellRouter Forward Proxy CA',
+          'echo Issuer: CN=OmniCellRouter Proxy CA',
           'echo.',
           'echo Alias name: account.jetbrains.com.cn',
           'echo Issuer: CN=Corporate Root CA',
           'echo.',
           'echo Alias name: other.example.com',
-          'echo Issuer: CN=OmniCellRouter Forward Proxy CA',
+          'echo Issuer: CN=OmniCellRouter Proxy CA',
           'echo.',
           'echo Alias name: api.jetbrains.ai',
-          'echo Issuer: CN=OmniCellRouter Forward Proxy CA',
+          'echo Issuer: CN=OmniCellRouter Proxy CA',
           'exit /b 0',
           '',
         ].join('\r\n'),
@@ -261,7 +261,7 @@ d?.('purgePinnedMitmCerts', () => {
 Issuer: CN=Corporate Root CA
 
 Alias name: api.jetbrains.ai
-Issuer: CN=OmniCellRouter Forward Proxy CA
+Issuer: CN=OmniCellRouter Proxy CA
 `;
     const wanted = new Set(['account.jetbrains.com.cn', 'api.jetbrains.ai']);
     assert.deepEqual(pinnedAliases(dump, wanted, CA_COMMON_NAME), ['api.jetbrains.ai']);

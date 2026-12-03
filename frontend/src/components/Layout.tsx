@@ -8,7 +8,7 @@ import {
   Puzzle, RotateCcw, ScrollText, Search, Server, Settings, ShieldAlert,
   ShieldCheck, Shuffle, Sliders, Sun, Timer, Users, Wallet, Waves, Waypoints, Zap, Github, type LucideIcon,
 } from 'lucide-react';
-import { api, type GatewayStatusResponse, type UpdateCheckResponse } from '../lib/api';
+import { api, opencodeApi, type GatewayStatusResponse, type UpdateCheckResponse } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { resolveStoredTheme, resolveThemePreference, THEME_STORAGE_KEY, type ThemePreference } from '../lib/theme';
 import { readNavPreference, NAV_STYLE_CHANGED_EVENT, type NavPreference } from '../lib/navStyle';
@@ -25,6 +25,7 @@ import { UpdateBanner } from './UpdateBanner';
 import { WindowControls } from './WindowControls';
 import { DownloadCenter } from './DownloadCenter';
 import { copyToClipboard } from '../lib/clipboard';
+import { useSwr } from '../lib/swr-store';
 import { GITHUB_REPO_URL } from '../lib/links';
 import { PlaygroundPage } from '../pages/PlaygroundPage';
 import { STAR_REMINDER_CHANGED_EVENT, isStarNudgeDone } from '../lib/starReminder';
@@ -62,23 +63,8 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/providers', labelKey: 'nav.providers', icon: Plug },
     { to: '/models', labelKey: 'nav.models', icon: Cpu },
     { to: '/catalog', labelKey: 'nav.catalogSources', icon: CloudDownload },
-    { to: '/proxy-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
+    { to: '/proxy/egress-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
     { to: '/token-saver', labelKey: 'nav.tokenSaver', icon: Zap },
-  ] },
-  /** Proxy capability home (ADR-0018/0022 axis): the inbound forward-proxy
-   *  rule table and the outbound endpoint live together, away from the model
-   *  vocabulary — the model-side reference (include/exclude globs) stays in the
-   *  Upstream group on the Proxy Patterns page. Inbound leads: a request enters
-   *  here before any egress decision is made, and its traffic lands on the log
-   *  page right next to the rules that admitted it. */
-  { id: 'grp-proxy', headingKey: 'nav.grpProxy', shortKey: 'nav.shortProxy', icon: Globe, items: [
-    { to: '/proxy-access', labelKey: 'nav.proxyAccess', icon: DoorOpen },
-    { to: '/proxy-log', labelKey: 'nav.proxyLog', icon: ScrollText },
-    { to: '/proxy-upstream', labelKey: 'nav.proxy', icon: ArrowLeftRight },
-    { to: '/proxy-clash', labelKey: 'nav.proxyMihomo', icon: Cpu },
-    /* The machine-wide switch consumes BOTH halves above, so it sits last:
-       one OS slot, pointed at the inbound proxy or the Clash egress. */
-    { to: '/proxy-system', labelKey: 'nav.systemProxy', icon: MonitorCog },
   ] },
   /** The name-resolution chain, in the order the pipeline walks it (ADR-0003):
    *  combos and tiers are the exact-match stages, auto is the smart cascade,
@@ -87,12 +73,34 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
    *  There is deliberately NO terminal "unresolved name" page any more: the
    *  fallback mechanism was deleted outright (ADR-0026), and a name that
    *  survives none of these stages moves that answer to whoever owns the
-   *  traffic — the gateway plugin that answered the request. */
+   *  traffic — the gateway plugin that answered the request.
+   *  It precedes the Proxy group: model routing is active by default while
+   *  every proxy switch is opt-in, so the inactive transport domain must not
+   *  split model definitions from model routing. */
   { id: 'grp-traffic', headingKey: 'nav.grpTraffic', shortKey: 'nav.shortTraffic', icon: Shuffle, items: [
     { to: '/combos', labelKey: 'nav.combos', icon: Layers },
     { to: '/tiers', labelKey: 'nav.rules', icon: Network },
     { to: '/auto', labelKey: 'nav.auto', icon: BrainCircuit },
     { to: '/route-entries', labelKey: 'nav.routeEntries', icon: Waypoints },
+  ] },
+  /** Proxy capability home (ADR-0018/0022 axis): the inbound ingress-proxy
+   *  rule table and the outbound endpoint live together, away from the model
+   *  vocabulary — the model-side reference (include/exclude globs) stays in the
+   *  Upstream group on the Proxy Patterns page. Inbound leads: a request enters
+   *  here before any egress decision is made, and its traffic lands on the log
+   *  page right next to the rules that admitted it.
+   *  Placed after BOTH model-side groups on purpose: `ingressProxy.enabled`,
+   *  `proxy.enabled` and `proxy.mihomo.enabled` all default to false, so this
+   *  group is an opt-in transport domain, not a step between defining a model
+   *  and routing a request to it. */
+  { id: 'grp-proxy', headingKey: 'nav.grpProxy', shortKey: 'nav.shortProxy', icon: Globe, items: [
+    { to: '/proxy/ingress', labelKey: 'nav.proxyAccess', icon: DoorOpen },
+    { to: '/proxy/ingress-log', labelKey: 'nav.proxyLog', icon: ScrollText },
+    { to: '/proxy/egress', labelKey: 'nav.proxy', icon: ArrowLeftRight },
+    { to: '/proxy/clash', labelKey: 'nav.proxyMihomo', icon: Cpu },
+    /* The machine-wide switch consumes BOTH halves above, so it sits last:
+       one OS slot, pointed at the inbound proxy or the Clash egress. */
+    { to: '/proxy/system', labelKey: 'nav.systemProxy', icon: MonitorCog },
   ] },
   { id: 'grp-safety', headingKey: 'nav.grpSafety', shortKey: 'nav.shortSafety', icon: ShieldCheck, items: [
     { to: '/guardrails', labelKey: 'nav.guardrails', icon: ShieldAlert },
@@ -116,7 +124,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   { id: 'grp-system', headingKey: 'nav.grpSystem', shortKey: 'nav.shortSystem', icon: Settings, items: [
     { to: '/environments', labelKey: 'nav.environments', icon: FolderCog },
     { to: '/settings', labelKey: 'nav.settings', icon: Sliders },
-    { to: '/plugins', labelKey: 'nav.pluginsManage', icon: Puzzle },
+    { to: '/plugins/installed', labelKey: 'nav.pluginsManage', icon: Puzzle },
     { to: '/yaml', labelKey: 'nav.yaml', icon: FileCode2 },
   ] },
 ];
@@ -136,14 +144,14 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/harness/skills': { groupKey: 'nav.grpHarness', titleKey: 'nav.skills' },
   '/harness/mcp': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcp' },
   '/harness/mcp-debug': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcpBrowser' },
-  '/proxy-upstream': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
-  '/proxy-clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
-  '/proxy-system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
-  '/proxy-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
+  '/proxy/egress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
+  '/proxy/system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
+  '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
   '/token-saver': { groupKey: 'nav.grpUpstream', titleKey: 'nav.tokenSaver' },
-  '/proxy-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
+  '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
   '/clients': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
-  '/proxy-access': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
   '/guardrails': { groupKey: 'nav.grpSafety', titleKey: 'nav.guardrails' },
   '/breaker-rules': { groupKey: 'nav.grpSafety', titleKey: 'nav.breakerRules' },
   '/sessions': { groupKey: 'nav.grpObservability', titleKey: 'nav.sessions' },
@@ -155,16 +163,42 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/captures': { groupKey: 'nav.grpObservability', titleKey: 'nav.captures' },
   '/environments': { groupKey: 'nav.grpSystem', titleKey: 'nav.environments' },
   '/settings': { groupKey: 'nav.grpSystem', titleKey: 'nav.settings' },
+  '/plugins/installed': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsManage' },
+  '/plugins/market': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsMarket' },
+  '/plugins/updates': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsUpdates' },
+  // The retired flat address: same family, same group, so a historical link
+  // lands in the panel it was saved from while the route redirects onward.
   '/plugins': { groupKey: 'nav.grpSystem', titleKey: 'nav.pluginsManage' },
   '/yaml': { groupKey: 'nav.grpSystem', titleKey: 'nav.yaml' },
 };
 
-/** Which group the panel lists, derived from the pathname. Navigation owns
- *  the selection: landing on a page selects its group, while a rail click
- *  only previews another group until the next navigation. Deliberately not
- *  persisted — a reload shows the group of the page actually open rather
- *  than a preview left over from the previous session. */
+/**
+ * Which group the panel lists, derived from the pathname. Navigation owns the
+ * selection: landing on a page selects its group, while a rail click only
+ * previews another group until the next navigation. Deliberately not persisted
+ * — a reload shows the group of the page actually open rather than a preview
+ * left over from the previous session.
+ *
+ * `ROUTE_META_KEYS` is consulted FIRST, because a family can list ONE nav entry
+ * while still owning several sibling paths: `/plugins/installed` is the nav row,
+ * and `/plugins/market` / `/plugins/updates` are its siblings — a nav-only match
+ * would drop those two into the first group. It also resolves the retired flat
+ * `/plugins`, which no nav row points at any more but which still redirects.
+ */
 function groupIdForPath(pathname: string): string {
+  const meta =
+    ROUTE_META_KEYS[pathname] ??
+    Object.keys(ROUTE_META_KEYS)
+      .filter((route) => route !== '/' && pathname.startsWith(`${route}/`))
+      .sort((a, b) => b.length - a.length)
+      .map((route) => ROUTE_META_KEYS[route])[0];
+  // `groupKey` is an I18N KEY (`nav.grpSystem`), NOT a group id (`grp-system`).
+  // Returning it directly matched no group, so the sidebar rendered empty; the
+  // lookup below is the only correct translation between the two vocabularies.
+  if (meta) {
+    const byHeading = NAV_GROUP_DEFS.find((group) => group.headingKey === meta.groupKey);
+    if (byHeading) return byHeading.id;
+  }
   const match = NAV_GROUP_DEFS.find((group) =>
     group.items.some((item) => item.to === pathname || (item.to !== '/' && pathname.startsWith(`${item.to}/`)))
   );
@@ -295,6 +329,25 @@ export const Layout: React.FC = () => {
     };
   }, []);
 
+  /** Plugin-upgrade badge: how many installed plugins have a newer version in a
+   *  repository the registry names (ADR-0037 §7). Read through the SHARED store
+   *  key `plugin-updates`, so the sidebar badge, the family tab strip and the
+   *  updates page all cost ONE request between them — three independent effects
+   *  used to run the same comparison three times.
+   *
+   *  Display-only and silent on failure: a gateway with no registry, or no
+   *  egress, must not grow an error strip for this. */
+  const updateFeed = useSwr('plugin-updates', (signal) => opencodeApi.getPluginUpdates({ signal }), {
+    staleTime: 0,
+    revalidateOnFocus: 'throttled',
+  });
+  const pluginUpdates = updateFeed.data?.updates?.length ?? 0;
+
+  /** Nav rows with the upgrade count folded in — the badge is a RENDER input,
+   *  never a second copy of the count stored in the nav table. */
+  const navItemBadge = (to: string): string | undefined =>
+    to === '/plugins/installed' && pluginUpdates > 0 ? String(pluginUpdates) : undefined;
+
   const currentRouteMeta = ROUTE_META_KEYS[location.pathname] ??
     Object.keys(ROUTE_META_KEYS)
       .filter((route) => route !== '/' && location.pathname.startsWith(`${route}/`))
@@ -418,6 +471,7 @@ export const Layout: React.FC = () => {
         className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}>
         <Icon size={18} /><span className="nav-item-label">{t(item.labelKey)}</span>
         {item.badge && <span className="nav-item-badge">{item.badge}</span>}
+        {!item.badge && navItemBadge(item.to) ? <span className="nav-item-badge">{navItemBadge(item.to)}</span> : null}
       </NavLink>
     );
   };

@@ -19,11 +19,11 @@ auto 路由决策层此前只决定提示词「去哪」（tier），从不决�
 
 ### 1. 决策层在一次调用中回答两个问题
 
-System One 的 `questions` 是 map（`protocols/systemone/types.ts`）：决策层现在于同一次决策调用中询问 `tier`（现有）与 `effort`（覆盖完整 6 级 `EFFORT_LADDER` 的 `choice`，含 `none`——「不思考」是合法判断）——零额外上游延迟，原生与转换两条路径本就会遍历整个 map。effort 问题**仅在客户端省略 `reasoning_effort` 时**提出：客户端显式值永不被复核，省略问题也保持了答案空间最小。effort 解析失败绝不拖垮一个好的 tier 答案（部分成功：保留 tier，丢弃 effort）。
+System One 的 `questions` 是 map（`protocols/systemone/types.ts`）：决策层现在于同一次决策调用中询问 `tier`（现有）与 `effort`（覆盖完整 7 级 `EFFORT_LADDER` 的 `choice`，含 `none`——「不思考」是合法判断）——零额外上游延迟，原生与转换两条路径本就会遍历整个 map。effort 问题**仅在客户端省略 `reasoning_effort` 时**提出：客户端显式值永不被复核，省略问题也保持了答案空间最小。effort 解析失败绝不拖垮一个好的 tier 答案（部分成功：保留 tier，丢弃 effort）。
 
 ### 2. `effortSource`——所求的来源是一等事实
 
-`EffortSource = 'client' | 'l2-decision' | 'entry' | 'directive' | 'default'`。编排器在任何注入发生前快照客户端的线上值，并把此后的每次改写归因到其发生点。该值随 `ExecutionResult.effortSource`（呈现为 `X-OCR-Thinking-Source` 头）、`ExecutionTrace.execution.effortSource` 与路由 `reasonParams` 传播。`requestedEffort` 保持其既定语义——级别机制实际对照服务的**有效所求**——而 `effortSource` 说明这是**谁的**所求。`reasoningDegraded` = 实供秩 < 有效所求秩，与来源无关：决策层决定的级别被能力钳制时与客户端所求同样记为降档（ADR-0003 诚实规则同样约束网关自己的决定）。
+`EffortSource = 'client' | 'l2-decision' | 'entry' | 'directive' | 'default'`。编排器在任何注入发生前快照客户端的线上值，并把此后的每次改写归因到其发生点。该值随 `ExecutionResult.effortSource`（呈现为 `X-OCR-Thinking-Source` 头）、`ExecutionTrace.execution.effortSource` 与路由 `reasonParams` 传播。`requestedEffort` 保持其既定语义——级别机制实际对照服务的**有效所求**——而 `effortSource` 说明这是**谁的**所求。`reasoningDegraded` = 实供秩 < 有效所求秩，与来源无关：决策层决定的级别被能力钳制时与客户端所求同样记为降档（ADR-0003 诚实规则同样约束网关自己的决定）。只要有实供可报，Thinking 块就会发出：`none` 所求未被按 `none` 服务时（always-think 地板或成员 `effortMap` 抬升了它）仍会报出这一对，地板在线上绝不静默。
 
 ### 3. 配置开关——`classifier.layer2.effortDecision`（默认 FALSE）
 

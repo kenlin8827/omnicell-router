@@ -166,10 +166,10 @@ function sandboxEnvFor(tag: string): Record<string, string | undefined> {
   // must never read or rewrite the operator's `~/.openclaw`.
   const openclawState = path.join(dir, 'openclaw');
   fs.mkdirSync(openclawState, { recursive: true });
-  // The MITM CA is machine-wide by default (forward-proxy/ca.ts defaultCaDir),
+  // The MITM CA is machine-wide by default (ingress-proxy/ca.ts defaultCaDir),
   // so it would otherwise be minted into the OPERATOR's data root and leak into
   // every run. OCR_CA_DIR pins the default into this file's sandbox.
-  const caDir = path.join(dir, 'forward-proxy');
+  const caDir = path.join(dir, 'ingress-proxy');
   fs.mkdirSync(caDir, { recursive: true });
   // Temp is the one machine-wide knob every suite was still leaking through:
   // tests — and two production helpers (`kimi-web` staging, `pack` outdir) —

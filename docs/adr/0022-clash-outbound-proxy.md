@@ -4,13 +4,13 @@ Date: 2026-11-13
 Status: Accepted
 Governs: `backend/src/config/types.ts` (`ProxyConfig`), `backend/src/utils/proxy.ts`,
 `backend/src/opencode/probe.ts` (probe egress stamp),
-`backend/src/plugins/types.ts` (`ModelServicePluginHost.fetch` / `resolveProxy`,
+`backend/src/plugins/types.ts` (`ModelServicePluginHost.fetch` / `egressProxyFor`,
 `PluginWebLoginOptions.provider`, `ModelServicePlugin.egressOrigins`),
 `backend/src/plugins/host.ts`, `backend/src/quota/engine.ts` (plugin-owned quota
 reads),
-`backend/src/utils/proxy-node.ts`, `backend/src/proxy/mihomo-*.ts`,
-`backend/src/proxy/asset-download.ts`, `backend/src/routes/mihomo.ts`,
-`frontend/src/pages/ProxyPage.tsx`, `frontend/src/pages/MihomoPage.tsx`,
+`backend/src/utils/proxy-node.ts`, `backend/src/egress-proxy/mihomo-*.ts`,
+`backend/src/egress-proxy/asset-download.ts`, `backend/src/routes/mihomo.ts`,
+`frontend/src/pages/ProxyEgressPage.tsx`, `frontend/src/pages/ProxyClashPage.tsx`,
 `frontend/src/pages/ProxyPatternsPage.tsx`.
 
 ## Context
@@ -22,7 +22,7 @@ could not switch nodes. Separately, `proxiedFetch` passed `{ proxy }` to
 `fetch`. That option works on Bun and is ignored by Node's fetch, so a
 gateway started with `node` silently went direct.
 
-ADR-0018's forward-proxy egress still answers "through the outbound proxy or
+ADR-0018's ingress-proxy egress still answers "through the outbound proxy or
 not" and still refuses to consult `proxy.includes` / `proxy.excludes`. This
 record only changes which endpoint "the outbound proxy" is.
 
@@ -37,8 +37,8 @@ record only changes which endpoint "the outbound proxy" is.
 
 `includes`, `excludes`, and the loopback bypass apply in both modes, in the
 same order. Loopback includes the external controller, so controller calls
-are never sent back through the mixed port. `outboundProxyUrl()` (the
-forward-proxy egress, ADR-0018) uses the same endpoint and still does not
+are never sent back through the mixed port. `egressEndpointUrl()` (the
+ingress-proxy egress, ADR-0018) uses the same endpoint and still does not
 consult the include/exclude lists.
 
 `proxy.enabled` remains the master switch — for OUTBOUND traffic. Whether the
@@ -68,7 +68,7 @@ other clients), and it can be stopped while `mode: mihomo` stays configured.
 > were already direct-forcing and remain first. The console renders the state
 > instead of leaving it implicit (an "all direct" pill on the proxy-patterns
 > page), and the field labels/comments say allowlist. Host-scoped
-> `forwardProxy.rules` are unaffected: `outboundProxyUrl()` has no list gate
+> `ingressProxy.rules` are unaffected: `egressEndpointUrl()` has no list gate
 > (ADR-0018 §4), so a `{ egress: proxy }` row still proxies exactly the hosts it
 > names. An install that relied on proxy-everything adds `*` to includes — or a
 > provider-level row per provider — and is otherwise left on direct.
@@ -173,8 +173,11 @@ cancellation — is specified once, in the amendment at the end of this record.
 
 The core's own output is not discarded. Its stdout/stderr are piped into a
 bounded, memory-only ring (500 lines, oldest dropped first) that the console's
-logs section polls through `GET` / `DELETE /api/admin/proxy/mihomo/logs`, and
-the gateway appends its own `core process started` / `exited` / `spawn error`
+logs section polls through `GET` / `DELETE /api/admin/proxy/mihomo/logs`. The
+read takes an optional `after=<line id>` cursor and answers only the rows newer
+than it, plus `reset: true` when the cursor is unknown (evicted or cleared),
+which re-primes the pane with the whole ring — so a 2 s poll forwards the tail
+instead of re-sending 500 lines every tick. The gateway appends its own `core process started` / `exited` / `spawn error`
 markers to the same ring so a restart stays legible even while the pane still
 holds the previous process's last words. The ring is process-lifecycle
 evidence, not a metrics stream: an adopted core was not spawned here and
@@ -212,7 +215,7 @@ set — that shape predates `mode` and still asks for the core.
 ## Consequences
 
 - A pre-existing config proxies exactly as it did.
-- Forward-proxy rows with `egress: proxy` follow the same endpoint, so a
+- Ingress-proxy rows with `egress: proxy` follow the same endpoint, so a
   mihomo mode also covers transit traffic without a second URL.
 - The page lands on the scope that matches the configured `proxy.mode`:
   `Proxy settings` for `manual`, `Clash core` for `mihomo`. A manual
@@ -223,7 +226,7 @@ set — that shape predates `mode` and still asks for the core.
   test reply (`POST /api/admin/opencode/providers/:id/test`) and the console
   renders the limb next to the verdict. The include/exclude page states
   INTENT; only the probe states OUTCOME, because the two ways an operator gets
-  this wrong are both silent — `forwardProxy.rules` is host-scoped and never
+  this wrong are both silent — `ingressProxy.rules` is host-scoped and never
   governs gateway-originated traffic (ADR-0018), and an exclude-only config
   proxies nothing at all, since `includes` is the allowlist. A wire with no
   host seam at all leaves `egress` unset (UNKNOWN), never `direct`: the core
@@ -238,9 +241,30 @@ set — that shape predates `mode` and still asks for the core.
   core's `proxiedFetch`, so `proxy.enabled`, `proxy.includes`,
   `proxy.excludes`, the `manual`/`mihomo` endpoint choice and the loopback
   bypass all apply to plugin traffic exactly as they do to the four built-in
-  wires. `resolveProxy(url, match)` is the no-dial twin a plugin's `probe()`
-  reads to stamp the direction it took. Both run the SAME resolver, so the
-  stamp can never disagree with the dial.
+  wires. `egressProxyFor(target, match, egress)` is the no-dial twin a plugin's `probe()`
+  reads to stamp the direction it took — and, for a caller the core cannot dial
+  for (a vendor daemon the plugin spawns), the leg as FACTS so the plugin can
+  point it at the operator's proxy itself. Both run the SAME resolver
+  (`resolveEgress`), so the stamp can never disagree with the dial, and the
+  answer is never "unknown": every direct path names its cause
+  (`EgressDirectReason`), so a caller can tell "the proxy is off" from "your rule
+  excluded me".
+  A spawned daemon is the consumer that makes this concrete
+  (`plugins/qoder-cli-models`): it passes `verdict.url` straight into
+  `startDaemon({ proxy })`, and `direct` becomes `undefined` — a one-line
+  mapping, no second seam and no daemon-flavoured variant of this method (a
+  second entry point over one resolver is the drift twin AGENTS.md bans). Two
+  consequences follow from the child owning its socket, and both live on the
+  plugin side because only the plugin knows its transport:
+  - the leg is part of the daemon's cache identity, so a changed split starts a
+    daemon on the new leg instead of reusing one that dials the old one (a child
+    cannot be redirected after it starts);
+  - a live session opened under another leg is released the moment the split
+    moves — the same treatment an account change already gets, and for the same
+    reason. The persisted session id survives, because a transcript is not bound
+    to an egress.
+  A login restart keeps the leg: that is about the credential, never the egress.
+  The seam itself stays ADVISORY (see below), so nothing here is a gate.
   The gap this closes was a capability hole, not a policy: a plugin that
   called the global `fetch` went direct whatever the operator configured, and
   the probe had no honest direction to report — which is why the trace left it
@@ -259,6 +283,202 @@ set — that shape predates `mode` and still asks for the core.
   proxy: `egressOrigins(providerId)` declares the upstreams it dials per
   entry, and the quota engine turns them into a proxy-guarded `fetchImpl` for
   `probe()` — so a plugin-wire provider's quota row obeys the same split.
+- **`egressProxyFor` hands out a fact, never a policy or a rule table**
+  (amended 2026-11-30). The value is the ONE provider/model verdict plus the
+  endpoint it names: `{ mode: 'direct', reason } | { mode: 'proxy', url, origin,
+  reason }`. Three boundaries are part of the contract, not implementation
+  notes:
+
+  1. **Facts, not rules.** The plugin receives a decided leg and its cause, never
+     `proxy.includes`/`proxy.excludes`, so no plugin re-implements the matching
+     (a second evaluator is the drift twin AGENTS.md bans, and it would make the
+     console's preview and the access log stop describing reality). The `reason`
+     union is the whole explanation: `include` is the hit; `disabled` / `loopback`
+     / `exclude` / `no-target` / `unlisted` / `no-endpoint` are the distinct
+     misses, each naming a different operator fix.
+
+     **`no-endpoint` is a REFUSAL, never a fallback (amended 2026-12).** It means
+     an include DID name this caller while nothing usable can be dialed —
+     `proxy.url` missing/invalid, no valid `mihomo.mixedPort`, or
+     `proxy.enabled` off with the include still standing. The provider axle's
+     dial (`proxiedFetch`) throws `OUTBOUND_REFUSED_MESSAGE` (502,
+     `outbound_egress_refused`) instead of calling the global `fetch`: a direct
+     dial would put the operator's real address on traffic they explicitly asked
+     to route through their proxy, which is exactly the silent leak the host
+     axle already refuses with `EGRESS_UNAVAILABLE_MESSAGE` (ADR-0018). A plain
+     `disabled` (no include names the caller) stays an honest direct dial — the
+     switch means "nothing is proxied", not "fail everything". An `excludes` hit
+     still wins over an include, because it is its own explicit direct demand.
+  2. **`url` is dialable, `origin` is displayable.** Proxy URLs may embed
+     `user:pass@`; `origin` (`redactProxyUrl`) exists so a plugin can report or
+     render its leg without holding the credential, and `url` must never be
+     persisted, logged or put in an export (the same rule `redactProxyUrl` exists
+     to enforce on every other observation surface). Handing the *in-process* plugin
+     the full URL crosses no boundary the vendor credential in
+     `ProviderConfig.apiKey` does not already cross — the plugin dials that
+     vendor with that same key today.
+  3. **One combination stays unsupported, deliberately: a credential-bearing
+     proxy URL written into a process OCR does not own** (a spawned vendor
+     daemon's environment). The secret would then live outside the ADR-0006 key
+     lifecycle and outside `ingressProxy` admission. Credential-free endpoints
+     (`manual` on `127.0.0.1`, and mihomo's loopback mixed port) are unaffected,
+     which is the normal case.
+
+> **Amendment — a plugin wire can REPORT its leg, and a direct verdict is not the machine's address.**
+> One gap, silently on both sides of the console: the operator could not see which
+> way a plugin wire left the machine, so "my split did not apply" and "my split
+> applied and the vendor still refused" looked identical.
+>
+> **Observation: `dialsViaHostFetch` (new optional capability, `ModelServicePlugin`).**
+> A model-service plugin that reaches EVERY upstream through `host.fetch` declares
+> `dialsViaHostFetch: true`. The core then resolves the provider/model split for
+> that wire exactly as it does for the four built-in transports (`dialBaseFor`
+> answers, so the trace stamps `egress` / `egressProxy`), because the bytes really
+> do traverse `proxiedFetch`. Absent = UNKNOWN, never `direct`: a plugin that owns
+> its socket (a spawned vendor daemon) cannot be redirected by the core, and the
+> core must not claim a direction for a dial it did not make. The declaration is
+> additive and optional, so it is NOT a contract break — `PLUGIN_ENGINE_VERSION`
+> stays 2; a package written before it simply keeps reporting UNKNOWN.
+>
+> **The probe answers the same question from the same resolver.** An in-process
+> plugin's `probe()` reads `host.egressProxyFor(target, { provider, model })`
+> before it dials (a fact, not a gate) and returns `egress` / `egressProxy` on its
+> result, so the console's Test button states the leg instead of leaving `—`. qoder
+> rotates infer origins inside ONE probe, so the stamp is taken per origin and the
+> leg reported is the one that answered. A daemon-backed plugin still reports
+> nothing on a probe: it has no in-process dial to describe.
+>
+> **The plugin-level leg switch reaches model-service packages too.**
+> Revision 5 of ADR-0018 gave a client-gateway's claimed hosts a switch in its
+> own settings drawer. A model-service package has the same problem one axis
+> over — its traffic leaves on a leg the operator pays for, and a package that
+> spawns a vendor daemon (`qoder-cli-models`) is not reachable through any
+> `proxy.includes` the operator writes, because the child owns its socket.
+>
+> So core injects the SAME `egress: inherit | proxy | direct` row into every
+> package that owns traffic (`hasOwnableClaim`: a concrete claimed host, or a
+> model-service with at least one wire), and the value is read by the package
+> through `host.config().egress`. The package hands it back on the one egress
+> seam — `host.fetch(url, init, match, egress)` and
+> `host.egressProxyFor(target, match, egress)` both take a `PluginEgressMode`,
+> named for the LEG (`egress`), never `proxyMode`: `proxy.mode` / `ProxyMode`
+> already means "manual URL or mihomo core" in this repo, i.e. the ENDPOINT
+> choice. `resolveEgress` applies the mode as a single decision before the split:
+>
+> - **`'inherit'` (the default, and what an omitted argument means)** reproduces
+>   the historical behavior exactly: the provider/model split decides, nothing
+>   else. A package written before this existed keeps that behavior with no code
+>   change, so `PLUGIN_ENGINE_VERSION` stays 2.
+> - **`'proxy'`** resolves through the operator's endpoint (`proxy.enabled` +
+>   `proxy.url` / mihomo mixed port) even when no include names the caller, and
+>   reports `reason: 'plugin'` so the console can tell "the split named me" from
+>   "the switch did". With no usable endpoint it is `no-endpoint` — a REFUSAL
+>   (502 `outbound_egress_refused`), never a silent direct dial. A direct dial
+>   there would put the machine's real address on traffic the operator asked to
+>   route.
+> - **`'direct'`** states the package needs no proxy, reported as `plugin`.
+>
+> Loopback stays `direct` in every mode: cycle safety is not a setting, and a
+> package may not talk the resolver into proxying the operator's own machine.
+> The switch names a LEG, never an address, so it grants a package no reach it
+> did not already have.
+>
+> The core does NOT pre-read this for a package: the switch is the package's own
+> setting, and only the code that knows its transport can apply it (a daemon
+> child must be started on the leg, which `host.fetch` never sees). Omitting the
+> argument is therefore the documented default, not an oversight.
+>
+> **The egress STAMP is a separate question, and it stays UNKNOWN for a
+> package-owned socket.** The switch above tells the PACKAGE what the operator
+> wants; it does not let the core claim a direction for a dial it did not make.
+> A daemon-backed wire still leaves the trace's `egress` unset — the same rule
+> `dialsViaHostFetch` already encodes, and the reason a probe of such a plugin
+> reports the leg IT resolved rather than one the core guessed.
+>
+> **`egress: 'direct'` states the SPLIT's verdict, not the socket's address.**
+> `proxiedFetch` leaves the runtime's own `fetch` in charge on a direct verdict,
+> and that is load-bearing: Bun honours `HTTP_PROXY` / `HTTPS_PROXY` from the
+> environment around every call, and `routes/mihomo.ts` records the same for
+> `node:http`/`node:https`. An install launched behind a shell export therefore
+> lands its direct verdicts on that proxy's rules — a real observation from this
+> repo's own runtime, not a theory — while the console still (correctly) reports
+> that `proxy.includes` did not select the proxy. Scrubbing the variables at this
+> seam would move bytes the operator never asked this gateway to move, so the seam
+> does NOT: a "the machine's own IP, guaranteed" leg needs an explicit
+> `fetchViaProxy` call or a scrubbed child process, never a direct verdict.
+>
+> **What is still not reachable, and is not a bug.** A host-scoped
+> `ingressProxy.rules` row (`reject`, blind tunnel, rule-table egress) governs
+> bytes that pass THROUGH the gateway; a plugin's own dial never does, and an
+> in-process `host.fetch` dial is not that traffic either. That axis stays
+> advisory for plugins by design — routing a plugin's inference through the
+> inbound listener would need CA trust inside a third-party runtime (Go / JVM /
+> Node each differ) and re-open the loopback hole proxy admission exists to
+> close. The client-adapter host's `ingressProxy()` stays the only consumer of
+> that endpoint.
+>
+> **Addendum — the leg switch has to be READ, and a client-adapter needs a seam
+> too (2026-12-01).** Two gaps survived the amendment above, both of them silent:
+>
+> - **An injected switch nobody reads is not a switch.** Core injects the
+>   `egress` row into every package that owns traffic, but only
+>   `qoder-cli-models` read it. `qoder-models` and `workbuddy-models` never
+>   passed an `egress` argument on any dial, so `proxy` / `direct` were stored,
+>   rendered in the drawer, and ignored — the operator's word on the leg changed
+>   the direction of nothing. Both now read the switch through ONE accessor per
+>   package and thread it into every dial site (auth exchange / refresh / poll /
+>   OpenAPI, catalog pull, region discovery, inference, the quota credit read,
+>   the probe, the CLI sign-in poll and refresh), and each package pins the
+>   argument in a regression test. The pattern to copy is
+>   `plugins/qoder-models/egress.ts`: one reader, defensive on a missing host
+>   (`inherit`), never a throw. Ten call sites in the largest package sharing one
+>   reader is what keeps the next edit from leaving one of them honouring
+>   `proxy` but not `direct`.
+> - **A hook's download had no seam at all.** `ClientAdapterHost` exposed
+>   `ingressProxy()`, `caTrust()`, the key store — everything a hook needs to
+>   WRITE a client's config — but no way to DIAL. `jetbrains-gateway` downloaded
+>   its ~200MB agent archive on the global `fetch`, which knows nothing about
+>   `proxy.enabled`, the split or the package's own switch: on a filtered
+>   network that step is an unexplained timeout the console cannot attribute.
+>   The host now offers the SAME seam a model-service wire gets —
+>   `fetch(url, init, match, egress)` — and the hook falls back to the global
+>   `fetch` only when the host is older.
+>
+> Both are ADDITIVE: no method was removed and no answer reshaped, so
+> `PLUGIN_ENGINE_VERSION` stays 2 and a package that does not read the switch
+> keeps loading (it just keeps honoring the split alone). The two model-service
+> packages and `jetbrains-gateway` are republished against the contract they
+> already declared.
+
+  **Engine version.** Replacing the former `resolveProxy` with this seam is a
+  contract change (a method removed, its answer reshaped), so
+  `PLUGIN_ENGINE_VERSION` went to 2 and every `apiVersion: 1` package is now
+  refused with the "update the plugin" sentence — the disabled
+  `incompatible: true` row ADR-0036 §4 defines. The old method had no consumer
+  inside this tree, so nothing here had to change for the removal; that is what
+  makes the bump honest rather than ceremonial — the packages that could break
+  are exactly the ones this tree cannot see. Migration and the fixture rule
+  (`apiVersion: SUPPORTED_PLUGIN_API`, never a literal) are ADR-0036 Amendment 2.
+
+  > **Renamed `outboundProxy` → `egressProxyFor` (2026-12).** The method takes a
+  > discriminant (`target` + `match` + `egress`) that decides which leg comes
+  > back, so it follows the host SDK's `XFor(y)` convention — the no-argument
+  > getters beside it (`ocrHome`, `pluginDir`, `config`, `ingressProxy`) name the
+  > value itself. The suffix also keeps the METHOD distinct from the
+  > `egressProxy: string` field a `probe()` reports (the display-safe
+  > `scheme://host:port`), so `host.egressProxyFor(...).origin` and
+  > `result.egressProxy` are never the same identifier twice.
+  >
+  > `PLUGIN_ENGINE_VERSION` did NOT move again: version 2 had not been released
+  > when the rename landed, so no published package could be invalidated.
+  >
+  > The CORE-side helper was retired rather than renamed: `egressEndpointUrl()`
+  > is now `egressEndpointUrl()`, and it is the single place that turns
+  > `proxy.enabled` + the effective endpoint into a dialable string (it already
+  > delegated to `globalProxyEndpoint`, so the pair was one concept with two
+  > names). "Outbound" now belongs exclusively to the host SDK axis; the core
+  > speaks `egress`, matching `resolveEgress` / `EgressVerdict`.
+  > `isOutboundProxyEnabled()` followed as `isEgressProxyEnabled()`.
 - **`provider/*` means the whole provider, model or not.** A pattern is tested
   against `provider/modelId`, the bare provider, the bare model id, and — when
   the call carries no model at all — the provider's own `provider/` prefix. The
@@ -389,7 +609,7 @@ set — that shape predates `mode` and still asks for the core.
   core has no route to a row that is not in the generated config yet, the probe
   opens a DIRECT TCP connection to the node's server:port (5 s budget; raw
   sockets never consult `HTTP_PROXY` / `HTTPS_PROXY` or this gateway's own
-  forward proxy) and reports reachability only — it never claims the
+  ingress proxy) and reports reachability only — it never claims the
   credentials or the tunnel work. A full delay test stays where it belongs, on
   saved rows in the nodes table; that one deliberately routes through the node.
   A failed delay test is not a measurement: mihomo reports it as `0` (history
@@ -625,7 +845,7 @@ set — that shape predates `mode` and still asks for the core.
 > - The CN bypass (`GEOIP,CN` + `GEOSITE,cn` → `DIRECT`,
 >   `MIHOMO_CN_DIRECT_RULES`, `source: 'preset'`) is a ONE-CLICK PRESET, never a
 >   default. Core rules apply to every client of the mixed port — including
->   ADR-0018 forward-proxy rows whose `egress` is `proxy` — so a blanket
+>   ADR-0018 ingress-proxy rows whose `egress` is `proxy` — so a blanket
 >   domestic-bypass default would silently send a CN vendor host the operator
 >   deliberately routed through the exit out direct. The preset dialog states
 >   that consequence instead of hiding it.
@@ -707,12 +927,12 @@ set — that shape predates `mode` and still asks for the core.
 > forms); "Management" duplicated the "Proxy Management" group above it. The
 > split stays deliberate: the status card, every error toast and the generated
 > `config.json` comments still call the running process the Clash core. The
-> i18n keys, the `/proxy-clash` route, the `proxy.mihomo` config key and the
+> i18n keys, the `/proxy/clash` route, the `proxy.mihomo` config key and the
 > binary name did not move.
 
 > **Amendment — the OS proxy target lives on ONE System Proxy page.** The Clash
 > panel no longer hosts "Use as the system proxy": assigning the OS pointer
-> (enabling or switching between the inbound forward proxy and the mixed port)
+> (enabling or switching between the inbound ingress proxy and the mixed port)
 > belongs to a dedicated System Proxy page in the Proxy group, which renders
 > both targets side by side through the SAME ownership module the inbound card
 > uses (ADR-0018 amendment — one snapshot slot, target switch that keeps the
@@ -723,7 +943,7 @@ set — that shape predates `mode` and still asks for the core.
 > the inbound card (and its setup wizard), the Clash panel and
 > the outbound page show the owner, the bypass / env copy and a restore action,
 > each linking to the System Proxy page
-> (`/proxy-system?target=forward|clash`) for enable and switch.
+> (`/proxy/system?target=forward|clash`) for enable and switch.
 
 > **Amendment — geo data syncs on the operator's word, over a leg the operator
 > chooses.** The install is explicit, so updates are too: nothing refetches the
@@ -815,7 +1035,7 @@ set — that shape predates `mode` and still asks for the core.
 > registered when the transfer starts and released when the handler ends) and
 > expose `POST /api/admin/proxy/mihomo/transfers/cancel { leg }`, which aborts
 > exactly that leg and answers `cancelled: false` for a leg that is not
-> running — a stale or wrong key is a no-op, never an error. MihomoPage calls
+> running — a stale or wrong key is a no-op, never an error. ProxyClashPage calls
 > it when the operator presses Cancel and on unmount, the unmount call with
 > `keepalive: true`, because a frozen background tab can stall the stream
 > reader the page is awaiting and its own promise is then not a leave signal

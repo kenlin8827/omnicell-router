@@ -4,7 +4,7 @@ import type { RouterConfig } from './types.js';
  * The live config object registered by createServer.
  *
  * Kept in a leaf module so per-request readers (the gateway plugin host, the
- * forward proxy) can consult strict runtime flags WITHOUT importing
+ * ingress proxy) can consult strict runtime flags WITHOUT importing
  * `config/index.ts` — that module pulls in the pipeline and rate-limiter
  * graphs, and importing it from the plugin host creates a load-order cycle
  * whose partial module hides these exports.

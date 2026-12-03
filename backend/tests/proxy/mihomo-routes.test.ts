@@ -7,13 +7,13 @@ import { parse } from 'yaml';
 import { loadConfig, saveConfig } from '../../src/config/index.js';
 import { MIHOMO_CN_DIRECT_RULES, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { registerMihomoRoutes, setUrlProbeOsProxyReaderForTests } from '../../src/routes/mihomo.js';
-import { setMihomoDownloadFetchForTests } from '../../src/proxy/mihomo-binary.js';
-import { appendMihomoCoreLog, clearMihomoCoreLogs } from '../../src/proxy/mihomo-logs.js';
-import { mihomoWorkDir, setMihomoSidecarDepsForTests } from '../../src/proxy/mihomo-sidecar.js';
+import { setMihomoDownloadFetchForTests } from '../../src/egress-proxy/mihomo-binary.js';
+import { appendMihomoCoreLog, clearMihomoCoreLogs } from '../../src/egress-proxy/mihomo-logs.js';
+import { mihomoWorkDir, setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
 import zlib from 'node:zlib';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { defaultMihomoBinaryPath, mihomoAssetName } from '../../src/proxy/mihomo-binary.js';
+import { defaultMihomoBinaryPath, mihomoAssetName } from '../../src/egress-proxy/mihomo-binary.js';
 
 describe('mihomo admin routes', () => {
   const SECRET = 'route-secret-value';
@@ -319,6 +319,25 @@ describe('mihomo admin routes', () => {
       'core process started (pid 1)',
     ]);
     expect(body.lines[0].stream).toBe('stderr');
+
+    // Incremental tail: the cursor returns only rows newer than it.
+    const ids = (body.lines as unknown as Array<{ id: string }>).map((line) => line.id);
+    const incremental = await app.inject({
+      method: 'GET',
+      url: `/api/admin/proxy/mihomo/logs?after=${encodeURIComponent(ids[0])}`,
+    });
+    const tail = incremental.json() as { lines: Array<{ text: string }>; reset: boolean };
+    expect(tail.reset).toBe(false);
+    expect(tail.lines.map((line) => line.text)).toEqual(['core process started (pid 1)']);
+
+    // A cursor the ring no longer holds re-primes the view instead of appending.
+    const stale = await app.inject({
+      method: 'GET',
+      url: '/api/admin/proxy/mihomo/logs?after=no-such-row',
+    });
+    const fresh = stale.json() as { lines: unknown[]; reset: boolean };
+    expect(fresh.reset).toBe(true);
+    expect(fresh.lines).toHaveLength(2);
 
     const cleared = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/logs' });
     expect(cleared.statusCode).toBe(200);

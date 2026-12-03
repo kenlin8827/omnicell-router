@@ -6,8 +6,9 @@ import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { MEMBER_TIER_ORDER } from '../providers/member-match.js';
+import { normalizeSelectionStrategy } from '../providers/selection.js';
 import { refreshDirectPool } from '../providers/boot-direct.js';
-import { TIER_PURPOSE } from '../providers/virtual-meta.js';
+import { TIER_PURPOSE, VIRTUAL_CONTEXT_WINDOWS, findMemberCatalogRecords } from '../providers/virtual-meta.js';
 import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
 import { pluginPackageZip, pluginProviderOrigins } from '../plugins/host.js';
@@ -28,34 +29,37 @@ import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { Layer2Decision } from '../router/layer2-decision.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
 import { runSystemoneDecision } from '../protocols/systemone/decide.js';
-import { SMART_ASSIGN_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_FORWARD_PROXY_PORT, DEFAULT_FORWARD_PROXY_RULES, DEFAULT_FORWARD_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES } from '../config/defaults.js';
+import { SMART_ASSIGN_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
-import { reconcileMihomoSidecar, getMihomoStatus } from '../proxy/mihomo-sidecar.js';
+import { reconcileMihomoSidecar, getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
 import { APP_VERSION } from '../version.js';
 import { getUpdateChecker } from '../update/check.js';
 import { isSyncClientId } from '../opencode/credentials/sync.js';
-import { caCertPath, describeCa, ensureCa, resolveCaDir } from '../forward-proxy/ca.js';
-import { probeCaTrustedCached } from '../forward-proxy/ca-trust.js';
-import { getForwardProxyStatus } from '../forward-proxy/status.js';
+import { caCertPath, describeCa, ensureCa, resolveCaDir } from '../ingress-proxy/ca.js';
+import { probeCaTrustedCached } from '../ingress-proxy/ca-trust.js';
+import { listInstalledOcrCas } from '../ingress-proxy/ca-inventory.js';
+import { getIngressProxyStatus } from '../ingress-proxy/status.js';
 import {
   lintRules,
   normalizeRules,
   osBypassHosts,
   resolveHost,
-} from '../forward-proxy/rules.js';
+} from '../ingress-proxy/rules.js';
 import { listGatewayHosts, listClaimedEgress, claimEgressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
-import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, deletePersistedProxyEvents, forgetProxyAccessRingEvents, proxyAccessLogSettings, proxyAccessBodyPath, type ProxyAccessEvent } from '../forward-proxy/access-log.js';
+import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, forgetProxyAccessRingEvents, flushProxyAccessLogPersistence, proxyAccessLogSettings, proxyAccessBodyPath, proxyAccessLogPersistDir, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
+import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
+import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
-import { getSystemProxyStatus, enableSystemProxy, disableSystemProxy, buildOverride, lanBypassHosts } from '../forward-proxy/system-proxy.js';
-import { pacUrlFor } from '../proxy/mihomo-pac.js';
-import { RouterConfig, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
+import { getSystemProxyStatus, enableSystemProxy, disableSystemProxy, buildOverride, lanBypassHosts } from '../ingress-proxy/system-proxy.js';
+import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
+import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
 
 import type { CredentialMeta, CredentialStore, RawCred } from '../opencode/credentials/types.js';
-import { keyHashPrefix } from '../opencode/credentials/types.js';
-import { CLI_LOGIN_QUOTA_PREFIX, providerUsesCliLogin } from '../quota/cli-login.js';
+import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/types.js';
+import { CLI_LOGIN_QUOTA_PREFIX, providerMayUseLocalLogin, providerUsesCliLogin } from '../quota/cli-login.js';
 import type { CatalogModel } from '../opencode/catalog/types.js';
 import type { CircuitBreakerManager } from '../resilience/index.js';
 import { CLASSIFIER_TAXONOMY } from '../resilience/index.js';
@@ -230,10 +234,14 @@ function bodyToModelDef(body: any): Record<string, any> {
   else if (body?.reasoning === null) def.reasoning = null;
 
   // supported thinking levels (def top level, models.dev `reasoningOptions`
-  // shape): non-empty → effort list, empty → toggle (no explicit control)
+  // shape): non-empty → effort list; empty list → NO explicit level control.
+  // A bare `{type:'toggle'}` here would be the exact lie ADR-0035 exists to
+  // stop: `effortLadderFor` resolves a level-less toggle to `[]` and every ask
+  // collapses to `none`. An empty array is the honest "reasons, no caller
+  // levels" declaration, so it is written verbatim.
   if (Array.isArray(body?.reasoningEfforts)) {
     const vals = body.reasoningEfforts.map((x: any) => String(x)).filter(Boolean);
-    def.reasoningOptions = vals.length > 0 ? [{ type: 'effort', values: vals }] : [{ type: 'toggle' }];
+    def.reasoningOptions = vals.length > 0 ? [{ type: 'effort', values: vals }] : [];
   }
 
   // headers: { Name: Value } map or "Name: Value" lines (presence = full replace)
@@ -479,6 +487,18 @@ async function connectKeyIdempotent(
 }
 
 /**
+ * A plugin-supplied account name is advisory input to a NEW row, not an
+ * operator-set label (ADR-0006 amendment): trim it the way the rename route
+ * does and enforce the same 80-character ceiling. An empty or non-string value
+ * means "no name" — the row stays unnamed rather than carrying a placeholder.
+ */
+function webLoginCredentialLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const label = value.replace(/\s+/g, ' ').trim();
+  return label ? label.slice(0, 80) : undefined;
+}
+
+/**
  * Provider defs have ONE generation and ONE slot: the v2 shape in `providers`.
  * user-config owns the detail; the routes just call it.
  */
@@ -563,7 +583,7 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
   // surface is then ONLY what a previous lifetime left on disk (entryId in
   // the tooltip names its origin), never a badge promising a future probe.
   if (ttlMs === undefined && !snap) return undefined;
-  const ttl = ttlMs ?? 15 * 60_000;
+  const ttl = ttlMs ?? DEFAULT_QUOTA_CACHE_TTL_MS;
   if (!snap) {
     // Covered but no numbers yet: `unverified` is the provenance state; the
     // failure verdict (when present) says WHY — `unverified` alone would read
@@ -612,6 +632,9 @@ interface QuotaPairRow {
   /** `maskSecret()` output for this credential — the sanctioned display-safe
    *  identity when no label is set (never the raw key). */
   maskedKey?: string;
+  /** This pair IS the provider's own CLI login (`cli-login`): it has no stored row and
+   *  no operator-set name, so the console renders its fixed localized name. */
+  machineLogin?: boolean;
   /** Live-plan coverage (built-in table / adapter / config entry). */
   covered: boolean;
   quota?: CredentialQuotaView;
@@ -625,7 +648,14 @@ async function buildQuotaPairRows(
   traceTracker: TraceTracker
 ): Promise<QuotaPairRow[]> {
   const pairs = new Map<string, QuotaPairRow>();
-  const add = (providerId: string, keyHashPrefix: string, label: string | undefined, maskedKey: string | undefined) => {
+  const add = (
+    providerId: string,
+    keyHashPrefix: string,
+    label: string | undefined,
+    maskedKey: string | undefined,
+    /** The pair IS the provider's own CLI login (no stored row, no name of its own). */
+    machineLogin = false,
+  ) => {
     const id = `${providerId}#${keyHashPrefix}`;
     if (pairs.has(id)) return;
     pairs.set(id, {
@@ -633,6 +663,7 @@ async function buildQuotaPairRows(
       keyHashPrefix,
       ...(label ? { label } : {}),
       ...(maskedKey ? { maskedKey } : {}),
+      ...(machineLogin ? { machineLogin: true } : {}),
       covered: getQuotaProber()?.getPlan().byProvider.has(providerId) ?? false,
       quota: quotaViewFor(providerId, keyHashPrefix),
     });
@@ -652,10 +683,12 @@ async function buildQuotaPairRows(
       overview = [];
     }
     for (const o of overview) {
-      if (providerUsesCliLogin(o.providerId)) {
-        add(o.providerId, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined);
-        continue;
+      // The login the plugin owns is a quota subject whether or not this provider
+      // also takes OCR keys; a plugin that ignores keys stops here.
+      if (providerMayUseLocalLogin(o.providerId)) {
+        add(o.providerId, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined, true);
       }
+      if (providerUsesCliLogin(o.providerId)) continue;
       let metas: CredentialMeta[] = [];
       try {
         metas = store.listCredentials(o.providerId);
@@ -664,6 +697,9 @@ async function buildQuotaPairRows(
       }
       for (const m of metas) {
         if (!m.keyHashPrefix) continue;
+        // The machine-login marker is NOT a second account: the `cli-login` pair above
+        // already represents it, and probing it would send a marker as a token.
+        if (m.machineLogin) continue;
         add(o.providerId, m.keyHashPrefix, m.label, m.maskedKey);
       }
     }
@@ -675,15 +711,23 @@ async function buildQuotaPairRows(
   //    when a provider registered no chain (the chain-less degeneracy). Union
   //    with (1) — `add` dedupes by pair id, so a store row keeps its identity.
   for (const m of registry.getAllModels()) {
-    if (providerUsesCliLogin(m.provider)) {
-      add(m.provider, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined);
-      continue;
+    if (providerMayUseLocalLogin(m.provider)) {
+      add(m.provider, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined, true);
     }
+    if (providerUsesCliLogin(m.provider)) continue;
     const chain = registry.getCredentialChain(m.provider) ?? [];
-    for (const c of chain) add(m.provider, c.keyHashPrefix, c.label, maskSecret(c.key));
+    // The machine-login marker is not a probeable credential and not a second account:
+    // `cli-login` above already stands for it, and probing it would send a marker as a
+    // token. Skip it here exactly as the store view above does.
+    for (const c of chain) {
+      if (isMachineLoginValue(c.key)) continue;
+      add(m.provider, c.keyHashPrefix, c.label, maskSecret(c.key));
+    }
     if (chain.length === 0) {
       const baked = registry.getProviderConfig(m.provider)?.apiKey;
-      if (baked) add(m.provider, keyHashPrefix(baked), undefined, maskSecret(baked));
+      if (baked && !isMachineLoginValue(baked)) {
+        add(m.provider, keyHashPrefix(baked), undefined, maskSecret(baked));
+      }
     }
   }
 
@@ -792,12 +836,6 @@ async function guardStoreCredential(
   return { ok: true, meta };
 }
 
-/**
- * Shared catch for the three credential-write routes — Decision 3: writes fail
- * LOUD, never fall back to OcrStore. CredentialNotFoundError is the race edge
- * (row vanished between guard and write) → 404; everything else keeps the
- * mapStoreWriteFailure vocabulary, with `status: 'error'` merged additively.
- */
 async function mapCredentialWriteFailure(
   err: unknown,
   providerId: string,
@@ -811,6 +849,19 @@ async function mapCredentialWriteFailure(
   if (failure) return { status: failure.status, body: { status: 'error', ...failure.body } };
   return { status: 500, body: { status: 'error', success: false, error: errMessage(err) } };
 }
+
+/**
+ * Does this text describe a CREDENTIAL refusal (rather than any other failure)?
+ *
+ * `connect-local` closes the door only on evidence of a dead login. A transport
+ * fault must not be read as one: judging it "not connected" would strand an
+ * operator whose lane is actually fine, and the def is already written — the
+ * cheaper mistake is to let them through. Erring toward false-negative (a broken
+ * lane reported as connected) is the documented preference: a working provider
+ * wrongly refused has no escape hatch, a broken one can be retried or disconnected.
+ */
+const UNAUTH_REFUSAL_RE =
+  /not logged in|log\s?in|unauthoriz|\b401\b|\b403\b|access[_\s-]?token|invalid[_\s-]?token|token[_\s-]?(?:expired|invalid|rejected)|credential/i;
 
 /**
  * Masked provider views from the BOUND store (listProviders for every
@@ -1167,15 +1218,15 @@ export function registerConsoleRoutes(
       circuitBreakers: cbSummary,
       credentialHashes,
       registeredModelsCount: registry.getAllModels().length,
-      // Inbound forward-proxy runtime status (see forward-proxy/status.ts) —
+      // Inbound ingress-proxy runtime status (see ingress-proxy/status.ts) —
       // the Proxy Access page polls this to show running / failed / pending.
-      forwardProxy: {
-        enabled: Boolean(config.forwardProxy?.enabled),
+      ingressProxy: {
+        enabled: Boolean(config.ingressProxy?.enabled),
         // ADR-0019: a disabled upstream verification is a standing risk, so the
         // console states it next to the runtime status instead of hiding it in
         // a YAML comment.
-        upstreamInsecure: config.forwardProxy?.upstreamTls?.insecure === true,
-        ...getForwardProxyStatus(),
+        upstreamInsecure: config.ingressProxy?.upstreamTls?.insecure === true,
+        ...getIngressProxyStatus(),
       },
     };
   };
@@ -1239,9 +1290,9 @@ export function registerConsoleRoutes(
   // without any request ever waiting on api.github.com.
   app.get('/api/admin/update-check', async () => ({ status: 'ok', ...getUpdateChecker().status() }));
 
-  // 3A2. Forward-proxy access log: every NON-intercepted HTTP exchange plus
-  // CONNECT tunnel decisions (forward-proxy/access-log.ts — memory ring backed
-  // by persisted daily JSONL under <ocrHome>/forward-proxy/access-log/; binary
+  // 3A2. Ingress-proxy access log: every NON-intercepted HTTP exchange plus
+  // CONNECT tunnel decisions (ingress-proxy/access-log.ts — memory ring backed
+  // by persisted daily JSONL under <ocrHome>/ingress-proxy/access-log/; binary
   // bodies land as raw files referenced by reqBodyFile/resBodyFile). Newest
   // first; the Proxy Access page renders it.
   type BodyToken = { k: 'p' | 'g'; r: string; d?: string };
@@ -1281,7 +1332,7 @@ export function registerConsoleRoutes(
   type TimelineRow =
     | { source: 'proxy'; ev: Record<string, unknown> }
     | { source: string; ex: Record<string, unknown> };
-  app.get('/api/admin/proxy-log', async (req) => {
+  app.get('/api/admin/proxy/ingress/log', async (req) => {
     const q = req.query as Record<string, string | undefined>;
 
     if (q.scope === 'history') {
@@ -1296,7 +1347,7 @@ export function registerConsoleRoutes(
         | { source: 'proxy'; tsMs: number; ev: ProxyAccessEvent }
         | { source: string; tsMs: number; ex: TrafficExchange }
       > = [];
-      for (const ev of readProxyAccessHistory({
+      for (const ev of await readProxyAccessHistory({
         kind: kindF || undefined,
         method: methodF || undefined,
         status: statusF || undefined,
@@ -1308,7 +1359,7 @@ export function registerConsoleRoutes(
         const dir = path.join(trafficRoot(), id);
         let files: string[] = [];
         try {
-          files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse();
+          files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
         } catch {
           continue; // fresh plugin / unreadable feed dir — no history from it
         }
@@ -1376,7 +1427,7 @@ export function registerConsoleRoutes(
       const events: TrafficExchange[] = [];
       try {
         if (fs.existsSync(dir)) {
-          const files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse();
+          const files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
           for (const f of files) {
             if (events.length >= TRAFFIC_TAIL) break;
             const lines = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean);
@@ -1409,7 +1460,9 @@ export function registerConsoleRoutes(
     };
   });
 
-  app.post('/api/admin/proxy-log/clear', async () => {
+  app.post('/api/admin/proxy/ingress/log/clear', async () => {
+    // Drain first: a queued row must not resurrect a file this wipe deletes.
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     return { status: 'ok' };
   });
@@ -1421,109 +1474,33 @@ export function registerConsoleRoutes(
   // The console only holds ONE page of the persisted federation at a time, so
   // "what I see" and "what I asked to delete" would diverge; the console sends
   // the SAME filter vocabulary it queries with and the backend deletes every
-  // matching persisted row across ALL sources. The response reports per-source
-  // counts so the confirm toast is never a guess.
-  app.post('/api/admin/proxy-log/history/delete', async (req) => {
+  // matching persisted row across ALL sources.
+  //
+  // The rewrite parses and rewrites every retained day file, so it runs in a
+  // worker thread behind ONE single-flight task — never on the event loop, and
+  // never twice: a submit while one runs is 409 busy (there is no job id; one
+  // status record is the whole contract). The GET below reports progress and
+  // the per-source counts the confirm toast shows.
+  app.post('/api/admin/proxy/ingress/log/history/delete', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, string | undefined>;
-    const kindF = b.kind ?? '';
-    const methodF = b.method ?? '';
-    const statusF = b.status ?? '';
-    const hostF = (b.host ?? '').toLowerCase();
-
-    // Proxy side: ids → the persisted-row deleter (day files + body sidecars).
-    const ids = readProxyAccessHistory({
-      kind: kindF || undefined,
-      method: methodF || undefined,
-      status: statusF || undefined,
-      host: hostF || undefined,
-    }).map((e) => e.id);
-    const proxyDeleted = ids.length > 0 ? deletePersistedProxyEvents(ids) : 0;
-
-    // Plugin side: rewrite each feed's day files without the matching lines.
-    const deletedPlugins: Record<string, number> = {};
-    for (const { id } of trafficDecoders()) {
-      // Plugin rows are ALWAYS `http` (the console's `kindOf`): a CONNECT/WS
-      // filter cannot match them, but the default `http` filter must — the
-      // history table renders those rows, so refusing every kind filter left
-      // them behind after a clear (the "clear is not clean" bug).
-      if (kindF && kindF !== 'http') continue;
-      const dir = path.join(trafficRoot(), id);
-      let files: string[] = [];
-      try {
-        files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f));
-      } catch {
-        continue;
-      }
-      let removed = 0;
-      const bodyIds = new Set<string>();
-      for (const f of files) {
-        const abs = path.join(dir, f);
-        let kept: string[] = [];
-        try {
-          kept = fs.readFileSync(abs, 'utf8').split('\n').filter(Boolean);
-        } catch {
-          continue;
-        }
-        let touched = false;
-        const keptOut: string[] = [];
-        for (const line of kept) {
-          let ex: TrafficExchange;
-          try {
-            ex = JSON.parse(line) as TrafficExchange;
-          } catch {
-            keptOut.push(line); // a torn line survives deletion round-trips
-            continue;
-          }
-          const hit =
-            (!methodF || ex.method === methodF) &&
-            (!hostF || (ex.authority ?? '').toLowerCase() === hostF) &&
-            (!statusF || String((ex as { status?: number }).status ?? '') === statusF);
-          if (hit) {
-            touched = true;
-            removed++;
-            if (typeof (ex as { id?: unknown }).id === 'string') bodyIds.add((ex as { id: string }).id);
-            continue;
-          }
-          keptOut.push(line);
-        }
-        if (!touched) continue;
-        try {
-          if (keptOut.length === 0) fs.unlinkSync(abs);
-          else fs.writeFileSync(abs, keptOut.join('\n') + '\n');
-        } catch {
-          // Best effort — the row is gone from the feed view either way.
-        }
-      }
-      // Sidecar bytes are named `<day>/<id>-<side>.bin`: drop only the ones
-      // whose row just went away, never a neighbour's.
-      if (bodyIds.size > 0) {
-        const bodiesRoot = path.join(dir, 'bodies');
-        if (fs.existsSync(bodiesRoot)) {
-          for (const day of fs.readdirSync(bodiesRoot)) {
-            const dayDir = path.join(bodiesRoot, day);
-            let names: string[] = [];
-            try {
-              names = fs.readdirSync(dayDir);
-            } catch {
-              continue;
-            }
-            for (const name of names) {
-              const owner = name.replace(/-(?:req|res)\.bin$/, '');
-              if (!bodyIds.has(owner)) continue;
-              try {
-                fs.unlinkSync(path.join(dayDir, name));
-              } catch {
-                // Locked file (Windows) — the row is gone, the blob is orphaned.
-              }
-            }
-          }
-        }
-      }
-      if (removed > 0) deletedPlugins[id] = removed;
-    }
-    return { status: 'ok', deleted: { proxy: proxyDeleted, plugins: deletedPlugins } };
+    // Queued proxy rows must land before the worker enumerates day files, or
+    // a matching row enqueued before the click would survive the rewrite.
+    await flushProxyAccessLogPersistence();
+    const started = startHistoryDelete({
+      proxyDir: proxyAccessLogPersistDir(),
+      pluginDirs: trafficDecoders().map(({ id }) => ({ id, dir: path.join(trafficRoot(), id) })),
+      filters: {
+        kind: b.kind || undefined,
+        method: b.method || undefined,
+        status: b.status || undefined,
+        host: b.host ? b.host.toLowerCase() : undefined,
+      },
+    });
+    if (!started) return reply.code(409).send({ status: 'busy', task: historyDeleteStatus() });
+    return reply.code(202).send({ status: 'started', task: historyDeleteStatus() });
   });
 
+  app.get('/api/admin/proxy/ingress/log/history/delete', async () => ({ status: 'ok', task: historyDeleteStatus() }));
 
   // 3A1b. Explicit FULL wipe across BOTH scopes — ring, proxy day files +
   // bodies, and every plugin feed dir. This is an admin API, not either
@@ -1531,6 +1508,7 @@ export function registerConsoleRoutes(
   // (ADR-0017 §5). Gateway feeds are console-owned artifacts on disk, so they
   // are removed here rather than through the plugin.
   app.post('/api/admin/traffic-clear', async () => {
+    await flushProxyAccessLogPersistence();
     clearProxyAccessLog();
     const cleared: string[] = [];
     for (const [id, gw] of listGateways()) {
@@ -1694,7 +1672,7 @@ export function registerConsoleRoutes(
     let days = 0;
     try {
       if (fs.existsSync(dir)) {
-        const files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().reverse();
+        const files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
         for (const f of files) {
           if (events.length >= TRAFFIC_TAIL) break;
           days++;
@@ -1738,13 +1716,13 @@ export function registerConsoleRoutes(
   });
 
   // 3A3. OS system proxy ownership — ONE snapshot, TWO endpoints: the inbound
-  // forward proxy (default) or the Clash core's mixed port. A target switch
+  // ingress proxy (default) or the Clash core's mixed port. A target switch
   // rewrites the OS pointer without re-reading the pre-OCR snapshot; restore
   // always returns what the OS held before OCR first took ownership.
   const systemProxyPayload = async (req: FastifyRequest): Promise<Record<string, unknown>> => {
     const live = getRuntimeConfigRef();
-    const fp = live?.forwardProxy;
-    const port = fp?.port ?? DEFAULT_FORWARD_PROXY_PORT;
+    const fp = live?.ingressProxy;
+    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     const mixedPort = live?.proxy?.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
     const sys = await getSystemProxyStatus(port, osBypassHosts(fp?.rules));
     const clashBypass = lanBypassHosts(process.platform);
@@ -1764,9 +1742,9 @@ export function registerConsoleRoutes(
     };
   };
 
-  app.get('/api/admin/system-proxy', async (req) => systemProxyPayload(req));
+  app.get('/api/admin/proxy/system', async (req) => systemProxyPayload(req));
 
-  app.post('/api/admin/system-proxy/enable', async (req, reply) => {
+  app.post('/api/admin/proxy/system/enable', async (req, reply) => {
     const body = (req.body ?? {}) as { target?: unknown };
     const live = getRuntimeConfigRef();
     if (body.target === 'clash') {
@@ -1780,28 +1758,28 @@ export function registerConsoleRoutes(
       await enableSystemProxy(mixedPort, lanBypassHosts(process.platform), 'clash');
       return systemProxyPayload(req);
     }
-    const fp = live?.forwardProxy;
-    const port = fp?.port ?? DEFAULT_FORWARD_PROXY_PORT;
+    const fp = live?.ingressProxy;
+    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     await enableSystemProxy(port, osBypassHosts(fp?.rules), 'forward');
     return systemProxyPayload(req);
   });
 
-  app.post('/api/admin/system-proxy/disable', async (req) => {
-    const fp = getRuntimeConfigRef()?.forwardProxy;
-    const port = fp?.port ?? DEFAULT_FORWARD_PROXY_PORT;
+  app.post('/api/admin/proxy/system/disable', async (req) => {
+    const fp = getRuntimeConfigRef()?.ingressProxy;
+    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     await disableSystemProxy(port, osBypassHosts(fp?.rules));
     return systemProxyPayload(req);
   });
 
-  // 3A4. Forward-proxy rule table (ADR-0018): lint + dry-run resolution. The
+  // 3A4. Ingress-proxy rule table (ADR-0018): lint + dry-run resolution. The
   // console renders the warning CODES through i18n and shows which rule a probe
   // host hits, so an ordered table is never a black box. `rules` in the body =
   // the UNSAVED table being edited; omitted = the live one. `intercept` in the
   // body = the UNSAVED posture toggle (same reason); omitted = the live one.
-  app.post('/api/admin/forward-proxy/rules/resolve', async (req) => {
+  app.post('/api/admin/proxy/ingress/rules/resolve', async (req) => {
     const body = (req.body ?? {}) as { host?: unknown; rules?: unknown; intercept?: unknown };
     const live = getRuntimeConfigRef();
-    const rawRules = Array.isArray(body.rules) ? body.rules : live?.forwardProxy?.rules;
+    const rawRules = Array.isArray(body.rules) ? body.rules : live?.ingressProxy?.rules;
     const proxyEnabled = live?.proxy?.enabled === true;
     const rules = normalizeRules(rawRules);
     // ADR-0018 Revision 4: the posture and the claim set are part of the answer,
@@ -1811,7 +1789,7 @@ export function registerConsoleRoutes(
     // the live decision.
     const intercept = body.intercept === 'all' || body.intercept === 'claims'
       ? body.intercept
-      : live?.forwardProxy?.intercept ?? DEFAULT_FORWARD_PROXY_INTERCEPT;
+      : live?.ingressProxy?.intercept ?? DEFAULT_INGRESS_PROXY_INTERCEPT;
     // A wildcard gateway claims EVERY host through `match()`, so a literal `'*'`
     // in this list would print as a host name. The set is exact claims only;
     // the wildcard's own attribution stays visible through `claimSources`.
@@ -1875,12 +1853,12 @@ export function registerConsoleRoutes(
   // its egress) and pins the posture to `claims` — through the SAME save path
   // the console's Save button uses (config.yaml write + hot-apply), and ONLY
   // when the operator clicked: nothing here runs on boot.
-  app.post('/api/admin/forward-proxy/tighten', async (_req, reply) => {
+  app.post('/api/admin/proxy/ingress/tighten', async (_req, reply) => {
     const live = getRuntimeConfigRef();
-    const current = live?.forwardProxy ?? loadConfig().forwardProxy ?? {};
+    const current = live?.ingressProxy ?? loadConfig().ingressProxy ?? {};
     const currentRules = current.rules ?? [];
     const catchAll = currentRules.find((r) => r?.match === '*');
-    const egress = catchAll?.egress ?? DEFAULT_FORWARD_PROXY_RULES[0].egress;
+    const egress = catchAll?.egress ?? DEFAULT_INGRESS_PROXY_RULES[0].egress;
     // Rewrite ONLY the catch-all's ingress. Specific `intercept` rows are
     // explicit operator intent (they keep decrypting under `claims`) and every
     // other row stays exactly as written — tightening must never be a way to
@@ -1890,15 +1868,15 @@ export function registerConsoleRoutes(
         r?.match === '*' && r.ingress === 'intercept' ? { ...r, ingress: 'passthrough' as const } : r,
       )
       : [...currentRules, { match: '*', ingress: 'passthrough' as const, egress }];
-    const saved = saveConfig({ forwardProxy: { ...current, rules, intercept: DEFAULT_FORWARD_PROXY_INTERCEPT } });
+    const saved = saveConfig({ ingressProxy: { ...current, rules, intercept: DEFAULT_INGRESS_PROXY_INTERCEPT } });
     if (!saved.success) return reply.status(400).send(saved);
-    // Hot-apply: saveConfig's auth-view sync replaces `live.forwardProxy` and
+    // Hot-apply: saveConfig's auth-view sync replaces `live.ingressProxy` and
     // every proxy leg re-reads it per request, so no restart is involved.
     return {
       status: 'ok',
       rules,
-      intercept: DEFAULT_FORWARD_PROXY_INTERCEPT,
-      warnings: lintRules(rules, live?.proxy?.enabled === true, DEFAULT_FORWARD_PROXY_INTERCEPT, listClaimedEgress()),
+      intercept: DEFAULT_INGRESS_PROXY_INTERCEPT,
+      warnings: lintRules(rules, live?.proxy?.enabled === true, DEFAULT_INGRESS_PROXY_INTERCEPT, listClaimedEgress()),
     };
   });
 
@@ -1962,6 +1940,13 @@ export function registerConsoleRoutes(
       success: !report.disabled && !report.busy,
       ...(report.disabled ? { reasonCode: 'quota_disabled', error: 'quota prober is disabled' } : {}),
       ...(report.busy ? { reasonCode: 'busy', error: 'another probe cycle is still running' } : {}),
+      ...(report.cooldown
+        ? {
+            reasonCode: 'cooldown',
+            error: 'this scope was refreshed moments ago — showing the snapshot',
+            nextAllowedAt: report.nextAllowedAt,
+          }
+        : {}),
       probed: report.probed,
       pending: report.pending,
       rateLimited: report.rateLimited,
@@ -2601,6 +2586,7 @@ export function registerConsoleRoutes(
       console.warn(`[Clash] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
+    orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
     applyDecisionCaptureConfig(loadConfig().classifier?.layer2); // L2 dataset sampling: single-key gate classifier.layer2.collectEnabled, hot too
     applyRouteEntriesConfig(loadConfig().routeEntries); // experience-table gate: hot-applies lookup/writes
     applyDirectivesConfig(loadConfig().directives); // directive gate: hot-applies the reserved namespace + kill switch
@@ -2638,6 +2624,7 @@ export function registerConsoleRoutes(
       console.warn(`[Clash] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
+    orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
     applyDecisionCaptureConfig(loadConfig().classifier?.layer2); // hot-apply the L2 dataset-sampling gate too (classifier.layer2.collectEnabled)
     applyRouteEntriesConfig(loadConfig().routeEntries); // hot-apply the experience-table gate too
     applyDirectivesConfig(loadConfig().directives); // hot-apply the directive namespace too
@@ -2675,30 +2662,30 @@ export function registerConsoleRoutes(
     };
   });
 
-  // 6a. Forward-proxy MITM CA export — clients using the inbound forward
+  // 6a. Ingress-proxy MITM CA export — clients using the inbound forward
   // proxy must trust this CA. Generated on first request when absent (the
   // same idempotent ensureCa the proxy itself uses).
-  const handleForwardProxyCa = async (_req: any, reply: any) => {
+  const handleIngressProxyCa = async (_req: any, reply: any) => {
     const cfg = loadConfig();
-    const caDir = resolveCaDir(cfg.forwardProxy?.caDir);
+    const caDir = resolveCaDir(cfg.ingressProxy?.caDir);
     try {
       const ca = ensureCa(caDir);
       reply.header('content-type', 'application/x-pem-file');
-      reply.header('content-disposition', 'attachment; filename="ocr-forward-proxy-ca.pem"');
+      reply.header('content-disposition', 'attachment; filename="ocr-proxy-ca.pem"');
       return reply.send(ca.caCertPem);
     } catch (err: any) {
       return reply.status(500).send({ status: 'error', message: err?.message || 'Failed to load CA' });
     }
   };
-  app.get('/api/admin/proxy/ca', handleForwardProxyCa);
+  app.get('/api/admin/proxy/ingress/ca', handleIngressProxyCa);
 
   // 6a-bis. CA identity for the console card: absolute path, SHA-256
   // fingerprint and validity. Never key material — clients use it to check
   // that the root they installed is the root this proxy signs with.
-  app.get('/api/admin/proxy/ca/meta', async (_req, reply) => {
+  app.get('/api/admin/proxy/ingress/ca/meta', async (_req, reply) => {
     const cfg = loadConfig();
     try {
-      return { status: 'ok', ...describeCa(cfg.forwardProxy?.caDir) };
+      return { status: 'ok', ...describeCa(cfg.ingressProxy?.caDir) };
     } catch (err: any) {
       return reply.status(500).send({ status: 'error', message: err?.message || 'Failed to load CA' });
     }
@@ -2708,9 +2695,9 @@ export function registerConsoleRoutes(
   // the probe could not run, never "not trusted". Cached 60s (the probe spawns
   // platform tools); `force=1` bypasses the TTL for an operator re-check after
   // an install.
-  app.get('/api/admin/proxy/ca/trust', async (req) => {
+  app.get('/api/admin/proxy/ingress/ca/trust', async (req) => {
     const cfg = loadConfig();
-    const caPath = caCertPath(cfg.forwardProxy?.caDir);
+    const caPath = caCertPath(cfg.ingressProxy?.caDir);
     const force = String((req.query as Record<string, unknown> | undefined)?.force ?? '') === '1';
     // Fail SOFT: the console renders a tri-state chip, so a probe that cannot
     // run is `unknown`, never a 500 that makes the chip silently disappear.
@@ -2720,6 +2707,22 @@ export function registerConsoleRoutes(
       return { status: 'ok', ...(await probeCaTrustedCached(caPath, { force })), caPath };
     } catch {
       return { status: 'ok', trusted: 'unknown' as const, caPath };
+    }
+  });
+
+  // 6a-quater. Installed-root DETECTION (on demand, read-only): which OCR roots
+  // do this machine's trust stores actually hold? The trust route above answers
+  // "is OUR CA trusted" and cannot see leftovers — a rotated root stays trusted
+  // by every verifier while the chip shows green. Detection, not monitoring: no
+  // cache, no timer, no persisted state (trust is machine state, ADR-0008).
+  // `state: 'unknown'` means no store could be read — the console must render
+  // that as "could not check", never as "nothing installed".
+  app.get('/api/admin/proxy/ingress/ca/installed', async (_req, reply) => {
+    const cfg = loadConfig();
+    try {
+      return { status: 'ok', ...(await listInstalledOcrCas({ caDir: cfg.ingressProxy?.caDir })) };
+    } catch (err: any) {
+      return reply.status(500).send({ status: 'error', message: err?.message || 'Failed to enumerate installed CAs' });
     }
   });
 
@@ -2839,9 +2842,15 @@ export function registerConsoleRoutes(
   app.post('/api/admin/tier-pools/preview', handleTierPoolsPreview);
 
   // Check: dry-run validation of a DRAFT tiers config — non-blocking warnings:
-  //   orphan    — a rule matching no registered model (rename / typo / removed)
-  //   deadCombo — a combo:<id> ref contributing nothing (unknown / disabled /
-  //               shadowed / zero registered members)
+  //   orphan         — a rule matching no registered model (rename / typo / removed)
+  //   deadCombo      — a combo:<id> ref contributing nothing (unknown / disabled /
+  //                    shadowed / zero registered members)
+  //   windowBelowRung — a member whose real prompt window is smaller than its
+  //                    tier's DECLARED virtual window (ADR-0041). Membership is
+  //                    rule-driven, so a small model can join a wide rung at any
+  //                    save; the gateway publishes the declared window and never
+  //                    truncates, so the mismatch would surface as an upstream
+  //                    overflow. Advisory only — the operator decides.
   // Cross-tier overlap is NOT warned: membership is a per-tier projection, a
   // model (or combo ref) joining several tiers is legal by contract.
   const handleTiersCheck = async (req: any) => {
@@ -2863,11 +2872,38 @@ export function registerConsoleRoutes(
         if (!modelIds.some((id) => globMatchAny([rule.pattern], id))) orphans.push({ tier, pattern: rule.pattern });
       }
     }
+    // Rule 2 of ADR-0041: compare each member's REAL catalog window against the
+    // rung's declared window. Best effort — an unreadable catalog or an id
+    // without a record is "not stated", never a warning.
+    const belowRung: { tier: string; model: string; window: number; rung: number }[] = [];
+    try {
+      const listCatalog = async () => (await import('../opencode/catalog/repository.js')).catalogRepository.list();
+      const allIds = registry.getAllModels().map((m) => m.id);
+      const { lookup } = await findMemberCatalogRecords(allIds, listCatalog);
+      const seen = new Set<string>();
+      for (const tier of MEMBER_TIER_ORDER) {
+        const rung = VIRTUAL_CONTEXT_WINDOWS[tier];
+        for (const rule of members[tier]) {
+          const matched = rule.exact ? [rule.pattern] : allIds.filter((id) => globMatchAny([rule.pattern], id));
+          for (const id of matched) {
+            const window = lookup(id)?.limit?.context;
+            if (typeof window !== 'number' || window <= 0 || window >= rung) continue;
+            const key = `${tier}:${id}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            belowRung.push({ tier, model: id, window, rung });
+          }
+        }
+      }
+    } catch {
+      /* catalog unavailable — the advisory is best-effort */
+    }
     return {
       status: 'ok',
       warnings: [
         ...orphans.map((o) => ({ kind: 'orphan' as const, tier: o.tier, pattern: o.pattern })),
         ...expanded.dead.map((d) => ({ kind: 'deadCombo' as const, tier: d.tier, pattern: d.ref })),
+        ...belowRung.map((b) => ({ kind: 'windowBelowRung' as const, ...b })),
       ],
     };
   };
@@ -2877,7 +2913,7 @@ export function registerConsoleRoutes(
   // the bare tier alias: the same force_tier path a client's
   // `model: "pro"` request takes (tier aliases are reserved gateway ids,
   // never pool-routed). One run only
-  // exercises the SELECTED member (the default credential, or the weighted/round-robin
+  // exercises the SELECTED member (the default credential, or the round-robin
   // pick), never the whole pool — deep per-model checks stay on the providers
   // page. An EMPTY tier degrades inside getModelForTier (the session-pin birth
   // representative falls down the escalate→plus→lite chain, server-warned with
@@ -3160,14 +3196,19 @@ export function registerConsoleRoutes(
       active: registry.isCombo(c.id) && !registry.getModel(c.id),
       // Operator takedown flag (hidden from catalogs, calls rejected).
       disabled: c.disabled === true,
-      selection: c.selection || 'priority',
-      members: (c.models || []).map((entry: any) => {
+      selection: normalizeSelectionStrategy(c.selection),
+      // Per-member thinking-level tables (ADR-0003) live on each member ref;
+      // the console edits them per model, never a block-wide table.
+      members: (c.models || []).map((entry: string | ComboModelRef) => {
         const ref =
-          typeof entry === 'string' ? { id: entry, weight: 1 } : { id: entry.id, weight: entry.weight ?? 1 };
+          typeof entry === 'string'
+            ? { id: entry, weight: 1, effortMap: undefined }
+            : { id: entry.id, weight: entry.weight ?? 1, effortMap: entry.effortMap };
         const model = registry.getModel(ref.id);
         return {
           id: ref.id,
           weight: ref.weight,
+          effortMap: ref.effortMap,
           registered: Boolean(model),
           provider: model?.provider,
           tier: model?.tier,
@@ -3475,10 +3516,11 @@ export function registerConsoleRoutes(
     models: async (req: any) => {
       const { catalogRepository } = await import('../opencode/catalog/repository.js');
       const { readProviderDefsFile } = await import('../opencode/provider-defs.js');
-      const query = req.query as { provider?: string; connected?: string; maintained?: string };
+      const query = req.query as { provider?: string; connected?: string; maintained?: string; type?: string };
       const providerFilter = query.provider?.trim().toLowerCase();
       const connectedOnly = query.connected === '1' || query.connected === 'true';
       const maintainedOnly = query.maintained === '1' || query.maintained === 'true';
+      const typeFilter = query.type?.trim();
       // Raw file read once — the aggregate is already built from the normalized
       // view, so a retired-shape node here contributes no rows anyway.
       const rawNodes = readProviderDefsFile()?.providers ?? {};
@@ -3489,6 +3531,12 @@ export function registerConsoleRoutes(
         return models && typeof models === 'object' ? models : {};
       };
       const unified = await catalogRepository.list();
+      // The AGGREGATE is the base: it is the only source that carries the whole
+      // fact set per model (`type`, `modalities`, cost, overrides), and it is
+      // keyed by the BARE def id. Registrations cannot be the base — their id is
+      // `provider/upstreamModel`, which differs from the def id whenever a def
+      // renames its upstream (`modelID`), so a registration-first list silently
+      // dropped those rows.
       const models = unified
         .filter(
           (p) =>
@@ -3510,7 +3558,8 @@ export function registerConsoleRoutes(
               providerDisabled: takedowns.isDisabled(p.id),
               maintained: Object.prototype.hasOwnProperty.call(defs, m.id),
             }))
-            .filter((m) => !maintainedOnly || m.maintained);
+            .filter((m) => !maintainedOnly || m.maintained)
+            .filter((m) => !typeFilter || (m.type ?? 'chat') === typeFilter);
         });
       return { status: 'ok', source: catalogRepository.lastSyncOrigin, total: models.length, models };
     },
@@ -3807,6 +3856,10 @@ export function registerConsoleRoutes(
           // ADDITIVE: model auto-fill outcome (defs node created / models written).
           nodeCreated: fill.nodeCreated,
           modelsFilled: fill.pulled,
+          // The reason when the fill could not run (an unauthenticated lane, an
+          // unreachable upstream). Without it the console could only say "0 models"
+          // and the operator had no next step.
+          ...(fill.fillError ? { fillError: fill.fillError } : {}),
           message: `Provider '${id}' connected via ${credentialSinkLabel(store)}`,
         };
       } catch (err: any) {
@@ -3817,17 +3870,143 @@ export function registerConsoleRoutes(
     },
 
     /** Connect a preset whose plugin owns login. Materializes the def and
-     *  lifts a deletion tombstone. Refuses a provider that still takes a key. */
+     *  lifts a deletion tombstone. Refuses a provider that cannot run without a key.
+     *
+     *  Unlike the key and browser doors, this one has no fallback: the ONLY
+     *  credential is the login this machine's CLI already holds, so a failed model
+     *  read here means the door itself is shut. Reporting `connected: true` beside
+     *  that error told the operator a provider was serving when every request
+     *  would answer 401 — the card has to say NOT connected, with the reason. */
     connectLocal: async (req: any, reply: any) => {
       const { id } = req.params as { id: string };
-      const { providerDeclinesCredentials, ensurePresetProvider } = await import('../plugins/host.js');
-      if (!providerDeclinesCredentials(id)) {
+      const { providerRunsCredentialless: runsLocal, ensurePresetProvider } = await import('../plugins/host.js');
+      if (!runsLocal(id)) {
         return reply.status(400).send({ success: false, error: `Provider '${id}' takes a credential` });
       }
+      // Did the node exist BEFORE this call? Asked before `ensurePresetProvider`
+      // writes it, because afterwards the answer is always yes and the rollback
+      // below could not tell its own write from operator state.
+      //
+      // Read the RAW providers map, not `getProviderNodeById`: that view DROPS a
+      // node in the retired shape (Decision 9), so a legacy node would report
+      // "absent" and the refusal would delete a file entry this call never
+      // created. What matters here is whether the id is present at all.
+      const { getProviderModelDefs } = await import('../opencode/user-config.js');
+      const { readProviderDefsFile } = await import('../opencode/provider-defs.js');
+      const nodeExisted = Object.hasOwn(readProviderDefsFile()?.providers ?? {}, id);
       if (!(await ensurePresetProvider(id))) {
         return reply.status(404).send({ success: false, error: `Provider '${id}' is not a plugin preset` });
       }
-      return { status: 'ok', success: true, connected: true };
+      const { ensureConnectedProviderBook } = await import('../opencode/catalog/auto-pull.js');
+      const fill = await ensureConnectedProviderBook(id).catch((e: any) => ({
+        nodeCreated: false,
+        pulled: 0,
+        fillError: String(e?.message ?? e),
+      }));
+      // A book that already holds models is a usable lane even when this run pulled
+      // nothing new: `pulled === 0` is only fatal when the book is EMPTY.
+      const hasModels = Object.keys(getProviderModelDefs(id) ?? {}).length > 0;
+      // Only a CREDENTIAL verdict closes this door. A transport fault (a proxy that
+      // is down, a DNS hiccup) says nothing about the login, and judging it "not
+      // connected" would strand an operator whose lane is actually fine — the def is
+      // written either way, so the wrong answer here costs them a working provider.
+      // Lean toward letting them through: this check must never manufacture a
+      // refusal it cannot prove.
+      const looksUnauthenticated = fill.fillError !== undefined && UNAUTH_REFUSAL_RE.test(fill.fillError);
+      if (looksUnauthenticated && !hasModels) {
+        // Undo the node THIS call created. The preset card counts a
+        // credentialless plugin as connected when its def exists, so a refused
+        // connect that left the node behind would paint a card saying
+        // "connected" beside a dialog saying "login missing". A node that was
+        // already there is left alone — the refusal did not create it.
+        let rolledBack = false;
+        if (!nodeExisted) {
+          try {
+            const { deleteProviderDef } = await import('../opencode/user-config.js');
+            rolledBack = deleteProviderDef(id).success;
+          } catch {
+            // Best effort: a leftover node is a cosmetic mismatch, not a reason
+            // to answer the connect differently.
+          }
+        }
+        app.log.warn({ providerId: id, fillError: fill.fillError }, 'connect-local refused: the machine login is not usable');
+        return reply.status(409).send({
+          status: 'error',
+          success: false,
+          connected: false,
+          reasonCode: 'local_login_unavailable',
+          // The plugin's own advice names a shell command; the console speaks about
+          // the dialog the operator is looking at, and offers the doors they can
+          // actually click instead.
+          error: fill.fillError,
+          nodeCreated: !nodeExisted && !rolledBack,
+          modelsFilled: fill.pulled,
+        });
+      }
+      // Success: record this machine's login as an ordinary credential ROW. That is
+      // what makes the door visible and closable — the operator disables or deletes it
+      // through the same routes as any key. Best-effort: a sink that refuses the row
+      // (opencode v2) changes nothing about the connect that already succeeded.
+      try {
+        const { MACHINE_LOGIN_VALUE } = await import('../opencode/credentials/types.js');
+        const { getCredentialStore } = await import('../opencode/credentials/index.js');
+        const store = await getCredentialStore();
+        if (!store.listCredentials(id).some((c) => c.machineLogin === true)) {
+          await store.connectKey(id, MACHINE_LOGIN_VALUE);
+          store.invalidate();
+        }
+      } catch (err) {
+        app.log.warn({ providerId: id, err: String(err) }, 'connect-local: could not record the machine-login row (the provider still works)');
+      }
+      return {
+        status: 'ok',
+        success: true,
+        connected: true,
+        nodeCreated: fill.nodeCreated,
+        modelsFilled: fill.pulled,
+        // A fill that failed for a NON-credential reason (transport, 5xx, timeout)
+        // still connects: the def is written and the models can be pulled later. The
+        // reason rides along so the console can say why the book is empty without
+        // claiming the provider is unusable.
+        ...(fill.fillError ? { fillWarning: fill.fillError } : {}),
+      };
+    },
+
+    /**
+     * Is the plugin's OWN login usable here? Asked BEFORE offering its `none` door,
+     * so an unusable login is stated instead of discovered by a failed connect.
+     * Cheap by contract (a stat, never a probe): the answer rides on
+     * `ModelServicePlugin.localLogin`, and a plugin without it answers "unknown".
+     */
+    localLoginStatus: async (req: any) => {
+      const { id } = req.params as { id: string };
+      const { getModelServicePlugin, presetServicePlugin } = await import('../plugins/host.js');
+      const { getProviderNodeById } = await import('../opencode/user-config.js');
+      const def = getProviderNodeById(id);
+      // Resolve through the def's WIRE when a node exists (a custom def can name
+      // a plugin wire without being a preset), then through the plugin PRESETS:
+      // the console asks this BEFORE the connect writes the node, so a
+      // first-time connect has no def at all and the preset map is the answer.
+      let plugin: ReturnType<typeof getModelServicePlugin>;
+      if (def) {
+        const { primaryProtocol, normalizeProtocols } = await import('../providers/protocols-field.js');
+        const { wireFor } = await import('../providers/wire.js');
+        const protocols = normalizeProtocols((def as { protocols?: string[] }).protocols);
+        plugin = getModelServicePlugin(wireFor(primaryProtocol(protocols)));
+      }
+      plugin ??= presetServicePlugin(id);
+      if (!plugin?.localLogin) {
+        // No declared self-login: this provider takes a credential, so the door the
+        // caller is about to offer is not this one.
+        return { status: 'ok', supported: false };
+      }
+      try {
+        const state = plugin.localLogin(id);
+        return { status: 'ok', supported: true, available: state.available, ...(state.command ? { command: state.command } : {}) };
+      } catch (err) {
+        // A check that cannot answer must not block the door.
+        return { status: 'ok', supported: false, error: err instanceof Error ? err.message : String(err) };
+      }
     },
 
     /** Resolve the model-service plugin serving a provider def's wire
@@ -3887,7 +4066,12 @@ export function registerConsoleRoutes(
         }
         const credentialStore = await (await import('../opencode/credentials/index.js')).getCredentialStore();
         const { credential: keyMeta } = await connectKeyIdempotent(
-          credentialStore, id, result.token, undefined, registry.getCircuitBreakerManager(), registry
+          credentialStore,
+          id,
+          result.token,
+          webLoginCredentialLabel(result.label),
+          registry.getCircuitBreakerManager(),
+          registry
         );
         const { ensureConnectedProviderBook } = await import('../opencode/catalog/auto-pull.js');
         const fill = await ensureConnectedProviderBook(id, { baseURL: r.baseURL }).catch((e: any) => ({
@@ -3898,7 +4082,11 @@ export function registerConsoleRoutes(
         if (fill.fillError) {
           app.log.warn({ providerId: id, fillError: fill.fillError }, 'web-login connect-time model auto-fill failed (swallowed by design)');
         }
-        return { status: 'ok', done: true, connected: true, credential: keyMeta };
+        return {
+          status: 'ok', done: true, connected: true, credential: keyMeta,
+          nodeCreated: fill.nodeCreated, modelsFilled: fill.pulled,
+          ...(fill.fillError ? { fillError: fill.fillError } : {}),
+        };
       } catch (err) {
         return reply.code(502).send({ success: false, error: err instanceof Error ? err.message : String(err) });
       }
@@ -3925,7 +4113,12 @@ export function registerConsoleRoutes(
         }
         const credentialStore = await (await import('../opencode/credentials/index.js')).getCredentialStore();
         const { credential: keyMeta } = await connectKeyIdempotent(
-          credentialStore, id, result.token, undefined, registry.getCircuitBreakerManager(), registry
+          credentialStore,
+          id,
+          result.token,
+          webLoginCredentialLabel(result.label),
+          registry.getCircuitBreakerManager(),
+          registry
         );
         const { ensureConnectedProviderBook } = await import('../opencode/catalog/auto-pull.js');
         const fill = await ensureConnectedProviderBook(id, { baseURL: r.baseURL }).catch((e: any) => ({
@@ -3936,7 +4129,11 @@ export function registerConsoleRoutes(
         if (fill.fillError) {
           app.log.warn({ providerId: id, fillError: fill.fillError }, 'web-login submit connect-time model auto-fill failed (swallowed by design)');
         }
-        return { status: 'ok', connected: true, credential: keyMeta };
+        return {
+          status: 'ok', connected: true, credential: keyMeta,
+          nodeCreated: fill.nodeCreated, modelsFilled: fill.pulled,
+          ...(fill.fillError ? { fillError: fill.fillError } : {}),
+        };
       } catch (err) {
         return reply.code(502).send({ success: false, error: err instanceof Error ? err.message : String(err) });
       }
@@ -4071,19 +4268,29 @@ export function registerConsoleRoutes(
       const inlineKey = expandEnvTemplate(def?.options?.apiKey);
       const probeAttempts: ProbeAttempt[] = [];
       if (addressed) {
-        probeAttempts.push({ key: addressed.key, credentialId: addressed.credentialId });
+        // A pinned machine-login row has no secret to test: the probe that makes sense
+        // for it is the plugin's own login, i.e. the empty key.
+        probeAttempts.push(
+          isMachineLoginValue(addressed.key)
+            ? { key: '', credentialId: addressed.credentialId }
+            : { key: addressed.key, credentialId: addressed.credentialId },
+        );
       } else if (body.apiKey) {
         probeAttempts.push({ key: body.apiKey });
       } else if (inlineKey) {
         probeAttempts.push({ key: inlineKey });
       } else {
-        for (const c of enabledChain) probeAttempts.push({ key: c.key, credentialId: c.credentialId });
+        // Skip the marker: handing it to a transport would send `ocr:machine` as a
+        // token and guarantee a 401 before the real keys are tried.
+        for (const c of enabledChain) {
+          if (isMachineLoginValue(c.key)) continue;
+          probeAttempts.push({ key: c.key, credentialId: c.credentialId });
+        }
       }
       if (probeAttempts.length === 0) {
-        // `none` owns login outside the credential store. One empty attempt
-        // lets the plugin probe run; a missing key is not a failure.
-        const { providerDeclinesCredentials } = await import('../plugins/host.js');
-        if (providerDeclinesCredentials(id)) probeAttempts.push({ key: '' });
+        // A plugin that can run on its own login probes it outside the credential
+        // store. One empty attempt lets that probe run; a missing key is not a failure.
+        if (providerMayUseLocalLogin(id)) probeAttempts.push({ key: '' });
       }
       if (probeAttempts.length === 0) {
         // Every stored key parked: say THAT, not the misleading no-key/OAuth
@@ -4445,6 +4652,17 @@ export function registerConsoleRoutes(
       // opencode v2 composite fields (capabilities/settings/headers/body/compatibility/
       // variants): the form is a full-definition editor — values present in the
       // payload (even {}) replace wholesale; absent keys keep their old values.
+      // Exception: `compatibility.suppressReasoningEffort` is not editable in
+      // the form, so a "full replace" of the block must carry it over — else
+      // any console save erases a wire quirk only the defs file can declare.
+      if (patch.compatibility) {
+        next.compatibility = {
+          ...(existing.compatibility?.suppressReasoningEffort === true
+            ? { suppressReasoningEffort: true }
+            : {}),
+          ...patch.compatibility,
+        };
+      }
       const result = upsertProviderModel(id, targetId, next);
       if (!result.success) return reply.status(400).send(result);
       if (targetId !== modelId) {
@@ -4797,6 +5015,17 @@ export function registerConsoleRoutes(
       if (!store.capabilities.rename) return reply.status(400).send(capabilityRefusalBody('rename'));
       const guard = await guardStoreCredential(store, id, credentialId);
       if (!guard.ok) return reply.status(guard.status).send(guard.body);
+      // The machine-login row's name is FIXED — it comes from the console's own
+      // vocabulary, not from a label, so there is nothing for a rename to change.
+      // Accepting one would create a second authority for what the row is called.
+      if (guard.meta.machineLogin) {
+        return reply.status(409).send({
+          status: 'error',
+          success: false,
+          reasonCode: 'fixed_credential_name',
+          error: `credential '${credentialId}' is this machine's login — its name is fixed and cannot be renamed`,
+        });
+      }
       try {
         const credential = await store.rename(credentialId, label);
         store.invalidate();
@@ -4851,7 +5080,12 @@ export function registerConsoleRoutes(
         // as disable), so a re-import lands parked with its badge and one-click
         // restore; SUSPECT keeps its opposite lifecycle (reconnect clears it).
         let takedownAnchored = false;
-        if (prefix) {
+        // A real key is anchored: the read sync would re-import it from the client as
+        // clean, undoing the delete. The machine-login marker has no client copy and is
+        // re-created only by `connect-local`, so anchoring it would make a later
+        // connect silently land DISABLED — the operator would "delete then reconnect"
+        // and get a parked row. Delete it plainly: the row is the whole record.
+        if (prefix && !guard.meta.machineLogin) {
           const state = registry.getCircuitBreakerManager().getCredentialStateStore();
           // An ALREADY-parked key material keeps its own note: `disable()` rewrites
           // `reason` when it differs, and a delete must not launder the operator's
@@ -5113,6 +5347,9 @@ export function registerConsoleRoutes(
     app.patch(`${prefix}/opencode/providers/:id`, withPoolSync(registry, ocHandlers.update));
     app.post(`${prefix}/opencode/providers/:id/connect`, withPoolSync(registry, ocHandlers.connect));
     app.post(`${prefix}/opencode/providers/:id/connect-local`, withPoolSync(registry, ocHandlers.connectLocal));
+    // Cheap "is the plugin's own login usable?" check — asked BEFORE the `none`
+    // door is offered, so an unusable login is stated, not discovered by failure.
+    app.get(`${prefix}/opencode/providers/:id/local-login`, ocHandlers.localLoginStatus);
     // Generic plugin web-authorization seam (device flow): start opens the
     // vendor login page; poll returns done+token and wires the fresh token
     // into the credential store. The plugin owns the whole protocol.
@@ -5254,13 +5491,26 @@ export function registerConsoleRoutes(
 
     app.delete(`${prefix}/plugins/:id/uninstall`, async (req, reply) => {
       const { id } = req.params as { id: string };
+      // The operator's second choice in the same confirmation dialog: whether the
+      // plugin's SETTINGS go too. Absent = keep them (a reinstall resumes the
+      // operator's values); `?purgeConfig=1` = the clean slate.
+      const query = req.query as { purgeConfig?: string };
+      const purgeConfig = query.purgeConfig === '1' || query.purgeConfig === 'true';
       try {
         const { uninstallPlugin, loadInstalledPlugins, listInstalledPlugins } = await import('../plugins/host.js');
-        const result = await uninstallPlugin(id);
+        const result = await uninstallPlugin(id, { purgeConfig });
         await loadInstalledPlugins();
         const plugins = listInstalledPlugins();
         await refreshDirectPool(registry);
-        return { status: 'ok', removed: result.removed, providersRemoved: result.providersRemoved, plugins };
+        return {
+          status: 'ok',
+          removed: result.removed,
+          providersRemoved: result.providersRemoved,
+          // What uninstall deliberately did NOT delete, so the console can say
+          // it instead of the operator discovering a kept artifact later.
+          kept: result.kept,
+          plugins,
+        };
       } catch (err) {
         return reply.code(400).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
       }
@@ -5310,96 +5560,376 @@ export function registerConsoleRoutes(
           return reply.code(413).send({ status: 'error', error: 'package exceeds 64 MiB' });
         }
         try {
-          const { installPluginPackage, packageIdOf, pluginPackageZip, listInstalledPlugins: listing } =
-            await import('../plugins/host.js');
-          // Snapshot the version this upload is about to REPLACE (a packaged one
-          // — a dev-tree plugin is not ours to materialize here). A failed upgrade
-          // must not delete a working install. `disabled` does NOT disqualify the
-          // snapshot: a switched-off package is still an install the operator
-          // owns, and a broken upload over it would otherwise leave them with
-          // nothing to roll back to.
-          let previous: Uint8Array | undefined;
-          try {
-            const target = packageIdOf(new Uint8Array(bytes));
-            const existing = listing().find((p) => p.id === target);
-            if (existing?.source === 'packaged') previous = await pluginPackageZip(target);
-          } catch {
-            // unreadable upload: installPluginPackage below reports it properly
-          }
-          const { id: installed, version: installedVersion, replacedVersion } = installPluginPackage(new Uint8Array(bytes));
-          const { loadInstalledPlugins, syncPluginPresets, listInstalledPlugins } = await import('../plugins/host.js');
-          await loadInstalledPlugins();
-          const plugins = listInstalledPlugins();
-          // An engine-INCOMPATIBLE package is not a broken one: it is on disk,
-          // it is listed as disabled, and it becomes usable in place once the
-          // matching side is updated. Discarding it would only make the operator
-          // upload the same file again after that update, so the discard /
-          // rollback path below stays reserved for packages that genuinely fail
-          // to load. The test is the ROW'S OWN flag, never `disabled && !loaded`
-          // — an operator-disabled package satisfies that shape too, and a
-          // failed load of one must still be discarded and rolled back.
-          //
-          // An UPLOAD is normally refused before it ever lands
-          // (`installPluginPackage` → `assertSupportedPluginApi`), so a 400 with
-          // the core sentence is the common answer. This branch covers the case
-          // that reaches the disk anyway (a package that became incompatible
-          // under a downgraded gateway), where the refusal must be reported and
-          // NOT followed by a discard.
-          const view = plugins.find((p) => p.id === installed);
-          const incompatible = view?.incompatible === true;
-          if (!view?.loaded && !incompatible) {
-            // a package that cannot load would re-fail every boot — discard it;
-            // discard BEFORE preset sync / pool refresh so a broken package
-            // registers nothing
-            const { discardPluginPackage } = await import('../plugins/host.js');
-            discardPluginPackage(installed);
-            // Roll BACK to the version that was working until this upload, so a
-            // bad upgrade is a no-op instead of a lost plugin.
-            if (previous) {
-              // A ROLLBACK is the one legitimate downgrade: the caller did not
-              // ask for it, the loader did — the version guard exists for
-              // uploads, and it must not block the recovery path.
-              installPluginPackage(previous, { allowDowngrade: true });
-              await loadInstalledPlugins();
-              return reply.code(422).send({
-                status: 'error',
-                error: `package rejected and discarded (${view?.error ?? 'unknown error'}); rolled back to the previously installed version`,
-                plugins: listInstalledPlugins(),
-              });
-            }
-            // Reload AFTER the discard: otherwise the response would hand the
-            // console a row for a package that is no longer on disk (the list is
-            // the disk's truth, not the last failed import's).
-            await loadInstalledPlugins();
-            return reply
-              .code(422)
-              .send({ status: 'error', error: `package installed but failed to load (discarded): ${view?.error ?? 'unknown error'}`, plugins: listInstalledPlugins() });
-          }
-          // presets register at install time (same contract as boot/reload) —
-          // after a verified successful load, BEFORE the pool refresh so the
-          // defs are routable immediately on the next dispatch. An engine-refused
-          // package reaches this line too: it loaded nothing, so `syncPluginPresets`
-          // has nothing of it to register, and its row stays DISABLED in `plugins`.
-          const registered = await syncPluginPresets();
-          await refreshDirectPool(registry);
-          return {
-            status: 'ok',
-            id: installed,
-            version: installedVersion,
-            replacedVersion,
-            plugins,
-            registered,
-            // Kept in the 200 body so the console can toast the honest outcome:
-            // the bytes landed, but the package answers nothing until one side
-            // is updated. A green "installed" toast over a red row is the one
-            // reading an operator must not be left with.
-            ...(incompatible ? { incompatible: true, error: view.error } : {}),
-          };
+          // ONE pipeline for every package an operator installs, whether it
+          // arrived as an upload or from the market (ADR-0037): the version
+          // gate, engine parking, discard-and-roll-back, preset registration and
+          // pool refresh live in `installPluginBytes`.
+          const { installPluginBytes } = await import('../plugins/install-run.js');
+          const outcome = await installPluginBytes(new Uint8Array(bytes), registry);
+          return reply.code(outcome.statusCode).send(outcome.body);
         } catch (err) {
           return reply.code(400).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
         }
       },
     );
+
+    /* ---------------------------------------------------------------------
+     * Plugin MARKETPLACE (ADR-0037).
+     *
+     * `plugins/registry.json` names GitHub repositories; the market reads each
+     * one's `plugin.json` and logo once, caches them under the plugins root,
+     * and offers an install that downloads the package the repository publishes
+     * and hands it to the SAME pipeline the upload verb uses. Nothing here
+     * changes routing state — installing is the only write, and it writes
+     * through `installPluginBytes`.
+     * ------------------------------------------------------------------- */
+    app.get(`${prefix}/plugins/market`, async (req) => {
+      const { refresh } = req.query as { refresh?: string };
+      const { loadMarket } = await import('../plugins/market.js');
+      const snapshot = await loadMarket({ refresh: refresh === '1' || refresh === 'true' });
+      return { status: 'ok', ...snapshot };
+    });
+
+    // VERSION MONITORING (ADR-0037 §7): every installed plugin that a registry
+    // entry describes, compared against the repository's current manifest.
+    // Same read path as the market (one cache, one registry), projected onto
+    // "what did I install, and has its repository moved?".
+    app.get(`${prefix}/plugins/updates`, async (req) => {
+      const { refresh } = req.query as { refresh?: string };
+      const { checkPluginUpdates } = await import('../plugins/market-updates.js');
+      const snapshot = await checkPluginUpdates({ refresh: refresh === '1' || refresh === 'true' });
+      return { status: 'ok', ...snapshot };
+    });
+
+    // The SOURCES the private scan unions (ADR-0037 §10). A source is a scope
+    // first (`owner`, `owner/repo`, `owner/pattern*`) and a credential second —
+    // the token is a FIELD, optional, and empty means "public repositories only".
+    // Every answer goes through `describeMarketSources`: the VALUE never leaves
+    // the backend, and the STORED shape that carries it never sits in a response
+    // body just because it happened to be in the object being returned.
+    app.get(`${prefix}/plugins/market/sources`, async () => {
+      const { readMarketSettings, describeMarketSources } = await import('../plugins/market.js');
+      const { sources } = readMarketSettings();
+      return { status: 'ok', sources: describeMarketSources(sources) };
+    });
+
+    app.post(`${prefix}/plugins/market/sources`, async (req, reply) => {
+      const body = (req.body ?? {}) as { target?: unknown; token?: unknown; label?: unknown };
+      if (typeof body.target !== 'string' || !body.target.trim()) {
+        return reply
+          .code(400)
+          .send({ status: 'error', error: 'body.target is required (owner, owner/repo or owner/pattern*)' });
+      }
+      const { addMarketSource, describeMarketSources } = await import('../plugins/market.js');
+      try {
+        const settings = addMarketSource({
+          target: body.target,
+          ...(typeof body.token === 'string' && body.token.trim() ? { token: body.token } : {}),
+          ...(typeof body.label === 'string' && body.label.trim() ? { label: body.label } : {}),
+        });
+        return { status: 'ok', sources: describeMarketSources(settings.sources) };
+      } catch (err) {
+        return reply.code(400).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // EDIT one row in place, its SCOPE included. `target` identifies the row and
+    // `nextTarget` (optional) is the scope it should carry afterwards — a rename
+    // is one field away from the row instead of a delete + add that would lose
+    // `addedAt` and a token the console can no longer read. `label` / `token`
+    // take `undefined` = keep, `null` or `''` = clear, a string = replace. The
+    // console never received the token, so "blank" can only mean "keep" — an
+    // edit that silently dropped a credential because the form could not show it
+    // would break a private source on an unrelated label change.
+    app.patch(`${prefix}/plugins/market/sources`, async (req, reply) => {
+      const body = (req.body ?? {}) as { target?: unknown; nextTarget?: unknown; label?: unknown; token?: unknown };
+      if (typeof body.target !== 'string' || !body.target.trim()) {
+        return reply.code(400).send({ status: 'error', error: 'body.target is required' });
+      }
+      for (const field of ['label', 'token', 'nextTarget'] as const) {
+        const value = body[field];
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+          return reply.code(400).send({ status: 'error', error: `body.${field} must be a string or null` });
+        }
+      }
+      const { normalizeSourceTarget, readMarketSettings, updateMarketSource, describeMarketSources } = await import(
+        '../plugins/market.js'
+      );
+      const oldTarget = body.target.trim();
+      const before = readMarketSettings().sources.find((row) => row.target.toLowerCase() === oldTarget.toLowerCase());
+      // The scope this row will carry afterwards, so the rename can be seen
+      // without diffing two arrays by heuristic.
+      const intended =
+        body.nextTarget === undefined ? before?.target : (normalizeSourceTarget(body.nextTarget) ?? undefined);
+      const renamed = Boolean(before && intended && intended.toLowerCase() !== before.target.toLowerCase());
+      try {
+        const settings = updateMarketSource({
+          target: body.target,
+          ...(typeof body.nextTarget === 'string' ? { nextTarget: body.nextTarget } : {}),
+          ...(body.label !== undefined ? { label: body.label as string | null } : {}),
+          ...(body.token !== undefined ? { token: body.token as string | null } : {}),
+        });
+        const { forgetSourceOutcome, relabelSourceEntries } = await import('../plugins/source-index.js');
+        // The stored verdict described the OLD credential or scope: drop it, or
+        // the row would claim a credential/scope that is gone works.
+        forgetSourceOutcome(body.target);
+        // A renamed row takes its cards' provenance with it (`via` is the name
+        // the console prints), but only when the old name was unambiguous:
+        // with two rows sharing that name the index cannot say which one it was,
+        // and the next Sync re-derives it anyway.
+        if (before && renamed && intended) {
+          const beforeName = before.label ?? before.target;
+          const afterRow = settings.sources.find((row) => row.target === intended);
+          const shared = settings.sources.some(
+            (row) => row.target !== intended && (row.label ?? row.target) === beforeName
+          );
+          if (afterRow && !shared) relabelSourceEntries(beforeName, afterRow.label ?? afterRow.target);
+        }
+        return { status: 'ok', sources: describeMarketSources(settings.sources) };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return reply.code(message.includes('is not a configured source') ? 404 : 400).send({ status: 'error', error: message });
+      }
+    });
+
+    app.delete(`${prefix}/plugins/market/sources`, async (req, reply) => {
+      const target = (req.query as { target?: string }).target ?? '';
+      if (!target.trim()) return reply.code(400).send({ status: 'error', error: 'query.target is required' });
+      const { removeMarketSource, describeMarketSources, pruneSourceIndexForRemovedSource } = await import(
+        '../plugins/market.js'
+      );
+      const settings = removeMarketSource(target);
+      // A removed row has no verdict to keep — and a later re-add must not
+      // inherit the deleted credential's answer.
+      const { forgetSourceOutcome } = await import('../plugins/source-index.js');
+      forgetSourceOutcome(target);
+      // And no card should outlive it either: an entry only this row's scope
+      // could reach is backed by nothing once the row is gone. Remaining
+      // sources keep their own cards.
+      pruneSourceIndexForRemovedSource(settings.sources);
+      return { status: 'ok', egress: settings.egress, sources: describeMarketSources(settings.sources) };
+    });
+
+    // The SOURCE half of the market (ADR-0037 §9): the index a scan produced.
+    // It is a SECOND registry the market merges with the committed one, never a
+    // replacement — the committed rows are official, these are "found by source".
+    app.get(`${prefix}/plugins/market/source-index`, async () => {
+      const { sourceIndexState, readSourceIndex } = await import('../plugins/source-index.js');
+      const state = sourceIndexState();
+      // The rows the index contributes, so the console can show what was found
+      // without a second round trip through the whole market.
+      const index = readSourceIndex();
+      return {
+        status: 'ok',
+        ...state,
+        entries: (index?.entries ?? []).filter((entry) => entry.ok),
+      };
+    });
+
+    // Build (or REBUILD) the index from the configured SOURCES. One listing plus
+    // one manifest read per candidate — expensive by construction, so this is an
+    // explicit operator verb and never runs on a page load.
+    app.post(`${prefix}/plugins/market/source-index/refresh`, async (_req: unknown, reply: any) => {
+      const { discoverFromSources } = await import('../plugins/market.js');
+      const result = await discoverFromSources();
+      // A refused run carries its per-source outcomes too: "no source could be
+      // read" is one sentence, but WHICH row is broken and why is the only thing
+      // the operator can act on.
+      if (result.error) {
+        return reply
+          .code(422)
+          .send({ status: 'error', error: result.error, sources: result.perSource ?? [] });
+      }
+      const { sourceIndexState } = await import('../plugins/source-index.js');
+      return { status: 'ok', ...sourceIndexState(), entries: (result.index?.entries ?? []).filter((entry) => entry.ok) };
+    });
+
+    // The market's own setting (`<ocrHome>/plugins/market.json`, ADR-0037): the
+    // leg a market read and install take. Deliberately NOT `config.yaml` — the
+    // config schema is versioned and frozen (ADR-0016) and this is one enum
+    // owned entirely by the market, so a schema migration would be pure cost.
+    //
+    // `sources` answers MASKED (ADR-0037 §8): the stored shape carries the token
+    // value, and a setting-read is not a reason for a secret to reach the console.
+    app.get(`${prefix}/plugins/market/settings`, async () => {
+      const {
+        readMarketSettings,
+        marketSettingsPath,
+        describeMarketSources,
+        registrySyncState,
+        registryFilePath,
+        OFFICIAL_REGISTRY_URL,
+      } = await import('../plugins/market.js');
+      const settings = readMarketSettings();
+      return {
+        status: 'ok',
+        egress: settings.egress,
+        sources: describeMarketSources(settings.sources),
+        // The URL is a CONSTANT, not a setting: the console shows it so the
+        // operator can see what is being fetched, and never accepts a value.
+        officialRegistryUrl: OFFICIAL_REGISTRY_URL,
+        registrySyncEnabled: settings.registrySync,
+        registryFile: registryFilePath(),
+        registrySync: registrySyncState(),
+        path: marketSettingsPath(),
+      };
+    });
+
+    app.put(`${prefix}/plugins/market/settings`, async (req, reply) => {
+      const body = (req.body ?? {}) as {
+        egress?: unknown;
+        discoveryOrgs?: unknown;
+        sources?: unknown;
+        registrySync?: unknown;
+      };
+      if (body.egress !== undefined && body.egress !== 'direct' && body.egress !== 'proxy') {
+        return reply.code(400).send({ status: 'error', error: "body.egress must be 'direct' or 'proxy'" });
+      }
+      if (body.discoveryOrgs !== undefined && !Array.isArray(body.discoveryOrgs)) {
+        return reply.code(400).send({ status: 'error', error: 'body.discoveryOrgs must be an array of org names' });
+      }
+      // A switch. A non-boolean is REFUSED rather than coerced: silently reading
+      // `"false"` as truthy would leave the pull on when the operator turned it
+      // off, which is the one direction that costs them privacy instead of bytes.
+      if (body.registrySync !== undefined && typeof body.registrySync !== 'boolean') {
+        return reply.code(400).send({ status: 'error', error: 'body.registrySync must be a boolean' });
+      }
+      // `sources` is READ here and written through `/market/sources` — add,
+      // PATCH and DELETE. Accepting a whole list on this route would make a
+      // malformed row vanish silently (`normalizeSourceRow` drops what it cannot
+      // read), which is the opposite of the org check right below.
+      if (body.sources !== undefined) {
+        return reply
+          .code(400)
+          .send({ status: 'error', error: 'body.sources is not writable here — use POST/PATCH/DELETE /plugins/market/sources' });
+      }
+      const {
+        writeMarketSettings,
+        marketSettingsPath,
+        normalizeOrgName,
+        describeMarketSources,
+        syncRemoteRegistry,
+        startRegistrySyncScheduler,
+        registrySyncState,
+        registryFilePath,
+        OFFICIAL_REGISTRY_URL,
+      } = await import('../plugins/market.js');
+      // Refuse an unusable org HERE rather than silently dropping it: the org
+      // name is joined into an API URL, and a typo that vanished would make the
+      // scan quietly cover something else than the operator asked for.
+      if (Array.isArray(body.discoveryOrgs)) {
+        const bad = body.discoveryOrgs.filter((org) => normalizeOrgName(org) === undefined);
+        if (bad.length > 0) {
+          return reply.code(400).send({ status: 'error', error: `not a GitHub org name: ${bad.join(', ')}` });
+        }
+      }
+      const saved = writeMarketSettings(body);
+      // Arm/disarm the background pull to match what was just stored. Turning it
+      // ON pulls once immediately — the operator asked for the list, so they
+      // should see it without waiting for the next tick or reopening the page.
+      startRegistrySyncScheduler().reconcile();
+      if (saved.registrySync) await syncRemoteRegistry({ force: true });
+      // Same mask rule as the GET: a setting write answers what is stored, and
+      // what is stored carries the token value.
+      return {
+        status: 'ok',
+        egress: saved.egress,
+        sources: describeMarketSources(saved.sources),
+        officialRegistryUrl: OFFICIAL_REGISTRY_URL,
+        registrySyncEnabled: saved.registrySync,
+        registryFile: registryFilePath(),
+        registrySync: registrySyncState(),
+        path: marketSettingsPath(),
+      };
+    });
+
+    // Card logos: cached bytes from the market's own disk cache. Same lockdown
+    // as the installed-plugin logo route — an operator-installed package's asset
+    // is untrusted content, and so is a repository's.
+    app.get(`${prefix}/plugins/market/logo`, async (req, reply) => {
+      const key = (req.query as { key?: string }).key;
+      if (!key) return reply.code(400).send({ status: 'error', error: 'key is required' });
+      const { cachedLogoForKey } = await import('../plugins/market.js');
+      const logo = cachedLogoForKey(key);
+      if (!logo) return reply.code(404).send({ status: 'error', error: 'no cached logo' });
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Content-Security-Policy', "default-src 'none'");
+      reply.header('Cache-Control', 'public, max-age=86400');
+      return reply.type(logo.mime).send(logo.bytes);
+    });
+
+    // Install from the market. Body: `{ repo }` — the repository the card names.
+    // The download is the backend's (the gateway may hold the egress proxy and
+    // the token), and the bytes land only after the zip's manifest id is
+    // verified against the row that was shown, so a swapped asset cannot become
+    // a different install.
+    app.post(`${prefix}/plugins/market/install`, async (req, reply) => {
+      const body = (req.body ?? {}) as { repo?: unknown; ref?: unknown };
+      const repo = typeof body.repo === 'string' ? body.repo : '';
+      if (!repo) return reply.code(400).send({ status: 'error', error: 'body.repo is required (owner/repo)' });
+      const ref = typeof body.ref === 'string' && body.ref.trim() ? body.ref.trim() : undefined;
+      const { installFromMarket } = await import('../plugins/market-install.js');
+      const outcome = await installFromMarket(repo, ref ? { ref } : {}, registry);
+      return reply.code(outcome.statusCode).send(outcome.body);
+    });
+
+    // ONE plugin's upgrade: resolve the row that describes it (provenance first,
+    // then manifest id), and install that row through the same market path.
+    // `?ref=` pins a `code` rebuild to a tag, which also makes a DOWNGRADE an
+    // explicit, operator-stated choice.
+    app.post(`${prefix}/plugins/:id/upgrade`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { ref } = req.query as { ref?: string };
+      const { installFromMarket } = await import('../plugins/market-install.js');
+      const { readPluginSources } = await import('../plugins/market.js');
+      const { listInstalledPlugins } = await import('../plugins/host.js');
+      const view = listInstalledPlugins().find((plugin) => plugin.id === id);
+      if (!view) return reply.code(404).send({ status: 'error', error: `plugin '${id}' is not installed` });
+      const repo = readPluginSources()[id]?.repo;
+      if (!repo) {
+        return reply
+          .code(422)
+          .send({ status: 'error', error: `plugin '${id}' was not installed from the market — no repository to upgrade from` });
+      }
+      // A pinned rebuild of the SAME or an OLDER version is a deliberate choice;
+      // an unpinned upgrade moves to the repository's tip (the version gate
+      // stays on, so it can only move forward).
+      const outcome = await installFromMarket(
+        repo,
+        ref ? { ref, allowDowngrade: true } : { upgrade: true },
+        registry
+      );
+      return reply.code(outcome.statusCode).send(outcome.body);
+    });
+
+    // Upgrade EVERY plugin whose registry row is newer. Sequential on purpose:
+    // one reload/pool refresh per package, so a failure in the middle leaves
+    // exactly the packages before it upgraded and names the one that failed.
+    app.post(`${prefix}/plugins/upgrades/run`, async () => {
+      const { checkPluginUpdates } = await import('../plugins/market-updates.js');
+      const { installFromMarket } = await import('../plugins/market-install.js');
+      const { listInstalledPlugins } = await import('../plugins/host.js');
+      const before = await checkPluginUpdates({ refresh: true });
+      const results: Array<{ id: string; ok: boolean; from: string; to: string; error?: string }> = [];
+      for (const update of before.updates) {
+        // `upgrade: true` for an unpinned run: a `code` entry moves to the
+        // repository's tip rather than rebuilding the pin the card describes.
+        const outcome = await installFromMarket(
+          update.repo,
+          update.ref ? { ref: update.ref } : { upgrade: true },
+          registry
+        );
+        const body = outcome.body as { id?: string; version?: string; error?: string };
+        results.push({
+          id: update.id,
+          ok: outcome.statusCode === 200,
+          from: update.installedVersion,
+          to: body.version ?? update.availableVersion,
+          ...(outcome.statusCode === 200 ? {} : { error: body.error ?? `HTTP ${outcome.statusCode}` }),
+        });
+      }
+      return { status: 'ok', results, plugins: listInstalledPlugins() };
+    });
     // Per-credential credential writes (reorder / rename / disconnect).
     // Decision 8 double-confirm lives in the console UI; these honor the call.
     app.post(`${prefix}/opencode/providers/:id/credentials/reorder`, withPoolSync(registry, ocHandlers.credentialReorder));
@@ -5577,6 +6107,30 @@ export function registerConsoleRoutes(
     // `tiers` is the model's FULL membership set (pools are a per-tier
     // projection — a model may belong to several tiers, or none): no single
     // fixed tier is reported for any row.
+    //
+    // `name` is the def's human label (ADR-0010: `<ocrHome>/providers.json` is
+    // the single def truth), reported VERBATIM — including the id-derived
+    // fallback `catalogModelToDef` writes for a bare /v1/models row. Deciding
+    // whether a name says anything the id does not belongs to the ONE display
+    // rule in the console (`lib/model-options.ts` `modelOption`), not to every
+    // read path. It is display metadata only: never addressable, never matched
+    // by the request `model` field.
+    const { readProviderDefsFile } = await import('../opencode/provider-defs.js');
+    const defNodes = readProviderDefsFile()?.providers ?? {};
+    const defName = (id: string, provider: string): string | undefined => {
+      const models = (defNodes as Record<string, any>)[provider]?.models;
+      if (!models || typeof models !== 'object') return undefined;
+      // Registered ids are `${provider}/${mid}` and `mid` is the defs key
+      // (model ids may themselves contain '/', so strip the provider prefix
+      // rather than taking the last segment).
+      const mid = id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id;
+      const raw = models[mid]?.name;
+      return typeof raw === 'string' ? raw : undefined;
+    };
+    const withName = <T extends { id: string; owned_by: string }>(row: T): T & { name?: string } => {
+      const name = defName(row.id, row.owned_by);
+      return name !== undefined ? { ...row, name } : row;
+    };
     const models = [
       ...['auto', 'lite', 'plus', 'pro', 'ultra'].map((id) => ({
         id,
@@ -5598,31 +6152,39 @@ export function registerConsoleRoutes(
         // console pickers show it as the combo row's meta.
         members: registry.resolveCombo(c.id).length,
       })),
-      ...registry.getAllModels().map((m) => ({
-        id: m.id,
-        kind: 'model' as const,
-        owned_by: m.provider,
-        tiers: registry.tiersOf(m) as string[],
-        // Declared thinking levels (ADR-0003 vocabulary). Console pickers that
-        // write a level into a config field (tier effort maps, variant pins)
-        // offer ONLY these — anything else would be clamped right back by
-        // downgradeReasoning. `[]` is a REAL answer ("no explicit level
-        // control", e.g. a toggle-only model), never "unknown".
-        efforts: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable) ?? [],
-        // Resolved upstream wire (model-level npm beats provider npm, see
-        // providers/wire.ts). Console pickers MUST read it from here instead of
-        // re-deriving it from the provider's npm string — `systemone` marks a
-        // decision-wire model, which no chat surface can address (ADR-0008 §7).
-        ...(m.wire ? { wire: m.wire } : {}),
-      })),
-      ...registry.getVariantExposures().map(({ id, base }) => ({
-        id,
-        kind: 'variant' as const,
-        owned_by: base.provider,
-        tiers: registry.tiersOf(base) as string[],
-        // A variant is served by its base model's upstream → same wire.
-        ...(base.wire ? { wire: base.wire } : {}),
-      })),
+      ...registry.getAllModels().map((m) =>
+        withName({
+          id: m.id,
+          kind: 'model' as const,
+          owned_by: m.provider,
+          tiers: registry.tiersOf(m) as string[],
+          // Declared thinking levels (ADR-0003 vocabulary). Console pickers that
+          // write a level into a config field (tier effort maps, variant pins)
+          // offer ONLY these — anything else would be clamped right back by
+          // downgradeReasoning. `[]` is a REAL answer ("no explicit level
+          // control", e.g. a toggle-only model), never "unknown".
+          efforts: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable) ?? [],
+          // Resolved upstream wire (model-level npm beats provider npm, see
+          // providers/wire.ts). Console pickers MUST read it from here instead of
+          // re-deriving it from the provider's npm string — `systemone` marks a
+          // decision-wire model, which no chat surface can address (ADR-0008 §7).
+          ...(m.wire ? { wire: m.wire } : {}),
+        }),
+      ),
+      ...registry.getVariantExposures().map(({ id, base }) => {
+        // A variant IS its base model with a pinned effort, so it carries the
+        // base def's label; the id on the picker's second line names the pin.
+        const name = defName(base.id, base.provider);
+        return {
+          id,
+          kind: 'variant' as const,
+          owned_by: base.provider,
+          tiers: registry.tiersOf(base) as string[],
+          ...(name !== undefined ? { name } : {}),
+          // A variant is served by its base model's upstream → same wire.
+          ...(base.wire ? { wire: base.wire } : {}),
+        };
+      }),
     ];
     return { status: 'ok', models };
   };

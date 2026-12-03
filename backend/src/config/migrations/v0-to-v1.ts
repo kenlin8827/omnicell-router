@@ -30,7 +30,7 @@ import type {
   CredentialLimitConfig,
   DefaultModelsConfig,
   DirectivesConfig,
-  ForwardProxyConfig,
+  IngressProxyConfig,
   FallbackConfig,
   LoggingConfig,
   OpenCodeConfig,
@@ -79,7 +79,7 @@ export interface DiskConfigV1 {
     webAuth?: WebAuthConfig;
     apiKeys?: ApiKeyConfig[];
     rateLimit?: RateLimitConfig;
-    forwardProxy?: ForwardProxyConfig;
+    forwardProxy?: IngressProxyConfig;
   };
   protocol?: {
     systemone?: SystemoneSurfaceConfig;

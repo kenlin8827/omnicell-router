@@ -14,7 +14,7 @@
 
 优先级序（先中先得），`resolveSessionId`：
 
-1. 显式 Header `x-session-id` / `x-conversation-id` / `session-id` / `conversation-id`，或 `router_options.session_id`。
+1. 显式 Header `x-session-id` / `x-conversation-id` / `x-session-affinity` / `session_id` / `session-id` / `conversation-id`，或 `router_options.session_id`。若裸 `session-id` 与本请求的 `x-client-request-id` 相等则忽略——pi 的 Codex websocket 腿把两者都盖成每请求 id，那是关联标识，不是会话标识。
 2. 客户端内嵌会话 UUID——Claude Code `metadata.user_id` 的两种形态：旧版字符串 `user_{hex}_account_{uuid}_session_{uuid}` 与 2.x JSON 载荷 `{"device_id":...,"account_uuid":...,"session_id":"<uuid>"}`；两者的内层 id 同属一个对话 uuid 命名空间，统一映射到共享的 `cc_` 前缀。仅全形匹配：宽松的 `_session_` 后缀会把普通用户 id 提升为会话级；JSON 探测要求 JSON 对象且 `session_id` 为非空字符串（与控制台的 `formatSessionId` 同一语义）。
 3. **已移除（2026-11-16）。** 裸 `request.user` 不再是身份来源。它是 OpenAI 的 *end-user* 字段——用户粒度，不是会话粒度——而客户端常发送常量（JetBrains Junie 发 `user: "primary"`，即它的 agent 角色），导致该客户端的所有对话、所有轮次塌进一个名为 `primary` 的会话。用户标识绝不能命名会话：两者是两个正交的轴。仍然被采用的唯一 user 字段值是第 2 层的内层会话 UUID——那是承载在 `user_id` 里的**会话**标识，不是用户标识。第 2 轮起的连续性由内容锚点（4/5）、会话键（6）与客户端引用（7）负责；未命中的第 1 轮冷启动。`request_user` 作为**只读**值保留在 `SessionLookupType` 与 `CLIENT_NAMED_LOOKUP_TYPES` 中，使移除前写入的轨迹仍能反序列化并显示其原始 `idSource`；新的解析永不产生该值。
 4. 链锚——历史头部截至每个 assistant 轮的前缀哈希（探针有界；命中分叉/重生成后仍共头的历史）。按**规范形**序列化（见下）：登记的 assistant 回音保留其 `tool_calls`，故 agent 工具循环能扛住客户端回传时的字节漂移重新锚定。
@@ -71,7 +71,7 @@ switch     = evict ∧ 健康着陆点存在 ∧ landing.id ≠ pin
 
 - 零 Header 客户端获得完整对话连续性；有了锚点/键快照，重启连分组也不再撕碎（只有内存态的 ratchet/钉选/亲和绑定会重建）。
 - 身份锚定在 API-key 应用上（绝不用传输 IP），且 tool-call 锚能扛住客户端回传的字节漂移——正是这两处失败把一条 agent 循环级联成几十个 session id。每个捕捉事件都带 `conversationKey`（ADR-0008），档案可凭内容哈希按会话重组，与易变的 sessionId 无关。
-- 客户端 User-Agent 头随轨迹记录（`request.clientHeaders.userAgent`），并在控制台会话表上只读展示为客户端指纹；因其可被客户端伪造，绝不作为身份或路由输入——与上文排除传输 IP 的理由相同。
+- 客户端身份是**指纹**，绝非身份：每个请求的 `x-ocr-client` 提示头（若发送）与其 User-Agent 一同随轨迹记录（`request.clientHeaders.clientHint` / `.userAgent`），并在控制台会话表上只读展示。两者均可被客户端伪造、均为纯展示——绝不作为身份或路由输入，与上文排除传输 IP 的理由相同。分类（`clientFamiliesOf`）按请求进行，且**优先采用提示头而非 UA**：浏览器 webview 在 `fetch` 时会静默丢弃脚本设置的 `User-Agent`（已由实测验证——服务端看到的是浏览器自带的 `Mozilla/5.0 …`），仅凭 UA 会让浏览器客户端留作匿名。自定义头可存活；无法识别的提示退回 UA；无法识别的提示且无 UA 仍得到具名（截断 token）家族而非空。控制台 playground 因此同时以 `User-Agent` 和 `x-ocr-client` 发送 `OmniCellRouter-Playground/<version>`，家族表将其命名为 `playground`。
 - 旁路（combo）回合从不创建会话实体，因此按会话的回合编号使用独立的持久化计数器（`SessionManager.recordBypassTurn`，快照字段 `bypassTurns`）——纯展示用途的记账，绝不参与路由；缺少它时每个 combo 请求都会读到 `undefined + 1`，控制台请求明细表的每一行都被标成 #1。
 - 操作员编辑（梯队成员表、denylist）下一轮即触达活会话；每个被驱逐会话恰好支付一次缓存重建——强制、可归因、只在有处可去时重试。
 - 测试：`pin-eviction.test.ts`（两力、非触发、试飞豁免含双视图分歧、着陆守卫、范围回归）、`credential-affinity-orchestrator.test.ts`、`credential-selection.test.ts`、`session.test.ts`、`session-tool-anchor.test.ts`（60 个工具往返的循环靠字节精确锚点始终归入同一会话）、`resilience*.test.ts`。

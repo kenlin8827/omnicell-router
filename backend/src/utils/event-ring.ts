@@ -9,7 +9,7 @@
 /** Ring capacity (and, mirrored, the durable row budget). */
 export const EVENT_RING_CAPACITY = 500;
 /**
- * Forward-proxy access-log ring capacity — body-bearing rows are heavy, so
+ * Ingress-proxy access-log ring capacity — body-bearing rows are heavy, so
  * the fourth ledger carries a smaller ring than the other three (pass to the
  * EventRing constructor; never re-declare per module).
  */

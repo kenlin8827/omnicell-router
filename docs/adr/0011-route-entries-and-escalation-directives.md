@@ -65,6 +65,8 @@ now; no dead source label survives on the console).
 
 **Directives never write back.** A manual override is a decision, not statistical experience —
 baking it into the table would turn one user's one-off cost decision into everyone's routing.
+Enforced at the `l2_confident` write gate: a turn whose directive CHANGED an axis skips the write
+entirely (a no-op directive changed nothing, so its ordinary observation stays learnable).
 
 ### 3. Cascade position — lookup before the decision layer
 
@@ -84,7 +86,7 @@ Two forms per axis, one configurable namespace (`<prefix><suffix>`):
 | `@ocr-effort-up` | effort + 1 for this turn |
 | `@ocr-effort-down` | effort − 1 for this turn |
 | `@ocr-tier-lite` / `@ocr-tier-plus` / `@ocr-tier-pro` / `@ocr-tier-ultra` | PIN the turn to that tier |
-| `@ocr-effort-none` … `@ocr-effort-max` (6 levels) | PIN the turn to that thinking level |
+| `@ocr-effort-none` … `@ocr-effort-max` (7 levels) | PIN the turn to that thinking level |
 | `@ocr-continue` | NO axis effect — continue the previous reply |
 
 STEP is relative to what the turn would otherwise have served. PIN names the destination
@@ -98,9 +100,11 @@ A PIN is a manual override, so it may point BELOW the automatic decision — tha
 downgrade, legal only on user instruction (section 6), and ledgered with `direction: 'down'` so
 the console can show whose judgement landed. When a pin and steps share an axis, the LAST pin
 wins and the steps are recorded as `ignoredSteps` / `ignoredCause: 'pin_wins'` — never silently
-dropped. A pinned effort is capability-clamped exactly like a client's explicit
-`reasoning_effort` (degraded-or-equal, reported as `clamped`), because a pin is an absolute ask,
-not a direction.
+dropped. A pinned effort is written as the turn's absolute ASK, verbatim; the SERVING model then
+translates it through its own `effortMap` and capability-clamps it exactly like a client's explicit
+`reasoning_effort` (degraded-or-equal) — the serving ladder is not known when the directive is
+applied, so the capability truth is routing-time, surfaced as `reasoningDegraded` /
+`X-OCR-Thinking-Degraded`, never a pre-pick guess.
 
 `@ocr-continue` sits outside the axes: a content-level token with NO tier/effort effect — its
 entire semantics are the scrub plus the directive-only drop (below). Alone on the last user
@@ -151,15 +155,16 @@ Operator-facing syntax reference: `docs/design/directives.md`.
   directive tier turn the session pin is deliberately not followed, otherwise the directive would
   be a no-op for every established session.
 - **Effort** baseline = the effective ask in play at that point — the client's own value, else the
-  experience-table hit / L2 injection, else the served model's `defaultEffort`. The step is
+  experience-table hit / L2 injection, else the served model's `defaultEffort`. A STEP is
   therefore relative to what the turn WOULD have served (the same symmetry as the tier axis, which
-  steps from the post-ratchet decision, not from an absolute tier); the result is capability-clamped
-  with the same degraded-or-equal rule as the rest of the effort machinery.
-  It is written before model matching so an effort-aware pick can honour it; provenance becomes
-  `effortSource: 'directive'`.
+  steps from the post-ratchet decision, not from an absolute tier), and it is range-clamped against
+  the pre-pick model's declared ladder (up-steps treat the ladder as a range, down-steps
+  degrade-or-equal). A PIN is the raw ask: the serving model maps it (`effortMap` first) and
+  capability-clamps it exactly like a client field. Either result is written before model matching
+  so an effort-aware pick can honour it; provenance becomes `effortSource: 'directive'`.
 - Clamps: tier ∈ [lite, ultra], effort ∈ [none, max]. Clipped steps are reported as
-  `clamped: true` in the ledger. A pin cannot be out of range (the vocabulary *is* the range),
-  but it can be capability-clamped on the effort axis.
+  `clamped: true` in the ledger. A pin cannot be out of range (the vocabulary *is* the range); its
+  capability handling is the serving plane's, reported as `reasoningDegraded`.
 - Pin vs step on one axis: the pin wins, the ignored steps are counted (`ignoredSteps`), and both
   forms may coexist in one message.
 - Precedence (high → low): client-explicit `model` / `force_tier` / combo → `@ocr-*` directive →

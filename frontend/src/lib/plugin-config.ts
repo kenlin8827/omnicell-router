@@ -1,6 +1,6 @@
 import type { PluginConfigFieldInfo, PluginConfigSectionInfo } from './api';
 import { EFFORT_LADDER } from './effort';
-import { GATEWAY_EGRESS_CONFIG_KEY, GATEWAY_EGRESS_VALUES } from './defaults';
+import { PLUGIN_EGRESS_CONFIG_KEY, PLUGIN_EGRESS_VALUES } from './defaults';
 import { LANG_TO_BCP47 } from '../i18n/languages';
 
 /**
@@ -32,23 +32,38 @@ export function pickLocaleText(text: string | Record<string, string> | undefined
 }
 
 /**
- * True for the outbound-leg switch CORE injects into a client-gateway's schema
- * (backend `withGatewayEgressField`, ADR-0018 Revision 5). The field arrives through
- * the same generic `configSchema` as a package's own fields, but its wording is
- * console chrome rather than package content, so the drawer translates it from
- * the i18n tables instead of printing `humanizeKey('egress')` over three machine
- * values. Recognition is by key AND the exact value set: if the backend adds a
- * fourth state, this stops matching and the row degrades to the generic
- * rendering (visible to everyone) instead of offering a switch with no word for
- * the new option.
+ * True for the outbound-leg switch CORE injects into a package's schema
+ * (backend `withPluginEgressField`, ADR-0018 Revision 5 / ADR-0022 amendment).
+ * It reaches every package that owns traffic — a gateway's claimed hosts and a
+ * model-service's own dials alike. The field arrives through the same generic
+ * `configSchema` as a package's own fields, but its wording is console chrome
+ * rather than package content, so the drawer translates it from the i18n tables
+ * instead of printing `humanizeKey('egress')` over three machine values.
+ * Recognition is by key AND the exact value set: if the backend adds a fourth
+ * state, this stops matching and the row degrades to the generic rendering
+ * (visible to everyone) instead of offering a switch with no word for the new
+ * option.
  */
 export function isCoreEgressField(field: Pick<PluginConfigFieldInfo, 'key' | 'control' | 'values'>): boolean {
   return (
-    field.key === GATEWAY_EGRESS_CONFIG_KEY &&
+    field.key === PLUGIN_EGRESS_CONFIG_KEY &&
     field.control === 'segmented' &&
-    field.values?.length === GATEWAY_EGRESS_VALUES.length &&
-    GATEWAY_EGRESS_VALUES.every((v) => field.values?.includes(v))
+    field.values?.length === PLUGIN_EGRESS_VALUES.length &&
+    PLUGIN_EGRESS_VALUES.every((v) => field.values?.includes(v))
   );
+}
+
+/**
+ * Which sentence the core switch speaks on THIS package (ADR-0018 Revision 5 /
+ * ADR-0022 amendment). A client-gateway owns the EXIT under the hosts it claims;
+ * a model-service owns the leg of its own wire's dials, and may claim no host at
+ * all — so one sentence cannot serve both. Keyed by the view's `types`, the same
+ * axis the console labels a row from (ADR-0028).
+ */
+export type CoreEgressScope = 'gateway' | 'wire';
+
+export function coreEgressScope(types: readonly string[] | undefined): CoreEgressScope {
+  return (types ?? []).includes('client-gateway') ? 'gateway' : 'wire';
 }
 
 /** Draft values as the console holds them: enum/string/number as raw text,
@@ -218,11 +233,11 @@ export function gatewayCardShape(schema: PluginConfigFieldInfo[]): { modelList: 
   };
 }
 
-/** One row of an `aliases` field: a client model id mapped onto the model the
+/** One row of a `mappings` field: a client model id mapped onto the model the
  *  gateway actually serves, optionally at a pinned thinking level. The stored
  *  spelling is `clientId=target[@effort][#label]` (the same string a
  *  hand-written config carries). */
-export interface AliasRow {
+export interface MappingRow {
   clientId: string;
   target: string;
   /** Pinned thinking level ('' = the client's own value passes through). */
@@ -230,7 +245,7 @@ export interface AliasRow {
   label: string;
 }
 
-export function parseAliasSpec(spec: string): AliasRow | undefined {
+export function parseMappingSpec(spec: string): MappingRow | undefined {
   const eq = spec.indexOf('=');
   if (eq <= 0) return undefined;
   const clientId = spec.slice(0, eq).trim();
@@ -256,14 +271,14 @@ export function parseAliasSpec(spec: string): AliasRow | undefined {
 }
 
 /** Rows from stored specs, dropping entries that could never match. */
-export function parseAliasRows(specs: readonly string[]): AliasRow[] {
-  return specs.map(parseAliasSpec).filter((row): row is AliasRow => row !== undefined);
+export function parseMappingRows(specs: readonly string[]): MappingRow[] {
+  return specs.map(parseMappingSpec).filter((row): row is MappingRow => row !== undefined);
 }
 
 /** Client model ids a wildcard pattern selects (`*` = any run of characters,
- *  everything else literal, case-insensitive). Used by the alias table's batch
- *  add: `gemini-4*` fills one row per matching id the client reported. */
-export function matchAliasPattern(pattern: string, ids: readonly string[]): string[] {
+ *  everything else literal, case-insensitive). Used by the mapping table's
+ *  batch add: `gemini-4*` fills one row per matching id the client reported. */
+export function matchMappingPattern(pattern: string, ids: readonly string[]): string[] {
   const text = pattern.trim();
   if (!text) return [];
   const source = text
@@ -275,7 +290,7 @@ export function matchAliasPattern(pattern: string, ids: readonly string[]): stri
 }
 
 /** Stored spec for one edited row; '' for a row that is not yet complete. */
-export function formatAliasSpec(row: AliasRow): string {
+export function formatMappingSpec(row: MappingRow): string {
   const clientId = row.clientId.trim();
   const target = row.target.trim();
   if (!clientId || !target) return '';

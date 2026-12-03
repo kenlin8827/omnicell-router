@@ -6,7 +6,7 @@ import { OpenAIResponsesProvider } from './executors/openai-responses.js';
 import { GoogleGeminiProvider } from './executors/google-gemini.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { ModelRegistration, ModelVariant, ProviderConfig, RouterConfig, TiersConfig, TierMemberRule, ComboConfig, ComboModelRef } from '../config/types.js';
-import { PoolMembership, ReasoningEffort, TierLevel, EFFORT_LADDER, downgradeReasoning, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, downgradeReasoning, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
@@ -21,8 +21,10 @@ import { canonicalProtocol } from './protocol.js';
 import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
-import { redactProxyUrl, resolveProxyUrl } from '../utils/proxy.js';
-import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ExpandedMembers } from './member-match.js';
+import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
+import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
+import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
+import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
 
 /**
  * Normalize a client-supplied upstream host for provider matching: lowercase,
@@ -76,8 +78,17 @@ function reportToolMarkupLeak(leak: ToolMarkupLeak | null, model: ModelRegistrat
  * Outbound egress of ONE dial attempt (ADR-0018 vocabulary): straight out of
  * the machine, or through the operator's outbound proxy (ADR-0022), whose
  * redacted endpoint rides along. Absent = unknown — never read as direct.
+ *
+ * `direct` carries WHY (`reason`, the `EgressDirectReason`), so a later reader
+ * can tell a genuine direct dial apart from a `no-endpoint` REFUSAL: a dial that
+ * was demanded to use the proxy and had none to dial. `proxiedFetch` throws
+ * `OutboundEgressRefusedError` for `no-endpoint` and nothing was dialed, so the
+ * only legal stamp for it is `undefined` (UNKNOWN), never `direct` — exactly the
+ * rule `egressFor` enforces below, matching the connectivity probe.
  */
-export type AttemptEgress = { mode: 'direct' } | { mode: 'proxy'; origin: string };
+export type AttemptEgress =
+  | { mode: 'direct'; reason: EgressDirectReason }
+  | { mode: 'proxy'; origin: string };
 
 export class ProviderRegistry {
   private providers = new Map<string, LLMProvider>();
@@ -93,9 +104,11 @@ export class ProviderRegistry {
    * so what routing sees is always exactly what was last committed.
    */
   private committedMembers: Record<TierLevel, TierMemberRule[]> = { lite: [], plus: [], pro: [], ultra: [] };
-  private rrCursor = new Map<TierLevel, number>();
+  /** Smooth weighted round-robin cursors — one per tier pool. */
+  private tierRr = new WeightedRoundRobin();
   private combos = new Map<string, ComboConfig>();
-  private comboRrCursor = new Map<string, number>();
+  /** Smooth weighted round-robin cursors — one per combo pool. */
+  private comboRr = new WeightedRoundRobin();
   /** Fingerprint of the combo section last applied by applyCombos — lets the
    *  lazy hand-edit safety net skip no-op replays instead of resetting
    *  round-robin cursors and re-logging skip warnings every TTL window. */
@@ -422,7 +435,7 @@ export class ProviderRegistry {
    * containing `/` are rejected (those are full-id lookups, not bare names).
    *
    * `upstreamHost` (the proxy-interception target host, when the request
-   * arrived through the MITM forward proxy) disambiguates same-name models:
+   * arrived through the MITM ingress proxy) disambiguates same-name models:
    * candidates whose provider baseUrl hostname matches the host win; when
    * nothing matches (hooked clients hit the gateway itself, unknown hosts)
    * the full hit list applies. Empty result = no registered model carries
@@ -437,15 +450,12 @@ export class ProviderRegistry {
     // Locale-independent tiebreak: strict code-unit order, not localeCompare.
     // Unpriced models sort last: an unknown price cannot claim to be the
     // cheapest, and `Infinity` keeps that ordering without inventing a number.
-    const byPrice = (a: ModelRegistration, b: ModelRegistration) =>
-      (a.pricing?.input ?? Infinity) - (b.pricing?.input ?? Infinity) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const host = normalizeHostHeader(upstreamHost);
     if (host) {
       const scoped = hits.filter((m) => this.providerHosts.get(m.provider) === host);
-      if (scoped.length > 0) return scoped.sort(byPrice);
+      if (scoped.length > 0) return scoped.sort(comparePriceThenId);
     }
-    return hits.sort(byPrice);
+    return hits.sort(comparePriceThenId);
   }
 
   /** Raw provider config (any type) — used for provider baseUrl/apiKey
@@ -489,52 +499,75 @@ export class ProviderRegistry {
    *  a weight per pool), default 1. */
   private weightFor(tier: TierLevel, modelId: string): number {
     const claim = claimInTier(tier, modelId, this.committedMembers);
-    return claim ? Math.max(1, Number(claim.rule.weight) || 1) : 1;
+    return claim ? normalizeMemberWeight(claim.rule.weight) : 1;
   }
 
-  /** Effective selection strategy: explicit config wins; default priority (legacy weights retired). */
-  private selectionStrategy(tier: TierLevel): 'priority' | 'weighted' | 'round_robin' {
-    return this.tierPolicies?.[tier]?.selection ?? 'priority';
-  }
-
-  /** Weighted round-robin: each model occupies `weight` consecutive slots per cycle. */
-  private pickRoundRobin(models: ModelRegistration[], tier: TierLevel): ModelRegistration {
-    const slots: ModelRegistration[] = [];
-    for (const m of models) {
-      const w = this.weightFor(tier, m.id);
-      for (let i = 0; i < w; i++) slots.push(m);
-    }
-    if (slots.length === 0) return models[0];
-    const prev = this.rrCursor.get(tier) ?? 0;
-    this.rrCursor.set(tier, prev + 1);
-    return slots[prev % slots.length];
+  /** Effective selection strategy: explicit config wins, default priority. */
+  private selectionStrategy(tier: TierLevel): SelectionStrategy {
+    return normalizeSelectionStrategy(this.tierPolicies?.[tier]?.selection);
   }
 
   /**
    * Primary pick inside a tier, driven by the tier's selection strategy:
    * - priority (default): first healthy candidate in chain order (= member
    *   list order)
-   * - weighted: weighted random draw over the healthy pool (claiming member
-   *   rule's weight, default 1)
-   * - round_robin: rotating weighted slots for even distribution over time
+   * - weighted_round_robin: smooth WEIGHTED round-robin — weight = the
+   *   claiming member rule's weight (default 1), served in proportion, evenly
+   *   interleaved
+   * - round_robin: plain sequential round-robin — equal turns, weights ignored
+   * `weighted_round_robin` and `round_robin` share ONE smooth round-robin core
+   * (combos use it too); only the weight policy differs.
    * The failover chain order is strategy-independent (buildTierPoolEntries:
    * rule weight desc, then rule list order).
    */
-  private pickPrimary(models: ModelRegistration[], tier: TierLevel): ModelRegistration {
-    if (models.length <= 1) return models[0];
+  private pickPrimary(models: ModelRegistration[], tier: TierLevel, costOrder = false): ModelRegistration {
     const strategy = this.selectionStrategy(tier);
-    if (strategy === 'round_robin') return this.pickRoundRobin(models, tier);
-    if (strategy === 'weighted') {
-      const weights = models.map((m) => this.weightFor(tier, m.id));
-      const total = weights.reduce((a, b) => a + b, 0);
-      let r = Math.random() * total;
-      for (let i = 0; i < models.length; i++) {
-        r -= weights[i];
-        if (r < 0) return models[i];
-      }
-      return models[models.length - 1];
+    // Cost mode (ADR-0001 §2): restrict the pool to the CHEAPEST price bucket
+    // BEFORE the strategy runs, so a pricier member is never selected ahead of
+    // a cheaper one — under `priority` too. `priority` returns a head, and a
+    // caller list (widened access pool, model-access expansion) is not
+    // guaranteed to be price-sorted, so the bucket anchor is the
+    // lexicographically CHEAPEST member rather than `models[0]`. Equal-priced
+    // members keep sharing turns (rotation draws inside the bucket).
+    let pool = models;
+    if (costOrder && models.length > 1) {
+      const cheapest = models.reduce((best, m) => (comparePriceBucket(m, best) < 0 ? m : best), models[0]);
+      const bucket = models.filter((m) => samePriceBucket(m, cheapest));
+      if (bucket.length > 0) pool = bucket;
     }
-    return models[0];
+    // `priority` never touches a cursor. The rotation strategies ALWAYS go
+    // through the core — including a single-member pool, whose identity check
+    // resets a stale vector after a shrink (a short-circuit here would strand
+    // credit accumulated before it).
+    if (strategy === 'priority') return pool[0];
+    const weightOf = strategy === 'weighted_round_robin' ? (m: ModelRegistration) => this.weightFor(tier, m.id) : () => 1;
+    // The price projection keeps its OWN cursor: `routing.mode` is hot-reloaded
+    // (config/runtime.ts `syncRuntimeAuthView`), so a cost bucket draw and a
+    // full-pool draw of this tier can alternate inside one process. A shared
+    // key would reset the other projection's credit vector on every toggle.
+    return this.tierRr.pick(`${tier}:${strategy}${costOrder ? ':cost' : ''}`, pool, (m) => m.id, weightOf);
+  }
+
+  /**
+   * Strategy-aware leader over an ALREADY-FILTERED candidate list. `getModelForTier`
+   * assembles the pool (health, denylist, cross-tier fallback) and then picks;
+   * this is the pure pick for a chain whose pool was filtered elsewhere
+   * (model access, widening) — the serving chain must lead with this model.
+   */
+  public pickLeader(tier: TierLevel, candidates: ModelRegistration[], costOrder = false): ModelRegistration {
+    return this.pickPrimary(candidates, tier, costOrder);
+  }
+
+  /**
+   * Chain order for a ready candidate list: the strategy-selected leader first,
+   * then the remaining members in their existing order. `priority` leaves the
+   * list untouched (its head already leads); only the rotation strategies
+   * reorder, and the failover walk after the head is unchanged.
+   */
+  public orderChain(tier: TierLevel, candidates: ModelRegistration[], costOrder = false): ModelRegistration[] {
+    if (candidates.length === 0) return candidates;
+    const leader = this.pickPrimary(candidates, tier, costOrder);
+    return [leader, ...candidates.filter((m) => m.id !== leader.id)];
   }
 
   /**
@@ -553,6 +586,7 @@ export class ProviderRegistry {
   private buildTierPoolEntries(
     tier: TierLevel,
     members: Record<TierLevel, TierMemberRule[]>,
+    order: 'declared' | 'cheapest' = 'declared',
   ): { model: ModelRegistration; weight: number; effortMap?: EffortMap; rank: number }[] {
     const entries: { model: ModelRegistration; weight: number; effortMap?: EffortMap; rank: number }[] = [];
     for (const m of this.models.values()) {
@@ -562,7 +596,7 @@ export class ProviderRegistry {
         const claim = claimInTier(tier, m.id, members);
         entries.push({
           model: m,
-          weight: claim ? Math.max(1, Number(claim.rule.weight) || 1) : 1,
+          weight: claim ? normalizeMemberWeight(claim.rule.weight) : 1,
           effortMap: m.effortMap,
           rank: m.isDefaultInTier ? 0 : m.priority ?? 10,
         });
@@ -572,12 +606,20 @@ export class ProviderRegistry {
       if (!claim) continue;
       entries.push({
         model: m,
-        weight: Math.max(1, Number(claim.rule.weight) || 1),
+        weight: normalizeMemberWeight(claim.rule.weight),
         effortMap: claim.rule.effortMap,
         rank: claim.index,
       });
     }
-    entries.sort((a, b) => b.weight - a.weight || a.rank - b.rank);
+    // `declared` = weight desc then rule-list order (the operator's own chain).
+    // `cheapest` = price first, then the declared order INSIDE a price bucket
+    // (cost mode only, ADR-0001 §2; see providers/price-order.ts).
+    entries.sort(
+      (a, b) =>
+        (order === 'cheapest' ? comparePriceBucket(a.model, b.model) : 0) ||
+        b.weight - a.weight ||
+        a.rank - b.rank
+    );
     return entries;
   }
 
@@ -647,22 +689,39 @@ export class ProviderRegistry {
   }
 
   /** Registered member refs of one combo (config order, deduped, unregistered
-      dropped) — null when the ref is dead: unknown id, operator-disabled, or
-      shadowed by a registered model. */
-  private comboMemberRefs(comboId: string): { id: string; weight: number }[] | null {
+      dropped), each carrying its OWN effortMap — null when the ref is dead:
+      unknown id, operator-disabled, or shadowed by a registered model. */
+  private comboMemberRefs(comboId: string): ComboRefHit | null {
     const combo = this.combos.get(comboId);
     if (!combo || combo.disabled === true || this.models.has(comboId)) return null;
-    return comboMemberRefsOf(combo, (id) => this.models.has(id));
+    return { members: comboMemberRefsOf(combo, (id) => this.models.has(id)) };
+  }
+
+  /** Per-member thinking-level translations of one combo, keyed by member id
+      (ADR-0003). Consumed by the directly-addressed combo path, which has no
+      pool context to re-derive from. Empty when the combo is unknown/dead or
+      declares no member tables. */
+  public comboEffortMaps(comboId: string): Map<string, EffortMap> {
+    const out = new Map<string, EffortMap>();
+    for (const member of this.comboMemberRefs(comboId)?.members ?? []) {
+      if (member.effortMap) out.set(member.id, member.effortMap);
+    }
+    return out;
   }
 
   /**
    * The ONE member-rule read view: `tiers.<t>.members` with `combo:<id>` refs
-   * expanded in place. Every membership consumer (claims, weights, pools,
-   * boot, save checks) must read through this so pools stay physical-model
-   * lists while config keeps the operator's declared references.
+   * expanded in place and hand-written FULL ids pinned exact. Every membership
+   * consumer (claims, weights, pools, boot, save checks) must read through this
+   * so pools stay physical-model lists while config keeps the operator's
+   * declared references. Exact pinning is a PROJECTION concern, not a config
+   * write: the stored `tiers` keeps the operator's plain pattern.
    */
   public expandedMemberRules(policies: TiersConfig | undefined): ExpandedMembers {
-    return expandComboRefs(resolveTierMembers(policies).tiers, (id) => this.comboMemberRefs(id));
+    const expanded = expandComboRefs(resolveTierMembers(policies).tiers, (id) => this.comboMemberRefs(id));
+    const registered = new Set<string>();
+    for (const id of this.models.keys()) registered.add(id.toLowerCase());
+    return { dead: expanded.dead, tiers: markExactFullIds(expanded.tiers, (id) => registered.has(id.toLowerCase())) };
   }
 
   /**
@@ -725,7 +784,7 @@ export class ProviderRegistry {
   public getCandidateModelsForTier(
     tier: TierLevel,
     healthyOnly = true,
-    opts?: { decisionSurface?: boolean }
+    opts?: { decisionSurface?: boolean; costOrder?: boolean }
   ): ModelRegistration[] {
     this.maybeRefreshMembers();
     return this.tierPoolEntries(tier, healthyOnly, opts).map(({ model }) => model);
@@ -753,39 +812,75 @@ export class ProviderRegistry {
    *     pool (one whose supported set sits above the requested level) is
    *     NOT a valid match — we'd rather let the orchestrator pick a
    *     different route than silently drop to `none`.
+   *
+   * `maxTier` bounds Pass 2 (the cross-tier search): no tier ranked above it
+   * may serve. Cost mode passes COST_MODE_TIER_CEILING so an effort the lite
+   * pool cannot satisfy can never spend a pro/ultra model (ADR-0001 §28).
+   * Defaulting to undefined keeps the unrestricted cross-tier search for
+   * smart/quality and for direct registry callers.
+   *
+   * `sameTierOnly` disables Pass 2 entirely: the request is served from THIS
+   * tier or not at all. A `same_tier_only` failover policy and a client-forced
+   * tier both demand it — a forced lite must never be widened onto a plus/pro
+   * model by an effort-aware pick (ADR-0014).
    */
   public pickModelForEffort(
     tier: TierLevel,
     requested: ReasoningEffort,
     healthyOnly = true,
+    costOrder = false,
+    maxTier?: TierLevel,
+    sameTierOnly = false,
   ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean } | null {
     if (requested === 'none') {
       // No thinking requested. Legacy pass-through (any model) UNLESS a
       // member rule maps `none` to a real level (e.g. none→high):
       // then the mapped candidates compete and the mapped level is served.
-      const entries = this.tierPoolEntries(tier, healthyOnly);
+      const entries = this.tierPoolEntries(tier, healthyOnly, { costOrder });
       if (entries.some((e) => applyEffortMap(e.effortMap, 'none') !== 'none')) {
         const mapped = this.bestEffortMatch(entries, requested);
         if (mapped) return mapped;
       }
-      const m = this.getModelForTier(tier, healthyOnly);
+      // Pass-through head is NOT a selection: the caller's per-request chain
+      // head is the one real pick, so reading the rotation cursor here would
+      // advance it twice per request and serve every second draw. The pool
+      // head (all health levels, never drawn) is the same model the chain
+      // would lead with.
+      const head =
+        entries[0]?.model ?? this.getCandidateModelsForTier(tier, false, { costOrder })[0];
+      if (head) return { model: head, actualEffort: 'none', degraded: false };
+      // Pool empty at every health level: keep the getter's cross-tier /
+      // throw contract. No rotation draw can happen here — a pool with no
+      // candidate has nothing for pickPrimary to advance.
+      const m = this.getModelForTier(tier, healthyOnly, costOrder);
       if (m) return { model: m, actualEffort: 'none', degraded: false };
       return null;
     }
 
     // Pass 1: pick from the requested tier (each candidate is first translated
     // by ITS pool's effortMap, then capability-clamped — see bestEffortMatch).
-    const tierPick = this.bestEffortMatch(this.tierPoolEntries(tier, healthyOnly), requested);
+    const tierPick = this.bestEffortMatch(
+      this.tierPoolEntries(tier, healthyOnly, { costOrder }),
+      requested
+    );
     if (tierPick) return tierPick;
 
     // Pass 2: cross-tier fallback — search all tiers in tier-rank order
     // (highest first) for any healthy thinking-capable model. Per design
     // decision 2026-10: cross-tier mixing is allowed; the actual model is
-    // still reported in the response so the caller sees the truth.
+    // still reported in the response so the caller sees the truth. `maxTier`
+    // caps that walk (cost mode must never spend above its ceiling).
+    // `sameTierOnly` refuses the walk outright — the tier is a hard bound, not
+    // a preference (same_tier_only policy / a client-forced tier).
+    if (sameTierOnly) return null;
     const tierOrder = TIER_DESCENDING_ORDER;
     for (const t of tierOrder) {
       if (t === tier) continue;
-      const pick = this.bestEffortMatch(this.tierPoolEntries(t, healthyOnly), requested);
+      if (maxTier !== undefined && TIER_RANK[t] > TIER_RANK[maxTier]) continue;
+      const pick = this.bestEffortMatch(
+        this.tierPoolEntries(t, healthyOnly, { costOrder }),
+        requested
+      );
       if (pick) return pick;
     }
     return null;
@@ -802,9 +897,9 @@ export class ProviderRegistry {
   private tierPoolEntries(
     tier: TierLevel,
     healthyOnly: boolean,
-    opts?: { decisionSurface?: boolean }
+    opts?: { decisionSurface?: boolean; costOrder?: boolean }
   ) {
-    return this.buildTierPoolEntries(tier, this.committedMembers)
+    return this.buildTierPoolEntries(tier, this.committedMembers, opts?.costOrder ? 'cheapest' : 'declared')
       .filter(({ model }) => opts?.decisionSurface === true || model.wire !== 'systemone')
       .filter(({ model }) => !this.policyRejectionReason(this.tierPolicies, model))
       .filter(({ model }) => !healthyOnly || this.modelAvailable(model).available);
@@ -853,33 +948,58 @@ export class ProviderRegistry {
     return { model: best.model, actualEffort: best.actualEffort, degraded: best.gap > 0 };
   }
 
-  public getModelForTier(tier: TierLevel, healthyOnly = true): ModelRegistration {
-    const candidates = this.getCandidateModelsForTier(tier, healthyOnly);
+  public getModelForTier(tier: TierLevel, healthyOnly = true, costOrder = false): ModelRegistration {
+    const candidates = this.getCandidateModelsForTier(tier, healthyOnly, { costOrder });
     if (candidates.length > 0) {
-      return this.pickPrimary(candidates, tier);
+      return this.pickPrimary(candidates, tier, costOrder);
     }
     // If healthyOnly was true and no healthy models found, fallback to any model in tier
     if (healthyOnly) {
-      const anyCandidate = this.getCandidateModelsForTier(tier, false);
+      const anyCandidate = this.getCandidateModelsForTier(tier, false, { costOrder });
       if (anyCandidate.length > 0) {
-        return this.pickPrimary(anyCandidate, tier);
+        return this.pickPrimary(anyCandidate, tier, costOrder);
       }
     }
     // the requested tier is EMPTY (a real possibility now that there
     // is no residual catch-all). Degradation is still possible — routing must
     // not hard-fail on a config the user can legitimately write — but it is
     // NEVER silent: the cross-tier step is logged with the reason.
-    const escalate = (this.tierPolicies ? loadConfig().fallback?.escalateTier : undefined) ?? 'plus';
+    //
+    // COST MODE (ADR-0001 §2) bounds the walk: `costOrder` clamps every
+    // landing to COST_MODE_TIER_CEILING, and a 'never' costEscalation policy
+    // pins the walk to tiers at or below the requested one — a cost pin must
+    // never be repaired onto pro/ultra money just because lite is empty.
+    const cfg = this.tierPolicies ? loadConfig() : undefined;
+    const escalate = cfg?.fallback?.escalateTier ?? 'plus';
+    const hardPin = costOrder && cfg?.routing?.costEscalation === 'never';
+    const maxRank = !costOrder
+      ? Number.POSITIVE_INFINITY
+      : hardPin
+        ? TIER_RANK[tier]
+        : TIER_RANK[COST_MODE_TIER_CEILING];
     const order: TierLevel[] = [escalate, 'plus', 'lite', 'pro', 'ultra'];
-    const chain = order.filter((t, i, all) => t !== tier && all.indexOf(t) === i);
+    const chain = order.filter(
+      (t, i, all) => t !== tier && all.indexOf(t) === i && TIER_RANK[t] <= maxRank
+    );
     for (const step of chain) {
-      const rep = this.tierDefaults.get(step);
+      // Cost mode prefers the step's CHEAPEST pool head (a peek — never a
+      // rotation draw) over the declared-order representative, so the degraded
+      // landing honours the price axis the rest of the cost-mode primitives
+      // sort by (the tierDefaults table is built in declared order).
+      const rep = costOrder
+        ? this.getCandidateModelsForTier(step, true, { costOrder })[0] ?? this.tierDefaults.get(step)
+        : this.tierDefaults.get(step);
       if (rep && rep.tier !== undefined) {
         console.warn(`[Registry] Tier '${tier}' has no candidate model — falling back to '${step}' (${rep.id}), reason=empty-pool`);
         return rep;
       }
     }
-    const any = Array.from(this.models.values()).find((m) => m.tier !== undefined);
+    // Last resort: prefer an in-budget model before a model that would breach
+    // the cost ceiling / a hard pin.
+    const any =
+      Array.from(this.models.values()).find(
+        (m) => m.tier !== undefined && TIER_RANK[m.tier] <= maxRank
+      ) ?? Array.from(this.models.values()).find((m) => m.tier !== undefined);
     if (!any) {
       throw new Error(`No routable models registered (no model's tier membership is claimed by any pool).`);
     }
@@ -975,7 +1095,7 @@ export class ProviderRegistry {
     if (fingerprint === this.combosFingerprint) return;
     this.combosFingerprint = fingerprint;
     this.combos.clear();
-    this.comboRrCursor.clear();
+    this.comboRr.reset();
     for (const combo of combos || []) {
       if (!combo?.id || !Array.isArray(combo.models) || combo.models.length === 0) continue;
       if (RESERVED_IDS.has(combo.id)) {
@@ -1012,7 +1132,7 @@ export class ProviderRegistry {
   /** Normalize a member entry (bare string | {id, weight}) to {id, weight>=1}. */
   private comboMemberRef(entry: string | ComboModelRef): { id: string; weight: number } {
     if (typeof entry === 'string') return { id: entry, weight: 1 };
-    return { id: entry.id, weight: Math.max(1, Number(entry.weight) || 1) };
+    return { id: entry.id, weight: normalizeMemberWeight(entry.weight) };
   }
 
   /**
@@ -1038,15 +1158,20 @@ export class ProviderRegistry {
   }
 
   /**
-   * Combo primary pick, mirroring the tier selection strategies:
+   * Combo primary pick, mirroring the tier selection strategies exactly:
    * - priority (default): first healthy member in config order
-   * - weighted: weight-random draw over the healthy pool
-   * - round_robin: rotating weighted slots (combo-scoped cursor)
+   * - weighted_round_robin: smooth WEIGHTED round-robin — weight = the member
+   *   entry's weight (default 1)
+   * - round_robin: plain sequential round-robin — equal turns, weights ignored
+   * The same smooth round-robin core serves the tier pools; cursors are
+   * combo-scoped (and strategy-scoped).
    * Falls back to the full member list when every member is tripped.
    */
   public pickComboLeader(comboId: string, members: ModelRegistration[]): ModelRegistration {
-    if (members.length <= 1) return members[0];
-    const strategy = this.combos.get(comboId)?.selection ?? 'priority';
+    if (members.length === 0) return members[0];
+    // Single-member combos still go through the rotation core on rotation
+    // strategies so a shrunk pool resets its cursor (same rule as the tiers).
+    const strategy = normalizeSelectionStrategy(this.combos.get(comboId)?.selection);
     // Decision 6 aggregate (same rule as the tier pools): a member whose every
     // credential is out must not lead a combo.
     const healthy = members.filter((m) => this.modelAvailable(m).available);
@@ -1057,30 +1182,10 @@ export class ProviderRegistry {
       if (!weights.has(ref.id)) weights.set(ref.id, ref.weight);
     }
 
-    if (strategy === 'round_robin') {
-      const slots: ModelRegistration[] = [];
-      for (const m of pool) {
-        const w = weights.get(m.id) ?? 1;
-        for (let i = 0; i < w; i++) slots.push(m);
-      }
-      if (slots.length === 0) return pool[0];
-      const prev = this.comboRrCursor.get(comboId) ?? 0;
-      this.comboRrCursor.set(comboId, prev + 1);
-      return slots[prev % slots.length];
-    }
-
-    if (strategy === 'weighted') {
-      const ws = pool.map(m => weights.get(m.id) ?? 1);
-      const total = ws.reduce((a, b) => a + b, 0);
-      let r = Math.random() * total;
-      for (let i = 0; i < pool.length; i++) {
-        r -= ws[i];
-        if (r < 0) return pool[i];
-      }
-      return pool[pool.length - 1];
-    }
-
-    return pool[0];
+    if (strategy === 'priority') return pool[0];
+    const weightOf =
+      strategy === 'weighted_round_robin' ? (m: ModelRegistration) => weights.get(m.id) ?? 1 : () => 1;
+    return this.comboRr.pick(`${comboId}:${strategy}`, pool, (m) => m.id, weightOf);
   }
 
   /**
@@ -1130,20 +1235,29 @@ export class ProviderRegistry {
 
   /**
    * Outbound egress the CORE transport will take for `model`, resolved from
-   * the same `resolveProxyUrl` the executors call at dial time (ADR-0018 /
-   * ADR-0022). Call this IMMEDIATELY before `execute()` and keep the value
-   * with the attempt: the proxy config hot-applies, so a read after a long
-   * stream can describe a different dial.
+   * the same `resolveEgress` the executors dial with (ADR-0018 / ADR-0022).
+   * Call this IMMEDIATELY before `execute()` and keep the value with the
+   * attempt: the proxy config hot-applies, so a read after a long stream can
+   * describe a different dial.
    *
-   * `undefined` = UNKNOWN, never direct: nothing was dialed (mock mode) or
-   * the transport does not report its dial base (plugin-owned executors).
+   * `undefined` = UNKNOWN, never direct: nothing was dialed (mock mode), the
+   * transport does not report its dial base (plugin-owned executors), OR the
+   * operator demanded the proxy and there was no endpoint to dial
+   * (`no-endpoint`). That last case `proxiedFetch` REFUSES — no socket is
+   * opened — so claiming `direct` would put a "goes direct" stamp on a request
+   * that never left the machine. The connectivity probe reports UNKNOWN for it
+   * for the same reason; this keeps the two honest about one verdict. The
+   * verdict's `origin` is already redacted, so no credential can ride a trace.
    */
   public egressFor(model: ModelRegistration): AttemptEgress | undefined {
     if (this.mockMode) return undefined;
     const base = this.providers.get(model.provider)?.dialBaseFor?.(model);
     if (!base) return undefined;
-    const proxy = resolveProxyUrl(base, { provider: model.provider, model: model.id });
-    return proxy ? { mode: 'proxy', origin: redactProxyUrl(proxy) } : { mode: 'direct' };
+    const verdict = resolveEgress(base, { provider: model.provider, model: model.id });
+    if (verdict.mode === 'proxy') return { mode: 'proxy', origin: verdict.origin };
+    // A refused dial (no-endpoint) took NO leg — stamp UNKNOWN, not direct.
+    if (verdict.reason === 'no-endpoint') return undefined;
+    return { mode: 'direct', reason: verdict.reason };
   }
 
   /**

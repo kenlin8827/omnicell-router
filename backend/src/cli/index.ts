@@ -63,7 +63,7 @@ function formatClientWarnings(
       case 'ca_trust_unknown':
         return 'CA trust could not be verified on this platform — check the Proxy Access setup wizard if HTTPS fails.';
       case 'proxy_not_running':
-        return `The forward proxy is not running on port ${w.params?.port ?? '?'} — start the gateway before launching.`;
+        return `The ingress proxy is not running on port ${w.params?.port ?? '?'} — start the gateway before launching.`;
       case 'ide_running':
         return 'A JetBrains IDE was running during setup: the hook applies on its next start, and the IDE rewrites proxy.settings.xml from memory when it exits — re-run setup after quitting it.';
       case 'ide_truststore_readonly':
@@ -122,7 +122,7 @@ ${C.bold}USER INTERFACE:${C.reset}
   ${C.cyan}ocr desktop${C.reset}             Open native desktop window (falls back to web if not installed)
 
 ${C.bold}CLIENT INTEGRATIONS (SETUP & TEARDOWN):${C.reset}
-${clientIntegrationHelp()}  Flags for both: --port <n>, --product <id> (JetBrains family: act on ONE IDE), --force (act on a client that is currently running — the hook can be undone when it exits)
+${clientIntegrationHelp()}  Flags for both: --port <n>, --product <id> (family adapters: act on ONE product, e.g. a JetBrains IDE or a Qoder edition), --force (act on a client that is currently running — the hook can be undone when it exits)
 
 ${C.bold}ENVIRONMENTS (book-sets under ~/.omnicell-router/envs/):${C.reset}
   ${C.cyan}ocr env list${C.reset}                List environments (current = next boot picks)
@@ -451,8 +451,9 @@ async function main(): Promise<void> {
     port = parseInt(args[portIdx + 1], 10);
   }
 
-  // Parse optional --product flag (JetBrains family: act on ONE IDE, e.g.
-  // `--product goland`); absent = every detected product.
+  // Parse optional --product flag (family adapters: act on ONE product, e.g.
+  // `--product goland` or `--product qoder-cn`); absent = every detected
+  // product.
   let product: string | undefined;
   const productIdx = args.findIndex((a) => a === '--product');
   if (productIdx !== -1 && args[productIdx + 1]) product = args[productIdx + 1];

@@ -100,6 +100,13 @@ async function tryOpenTraceStore(dir: string): Promise<TraceStore | null> {
     // stores (each with its own handle), so contend politely and keep the
     // schema switch atomic.
     db.run('PRAGMA busy_timeout = 5000;');
+    // The write-through path fires once per completed request, so the default
+    // FULL (an fsync per commit) sits on the inference hot path. WAL + NORMAL
+    // keeps the file crash-consistent and only risks losing the most recent
+    // commits on power loss — acceptable for observability, which fails open
+    // by contract. `synchronous` is per-connection: every hot-path handle sets
+    // its own (see openFinOpsStore).
+    db.run('PRAGMA synchronous = NORMAL;');
     const version = Number(
       (db.query('PRAGMA user_version').get() as { user_version?: number } | null)?.user_version ?? 0
     );
@@ -364,6 +371,9 @@ export async function openFinOpsStore(dir: string): Promise<FinOpsStore | null> 
     fs.mkdirSync(dir, { recursive: true });
     db = new Database(path.join(dir, 'traces.db'), { create: true });
     db.run('PRAGMA journal_mode = WAL;');
+    // Same hot-path rationale as tryOpenTraceStore: one counter transaction per
+    // completed request must not pay an fsync.
+    db.run('PRAGMA synchronous = NORMAL;');
     db.run(`CREATE TABLE IF NOT EXISTS finops_totals (
       key TEXT PRIMARY KEY,
       value REAL NOT NULL

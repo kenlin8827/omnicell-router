@@ -1,5 +1,5 @@
 import type { ReasoningEffort } from '../types/router.js';
-import type { ForwardProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
+import type { IngressProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
 
 /**
  * Single source of truth for magic defaults that previously lived as
@@ -26,6 +26,15 @@ export const DEFAULT_GATEWAY_PORT = 4000;
  * 5000/8000 dev ranges. Override with `PORT=` (bare `bun run dev` keeps this).
  */
 export const DEFAULT_DEV_PORT = 4700;
+
+/**
+ * Console listen port for the Vite dev server (`bun run dev`). Print in
+ * scripts/dev.ts and bind in frontend/vite.config.ts MUST read this one value:
+ * with `strictPort` a mismatch no longer degrades into a silent `:5174`
+ * fallback, it aborts the stack, so the number the launcher announces has to be
+ * the number Vite will accept. Mirror lives in frontend/src/lib/defaults.ts.
+ */
+export const DEFAULT_DEV_CONSOLE_PORT = 5173;
 
 /**
  * BUFFERED provider call (`createCompletion`) wall-clock cap when
@@ -90,16 +99,49 @@ export const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
  */
 export const DEFAULT_QUOTA_PROBE_TIMEOUT_MS = 10_000;
 
-/** Forward-proxy listen port when `forwardProxy.port` is unset. */
-export const DEFAULT_FORWARD_PROXY_PORT = 4555;
+/**
+ * Default snapshot TTL for a SUBSCRIPTION-window quota probe (5 min). A window
+ * cap (session / weekly / monthly) moves as the account spends, not per
+ * second, and the vendor's own usage surfaces are not real-time either; 5 min
+ * keeps the badge honest without turning the scheduler into a poller that the
+ * upstream rate-limits (a 429 pauses the WHOLE engine, ADR-0009 §7).
+ *
+ * Per-entry `cacheTtlMs` overrides this (clamped [1 min, 24 h]); code adapters
+ * use it as their default.
+ */
+export const DEFAULT_QUOTA_CACHE_TTL_MS = 5 * 60_000;
 
-/** Forward-proxy listen host when `forwardProxy.host` is unset (loopback only). */
-export const DEFAULT_FORWARD_PROXY_HOST = '127.0.0.1';
+/**
+ * Default snapshot TTL for a BALANCE / CREDIT probe (2 min). A cash balance
+ * moves with every spend, so it earns a shorter window than a subscription
+ * cap — still well above the vendor dashboards' own update granularity.
+ */
+export const DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS = 2 * 60_000;
+
+/**
+ * Quota scheduler tick (how often the due list is checked) when
+ * `quota.intervalMs` is unset. The tick does NOT probe every pair — a pair is
+ * probed only when its own cacheTtl has elapsed — so 30 s buys finer due-date
+ * granularity (relevant at the 1 min floor) at no upstream cost. It is
+ * deliberately separate from `DEFAULT_PROBE_INTERVAL_MS`, which the active
+ * health prober shares.
+ */
+export const DEFAULT_QUOTA_PROBE_INTERVAL_MS = 30_000;
+
+/** Ingress-proxy listen port when `ingressProxy.port` is unset. */
+export const DEFAULT_INGRESS_PROXY_PORT = 4555;
+
+/**
+ * Ingress-proxy listen host when `ingressProxy.host` is unset. The inbound
+ * proxy has NO credential (ADR-0008 §3), so loopback is not merely the default
+ * — it is the ONLY admissible bind (see `assertIngressProxyBindSafety`).
+ */
+export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';
 
 /**
  * Fresh-install rule table (ADR-0018, Revision 4): one catch-all — blind-tunnel
  * every host and send it through the outbound proxy policy. Inert until BOTH
- * `forwardProxy.enabled` and `proxy.enabled` are on (the listener ships
+ * `ingressProxy.enabled` and `proxy.enabled` are on (the listener ships
  * disabled, so this seed routes nothing by itself).
  *
  * The seed is PASSTHROUGH, not intercept: interception is decided by the
@@ -111,23 +153,23 @@ export const DEFAULT_FORWARD_PROXY_HOST = '127.0.0.1';
  * never seeded — shipping a blocklist would break traffic nobody asked to
  * block.
  */
-export const DEFAULT_FORWARD_PROXY_RULES: ForwardProxyRule[] = [
+export const DEFAULT_INGRESS_PROXY_RULES: IngressProxyRule[] = [
   { match: '*', ingress: 'passthrough', egress: 'proxy' },
 ];
 
 /**
- * Forward-proxy interception posture when `forwardProxy.intercept` is unset or
+ * Ingress-proxy interception posture when `ingressProxy.intercept` is unset or
  * unreadable (ADR-0018 Revision 4): decrypt only what a capability declares
  * (plugin claims + explicit `ingress: intercept` rows); everything else is a
  * blind tunnel. `'all'` is the explicit audit posture and is never a default.
  */
-export const DEFAULT_FORWARD_PROXY_INTERCEPT: InterceptPosture = 'claims';
+export const DEFAULT_INGRESS_PROXY_INTERCEPT: InterceptPosture = 'claims';
 
-/** Forward-proxy access log: day-file retention for the persisted JSONL (auto-cleanup). */
+/** Ingress-proxy access log: day-file retention for the persisted JSONL (auto-cleanup). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 /**
- * Forward-proxy access log: per-side INLINE capture cap when
- * `forwardProxy.accessLog.bodyBytes` is unset (1 MiB). Bounds the memory ring
+ * Ingress-proxy access log: per-side INLINE capture cap when
+ * `ingressProxy.accessLog.bodyBytes` is unset (1 MiB). Bounds the memory ring
  * and the JSONL rows — a browsing proxy otherwise buffers whole downloads in
  * the heap. A body that outgrows the cap spills to a raw body file while
  * persistence is on, so the default costs no captured bytes.
@@ -153,15 +195,15 @@ export const PROXY_ACCESS_LOG_PERSIST_DAYS_MIN = 1;
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MAX = 365;
 
 /**
- * Forward-proxy concurrent-socket cap when `forwardProxy.maxConnections` is
+ * Ingress-proxy concurrent-socket cap when `ingressProxy.maxConnections` is
  * unset. Every accepted socket holds an fd and, once MITM'd, a loopback peer —
  * an unbounded listener is a local fd-exhaustion vector (one client can open
  * CONNECTs faster than the OS reclaims them).
  */
-export const DEFAULT_FORWARD_PROXY_MAX_CONNECTIONS = 512;
+export const DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS = 512;
 /** Connection-cap clamp bounds (config input is clamped into this range). */
-export const FORWARD_PROXY_MAX_CONNECTIONS_MIN = 16;
-export const FORWARD_PROXY_MAX_CONNECTIONS_MAX = 8192;
+export const INGRESS_PROXY_MAX_CONNECTIONS_MIN = 16;
+export const INGRESS_PROXY_MAX_CONNECTIONS_MAX = 8192;
 
 
 /**
@@ -242,7 +284,7 @@ export const MIHOMO_LAN_DIRECT_RULES: MihomoCustomRule[] = [
 /**
  * One-click "CN direct" preset, inserted only when the operator asks for it
  * (ADR-0022). Deliberately NOT a default: the core's rules apply to EVERY
- * client of the mixed port, including forward-proxy rows whose `egress` is
+ * client of the mixed port, including ingress-proxy rows whose `egress` is
  * `proxy`, so a blanket domestic-bypass rule would silently leak traffic the
  * operator explicitly routed through the exit.
  *
@@ -329,7 +371,7 @@ export const RESPONSES_TOOL_ITEM_ID_MAX_LEN = 48;
 /**
  * Request-body admission cap for inference traffic, ONE value for BOTH legs:
  * the native Fastify routes (route `bodyLimit`) and the MITM/node-http leg
- * (`surfaces/transport-node-http.ts` reads it, `forward-proxy/h2-forward.ts`
+ * (`surfaces/transport-node-http.ts` reads it, `ingress-proxy/h2-forward.ts`
  * bounds its h2 preface buffer with it). 32 MiB — the value ADR-0008 documents
  * for the proxy, and the ceiling a 2M-token context plus base64 attachments
  * needs (an agent upload of several MB is normal traffic here, and the capture
@@ -377,9 +419,9 @@ export const ADMIN_MAX_BODY_BYTES = 8 * 1024 * 1024;
 export const BODY_LIMIT_MIN_BYTES = 64 * 1024;
 export const BODY_LIMIT_MAX_BYTES = 512 * 1024 * 1024;
 
-/** Forward-proxy hang protection: upstream socket timeout applied until
+/** Ingress-proxy hang protection: upstream socket timeout applied until
  * response headers arrive (blackholed-peer guard). */
-export const FORWARD_PROXY_HANG_TIMEOUT_MS = 60_000;
+export const INGRESS_PROXY_HANG_TIMEOUT_MS = 60_000;
 
 /**
  * INBOUND liveness bounds, declared once and SET EXPLICITLY on every listener the
@@ -388,9 +430,11 @@ export const FORWARD_PROXY_HANG_TIMEOUT_MS = 60_000;
  * none of them, so the same slow or half-open client holds a socket forever on one
  * runtime and is reaped on the other. That is the same class of bug as the original
  * 413 — an invisible runtime default deciding gateway policy (here: which clients
- * get served) — so the values are named, and they match Node's shipped numbers
- * deliberately: on Node this changes nothing, it makes the behavior on Bun the
- * behavior on Node instead of undefined.
+ * get served) — so the values are named and SET, never inherited. They align with
+ * Node's raw `http` defaults (requestTimeout 300s / headersTimeout 60s /
+ * keepAliveTimeout 5s), but Fastify's own init defaults differ (requestTimeout 0,
+ * headersTimeout 60s, keepAliveTimeout 72s) — so assigning them is an explicit
+ * behavior change on BOTH runtimes, not a no-op on either.
  *
  * `REQUEST_BODY_IDLE_TIMEOUT_MS` is the bound the server-level timeouts cannot
  * express: `requestTimeout` measures the WHOLE request, so a client that trickles
@@ -403,12 +447,44 @@ export const SERVER_HEADERS_TIMEOUT_MS = 60_000;
 export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 export const REQUEST_BODY_IDLE_TIMEOUT_MS = 60_000;
 
-/** Forward-proxy tunnel keepalive: TCP probe interval armed on both sides of
+/** Ingress-proxy tunnel keepalive: TCP probe interval armed on both sides of
  * every relayed connection (blind tunnels and `Upgrade:` relays). There is no
  * application-level idle timeout — a tunnel may legitimately carry a silent
  * protocol (IMAP IDLE) — so this is what reaps a peer that vanished without
  * FIN/RST. */
-export const FORWARD_PROXY_KEEPALIVE_MS = 60_000;
+export const INGRESS_PROXY_KEEPALIVE_MS = 60_000;
+
+/** Ingress-proxy admission-ledger sweep interval. The ledger is reconciled
+ * against the sockets the runtime still reports as open, because an fd that the
+ * runtime closed without emitting a socket event would otherwise pin an
+ * admission slot forever and wedge the cap shut. */
+export const INGRESS_PROXY_ADMISSION_SWEEP_MS = 10_000;
+
+/** Silence after which an admitted socket counts as reclaimable WHEN the cap is
+ * full. Never applied while the cap has headroom, so a legitimately quiet
+ * tunnel (IMAP IDLE, a sparse websocket) is not timed out by policy. */
+export const INGRESS_PROXY_STALE_TUNNEL_MS = 120_000;
+
+/** A spliced tunnel that has relayed ZERO bytes in either direction for this
+ * long is abandoned (the client opened it and vanished) and is closed on both
+ * sides. A live tunnel speaks immediately (TLS ClientHello, an HTTP request), so
+ * this never touches a working connection — it reaps the pairs that a silent
+ * client abort would otherwise leave ESTABLISHED for the life of the process. */
+export const INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000;
+
+/** Wall-clock ceiling on ONE proxied response leg (headers received → stream end).
+ *
+ * It exists because a client that dies mid-response is UNDETECTABLE on this
+ * runtime: measured on Bun 1.3.14, when the client process is killed the MITM
+ * inner leg receives no `req` 'aborted', no `res` 'close', no socket 'close' and
+ * no write error — `res.socket` still reads `destroyed: false, readyState:
+ * 'open'` minutes later, while the origin keeps streaming into a socket nobody
+ * reads. The origin side therefore stays ESTABLISHED for the life of the
+ * process (measured: one dead loopback pair per killed client, one pair per
+ * tunnel overall). A cap is the only bound the transport can offer here, so it
+ * is set far above any legitimate exchange (a long LLM stream is minutes) and
+ * only ever closes a leg that has already outlived it. */
+export const INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000;
 
 /** Layer-2 decision layer timeout when `classifier.layer2.timeoutMs` is unset. */
 export const DEFAULT_LAYER2_TIMEOUT_MS = 5000;
@@ -445,6 +521,29 @@ export const CREDENTIAL_WEIGHT_MAX = 100;
 /** Plugin package (.zip) upload cap — route bodyLimit and the handler's
  *  413 check both read this so they can never desync. */
 export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Cap on the OFFICIAL plugin registry document (ADR-0037 §12). A registry is a
+ *  list of `owner/repo` strings plus comments — kilobytes in practice — so the
+ *  cap is generous enough for a heavily commented list and small enough that a
+ *  broken upstream cannot stream unbounded bytes into the OCR home. */
+export const PLUGIN_REGISTRY_MAX_BYTES = 1024 * 1024;
+
+/**
+ * How long a completed registry sync's answer is reused before the next read
+ * re-fetches it (ADR-0037 §12).
+ *
+ * SIX HOURS, not the card cache's thirty minutes: a registry lists WHICH
+ * repositories exist, which moves over weeks, while what those repositories
+ * currently publish moves over days. A shorter window would spend the gateway's
+ * GitHub budget re-learning an unchanged list; the console's Refresh forces a
+ * pull at any moment, and the background tick re-reads on its own interval, so
+ * nothing is silently old.
+ */
+export const DEFAULT_REGISTRY_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** The retry window after a FAILED pull — an offline box must not re-dial on
+ *  every console read, yet must recover faster than six hours. */
+export const REGISTRY_SYNC_RETRY_MS = 15 * 60 * 1000;
 
 /**
  * Follow-catalog auto-resync debounce (event-driven, not a poll).

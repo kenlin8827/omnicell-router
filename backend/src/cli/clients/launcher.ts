@@ -7,7 +7,7 @@ import { quoteWindowsArgs } from '../../utils/run-command.js';
  * Passthrough launch verbs a client hook publishes.
  *
  * A `launcher`/`proxy-config` hook usually ships a managed script that starts
- * the client through the forward proxy. The console shows the command
+ * the client through the ingress proxy. The console shows the command
  * (`ocr cursor`) and the CLI RUNS it — but neither may know which client
  * publishes which verb: that knowledge belongs to the hook, which is why the
  * adapter declares it (`ClientAdapter.launchVerbs`) and core only renders and

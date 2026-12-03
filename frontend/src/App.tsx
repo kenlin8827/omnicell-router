@@ -1,17 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
 import { RulesPage } from './pages/RulesPage';
 import { KeysPage } from './pages/KeysPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
-import { ProxyPage } from './pages/ProxyPage';
-import { MihomoPage } from './pages/MihomoPage';
-import { SystemProxyPage } from './pages/SystemProxyPage';
-import { ProxyPatternsPage } from './pages/ProxyPatternsPage';
-import { ProxyAccessPage } from './pages/ProxyAccessPage';
-import { ProxyLogPage } from './pages/ProxyLogPage';
+import { EgressPage } from './pages/proxy/EgressPage';
+import { ClashPage } from './pages/proxy/ClashPage';
+import { SystemPage } from './pages/proxy/SystemPage';
+import { EgressPatternsPage } from './pages/proxy/EgressPatternsPage';
+import { IngressPage } from './pages/proxy/IngressPage';
+import { IngressLogPage } from './pages/proxy/IngressLogPage';
 import { TokenSaverPage } from './pages/TokenSaverPage';
 import { ApiKeysPage } from './pages/ApiKeysPage';
 import { GuardrailsPage } from './pages/GuardrailsPage';
@@ -27,6 +27,8 @@ import { ClientsPage } from './pages/ClientsPage';
 import { EnvironmentsPage } from './pages/EnvironmentsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PluginsManagePage } from './pages/PluginsManagePage';
+import { PluginsMarketPage } from './pages/PluginsMarketPage';
+import { PluginsUpdatesPage } from './pages/PluginsUpdatesPage';
 import { AutoPage } from './pages/AutoPage';
 import { CombosPage } from './pages/CombosPage';
 import { RouteEntriesPage } from './pages/RouteEntriesPage';
@@ -41,6 +43,19 @@ import { api } from './lib/api';
 import { SESSION_EXPIRED_EVENT } from './lib/sessionGuard';
 
 type AuthGateState = 'checking' | 'ok' | 'locked';
+
+/**
+ * `/plugins` — the retired flat address of the plugin family.
+ *
+ * It redirects to `installed` (the page it always was) and CARRIES THE QUERY
+ * STRING: `/plugins?plugin=cursor-gateway` is a real deep link the Client Hub
+ * emits, and a bare `<Navigate to="...">` would drop the parameter and land the
+ * operator on the list instead of the drawer it named. One hop, any era.
+ */
+const PluginFamilyRedirect: React.FC = () => {
+  const { search } = useLocation();
+  return <Navigate to={`/plugins/installed${search}`} replace />;
+};
 
 export const App: React.FC = () => {
   // Console-auth gate: on boot, ask the gateway whether the webAuth console
@@ -115,16 +130,47 @@ export const App: React.FC = () => {
         <Route path="providers" element={<KeysPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="catalog" element={<CatalogSourcesPage />} />
-        <Route path="proxy-upstream" element={<ProxyPage />} />
-        <Route path="proxy-clash" element={<MihomoPage />} />
-        <Route path="proxy-system" element={<SystemProxyPage />} />
-        {/* The pre-split address (`/proxy-mihomo`) keeps a redirect so saved bookmarks still resolve. */}
-        <Route path="proxy-mihomo" element={<Navigate to="/proxy-clash" replace />} />
-        <Route path="proxy-patterns" element={<ProxyPatternsPage />} />
+        {/*
+         * ONE proxy family, nested by the direction traffic faces:
+         *   ingress = the listener this gateway OPENS and its rule table
+         *   egress  = where outbound calls LEAVE (settings + provider split)
+         *   clash   = the managed core behind the egress endpoint
+         *   system  = the OS proxy pointer (a target of either side)
+         * Page file/component names derive from the path with the `proxy/`
+         * directory carrying the parent: pages/proxy/IngressPage.tsx renders
+         * IngressPage for /proxy/ingress, and so on (AGENTS.md console naming).
+         */}
+        <Route path="proxy">
+          <Route path="ingress" element={<IngressPage />} />
+          <Route path="ingress-log" element={<IngressLogPage />} />
+          <Route path="egress" element={<EgressPage />} />
+          <Route path="egress-patterns" element={<EgressPatternsPage />} />
+          <Route path="clash" element={<ClashPage />} />
+          <Route path="system" element={<SystemPage />} />
+          <Route index element={<Navigate to="/proxy/egress" replace />} />
+        </Route>
+        {/*
+         * Retired addresses, oldest last. Each hop is one rename, so a bookmark
+         * saved at ANY point in this history resolves in a single redirect:
+         *   /proxy-access      -> /ingress-proxy        -> /proxy/ingress
+         *   /proxy-log         -> /ingress-proxy-log    -> /proxy/ingress-log
+         *   /proxy-upstream    -> /egress-proxy         -> /proxy/egress
+         *   /proxy-patterns                             -> /proxy/egress-patterns
+         *   /proxy-clash                                -> /proxy/clash
+         *   /proxy-system                               -> /proxy/system
+         */}
+        <Route path="proxy-access" element={<Navigate to="/proxy/ingress" replace />} />
+        <Route path="proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
+        <Route path="proxy-upstream" element={<Navigate to="/proxy/egress" replace />} />
+        <Route path="proxy-patterns" element={<Navigate to="/proxy/egress-patterns" replace />} />
+        <Route path="proxy-clash" element={<Navigate to="/proxy/clash" replace />} />
+        <Route path="proxy-system" element={<Navigate to="/proxy/system" replace />} />
+        <Route path="ingress-proxy" element={<Navigate to="/proxy/ingress" replace />} />
+        <Route path="ingress-proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
+        <Route path="egress-proxy" element={<Navigate to="/proxy/egress" replace />} />
+        <Route path="proxy-mihomo" element={<Navigate to="/proxy/clash" replace />} />
         <Route path="token-saver" element={<TokenSaverPage />} />
         <Route path="clients" element={<ClientsPage />} />
-        <Route path="proxy-access" element={<ProxyAccessPage />} />
-        <Route path="proxy-log" element={<ProxyLogPage />} />
         <Route path="guardrails" element={<GuardrailsPage />} />
         <Route path="breaker-rules" element={<BreakerRulesPage />} />
         <Route path="sessions" element={<SessionsPage />} />
@@ -136,7 +182,23 @@ export const App: React.FC = () => {
         <Route path="captures" element={<CapturesPage />} />
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="settings" element={<SettingsPage />} />
-        <Route path="plugins" element={<PluginsManagePage />} />
+        {/*
+         * ONE plugin family, three VIEWS of it, nested by what each one does:
+         *   installed = this machine's state (upload / enable / uninstall / settings)
+         *   market    = remote repositories the registry names (read + install)
+         *   updates   = installed × repositories (compare + upgrade)
+         * The page header carries the tab strip (`PluginFamilyNav`), so the nav
+         * lists the family ONCE instead of three peer entries; the paths stay
+         * distinct so each view keeps its own bookmark, back-button entry and
+         * deep link. `/plugins` itself is the retired flat address — one hop to
+         * `installed`, which is the page it always was.
+         */}
+        <Route path="plugins">
+          <Route index element={<PluginFamilyRedirect />} />
+          <Route path="installed" element={<PluginsManagePage />} />
+          <Route path="market" element={<PluginsMarketPage />} />
+          <Route path="updates" element={<PluginsUpdatesPage />} />
+        </Route>
         <Route path="yaml" element={<YamlPage />} />
         <Route path="harness/plugins" element={<HarnessPage kind="plugin" />} />
         <Route path="harness/skills" element={<HarnessPage kind="skill" />} />

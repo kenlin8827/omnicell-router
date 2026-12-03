@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef } from 'react';
  *   leg's gateway key to the admin endpoint, which aborts the running engine and
  *   keeps the staged bytes.
  *
- * `begin(leg, serverKey)` hands out the signal for one leg, superseding only
+ * `begin(serverKey)` hands out the signal for one transfer, superseding only
  * that leg's live transfer and telling the gateway its key first; `cancel(leg)`
  * stops the leg because the operator asked it to; `settle(leg, signal)` removes
  * a run that ended on its own; unmount cancels everything still live. The
@@ -70,7 +70,7 @@ function abortReason(key: string, cause: 'superseded' | 'cancelled' | 'close'): 
 export function useTransferAbort(
   cancelTransfer?: (serverKey: string) => void | Promise<unknown>,
 ): {
-  begin: (leg: TransferLeg, serverKey: string) => Promise<AbortSignal>;
+  begin: (serverKey: string) => Promise<AbortSignal>;
   cancel: (leg: TransferLeg) => void;
   settle: (leg: TransferLeg, signal: AbortSignal) => void;
 } {
@@ -111,7 +111,7 @@ export function useTransferAbort(
     }
   }, []);
 
-  const begin = useCallback(async (leg: TransferLeg, serverKey: string): Promise<AbortSignal> => {
+  const begin = useCallback(async (serverKey: string): Promise<AbortSignal> => {
     const live = liveRef.current;
     const old = live.get(serverKey);
     if (old) {

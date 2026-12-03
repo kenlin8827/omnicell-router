@@ -5,8 +5,8 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { UpstreamError } from '../resilience/error-classifier.js';
-import { DEFAULT_PROVIDER_TIMEOUT_MS } from '../config/defaults.js';
-import { getRuntimeConfigRef } from '../config/runtime.js';
+import { IrUnsupportedError } from '../ir/errors.js';
+import { DEFAULT_STREAM_TIMEOUT_MS } from '../config/defaults.js';
 import {
   emitUpstreamRequestOnce,
   emitUpstreamResponseOnce,
@@ -31,27 +31,30 @@ import type { ClientAdapter } from '../cli/clients/base.js';
 import { beginPluginClientAdapterRebuild, commitPluginClientAdapterRebuild, registerPluginClientAdapter } from '../cli/clients/plugin-adapters.js';
 import { commitGateways, removeGateway, retainStagedGateways, setGatewayOperatorEgress, stageGateway, getGatewayById, WILDCARD_HOST_CLAIM } from './gateways.js';
 import { getGatewayChatServices } from '../surfaces/gateway-chat.js';
-import { invalidatePluginConfigCache, mergedPluginConfig, pluginConfigPath, writePluginConfig } from './config.js';
+import { invalidatePluginConfigCache, mergedPluginConfig, pluginConfigPath, readStoredConfig, writePluginConfig } from './config.js';
 import {
+  assertInstallablePluginApi,
   assertSupportedPluginApi,
   isValidPluginId,
   normalizePluginParts,
   operatorEgressChoice,
   pluginEngineRefusal,
+  resolvePluginStatePath,
   validatePluginManifest,
-  withGatewayEgressField,
+  withPluginEgressField,
 } from './manifest.js';
 import { compareVersions } from '../utils/semver.js';
 import { seedBundledPlugins } from './seed.js';
-import { forwardH2 } from '../forward-proxy/h2-forward.js';
-import { getProxyCaller } from '../forward-proxy/caller-context.js';
-import { forwardTo, proxyFail, RULE_REJECTED_MESSAGE, type ForwardTarget } from '../forward-proxy/server.js';
-import { resolveUpstreamTls } from '../forward-proxy/upstream-tls.js';
-import { isRuleRejected } from '../forward-proxy/egress.js';
+import { forwardH2 } from '../ingress-proxy/h2-forward.js';
+import { forwardTo, proxyFail, RULE_REJECTED_MESSAGE, type ForwardTarget } from '../ingress-proxy/server.js';
+import { isEgressProxyEnabled } from '../ingress-proxy/egress.js';
+import { resolveUpstreamTls } from '../ingress-proxy/upstream-tls.js';
+import { isRuleRejected } from '../ingress-proxy/egress.js';
 import { claimPluginWires, isCoreWire, isPluginWire } from '../providers/plugin-wires.js';
+import { noteQuotaCoverageInputsChanged } from '../quota/coverage-generation.js';
 import { currentProtocol } from '../providers/protocol.js';
 import { wireFor } from '../providers/wire.js';
-import { proxiedFetch, resolveProxyUrl } from '../utils/proxy.js';
+import { proxiedFetch, resolveEgress, type PluginEgressMode } from '../utils/proxy.js';
 /**
  * Plugin host: discovers, unpacks and loads plugins. Two types today
  * (ADR-0017): 'model-service' (outbound executors, registry below) and
@@ -124,36 +127,63 @@ let rebuildInFlight: Promise<PluginView[]> = Promise.resolve([]);
 /** Set by the tail of a completed `loadInstalledPlugins()`. */
 let hostInitialized = false;
 
+/**
+ * Resolves when the FIRST full plugin load commits its registry. The model-pull
+ * sweep is void-fired from `catalogRepository.start()`, which boots BEFORE the
+ * plugin host is loaded — without this gate the plug-in dispatch would always
+ * read "plugin is not installed" on the boot sweep.
+ */
+let signalPluginsReady: (() => void) | undefined;
+export const pluginsReady: Promise<void> = new Promise((resolve) => {
+  signalPluginsReady = resolve;
+});
+
 /** The backend capabilities handed to every model-service plugin at load time.
  *  `dir` is the plugin's load root — the only asset root a packaged plugin has.
  *
- *  Exported as a test seam: the egress seam (`fetch` / `resolveProxy`) is the
- *  ONE way a plugin reaches its upstream, and it has no other side effects —
- *  the registry-filled ``pull`` block is wired separately by
- *  ``pluginPullServices()``. */
+ *  Exported as a test seam: `fetch` is the ONE way a plugin reaches its
+ *  upstream (`egressProxyFor` only reports the same decision), and it has no
+ *  other side effects — the registry-filled ``pull`` block is wired separately
+ *  by ``pluginPullServices()``. */
 export function buildHostSdkForTests(manifest: PluginManifest, dir: string): ModelServicePluginHost {
   return buildHostSdk(manifest, dir);
 }
 
 function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePluginHost {
+  /**
+   * The plugin-level egress mode handed to the resolver.
+   *
+   * The SDK does NOT read this package's config: the switch is the package's
+   * business — a daemon-backed plugin has to hand the leg to the process it
+   * spawns, which the core never sees — and omitting the argument keeps the
+   * historical behaviour, FOLLOW (the provider/model split alone decides).
+   */
+  const egressFor = (requested?: PluginEgressMode): PluginEgressMode => requested ?? 'inherit';
   return {
     UpstreamError: UpstreamError as unknown as ModelServicePluginHost['UpstreamError'],
+    IrUnsupportedError: IrUnsupportedError as unknown as ModelServicePluginHost['IrUnsupportedError'],
     upstream: {
       requestOnce: emitUpstreamRequestOnce,
       responseOnce: emitUpstreamResponseOnce,
       failureOnce: emitUpstreamFailureOnce,
       failureGuard: withUpstreamFailureGuard,
     },
-    constants: { providerTimeoutMs: DEFAULT_PROVIDER_TIMEOUT_MS },
+    // A plugin wire enforces this as a per-STEP wall clock with no progress
+    // renewal, so it must clear the largest legitimate step. Reuse the streamed
+    // leg's cap (60 min), NOT the smaller buffered one (30 min) — 30 min kills a
+    // healthy long tool loop, and its 504 cools the whole tier (ADR-0005 §5).
+    constants: { providerTimeoutMs: DEFAULT_STREAM_TIMEOUT_MS },
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
     ocrHome: () => getOcrHomeDir(),
     pluginDir: () => dir,
     // Egress policy is CORE-owned (ADR-0022): a plugin wire reaches its upstream
     // through this seam, never the global `fetch`, so `proxy.includes` /
     // `proxy.excludes` govern plugin traffic exactly as they govern the four
-    // built-in transports. `match` carries the logical caller for the lists.
-    fetch: (url, init, match) => proxiedFetch(url, init, match),
-    resolveProxy: (url, match) => resolveProxyUrl(url, match),
+    // built-in transports. `match` carries the logical caller for the lists; the
+    // optional `egress` is the plugin-level mode folded above (`egressFor`) —
+    // absent means FOLLOW, and the same `resolveEgress` decides either way.
+    fetch: (url, init, match, egress) => proxiedFetch(url, init, match, egressFor(egress)),
+    egressProxyFor: (target, match, egress) => resolveEgress(target, match, egressFor(egress)),
     // Filled by pluginPullServices() BEFORE createPlugin is invoked.
     pull: {
       getProviderNode: () => undefined,
@@ -174,6 +204,7 @@ async function pluginPullServices(): Promise<ModelServicePluginHost['pull']> {
   const providerDefs = await import('../opencode/provider-defs.js');
   const autoPull = await import('../opencode/catalog/auto-pull.js');
   const credentials = await import('../opencode/credentials/index.js');
+  const { isMachineLoginValue } = await import('../opencode/credentials/types.js');
   const store = await credentials.getCredentialStore();
   return {
     getProviderNode: (id) => userConfig.getProviderNodeById(id),
@@ -181,7 +212,16 @@ async function pluginPullServices(): Promise<ModelServicePluginHost['pull']> {
     upsertModel: (id, mid, def) => userConfig.upsertProviderModel(id, mid, def),
     matchesGlob: (pattern, id) => userConfig.matchesGlobPattern(pattern, id),
     expandEnvTemplate: (v) => userConfig.expandEnvTemplate(v ?? undefined),
-    resolveCredentialKey: (id) => store.resolveKey(id)?.key,
+    // The machine-login marker is NOT a secret (ADR-0006 amendment). A plugin
+    // that signs an upstream request with this value gets a guaranteed 401, and
+    // its own door (a web login / device bundle) is the honest alternative —
+    // "no credential" is the truthful answer for a marker-only head. Plugins
+    // whose transport maps the marker to "borrow the machine login" read the
+    // value through `createProvider`'s credential instead, so nothing loses it.
+    resolveCredentialKey: (id) => {
+      const key = store.resolveKey(id)?.key;
+      return key && !isMachineLoginValue(key) ? key : undefined;
+    },
     catalogToDef: (m) => providerDefs.catalogModelToDef(m),
     enrichFromCatalog: (models, excludeId) => autoPull.enrichFromCatalog(models as never[], excludeId),
   };
@@ -196,16 +236,16 @@ export async function buildClientAdapterHostSdk(
   dir: string
 ): Promise<ClientAdapterHost> {
   const [
-    { resolveForwardProxyEndpoint, probeClientVersion, resolveGatewayBaseUrl },
+    { resolveIngressProxyEndpoint, probeClientVersion, resolveGatewayBaseUrl },
     { caCertPath, CA_CN },
-    { getForwardProxyStatus },
+    { getIngressProxyStatus },
     { probeCaTrustedCached },
     { createApiKey, listApiKeys },
   ] = await Promise.all([
     import('../cli/clients/base.js'),
-    import('../forward-proxy/ca.js'),
-    import('../forward-proxy/status.js'),
-    import('../forward-proxy/ca-trust.js'),
+    import('../ingress-proxy/ca.js'),
+    import('../ingress-proxy/status.js'),
+    import('../ingress-proxy/ca-trust.js'),
     import('../auth/api-keys.js'),
   ]);
   return {
@@ -213,9 +253,9 @@ export async function buildClientAdapterHostSdk(
     ocrHome: () => getOcrHomeDir(),
     pluginDir: () => dir,
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
-    forwardProxy: () => resolveForwardProxyEndpoint(),
+    ingressProxy: () => resolveIngressProxyEndpoint(),
     caCertPath: () => caCertPath(),
-    forwardProxyStatus: () => getForwardProxyStatus(),
+    ingressProxyStatus: () => getIngressProxyStatus(),
     caTrust: (caPath?: string, opts?: { force?: boolean }) =>
       probeCaTrustedCached(caPath || caCertPath(), opts).then((r) => ({ trusted: r.trusted })),
     caCommonName: () => CA_CN,
@@ -227,6 +267,14 @@ export async function buildClientAdapterHostSdk(
       const created = createApiKey(opts);
       return created.success && created.data?.key ? { key: created.data.key } : null;
     },
+    // Same egress seam a model-service wire gets (ADR-0022): a hook's artifact
+    // download is a real outbound request, so the operator's split and this
+    // package's leg switch must govern it. Without this a filtered network
+    // makes setup fail with no console-visible reason.
+    fetch: (url, init, match, egress) => proxiedFetch(url, init, match, egress ?? 'inherit'),
+    // Same snapshot the gateway half sees: an adapter materializing model
+    // files per gateway id needs the declared window per id (ADR-0041).
+    catalog: () => getGatewayChatServices()?.catalog() ?? { virtualModels: [], models: [] },
   };
 }
 
@@ -244,17 +292,13 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
     pluginDir: () => dir,
     chat: (body, sink, signal) => {
       const svc = getGatewayChatServices();
-      if (!svc) return Promise.reject(new Error('gateway chat services not wired (forward proxy disabled?)'));
-      // Identity precedence (ADR-0017): the CONNECT credential of the tunnel
-      // that carried this request wins; otherwise the plugin's console-picked
-      // key; with neither, gateway-chat refuses the OCR turn (401). Vendor-
-      // native requests never reach this seam. Strict mode is re-read HERE,
-      // not only at admission: a tunnel admitted before the operator enabled
-      // `requireCredential` must not keep spending the bound key.
-      const caller = getProxyCaller();
+      if (!svc) return Promise.reject(new Error('gateway chat services not wired (ingress proxy disabled?)'));
+      // Identity (ADR-0008 §3 / ADR-0017): the plugin's own console-picked
+      // binding, read live. Proxy admission carries no identity, so the bound
+      // key is the ONLY source; with no binding, gateway-chat refuses the OCR
+      // turn (401). Vendor-native requests never reach this seam.
       const bound = mergedPluginConfig(manifest.id, manifest.configSchema).accountKeyId;
-      const strict = getRuntimeConfigRef()?.forwardProxy?.requireCredential === true;
-      const keyId = caller?.keyId ?? (strict ? '' : (typeof bound === 'string' ? bound : ''));
+      const keyId = typeof bound === 'string' ? bound : '';
       return svc.run(body, sink, signal, { keyId });
     },
     catalog: () => getGatewayChatServices()?.catalog() ?? { virtualModels: [], models: [] },
@@ -270,7 +314,7 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
       // forwarder would dial the host DIRECT.
       if (isRuleRejected(opts.host)) {
         opts.tap?.finish(403, undefined, 'rejected by rule');
-        // The forward proxy's own refusal envelope (`proxyFail`), so a gateway
+        // The ingress proxy's own refusal envelope (`proxyFail`), so a gateway
         // route and the transparent leg answer identically — the core keeps
         // ownership of its error surface.
         proxyFail(res, 403, RULE_REJECTED_MESSAGE);
@@ -308,7 +352,7 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
  * so the seams are handed over as one union rather than one host per part.
  *
  * The union is safe because the seams are ADDITIVE: each part type reads a
- * different subset (`chat`/`relayUpstream` for a gateway, `forwardProxy`/
+ * different subset (`chat`/`relayUpstream` for a gateway, `ingressProxy`/
  * `caCertPath` for an adapter, `pull`/`upstream` for a model service), and no
  * seam can be used to do another part's job. The alternative — calling
  * `createPlugin` once per part — would break the one-invocation contract that
@@ -358,7 +402,7 @@ function readManifest(dir: string): PluginManifest {
   // console drawer, the config merge, and a plugin's own `config()` closure —
   // then sees the SAME schema. Injected later, the drawer would offer a control
   // the merge drops.
-  return withGatewayEgressField(raw as PluginManifest);
+  return withPluginEgressField(raw as PluginManifest);
 }
 
 /** `readManifest`, with an unreadable/invalid manifest answered as `undefined`
@@ -438,6 +482,10 @@ async function importPlugin(
   view: PluginView;
 }> {
   const manifest = readManifest(dir);
+  // The LOAD gate (ADR-0036 §4): refused code never reaches the module cache.
+  // An incompatible package is refused at install too, but only when it would
+  // displace a working install; otherwise it is parked and this is the gate
+  // that keeps it dormant until the mismatch is resolved.
   assertSupportedPluginApi(manifest);
   // Dev tree is source-first; a package carries the BUNDLED entry. A package
   // without one is source-only and cannot load in a compiled sidecar, so fail
@@ -675,6 +723,15 @@ function incompatibleView(
 export async function loadInstalledPlugins(): Promise<PluginView[]> {
   const run = rebuildInFlight.then(doLoadInstalledPlugins);
   rebuildInFlight = run.catch(() => []);
+  // The boot auto-pull sweeps only after this promise resolves, and the happy
+  // path signals from the tail of `doLoadInstalledPlugins`. A rebuild that THROWS
+  // would otherwise leave that sweep waiting for the lifetime of the process —
+  // signal here as well so a failed load degrades to "no plugins", not "no
+  // catalog sweep, forever, silently".
+  void run.catch(() => []).then(() => {
+    signalPluginsReady?.();
+    signalPluginsReady = undefined;
+  });
   return run;
 }
 
@@ -852,9 +909,15 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   // set instead of enumerating vendor protocols, so a loaded/removed plugin
   // adds/removes its wires atomically with the registry swap.
   claimPluginWires([...registry.values()].flatMap((entry) => entry.view.wires));
+  // Quota coverage follows the plugin set (ADR-0009 §5): which wires have a
+  // `quotaCheck` capability changes right here, atomically with the swap, so a
+  // plan built before this commit must not keep describing the old universe.
+  noteQuotaCoverageInputsChanged();
   commitGateways();
   commitPluginClientAdapterRebuild();
   hostInitialized = true;
+  signalPluginsReady?.();
+  signalPluginsReady = undefined;
   return views;
 }
 
@@ -992,14 +1055,55 @@ export function pluginDeclinesCredentials(plugin: { authTypes?: readonly PluginA
   return Array.isArray(types) && types.includes('none') && !types.some((t) => t === 'key' || t === 'webLogin');
 }
 
-/** True when `providerId` is a preset of a plugin that owns its own login. */
-export function providerDeclinesCredentials(providerId: string): boolean {
+/**
+ * True when `none` is AMONG the declared methods, whether or not a key or a web
+ * login sits beside it: this provider may run on the login the plugin owns, so a
+ * missing OCR credential is a supported state rather than a reason to drop the
+ * provider. `pluginDeclinesCredentials` asks the narrower question "does a stored
+ * key mean anything here?" — a plugin can answer NO to that and YES to this, and
+ * that combination is exactly one provider with two doors.
+ */
+export function pluginRunsCredentialless(plugin: { authTypes?: readonly PluginAuthType[] } | undefined): boolean {
+  return Array.isArray(plugin?.authTypes) && plugin.authTypes.includes('none');
+}
+
+/** The model-service plugin owning one provider id, found through its presets. */
+function providerPluginFor(providerId: string): ModelServicePlugin | undefined {
   for (const { plugin, view } of registry.values()) {
-    if ((view.presets ?? []).some((preset) => preset.providerId === providerId)) {
-      return pluginDeclinesCredentials(plugin);
-    }
+    if ((view.presets ?? []).some((preset) => preset.providerId === providerId)) return plugin;
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * The plugin whose PRESET owns `providerId`, for a caller that must ask the
+ * plugin a question rather than read a boolean.
+ *
+ * Exported because the console asks "is this machine's plugin login usable?"
+ * BEFORE the connect writes the provider's def — at that moment there is no def
+ * to resolve a wire from, and the preset map is the only handle on the plugin.
+ */
+export function presetServicePlugin(providerId: string): ModelServicePlugin | undefined {
+  return providerPluginFor(providerId);
+}
+
+/** True when `providerId` is a preset of a plugin that ignores OCR credentials. */
+export function providerDeclinesCredentials(providerId: string): boolean {
+  return pluginDeclinesCredentials(providerPluginFor(providerId));
+}
+
+/**
+ * True when `providerId` may run on its plugin's own login (no OCR key), found
+ * through the plugin PRESETS.
+ *
+ * Preset-scoped on purpose: the console's connect doors and provider cards are
+ * preset-driven, and `connect-local` refuses a provider that is not a preset
+ * before it ever asks this. A consumer that needs the wire-first answer for a
+ * hand-authored def (the quota layer does) calls
+ * `quota/cli-login.ts#providerMayUseLocalLogin` instead.
+ */
+export function providerRunsCredentialless(providerId: string): boolean {
+  return pluginRunsCredentialless(providerPluginFor(providerId));
 }
 
 /** Manifest id of an uploaded package, read WITHOUT touching disk. The install
@@ -1030,6 +1134,11 @@ export function packageIdOf(bytes: Uint8Array): string {
  * mistake or a deliberate rollback, and the console's upload button cannot tell
  * the two apart. "Uninstall first" is the explicit path.
  *
+ * An ENGINE-INCOMPATIBLE package is stored, not refused (ADR-0036 §5): it lands
+ * as a disabled `incompatible` row that answers no traffic and adopts the
+ * package once the mismatch is resolved. The one exception is a swap that would
+ * displace a package this host CAN run — see `assertInstallablePluginApi`.
+ *
  * Returns the id plus the version it replaced, so the route can report what it
  * actually did.
  */
@@ -1053,7 +1162,6 @@ export function installPluginPackage(
     // produced "invalid plugin.json: invalid plugin.json: ..." in the console.
     throw new Error(err instanceof Error ? err.message : String(err));
   }
-  assertSupportedPluginApi(manifest);
   // Ownership refusals come FIRST: a rejected install must not touch a single
   // plugin artifact. (Clearing the disabled ledger before this point used to
   // resurrect a tombstoned app-owned package on the next reload.) Both answers
@@ -1064,15 +1172,24 @@ export function installPluginPackage(
   if (manifest.id.startsWith('ocr-')) {
     throw new Error(`plugin id 'ocr-*' is reserved for app-owned packages`);
   }
+  // The package this upload would replace, read BEFORE anything lands. The
+  // engine gate needs it (a parked package may not displace a working one —
+  // `assertInstallablePluginApi`), and the version gate below needs it too.
+  const existingManifest = (() => {
+    const packaged = packagePathIn(pluginsRoot(), manifest.id);
+    return packaged ? readPackagedManifest(packaged) : undefined;
+  })();
+  // ENGINE-COMPATIBILITY at INSTALL (ADR-0036 §5): incompatible is PARKED, not
+  // refused — the bytes land and the loader lists them as a disabled
+  // `incompatible` row, which is also how a package already on disk is treated
+  // once the gateway is downgraded under it. Its code is never imported: the
+  // load gate runs before `importPlugin` and before `ensureUnpacked`.
+  assertInstallablePluginApi(manifest, existingManifest);
   // Version gate BEFORE anything lands on disk. A same-version upload is a
   // rebuild (allowed — that is how a broken build gets replaced), a higher one
   // is an upgrade, a lower one is refused so a stale download cannot silently
   // roll a fixed install back.
   let replacedVersion: string | undefined;
-  const existingManifest = (() => {
-    const packaged = packagePathIn(pluginsRoot(), manifest.id);
-    return packaged ? readPackagedManifest(packaged) : undefined;
-  })();
   if (existingManifest) {
     replacedVersion = existingManifest.version;
     if (!opts.allowDowngrade && compareVersions(manifest.version, existingManifest.version) < 0) {
@@ -1159,25 +1276,89 @@ export function discardPluginPackage(id: string): void {
   rmSync(join(root, 'unpacked', id), { recursive: true, force: true });
 }
 
-/** Uninstall a plugin: remove its packaged zip, unpacked copy, registered
- *  preset providers and the operator's settings artifact, then the caller
- *  reloads — the plugin leaves NOTHING behind (a shipped package is the one
- *  exception: it is tombstoned, because the app owns the file). Dev-tree
- *  plugins are OWNED by the operator's checkout — refuse and say so instead of
- *  deleting source files. */
+/** The OCR home a package's own state lives under — the root the documented
+ *  `state`-path convention resolves against. */
+function pluginStateRoot(): string {
+  return getOcrHomeDir();
+}
+
+/** A declared `state` path, resolved against the OCR home, or undefined when the
+ *  declaration would reach outside what uninstall owns. The RULE lives in
+ *  `manifest.ts` (`resolvePluginStatePath`) so the packager's refusal and this
+ *  sweep can never drift into two answers for one declaration. */
+function resolveStateTarget(id: string, raw: unknown): string | undefined {
+  const rel = resolvePluginStatePath(id, raw);
+  if (!rel) return undefined;
+  const abs = join(pluginStateRoot(), ...rel);
+  const root = pluginStateRoot();
+  return abs !== root && abs.startsWith(root + sep) ? abs : undefined;
+}
+
+/** Every artifact a package declared under `state`, resolved. */
+function declaredStateTargets(id: string, declared: readonly string[] | undefined): string[] {
+  return (declared ?? []).map((raw) => resolveStateTarget(id, raw)).filter((p): p is string => p !== undefined);
+}
+
+/**
+ * Absolute state paths a DIFFERENT loaded package also declares — the ones
+ * uninstall must keep so removing one plugin never deletes another's live
+ * state. `plugins/clients` is the canonical shared path (every gateway hook
+ * writes its launcher there, and a package cannot name a sibling's `<id>-` file),
+ * so the directory itself must survive any single uninstall.
+ */
+function sharedDeclaredStatePaths(excludingId: string): Set<string> {
+  const paths = new Set<string>();
+  for (const [otherId, manifest] of manifestsById) {
+    if (otherId === excludingId) continue;
+    for (const target of declaredStateTargets(otherId, manifest.state)) paths.add(target);
+  }
+  return paths;
+}
+
+/** Uninstall a plugin: remove its package, unpacked copy, every artifact it
+ *  wrote `state`, registered preset providers and the console's traffic feed,
+ *  then the caller reloads — the plugin leaves NOTHING behind except what the
+ *  caller chose to keep (a shipped package is tombstoned instead, because the
+ *  app owns the file; dev-tree plugins are OWNED by the operator's checkout).
+ *
+ *  The operator's SETTINGS (`config/<id>.json`) are KEPT by default: a
+ *  reinstall is how a plugin is upgraded or restored, and it must land on the
+ *  operator's values instead of the manifest defaults. `purgeConfig` is the
+ *  explicit "remove them too" choice the console offers in the same dialog.
+ */
 export async function uninstallPlugin(
-  id: string
-): Promise<{ removed: string[]; providersRemoved: string[]; devOnly?: boolean }> {
+  id: string,
+  opts: { purgeConfig?: boolean } = {}
+): Promise<{ removed: string[]; providersRemoved: string[]; kept: string[]; devOnly?: boolean }> {
   if (!isValidPluginId(id)) throw new Error('invalid plugin id');
   const removed: string[] = [];
+  const kept: string[] = [];
   const packRoot = pluginsRoot();
+  // What the package declared it writes, resolved BEFORE the tombstone branch
+  // so both branches agree on it (`incompatibleView` registers the manifest, so
+  // this works for a refused package too).
+  const declaredState = manifestsById.get(id)?.state;
   // Packages shipped WITH the app are not operator-owned files: uninstall is a
   // TOMBSTONE in the disabled ledger, so an upgrade that re-seeds the same
   // package does not silently bring it back. That IS `setPluginDisabled(id,
   // true)` — delegate, so a tombstone and a disable can never drift apart.
   if (bundledPackagePath(id)) {
     const { providersRemoved } = await setPluginDisabled(id, true);
-    return { removed: [], providersRemoved };
+    // The app owns the FILE, not the extraction tree: a tombstoned package must
+    // not leave its unpacked copy behind, or re-enabling (or a later release)
+    // would adopt code extracted from the copy that was tombstoned. `removed`
+    // stays empty on purpose — the response reports OPERATOR artifacts, and
+    // this one is core scratch.
+    const tombstonedUnpacked = join(packRoot, 'unpacked', id);
+    if (existsSync(tombstonedUnpacked)) {
+      rmSync(tombstonedUnpacked, { recursive: true, force: true });
+      try {
+        if (readdirSync(join(packRoot, 'unpacked')).length === 0) rmSync(join(packRoot, 'unpacked'), { recursive: true, force: true });
+      } catch {
+        // absent — nothing to prune
+      }
+    }
+    return { removed: [], providersRemoved, kept, devOnly: false };
   }
   // Free-form names, same as discovery: every package that CLAIMS the id is
   // operator state, so all of them go — not just the first one found.
@@ -1198,23 +1379,61 @@ export async function uninstallPlugin(
     }
   }
   const providersRemoved = await removePluginRegistrations(id);
-  // Operator settings are plugin state too: uninstall means GONE, so a later
-  // install starts from the manifest defaults. An UPGRADE is a plain install
-  // OVER the existing id (it keeps the config artifact untouched), which is
-  // exactly why uninstall does not need to preserve anything.
+  // Everything the package wrote under the OCR home: its declared artifacts
+  // (`state`, resolved against the same rules the packager enforces) plus the
+  // console-owned traffic feed, which the package never declares because the
+  // CONSOLE writes it — and which `traffic-clear` can no longer reach once
+  // uninstall has dropped the gateway from the registry.
+  const stateTargets = [...declaredStateTargets(id, declaredState), join(pluginStateRoot(), 'plugins', 'traffic', id)];
+  // A `state` path may be SHARED — e.g. `plugins/clients` (the launcher dir the
+  // gateway hooks write their scripts into) is declared by every gateway
+  // package, because a package CANNOT name a sibling's `<id>-` file and the
+  // directory is the shared home. Deleting such a path while another loaded
+  // package still declares it would remove ANOTHER plugin's live state (a
+  // surviving gateway's launcher). So a target also named by a DIFFERENT loaded
+  // manifest is KEPT, not swept — the safety the packager's "never another
+  // plugin's file" note promises. The traffic feed is unique by id and never
+  // shared, so it is exempt.
+  const sharedStatePaths = sharedDeclaredStatePaths(id);
+  for (const target of stateTargets) {
+    if (!existsSync(target)) continue;
+    if (sharedStatePaths.has(target)) {
+      kept.push(target);
+      continue;
+    }
+    rmSync(target, { recursive: true, force: true });
+    removed.push(target);
+  }
+  // Operator settings are plugin state too, but they are the ONE thing a
+  // reinstall is supposed to inherit (an UPGRADE is a plain install OVER the
+  // existing id and never touches this file). So they are kept unless the
+  // operator asked for the clean slate.
   const configFile = pluginConfigPath(id);
   if (existsSync(configFile)) {
-    rmSync(configFile, { force: true });
-    removed.push(configFile);
-    const configDir = dirname(configFile);
-    // Leave no empty `plugins/config/` behind either.
-    try {
-      if (readdirSync(configDir).length === 0) rmSync(configDir, { recursive: true, force: true });
-    } catch {
-      // absent or unreadable — nothing to prune
+    if (opts.purgeConfig) {
+      rmSync(configFile, { force: true });
+      removed.push(configFile);
+      const configDir = dirname(configFile);
+      // Leave no empty `plugins/config/` behind either.
+      try {
+        if (readdirSync(configDir).length === 0) rmSync(configDir, { recursive: true, force: true });
+      } catch {
+        // absent or unreadable — nothing to prune
+      }
+    } else {
+      kept.push(configFile);
     }
   }
   invalidatePluginConfigCache(id);
+  // Provenance outlives nothing: a plugin id that is no longer installed must
+  // not keep pointing the updates panel at a repository (ADR-0037 §7). A
+  // reinstall records its own source again.
+  try {
+    const { forgetPluginSource } = await import('./market.js');
+    forgetPluginSource(id);
+  } catch {
+    // A provenance write failure must not fail an uninstall.
+  }
   removeGateway(id); // stop answering immediately; the caller's reload commits the full rebuild
   // An uninstalled plugin must not linger as a disabled stub row.
   const disabled = readDisabled();
@@ -1222,7 +1441,7 @@ export async function uninstallPlugin(
   if (removed.length === 0) {
     // Dev-tree plugin: its source directory is operator-owned, but any preset
     // providers it had registered are cleanly unregistered.
-    if (providersRemoved.length > 0) return { removed, providersRemoved, devOnly: true };
+    if (providersRemoved.length > 0) return { removed, providersRemoved, kept, devOnly: true };
     // A row the host is CURRENTLY SHOWING that owns no artifact on disk: its
     // package was removed out from under us (an operator cleanup of
     // `plugins/`, a package the install route already discarded on load
@@ -1232,12 +1451,12 @@ export async function uninstallPlugin(
     // NEVER seen is a real error: a typo, or a dev-tree plugin whose source
     // directory the operator owns and must delete themselves.
     const shown = lastViews.find((v) => v.id === id);
-    if (shown && shown.source !== 'dev') return { removed, providersRemoved };
+    if (shown && shown.source !== 'dev') return { removed, providersRemoved, kept };
     throw new Error(
       `no installed package for '${id}' — unknown id, or a dev-tree plugin (delete its directory to remove it)`
     );
   }
-  return { removed, providersRemoved };
+  return { removed, providersRemoved, kept };
 }
 
 /** Hot-plug preset bookkeeping: installing/reloading a plugin REGISTERS every
@@ -1542,15 +1761,22 @@ export async function syncPluginPresets(): Promise<string[]> {
           );
           continue;
         }
-        if (entry.written?.[preset.providerId] !== undefined) {
-          mine.add(preset.providerId);
-          written[preset.providerId] = entry.written[preset.providerId];
-          continue;
-        }
+        // Meaningful content is ALWAYS operator-owned, snapshot or not: a
+        // def we once wrote that has since been edited (own baseURL/models)
+        // must never be clobbered. The snapshot rides along so uninstall can
+        // still tell a pristine def apart from the edit.
         if (isMeaningfulDef(raw)) {
           mine.add(preset.providerId);
+          if (entry.written?.[preset.providerId] !== undefined) {
+            written[preset.providerId] = entry.written[preset.providerId];
+          }
           continue;
         }
+        // A bare stub is machine residue even when a STALE snapshot exists:
+        // the boot credential-bind sweep can overwrite a def we wrote with
+        // `{"protocols":["openai-chat"]}`, and consulting the ledger first
+        // would skip it forever (the provider then answers "not on a plugin
+        // wire with a web-login capability"). Fall through and take it over.
       }
       const result = upsertProviderDef({
         id: preset.providerId,
@@ -1694,10 +1920,15 @@ export async function pluginPresetCatalogEntries(lang?: string): Promise<
 > {
   const { getCredentialStore } = await import('../opencode/credentials/index.js');
   const { readProviderDefsFile } = await import('../opencode/provider-defs.js');
-  const store = await getCredentialStore();
+  // ITERATE FIRST, await after. A registry rebuild swaps `registry` at a commit
+  // point, so awaiting between the loop and the reads let a request render rows
+  // from the OLD registry against the NEW credential store — a card that says
+  // "connected" for a package that was just uninstalled, or vice versa.
+  const views = [...registry.values()];
   const defs = readProviderDefsFile()?.providers ?? {};
+  const store = await getCredentialStore();
   const out: { id: string; name: string; defaultName: string; logo?: string; protocols?: string[]; baseURL?: string; custom: boolean; connected: boolean; webLogin?: boolean; webLoginSubmit?: boolean; authTypes?: PluginAuthType[]; sources: ['service']; keyHint?: string }[] = [];
-  for (const { plugin, view } of registry.values()) {
+  for (const { plugin, view } of views) {
     const logoUrl = view.logo ? `/api/admin/plugins/${view.id}/logo` : undefined;
     for (const preset of view.presets ?? []) {
       const key = lang ? (LANG_TO_BCP47[lang] ?? (lang.includes('-') ? lang : undefined)) : undefined;
@@ -1717,10 +1948,11 @@ export async function pluginPresetCatalogEntries(lang?: string): Promise<
         protocols: [currentProtocol(preset.protocol || preset.npm!)],
         baseURL: preset.baseUrl,
         custom: true,
-        // A plugin that owns login is connected when its def exists. A stored
-        // key is not an account for it, and a missing key must not keep the
-        // card on the connect form.
-        connected: pluginDeclinesCredentials(plugin)
+        // A plugin that can run on its own login is connected when its def exists:
+        // for it a stored key is optional, and demanding one would keep the card on
+        // the connect form while the machine login is already serving traffic. A
+        // plugin that needs a credential is connected only when it holds one.
+        connected: pluginRunsCredentialless(plugin)
           ? Boolean(defs[preset.providerId])
           : Boolean(store.resolveKey(preset.providerId)?.key),
         // Console connect card offers the web-authorization button when the
@@ -1818,6 +2050,26 @@ export async function applyPluginConfig(
   const manifest = manifestsById.get(id);
   if (!manifest) throw new Error('unknown or unloaded plugin');
   if (!manifest.configSchema?.length) throw new Error('plugin declares no configurable fields');
+  // A gateway that must go through the outbound proxy, while none is
+  // configured, is a contradictory config: the leg would be REFUSED at dial
+  // time (502), so SETTING it is rejected here with the same sentence instead
+  // of letting the operator discover it from a broken host. Refused BEFORE any
+  // write, so a rejected save changes nothing.
+  //
+  // Only a TRANSITION is refused. A config already on disk (a hand edit, an
+  // older install, a proxy that was on when it was saved) must stay editable —
+  // otherwise this guard would block every unrelated field on that plugin until
+  // the operator turned the outbound proxy back on.
+  const nextEgress = operatorEgressChoice(values);
+  if (nextEgress === 'proxy' && !isEgressProxyEnabled()) {
+    const storedEgress = operatorEgressChoice(readStoredConfig(id) as Record<string, unknown>);
+    if (storedEgress !== 'proxy') {
+      throw new Error(
+        'this plugin is set to route through the outbound proxy, but no outbound proxy is configured — ' +
+          'enable `proxy.enabled` on the Proxy page first, or pick "direct" / "follow" for this plugin'
+      );
+    }
+  }
   const result = writePluginConfig(id, manifest.configSchema, values);
   // The leg switch is the one config value CORE consumes rather than forwards:
   // replacing the registry tier makes the operator's pick authoritative from the

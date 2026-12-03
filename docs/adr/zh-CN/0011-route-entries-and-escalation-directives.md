@@ -50,7 +50,8 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 行在加载时折叠为 `l2_confident`（它们现在就是普通的习得行，不留死掉的来源标签）。
 
 **指令永不写回。** 手动覆盖是决策，不是统计经验——把它固化进表里，等于把一个用户一次性的成本
-决定变成所有人的路由。
+决定变成所有人的路由。这条在 `l2_confident` 写入门上强制执行：指令**改变了**某一轴的轮次整条
+跳过写入（空操作指令什么都没改变，其观测仍可学习）。
 
 ### 3. 级联位置——决策层之前查表
 
@@ -69,7 +70,7 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 | `@ocr-effort-up` | 当轮 effort + 1 |
 | `@ocr-effort-down` | 当轮 effort − 1 |
 | `@ocr-tier-lite` / `plus` / `pro` / `ultra` | 当轮 tier **钉到**该档 |
-| `@ocr-effort-none` … `@ocr-effort-max`（6 档） | 当轮思考档**钉到**该档 |
+| `@ocr-effort-none` … `@ocr-effort-max`（7 档） | 当轮思考档**钉到**该档 |
 | `@ocr-continue` | 不作用任何轴——续写上一条回复 |
 
 步进形式是相对「当轮本来会服务什么」；钉住形式直接命名目的地——而这正是会话天花板所必需的：
@@ -80,8 +81,10 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 钉住是手动覆盖，因此可以低于自动判定——这是显式降档，只允许用户指令触发（第 6 节），台账记
 `direction: 'down'`，控制台据此显示到底是谁的判断落地。同轴上钉住与步进并存时，**最后一个钉住
 胜出**，被压过的步进记为 `ignoredSteps` / `ignoredCause: 'pin_wins'`，绝不静默丢弃。被钉住的
-effort 与客户端显式 `reasoning_effort` 一样受能力钳制（degraded-or-equal，记 `clamped`），
-因为钉住是绝对请求，不是方向。
+effort 按原样写成当轮的绝对**所求**；由所服务模型把它经自己的 `effortMap` 翻译、再按能力钳制，
+与客户端显式 `reasoning_effort` 完全一致（degraded-or-equal）——指令应用时并不知道最终服务的
+能力表，因此能力真相属于路由期，以 `reasoningDegraded` / `X-OCR-Thinking-Degraded` 呈现，而非
+选型前的猜测。
 
 `@ocr-continue` 在两个轴之外：内容级 token，不产生任何 tier/effort 效果——它的全部语义就是
 抹除加纯指令丢弃（见下）。单独出现在最后一条 user 消息时，当轮按不变的档位续写上一条回复；
@@ -120,11 +123,12 @@ assistant 文本、system 提示同样被抹除但**永不生效**——否则�
   会话（当轮即信号作用域）。带 tier 指令的轮次刻意不跟随会话 pin，否则对任何已建立的会话，指令
   都会退化为空操作。
 - **effort** 基线 = 该时点实际在用的有效所求——客户端自己的值，否则经验表命中 / L2 判定注入，
-  否则所服务模型的 `defaultEffort`。因此步进是相对于「这一轮本来会服务什么」（与 tier 轴从棘轮后
-  的决策出发同构）；结果按能力「降级或相等」钳制，与其余 effort 机制同一套规则。写入时机在模型
-  匹配之前，以便按 effort 选模型时能感知；来源记为 `effortSource: 'directive'`。
+  否则所服务模型的 `defaultEffort`。步进是相对于「这一轮本来会服务什么」（与 tier 轴从棘轮后
+  的决策出发同构），并按选型前模型声明的阶梯做区间钳制（上步把阶梯视作区间，下步降级或相等）。
+  钉住则是原样所求：由所服务模型先经 `effortMap` 翻译、再按能力钳制，与客户端字段一致。两种结果
+  都写入在模型匹配之前，以便按 effort 选模型时能感知；来源记为 `effortSource: 'directive'`。
 - 钳制范围：tier ∈ [lite, ultra]，effort ∈ [none, max]。被截断的步进在台账中标记 `clamped: true`。
-  钉住不会越界（词表本身就是边界），但 effort 轴上仍可能被模型能力钳制。
+  钉住不会越界（词表本身就是边界）；其能力处理属于服务平面，以 `reasoningDegraded` 呈现。
 - 同轴「钉住 vs 步进」：钉住胜出，被压过的步进计数（`ignoredSteps`），两种形式可共存于一条消息。
 - 优先级（高 → 低）：客户端显式 `model` / `force_tier` / combo → `@ocr-*` 指令 → L2 动态（tier，
   以及高于下界的 effort）→ 经验表 → L0 规则 → plus 基线。显式客户端选择优先于指令

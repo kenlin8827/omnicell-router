@@ -5,7 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 /**
  * Outbound egress of one request/turn (ADR-0018) as a single glyph.
  *
- * The old row spelling printed the redacted endpoint inline — `经
+ * The old row spelling printed the redacted endpoint inline — `via
  * http://127.0.0.1:7890` — which spends ~24 characters of a dense row on a
  * yes/no question. So the row carries ONE icon and the endpoint moves to the
  * hover tip: still on screen (an operator scanning a list must see which way a
@@ -15,9 +15,10 @@ import { useI18n } from '../i18n/I18nContext';
  *   DIRECT  → MoveRight, a straight line out of the machine. Kept quiet on
  *             purpose: it is the default path, and a loud glyph would make
  *             every ordinary row shout.
- *   unknown → em dash. A legacy row, or a transport that never reports its
- *             dial base (plugin executors). NEVER rendered as direct — absence
- *             of a report is not evidence of a path (see api.ts `egress`).
+ *   unknown → em dash. A legacy row, or a transport that reports no leg at all
+ *             (a plugin that owns its socket, e.g. a spawned vendor daemon).
+ *             NEVER rendered as direct — absence of a report is not evidence of
+ *             a path (see api.ts `egress`).
  *
  * Tips ride `[data-tip]` (singleton TooltipProvider), so they are themed,
  * open fast, and survive card overflow like every other hover hint here.
