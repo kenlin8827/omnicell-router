@@ -140,10 +140,11 @@ export interface ClientHookStatus {
 }
 
 /**
- * One product instance inside a FAMILY adapter — one installed JetBrains IDE,
- * say. Status is per instance because each product owns its own config root
- * and truststore, so "hooked" is never a family-wide verdict: IDEA can be
- * taken over while GoLand is untouched on the same machine.
+ * One product instance inside a FAMILY adapter — one installed JetBrains IDE
+ * or one Qoder edition, say. Status is per instance because each product owns
+ * its own install and config surface, so "hooked" is never a family-wide
+ * verdict: IDEA can be taken over while GoLand is untouched on the same
+ * machine, and the Qoder CN launcher can exist beside the international one.
  */
 export interface ClientProductStatus {
   /** Stable product key (`intellij-idea`, `goland`) — the console's row key and the `--product`/`product` action target. */

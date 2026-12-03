@@ -883,7 +883,8 @@ export const ClientsPage: React.FC = () => {
   }, [agents]);
 
   /**
-   * `product` narrows a family card's action to ONE product (JetBrains IDEs).
+   * `product` narrows a family card's action to ONE product (JetBrains IDEs,
+   * Qoder editions).
    * `acknowledgeRunning` carries the operator's consent for acting on a client
    * that is running right now: the backend refuses with `ide_running` first, the
    * dialog below asks, and only the SECOND call carries the flag.
@@ -2454,15 +2455,16 @@ export const ClientsPage: React.FC = () => {
                         only its members carry. */}
                     {renderGatewayCatalog(c)}
 
-                    {/* Family products: a HORIZONTAL tab strip replaces the old
-                        vertical stack of nested panels. Each IDE is still taken
-                        over (and restored) on its own config root, JBR truststore
-                        and ACP directory, so its files, trust state and action
-                        stay together. Only the selected IDE's detail body mounts
-                        — one clear focus instead of a tall wall of open panels.
-                        Status deliberately lives in the detail, not as a dot on
-                        the tab: an unlabelled 7px dot needs a hover to decode and
-                        reads as noise, while the detail states it in plain text. */}
+                    {/* Family products: a HORIZONTAL tab strip, one tab per
+                        detected product. Each product keeps its own install,
+                        artifacts, trust state and action together — an IDE's
+                        config root with its JBR truststore, a Qoder edition's
+                        launcher pair with its own data home. Only the selected
+                        product's detail body mounts — one clear focus instead
+                        of a tall wall of open panels. Status deliberately lives
+                        in the detail, not as a dot on the tab: an unlabelled
+                        7px dot needs a hover to decode and reads as noise,
+                        while the detail states it in plain text. */}
                     {!!c.products?.length && (() => {
                       const chosenId = activeProduct[c.name];
                       const selected = c.products.find(p => p.id === chosenId) ?? c.products[0];
@@ -2518,17 +2520,20 @@ export const ClientsPage: React.FC = () => {
                                       </span>
                                     )}
                                     <span style={{ flex: 1 }} />
+                                    {/* Vocabulary follows the CARD's hookKind, same as the
+                                        collapsed badge: a launcher product reports launcher
+                                        state ("ready"), never takeover state. */}
                                     {p.hooked ? (
-                                      <span className="badge badge-success">{t('overview.hooked')}</span>
+                                      <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
                                     ) : (
-                                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>{t('overview.notHooked')}</span>
+                                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>{t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}</span>
                                     )}
                                   </div>
                                   <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-                                    {t('clients.configPath')}
+                                    {t(c.hookKind === 'launcher' ? 'clients.launcherPaths' : 'clients.configPath')}
                                     {/* The artifacts list already starts with the
-                                        settings file; the raw path is the fallback
-                                        for a product the IDE never ran. */}
+                                        settings file / primary launcher; the raw path is
+                                        the fallback for a product nothing ran yet. */}
                                     {p.artifacts.length ? p.artifacts.map(renderArtifact) : (
                                       <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: '3px' }}>
                                         {p.configPath}
@@ -2542,12 +2547,12 @@ export const ClientsPage: React.FC = () => {
                                     </span>
                                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                       {p.caTrusted === true ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color={p.caTrusted === false && p.hooked ? 'var(--accent-rose)' : 'var(--text-dim)'} />}
-                                      {/* Trust is per IDE install (JBR reads its own cacerts,
-                                          not the OS store), so an UNHOOKED IDE legitimately
-                                          lacks the alias — setup imports it. A hooked IDE's
-                                          absence is fixed by re-running setup for THAT
-                                          product (idempotent); the proxy/ingress wizard's
-                                          OS-store instructions would never reach JBR. */}
+                                      {/* Trust is per product install (a JetBrains IDE
+                                          reads its own JBR cacerts, Qoder its Electron/Node
+                                          stack), so an UNHOOKED product legitimately
+                                          lacks the material — setup checks/imports it. A
+                                          hooked product's absence is fixed by re-running
+                                          setup for THAT product (idempotent). */}
                                       {!p.hooked && p.caTrusted !== true ? (
                                         pluginClientText(clientTextOf(c)?.family?.ca, lang) && pluginClientText(clientTextOf(c)?.family?.ca_not_hooked, lang) ? (
                                           <span>{pluginClientText(clientTextOf(c)?.family?.ca, lang)} {pluginClientText(clientTextOf(c)?.family?.ca_not_hooked, lang)}</span>
@@ -2582,15 +2587,21 @@ export const ClientsPage: React.FC = () => {
                                         )
                                       )}
                                     </span>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                      {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
-                                      <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
-                                    </span>
+                                    {/* Launcher products never provision an ACP agent, so
+                                        an "agent: none" row would be noise there. */}
+                                    {(c.hookKind !== 'launcher' || p.agent) && (
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                        {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                                        <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
+                                      </span>
+                                    )}
                                   </div>
                                   {/* Backup is reversible state, not a metric: only its
                                       ABSENCE under a live takeover is actionable — teardown
-                                      could no longer restore the operator's own file. */}
-                                  {p.hooked && !p.backupExists && (
+                                      could no longer restore the operator's own file.
+                                      Config-rewrite hooks only; launcher hooks never write
+                                      a backup, so the row would be a false alarm there. */}
+                                  {c.hookKind === 'config' && p.hooked && !p.backupExists && (
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                                       <AlertTriangle size={12} style={{ flexShrink: 0 }} />
                                       <span>{t('clients.backupMissingWarn')}</span>
@@ -2604,7 +2615,9 @@ export const ClientsPage: React.FC = () => {
                                       disabled={loading}
                                     >
                                       {p.hooked ? <Undo2 size={12} /> : <ArrowUpRight size={12} />}
-                                      <span>{p.hooked ? t('clients.teardownBtn') : t('clients.setupBtn')}</span>
+                                      <span>{t(p.hooked
+                                        ? (c.hookKind === 'launcher' ? 'clients.launcherTeardownBtn' : 'clients.teardownBtn')
+                                        : (c.hookKind === 'launcher' ? 'clients.launcherSetupBtn' : 'clients.setupBtn'))}</span>
                                     </button>
                                     {/* Same re-hook as the plain hooked card, scoped to
                                         this product: re-run its setup with the CURRENTLY
@@ -2613,16 +2626,17 @@ export const ClientsPage: React.FC = () => {
                                     {p.hooked && (() => {
                                       const gatewayPlugin = c.catalogPlugin ? gatewayPlugins[c.catalogPlugin] : undefined;
                                       const pluginBlocked = !!c.catalogPlugin && gatewayPlugin !== undefined && !gatewayPlugin.loaded;
+                                      const rehookLabel = t(c.hookKind === 'launcher' ? 'clients.launcherRehookBtn' : 'clients.rehookBtn');
                                       return (
                                         <button
                                           className="btn btn-sm"
                                           disabled={loading || pluginBlocked}
                                           title={pluginBlocked ? t('clients.gatewayPluginRequired', { client: c.displayName }) : t('clients.rehookTitle')}
-                                          aria-label={t('clients.rehookBtn')}
+                                          aria-label={rehookLabel}
                                           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'setup', p.id, { resync: true }); }}
                                         >
                                           <RefreshCw size={12} />
-                                          <span>{t('clients.rehookBtn')}</span>
+                                          <span>{rehookLabel}</span>
                                         </button>
                                       );
                                     })()}
@@ -2635,16 +2649,18 @@ export const ClientsPage: React.FC = () => {
                       );
                       return panels;
                     })()}
-                    {c.hookKind === 'launcher' ? (
+                    {c.products?.length ? null : c.hookKind === 'launcher' ? (
                       // Launcher hooks own scripts, not a config file: every
                       // launcher setup writes is listed with its own existence
                       // mark (the CLI launcher only exists while the vendor CLI
-                      // is installed).
+                      // is installed). A family card omits this list — every
+                      // product panel already enumerates its own scripts, so
+                      // the card-level copy would repeat each path once more.
                       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
                         {t('clients.launcherPaths')}
                         {[{ path: c.configPath, exists: c.exists }, ...(c.artifacts ?? [])].map(renderArtifact)}
                       </div>
-                    ) : c.products?.length ? null : (
+                    ) : (
                       <>
                         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
                           {t('clients.configPath')}
