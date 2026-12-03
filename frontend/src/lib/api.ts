@@ -7413,8 +7413,9 @@ export const opencodeApi = {
   },
 
   /** Add ONE source. `target` is `owner`, `owner/repo` or `owner/pattern*`;
+   *  `label` is REQUIRED — it names the source on every card its scan produces;
    *  `token` is OPTIONAL — an empty one scans public repositories only. */
-  async addPluginMarketSource(input: { target: string; token?: string; label?: string }): Promise<PluginMarketSources> {
+  async addPluginMarketSource(input: { target: string; label: string; token?: string }): Promise<PluginMarketSources> {
     return ocJson(
       await fetch('/api/admin/plugins/market/sources', {
         method: 'POST',
@@ -7425,14 +7426,15 @@ export const opencodeApi = {
   },
 
   /** Edit ONE source in place. `target` is the row's identity (not editable);
-   *  `label`/`token` take `undefined` = keep, `null` = clear, a string = replace.
-   *  The token VALUE never reaches the console, so a form can only ever say
+   *  `label` is REQUIRED (blank or equal to the scope is refused); `token`
+   *  takes `undefined` = keep, `null` = clear, a string = replace. The token
+   *  VALUE never reaches the console, so a form can only ever say
    *  keep/replace/clear — never "this is the current one". */
   async updatePluginMarketSource(input: {
     target: string;
     /** Rename the row's SCOPE. Omitted = keep the current scope. */
     nextTarget?: string;
-    label?: string | null;
+    label: string;
     token?: string | null;
   }): Promise<PluginMarketSources> {
     return ocJson(

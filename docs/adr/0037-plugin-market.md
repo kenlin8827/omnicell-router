@@ -126,6 +126,12 @@ GitHub". A row with no previous answer says what failed instead of vanishing.
 The install state (`installed`, `installed.updateAvailable`) is composed from
 the LIVE plugin list on every read, never cached: a plugin installed a minute
 ago must read as installed over a manifest answer that is nine minutes old.
+**Provenance (`origin`, `originLabel`) is composed live for the same reason.** It
+is a property of the ENTRY — rebuilt from `market.json` and `source-index.json`
+on the same read — not of the manifest answer the row was cached with, so a
+cache hit (which never reaches `fetchRow`) still takes the entry's current
+`originLabel`. Without that, renaming a source left its old name on every card
+until the thirty-minute TTL expired.
 
 ### 3b. The console holds the last answer in memory (SWR, and where NOT)
 
@@ -414,6 +420,16 @@ public or private repositories, and which one it is, is the operator's business
 rather than a category the product invents — the label says which of THEIR sources
 found the card, which is the question an operator actually has.
 
+**The label is REQUIRED, not an optional caption.** Every card a scan produces is
+attributed by its source's label (the Console column above), so a source without
+one would leave its cards printing nothing useful. The label is also the only key
+`relabelSourceEntries` can match a display-name change on. So `POST` / `PATCH`
+`/plugins/market/sources` answer `400` for a missing or blank label
+(`requireSourceLabel`), and the console's form validates the same rule before
+sending. `writeMarketSettings` still accepts a row with no label so an install
+whose `market.json` predates the rule keeps its scope (the scan then falls back to
+`target` when printing), but no write verb can produce such a row any more.
+
 The committed registry is ONE input; the other is an index a scan produced:
 
 ```
@@ -557,7 +573,14 @@ The sources drawer is the ONLY editor of `<ocrHome>/plugins/market.json`'s
   back. A new scope is normalized and refused when unusable or when it collides
   with another row (two rows for one scope scan it twice). The entries a renamed
   row claimed are re-labelled (`relabelSourceEntries`), skipped only when the old
-  name was ambiguous — the next Sync re-derives `via` anyway.
+  name was ambiguous — the next Sync re-derives `via` anyway. **A LABEL-only edit
+  re-labels them too** (the label is the display name the cards print, §9), and so
+  does any other change to it. Only the scope and the token decide whether a
+  re-scan is needed — a label edit reuses the existing index.
+- **The label cannot be cleared.** `POST` / `PATCH` refuse a missing or blank
+  label (§9) rather than falling back to `target`, so the "clear this field"
+  spelling the token still has does not exist for the label: a source always has a
+  name, and its cards always say which one.
 - **A save that changes what a scan READS scans once, in the background.**
   Adding a source, renaming its scope, or replacing/clearing its token issues the
   SAME Sync verb (never a second pipeline), so a just-added scope cannot sit
@@ -571,7 +594,8 @@ The sources drawer is the ONLY editor of `<ocrHome>/plugins/market.json`'s
   backend drops that row's outcome from the index (`forgetSourceOutcome`) and
   does NOT re-stamp `builtAt`: painting "this new token works" from a scan
   of the old one is
-  the one reassurance an operator must not get for free. A REMOVE additionally
+  the one reassurance an operator must not get for free. A LABEL-only edit
+  changes neither field, so its verdict is still true and is kept. A REMOVE additionally
   prunes the cards no remaining scope can reach (§9) — the row and the list
   disappear together in the same answer, so the console never renders a card
   whose source is already gone.

@@ -175,6 +175,68 @@ describe('market merges the official registry with a scan', () => {
     expect(snapshot.rows[0]!.origin).toBe('official');
   });
 
+  it('recomposes a cached card`s provenance, so a renamed source shows its NEW name', async () => {
+    // The row is cached for thirty minutes; the SOURCE is not. `originLabel` is a
+    // property of the ENTRY (rebuilt from `source-index.json` on every read), so a
+    // cache hit — which never reaches `fetchRow` — must still take the entry's
+    // current name, exactly like the live install state. Serving the cached label
+    // kept a stale name on every card until the TTL ran out.
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: PRIVATE_REPO, id: 'private-models', ok: true, via: 'Old name' }],
+    });
+    // Both rows answer a manifest, so BOTH are cached: the second read must make
+    // zero upstream calls, which is what proves the new label came from the
+    // ENTRY rather than from a re-fetch.
+    const fetcher = () => marketFetch({ [PUBLIC_REPO]: 'public-models', [PRIVATE_REPO]: 'private-models' });
+    const first = await loadMarket({ refresh: true, fetchImpl: fetcher() } as never);
+    expect(first.rows.find((row) => row.repo === PRIVATE_REPO)?.originLabel).toBe('Old name');
+
+    // Re-index with the NEW name; the ROW cache is still fresh, so no upstream call.
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: PRIVATE_REPO, id: 'private-models', ok: true, via: 'New name' }],
+    });
+    let calls = 0;
+    const second = await loadMarket({
+      fetchImpl: (async () => {
+        calls += 1;
+        return new Response('should not be reached', { status: 500 });
+      }) as unknown as typeof fetch,
+    } as never);
+    expect(calls).toBe(0);
+    expect(second.rows.find((row) => row.repo === PRIVATE_REPO)?.originLabel).toBe('New name');
+  });
+
+  it('drops the provenance of a card that is now OFFICIAL, even when its cached row says source', async () => {
+    // The same repository moving from a scan to the committed registry must read
+    // as `official` with no source label — a cached `source` row must not pin it.
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: PRIVATE_REPO, id: 'private-models', ok: true, via: 'scanner' }],
+    });
+    const first = await loadMarket({ refresh: true, fetchImpl: marketFetch({ [PRIVATE_REPO]: 'private-models' }) } as never);
+    expect(first.rows.find((row) => row.repo === PRIVATE_REPO)?.origin).toBe('source');
+
+    // Now the operator adds that repository to the committed registry. The row
+    // cache is still fresh (no upstream call), but the ENTRY is official.
+    fs.writeFileSync(
+      path.join(pluginsRoot(), 'registry.json'),
+      JSON.stringify({ plugins: [PUBLIC_REPO, PRIVATE_REPO] }),
+      'utf8'
+    );
+    const second = await loadMarket({ fetchImpl: marketFetch({}) as never } as never);
+    const row = second.rows.find((candidate) => candidate.repo === PRIVATE_REPO);
+    expect(row?.origin).toBe('official');
+    expect(row?.originLabel).toBeUndefined();
+  });
+
   it('marks BOTH cards of a same-id collision, naming the peer repository', async () => {
     // Two repositories declare one plugin `id`. The id is the INSTALL identity,
     // so either install would replace the other and rewrite its provenance —

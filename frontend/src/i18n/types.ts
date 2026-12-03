@@ -3891,6 +3891,7 @@ hiddenBadge: string;
     sourceTargetHint: string;
     sourceLabel: string;
     sourceLabelPlaceholder: string;
+    sourceLabelRequired: string;
     sourceAdd: string;
     sourceAdded: string;
     sourceAddFail: string;

@@ -209,6 +209,14 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
       toast.warning(t('pluginMarket.sourceTargetRequired'));
       return;
     }
+    // The label is REQUIRED (ADR-0037 §9): it is the name every card of this
+    // source prints. A blank one is refused by the backend; validate it here so
+    // the operator gets the message without a round trip.
+    const label = form.label.trim();
+    if (!label) {
+      toast.warning(t('pluginMarket.sourceLabelRequired'));
+      return;
+    }
     // The identity a mutation is keyed on, and the busy marker that belongs to
     // it — the dialog, not a row, since this is the only request it can send.
     const key = form.mode === 'add' ? 'add' : form.target;
@@ -222,22 +230,23 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
             target: form.target,
             // Omitted when unchanged, so a label-only save never implies a rename.
             ...(renamed ? { nextTarget: scope.trim() } : {}),
-            // An emptied label box CLEARS the label (`''`), which is what the
-            // operator who deleted the text asked for.
-            label: form.label.trim(),
+            // Required (checked above), so it is always sent.
+            label,
             // `undefined` = keep. The console never received the value, so an
             // untouched box must not be read as "clear".
             ...(form.token.trim() ? { token: form.token } : form.clearToken ? { token: null } : {}),
           })
         : await opencodeApi.addPluginMarketSource({
             target: scope,
+            label,
             ...(form.token.trim() ? { token: form.token } : {}),
-            ...(form.label.trim() ? { label: form.label } : {}),
           });
       setSources(res.sources ?? []);
-      if (wasEdit) {
+      if (wasEdit && (renamed || credentialsChanged)) {
         // The last scan described the OLD token / scope: drop the verdict so
-        // it reads "not scanned yet" instead of a stale success or failure.
+        // it reads "not scanned yet" instead of a stale success or failure. A
+        // LABEL-only save changes neither, so the verdict is still true and
+        // must stay — nothing is re-scanned to replace it.
         const dropped = [form.target, scope.trim()].map((value) => value.toLowerCase());
         setOutcomes((prev) => prev.filter((entry) => !dropped.includes(entry.target.toLowerCase())));
       }
@@ -522,6 +531,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                 if (e.key === 'Enter') void saveForm();
               }}
             />
+            <div style={{ ...HINT, marginTop: 0 }}>{t('pluginMarket.sourceLabelRequired')}</div>
           </div>
 
           <div style={FIELD}>
