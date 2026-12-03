@@ -611,6 +611,7 @@ export const koKR: TranslationDict = {
     saveCheckTitle: '저장 전 점검',
     saveCheckIntro: '다음 경고가 발견되었습니다 (저장은 막히지 않습니다):',
     saveCheckOrphan: '규칙이 등록된 모델과 일치하지 않습니다: {tier} · {pattern} (이름 변경 / 제거되었나요?)',
+    saveCheckWindowBelowRung: '멤버의 컨텍스트 창이 해당 계층의 선언된 창보다 작습니다: {tier} · {model} (실제 {window}, 선언 {rung}; 게이트웨이는 절대 잘라내지 않으므로 긴 요청은 업스트림에서 실패합니다)',
     saveCheckContinue: '그래도 저장',
     saveCheckBack: '편집으로 돌아가기',
     membersCount: '규칙 {n}개',

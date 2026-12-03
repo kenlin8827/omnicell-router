@@ -8,7 +8,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { MEMBER_TIER_ORDER } from '../providers/member-match.js';
 import { normalizeSelectionStrategy } from '../providers/selection.js';
 import { refreshDirectPool } from '../providers/boot-direct.js';
-import { TIER_PURPOSE } from '../providers/virtual-meta.js';
+import { TIER_PURPOSE, VIRTUAL_CONTEXT_WINDOWS, findMemberCatalogRecords } from '../providers/virtual-meta.js';
 import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
 import { pluginPackageZip, pluginProviderOrigins } from '../plugins/host.js';
@@ -2896,9 +2896,15 @@ export function registerConsoleRoutes(
   app.post('/api/admin/tier-pools/preview', handleTierPoolsPreview);
 
   // Check: dry-run validation of a DRAFT tiers config — non-blocking warnings:
-  //   orphan    — a rule matching no registered model (rename / typo / removed)
-  //   deadCombo — a combo:<id> ref contributing nothing (unknown / disabled /
-  //               shadowed / zero registered members)
+  //   orphan         — a rule matching no registered model (rename / typo / removed)
+  //   deadCombo      — a combo:<id> ref contributing nothing (unknown / disabled /
+  //                    shadowed / zero registered members)
+  //   windowBelowRung — a member whose real prompt window is smaller than its
+  //                    tier's DECLARED virtual window (ADR-0041). Membership is
+  //                    rule-driven, so a small model can join a wide rung at any
+  //                    save; the gateway publishes the declared window and never
+  //                    truncates, so the mismatch would surface as an upstream
+  //                    overflow. Advisory only — the operator decides.
   // Cross-tier overlap is NOT warned: membership is a per-tier projection, a
   // model (or combo ref) joining several tiers is legal by contract.
   const handleTiersCheck = async (req: any) => {
@@ -2920,11 +2926,38 @@ export function registerConsoleRoutes(
         if (!modelIds.some((id) => globMatchAny([rule.pattern], id))) orphans.push({ tier, pattern: rule.pattern });
       }
     }
+    // Rule 2 of ADR-0041: compare each member's REAL catalog window against the
+    // rung's declared window. Best effort — an unreadable catalog or an id
+    // without a record is "not stated", never a warning.
+    const belowRung: { tier: string; model: string; window: number; rung: number }[] = [];
+    try {
+      const listCatalog = async () => (await import('../opencode/catalog/repository.js')).catalogRepository.list();
+      const allIds = registry.getAllModels().map((m) => m.id);
+      const { lookup } = await findMemberCatalogRecords(allIds, listCatalog);
+      const seen = new Set<string>();
+      for (const tier of MEMBER_TIER_ORDER) {
+        const rung = VIRTUAL_CONTEXT_WINDOWS[tier];
+        for (const rule of members[tier]) {
+          const matched = rule.exact ? [rule.pattern] : allIds.filter((id) => globMatchAny([rule.pattern], id));
+          for (const id of matched) {
+            const window = lookup(id)?.limit?.context;
+            if (typeof window !== 'number' || window <= 0 || window >= rung) continue;
+            const key = `${tier}:${id}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            belowRung.push({ tier, model: id, window, rung });
+          }
+        }
+      }
+    } catch {
+      /* catalog unavailable — the advisory is best-effort */
+    }
     return {
       status: 'ok',
       warnings: [
         ...orphans.map((o) => ({ kind: 'orphan' as const, tier: o.tier, pattern: o.pattern })),
         ...expanded.dead.map((d) => ({ kind: 'deadCombo' as const, tier: d.tier, pattern: d.ref })),
+        ...belowRung.map((b) => ({ kind: 'windowBelowRung' as const, ...b })),
       ],
     };
   };

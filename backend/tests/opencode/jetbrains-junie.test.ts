@@ -555,6 +555,26 @@ d?.('Junie model profiles', () => {
     }
   });
 
+  it('writes each profile the window its entry declares; the operator override still forces one value', () => {
+    // ADR-0041: the declared rung window travels on the ENTRY (from the
+    // gateway catalog capabilities), so `ultra` is written at 1M instead of
+    // the blanket default. An entry without a window keeps the fallback.
+    const models = [
+      { id: 'auto', maxContextLength: 128000 },
+      { id: 'lite' },
+      { id: 'pro', maxContextLength: 400000 },
+      { id: 'ultra', maxContextLength: 1000000 },
+    ];
+    const profiles = buildJunieProfiles('http://127.0.0.1:4700', 'sk-ocr-test', models, 'chat');
+    assert.deepEqual(
+      profiles.map((p) => p.body.maxContextLength),
+      [128000, 128000, 400000, 1000000],
+    );
+    // `junieMaxContextLength` is an operator override, not a per-entry cap.
+    const forced = buildJunieProfiles('http://127.0.0.1:4700', 'sk-ocr-test', models, 'chat', undefined, 200000);
+    for (const profile of forced) assert.equal(profile.body.maxContextLength, 200000);
+  });
+
   it('honors a primary-model default naming a listed concrete id', () => {
     // `juniePrimaryModel` is the primaryModel's standing choice: any model the
     // picker exposes works, not just the tier aliases — the profile slug chain

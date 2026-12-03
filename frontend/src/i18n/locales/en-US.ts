@@ -609,6 +609,7 @@ export const enUS: TranslationDict = {
     saveCheckTitle: 'Pre-save check',
     saveCheckIntro: 'The following warnings were found (saving is not blocked):',
     saveCheckOrphan: 'Rule matches no registered model: {tier} · {pattern} (renamed / removed?)',
+    saveCheckWindowBelowRung: 'Member context window is below its tier\'s declared window: {tier} · {model} (real {window}, declared {rung}; the gateway never truncates — long prompts fail upstream)',
     saveCheckContinue: 'Save anyway',
     saveCheckBack: 'Back to edit',
     membersCount: '{n} rule(s)',

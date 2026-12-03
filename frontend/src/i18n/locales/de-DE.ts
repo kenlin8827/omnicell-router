@@ -611,6 +611,7 @@ export const deDE: TranslationDict = {
     saveCheckTitle: 'Check vor dem Speichern',
     saveCheckIntro: 'Die folgenden Warnungen wurden gefunden (Speichern wird nicht blockiert):',
     saveCheckOrphan: 'Regel trifft kein registriertes Modell: {tier} · {pattern} (umbenannt / entfernt?)',
+    saveCheckWindowBelowRung: 'Das Kontextfenster des Mitglieds ist kleiner als das deklarierte Fenster seiner Stufe: {tier} · {model} (real {window}, deklariert {rung}; das Gateway kürzt nie — lange Anfragen scheitern upstream)',
     saveCheckContinue: 'Trotzdem speichern',
     saveCheckBack: 'Zurück zum Bearbeiten',
     membersCount: '{n} Regel(n)',

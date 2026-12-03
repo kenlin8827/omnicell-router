@@ -1003,6 +1003,20 @@ export interface ClientAdapterHost {
     match?: { provider?: string; model?: string },
     egress?: PluginEgressMode
   ): Promise<Response>;
+
+  /**
+   * The gateway catalog with per-id capabilities — the same snapshot the
+   * gateway half of a multi-part package sees (`ClientGatewayHost.catalog()`).
+   *
+   * A client-adapter hook that materializes model files into a vendor client
+   * (the jetbrains Junie profiles) needs the declared window per gateway id:
+   * the vendor stores ONE `maxContextLength`, and a blanket default truncates
+   * a 1M-context rung. OPTIONAL like `fetch?`: absent (an older gateway, or a
+   * package whose runtime host is adapter-only) means fall back to the
+   * package default, never a crash. Additive — `PLUGIN_ENGINE_VERSION` does not
+   * move.
+   */
+  catalog?(): GatewayCatalog;
 }
 
 /** Text or locale map — the same shape `description` / `warningLabels` use;

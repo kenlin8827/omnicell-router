@@ -599,6 +599,7 @@ export const zhCN: TranslationDict = {
     saveCheckTitle: '保存前检查',
     saveCheckIntro: '发现以下提示（不阻止保存）：',
     saveCheckOrphan: '规则未匹配任何已注册模型：{tier} · {pattern}（可能已改名 / 下架）',
+    saveCheckWindowBelowRung: '成员的上下文窗口小于该梯队声明的窗口：{tier} · {model}（实际 {window}，声明 {rung}；网关不会截断，超长提示会由上游报错）',
     saveCheckContinue: '仍然保存',
     saveCheckBack: '返回修改',
     membersCount: '共 {n} 条',

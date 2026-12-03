@@ -609,6 +609,7 @@ export const esES: TranslationDict = {
     saveCheckTitle: 'Comprobación previa al guardado',
     saveCheckIntro: 'Se encontraron las siguientes advertencias (el guardado no se bloquea):',
     saveCheckOrphan: 'La regla no coincide con ningún modelo registrado: {tier} · {pattern} (¿renombrado / eliminado?)',
+    saveCheckWindowBelowRung: 'La ventana de contexto del miembro es menor que la ventana declarada de su nivel: {tier} · {model} (real {window}, declarada {rung}; la pasarela nunca trunca — las peticiones largas fallan en el origen)',
     saveCheckContinue: 'Guardar igualmente',
     saveCheckBack: 'Volver a editar',
     membersCount: '{n} regla(s)',

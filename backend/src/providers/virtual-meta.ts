@@ -10,8 +10,11 @@ import { EFFORT_LADDER, type ModelPricing, type TierLevel } from '../types/route
  * and the `/v1/models` `metadata` block. A virtual ref has no single physical
  * truth, but its member set bounds what every request can safely assume, so
  * the envelope claims LIMITS, never effort truth:
- *  - compaction limits: MIN across members (any member overflowing breaks
- *    the request — the safe answer for a failover chain);
+ *  - compaction limits: for TIER aliases (`lite`/`plus`/`pro`/`ultra`) and
+ *    `auto` the context window is the DECLARED rung window
+ *    (`VIRTUAL_CONTEXT_WINDOWS`, ADR-0041) — a property of the rung, not a
+ *    min over whatever members currently populate it; combos keep the safe
+ *    MIN across members (any member overflowing breaks the request);
  *  - image input: claimed only when EVERY member declares it (a
  *    vision-incapable failover member would 400 the attachment);
  *  - pricing: the chain-order LEADER (first member of the first tier in
@@ -104,6 +107,40 @@ export function virtualModelsDevBlock(env: VirtualEnvelope): Record<string, unkn
 export const TIER_LADDER: readonly TierLevel[] = ['lite', 'plus', 'pro', 'ultra'];
 
 /**
+ * Declared prompt windows for the virtual rows (ADR-0041).
+ *
+ * A tier's window is a property of the RUNG, not a min over whatever members
+ * currently populate it: membership is rule-driven and drifts with every
+ * config save, and a safe-min envelope made the advertised window change under
+ * clients that had already cached it (one small member collapsed every row to
+ * its window). The declared value is the CONTRACT every surface publishes —
+ * `/v1/models` `metadata.limit.context`, `/v1/catalog.json`, the plugin
+ * catalog capabilities and the Junie profile `maxContextLength`.
+ *
+ * A member whose real window is SMALLER than its rung's declared window is an
+ * operator configuration error (the console flags it on save); the gateway
+ * never silently truncates or rewrites the declaration, and an upstream
+ * overflow is relayed as the failure it is.
+ */
+export const VIRTUAL_CONTEXT_WINDOWS: Record<TierLevel, number> = {
+  lite: 128_000,
+  plus: 200_000,
+  pro: 400_000,
+  ultra: 1_000_000,
+};
+
+/** `auto` may land on any rung, so its declared window is the smallest one. */
+export const AUTO_CONTEXT_WINDOW: number = Math.min(
+  ...TIER_LADDER.map((tier) => VIRTUAL_CONTEXT_WINDOWS[tier])
+);
+
+/** Declared window for a tier alias or `auto`; undefined for any other id. */
+export function virtualContextWindow(alias: string): number | undefined {
+  if (alias === 'auto') return AUTO_CONTEXT_WINDOW;
+  return (VIRTUAL_CONTEXT_WINDOWS as Record<string, number | undefined>)[alias];
+}
+
+/**
  * What each tier is FOR — a FUNCTION label, deliberately not a price or
  * capability ranking. The distinction matters: an ordering ("lite < plus <
  * pro < ultra, cheapest → broadest") makes every console decision land on the
@@ -145,12 +182,15 @@ export function pricingFromCost(cost: CatalogCost | undefined): ModelPricing | u
   };
 }
 
-/** Common math: safe-min limits, intersection image, leader pricing/name. */
+/** Common math: safe-min limits, intersection image, leader pricing/name.
+ *  `declaredContextWindow` overrides the safe-min context for refs whose
+ *  window is a declaration (tier aliases / `auto`, ADR-0041). */
 function envelopeOf(
   memberCats: CatalogModel[],
   leaderCat: CatalogModel | undefined,
   leaderPricing: ModelRegistration['pricing'] | undefined,
-  fallbackCount: number
+  fallbackCount: number,
+  declaredContextWindow?: number
 ): VirtualEnvelope {
   const contexts = memberCats.map((c) => c.limit?.context).filter((n): n is number => typeof n === 'number' && n > 0);
   const outputs = memberCats.map((c) => c.limit?.output).filter((n): n is number => typeof n === 'number' && n > 0);
@@ -164,7 +204,11 @@ function envelopeOf(
   const pricing = leaderPricing ?? pricingFromCost(leaderCat?.cost);
   return {
     memberCount: fallbackCount,
-    ...(contexts.length > 0 ? { contextWindow: Math.min(...contexts) } : {}),
+    ...(declaredContextWindow
+      ? { contextWindow: declaredContextWindow }
+      : contexts.length > 0
+        ? { contextWindow: Math.min(...contexts) }
+        : {}),
     ...(outputs.length > 0 ? { maxTokens: Math.min(...outputs) } : {}),
     ...(allImage ? { imageInput: true } : {}),
     ...(all((c) => c.tool_call) ? { toolCall: true } : {}),
@@ -249,12 +293,20 @@ export async function tierAliasEnvelope(
     memberIds.push(...pool.map((m) => m.id));
     if (alias !== 'auto') break;
   }
-  if (memberIds.length === 0) return { memberCount: 0 };
+  // A rung with no resolvable members is still ADVERTISED as a row by every
+  // surface (`/v1/models` lists it unconditionally), so its declared window
+  // must not vanish with the membership: the window is a property of the rung
+  // (ADR-0041), and a client caching an empty rung would otherwise see the
+  // contract change the moment a member joins.
+  const declared = virtualContextWindow(alias);
+  if (memberIds.length === 0) {
+    return { memberCount: 0, ...(declared ? { contextWindow: declared } : {}) };
+  }
   // A model may join several tiers (ADR-0003 §2) — dedupe so memberCount and
   // the catalog lookup see each member once.
   const uniqueMemberIds = [...new Set(memberIds)];
   const { records, lookup } = await findMemberCatalogRecords(uniqueMemberIds, listCatalog);
-  return envelopeOf(records, lookup(uniqueMemberIds[0]), leaderPricing, uniqueMemberIds.length);
+  return envelopeOf(records, lookup(uniqueMemberIds[0]), leaderPricing, uniqueMemberIds.length, declared);
 }
 
 /**

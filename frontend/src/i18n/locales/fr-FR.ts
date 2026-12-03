@@ -613,6 +613,7 @@ export const frFR: TranslationDict = {
     saveCheckTitle: 'Contrôle avant enregistrement',
     saveCheckIntro: 'Les avertissements suivants ont été trouvés (l’enregistrement n’est pas bloqué) :',
     saveCheckOrphan: 'La règle ne correspond à aucun modèle enregistré : {tier} · {pattern} (renommé / supprimé ?)',
+    saveCheckWindowBelowRung: 'La fenêtre de contexte du membre est inférieure à la fenêtre déclarée de son niveau : {tier} · {model} (réelle {window}, déclarée {rung} ; la passerelle ne tronque jamais — les requêtes longues échouent en amont)',
     saveCheckContinue: 'Enregistrer quand même',
     saveCheckBack: 'Retour à l’édition',
     membersCount: '{n} règle(s)',

@@ -611,6 +611,7 @@ export const ptBR: TranslationDict = {
     saveCheckTitle: 'Verificação pré-salvamento',
     saveCheckIntro: 'Os seguintes avisos foram encontrados (o salvamento não é bloqueado):',
     saveCheckOrphan: 'A regra não casa com nenhum modelo registrado: {tier} · {pattern} (renomeado / removido?)',
+    saveCheckWindowBelowRung: 'A janela de contexto do membro é menor que a janela declarada do seu nível: {tier} · {model} (real {window}, declarada {rung}; o gateway nunca trunca — requisições longas falham no upstream)',
     saveCheckContinue: 'Salvar mesmo assim',
     saveCheckBack: 'Voltar a editar',
     membersCount: '{n} regra(s)',

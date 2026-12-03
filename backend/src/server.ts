@@ -1130,8 +1130,9 @@ export function createServer(
   // members/parent/variant) live under each model's `ocr` key:
   //  - concrete models: verbatim passthrough of the catalog record's
   //    capability fields;
-  //  - virtual refs (auto*/combos): the member envelope — safe-min limits,
-  //    intersection capability flags, leader cost, full effort ladder (the
+  //  - virtual refs (auto*/combos): the member envelope — tier aliases and
+  //    `auto` publish their DECLARED rung window (ADR-0041), combos the safe-min
+  //    limits; intersection capability flags, leader cost, full effort ladder (the
   //    gateway clamps per request and reports truth via X-OCR-Thinking-*).
   app.get('/v1/models', async (req) => {
     const policy = getModelAccessPolicy((req as any).authInfo?.keyConfig);

@@ -611,6 +611,7 @@ export const jaJP: TranslationDict = {
     saveCheckTitle: '保存前チェック',
     saveCheckIntro: '次の警告が見つかりました（保存は妨げられません）:',
     saveCheckOrphan: 'ルールがどの登録モデルにも一致しません: {tier} · {pattern}（改名 / 削除された？）',
+    saveCheckWindowBelowRung: 'メンバーのコンテキストウィンドウが階層の宣言ウィンドウより小さいです: {tier} · {model}（実値 {window}、宣言 {rung}。ゲートウェイは切り詰めないため、長いリクエストは上流で失敗します）',
     saveCheckContinue: 'それでも保存',
     saveCheckBack: '編集に戻る',
     membersCount: '{n} 件のルール',

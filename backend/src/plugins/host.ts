@@ -272,6 +272,9 @@ export async function buildClientAdapterHostSdk(
     // package's leg switch must govern it. Without this a filtered network
     // makes setup fail with no console-visible reason.
     fetch: (url, init, match, egress) => proxiedFetch(url, init, match, egress ?? 'inherit'),
+    // Same snapshot the gateway half sees: an adapter materializing model
+    // files per gateway id needs the declared window per id (ADR-0041).
+    catalog: () => getGatewayChatServices()?.catalog() ?? { virtualModels: [], models: [] },
   };
 }
 

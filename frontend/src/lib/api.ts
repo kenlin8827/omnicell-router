@@ -1640,14 +1640,18 @@ export interface TierMemberRule {
   effortMap?: Record<string, string>;
 }
 
-/** Dry-run save-check warnings overlap across tiers / orphan rules. */
+/** Dry-run save-check warnings: orphan rule / dead combo / window below the rung. */
 export interface TierCheckWarning {
-  kind: 'overlap' | 'orphan';
+  kind: 'overlap' | 'orphan' | 'deadCombo' | 'windowBelowRung';
   tiers?: string[];
   count?: number;
   sampleIds?: string[];
   tier?: string;
   pattern?: string;
+  /** windowBelowRung: the member id whose real window is below its rung. */
+  model?: string;
+  window?: number;
+  rung?: number;
 }
 
 export interface ComboMemberView {

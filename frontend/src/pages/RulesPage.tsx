@@ -183,7 +183,7 @@ export const RulesPage: React.FC = () => {
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const [mapTarget, setMapTarget] = useState<{ tier: Tier; index: number } | null>(null);
   const [saveWarnings, setSaveWarnings] = useState<
-    { kind: string; tier?: string; pattern?: string }[] | null
+    { kind: string; tier?: string; pattern?: string; model?: string; window?: number; rung?: number }[] | null
   >(null);
   // Modal dismissal (Escape / backdrop press+release / ×) is owned by the
   // shared <Dialog> — the page supplies onClose only. Stacked modals block
@@ -2323,7 +2323,14 @@ export const RulesPage: React.FC = () => {
               <li key={i} style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-amber, var(--accent))', lineHeight: 'var(--leading-snug)' }}>
                 {w.kind === 'deadCombo'
                   ? t('tierPolicy.saveCheckDeadCombo', { tier: w.tier ?? '', combo: (w.pattern ?? '').slice('combo:'.length) })
-                  : t('tierPolicy.saveCheckOrphan', { tier: w.tier ?? '', pattern: w.pattern ?? '' })}
+                  : w.kind === 'windowBelowRung'
+                    ? t('tierPolicy.saveCheckWindowBelowRung', {
+                        tier: w.tier ?? '',
+                        model: w.model ?? '',
+                        window: String(w.window ?? ''),
+                        rung: String(w.rung ?? ''),
+                      })
+                    : t('tierPolicy.saveCheckOrphan', { tier: w.tier ?? '', pattern: w.pattern ?? '' })}
               </li>
             ))}
           </ul>

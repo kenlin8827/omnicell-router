@@ -25,7 +25,8 @@ import { EFFORT_LADDER, modelSupportsEfforts } from '../types/router.js';
  * Shape rules (they are what keeps the advertisement honest):
  *  - a concrete id reports what its registration will actually serve;
  *  - a virtual id (`auto` / tier alias / combo) reports the member-set
- *    envelope for LIMITS (min context, intersection vision) and the
+ *    envelope for LIMITS (declared rung window for tier aliases and `auto`
+ *    per ADR-0041, safe-min context for combos, intersection vision) and the
  *    permissive full ladder for EFFORT — the gateway clamps per request and
  *    reports the served level on `X-OCR-Thinking-*`, the same contract
  *    `/v1/models` already publishes for virtual refs (see virtual-meta.ts);

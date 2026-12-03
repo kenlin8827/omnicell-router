@@ -583,6 +583,7 @@ export interface TranslationDict {
     comboBadge: string;
     comboMemberCount: string;
     saveCheckDeadCombo: string;
+    saveCheckWindowBelowRung: string;
   };
   op: {
     title: string;

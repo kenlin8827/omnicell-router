@@ -126,12 +126,13 @@ describe('gateway catalog capabilities', () => {
     expect(caps?.['p/o']?.defaultEffort).toBeUndefined();
   });
 
-  it('a virtual ref reports the member envelope and the permissive ladder', async () => {
+  it('a virtual ref reports the declared rung window and the permissive ladder (ADR-0041)', async () => {
     const reg = registry([model({ id: 'p/m', tier: 'pro' })]);
     const proj = new GatewayCatalogProjection(reg, listCatalog);
     await settle(proj);
     const caps = proj.get().capabilities;
-    expect(caps?.pro).toMatchObject({ contextWindow: 1_000_000, vision: true, thinking: true });
+    // Declared window, NOT the 1M site of the single member.
+    expect(caps?.pro).toMatchObject({ contextWindow: 400_000, vision: true, thinking: true });
     expect(caps?.pro?.supportedEfforts).toContain('max');
     // An empty tier is absent — no invented envelope.
     expect(caps?.lite).toBeUndefined();
