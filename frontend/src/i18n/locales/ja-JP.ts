@@ -788,6 +788,7 @@ export const jaJP: TranslationDict = {
     providerDisabledBadge: 'プロバイダー無効',
     providerDisabledToast: '{id} を無効化しました — モデルはルーティング対象外です',
     providerEnabledToast: '{id} を有効化しました — モデルはルーティングに戻りました',
+    providerAutoEnabled: '{id} は無効でした — 新しい認証情報により再有効化されました。モデルはルーティングに戻りました',
     pmNotInCatalog: 'models.dev / OpenRouter カタログにこのプロバイダーのモデルがありません — baseURL / キーを確認して再試行するか、手動で追加してください',
     pmTitle: 'モデルメンテナンス',
     pmEmpty: 'モデルがまだありません — 手動で追加するかカタログから取得してください',

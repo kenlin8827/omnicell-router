@@ -790,6 +790,7 @@ export const frFR: TranslationDict = {
     providerDisabledBadge: 'Fournisseur désactivé',
     providerDisabledToast: '{id} désactivé — ses modèles sont hors routage',
     providerEnabledToast: '{id} activé — ses modèles sont de nouveau routés',
+    providerAutoEnabled: '{id} était désactivé — la nouvelle clé l’a réactivé ; ses modèles sont de nouveau routés',
     pmNotInCatalog: 'Aucun modèle de ce fournisseur dans le catalogue models.dev / OpenRouter — vérifiez baseURL/clé et réessayez, ou ajoutez manuellement',
     pmTitle: 'Maintenance des modèles',
     pmEmpty: 'Aucun modèle pour l’instant — ajoutez manuellement ou tirez du catalogue',

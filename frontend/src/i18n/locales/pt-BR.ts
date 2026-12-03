@@ -788,6 +788,7 @@ export const ptBR: TranslationDict = {
     providerDisabledBadge: 'Provedor desativado',
     providerDisabledToast: '{id} desativado — seus modelos estão fora do roteamento',
     providerEnabledToast: '{id} ativado — seus modelos voltaram ao roteamento',
+    providerAutoEnabled: '{id} estava desativado — a nova credencial o reativou; seus modelos voltaram ao roteamento',
     pmNotInCatalog: 'Não há modelos deste provedor no catálogo models.dev / OpenRouter — verifique baseURL/chave e tente de novo, ou adicione manualmente',
     pmTitle: 'Manutenção de modelos',
     pmEmpty: 'Ainda não há modelos — adicione manualmente ou extraia do catálogo',

@@ -2170,6 +2170,9 @@ export const KeysPage: React.FC = () => {
    */
   const announceConnect = (res: Awaited<ReturnType<typeof opencodeApi.connectProvider>>, id: string) => {
     announceFill(res);
+    // A NEW key lifts a provider-level takedown (backend rule); say so, or the
+    // provider silently rejoining the pool reads as a refresh artifact.
+    if (res.providerReEnabled) toast.success(t('op.providerAutoEnabled', { id }));
     if (res.deduped) {
       toast.info(t('op.keyAlreadyExists', { label: res.credential ? credentialName(res.credential, t('op.credentialUnnamed'), t('op.credentialMachineLogin')) : id }));
       return;
@@ -3339,6 +3342,7 @@ export const KeysPage: React.FC = () => {
                   refreshAll();
                 }}
                 onConnected={(fill) => {
+                  if (fill?.providerReEnabled) toast.success(t('op.providerAutoEnabled', { id: ac.id }));
                   announceFill(fill);
                   setAddCredential(null);
                   loadCatalog();

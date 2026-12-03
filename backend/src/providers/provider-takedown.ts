@@ -15,8 +15,11 @@ import { renameWithRetry } from '../utils/atomic-write.js';
  * connection truth AND the sync materializer's source (ADR-0010), so a router
  * control flag written there would travel to client configs.
  *
- * Lifecycle: set only by an operator, lifted only by an operator. Nothing in
- * the resilience plane (cooldown, breaker reset, reconnect, Push) may clear it.
+ * Lifecycle: set only by an operator. Lifted by the operator (`/enable`) or by
+ * connecting NEW key material to the provider — a fresh credential is the
+ * operator asking it to serve again. While the provider still exists nothing
+ * else clears it: an idempotent reconnect (same key, deduped), a cooldown, a
+ * breaker reset and Push all leave it standing.
  */
 
 export interface ProviderTakedown {

@@ -31,7 +31,7 @@ export const WebLoginDialog: React.FC<{
   /** Fired once when the credential lands (poll or submit) — caller refreshes.
    *  Carries the connect-time model auto-fill outcome so the caller can report it;
    *  `fillWarning` is a non-credential pull failure the connection survives. */
-  onConnected: (fill?: { modelsFilled?: number; fillError?: string; fillWarning?: string }) => void;
+  onConnected: (fill?: { modelsFilled?: number; fillError?: string; fillWarning?: string; providerReEnabled?: boolean }) => void;
 }> = ({ providerId, providerName, submitSupported, switcher, onClose, onConnected }) => {
   const { t } = useI18n();
   const [phase, setPhase] = useState<Phase>('starting');
@@ -73,7 +73,7 @@ export const WebLoginDialog: React.FC<{
             window.clearInterval(timer);
             if (r.done) {
               setPhase('done');
-              onConnected({ modelsFilled: r.modelsFilled, fillError: r.fillError });
+              onConnected({ modelsFilled: r.modelsFilled, fillError: r.fillError, providerReEnabled: r.providerReEnabled });
             } else {
               setPhase('failed');
               setError(r.error ?? t('op.webLoginFailed'));
@@ -110,7 +110,7 @@ export const WebLoginDialog: React.FC<{
         if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
         setPhase('done');
         setCode('');
-        onConnected({ modelsFilled: r.modelsFilled, fillError: r.fillError });
+        onConnected({ modelsFilled: r.modelsFilled, fillError: r.fillError, providerReEnabled: r.providerReEnabled });
       } else {
         setPhase('failed');
         setError(r.error ?? t('op.webLoginFailed'));

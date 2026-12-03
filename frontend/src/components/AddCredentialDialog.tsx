@@ -38,7 +38,7 @@ export const AddCredentialDialog: React.FC<{
    *  the connect-time model fill. `fillWarning` is a NON-credential pull failure
    *  (the connection still stands), so it must reach the caller's announcer as
    *  data rather than disappear behind a narrower prop type. */
-  onConnected: (fill?: { modelsFilled?: number; fillError?: string; fillWarning?: string }) => void;
+  onConnected: (fill?: { modelsFilled?: number; fillError?: string; fillWarning?: string; providerReEnabled?: boolean }) => void;
 }> = ({ providerId, providerName, webLogin, webLoginSubmit, authTypes, keyHint, multiCredential, formatError, onClose, onSaved, onConnected }) => {
   const { t } = useI18n();
   // Ordered method list: plugin-declared authTypes wins (unknown entries and
