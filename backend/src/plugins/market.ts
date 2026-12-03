@@ -1201,16 +1201,54 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  */
 function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): typeof fetch {
   if (settings.egress !== 'proxy') return fetchImpl ?? fetch;
+  const endpoint = marketEgressProxy(settings);
+  return ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    return fetchViaProxy(url, init ?? {}, endpoint);
+  }) as typeof fetch;
+}
+
+/**
+ * The outbound endpoint a `proxy` market read dials, resolved the same way
+ * `marketTransport` resolves it.
+ *
+ * A source build is a SEPARATE process (`git clone`), so it cannot ride the
+ * `fetch` transport above. It gets this URL instead, through the child's
+ * environment — otherwise the card would read through the operator's proxy and
+ * the clone would dial direct, which is exactly the leak `egress: 'proxy'`
+ * exists to prevent. Refusing here (rather than falling back to direct) keeps
+ * that promise for the build too.
+ */
+function marketEgressProxy(settings: MarketSettings): string {
+  if (settings.egress !== 'proxy') {
+    throw new Error('market egress endpoint requested for a direct market setting');
+  }
   const endpoint = egressEndpointUrl();
   if (!endpoint) {
     throw new Error(
       'the plugin market is set to use the outbound proxy, but no usable proxy endpoint is configured — enable `proxy.enabled` with a valid URL (or a mihomo core), or set the market to direct'
     );
   }
-  return ((input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    return fetchViaProxy(url, init ?? {}, endpoint);
-  }) as typeof fetch;
+  return endpoint;
+}
+
+/**
+ * The CONCRETE credential a row's `git clone` must present (ADR-0037 §8).
+ *
+ * `tokenForRowKey` answers the three scopes the market reads with:
+ *
+ *  - a string — that SOURCE row's own token;
+ *  - `null` — a source that carries NO token: anonymous, and the clone must be
+ *    anonymous too (a source row never inherits the env token);
+ *  - `undefined` — a registry row, whose scope is the env tier.
+ *
+ * A clone cannot express the third case as "no credential", so it is resolved
+ * to `GITHUB_TOKEN` here — the same token the card's own reads carried.
+ */
+export function rowAuthToken(key: string, settings?: MarketSettings): string | undefined {
+  const resolved = tokenForRowKey(key, settings);
+  if (resolved === null) return undefined;
+  return resolved ?? envGithubToken();
 }
 
 type FetchResult<T> = { ok: true; value: T } | { ok: false; status?: number; error: string };
@@ -2278,6 +2316,7 @@ export async function prepareMarketPackage(
     // Looked up lazily so a `release`-only host never loads the build module
     // (and its `bun`/`git` assumptions) at all.
     const { buildPackageFromSource, gatewayBackendDir } = await import('./market-source.js');
+    const settings = readMarketSettings();
     const defaultBranch = await resolveDefaultBranch(row, deps);
     // AN UPGRADE MOVES TO THE REPOSITORY'S TIP, not to the ref the registry
     // happens to name. A `code` entry pinned to `ref: 'v0.8.0'` describes a
@@ -2286,9 +2325,26 @@ export async function prepareMarketPackage(
     // version picker) wins, and with no ref the build follows the default
     // branch. The registry pin still decides which version the CARD describes.
     const buildRef = deps.ref ?? (deps.upgrade ? defaultBranch : row.ref);
+    // The clone authenticates as the SAME scope that read the card, and leaves
+    // on the SAME leg. A private source's token is the only credential any of
+    // its reads has (ADR-0037 §8), and a `git` child is a process the market
+    // does not otherwise reach — without this it dials anonymously and direct.
+    const token = rowAuthToken(row.key, settings);
+    let egressProxy: string | undefined;
+    if (settings.egress === 'proxy') {
+      // A refused endpoint is a refusal, not a silent direct build — unless the
+      // clone runs on the test seam, where there is no proxy to resolve.
+      try {
+        egressProxy = marketEgressProxy(settings);
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    }
     const built = await buildPackageFromSource(row.repo, {
       ...(buildRef ? { ref: buildRef } : {}),
       ...(row.subdir ? { subdir: row.subdir } : {}),
+      ...(token ? { token } : {}),
+      ...(egressProxy ? { egressProxy } : {}),
       // A source tree with no release has no "latest release" to name — its
       // default branch IS the latest version.
       defaultBranch,

@@ -246,13 +246,16 @@ directory fails with `Could not resolve: "../../backend/src/plugins/catalog-def.
 which is a LAYOUT error, not a repository error.
 
 So a `code` build is laid out as the plugins were authored: the checkout becomes
-`<workspace>/plugins/<id>/`, and `<workspace>/backend` is a **junction** (link on
-POSIX) to THIS gateway's backend. The plugin then resolves the core it was
-written against, at the path it names, with no copy of the gateway's sources.
-`bundlePluginDir` — the SAME packager `plugins:build` uses — bundles from there,
-so a market-built package is the artifact that command would have produced. A
-tree that cannot be satisfied even so is refused with a sentence naming the
-unresolvable specifier, never a bare bundler message.
+`<workspace>/plugins/<id>/`, and the workspace ROOT carries the two things a
+checkout root carries — `<workspace>/backend` is a **junction** (link on POSIX)
+to THIS gateway's backend, and `<workspace>/node_modules` is a junction to THIS
+gateway's dependency tree. The plugin then resolves the core it was written
+against AND the core's own dependencies (`protobufjs`), at the paths it names,
+with no copy of the gateway's sources. `bundlePluginDir` — the SAME packager
+`plugins:build` uses — bundles from there, so a market-built package is the
+artifact that command would have produced. A tree that cannot be satisfied even
+so is refused with a sentence naming the unresolvable specifier, never a bare
+bundler message.
 
 ### 5. Installing is the upload pipeline, reached with downloaded or BUILT bytes
 
@@ -364,6 +367,52 @@ Because a source's token is the ONLY credential a scanned row ever has, it must
 be used for **every** read of that row — the metadata, the manifest, the logo,
 the tag list, and the package download. One request falling through to the env
 tier is a private source that half-works, which is worse than one that fails.
+
+**A `code` build is a read too, and it leaves the process.** `git clone` and the
+plugin's `bun install` are CHILD PROCESSES: nothing about the market's `fetch`
+credential reaches them, so a private repository read its card perfectly and
+then failed at the clone with `Invalid username or token` — and the failure was
+even appended "ref is not a branch or tag", sending the operator after the wrong
+thing. The build therefore resolves the SAME scope into a child environment:
+`rowAuthToken(key)` turns the three read-side answers into a concrete credential
+(the source's own token, NOTHING for a token-less source, `GITHUB_TOKEN` for a
+registry entry), and it rides `git` as an `http.https://github.com/.extraheader`
+via `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0` — never argv,
+which any process on the machine can read. `GIT_TERMINAL_PROMPT=0` is set for the
+same reason: a gateway has no terminal, and a prompt would hang the build. The
+dependency install gets the proxy but NOT the token: a GitHub PAT has no business
+in an npm resolver, and `GIT_CONFIG_*` would hand it to any `git` a prepare
+script spawns. An authentication refusal is worded as one (naming the scope that
+failed), because "no such branch" and "your token cannot read this" ask the
+operator for opposite fixes. A TLS/DNS failure is the THIRD answer and gets its
+own sentence naming the leg it used — the field report that started this was
+`SSL_ERROR_SYSCALL` presented as "ref 'main' is not a branch or tag". The leg is
+`http.proxy` in that same env channel rather than `https_proxy`, and the ambient
+`https_proxy`/`HTTPS_PROXY` are dropped from the child: this gateway commonly
+runs with them pointed at its own ingress proxy, and an inherited value would
+route a clone back through the gateway that started it. `http.version` is pinned
+to `HTTP/1.1`, because flaky TLS behind a proxy resets git's multiplexed HTTP/2
+pack upload far more readily than a plain body.
+
+**A refused credential is retried ANONYMOUSLY, exactly once.** GitHub answers
+`401` to a bad credential even for a PUBLIC repository, so a token that expired —
+or a fine-grained one that lost repository access — would break an install that
+needs no credential at all. The retry costs nothing when the repository really is
+private (that clone fails exactly as it would have), and it turns a stale token
+from "nothing installs" into "everything public still installs". A TRANSPORT
+failure is never retried: the token was not the problem, and a second attempt
+would only double a slow timeout. When the retry succeeds the build says so in
+its log — a token that works for the card's API read and not for the clone is a
+scope problem the operator can fix, not a silent downgrade.
+
+**The build workspace is the checkout's shape, root included.** A source tree is
+built as `<workspace>/plugins/<id>` beside `<workspace>/backend` (this gateway)
+and `<workspace>/node_modules` (this gateway's dependency tree). The second link
+is not decoration: the reference packages import `protobufjs`, which is a
+dependency of the GATEWAY rather than of the plugin repository (those carry no
+`package.json`), and in a checkout the walk up from `plugins/<id>` finds it
+there. Without it the bundler answers `Could not resolve: "protobufjs"` — a
+message that blames the author for a layout the market chose.
 
 **A granular token is a SCOPE answer, not "missing".** A fine-grained token must
 list the repository explicitly under Repository access, and a plain market read

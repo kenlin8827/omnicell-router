@@ -11,7 +11,7 @@ import {
   readSourceIndex,
   writeSourceIndex,
 } from '../../src/plugins/source-index.js';
-import { loadMarket, writeMarketSettings } from '../../src/plugins/market.js';
+import { loadMarket, rowAuthToken, writeMarketSettings } from '../../src/plugins/market.js';
 import { pluginsRoot } from '../../src/plugins/host.js';
 
 /**
@@ -774,6 +774,42 @@ describe('a row authenticates as ITS OWN source', () => {
       const publicKeys = Object.keys(seen).filter((key) => key.startsWith('public/'));
       expect(publicKeys).toContain('public/widget');
       for (const key of publicKeys) expect(seen[key] ?? null).toBeNull();
+    } finally {
+      if (savedEnv === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = savedEnv;
+    }
+  });
+});
+
+/**
+ * The CONCRETE credential a `code` row's `git clone` must present.
+ *
+ * The reads above prove the API half of ADR-0037 §8. The clone is a separate
+ * child process, so it resolves the same THREE scope answers into something a
+ * child can use — and the one case that must NOT resolve is a token-less source
+ * inheriting the env token, which is the leak the read-side test above pins.
+ */
+describe('the clone credential a `code` row resolves', () => {
+  it('uses the source token for a scanned row, the env token for a registry row', () => {
+    writeMarketSettings({ egress: 'direct', sources: [{ target: 'alpha/widget', token: 'github_pat_SRC' }] });
+    const savedEnv = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'ghp_ENV';
+    try {
+      expect(rowAuthToken('alpha/widget')).toBe('github_pat_SRC');
+      // A registry entry has no source of its own, so the env tier is its scope.
+      expect(rowAuthToken('official/widget')).toBe('ghp_ENV');
+    } finally {
+      if (savedEnv === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = savedEnv;
+    }
+  });
+
+  it('resolves a token-less source to NOTHING, not to the env token', () => {
+    writeMarketSettings({ egress: 'direct', sources: [{ target: 'public/widget' }] });
+    const savedEnv = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'ghp_ENV';
+    try {
+      expect(rowAuthToken('public/widget')).toBeUndefined();
     } finally {
       if (savedEnv === undefined) delete process.env.GITHUB_TOKEN;
       else process.env.GITHUB_TOKEN = savedEnv;

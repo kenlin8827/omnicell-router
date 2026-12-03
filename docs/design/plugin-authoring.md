@@ -234,9 +234,17 @@ costs:
   never the default;
 - the build is laid out as `<workspace>/plugins/<id>/` with
   `<workspace>/backend` pointing at the GATEWAY's backend, because reference
-  plugins import core helpers at runtime (`../../backend/src/plugins/catalog-def.js`).
-  A tree that cannot be satisfied that way is refused with a sentence naming the
-  unresolvable specifier.
+  plugins import core helpers at runtime (`../../backend/src/plugins/catalog-def.js`),
+  and `<workspace>/node_modules` pointing at the GATEWAY's dependency tree,
+  because reference plugins also import the gateway's own dependencies
+  (`protobufjs`) by bare specifier. A tree that cannot be satisfied that way is
+  refused with a sentence naming the unresolvable specifier;
+- a **private** repository needs no extra work: the token on the SOURCE that
+  found it also authenticates the `git clone` (the market never puts it on the
+  command line), and `egress: 'proxy'` sends the clone and the dependency
+  install down the same leg the card was read on. A token that GitHub REFUSES is
+  retried anonymously, so a stale token cannot break a public repository's
+  install — it only ever fails a genuinely private one.
 
 `code` version semantics: **latest = your default branch**; an older version is
 reachable only by a **tag** (the card lists your version-shaped tags). An upgrade
@@ -260,7 +268,7 @@ What the install side does with it (the market page's **Plugin sources** drawer)
 | | |
 |---|---|
 | Where it is stored | a `token` field on the SOURCE, in `<ocrHome>/plugins/market.json`. There is no market-level token: a repository the committed registry names reads with `GITHUB_TOKEN` |
-| Precedence | a source's own token is the ONLY thing any read of its repositories dials with — listing, manifest, logo, tags and the package download. A registry repository has no source, so it uses `GITHUB_TOKEN` |
+| Precedence | a source's own token is the ONLY thing any read of its repositories dials with — listing, manifest, logo, tags, the package download, and a `code` build's `git clone` (delivered through the child's environment, never argv). A registry repository has no source, so it uses `GITHUB_TOKEN` |
 | Verification | the **sync** asks GitHub once per source and records WHY it failed (`401` expired, `404` not visible) — painted on that row |
 | Console visibility | only `authenticated`, and a `github_pat_…abcd` hint |
 

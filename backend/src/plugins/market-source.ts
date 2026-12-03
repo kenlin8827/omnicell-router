@@ -83,6 +83,92 @@ function toolMissing(command: string): string | undefined {
   return `${command} is required to build a plugin from source but is not available on this machine`;
 }
 
+/**
+ * Git configuration for ONE child, delivered through the ENVIRONMENT
+ * (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`) instead of the
+ * command line.
+ *
+ * A private plugin repository's card reads fine — every one of those reads
+ * carries its source's token — but `git clone` is a SEPARATE process that knows
+ * nothing about the market's credential model, so an anonymous clone of a
+ * private repository answers `Invalid username or token` on a machine where the
+ * card looked perfectly healthy (ADR-0037 §8). That is the half that used to be
+ * missing.
+ *
+ * `-c http.<url>.extraheader=…` would work too, and it is deliberately NOT used:
+ * argv is readable by any process on the machine and lands in crash reports and
+ * shell history. An env var is inherited by the single child and printed by
+ * nothing.
+ *
+ * The identity is `x-access-token`, GitHub's own spelling for "an OAuth/PAT used
+ * as a git password" — a PAT sent as a username half is rejected by some
+ * endpoints and confuses the ones that accept it.
+ *
+ * `http.proxy` rides the same channel so git has exactly ONE route: `git` honours
+ * both this and the ambient `https_proxy` (which the caller strips), so a
+ * gateway running with `HTTPS_PROXY` pointed at its own ingress proxy can no
+ * longer send a clone back through itself. `credential.helper` is emptied for
+ * the same reason a prompt is disabled — a stored credential or an interactive
+ * prompt would add a second, silent path to the same repository.
+ */
+function gitEnv(host: string, authorization: string | undefined, proxy: string | undefined): NodeJS.ProcessEnv {
+  const config: Array<[string, string]> = [];
+  if (authorization) config.push([`http.https://${host}/.extraheader`, authorization]);
+  if (proxy) config.push(['http.proxy', proxy]);
+  // A gateway is behind a proxy more often than a laptop is, and flaky TLS
+  // through one reset git's HTTP/2 multiplexed upload mid-pack far more readily
+  // than a plain HTTP/1.1 body (`Recv failure: Connection was reset`,
+  // `expected flush after ref listing`). One connection per request is slower
+  // and vastly more reliable — this is a bounded build, not a hot path.
+  config.push(['http.version', 'HTTP/1.1']);
+  config.push(['credential.helper', '']);
+  const env: NodeJS.ProcessEnv = {
+    GIT_CONFIG_COUNT: String(config.length),
+    // A gateway has no terminal: a prompt would hang the build forever.
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  config.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+/** The `Authorization` header value git sends for one token (base64 of
+ *  `x-access-token:<token>`). Built here so the token VALUE never has to travel
+ *  as its own argument past this point. */
+function gitAuthorization(token: string): string {
+  return `Authorization: Basic ${Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')}`;
+}
+
+/** Whether a failed clone was refused by AUTHENTICATION rather than by a bad
+ *  ref. The distinction is the whole operator-facing value here: the two
+ *  answers ask for opposite fixes (issue/grant a token versus pick another
+ *  branch), and git's own messages put them in different halves. */
+function cloneRefusedAuth(result: CommandResult): boolean {
+  return /authentication failed|could not read (username|password)|invalid username or (token|password)|terminal prompts disabled|support for password authentication|access denied|403/i.test(
+    `${result.stderr}\n${result.stdout}`
+  );
+}
+
+/** Whether git said the BRANCH/TAG itself does not exist. Only this answer earns
+ *  the "ref is not a branch or tag" tail — a TLS or DNS failure appended that
+ *  sentence sends the operator to rename a branch that was never the problem. */
+function cloneRefMissingRef(result: CommandResult): boolean {
+  return /remote branch .* not found|couldn't find remote ref|could not find remote branch|not a valid name|unknown revision/i.test(
+    `${result.stderr}\n${result.stdout}`
+  );
+}
+
+/** Whether the child never reached the server (TLS, DNS, proxy, packet loss).
+ *  Reported as a transport failure, naming the leg so a proxy misconfiguration
+ *  is visible instead of hiding behind a clone error. */
+function cloneTransportFailure(result: CommandResult): boolean {
+  return /ssl_error|openssl|curl \d+|could not resolve host|failed to connect|connection (refused|reset|timed out)|rpc failed|expected flush after ref listing|network is unreachable/i.test(
+    `${result.stderr}\n${result.stdout}`
+  );
+}
+
 /** Whether this machine can build from source at all (`git` + `bun` present).
  *  The card reads it so a build the gateway would refuse is stated BEFORE the
  *  operator clicks, instead of failing after a clone. Cached after the first
@@ -113,11 +199,17 @@ export function sourceBuildReady(): boolean {
  * `plugins/<id>/`, because that is the layout every published plugin is written
  * for: the reference packages import shared core helpers as
  * `../../backend/src/…` (`qoder-models` pulls `plugins/catalog-def.js`, the
- * ADR-0035 mapper, at RUNTIME). Bundling such a tree in a flat temp dir fails
- * with `Could not resolve: "../../backend/src/…"`, which is not a repository
- * error but a LAYOUT one. So the workspace is `<parent>/plugins/<id>/` with
- * `<parent>/backend` pointing at THIS gateway's backend — the plugin gets the
- * core it was written against, at the path it names.
+ * ADR-0035 mapper, at RUNTIME), and they import the gateway's OWN dependencies
+ * (`protobufjs` in `cursor-gateway`) by bare specifier. Bundling such a tree in
+ * a flat temp dir fails with `Could not resolve: …`, which is not a repository
+ * error but a LAYOUT one. So the workspace root is linked the way a checkout
+ * root is: `<parent>/plugins/<id>/` beside `<parent>/backend` (THIS gateway's
+ * backend) and `<parent>/node_modules` (THIS gateway's dependency tree).
+ *
+ * PRIVATE REPOSITORIES. Everything the card read with rides the build too: the
+ * source's token authenticates the clone (`x-access-token`, delivered through
+ * the child's environment, never argv), and `egress: 'proxy'` sends the clone
+ * and the dependency install down the same outbound leg the card was read on.
  */
 export async function buildPackageFromSource(
   repo: string,
@@ -129,6 +221,23 @@ export async function buildPackageFromSource(
     /** This gateway's backend directory. The plugin's `../../backend/src/…`
      *  imports are resolved against it. */
     backendDir: string;
+    /** The credential that read this row's card (ADR-0037 §8). Omitted or empty
+     *  = anonymous, which is what a public source is. A private source's token
+     *  must ride the clone too: the card's reads succeeding and the clone then
+     *  failing with `Invalid username or token` is a half-working install. */
+    token?: string;
+    /**
+     * The outbound leg the market is set to, resolved by the caller from
+     * `utils/proxy.ts` (`proxy.url` in manual mode, the Clash mixed port in
+     * mihomo mode). Omitted = direct: a market read and the build it starts
+     * must not leave the machine on two different routes.
+     *
+     * Set through `git`'s OWN `http.proxy` rather than the ambient `https_proxy`
+     * variable: git honours BOTH, so an inherited `https_proxy` pointing at THIS
+     * gateway's ingress proxy would send the gateway through itself, and the
+     * child must not inherit a route the operator did not choose for it.
+     */
+    egressProxy?: string;
     /** Test seam: the real `bun install` on a third-party tree is the one step a
      *  unit test must not run. */
     runCommand?: typeof run;
@@ -148,21 +257,89 @@ export async function buildPackageFromSource(
   const workspace = path.join(workdir, 'ws');
   fs.mkdirSync(path.join(workspace, 'plugins'), { recursive: true });
   try {
-    const clone = exec(
-      'git',
-      ['clone', '--depth', '1', '--branch', ref, '--single-branch', `https://github.com/${repo}.git`, 'checkout'],
-      workspace,
-      BUILD_TOTAL_TIMEOUT_MS / 2
-    );
+    const token = opts.token?.trim() || undefined;
+    // `git` gets the credential and the proxy; the dependency install gets ONLY
+    // the proxy — a GitHub token has no business in an npm/bun dependency
+    // resolver, and `GIT_CONFIG_*` would leak it to every `git` a package's
+    // prepare script might spawn.
+    //
+    // The ambient `https_proxy`/`HTTPS_PROXY` are DROPPED from both children:
+    // this gateway commonly runs with them pointed at its own ingress proxy, and
+    // an inherited value would silently override the market's choice — for git it
+    // would even route the clone back through the gateway itself.
+    const env = { ...process.env };
+    delete env.https_proxy;
+    delete env.HTTPS_PROXY;
+    const proxyEnv: NodeJS.ProcessEnv = opts.egressProxy ? { https_proxy: opts.egressProxy, HTTPS_PROXY: opts.egressProxy } : {};
+    // The dependency install rides the same leg but never the credential: a
+    // GitHub PAT is meaningless to an npm resolver, and `GIT_CONFIG_*` (carrying
+    // the extraheader) would hand it to any `git` a prepare script spawns.
+    const installEnv: NodeJS.ProcessEnv = { ...env, ...proxyEnv };
+    const cloneArgs = ['clone', '--depth', '1', '--branch', ref, '--single-branch', `https://github.com/${repo}.git`, 'checkout'];
+    const cloneAs = (extraheader: string | undefined): CommandResult =>
+      exec(
+        'git',
+        cloneArgs,
+        workspace,
+        BUILD_TOTAL_TIMEOUT_MS / 2,
+        // No credential means no extraheader AT ALL — `x-access-token:` with an
+        // empty password is a 401, not "anonymous".
+        { ...env, ...gitEnv('github.com', extraheader, opts.egressProxy), ...proxyEnv }
+      );
+    const withToken = token ? gitAuthorization(token) : undefined;
+    let clone = cloneAs(withToken);
+    if (!clone.ok && withToken && cloneRefusedAuth(clone)) {
+      // GITHUB ANSWERS 401 TO A BAD CREDENTIAL EVEN FOR A PUBLIC REPOSITORY, so a
+      // token that expired (or a fine-grained one that lost repository access)
+      // would break an install that needs no credential at all. One anonymous
+      // retry costs nothing when the repository really is private — that clone
+      // fails exactly as it would have — and turns a stale token from "nothing
+      // installs" into "everything public still installs".
+      //
+      // A TRANSPORT failure is never retried: the token was not the problem, and
+      // a second attempt would only double a slow timeout.
+      opts.onLog?.(`the credential for ${repo} was refused; retrying the clone anonymously`);
+      fs.rmSync(path.join(workspace, 'checkout'), { recursive: true, force: true });
+      clone = cloneAs(undefined);
+      if (clone.ok) {
+        opts.onLog?.(
+          `${repo} cloned ANONYMOUSLY — it is readable without the token that was supplied, so that token is expired, revoked, or not scoped to it`
+        );
+      }
+    }
     if (!clone.ok) {
-      // A missing toolchain is not a bad ref: the child's own error names the
-      // command, and appending "not a branch or tag" there would send the
-      // operator chasing the wrong thing.
+      // THREE different failures leave this line, and collapsing them lies:
+      // a missing toolchain is not a bad ref, a TLS/DNS failure is not a bad ref,
+      // and only the server's own "remote branch not found" earns the ref tail.
       const missingTool = /command not found|not recognized|ENOENT/i.test(clone.stderr);
+      const refusal = failureLine(`git clone ${repo}@${ref}`, clone);
+      if (cloneRefusedAuth(clone)) {
+        // The token said "no", or there was none to say anything. Naming the
+        // SCOPE (this row's source, or the env tier for a registry entry) is the
+        // actionable half — a bare "not a branch" here reads as a wrong ref.
+        return {
+          error:
+            `${refusal} — GitHub refused the clone. ` +
+            (token
+              ? 'the token that read this card could not clone the repository: a fine-grained token must list it under Repository access with Contents: Read-only, and it must not be expired'
+              : 'no token was available for this row — add one to the SOURCE that found this repository, or set GITHUB_TOKEN for a registry entry'),
+        };
+      }
+      if (cloneTransportFailure(clone)) {
+        return {
+          error:
+            `${refusal} — the clone never reached GitHub (TLS/DNS/connection). ` +
+            (opts.egressProxy
+              ? `this build was set to leave through ${opts.egressProxy}; a proxy that cannot reach github.com fails here, and the clone is NOT retried directly`
+              : 'no outbound proxy was used for this build — if this machine needs one, set the market egress to `proxy`'),
+        };
+      }
       return {
         error:
-          failureLine(`git clone ${repo}@${ref}`, clone) +
-          (missingTool || VERSION_TAG_RE.test(ref) ? '' : ` — ref '${ref}' is not a branch or tag of the repository`),
+          refusal +
+          (missingTool || VERSION_TAG_RE.test(ref) || !cloneRefMissingRef(clone)
+            ? ''
+            : ` — ref '${ref}' is not a branch or tag of the repository`),
       };
     }
     const checkout = path.join(workspace, 'checkout');
@@ -190,14 +367,17 @@ export async function buildPackageFromSource(
     // is moved whole, so the tree keeps its own relative layout.
     const pluginDir = path.join(workspace, 'plugins', manifest.id);
     fs.renameSync(repoPluginDir, pluginDir);
-    linkBackend(workdir, opts.backendDir);
+    linkWorkspaceRoot(workdir, opts.backendDir);
 
     // Dependencies are the plugin's OWN (`bun install` beside its manifest). The
     // packager inlines them into the bundle, so this step is what makes the
     // result self-contained (ADR-0017 §6).
     if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
       opts.onLog?.(`bun install in ${repo}`);
-      const install = exec('bun', ['install', '--no-env-file'], pluginDir, INSTALL_TIMEOUT_MS);
+      // The dependency install leaves the machine too, so it rides the SAME leg
+      // and the same credential-free environment as the clone (a registry that
+      // needs a token is a `registry` setting in the plugin's own .npmrc).
+      const install = exec('bun', ['install', '--no-env-file'], pluginDir, INSTALL_TIMEOUT_MS, installEnv);
       if (!install.ok) return { error: failureLine('bun install', install) };
     }
 
@@ -237,20 +417,42 @@ export function gatewayBackendDir(): string {
 }
 
 /**
- * Give the workspace a `backend/` beside `plugins/`, so a plugin's
- * `../../backend/src/…` specifier resolves. A junction keeps it one hop with no
- * copying of this gateway's sources; a platform that cannot make one gets a
- * REFUSAL that says why, never a half-linked tree that fails later inside the
- * bundler with an unrelated message.
+ * Give the workspace the checkout's shape at its root, so what resolves in a
+ * real checkout resolves in a market build too:
+ *
+ *  - `backend/` — a plugin's `../../backend/src/…` specifier (the ADR-0035
+ *    mapper, and every core helper the reference packages import);
+ *  - `node_modules/` — the GATEWAY's dependencies. A source tree carries no
+ *    `package.json` of its own in the reference repositories, and one of them
+ *    imports `protobufjs`, which is the gateway's dependency, not the plugin's:
+ *    in a checkout `<workspace>/plugins/<id>` walks up to `<workspace>`'s
+ *    `node_modules` and finds it. Without the link the same tree fails with
+ *    `Could not resolve: "protobufjs"`, which reads as a missing dependency the
+ *    plugin author cannot fix.
+ *
+ * Both are junctions/links (one hop, no copying of this gateway's sources); a
+ * platform that cannot make one gets a REFUSAL that says why, never a
+ * half-linked tree that fails later inside the bundler with an unrelated
+ * message. A gateway installed without `node_modules` (a self-contained build)
+ * simply has none to expose, and the plugin's own `bun install` covers it.
  */
-function linkBackend(workdir: string, backendDir: string): void {
-  const target = path.join(workdir, 'ws', 'backend');
-  try {
-    fs.symlinkSync(backendDir, target, process.platform === 'win32' ? 'junction' : 'dir');
-  } catch (err) {
-    throw new Error(
-      `cannot expose this gateway's backend to the build at ${target}: ${err instanceof Error ? err.message : String(err)}`
-    );
+function linkWorkspaceRoot(workdir: string, backendDir: string): void {
+  const ws = path.join(workdir, 'ws');
+  const links: Array<{ from: string; to: string; required: boolean }> = [
+    { from: backendDir, to: path.join(ws, 'backend'), required: true },
+    // `<backend>/../node_modules` is the checkout root's dependency tree.
+    { from: path.join(backendDir, '..', 'node_modules'), to: path.join(ws, 'node_modules'), required: false },
+  ];
+  for (const link of links) {
+    if (!link.required && !fs.existsSync(link.from)) continue;
+    if (fs.existsSync(link.to)) continue;
+    try {
+      fs.symlinkSync(link.from, link.to, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (err) {
+      throw new Error(
+        `cannot expose ${link.from} to the build at ${link.to}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 }
 
