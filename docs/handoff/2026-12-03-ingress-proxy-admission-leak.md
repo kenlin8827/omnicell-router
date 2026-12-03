@@ -144,6 +144,8 @@ should be ≤ the number of `netstat` ESTABLISHED sockets on the proxy port.
    `tsc -p backend --noEmit --noUnusedLocals --noUnusedParameters` (0 hits), and the whole proxy
    suite via the isolated runner — 375 pass / 0 fail across 39 files, including
    `ingress-proxy-admission-cap` (5) and `ingress-proxy-teardown` (4).
+   Follow-up (same day): the deferred work named above landed on `dev` as the
+   `ae3998c5..1f8ff12a` sweep (eight feature commits, no version bumps).
 2. **The `ca-cleanup-20261203-002852\` directory anomaly is unexplained.** `%LOCALAPPDATA%\omnicell-router\ingress-proxy\`
    disappeared and that folder appeared at 00:28:52 with `legacy-ca*.pem` + `7ADABCC…cer`. No code references
    `ca-cleanup`; ask the operator whether they reset the CA by hand. Side effect: the access log
