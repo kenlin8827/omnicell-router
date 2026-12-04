@@ -4293,6 +4293,7 @@ hiddenBadge: string;
     /** Shown (with a spinner) inside the catalog tab while its table loads. */
     catalogLoading: string;
     catalogNoEngine: string;
+    catalogNeedsInstall: string;
     catalogLayoutPack: string;
     catalogPreparing: string;
     catalogPrepareManual: string;
@@ -4435,6 +4436,15 @@ hiddenBadge: string;
     mirrorInUse: string;
     mirrorOfficial: string;
     mirrorChina: string;
+    /** The market's leg switch: direct dial vs the outbound proxy. */
+    egressDirect: string;
+    egressProxy: string;
+    egressDirectHint: string;
+    egressProxyHint: string;
+    egressSaved: string;
+    egressSaveFail: string;
+    egressNoEndpoint: string;
+    egressStaleList: string;
     /** Short row label for a failed repo tree load (full error rides an InfoTip). */
     loadFailed: string;
     /** Folder picker (server-side browse). */

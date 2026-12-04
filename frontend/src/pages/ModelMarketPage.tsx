@@ -18,14 +18,18 @@
  * Downloads stream with live NDJSON progress (leg `model:<repo>/<filename>`);
  * a cancelled transfer keeps its staged bytes and the next click resumes.
  * The market reads the Hub through the gateway (`HF_ENDPOINT` picks a mirror —
- * hf-mirror.com where the hub is not directly reachable).
+ * hf-mirror.com where the hub is not directly reachable), and its LEG is the
+ * operator's choice: `direct` or the outbound proxy (`local-settings.json`
+ * `egress`), switched from this page's header. The two compose — the mirror
+ * picks the host, the leg picks how the connection leaves the machine.
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Download, ExternalLink, HardDriveDownload, Loader2, MemoryStick, Microchip, Search, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Download, ExternalLink, HardDriveDownload, Loader2, MemoryStick, Microchip, RefreshCw, RotateCw, Search, Sparkles } from 'lucide-react';
 import {
   api,
   type LocalCatalogGates,
   type LocalDetectResponse,
+  type LocalEgress,
   type LocalEngineCatalog,
   type LocalEngineCatalogFamily,
   type LocalEngineCatalogModel,
@@ -47,12 +51,21 @@ import { useToast } from '../components/ToastProvider';
 import { SearchInput } from '../components/SearchInput';
 import { Chip } from '../components/Chip';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { SegGroup } from '../components/SegGroup';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
 const fmtSize = (bytes: number): string => {
   if (bytes >= 1_073_741_824) return fmtGiB(bytes);
   return `${(bytes / 1_048_576).toFixed(0)} MB`;
+};
+
+/** Live byte counter: whole MB (or GB) is too coarse while a multi-GB file
+ *  crawls — a download that visibly moves must move on screen too. */
+const fmtBytes = (bytes: number): string => {
+  if (bytes >= 1_073_741_824) return fmtGiB(bytes);
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+  return `${Math.max(0, Math.round(bytes / 1024))} KB`;
 };
 
 /**
@@ -265,6 +278,17 @@ export const ModelMarketPage: React.FC = () => {
    *  comparison table, not a document. The detail lines stay one click away
    *  (`localModels.catalogDetails`) and always in the row tooltip. */
   const [showCatalogDetails, setShowCatalogDetails] = useState(false);
+  /** The market's leg (ADR-0022 / ADR-0044): `direct` or the operator's
+   *  outbound proxy. The backend owns the setting; this copy is painted from
+   *  `/settings` on mount and from the PUT's answer. */
+  const [egress, setEgress] = useState<LocalEgress>('direct');
+  /** The saved leg has been READ. Until then the switch is unresolved, not
+   *  `direct`: a failed settings read must not repaint a saved `proxy`. */
+  const [egressKnown, setEgressKnown] = useState(false);
+  const [egressBusy, setEgressBusy] = useState(false);
+  /** `proxy` picked and a usable endpoint exists. False means every read
+   *  refuses — warned inline instead of letting the first click fail. */
+  const [proxyConfigured, setProxyConfigured] = useState(true);
 
   // Live transfer view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels a download nor loses its progress bar.
@@ -280,23 +304,50 @@ export const ModelMarketPage: React.FC = () => {
     prevStripLegs.current = stripLegCount;
   }, [stripLegCount]);
 
-  /** Fetch one repo's GGUF tree once; concurrent callers share the flight. */
-  const loadRepoFiles = useCallback(async (repo: string) => {
+  /** The leg the rows currently on screen were read over. Rows outlive a
+   *  switch (a repo's file list does not depend on the route), so this is what
+   *  lets the page say "this list is stale" — the industry-standard way to
+   *  surface a setting that applies to the NEXT read instead of re-reading
+   *  under the operator. `null` = nothing read yet. */
+  const [legAtRead, setLegAtRead] = useState<LocalEgress | null>(null);
+  const egressRef = useRef<LocalEgress>('direct');
+  const knownRef = useRef(false);
+  useEffect(() => {
+    egressRef.current = egress;
+    knownRef.current = egressKnown;
+  }, [egress, egressKnown]);
+  /** Stamp the leg a finished read used. Skipped while the saved leg is still
+   *  unknown: the backend read the SAVED leg, which the page has not seen yet,
+   *  so stamping the local default would invent a stale warning on every load. */
+  const markRead = useCallback(() => {
+    if (!knownRef.current) return;
+    setLegAtRead(egressRef.current);
+  }, []);
+
+  /** Fetch one repo's GGUF tree once; concurrent callers share the flight.
+   *  `keepStale` re-reads WITHOUT dropping the rows already on screen (a
+   *  refresh, unlike a first read): the operator sees the old quants until the
+   *  new answer lands, instead of the list collapsing to spinners. */
+  const loadRepoFiles = useCallback(async (repo: string, opts?: { keepStale?: boolean }) => {
     if (inFlight.current.has(repo)) return;
     inFlight.current.add(repo);
-    setRepoFiles((prev) => ({ ...prev, [repo]: { loading: true } }));
+    setRepoFiles((prev) => ({
+      ...prev,
+      [repo]: opts?.keepStale ? { ...prev[repo], loading: true, error: undefined } : { loading: true },
+    }));
     try {
       const data = await api.getHfModelFiles(repo);
       setRepoFiles((prev) => ({
         ...prev,
         [repo]: { loading: false, files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')) },
       }));
+      markRead();
     } catch (err) {
       setRepoFiles((prev) => ({ ...prev, [repo]: { loading: false, error: err instanceof Error ? err.message : String(err) } }));
     } finally {
       inFlight.current.delete(repo);
     }
-  }, []);
+  }, [markRead]);
 
   /** Open the repo detail view (`localModels.viewVersions`); entering lazy-loads the tree once. */
   const openRepo = useCallback((repo: string) => {
@@ -310,12 +361,75 @@ export const ModelMarketPage: React.FC = () => {
     setMarket(null); // drop the previous result list while the new one loads
     try {
       setMarket(await api.searchHfModels(query));
+      markRead();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setMarketLoading(false);
     }
-  }, [toast]);
+  }, [toast, markRead]);
+
+  /** Read the backend's leg once: the switch is a mirror of a saved setting,
+   *  never its own truth. */
+  const loadEgress = useCallback(async () => {
+    try {
+      const settings = await api.getLocalModelSettings();
+      // A response with no `egress` field is an older gateway, not a `direct`
+      // pick: treat it as UNKNOWN so the switch cannot claim a leg the backend
+      // never stored.
+      if (settings.egress !== 'proxy' && settings.egress !== 'direct') return;
+      setEgress(settings.egress);
+      setProxyConfigured(settings.proxyEndpointConfigured === true);
+      setEgressKnown(true);
+    } catch {
+      // The setting is UNKNOWN, not `direct`. Painting the default here is how a
+      // saved `proxy` looked "not remembered" after a reload: the read failed,
+      // the switch fell back to direct, and the operator saw their pick revert.
+      // Keep `egressKnown` false so the switch renders as unresolved instead.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEgress();
+  }, [loadEgress]);
+
+  /**
+   * Flip the market's leg. This SAVES and repaints — nothing else.
+   *
+   * It deliberately does not re-issue the visible reads. Rows already on screen
+   * are facts about a repo (which files exist), not about the route they came
+   * over, so they stay valid across a switch; re-reading here would blank the
+   * curated cards, collapse an open detail view and throw away the operator's
+   * scroll position for data that did not change. It would also turn a switch
+   * into a burst of failures when the newly picked leg cannot dial.
+   *
+   * The next read — the refresh button, a new search, a new detail view — uses
+   * the new leg, because the backend drops its read-through cache on the PUT.
+   * A failed PUT paints the previous segment back: the switch never claims a
+   * leg the backend did not accept.
+   */
+  const changeEgress = async (next: LocalEgress): Promise<void> => {
+    if (next === egress) return;
+    const previous = egress;
+    setEgress(next);
+    setEgressKnown(true);
+    setEgressBusy(true);
+    try {
+      await api.updateLocalModelSettings({ egress: next });
+    } catch (err) {
+      setEgress(previous);
+      toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    } finally {
+      setEgressBusy(false);
+    }
+    toast.success(t('localModels.egressSaved'));
+    // Everything on screen was read before this moment, i.e. over the previous
+    // leg — that is exactly the "list is stale" state the notice reports.
+    setLegAtRead(previous);
+    // The save is the truth; a failed re-read must not repaint the old segment.
+    void loadEgress();
+  };
 
   const runDetect = useCallback(async () => {
     try {
@@ -379,7 +493,14 @@ export const ModelMarketPage: React.FC = () => {
         ...(report?.ramMb ? { ramGb: report.ramMb / 1024 } : {}),
         ...(report?.vramMb ? { vramGb: report.vramMb / 1024 } : {}),
       });
-      const message = answer.catalog ? null : answer.message ?? null;
+      // `code` answers "the bundle is not installed" — a state the console
+      // phrases in the operator's language (the backend never sends UI prose).
+      // `message` stays for a genuinely unexpected failure (a thrown read).
+      const message = answer.catalog
+        ? null
+        : answer.code === 'engine-not-installed'
+          ? 'engine-not-installed'
+          : answer.message ?? null;
       setCatalog(answer.catalog);
       setCatalogGates(answer.gates ?? {});
       if (!answer.catalog) setCatalogError(message);
@@ -424,6 +545,52 @@ export const ModelMarketPage: React.FC = () => {
     setTabLoading(true);
     void Promise.all(CURATED.map((c) => loadRepoFiles(c.repo))).finally(() => setTabLoading(false));
   }, [loadRepoFiles]);
+
+  /**
+   * Re-read whatever the ACTIVE tab is showing. The three tabs read from three
+   * different sources (curated repo trees / the engine's catalog / a Hub query),
+   * so "refresh" cannot be one shared call — but the operator should not have to
+   * hunt for three different buttons. One control, its action follows the tab.
+   *
+   * Rows already on screen are kept while the read is in flight (`keepStale`),
+   * so a refresh revalidates instead of collapsing the list. A download in
+   * flight is untouched: it rides `transferStore`, not these reads.
+   */
+  const refreshTab = useCallback(async () => {
+    if (tab === 'recommended') {
+      setTabLoading(true);
+      try {
+        await Promise.all(CURATED.map((c) => loadRepoFiles(c.repo, { keepStale: true })));
+      } finally {
+        setTabLoading(false);
+      }
+      return;
+    }
+    if (tab === 'official') {
+      // The engine list AND its table: a reinstalled bundle or a new catalog
+      // release is exactly what this button exists to pick up.
+      const answer = await runDetect();
+      const engineId = await resolveCatalogEngine();
+      if (engineId) await loadCatalog(engineId, answer?.report);
+      return;
+    }
+    // Search: an open detail view re-reads that repo's tree; the list re-runs
+    // the query it was showing (empty query = the default listing).
+    if (place.detailRepo) {
+      await loadRepoFiles(place.detailRepo, { keepStale: true });
+      return;
+    }
+    await runSearch(marketQuery);
+  }, [tab, marketQuery, loadRepoFiles, runDetect, resolveCatalogEngine, loadCatalog, runSearch]);
+
+  /** The active tab's own in-flight flag, so the header shows one spinner. */
+  const refreshing = tab === 'recommended'
+    ? tabLoading
+    : tab === 'official'
+      ? catalogLoading
+      : detailRepo
+        ? repoFiles[detailRepo]?.loading === true
+        : marketLoading;
 
   const vramBudget = detect?.report.vramMb != null ? detect.report.vramMb * 1_048_576 * 0.92 : null;
 
@@ -561,15 +728,24 @@ export const ModelMarketPage: React.FC = () => {
     const entry = transfers[leg];
     const run = entry?.phase === 'active' ? entry.run : undefined;
     if (!run) return null;
-    const pct = run.total > 0 ? Math.min(100, Math.floor((run.downloaded / run.total) * 100)) : 0;
+    const ratio = run.total > 0 ? (run.downloaded / run.total) * 100 : 0;
+    const pct = Math.min(100, Math.floor(ratio));
+    // A multi-GB file at a few hundred KB/s stays under one percent for
+    // minutes, and an integer readout then looks frozen — the click reads as
+    // "nothing happened". Show the fraction below 10% and the byte counter
+    // below it, so the row always moves.
+    const pctLabel = run.total > 0 ? `${ratio < 10 ? ratio.toFixed(1) : String(pct)}%` : '';
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 120 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', minWidth: 34 }}>{pct}%</span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 150 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' }}>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', minWidth: 34 }}>{pctLabel}</span>
           <button className="btn btn-sm" onClick={() => cancelTransfer(leg)}>
             {t('common.cancel')}
           </button>
         </div>
+        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+          {run.total > 0 ? `${fmtBytes(run.downloaded)} / ${fmtSize(run.total)}` : fmtBytes(run.downloaded)}
+        </span>
         <div style={{ height: 3, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
           <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
         </div>
@@ -876,7 +1052,9 @@ export const ModelMarketPage: React.FC = () => {
     if (!catalog) {
       return (
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          {catalogError ?? t('localModels.catalogNoEngine')}
+          {catalogError === 'engine-not-installed'
+            ? t('localModels.catalogNeedsInstall', { engine: catalogEngine?.name ?? '' })
+            : catalogError ?? t('localModels.catalogNoEngine')}
         </div>
       );
     }
@@ -1214,7 +1392,7 @@ export const ModelMarketPage: React.FC = () => {
                   {name}
                 </span>
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-                  {run && run.downloaded > 0 ? `${fmtSize(run.downloaded)}${run.total > 0 ? ` / ${fmtSize(run.total)}` : ''}` : stateText}
+                  {run && run.downloaded > 0 ? `${fmtBytes(run.downloaded)}${run.total > 0 ? ` / ${fmtSize(run.total)}` : ''}` : stateText}
                 </span>
                 {entry.phase === 'active' ? (
                   <button className="btn btn-sm" onClick={() => cancelTransfer(leg)}>{t('common.cancel')}</button>
@@ -1252,38 +1430,94 @@ export const ModelMarketPage: React.FC = () => {
               </span>
             )}
           </div>
-          {detect && (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-              <Sparkles size={12} style={{ color: 'var(--accent-amber)' }} />
-              {detect.report.gpus.length > 0 ? detect.report.gpus[0] : t('localModels.noGpu')}
-              {detect.report.vramMb ? ` · VRAM ${detect.report.vramMb >= 1024 ? `${(detect.report.vramMb / 1024).toFixed(1)} GB` : `${detect.report.vramMb} MB`}` : ''}
-            </span>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            {/* The market's leg. Same control shape as the plugin market's
+                egress switch: the saved setting is the truth, this paints it.
+                Until that read lands, show a placeholder rather than a switch
+                sitting on `direct` — a failed read must not look like a saved
+                pick that reverted. */}
+            {egressKnown ? (
+              <SegGroup
+                size="sm"
+                value={egress}
+                onChange={(v) => void changeEgress(v as LocalEgress)}
+                options={[
+                  { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: egressBusy },
+                  { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: egressBusy },
+                ]}
+              />
+            ) : (
+              <Loader2 size={13} style={SPIN} aria-label={t('common.refresh')} />
+            )}
+            {detect && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                <Sparkles size={12} style={{ color: 'var(--accent-amber)' }} />
+                {detect.report.gpus.length > 0 ? detect.report.gpus[0] : t('localModels.noGpu')}
+                {detect.report.vramMb ? ` · VRAM ${detect.report.vramMb >= 1024 ? `${(detect.report.vramMb / 1024).toFixed(1)} GB` : `${detect.report.vramMb} MB`}` : ''}
+              </span>
+            )}
+          </div>
         </div>
+
+        {egressKnown && (
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            {t(egress === 'direct' ? 'localModels.egressDirectHint' : 'localModels.egressProxyHint')}
+          </div>
+        )}
+
+        {egressKnown && legAtRead && legAtRead !== egress && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+            <RotateCw size={12} />
+            <span>{t('localModels.egressStaleList', { leg: t(legAtRead === 'direct' ? 'localModels.egressDirect' : 'localModels.egressProxy') })}</span>
+          </div>
+        )}
+
+        {egress === 'proxy' && !proxyConfigured && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+            <AlertTriangle size={12} />
+            <span>{t('localModels.egressNoEndpoint')}</span>
+          </div>
+        )}
 
         {renderTransferStrip()}
 
-        <div style={{ display: 'flex', gap: 18, borderBottom: '1px solid var(--divider)' }}>
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                borderBottom: `2px solid ${tab === item.id ? 'var(--accent)' : 'transparent'}`,
-                padding: '6px 2px',
-                marginBottom: -1,
-                fontSize: 'var(--text-sm)',
-                fontWeight: tab === item.id ? 600 : 400,
-                color: tab === item.id ? 'var(--text-main)' : 'var(--text-dim)',
-                cursor: 'pointer',
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 18, borderBottom: '1px solid var(--divider)' }}>
+          <div style={{ display: 'flex', gap: 18 }}>
+            {tabs.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  borderBottom: `2px solid ${tab === item.id ? 'var(--accent)' : 'transparent'}`,
+                  padding: '6px 2px',
+                  marginBottom: -1,
+                  fontSize: 'var(--text-sm)',
+                  fontWeight: tab === item.id ? 600 : 400,
+                  color: tab === item.id ? 'var(--text-main)' : 'var(--text-dim)',
+                  cursor: 'pointer',
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {/* One control for all three tabs: its action is the ACTIVE tab's read
+              (`refreshTab`), so the tabs stay a plain row of labels. The Search
+              tab's own button still searches; this re-reads what is shown. */}
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ marginLeft: 'auto', marginBottom: 6, flexShrink: 0 }}
+            onClick={() => void refreshTab()}
+            disabled={refreshing}
+            title={t('common.refresh')}
+            aria-label={t('common.refresh')}
+          >
+            <RefreshCw size={13} style={refreshing ? SPIN : undefined} />
+          </button>
         </div>
 
         {tab === 'recommended' && renderRecommended()}

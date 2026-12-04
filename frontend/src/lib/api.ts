@@ -2970,6 +2970,26 @@ export class SourceOutcomeError extends Error {
 }
 
 /**
+ * Console-side deadline for metadata reads whose backend leg can block on a
+ * third party (the Hub). A `fetch` to the gateway has no built-in timeout, so
+ * without this a stalled upstream read holds the caller's spinner forever.
+ * `DOMException`/`TimeoutError` is normalised into a message the toast and the
+ * row error can render as-is.
+ */
+const MARKET_READ_TIMEOUT_MS = 20_000;
+
+async function fetchWithDeadline(url: string, label: string, timeoutMs = MARKET_READ_TIMEOUT_MS): Promise<Response> {
+  try {
+    return await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)} s`);
+    }
+    throw err;
+  }
+}
+
+/**
  * Read an NDJSON response body, handing each non-empty line to `onLine`.
  *
  * Two console surfaces stream this shape (capture replay and README translation progress): the
@@ -3480,6 +3500,9 @@ export interface LocalImportResponse {
 /** Where an effective settings value came from (console setting → env → default). */
 export type LocalSettingSource = 'setting' | 'env' | 'default' | 'none';
 
+/** The market's leg: direct dial, or through the operator's outbound proxy. */
+export type LocalEgress = 'direct' | 'proxy';
+
 export interface LocalModelSettingsResponse {
   status: 'ok';
   hfEndpoint: string;
@@ -3493,6 +3516,12 @@ export interface LocalModelSettingsResponse {
   modelsDir: string;
   modelsDirSource: LocalSettingSource;
   defaultModelsDir: string;
+  /** The leg the market's reads and downloads take, and where it came from. */
+  egress: LocalEgress;
+  egressSource: 'setting' | 'default';
+  /** `proxy` picked and a usable endpoint exists. False with `egress: 'proxy'`
+   *  means every market read will refuse — show the warning before it fails. */
+  proxyEndpointConfigured: boolean;
   /** Engine-level setup values per engine id (ADR-0045 §10). */
   engineSetup: Record<string, Record<string, string>>;
   /** Per-engine auto-discovered setup values (no stored override consulted) —
@@ -6662,17 +6691,24 @@ export const api = {
 
   /** ---- HuggingFace marketplace (Local Models console) ---------------- */
 
+  /**
+   * The market page fires a dozen metadata reads on mount, so a hung gateway
+   * (or a proxy a hub read is stuck behind) must surface as an error row
+   * instead of leaving the page's spinner up forever. The backend applies its
+   * own Hub deadline (`local/hf.ts` `HF_READ_TIMEOUT_MS`); this is the
+   * console-side backstop, one round-trip looser.
+   */
   async searchHfModels(query: string, limit = 24): Promise<LocalHfSearchResponse> {
     const q = new URLSearchParams({ limit: String(limit) });
     if (query.trim()) q.set('q', query.trim());
-    const res = await fetch(`/api/admin/local-models/hf/search?${q}`);
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/search?${q}`, 'HuggingFace search');
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalHfSearchResponse;
   },
 
   async getHfModelFiles(repo: string): Promise<LocalHfModelFilesResponse> {
-    const res = await fetch(`/api/admin/local-models/hf/model?id=${encodeURIComponent(repo)}`);
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/model?id=${encodeURIComponent(repo)}`, 'HuggingFace model tree');
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalHfModelFilesResponse;
@@ -6695,7 +6731,7 @@ export const api = {
 
   /** Partial settings update: omitted keys unchanged, '' clears a field. An
    *  engineSetup entry replaces that engine's setup ({} clears it). */
-  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfToken?: string; modelsDir?: string; engineSetup?: Record<string, Record<string, string>> }): Promise<{ status: string; message?: string }> {
+  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>> }): Promise<{ status: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -6825,6 +6861,10 @@ export const api = {
    *  `catalog: null` = this engine ships none, or its bundle is not installed.
    *  The machine facts follow the same rule as every other per-engine fact: the
    *  ENGINE projects its own VRAM use and fit verdict from them. */
+  /** An engine's OWN model catalog (Strata: the control bundle's family table).
+   *  `catalog: null` = this engine ships none, or its bundle is not installed —
+   *  the latter arrives as `code: 'engine-not-installed'` so the console can
+   *  say it in the operator's language instead of relaying backend prose. */
   async getLocalEngineCatalog(
     id: LocalEngineId,
     machine: { ramGb?: number; vramGb?: number } = {},
@@ -6835,6 +6875,9 @@ export const api = {
      *  cannot run (the gateway resolved the catalog's own `minEngine` /
      *  `requires` declarations). */
     gates?: LocalCatalogGates;
+    /** `engine-not-installed` = the bundle the catalog is read from is absent. */
+    code?: 'engine-not-installed';
+    /** Diagnostic text for a genuinely unexpected failure (a thrown read). */
     message?: string;
   }> {
     const q = new URLSearchParams();
@@ -6851,6 +6894,7 @@ export const api = {
        *  cannot run (the gateway resolved the catalog's own `minEngine` /
        *  `requires` declarations). */
       gates?: LocalCatalogGates;
+      code?: 'engine-not-installed';
       message?: string;
     };
   },
