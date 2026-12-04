@@ -764,8 +764,16 @@ d?.('Junie settings — WMI guard', () => {
 });
 
 d?.('vmoptions trust block', () => {
-  const { patchVmOptions, vmOptionsTrustLines, stripVmOptions } = src!;
+  const { patchVmOptions, vmOptionsTrustLines, stripVmOptions, vmOptionsPath } = src!;
   const STORE = path.join('C:', 'Users', 'k', '.omnicell-router', 'jbr', 'cacerts');
+
+  it('names the user vmoptions file the way each platform launcher does', () => {
+    // Windows appends `.exe`; macOS drops the 64 suffix; Linux keeps `64` but
+    // never `.exe`. One filename for all three writes a file the IDE ignores.
+    assert.equal(path.basename(vmOptionsPath('/cfg', 'idea', 'win32')), 'idea64.exe.vmoptions');
+    assert.equal(path.basename(vmOptionsPath('/cfg', 'idea', 'linux')), 'idea64.vmoptions');
+    assert.equal(path.basename(vmOptionsPath('/cfg', 'idea', 'darwin')), 'idea.vmoptions');
+  });
 
   it('appends a marker-scoped block and keeps operator flags', () => {
     const out = patchVmOptions('-Xmx24G\n-Dfile.encoding=UTF-8\n', STORE);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -388,5 +389,154 @@ describe('source build', () => {
     expect('error' in built ? built.error : undefined).toBeUndefined();
     if ('error' in built) return;
     expect(packageIdOf(built.zip)).toBe('src-core-dep');
+  });
+});
+
+/**
+ * Not every host carries TypeScript. A prebuilt distribution and the desktop
+ * installer both carry `backend/dist` and no `src` (the sidecar is a compiled
+ * binary whose `import.meta.url` points inside the snapshot). Both name their
+ * backend through `OCR_BACKEND_DIR`, and the workspace's `backend/src` links to
+ * whatever that directory carries, so the SAME `../../backend/src/…` specifier
+ * a checkout resolves keeps resolving there.
+ */
+describe('a host without sources', () => {
+  const savedOverride = process.env.OCR_BACKEND_DIR;
+  afterEach(() => {
+    if (savedOverride === undefined) delete process.env.OCR_BACKEND_DIR;
+    else process.env.OCR_BACKEND_DIR = savedOverride;
+  });
+
+  function carriedBackend(): string {
+    const carried = path.join(workroot, 'carried', 'backend');
+    fs.mkdirSync(path.join(carried, 'dist', 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(carried, 'dist', 'plugins', 'helper.js'),
+      "export const marker = 'from-compiled';\n",
+      'utf8'
+    );
+    return carried;
+  }
+
+  it('prefers a named OCR_BACKEND_DIR over the module location', () => {
+    const carried = carriedBackend();
+    process.env.OCR_BACKEND_DIR = carried;
+    expect(gatewayBackendDir()).toBe(path.resolve(carried));
+  });
+
+  it('skips an override that carries no backend tree', () => {
+    const empty = path.join(workroot, 'moved-away');
+    fs.mkdirSync(empty, { recursive: true });
+    process.env.OCR_BACKEND_DIR = empty;
+    const resolved = gatewayBackendDir();
+    expect(resolved).not.toBe(path.resolve(empty));
+    // … and lands on a directory that really carries the backend.
+    expect(
+      fs.existsSync(path.join(resolved, 'src', 'plugins')) || fs.existsSync(path.join(resolved, 'dist', 'plugins'))
+    ).toBe(true);
+  });
+
+  it('resolves the checkout-relative specifier against a compiled tree', async () => {
+    const carried = carriedBackend();
+    const repo = path.join(workroot, 'repo-dist-only');
+    writeSimplePlugin(repo, 'src-dist-only', '1.0.0');
+    fs.writeFileSync(
+      path.join(repo, 'index.js'),
+      "import { marker } from '../../backend/src/plugins/helper.js';\nexport function createPlugin() { return { marker }; };\n",
+      'utf8'
+    );
+
+    const built = await buildPackageFromSource('acme/src-dist-only', {
+      defaultBranch: 'main',
+      backendDir: carried,
+      runCommand: fakeGit(repo) as never,
+    });
+    expect('error' in built ? built.error : undefined).toBeUndefined();
+    if ('error' in built) return;
+    expect(packageIdOf(built.zip)).toBe('src-dist-only');
+  });
+
+  it('refuses a backend that carries no plugins tree, naming the directory', async () => {
+    const repo = path.join(workroot, 'repo-blind');
+    writeSimplePlugin(repo, 'src-blind', '1.0.0');
+    const empty = path.join(workroot, 'not-a-backend');
+    fs.mkdirSync(empty, { recursive: true });
+
+    const built = await buildPackageFromSource('acme/src-blind', {
+      defaultBranch: 'main',
+      backendDir: empty,
+      runCommand: fakeGit(repo) as never,
+    });
+    expect('error' in built).toBe(true);
+    if (!('error' in built)) return;
+    expect(built.error).toContain('carries no gateway backend');
+    expect(built.error).toContain('not-a-backend');
+  });
+});
+
+/**
+ * The desktop installer has no `bun install` step to fall back on, so the kit it
+ * ships IS the link set `linkWorkspaceRoot` exposes. A plugin that ships its own
+ * `package.json` gets `bun install`; one that does not must find every bare
+ * RUNTIME import in the gateway's `node_modules`. Removing a resource from
+ * `tauri.conf.json` breaks those builds silently — hence this guard.
+ */
+describe('desktop installer kit', () => {
+  const repoRoot = path.resolve(import.meta.dir, '..', '..', '..');
+
+  /** Package roots of a tree's runtime bare imports (`import type` excluded, and
+   *  `tests/` with it — a fixture may import anything). */
+  function runtimeBareImports(root: string): Set<string> {
+    const found = new Set<string>();
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'tests' && entry.name !== 'node_modules' && entry.name !== 'docs') walk(full);
+          continue;
+        }
+        if (!/\.(ts|js)$/.test(entry.name)) continue;
+        const text = fs
+          .readFileSync(full, 'utf8')
+          .replace(/import\s+type\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"]\s*;?/g, '')
+          .replace(/import\s+type\s+[^;]*?from\s*['"][^'"]+['"]\s*;?/g, '');
+        for (const match of text.matchAll(/from\s*['"]([^'"]+)['"]/g)) {
+          const spec = match[1]!;
+          // A prose comment can read `from "all set"`; no package id has a space.
+          if (/\s/.test(spec)) continue;
+          if (spec.startsWith('.') || spec.startsWith('node:') || spec.startsWith('bun:')) continue;
+          if (builtinModules.includes(spec)) continue;
+          found.add(spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]!);
+        }
+      }
+    };
+    walk(root);
+    return found;
+  }
+
+  it('carries the backend tree and every package a bundle-only plugin imports', () => {
+    const conf = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8')
+    ) as { bundle: { resources: Record<string, string> } };
+    const targets = Object.values(conf.bundle.resources);
+    expect(targets).toContain('backend/dist/');
+    expect(targets).toContain('backend/package.json');
+    const carried = new Set<string>();
+    for (const target of targets) {
+      const match = /^node_modules\/((?:@[^/]+\/)?[^/]+)\/$/.exec(target);
+      if (match) carried.add(match[1]!);
+    }
+
+    const missing: string[] = [];
+    for (const entry of fs.readdirSync(path.join(repoRoot, 'plugins'), { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const root = path.join(repoRoot, 'plugins', entry.name);
+      if (!fs.existsSync(path.join(root, 'plugin.json'))) continue;
+      if (fs.existsSync(path.join(root, 'package.json'))) continue;
+      for (const spec of runtimeBareImports(root)) {
+        if (!carried.has(spec)) missing.push(`${entry.name} imports ${spec}`);
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

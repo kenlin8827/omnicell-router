@@ -31,7 +31,7 @@ const catalog: CatalogProviderRecord[] = [
     connected: true,
     sources: ['config'],
     models: [
-      { id: 'm', source: 'config', limit: { context: 1_000_000, output: 131_072 }, modalities: { input: ['text', 'image'], output: ['text'] } },
+      { id: 'm', name: 'GLM 4.7', source: 'config', limit: { context: 1_000_000, output: 131_072 }, modalities: { input: ['text', 'image'], output: ['text'] } },
       { id: 'text-only', source: 'config', limit: { context: 200_000 } },
     ],
   },
@@ -164,5 +164,23 @@ describe('gateway catalog capabilities', () => {
       { id: 'p/m-low', effort: 'low' },
       { id: 'p/m-high', effort: 'high' },
     ]);
+  });
+
+  it('projects the catalog display name for an id whose ids are opaque', async () => {
+    // The registration id and upstream name may both be deployment aliases;
+    // the catalog's display name is the only remaining family signal, so it
+    // rides the SAME snapshot as the capabilities (a resolution read is sync).
+    const reg = registry([
+      model({ id: 'p/m', tier: 'pro', upstreamModel: 'deploy-1' }),
+      model({ id: 'p/text-only', tier: 'pro' }),
+    ]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    // Before the first build lands: absent, never a guess.
+    expect(proj.nameOf('p/m')).toBeUndefined();
+    await settle(proj);
+    expect(proj.nameOf('p/m')).toBe('GLM 4.7');
+    // A record that states no name stays absent.
+    expect(proj.nameOf('p/text-only')).toBeUndefined();
+    expect(proj.nameOf('p/nope')).toBeUndefined();
   });
 });

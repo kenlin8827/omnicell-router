@@ -12,6 +12,7 @@ export const koKR: TranslationDict = {
     selectedCount: '{n}개 선택됨',
     showSelectedOnly: '선택 항목만',
     close: '닫기',
+    useCustom: '이 값 사용',
   },
   duration: {
     ms: 'ms',

@@ -313,8 +313,8 @@ export const ClientsPage: React.FC = () => {
   /** Manual-tab connectivity probe: optional API key draft + last result. */
   const [manualKey, setManualKey] = useState('');
   const [manualTest, setManualTest] = useState<{ state: 'running' | 'ok' | 'fail'; detail?: string } | null>(null);
-  /** Hook-tab filter: case-insensitive substring over display name, adapter
-   *  name and config path — the client roster keeps growing. */
+  /** Roster filter (config + proxy tabs): case-insensitive substring over
+   *  display name, adapter name and config path — both rosters keep growing. */
   const [filter, setFilter] = useState('');
   /** Live gateway port for the manual-endpoint guide (status poll; the
    *  snippet helper owns the origin/daemon fallbacks and the viewer host). */
@@ -1793,6 +1793,7 @@ export const ClientsPage: React.FC = () => {
                                           <Combobox
                                             value={row.clientId}
                                             disabled={busy}
+                                            allowCustom
                                             onChange={(v) => patchRow(index, { clientId: v ?? '' })}
                                             // The row's own value stays listed: an id
                                             // the client has not reported (yet) must
@@ -1865,15 +1866,32 @@ export const ClientsPage: React.FC = () => {
                                         {t('clients.mappingAdd')}
                                       </button>
                                       <span style={{ width: 12 }} />
-                                      <input
-                                        className="input"
-                                        style={{ width: 150, fontFamily: FONT_MONO }}
-                                        value={batch.pattern}
-                                        disabled={busy || catalogIds.length === 0}
-                                        onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
-                                        placeholder={t('clients.mappingPatternPlaceholder')}
-                                        title={t('clients.mappingPatternHint')}
-                                      />
+                                      {catalogIds.length > 0 ? (
+                                        // Same control as a row's client-id cell:
+                                        // the catalog ids are suggestions, and a
+                                        // wildcard pattern is typed straight in.
+                                        <Combobox
+                                          style={{ width: 150, fontFamily: FONT_MONO }}
+                                          value={batch.pattern}
+                                          disabled={busy}
+                                          allowCustom
+                                          onChange={(v) => setBatch({ ...batch, pattern: v ?? '' })}
+                                          options={catalogIds.map((id) => ({ value: id, label: id }))}
+                                          placeholder={t('clients.mappingPatternPlaceholder')}
+                                          panelMinWidth={240}
+                                        />
+                                      ) : (
+                                        <input
+                                          className="input"
+                                          style={{ width: 150, fontFamily: FONT_MONO }}
+                                          value={batch.pattern}
+                                          disabled={busy}
+                                          onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
+                                          placeholder={t('clients.mappingPatternPlaceholder')}
+                                          title={t('clients.mappingPatternHint')}
+                                        />
+                                      )}
+                                      <InfoTip text={t('clients.mappingPatternHint')} />
                                       {catalogIds.length > 0 ? (
                                         <Combobox
                                           style={{ width: 220 }}
@@ -2253,8 +2271,9 @@ export const ClientsPage: React.FC = () => {
         )}
 
 
-        {/* Hook-tab roster filter: name / adapter id / config path substring. */}
-        {activeTab === 'hook' && (
+        {/* Roster filter (config + proxy tabs): name / adapter id / config
+            path substring. The manual tab has no roster, so it shows none. */}
+        {activeTab !== 'manual' && (
           <div style={{ position: 'relative', marginBottom: '12px' }}>
             <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
@@ -2283,11 +2302,13 @@ export const ClientsPage: React.FC = () => {
               {t('common.loading')}
             </div>
           )}
-          {clients.filter(c => activeTab === 'proxy'
-            ? c.hookKind !== 'config'
-            : activeTab === 'hook'
-              && c.hookKind === 'config'
-              && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())))).map(c => {
+          {clients.filter(c => {
+            const inRoster = activeTab === 'proxy'
+              ? c.hookKind !== 'config'
+              : activeTab === 'hook' && c.hookKind === 'config';
+            return inRoster
+              && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())));
+          }).map(c => {
             const open = expanded === c.name;
             // Folding the card away also dismisses its validation flag: the red
             // box belongs to the expanded form, not to the collapsed row.
@@ -2343,10 +2364,12 @@ export const ClientsPage: React.FC = () => {
                       {c.configPath}
                     </span>
                   )}
-                  {/* Family card: how many products this machine actually has.
-                      One row per product lives inside the expanded body. */}
-                  {!!c.products && c.products.length > 1 && (() => {
-                    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: c.products.length });
+                  {/* Family card: how many SUPPORTED products this machine
+                      actually has — the tab strip also lists the absent ones,
+                      disabled, so counting the whole roster would overstate it. */}
+                  {!!c.products && c.products.filter(p => p.available !== false).length > 1 && (() => {
+                    const installed = c.products.filter(p => p.available !== false).length;
+                    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
                     return label ? (
                       <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
                         {label}
@@ -2477,8 +2500,11 @@ export const ClientsPage: React.FC = () => {
                         only its members carry. */}
                     {renderGatewayCatalog(c)}
 
-                    {/* Family products: a HORIZONTAL tab strip, one tab per
-                        detected product. Each product keeps its own install,
+                    {/* Family products: a HORIZONTAL tab strip over the WHOLE
+                        roster — present products first (their canonical order),
+                        absent ones appended disabled, so the family's coverage
+                        stays visible instead of shrinking to what happens to be
+                        installed. Each present product keeps its own install,
                         artifacts, trust state and action together — an IDE's
                         config root with its JBR truststore, a Qoder edition's
                         launcher pair with its own data home. Only the selected
@@ -2489,15 +2515,19 @@ export const ClientsPage: React.FC = () => {
                         while the detail states it in plain text. */}
                     {!!c.products?.length && (() => {
                       const chosenId = activeProduct[c.name];
-                      const selected = c.products.find(p => p.id === chosenId) ?? c.products[0];
-                      const tabStyle = (active: boolean): React.CSSProperties => ({
+                      const selectable = c.products.filter(p => p.available !== false);
+                      const selected = selectable.find(p => p.id === chosenId) ?? selectable[0];
+                      const notInstalled = pluginClientText(clientTextOf(c)?.family?.not_installed, lang);
+                      const tabStyle = (active: boolean, unavailable: boolean): React.CSSProperties => ({
                         display: 'inline-flex', alignItems: 'center', gap: 7,
                         padding: '6px 11px', borderRadius: 8,
                         border: '1px solid ' + (active ? 'var(--accent)' : 'var(--card-border)'),
                         background: active ? 'color-mix(in srgb, var(--accent) 12%, transparent)' : 'var(--btn-bg)',
                         color: active ? 'var(--accent)' : 'var(--text-main)',
                         fontSize: 'var(--text-xs)', fontWeight: active ? 'var(--font-semibold)' : 'var(--font-medium)',
-                        cursor: 'pointer', whiteSpace: 'nowrap', userSelect: 'none',
+                        cursor: unavailable ? 'default' : 'pointer',
+                        opacity: unavailable ? 0.45 : 1,
+                        whiteSpace: 'nowrap', userSelect: 'none',
                       });
                       const panels = (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -2505,21 +2535,37 @@ export const ClientsPage: React.FC = () => {
                               detail body. `role=tablist` keeps it keyboard
                               discoverable; clicking a tab never bubbles to the card. */}
                           <div role="tablist" aria-label={pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: c.products.length }) ?? String(c.products.length)} style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                            {c.products.map(p => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                role="tab"
-                                aria-selected={p.id === selected.id}
-                                onClick={e => { e.stopPropagation(); setActiveProduct(prev => ({ ...prev, [c.name]: p.id })); }}
-                                style={tabStyle(p.id === selected.id)}
-                              >
-                                <BrandIcon name={p.icon ?? p.id} size={14} />
-                                <span>{p.displayName}</span>
-                              </button>
-                            ))}
+                            {c.products.map(p => {
+                              // An absent product is listed for coverage only:
+                              // disabling the tab (not hiding it) is what keeps
+                              // the roster honest without advertising an action.
+                              const unavailable = p.available === false;
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={p.id === selected?.id}
+                                  aria-disabled={unavailable || undefined}
+                                  disabled={unavailable}
+                                  title={unavailable ? notInstalled : undefined}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    if (unavailable) return;
+                                    setActiveProduct(prev => ({ ...prev, [c.name]: p.id }));
+                                  }}
+                                  style={tabStyle(p.id === selected?.id, unavailable)}
+                                >
+                                  <BrandIcon name={p.icon ?? p.id} size={14} />
+                                  <span>{p.displayName}</span>
+                                </button>
+                              );
+                            })}
                           </div>
-                          {/* Detail panel for the selected IDE only. */}
+                          {/* Detail panel for the selected IDE only. Nothing to
+                              show when the machine has none of them — the tabs
+                              above already say which ones exist. */}
+                          {selected && (
                           <div role="tabpanel" style={{ border: '1px solid var(--card-border)', borderRadius: '10px', background: 'var(--well-bg)', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                             {(() => {
                               const p = selected;
@@ -2669,6 +2715,7 @@ export const ClientsPage: React.FC = () => {
                               );
                             })()}
                           </div>
+                          )}
                         </div>
                       );
                       return panels;

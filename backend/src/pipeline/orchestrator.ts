@@ -22,6 +22,7 @@ import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
 import { ProviderRegistry, type AttemptEgress } from '../providers/registry.js';
+import { resolveModel } from '../providers/model-resolution.js';
 import { pickDialWire } from '../providers/dial-wire.js';
 import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
@@ -84,7 +85,7 @@ import { redactUpstreamBody } from '../observability/upstream-body-redaction.js'
 import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js';
 import { harnessProfileOf, type HarnessProfile } from '../utils/harness-profiles.js';
 import { ActiveHealthProber, CircuitBreakerManager, ErrorClassifier } from '../resilience/index.js';
-import { ModelAccessConfig, isModelAllowed, isModelAllowedInTiers, tierFromVirtualEntry } from '../auth/model-access.js';
+import { ModelAccessConfig, isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import {
   DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS,
   selectCredential,
@@ -834,11 +835,11 @@ export class PipelineOrchestrator {
   }
 
   /**
-   * Names the model the client addressed. Throws 404 for an unknown variant
-   * or an unusable combo, and 403 when the key's model policy denies an
-   * explicit model. A bare name that matches nothing falls through to the
-   * classifier. Mutates `request` with the tier and effort that name implies.
-   * Does not resolve a session.
+   * Names the model the client addressed — the execution-side consumer of
+   * `resolveModel` (the pure, draw-free ladder lives there, shared with
+   * every other reader). Applies the mutations the name implies (forceTier,
+   * variant rewrite + effort pin) and enforces the key's model policy for an
+   * explicitly named model. Does not resolve a session.
    */
   private resolveAddressedModel(
     request: CanonicalRequest,
@@ -846,118 +847,44 @@ export class PipelineOrchestrator {
   ): { explicitModel?: ModelRegistration; variantUsed?: string; comboId?: string } {
     let explicitModel: ModelRegistration | undefined;
     let variantUsed: string | undefined;
-    // Routing-name matching trims once. `request.model` itself stays verbatim
-    // end-to-end (surface contract: wire/capture bytes and the forwarded copy
-    // are never rewritten) — this restores the trim tolerance the old inline
-    // /v1/chat handler had before dispatch, and gives both legs (Fastify +
-    // MITM, which historically never trimmed) identical matching semantics.
-    const modelName = (request.model ?? '').trim();
-    const bareTier = tierFromVirtualEntry(modelName);
-    if (bareTier) {
-      request.routerOptions = { ...request.routerOptions, forceTier: bareTier };
-    } else if (modelName && modelName !== 'auto') {
-      const specific = this.registry.getModel(modelName);
-      if (specific) {
-        // Exact-model pass-through: the client named a REGISTERED model id
-        // (e.g. pinned via the Client Hub model slots). Route to exactly
-        // this model — not merely its tier. Resilience is preserved: in-place
-        // same-model retry and credential re-spread still apply; the model
-        // itself is never substituted (ADR-0014).
-        explicitModel = specific;
-        request.routerOptions = { ...request.routerOptions, forceTier: specific.tier };
-      } else {
-        const variantRef = this.registry.resolveVariantRef(modelName);
-        if (variantRef) {
-          // Variant request (sibling id `base-variant` or `base#variant`):
-          // route to the BASE model exactly and pin the variant's effort as
-          // if the client had asked for that level. The variant choice is
-          // the more explicit signal, so it wins over any client-sent
-          // `reasoning_effort`; the effort-matching block below still
-          // applies its downgrade/honesty contract.
-          explicitModel = variantRef.base;
-          variantUsed = variantRef.variant.id;
-          setEffort(request, variantRef.variant.reasoningEffort);
-          request.model = variantRef.base.id;
-          request.routerOptions = { ...request.routerOptions, forceTier: variantRef.base.tier };
-        } else if (modelName.includes('#')) {
-          // `#variant` is explicit syntax — a typo must fail loud instead of
-          // silently classifier-routing (invisible model drift is exactly
-          // the failure mode variant ids exist to prevent).
-          const hash = modelName.indexOf('#');
-          throw Object.assign(
-            new Error(
-              `Variant '${modelName.slice(hash + 1)}' not found for model '${modelName.slice(0, hash)}'`
-            ),
-            { statusCode: 404 }
-          );
-        } else {
-          // Bare upstream name (no provider prefix — clients that address a
-          // model the way its own catalog names it, e.g. `qwen3.8-flash`).
-          // The full-id lookup above missed, but a registered model may still
-          // carry this exact name as its upstreamModel: resolve to it so the
-          // client's explicit choice is honored instead of silently
-          // classifier-routing. Provider pinning reads ONLY the MITM leg's
-          // clientRequest headers — after TLS termination its `host` is the
-          // ORIGINAL host the client dialed (the design intent of the pin).
-          // The native /v1 leg never pins: its `headers.host` is client-
-          // controlled (a forged Host could steer resolution to a same-named
-          // sibling provider) and the gateway's own host matches no provider
-          // baseUrl anyway. Cheapest-hit-first ordering picks the primary
-          // otherwise. Same-name siblings stay reachable via the tier's
-          // failover pool. A full miss falls through to the classifier —
-          // ADR-0026 deleted the unresolved-model policy outright, so every
-          // leg resolves a name the same way.
-          const bareHits = this.registry.getModelsByUpstreamName(
-            modelName,
-            pickHeaderHost(context?.clientRequest?.headers)
-          );
-          // A live combo id claims this name for the gateway: the combo fork
-          // below is the advertised meaning (/v1/models lists the id as a
-          // virtual model), and resolving the same name to one physical
-          // same-named member would be the single-model billing/model drift
-          // the combo fail-fast contract exists to forbid. The physical
-          // models stay addressable by their full provider-prefixed id.
-          if (bareHits.length > 0 && !this.registry.isCombo(modelName)) {
-            explicitModel = bareHits[0];
-            request.routerOptions = {
-              ...request.routerOptions,
-              forceTier: explicitModel.tier,
-            };
-          }
-          // Nothing matched: no policy, no mapping, no fallback. The name
-          // falls through to the classifier exactly like a native /v1 caller's
-          // would — ADR-0026 deleted the unresolved-model mechanism outright,
-          // so the MITM leg has no special posture of its own. A gateway
-          // plugin that wants "this name means that model" maps it BEFORE
-          // dispatch (it owns the decrypted wire); the pipeline never guesses.
-        }
-      }
+    const resolved = resolveModel(request.model, this.registry, {
+      // Provider pinning reads ONLY the MITM leg's clientRequest headers:
+      // after TLS termination its `host` is the ORIGINAL host the client
+      // dialed. The native /v1 leg passes nothing because its `Host` header
+      // is client-controlled.
+      upstreamHost: pickHeaderHost(context?.clientRequest?.headers),
+    });
+    if (resolved.kind === 'error') {
+      throw Object.assign(new Error(resolved.message), { statusCode: resolved.statusCode });
     }
-
-    // Custom model combo: the client named a configured combo id — the
-    // combo's member list IS the candidate pool. Tier-pool routing,
-    // session ratchet and schema-assertion escalation are all bypassed
-    // (explicit user composition wins, mirroring the exact-model
-    // pass-through above).
-    const comboByName =
-      !explicitModel && modelName && this.registry.isCombo(modelName) ? modelName : undefined;
-    if (comboByName && this.registry.isComboDisabled(comboByName)) {
-      throw Object.assign(
-        new Error(
-          `Combo '${comboByName}' is disabled — re-enable it in the console or choose another model.`
-        ),
-        { statusCode: 404 }
-      );
+    switch (resolved.kind) {
+      case 'tier':
+        request.routerOptions = { ...request.routerOptions, forceTier: resolved.tier };
+        break;
+      case 'registered':
+      case 'legacy':
+        // Exact-model pass-through: route to exactly this model — not merely
+        // its tier. Resilience is preserved (same-model retry + credential
+        // re-spread); the model itself is never substituted (ADR-0014).
+        explicitModel = resolved.model;
+        request.routerOptions = { ...request.routerOptions, forceTier: resolved.model.tier };
+        break;
+      case 'variant':
+        // Variant request: route to the BASE model exactly and pin the
+        // variant's effort as if the client had asked for that level. The
+        // variant choice outranks any client-sent `reasoning_effort`.
+        explicitModel = resolved.model;
+        variantUsed = resolved.variantId;
+        setEffort(request, resolved.effort);
+        request.model = resolved.model.id;
+        request.routerOptions = { ...request.routerOptions, forceTier: resolved.model.tier };
+        break;
+      case 'combo':
+      case 'auto':
+      case 'unresolved':
+        break;
     }
-    if (comboByName && this.registry.resolveCombo(comboByName).length === 0) {
-      throw Object.assign(
-        new Error(
-          `Combo '${comboByName}' has no registered member models — sync the member providers' model lists (console provider pull) or fix the ids in config.combos; boot logs name every provider excluded for zero models.`
-        ),
-        { statusCode: 404 }
-      );
-    }
-    const comboId = comboByName ?? undefined;
+    const comboId = resolved.kind === 'combo' ? resolved.comboId : undefined;
 
     // An explicitly named model outside the key's model policy fails loud
     // here (HTTP routes entry-check this too; direct orchestrator callers

@@ -112,6 +112,10 @@ ADR-0032 让插件可选，并移除了所有自动包来源：全新安装零�
 
 因此 `code` 构建按插件被编写时的布局展开：检出内容成为 `<workspace>/plugins/<id>/`，而工作区**根**带上检出根该有的两样东西——`<workspace>/backend` 是指向**本网关** backend 的**联接**（POSIX 上为符号链接），`<workspace>/node_modules` 是指向**本网关**依赖树的联接。插件于是能在它声明的路径上找到它所针对的内核**以及内核自己的依赖**（`protobufjs`），且无需复制网关源码。`bundlePluginDir`——与 `plugins:build` 同一个打包器——从那里打包，所以市场构建出的包正是该命令会产出的产物。即便如此仍无法满足的树，会以一条点名无法解析的说明符的句子拒绝，绝不是一句裸的打包器报错。
 
+**宿主可能不携带 TypeScript，布局不得假定它携带。** 三种部署形态中有两种在磁盘上没有 `backend/src`：预构建发行包与桌面安装包都只带编译后的 `backend/dist`（桌面侧车是编译后的 Bun 可执行文件，其 `import.meta.url` 指向自身快照内的 `file:///…/~BUN/root/…`）。因此 `gatewayBackendDir()` 按序解析：先是被校验过的 `OCR_BACKEND_DIR`（桌面壳把它指向作为资源安装的 `backend/`），然后是模块自身位置，再是 `process.execPath` 旁的 `backend/`，最后是工作目录下的 `backend/`——候选目录只有真的带有 `src/plugins` 或 `dist/plugins` 才会胜出，所以被移动过的覆盖值会被跳过而不是被信任。随后 `<workspace>/backend/src` 链接到该目录实际携带的树（有 `src` 时链 `src`，否则链**编译产物**），`<workspace>/backend/dist` 也始终可达——插件的 `../../backend/src/plugins/…` 说明符在每一种形态下都继续可解析。两者皆无的宿主会得到一条点名该目录的拒绝，绝不是半套链接的工作区、最后在打包器内部以无关报错失败。
+
+仅靠打包的插件所需的网关依赖也属于这份携带：桌面安装包把 `<backend/dist>`、`<backend/package.json>`（使 Bun 把编译出的 `.js` 判为 ESM）、`node_modules/protobufjs` 及其唯一依赖 `node_modules/long` 列为资源；`plugin-market-source.test.ts` 扫描每个不带 `package.json` 的插件的**运行时**裸导入，只要有未被携带的就失败，以此守住这份清单。
+
 ### 5. 安装就是上传管线，用下载来或**构建出**的字节进入
 
 `/api/admin/plugins/market/install` 接收 `{ repo, ref? }`，按该行的 method 取得字节（`prepareMarketPackage`：`release` 下载，`code` 源码构建），并在 zip 清单 id 与卡片宣称的 id 不符时拒绝——一个把资源换成别的插件、或分支已移到另一个插件的仓库，必须在这里失败、在任何东西落盘之前。
@@ -169,7 +173,7 @@ ADR-0032 让插件可选，并移除了所有自动包来源：全新安装零�
 
 **被拒的凭据会再以匿名方式重试一次。** GitHub 对**公开**仓库的坏凭据同样返回 `401`，于是过期令牌、或失去仓库访问权的 fine-grained 令牌，会把一个本来不需要凭据的安装也弄坏。仓库确实是私有的时候，这次重试不花任何代价（那次克隆本来也会以同样方式失败），却把过期令牌的结果从「什么都装不了」变成「公开的照常装」。**传输**失败绝不重试：问题不在令牌，第二次尝试只会让一个慢超时变成两个。重试成功时构建会在日志里说明——一把能读卡片 API、却克隆不了仓库的令牌是运维方能修的范围问题，不是无声降级。
 
-**构建工作区就是检出的形状，连根目录也一样。** 源码树按 `<workspace>/plugins/<id>` 构建，旁边是 `<workspace>/backend`（本网关）与 `<workspace>/node_modules`（本网关的依赖树）。后一个联接不是装饰：参考插件导入 `protobufjs`，而它是**网关**的依赖、不是插件仓库的依赖（那些仓库根本不带 `package.json`）；在检出里，从 `plugins/<id>` 向上走就能找到它。少了这个联接，打包器会回答 `Could not resolve: "protobufjs"`——一句话把市场自己选择的布局问题算在作者头上。
+**构建工作区就是检出的形状，连根目录也一样。** 源码树按 `<workspace>/plugins/<id>` 构建，旁边是 `<workspace>/backend`（本网关）与 `<workspace>/node_modules`（本网关的依赖树）。后一个联接不是装饰：参考插件导入 `protobufjs`，而它是**网关**的依赖、不是插件仓库的依赖（那些仓库根本不带 `package.json`）；在检出里，从 `plugins/<id>` 向上走就能找到它。少了这个联接，打包器会回答 `Could not resolve: "protobufjs"`——一句话把市场自己选择的布局问题算在作者头上。在不带源码的宿主里，`backend` 联接是一个**目录**，其 `src` 子项链接到携带的编译树，同一说明符因此照常解析（见 §4a）。
 
 **令牌看不到某仓库是「范围」问题，不是「不存在」。** fine-grained 令牌必须在 Repository access 中显式列出该仓库；普通的市场读取无法把它和「插件不存在」分开，所以 404 文案点明**试过哪个范围**（源自己的令牌，或注册表条目的环境令牌）以及该改什么——一句裸的「不是插件」会让令牌配错范围的客户去查错问题。
 

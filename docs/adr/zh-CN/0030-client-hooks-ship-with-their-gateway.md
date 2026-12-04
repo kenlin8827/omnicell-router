@@ -71,6 +71,8 @@ interface ClientHookStatus {
 
 `ClientProductStatus` 同样增加 `icon?: string`：JetBrains 产品的 id（`intellij-idea`）与它的标记文件名（`idea`）不同，而这个事实属于**定义该产品的包**，不属于控制台的三元表达式。
 
+`ClientProductStatus` 还增加了 `available?: boolean`：家族卡片列出的是**全部**产品，而不只是本机恰好装了的那些——可用产品排在前面（按包内表顺序），未安装的排在后面并禁用，悬停文案由包自己声明（`not_installed`）。列表若随安装情况缩水，插件到底覆盖哪些产品就在缺装的那台机器上完全不可见。`available: false` 的行不参与任何汇总、不显示详情面板、也不可作为操作目标——setup/teardown 仍只遍历本机存在的产品；`缺省 = 可用`，因此未设置该字段的旧钩子保持原有行为。
+
 由此产生的全是删除：
 
 - `CliAction` 去掉四个启动动词；`main()` 在 OCR 自己的参数解析之前用 `findLaunchVerb()`（注册表：核心 + 所有已加载包）解析第一个 token。新包新增 `ocr <动词>`，核心零改动。

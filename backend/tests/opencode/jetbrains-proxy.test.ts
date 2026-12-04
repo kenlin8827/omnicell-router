@@ -24,6 +24,28 @@ const d = src ? describe : null;
 if (src) src.setAdapterHome(() => getOcrHomeDir());
 
 /**
+ * Point the platform's per-user data root at `dir` for the callback.
+ *
+ * Windows reads APPDATA, macOS derives it from HOME, Linux from XDG_CONFIG_HOME
+ * — the same variables the adapter's resolver consults, so the config-discovery
+ * fixtures below stay platform-agnostic instead of only passing on Windows.
+ */
+function withPerUserDataRoot<T>(dir: string, fn: () => T): T {
+  const keys =
+    process.platform === 'win32' ? ['APPDATA'] : process.platform === 'darwin' ? ['HOME'] : ['XDG_CONFIG_HOME'];
+  const saved = keys.map((key) => [key, process.env[key]] as const);
+  for (const key of keys) process.env[key] = dir;
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+/**
  * The JetBrains hook is a REVERSIBLE file surgery that must behave the same for
  * every product in the table, so the contract worth pinning is:
  *
@@ -181,8 +203,6 @@ d?.('jetbrains-proxy config discovery', () => {
 
   it('picks the newest config root of the product it is asked about', () => {
     const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-jb-appdata-'));
-    const previous = process.env.APPDATA;
-    process.env.APPDATA = appData;
     try {
       const older = path.join(appData, 'JetBrains', 'IntelliJIdea2025.3');
       const newer = path.join(appData, 'JetBrains', 'IntelliJIdea2026.1');
@@ -192,14 +212,28 @@ d?.('jetbrains-proxy config discovery', () => {
       fs.utimesSync(newer, new Date(2026, 1, 1), new Date(2026, 1, 1));
       fs.utimesSync(goland, new Date(2027, 1, 1), new Date(2027, 1, 1));
 
-      // GoLand is the newest directory on disk and must STILL not answer for
-      // IDEA — the product table scopes each lookup.
-      assert.equal(productConfigDir(JETBRAINS_PRODUCTS[0]), newer);
-      assert.equal(productConfigDir(JETBRAINS_PRODUCTS[1]), goland);
+      withPerUserDataRoot(appData, () => {
+        // GoLand is the newest directory on disk and must STILL not answer for
+        // IDEA — the product table scopes each lookup.
+        assert.equal(productConfigDir(JETBRAINS_PRODUCTS[0]), newer);
+        assert.equal(productConfigDir(JETBRAINS_PRODUCTS[1]), goland);
+      });
     } finally {
-      if (previous === undefined) delete process.env.APPDATA;
-      else process.env.APPDATA = previous;
       fs.rmSync(appData, { recursive: true, force: true });
+    }
+  });
+
+  it('roots config discovery in the platform data directory, never only %APPDATA%', () => {
+    const { perUserDataRoot } = src!;
+    // macOS and Linux keep JetBrains config roots somewhere else; reading the
+    // Windows variable there made a warm IDE look like it had never run.
+    assert.equal(perUserDataRoot('darwin'), path.join(os.homedir(), 'Library', 'Application Support'));
+    const savedXdg = process.env.XDG_CONFIG_HOME;
+    delete process.env.XDG_CONFIG_HOME;
+    try {
+      assert.equal(perUserDataRoot('linux'), path.join(os.homedir(), '.config'));
+    } finally {
+      if (savedXdg !== undefined) process.env.XDG_CONFIG_HOME = savedXdg;
     }
   });
 
@@ -217,7 +251,6 @@ d?.('jetbrains-proxy config discovery', () => {
   it('pairs an install with the config root its own product-info names', () => {
     const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-jb-appdata-'));
     const installHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-jb-install-'));
-    const previousAppData = process.env.APPDATA;
     const previousHome = process.env.GOLAND_HOME;
     try {
       fs.mkdirSync(path.join(installHome, 'bin'), { recursive: true });
@@ -235,15 +268,14 @@ d?.('jetbrains-proxy config discovery', () => {
       fs.mkdirSync(decoy, { recursive: true });
       fs.utimesSync(decoy, new Date(2027, 1, 1), new Date(2027, 1, 1));
 
-      process.env.APPDATA = appData;
       process.env.GOLAND_HOME = installHome;
-      const detected = detectProduct(JETBRAINS_PRODUCTS[1]);
-      assert.equal(detected?.home, installHome);
-      assert.equal(detected?.configDir, configDir);
-      assert.equal(detected?.version, '2026.9');
+      withPerUserDataRoot(appData, () => {
+        const detected = detectProduct(JETBRAINS_PRODUCTS[1]);
+        assert.equal(detected?.home, installHome);
+        assert.equal(detected?.configDir, configDir);
+        assert.equal(detected?.version, '2026.9');
+      });
     } finally {
-      if (previousAppData === undefined) delete process.env.APPDATA;
-      else process.env.APPDATA = previousAppData;
       if (previousHome === undefined) delete process.env.GOLAND_HOME;
       else process.env.GOLAND_HOME = previousHome;
       fs.rmSync(appData, { recursive: true, force: true });
@@ -264,7 +296,7 @@ d?.('jetbrains-proxy config discovery', () => {
  * above read IDEA and GoLand by index, so new rows are appended, never sorted.
  */
 d?.('jetbrains-proxy product table scope', () => {
-  const { JETBRAINS_PRODUCTS, jetbrainsProduct, productConfigDir, configVersionOf, productConfigPlaceholder } = src!;
+  const { JETBRAINS_PRODUCTS, jetbrainsProduct, productConfigDir, configVersionOf, productConfigPlaceholder, productConsoleOrder } = src!;
   it('covers exactly the Junie-capable family, appended after IDEA and GoLand', () => {
     assert.deepEqual(
       JETBRAINS_PRODUCTS.map((product) => product.id),
@@ -287,6 +319,43 @@ d?.('jetbrains-proxy product table scope', () => {
     assert.equal(jetbrainsProduct('idea'), null);
   });
 
+  it('lists every supported product, present rows first and absent rows appended', () => {
+    const presentIds = new Set(['webstorm', 'android-studio']);
+    const states = JETBRAINS_PRODUCTS.map((product) => ({
+      product,
+      install: null,
+      configDir: null,
+      available: presentIds.has(product.id),
+      settingsFile: null,
+      version: null,
+      exists: false,
+      hooked: false,
+      backupExists: false,
+    }));
+    // Group order is contract: present products keep the table order, and the
+    // absent ones follow in the same order — the card's first row is a present
+    // product whenever one exists.
+    assert.deepEqual(
+      productConsoleOrder(states).map((state) => state.product.id),
+      [
+        'webstorm',
+        'android-studio',
+        'intellij-idea',
+        'goland',
+        'pycharm',
+        'phpstorm',
+        'clion',
+        'rider',
+        'rubymine',
+        'rustrover',
+        'datagrip',
+      ],
+    );
+    // Nothing present still lists the whole roster (every row disabled on the card).
+    const allAbsent = states.map((state) => ({ ...state, available: false }));
+    assert.equal(productConsoleOrder(allAbsent).length, JETBRAINS_PRODUCTS.length);
+  });
+
   it('carries the documented Junie floor only where JetBrains publishes one', () => {
     // Advisory-only field: present for the products with a documented floor,
     // omitted (not zero, not guessed) where none is published.
@@ -299,8 +368,6 @@ d?.('jetbrains-proxy product table scope', () => {
 
   it('resolves Android Studio config roots under the Google data root', () => {
     const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-jb-appdata-'));
-    const previous = process.env.APPDATA;
-    process.env.APPDATA = appData;
     try {
       const studio = jetbrainsProduct('android-studio')!;
       const configDir = path.join(appData, 'Google', 'AndroidStudio2026.1');
@@ -311,13 +378,13 @@ d?.('jetbrains-proxy product table scope', () => {
       fs.utimesSync(configDir, new Date(2026, 1, 1), new Date(2026, 1, 1));
       fs.utimesSync(decoy, new Date(2027, 1, 1), new Date(2027, 1, 1));
 
-      assert.equal(productConfigDir(studio), configDir);
-      assert.equal(configVersionOf(configDir, studio), '2026.1');
-      assert.match(productConfigPlaceholder(studio), /[\\/]Google[\\/]AndroidStudio\*[\\/]options[\\/]proxy\.settings\.xml$/);
-      assert.doesNotMatch(productConfigPlaceholder(studio), /JetBrains/);
+      withPerUserDataRoot(appData, () => {
+        assert.equal(productConfigDir(studio), configDir);
+        assert.equal(configVersionOf(configDir, studio), '2026.1');
+        assert.match(productConfigPlaceholder(studio), /[\\/]Google[\\/]AndroidStudio\*[\\/]options[\\/]proxy\.settings\.xml$/);
+        assert.doesNotMatch(productConfigPlaceholder(studio), /JetBrains/);
+      });
     } finally {
-      if (previous === undefined) delete process.env.APPDATA;
-      else process.env.APPDATA = previous;
       fs.rmSync(appData, { recursive: true, force: true });
     }
   });
@@ -390,6 +457,40 @@ d?.('jetbrains install selection', () => {
     assert.equal(readProductVersion(goland), null);
     assert.equal(readProductVersion(goland, JETBRAINS_PRODUCTS[1]), '2026.2');
     fs.rmSync(goland, { recursive: true, force: true });
+  });
+});
+
+d?.('jetbrains platform paths', () => {
+  const { ideaTruststorePath, macAppBundlesUnder } = src!;
+
+  it('reads the JBR truststore from the plain dir, or the macOS bundle JRE layout', () => {
+    // macOS bundles a full JRE at Contents/jbr/Contents/Home; Windows and Linux
+    // keep jbr/ at the install root. Asking for jbr/lib on macOS misses the
+    // store, so setup reports "truststore not found" and TLS stays untrusted.
+    assert.equal(
+      ideaTruststorePath('/Applications/IntelliJ IDEA.app', 'darwin'),
+      path.join('/Applications/IntelliJ IDEA.app', 'Contents', 'jbr', 'Contents', 'Home', 'lib', 'security', 'cacerts'),
+    );
+    assert.equal(ideaTruststorePath('/opt/idea', 'linux'), path.join('/opt/idea', 'jbr', 'lib', 'security', 'cacerts'));
+  });
+
+  it('finds bundles under ~/Applications, including Toolbox nesting', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-mac-apps-'));
+    const launcher = (bundle: string, stem: string) => {
+      fs.mkdirSync(path.join(bundle, 'Contents', 'MacOS'), { recursive: true });
+      fs.writeFileSync(path.join(bundle, 'Contents', 'MacOS', stem), '');
+    };
+    const flat = path.join(root, 'IntelliJ IDEA.app');
+    const nested = path.join(root, 'IntelliJ IDEA', 'Ultimate.app');
+    const goland = path.join(root, 'GoLand.app');
+    launcher(flat, 'idea');
+    launcher(nested, 'idea');
+    launcher(goland, 'goland');
+
+    // Toolbox may nest `<product>/<edition>.app` and a plain bundle may sit
+    // directly in the directory; both are installs the hook must cover.
+    assert.deepEqual(macAppBundlesUnder(root, 'idea').sort(), [flat, nested].sort());
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });
 

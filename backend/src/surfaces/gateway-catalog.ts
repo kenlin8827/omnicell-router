@@ -117,7 +117,7 @@ function baseCatalog(registry: ProviderRegistry): GatewayCatalog {
 async function project(
   registry: ProviderRegistry,
   listCatalog: () => Promise<CatalogProviderRecord[]>
-): Promise<GatewayCatalog> {
+): Promise<{ catalog: GatewayCatalog; names: Map<string, string> }> {
   const catalog = baseCatalog(registry);
   const capabilities: Record<string, GatewayCatalogCapabilities> = {};
 
@@ -140,6 +140,14 @@ async function project(
     models.map((m) => m.id),
     listOnce
   );
+  // The display name rides on the SAME snapshot as the capabilities: a
+  // resolution read is synchronous and must never await the catalog. Absent
+  // name (no record, or a record that states none) stays absent.
+  const names = new Map<string, string>();
+  for (const [id, cat] of byId) {
+    const name = typeof cat.name === 'string' ? cat.name.trim() : '';
+    if (name) names.set(id, name);
+  }
   for (const model of models) {
     const supported = modelSupportsEfforts(
       model.supportedReasoningEfforts,
@@ -169,7 +177,7 @@ async function project(
     capabilities[combo.id] = virtualCapabilities(env);
   }
 
-  return { ...catalog, capabilities };
+  return { catalog: { ...catalog, capabilities }, names };
 }
 
 /**
@@ -180,6 +188,7 @@ async function project(
  */
 export class GatewayCatalogProjection {
   private snapshot: GatewayCatalog | undefined;
+  private names: Map<string, string> | undefined;
   private builtSignature = '';
   private inFlight: string | undefined;
 
@@ -197,7 +206,8 @@ export class GatewayCatalogProjection {
         .then((next) => {
           // A rebuild for a stale signature must not overwrite a newer one.
           if (this.inFlight !== signature) return;
-          this.snapshot = next;
+          this.snapshot = next.catalog;
+          this.names = next.names;
           this.builtSignature = signature;
         })
         .catch(() => {
@@ -208,5 +218,16 @@ export class GatewayCatalogProjection {
         });
     }
     return this.snapshot ?? baseCatalog(this.registry);
+  }
+
+  /**
+   * Catalog display name for a gateway-visible id, read from the SAME
+   * snapshot as `get()`. Ensure-first: a caller that only ever resolves
+   * models still kicks the (best-effort) build. Undefined until the first
+   * build lands (or when the catalog states none) — never a guess.
+   */
+  nameOf(id: string): string | undefined {
+    this.get();
+    return this.names?.get(id);
   }
 }

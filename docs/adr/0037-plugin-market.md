@@ -257,6 +257,30 @@ artifact that command would have produced. A tree that cannot be satisfied even
 so is refused with a sentence naming the unresolvable specifier, never a bare
 bundler message.
 
+**A host may carry no TypeScript, and the layout must not assume it does.** Two
+of the three deployment shapes have no `backend/src` on disk: a prebuilt
+distribution and the desktop installer both ship the compiled `backend/dist`
+only (the desktop sidecar is a compiled Bun binary whose `import.meta.url`
+points inside its own snapshot, `file:///…/~BUN/root/…`). `gatewayBackendDir()`
+therefore resolves, in order: a validated `OCR_BACKEND_DIR` (the desktop shell
+points it at the `backend/` it installs as a resource), the module location,
+`backend/` beside `process.execPath`, then `backend/` under the working
+directory — and a candidate only wins when it actually carries `src/plugins` or
+`dist/plugins`, so a moved override is skipped rather than trusted.
+`<workspace>/backend/src` then links to whatever that directory carries (`src`
+when present, the COMPILED tree otherwise), and `<workspace>/backend/dist`
+stays reachable too — the plugin's `../../backend/src/plugins/…` specifier keeps
+resolving in every shape. A host that carries neither tree is a refusal naming
+the directory, never a half-linked workspace that fails later inside the
+bundler.
+
+The gateway dependencies a bundle-only plugin needs are part of that carry: the
+desktop installer lists `<backend/dist>`, `<backend/package.json>` (so Bun
+classifies the compiled `.js` as ESM) plus `node_modules/protobufjs` and
+`node_modules/long` (its only dependency) as resources, and
+`plugin-market-source.test.ts` guards the list by scanning every package.json-less
+plugin for bare RUNTIME imports and failing when one is not carried.
+
 ### 5. Installing is the upload pipeline, reached with downloaded or BUILT bytes
 
 `/api/admin/plugins/market/install` takes `{ repo, ref? }`, obtains the bytes by
@@ -412,7 +436,9 @@ is not decoration: the reference packages import `protobufjs`, which is a
 dependency of the GATEWAY rather than of the plugin repository (those carry no
 `package.json`), and in a checkout the walk up from `plugins/<id>` finds it
 there. Without it the bundler answers `Could not resolve: "protobufjs"` — a
-message that blames the author for a layout the market chose.
+message that blames the author for a layout the market chose. In a host with no
+sources the `backend` link is a DIRECTORY whose `src` child links to the carried
+compiled tree, so the same specifier resolves (see §4a).
 
 **A granular token is a SCOPE answer, not "missing".** A fine-grained token must
 list the repository explicitly under Repository access, and a plain market read

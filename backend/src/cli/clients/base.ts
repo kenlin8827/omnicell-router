@@ -292,7 +292,7 @@ export interface ClientAdapter {
   teardown(options?: { product?: string; acknowledgeRunning?: boolean }): Promise<ClientActionResult>;
   /**
    * Passthrough launch verbs this hook publishes (`ocr cursor`,
-   * `ocr cursor-agent`) — see `launcher.ts`. Declared here, not in the CLI: a
+   * `ocr antigravity-cli`) — see `launcher.ts`. Declared here, not in the CLI: a
    * packaged adapter must be able to add a launch command, and the console's
    * copy hint plus the generated help text both read THIS list.
    * Absent = this hook publishes no runnable script.

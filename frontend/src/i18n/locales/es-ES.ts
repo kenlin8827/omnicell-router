@@ -10,6 +10,7 @@ export const esES: TranslationDict = {
     selectedCount: '{n} seleccionados',
     showSelectedOnly: 'Solo seleccionados',
     close: 'Cerrar',
+    useCustom: 'Usar este valor',
   },
   duration: {
     ms: 'ms',

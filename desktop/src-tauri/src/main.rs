@@ -1297,7 +1297,12 @@ fn boot(app: &tauri::App) -> Result<(), String> {
         cmd.current_dir(&resource_dir)
             .env("OCR_HOME", &home)
             .env("PORT", PORT.to_string())
-            .env("HOST", "127.0.0.1");
+            .env("HOST", "127.0.0.1")
+            // A compiled sidecar's `import.meta.url` points inside its own
+            // snapshot, and the installer carries the compiled backend tree as
+            // a resource — name it so a market source build can expose the
+            // gateway's helpers to the plugin it bundles (ADR-0037 §4a).
+            .env("OCR_BACKEND_DIR", resource_dir.join("backend"));
         // No plugin packages are staged here: plugins are OPTIONAL and never
         // distributed (ADR-0032). The installer carries the gateway sidecar and
         // the console assets only; the operator installs what they need from

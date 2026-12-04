@@ -110,10 +110,10 @@ export interface ClientHookStatus {
    */
   catalogIds?: string[];
 
-  /** Additional files this adapter owns beyond `configPath` — Cursor publishes
-   *  a second launcher for the `cursor-agent` CLI. `exists` is probed at status
-   *  time so the console can list every artifact without a second round-trip.
-   *  Absent for single-artifact adapters. */
+  /** Additional files this adapter owns beyond `configPath` (e.g. a second
+   *  launcher for another binary the client ships). `exists` is probed at
+   *  status time so the console can list every artifact without a second
+   *  round-trip. Absent for single-artifact adapters. */
   artifacts?: ClientArtifact[];
 
   /** Family adapters only: the product instances this machine actually has,
@@ -153,6 +153,11 @@ export interface ClientProductStatus {
   /** Brand asset key for the product row (`idea`, `goland`); absent = the id is
    *  the asset name. Declared by the hook, never derived by the console. */
   icon?: string;
+  /** Supported by the hook but absent from this machine (no install, no config
+   *  root). The console still lists it — DISABLED — so the family's coverage
+   *  stays visible instead of shrinking to whatever happens to be installed.
+   *  Absent = available. */
+  available?: boolean;
   /** Build version the install reports (`product-info.json`), when one was found. */
   version: string | null;
   /** The file this product's takeover lands in. */

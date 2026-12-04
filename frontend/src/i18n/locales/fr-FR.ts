@@ -12,6 +12,7 @@ export const frFR: TranslationDict = {
     selectedCount: '{n} sélectionnés',
     showSelectedOnly: 'Sélection uniquement',
     close: 'Fermer',
+    useCustom: 'Utiliser cette valeur',
   },
   duration: {
     ms: 'ms',

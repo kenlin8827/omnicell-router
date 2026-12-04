@@ -311,6 +311,8 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
       return svc.run(body, sink, signal, { keyId });
     },
     catalog: () => getGatewayChatServices()?.catalog() ?? { virtualModels: [], models: [] },
+    resolveModel: (modelId) =>
+      getGatewayChatServices()?.resolveModel?.(modelId) ?? { kind: 'unresolved' },
     relayUpstream: async (req, res, opts) => {
       // Transport policy lives in core: the claimed host's rule-table egress
       // (`direct` / `proxy.url`) and upstream TLS trust (ADR-0019) are applied
