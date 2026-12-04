@@ -1323,6 +1323,10 @@ function draftLayerLegs(
       aux: false,
       name: 'mtp-fetch',
       env,
+      // This is the one build step that DIALS the hub: it inherits the market's
+      // egress (a proxy market must fetch the draft layer over the same leg the
+      // weights came through), not the ambient process environment.
+      network: true,
       // The packed GGUF is the last thing the fetch leaves behind, and `rt`
       // supersedes it entirely: either one means the tensors are already here.
       skipIf: () => layerDone() || isFile(packed),

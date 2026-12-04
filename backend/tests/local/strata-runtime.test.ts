@@ -1058,6 +1058,12 @@ describe('a ready-made pack (the engine’s own format)', () => {
     if (!Array.isArray(legs)) return;
     // No pack step for a ready-made pack: fetch → pack → rt, in that order.
     expect(legs.map((leg) => leg.name)).toEqual(['mtp-fetch', 'mtp-pack', 'mtp-rt']);
+    // Only the fetch dials the hub: it carries the market's egress env into the
+    // child, while the two local tools must not (a proxy env on a packer that
+    // only touches disk would be noise).
+    expect(legs[0].network).toBe(true);
+    expect(legs[1].network).toBeUndefined();
+    expect(legs[2].network).toBeUndefined();
     expect(legs[0].args.slice(1, 4)).toEqual(['fetch', '--out', path.join(ws.dataRoot, 'mtp')]);
     expect(legs[2].args[legs[2].args.indexOf('--out') + 1]).toBe(path.join(ws.dataRoot, 'mtp', 'rt'));
     // Every step is skippable by the engine's own completion test: a finished

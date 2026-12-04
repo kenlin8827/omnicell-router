@@ -26,6 +26,7 @@ import { readGgufMeta } from './gguf.js';
 import { llamaDraftChoiceUsable, matchDraftsOnDisk, strataDraftingUsable, type DraftMatch } from './draft-match.js';
 import { resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
+import { localTransport } from './transport.js';
 
 /** Model weights run far past engine archives; 512GB is a sanity ceiling. */
 const MAX_MODEL_BYTES = 512 * 1024 * 1024 * 1024;
@@ -536,7 +537,11 @@ async function downloadRepoFile(
       result = await downloadAssetToFile({
         url: hfFileUrl(repo, filename, opts.revision),
         partPath,
-        fetchImpl: fetch,
+        // The market's leg, not a bare `fetch`: a download that dialed direct
+        // while the list went through the proxy would be the same leak with a
+        // nicer UI. Resolved per attempt, so a console flip applies to the
+        // next file without a restart.
+        fetchImpl: localTransport(),
         maxBytes: MAX_MODEL_BYTES,
         headers: {
           'User-Agent': 'omnicell-router',

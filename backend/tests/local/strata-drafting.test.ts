@@ -8,7 +8,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { resolveHfEndpoint } from '../../src/local/settings.js';
+import { resolveHfEndpoint, writeLocalModelSettings } from '../../src/local/settings.js';
+import { initProxyConfig } from '../../src/utils/proxy.js';
 import {
   cancelDrafterFetch,
   drafterStatus,
@@ -134,6 +135,36 @@ describe('strata drafter fetch', () => {
     expect(killed).toEqual([process.pid]);
     expect(fs.statSync(part).size).toBe(50);
     expect(drafterStatus().job?.status).toBe('failed');
+  });
+
+  test('a proxy market hands its endpoint to the child, and refuses without one', () => {
+    const python = process.platform === 'win32'
+      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+    fs.mkdirSync(path.dirname(python), { recursive: true });
+    fs.writeFileSync(python, '');
+    const settingsFile = path.join(getOcrHomeDir(), 'local-settings.json');
+    spawned = null;
+    // `fakeSpawn` reports the test's own pid; a kill must never reach it.
+    setDrafterFetchDepsForTests({ spawnImpl: fakeSpawn, killImpl: () => {} });
+
+    // Proxy picked with nothing to dial: the fetch is REFUSED, never dialed direct.
+    writeLocalModelSettings({ egress: 'proxy' });
+    const refused = startDrafterFetch();
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.code).toBe('egress-unavailable');
+    expect(spawned).toBeNull();
+
+    // With an endpoint, the child gets it as the proxy environment.
+    initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' });
+    const started = startDrafterFetch();
+    expect(started.ok).toBe(true);
+    expect(spawned?.env.https_proxy).toBe('http://127.0.0.1:7890');
+    expect(spawned?.env.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
+
+    fs.rmSync(settingsFile, { force: true });
+    initProxyConfig(undefined);
+    cancelDrafterFetch();
   });
 
   test('a cancel never kills a pid it cannot prove is its own child', () => {

@@ -24,7 +24,8 @@
 
 const USER_AGENT = 'omnicell-router';
 
-import { resolveHfEndpoint, resolveHfToken } from './settings.js';
+import { resolveHfEndpoint, resolveHfToken, resolveLocalEgress } from './settings.js';
+import { localTransport } from './transport.js';
 
 /**
  * Hub base URL: console setting first (the local-models settings page), then
@@ -66,16 +67,53 @@ function hfHeaders(): Record<string, string> {
   return headers;
 }
 
-async function fetchHfJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { headers: hfHeaders(), signal });
-  if (!res.ok) {
-    await res.body?.cancel().catch(() => undefined);
-    if (res.status === 429) throw new Error('HuggingFace rate limited this gateway (429); retry later');
-    if (res.status === 401 || res.status === 403) throw new Error(`HuggingFace refused the request (${res.status}); a gated repo needs HF_TOKEN`);
-    if (res.status === 404) throw new Error('model not found on HuggingFace');
-    throw new Error(`HuggingFace request failed (${res.status})`);
+/**
+ * Hard deadline on ONE Hub metadata request. The marketplace fires a dozen
+ * reads on mount (one tree per curated repo + the default search); without a
+ * deadline an unreachable hub or a stalled mirror leaves `Promise.all` pending
+ * forever and the console spins with no error to render. The read fails at this
+ * deadline instead, so the page paints an error row/notice and stays usable.
+ * Export for the timeout test only — callers never pass this.
+ */
+export const HF_READ_TIMEOUT_MS = 15_000;
+
+/** Exported for the deadline test; every production read reaches it via
+ *  {@link hfJson}, which applies the cache/in-flight window first. */
+export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutMs = HF_READ_TIMEOUT_MS): Promise<T> {
+  // The deadline is combined with a caller-supplied abort rather than replacing
+  // it: a cancelled download leg must still cancel immediately.
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error('hf read deadline'));
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) onCallerAbort();
+    else signal.addEventListener('abort', onCallerAbort, { once: true });
   }
-  return (await res.json()) as T;
+  try {
+    // The market's leg, resolved at call time: `direct` or the operator's
+    // outbound proxy (a proxy-only setup must never leak a direct Hub read).
+    const res = await localTransport()(url, { headers: hfHeaders(), signal: controller.signal });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      if (res.status === 429) throw new Error('HuggingFace rate limited this gateway (429); retry later');
+      if (res.status === 401 || res.status === 403) throw new Error(`HuggingFace refused the request (${res.status}); a gated repo needs HF_TOKEN`);
+      if (res.status === 404) throw new Error('model not found on HuggingFace');
+      throw new Error(`HuggingFace request failed (${res.status})`);
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`HuggingFace did not answer within ${Math.round(timeoutMs / 1000)} s (${hfEndpoint()}) — check the endpoint or the market's proxy setting`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 /**
@@ -110,20 +148,24 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
   // A caller-supplied abort must not cancel a shareable read, so an aborted
   // leg stays a direct, uncached fetch.
   if (signal) return fetchHfJson<T>(url, signal);
+  // The LEG is part of the key: the same URL read over the proxy and over a
+  // direct dial are not interchangeable answers once the operator flips the
+  // switch, and a shared entry would make the switch look like it did nothing.
+  const key = `${resolveLocalEgress().egress}|${url}`;
   const now = Date.now();
-  const hit = hfCache.get(url);
+  const hit = hfCache.get(key);
   if (hit && now - hit.at < ttlMs) {
     // Re-insert so the LRU bound evicts the least recently READ entry.
-    hfCache.delete(url);
-    hfCache.set(url, hit);
+    hfCache.delete(key);
+    hfCache.set(key, hit);
     return Promise.resolve(hit.data as T);
   }
-  const pending = hfInFlight.get(url);
+  const pending = hfInFlight.get(key);
   if (pending) return pending as Promise<T>;
   const request = fetchHfJson<T>(url)
     .then((data) => {
-      hfCache.delete(url);
-      hfCache.set(url, { at: Date.now(), data });
+      hfCache.delete(key);
+      hfCache.set(key, { at: Date.now(), data });
       while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
         const oldest = hfCache.keys().next().value;
         if (oldest === undefined) break;
@@ -132,9 +174,9 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
       return data;
     })
     .finally(() => {
-      if (hfInFlight.get(url) === request) hfInFlight.delete(url);
+      if (hfInFlight.get(key) === request) hfInFlight.delete(key);
     });
-  hfInFlight.set(url, request);
+  hfInFlight.set(key, request);
   return request;
 }
 

@@ -10,6 +10,12 @@
  * - hfToken: bearer token for gated repos. Env: HF_TOKEN / OCR_HF_TOKEN.
  * - modelsDir: where GGUF weights are stored; default `<ocrHome>/models`.
  *
+ * `egress` is the market's LEG choice (console-only, no env spelling): `direct`
+ * dials the runtime's own fetch, `proxy` dials the operator's outbound endpoint.
+ * It is a separate axis from `hfEndpoint`: the mirror decides WHICH HOST is
+ * asked, the egress decides HOW the connection leaves this machine, and the two
+ * compose (a mirror read through the proxy is the common CN setup).
+ *
  * The file is read on every use (a few hundred bytes): console edits apply
  * to the next request without a gateway restart.
  */
@@ -24,12 +30,19 @@ export interface LocalModelSettings {
   hfToken?: string;
   /** GGUF storage directory override. Absent = `<ocrHome>/models`. */
   modelsDir?: string;
+  /** The leg the market's reads and downloads take (ADR-0022 / ADR-0044).
+   *  Absent = `direct`. */
+  egress?: LocalEgress;
   /** Engine-level setup values, per engine id (ADR-0045 §10) — optional pins
    *  over the directories the gateway owns (Strata: workspace/dataRoot/python).
    *  Keys and values are validated by the owning engine's `setup.normalize`;
    *  this store keeps only string maps. */
   engineSetup?: Record<string, Record<string, string>>;
 }
+
+/** The market's leg: `direct` uses the runtime's own fetch, `proxy` the
+ *  operator's outbound endpoint — never a third "guess" leg. */
+export type LocalEgress = 'direct' | 'proxy';
 
 export function localSettingsFile(): string {
   return path.join(getOcrHomeDir(), 'local-settings.json');
@@ -49,6 +62,8 @@ export function readLocalModelSettings(): LocalModelSettings {
       const value = parsed[key];
       if (typeof value === 'string' && value.trim()) out[key] = value.trim();
     }
+    if (parsed.egress === 'proxy') out.egress = 'proxy';
+    else if (parsed.egress === 'direct') out.egress = 'direct';
     // Engine setup maps: keep only string→string entries; the owning engine's
     // normalize() decides which KEYS are real when the value is read.
     const setup = parsed.engineSetup;
@@ -100,4 +115,13 @@ export function resolveModelsDir(): { dir: string; source: 'setting' | 'default'
   const stored = readLocalModelSettings().modelsDir;
   if (stored) return { dir: stored, source: 'setting' };
   return { dir: defaultModelsDir(), source: 'default' };
+}
+
+/** Effective market leg. No environment spelling on purpose: the console switch
+ *  IS the operator's decision, and a launch-time export silently overriding a
+ *  saved `direct` would be the same leak the switch exists to prevent. */
+export function resolveLocalEgress(): { egress: LocalEgress; source: 'setting' | 'default' } {
+  const stored = readLocalModelSettings().egress;
+  if (stored) return { egress: stored, source: 'setting' };
+  return { egress: 'direct', source: 'default' };
 }

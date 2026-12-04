@@ -7,6 +7,7 @@
 import '../helpers/sandbox-home.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
+  fetchHfJson,
   fetchHfModelFiles,
   HF_SEARCH_TTL_MS,
   HF_TREE_TTL_MS,
@@ -101,5 +102,34 @@ describe('the HuggingFace read-through window', () => {
     process.env.HF_ENDPOINT = 'https://hf-mirror.com';
     await searchHfModels('');
     expect(fetches).toBe(2);
+  });
+});
+
+describe('the Hub read deadline', () => {
+  test('a stalled read rejects at the deadline instead of hanging the page', async () => {
+    let aborted = false;
+    let signalSeen: AbortSignal | undefined;
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      signalSeen = init?.signal ?? undefined;
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+        reject(new DOMException('aborted', 'AbortError'));
+      });
+    })) as typeof fetch;
+    const started = Date.now();
+    await expect(fetchHfJson('https://huggingface.co/api/models', undefined, 25)).rejects.toThrow(/did not answer/);
+    expect(signalSeen).toBeDefined();
+    expect(aborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test('a caller abort keeps its own reason (never reported as a timeout)', async () => {
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')));
+    })) as typeof fetch;
+    const controller = new AbortController();
+    const pending = fetchHfJson('https://huggingface.co/api/models', controller.signal, 60_000);
+    controller.abort(new Error('operator cancelled'));
+    await expect(pending).rejects.toThrow(/operator cancelled/);
   });
 });

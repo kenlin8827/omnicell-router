@@ -20,18 +20,22 @@ import {
   startBuildJob,
 } from '../../src/local/build-jobs.js';
 import type { LocalRunChildLike } from '../../src/local/runner.js';
+import { writeLocalModelSettings } from '../../src/local/settings.js';
+import { initProxyConfig } from '../../src/utils/proxy.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
 
 const fixtures: StrataFixture[] = [];
 let spawnCalls: { cmd: string; args: string[] }[] = [];
+let spawnEnvs: (Record<string, string | undefined> | undefined)[] = [];
 let exitListeners: ((code: number | null) => void)[] = [];
 let exitCode: number | null | 'never' = 0;
 /** Simulates the packer: runs at spawn time, writing a FINISHED pack. */
 let onSpawn: ((args: string[]) => void) | null = null;
 
-function fakeSpawn(cmd: string, args: string[]): LocalRunChildLike {
+function fakeSpawn(cmd: string, args: string[], opts?: Record<string, unknown>): LocalRunChildLike {
   spawnCalls.push({ cmd, args });
+  spawnEnvs.push((opts?.env ?? undefined) as Record<string, string | undefined> | undefined);
   onSpawn?.(args);
   return {
     pid: 43211,
@@ -48,6 +52,7 @@ function fakeSpawn(cmd: string, args: string[]): LocalRunChildLike {
 
 function resetSpawn(code: number | null | 'never', write?: (args: string[]) => void): void {
   spawnCalls = [];
+  spawnEnvs = [];
   exitListeners = [];
   exitCode = code;
   onSpawn = write ?? null;
@@ -459,5 +464,31 @@ describe('prepare after download', () => {
     // The draft chain, not the packer: nothing needs packing here.
     expect(spawnCalls).toHaveLength(1);
     expect(path.basename(spawnCalls[0].args[0])).toBe('mtp_fetch.py');
+  });
+
+  test('a proxy market hands its leg to the child that dials the hub', async () => {
+    const ws = workspace('draft-proxy');
+    const modelId = seedModel(ws);
+    seedStrataInstall();
+    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
+      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
+    }
+    fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
+    fs.mkdirSync(ws.pack, { recursive: true });
+    for (const file of ['dense.bin', 'native_experts.txt']) fs.writeFileSync(path.join(ws.pack, file), '');
+    rescanModelMeta(modelId);
+
+    writeLocalModelSettings({ egress: 'proxy' });
+    initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' });
+    resetSpawn('never');
+    try {
+      const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
+      expect(prepare?.status).toBe('started');
+      expect(spawnEnvs[0]?.https_proxy).toBe('http://127.0.0.1:7890');
+      expect(spawnEnvs[0]?.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
+    } finally {
+      writeLocalModelSettings({ egress: 'direct' });
+      initProxyConfig(undefined);
+    }
   });
 });

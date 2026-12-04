@@ -308,3 +308,77 @@ The rule is one identity check, used everywhere a recorded pid is acted on
 
 Pinned by `backend/tests/local/runner.test.ts` ("a RECYCLED pid is not adopted…",
 "stop leaves a recycled pid alone…"), whose fake children now model the exit nobody saw.
+
+## Amendment — 2026-12-04: the market's egress is the operator's choice
+
+The market's network plane had one silent default: direct. That is wrong wherever the
+hub (or GitHub, for engine assets) is not reachable directly — the only workaround was
+`HF_ENDPOINT`, and a mirror changes the HOST, never the route, so an operator behind a
+required proxy could not get a model at all through the console.
+
+`local-settings.json` now carries `egress: 'direct' | 'proxy'` (`direct` stored by
+ABSENCE — one spelling of the default), and ONE transport resolves it
+(`local/transport.ts`): `direct` hands the request to the runtime's own fetch, `proxy`
+dials the operator's effective outbound endpoint (the same `egressEndpointUrl()` the
+plugin market uses — `proxy.url` in manual mode, the Clash mixed port in mihomo mode).
+`proxy` with no usable endpoint REFUSES with a named fix instead of falling back to
+direct: a silent direct dial is exactly the leak the switch exists to prevent.
+
+The leg and the mirror are orthogonal and compose: `hfEndpoint` picks WHICH host is
+asked, `egress` picks HOW the connection leaves the machine. The switch therefore does
+not replace the mirror presets.
+
+Every download-plane leg goes through the transport, because "the list used the proxy
+while the download dialed direct" is the same leak with a nicer UI: Hub metadata reads,
+model-file downloads, engine release lookups and asset downloads, the mirror latency
+probe, and the DFlash2 drafter fetch (a CHILD process, so it receives the endpoint as
+`https_proxy`/`HTTP_PROXY` in its environment instead of through the transport).
+
+The HuggingFace read-through window keys by `(leg, url)` and the settings PUT drops it
+on a leg change, so the NEXT read over the new leg cannot be answered from the old
+leg's cached bytes. Flipping the switch itself re-reads nothing: rows already on screen
+describe which files a repo has, not which route carried them, so an automatic re-read
+would blank the cards and lose the browsing position for data that did not change — and
+would turn a switch into a burst of failures when the newly picked leg cannot dial. The
+console's refresh control is what re-issues the active tab's read over the new leg.
+
+The child-process rendering (`localProxyEnv()`) follows the environment-variable
+convention rather than inventing one, and two behaviours there are deliberate:
+
+- `NO_PROXY` names loopback only. A private/LAN mirror (`hfEndpoint` pointing at a 10.x
+  host, `nas.local`, a single-label name) is tunnelled like any public host. Bypassing
+  "whatever the mirror is" was rejected: the dominant `hf-mirror.com` setup WANTS that
+  host proxied, and a mirror never told us it is on the operator's side of the proxy.
+- `direct` means "do not use the gateway's outbound proxy", not "guarantee this
+  machine's own address". It renders `{}` and changes nothing, so a system-wide proxy
+  the operator already has keeps carrying the traffic — the same as any other console
+  read. `proxy` is the only leg that overrides the system; that override is the entire
+  point of the switch, so `direct` is the honest default rather than a bypass promise.
+
+Pinned by `backend/tests/local/egress.test.ts` (direct-by-absence, refusal without an
+endpoint, the endpoint wire-up, and the leg-scoped cache key).
+
+## Amendment — 2026-12-04: Hub metadata reads have a deadline
+
+The marketplace reads a dozen Hub URLs in parallel on mount (one tree per curated repo
+plus the default search). None of them had a timeout, and neither `fetch` nor the proxy
+transport ships one, so an unreachable hub or a mirror that accepts the connection and
+stalls left `Promise.all` pending forever: the page showed its loading state with no
+error to render, indistinguishable from a freeze.
+
+ONE deadline now bounds each Hub metadata request (`HF_READ_TIMEOUT_MS` = 15 s in
+`local/hf.ts`), combined with — never replacing — a caller-supplied abort so a cancelled
+download leg still cancels immediately. A deadline breach rejects with a message naming
+the endpoint and the proxy setting; the existing per-read error paths surface it (an
+error row on a curated card, a `message` on the search answer), which is the point:
+the read must LAND or FAIL, never hang. The deadline is per HTTP request, not per page or
+per tab, so the parallel curated reads each fail independently at the same bound.
+
+The console carries a backstop of its own (`fetchWithDeadline` in `frontend/src/lib/api.ts`,
+20 s — one round-trip looser than the backend) for the two Hub reads, so a gateway that is
+itself wedged cannot hold the page's spinner either. The deadline is NOT applied to
+`/detect` (bounded server-side by its own per-CLI timeouts) or the engine catalog read
+(executes the installed bundle under `strata-catalog.ts`'s 60 s ceiling).
+
+Pinned by `backend/tests/local/hf-cache.test.ts` ("a stalled read rejects at the deadline
+instead of hanging the page", "a caller abort keeps its own reason").

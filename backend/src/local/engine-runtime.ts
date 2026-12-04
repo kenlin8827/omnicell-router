@@ -75,6 +75,11 @@ export interface EngineLeg {
   /** Extra environment for this leg only (a build tool that reads a mirror or
    *  a token from the environment). Merged over the inherited environment. */
   env?: Record<string, string>;
+  /** This leg DIALS the internet (a model-host fetch from a spawned tool), so
+   *  the model market's egress env is merged into its environment — a build
+   *  that fetched its weights through the proxy must fetch its draft layer the
+   *  same way. Absent = local-only tooling, no proxy env is added. */
+  network?: boolean;
   /** A build step that is already satisfied needs no process. Evaluated right
    *  before the spawn, so a restart mid-chain resumes where it stopped and a
    *  re-run never repacks finished work (the vendor's own rule: "nothing that

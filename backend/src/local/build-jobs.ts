@@ -19,6 +19,7 @@ import type { EngineLeg } from './engine-runtime.js';
 import { engineById, readInstalledEngines } from './engines.js';
 import { profileFor, readInstalledModels, rescanModelMeta } from './model-store.js';
 import { readGgufMeta } from './gguf.js';
+import { localProxyEnv } from './transport.js';
 import {
   pipeChildLines,
   sanitizeRunLogText,
@@ -257,8 +258,11 @@ function spawnLeg(job: BuildJob, leg: EngineLeg): Promise<number | null> {
         shell: false,
         // A tool that reads a mirror or a token from the environment gets the
         // gateway's own (the same values a model download uses), so a machine
-        // that can fetch the model can also prepare it.
-        ...(leg.env ? { env: { ...process.env, ...leg.env } } : {}),
+        // that can fetch the model can also prepare it. A leg that DIALS the
+        // hub also gets the market's egress env: a draft layer fetched over a
+        // direct dial while the weights came through the proxy is the same
+        // leak the market switch exists to prevent.
+        ...(leg.env || leg.network ? { env: { ...process.env, ...(leg.network ? localProxyEnv() : {}), ...leg.env } } : {}),
       });
     } catch (err) {
       appendBuildLog(job.id, 'gateway', `spawn failed: ${err instanceof Error ? err.message : String(err)}`);

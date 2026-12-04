@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { resolveHfEndpoint, resolveHfToken } from './settings.js';
+import { localProxyEnv } from './transport.js';
 import { strataControlRoot, strataPython } from './strata.js';
 import { pipeChildLines, type LocalRunChildLike, type LocalRunSpawnLike } from './runner.js';
 
@@ -179,6 +180,16 @@ export function startDrafterFetch(): StartDrafterResult {
   const root = strataControlRoot();
   const dir = dataDir();
   const next: DrafterJob = { status: 'fetching', startedAt: Date.now() };
+  // The drafter is fetched by a CHILD process, so it cannot ride
+  // `localTransport`: the leg reaches it through the environment instead
+  // (`https_proxy` is what huggingface_hub reads). A `proxy` market with no
+  // endpoint REFUSES, exactly like an in-process read would.
+  let proxyEnv: Record<string, string>;
+  try {
+    proxyEnv = localProxyEnv();
+  } catch (err) {
+    return { ok: false, code: 'egress-unavailable', error: err instanceof Error ? err.message : String(err) };
+  }
   job = next;
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -186,6 +197,7 @@ export function startDrafterFetch(): StartDrafterResult {
     PYTHONUTF8: '1',
     PYTHONPATH: root,
     HF_ENDPOINT: resolveHfEndpoint().url,
+    ...proxyEnv,
   };
   const token = resolveHfToken().token;
   if (token) env.HF_TOKEN = token;

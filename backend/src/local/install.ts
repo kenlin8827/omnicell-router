@@ -31,6 +31,7 @@ import {
   type InstalledEngine,
 } from './engines.js';
 import { extractTarGz, safeEntryPath } from './tar.js';
+import { localTransport } from './transport.js';
 
 /** A 4GB ceiling: the biggest current engine asset is ~0.8GB compressed. */
 const MAX_ASSET_BYTES = 4 * 1024 * 1024 * 1024;
@@ -204,7 +205,7 @@ async function installCompanion(
   const downloaded = await downloadAssetToFile({
     url: assetUrl(engine.repo, tag, asset),
     partPath,
-    fetchImpl: fetch,
+    fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
     headers: { 'User-Agent': USER_AGENT },
     ...(signal ? { signal } : {}),
@@ -253,7 +254,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     emit({ type: 'stage', stage: 'resolve' });
     let release: { tag: string; assets: string[] };
     try {
-      release = await engine.resolveRelease(fetch, opts.signal);
+      release = await engine.resolveRelease(localTransport(), opts.signal);
     } catch (err) {
       const aborted = opts.signal?.aborted;
       const message = err instanceof Error ? err.message : 'release lookup failed';
@@ -289,7 +290,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
         const downloaded = await downloadAssetToFile({
           url: assetUrl(engine.repo, release.tag, asset),
           partPath,
-          fetchImpl: fetch,
+          fetchImpl: localTransport(),
           maxBytes: MAX_ASSET_BYTES,
           headers: { 'User-Agent': USER_AGENT },
           ...(opts.signal ? { signal: opts.signal } : {}),

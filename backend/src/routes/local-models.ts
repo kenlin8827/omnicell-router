@@ -24,7 +24,7 @@ import {
   recommendTargets,
   type EngineAvailability,
 } from '../local/engines.js';
-import { fetchHfModelFiles, groupHfShards, hfEndpoint, isValidRepoId, searchHfModels } from '../local/hf.js';
+import { fetchHfModelFiles, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
 import {
   downloadCatalogModel,
   downloadHfModel,
@@ -72,9 +72,11 @@ import {
   readLocalModelSettings,
   resolveHfEndpoint,
   resolveHfToken,
+  resolveLocalEgress,
   resolveModelsDir,
   writeLocalModelSettings,
 } from '../local/settings.js';
+import { localProxyConfigured, localTransport } from '../local/transport.js';
 
 /**
  * Live installs keyed by leg (`engine:<id>`). A walked-away client fires no
@@ -222,7 +224,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (availabilityCache && Date.now() - availabilityCache.at < 600_000) {
       return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: availabilityCache.rows };
     }
-    const rows = await Promise.all(ENGINES.map((engine) => probeEngineAvailability(engine)));
+    const rows = await Promise.all(ENGINES.map((engine) => probeEngineAvailability(engine, localTransport())));
     availabilityCache = { at: Date.now(), rows };
     return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: rows };
   });
@@ -255,14 +257,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
     if (!catalog) {
       // The catalog is read OUT of the installed engine bundle, so a machine
-      // that has not installed the engine yet has nothing to read. Say which
+      // that has not installed the engine yet has nothing to read. Say WHICH
       // step is missing instead of "this engine ships no catalog" (the two
-      // states send the operator to different pages).
+      // states send the operator to different pages) — as a CODE, not prose:
+      // this reaches the console as a rendered sentence, and that sentence is
+      // translated there (`localModels.catalogNeedsInstall`).
       const installed = installedEnginesFor(engine.id).length > 0;
       return {
         status: 'ok' as const,
         catalog: null,
-        ...(installed ? {} : { message: `install ${engine.name} first: its model catalog is read from the installed engine bundle` }),
+        ...(installed ? {} : { code: 'engine-not-installed' as const }),
       };
     }
     // Per-entry installability, resolved HERE for the console: the engine's own
@@ -393,8 +397,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // Version choice is the engine's business: a nightly-tag engine ships
       // `listTags`, a single-channel engine answers with its one release tag.
       const tags = engine.listTags
-        ? await engine.listTags(fetch)
-        : [(await engine.resolveRelease(fetch)).tag];
+        ? await engine.listTags(localTransport())
+        : [(await engine.resolveRelease(localTransport())).tag];
       return { status: 'ok', tags };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'release lookup failed';
@@ -844,6 +848,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const endpoint = resolveHfEndpoint();
     const token = resolveHfToken();
     const dir = resolveModelsDir();
+    const egress = resolveLocalEgress();
     return {
       status: 'ok' as const,
       hfEndpoint: endpoint.url,
@@ -855,6 +860,12 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       modelsDir: dir.dir,
       modelsDirSource: dir.source,
       defaultModelsDir: defaultModelsDir(),
+      /** The market's leg (ADR-0022 / ADR-0044) and where it came from. */
+      egress: egress.egress,
+      egressSource: egress.source,
+      /** `proxy` picked and an endpoint exists. False with `egress: 'proxy'`
+       *  means every read will refuse — the console warns before that. */
+      proxyEndpointConfigured: localProxyConfigured(),
       /** Engine-level setup values per engine id (ADR-0045 §10), validated on
        *  write by the owning engine's `setup.normalize`. */
       engineSetup: stored.engineSetup ?? {},
@@ -879,6 +890,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.put('/api/admin/local-models/settings', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const stored = readLocalModelSettings();
+    const egressBefore = resolveLocalEgress().egress;
+    if (body.egress !== undefined) {
+      if (body.egress !== 'direct' && body.egress !== 'proxy') {
+        return reply.status(400).send({ status: 'error', message: "egress must be 'direct' or 'proxy'" });
+      }
+      // `direct` is the built-in default, so it is stored by ABSENCE — one
+      // spelling of the default, not two disk shapes that mean the same thing.
+      if (body.egress === 'proxy') stored.egress = 'proxy';
+      else delete stored.egress;
+    }
     if (typeof body.hfEndpoint === 'string') {
       const value = body.hfEndpoint.trim().replace(/\/+$/, '');
       if (value && !/^https?:\/\//i.test(value)) {
@@ -926,6 +947,11 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.status(500).send({ status: 'error', message: err instanceof Error ? err.message : 'could not save settings' });
     }
+    // A leg change makes the Hub reads held in the short window the OLD leg's
+    // answers; dropping them is what lets the console re-read over the new one
+    // instead of appearing to do nothing (the key carries the leg too, this is
+    // the memory bound's half of the same contract).
+    if (resolveLocalEgress().egress !== egressBefore) resetHfCache();
     return { status: 'ok' };
   });
 
@@ -963,7 +989,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
     const started = Date.now();
     try {
-      const res = await fetch(raw, {
+      // Probed over the market's OWN leg: a latency number measured on a
+      // different path than the downloads take would be a lie the picker sorts by.
+      const res = await localTransport()(raw, {
         method: 'HEAD',
         headers: { 'User-Agent': 'omnicell-router' },
         signal: AbortSignal.timeout(4000),
