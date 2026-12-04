@@ -5405,8 +5405,65 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/plugins`, async () => {
       // views only — a read route must not clear+rebuild the live registry
       // (in-flight dispatch/probe would see an empty plugin set mid-rebuild)
-      const { listInstalledPlugins } = await import('../plugins/host.js');
-      return { status: 'ok', plugins: listInstalledPlugins() };
+      const { listInstalledPluginsWithEnvironment } = await import('../plugins/host.js');
+      return { status: 'ok', plugins: listInstalledPluginsWithEnvironment() };
+    });
+    /**
+     * Environment preflight for the loaded packages (ADR-0042).
+     *
+     * ONE route, and NOT folded into `GET /plugins`: that listing is polled from
+     * the page, so folding a subprocess-spawning probe into it would run every
+     * package's check on every poll. `fresh` is the console's explicit re-check
+     * button; without it a report inside the TTL is served from cache (stale-
+     * while-revalidate), which is what makes "I just installed the CLI" fixable
+     * with one click instead of a restart.
+     *
+     * The engine decides nothing here. Each answer is the package's own verdict
+     * in its own vocabulary, resolved by the console through that package's
+     * `warningLabels`; core holds no vendor knowledge and no minimum versions.
+     */
+    app.get(`${prefix}/plugins/environment`, async (req) => {
+      const query = req.query as Record<string, string | undefined>;
+      const ids = typeof query.id === 'string' && query.id.trim() !== '' ? [query.id.trim()] : undefined;
+      const { refreshPluginEnvironment } = await import('../plugins/host.js');
+      const environment = await refreshPluginEnvironment({
+        ...(ids ? { ids } : {}),
+        fresh: query.fresh === '1' || query.fresh === 'true',
+      });
+      return { status: 'ok', environment };
+    });
+    /**
+     * Dismiss (or re-arm) one package's environment advisories (ADR-0042).
+     *
+     * The escape hatch a SOFT warning requires: the verdict comes from the
+     * package's own probe, and a package can be wrong. Acknowledging changes NO
+     * lifecycle state — the package stays loaded, enabled and routable; it only
+     * stops the dismissed codes from counting toward the badge. Records are
+     * scoped to the installed VERSION, so a new build re-arms them.
+     *
+     * `codes` omitted/empty clears the package's record (the console's "show
+     * these again"); a non-empty list adds to it.
+     */
+    app.post(`${prefix}/plugins/environment/ack`, async (req, reply) => {
+      const body = req.body as { id?: unknown; codes?: unknown } | undefined;
+      const id = typeof body?.id === 'string' ? body.id.trim() : '';
+      if (!id) return reply.code(400).send({ status: 'error', error: 'id is required' });
+      const codes = Array.isArray(body?.codes)
+        ? body.codes.filter((c): c is string => typeof c === 'string' && c !== '')
+        : [];
+      const { acknowledgePluginEnvironment, clearPluginEnvironmentAcks, listPluginEnvironmentAcks } = await import(
+        '../plugins/host.js'
+      );
+      try {
+        if (codes.length === 0) {
+          clearPluginEnvironmentAcks(id);
+          return { status: 'ok', acknowledged: [], acks: listPluginEnvironmentAcks() };
+        }
+        const result = acknowledgePluginEnvironment(id, codes);
+        return { status: 'ok', ...result, acks: listPluginEnvironmentAcks() };
+      } catch (err) {
+        return reply.code(404).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+      }
     });
     app.post(`${prefix}/plugins/reload`, async () => {
       const { loadInstalledPlugins, syncPluginPresets, listInstalledPlugins } = await import('../plugins/host.js');

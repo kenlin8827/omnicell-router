@@ -173,6 +173,63 @@ export interface PluginEntryResult {
   gateway?: ClientGatewayPlugin;
   /** The 'client-adapter' part (Client Hub hook). */
   clientAdapter?: ClientAdapter;
+  /**
+   * Environment prerequisites THIS package needs in order to be USEFUL on this
+   * machine (ADR-0042) — an installed client at a supported version, a vendor
+   * CLI, a JBR `keytool`. Optional; absent means "nothing to check".
+   *
+   * This is the ONLY environment question the host asks, and it answers with
+   * FACTS, not a verdict: it never decides whether the package may load, and it
+   * is why the report is a list of codes rather than a boolean. Reporting
+   * `unknown` for something the probe could not determine is REQUIRED — the
+   * alternative (guessing `missing`) is how a probe turns an operator's
+   * perfectly good install into a permanent red badge.
+   *
+   * Every judgment — WHICH binary, where it lives, whether a version is old
+   * enough to matter — belongs to the package. The engine contributes only the
+   * execution bound, the cache and the rendering, because it holds no
+   * vendor knowledge and must not grow any: a path table or a minimum version
+   * in core is a fact that only the package can keep true.
+   *
+   * Codes resolve through the owning manifest's `warningLabels` (each report
+   * carries the `params` its `{name}` slots need), so a probe's copy travels
+   * with the package like every other piece of its operator-facing text.
+   *
+   * Probes run on a console read or an explicit refresh — NEVER during
+   * `loadInstalledPlugins()`. They are also read-only: looking at local state
+   * only. A probe that dials, starts a daemon or mutates anything is a bug.
+   */
+  environment?(): Promise<PluginEnvironmentReport[]>;
+}
+
+/**
+ * One prerequisite's state on this machine (ADR-0042). `unknown` is a
+ * first-class answer and the DEFAULT a caller must assume when a probe fails,
+ * times out or returns nothing: it renders as "not checked", never as a
+ * failure, so a slow machine can never be mistaken for a broken install.
+ *
+ * `outdated` exists so "installed but not good enough" never has to be spelled
+ * `missing`: the two carry different remedies (upgrade vs install), and
+ * collapsing them tells the operator to install something that is already
+ * there.
+ */
+export interface PluginEnvironmentReport {
+  /** A key of the owning manifest's `warningLabels`. */
+  code: string;
+  /** Defaults to `unknown` when the package omits it. */
+  status?: 'present' | 'missing' | 'outdated' | 'unsupported' | 'unknown';
+  /** `{name}` slots for the label text. */
+  params?: Record<string, string>;
+}
+
+/** One advisory as the console receives it (ADR-0042): the package's report
+ *  plus the operator's acknowledgement state. Soft by construction — nothing
+ *  here can stop a package from loading. */
+export interface PluginEnvironmentAdvisory extends PluginEnvironmentReport {
+  /** The operator dismissed this code for the installed VERSION. The badge stops
+   *  counting it; the answer itself is still delivered (the panel lists it as
+   *  ignored), so an acknowledgement hides a warning without hiding the fact. */
+  acknowledged?: boolean;
 }
 
 /** One group of operator-facing fields. `advanced` moves the whole group behind
@@ -1072,6 +1129,38 @@ export interface PluginView {
    *  but the cause and the remedy differ: the fix is a newer gateway or a
    *  newer package, never the disable switch. */
   incompatible?: boolean;
+  /**
+   * What this package's `environment()` reported on the last probe (ADR-0042) —
+   * a SEPARATE axis from `incompatible`, deliberately:
+   *
+   *  - `incompatible` is a fact about CODE (the package and this engine
+   *    disagree about the plugin surface). It is decided from the manifest
+   *    before any import, the fix is an upgrade of one side, and the row is
+   *    DISABLED.
+   *  - this is a fact about THIS MACHINE (a client is not installed, a vendor
+   *    CLI is missing). The package loads and works for whatever does not need
+   *    the missing piece; the fix is an operator action on the machine, and the
+   *    row stays LOADED.
+   *
+   * Absent means "not probed yet" as well as "nothing to report" — the console
+   * renders the badge from `reports` only, so the two need no distinction.
+   */
+  environment?: PluginEnvironmentState;
+  /** Environment advisories readable by a renderer without importing the
+   *  package: each carries its peer's code + params so an API consumer can
+   *  translate it through `warningLabels`. */
+}
+
+/** One package's last environment answer (ADR-0042). `checkedAt` is what makes
+ *  a stale report honest: the console can say "checked 12 minutes ago" instead
+ *  of presenting a cached fact as live truth. */
+export interface PluginEnvironmentState {
+  reports: PluginEnvironmentAdvisory[];
+  /** Wall-clock ms of the probe that produced `reports`. */
+  checkedAt: number;
+  /** True when the answer came from cache after a failed/expired refresh
+   *  (stale-while-revalidate): the values are the previous probe's. */
+  stale?: boolean;
 }
 
 export type { CallCredential };

@@ -5915,6 +5915,35 @@ export interface PluginViewInfo {
    *  its fix is an upgrade of either side — nothing the operator can toggle
    *  here, so the drawer hides the disable/enable actions for it. */
   incompatible?: boolean;
+  /** What the package's own `environment()` reported on the last probe
+   *  (ADR-0042) — a SOFT advisory axis, separate from `incompatible`: a
+   *  machine-side prerequisite may be absent while the package itself loads and
+   *  works for everything that does not need it. Nothing here can stop a
+   *  package from loading; `acknowledged` marks a code the operator dismissed
+   *  for THIS version. `checkedAt` lets the panel say "checked N minutes ago"
+   *  instead of presenting a cached answer as live truth. */
+  environment?: PluginEnvironmentStateView;
+}
+
+/** One package's last environment answer (mirrors backend
+ *  `PluginEnvironmentState`). */
+export interface PluginEnvironmentStateView {
+  reports: Array<{
+    /** A key of this package's `warningLabels`. */
+    code: string;
+    status?: 'present' | 'missing' | 'outdated' | 'unsupported' | 'unknown';
+    params?: Record<string, string>;
+    /** The operator dismissed this code for the installed version. */
+    acknowledged?: boolean;
+  }>;
+  checkedAt: number;
+  /** Served from cache after an expired refresh — the previous probe's answer. */
+  stale?: boolean;
+}
+
+/** One package's environment probe answers, keyed by plugin id (ADR-0042). */
+export interface PluginEnvironmentMap {
+  [id: string]: PluginEnvironmentStateView;
 }
 
 // ---------------------------------------------------------------------------
@@ -7305,6 +7334,32 @@ export const opencodeApi = {
 
   async listPlugins(): Promise<{ status: string; plugins: PluginViewInfo[] }> {
     return ocJson(await fetch('/api/admin/plugins'));
+  },
+
+  /** Run (or read) the environment preflight for the loaded packages (ADR-0042).
+   *  `fresh` bypasses the TTL cache — the console's explicit re-check. The probe
+   *  spawns subprocesses, which is why it is a verb of its own and never folded
+   *  into `listPlugins()`. */
+  async pluginEnvironment(opts: { id?: string; fresh?: boolean } = {}): Promise<{ status: string; environment: PluginEnvironmentMap }> {
+    const query = new URLSearchParams();
+    if (opts.id) query.set('id', opts.id);
+    if (opts.fresh) query.set('fresh', '1');
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return ocJson(await fetch(`/api/admin/plugins/environment${suffix}`));
+  },
+
+  /** Dismiss one package's environment advisories for the installed version, or
+   *  re-arm them by passing no codes (ADR-0042). This is the escape hatch: the
+   *  verdict is the package's, a package can be wrong, and a soft warning with
+   *  no way to silence it is a badge the operator can never clear. */
+  async acknowledgePluginEnvironment(id: string, codes: string[]): Promise<{ status: string; acknowledged: string[] }> {
+    return ocJson(
+      await fetch('/api/admin/plugins/environment/ack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, codes }),
+      })
+    );
   },
 
   /** URL of an installed plugin's package: packaged zips are returned
