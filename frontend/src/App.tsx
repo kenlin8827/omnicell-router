@@ -33,6 +33,12 @@ import { AutoPage } from './pages/AutoPage';
 import { CombosPage } from './pages/CombosPage';
 import { RouteEntriesPage } from './pages/RouteEntriesPage';
 import { YamlPage } from './pages/YamlPage';
+import { LocalModelsPage } from './pages/LocalModelsPage';
+import { LocalMonitorPage } from './pages/LocalMonitorPage';
+import { ModelMarketPage } from './pages/ModelMarketPage';
+import { InstalledModelsPage } from './pages/InstalledModelsPage';
+import { LocalRunPage } from './pages/LocalRunPage';
+import { LocalSettingsPage } from './pages/LocalSettingsPage';
 import { HarnessPage } from './pages/HarnessPage';
 import { McpDebugPage } from './pages/McpDebugPage';
 import { ConfirmProvider } from './components/ConfirmProvider';
@@ -130,6 +136,12 @@ export const App: React.FC = () => {
         <Route path="providers" element={<KeysPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="catalog" element={<CatalogSourcesPage />} />
+        <Route path="local-models" element={<LocalModelsPage />} />
+        <Route path="model-market" element={<ModelMarketPage />} />
+        <Route path="installed-models" element={<InstalledModelsPage />} />
+        <Route path="local-run" element={<LocalRunPage />} />
+        <Route path="local-monitor" element={<LocalMonitorPage />} />
+        <Route path="local-settings" element={<LocalSettingsPage />} />
         {/*
          * ONE proxy family, nested by the direction traffic faces:
          *   ingress = the listener this gateway OPENS and its rule table
