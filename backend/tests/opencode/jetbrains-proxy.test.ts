@@ -264,7 +264,7 @@ d?.('jetbrains-proxy config discovery', () => {
  * above read IDEA and GoLand by index, so new rows are appended, never sorted.
  */
 d?.('jetbrains-proxy product table scope', () => {
-  const { JETBRAINS_PRODUCTS, jetbrainsProduct, productConfigDir, configVersionOf, productConfigPlaceholder } = src!;
+  const { JETBRAINS_PRODUCTS, jetbrainsProduct, productConfigDir, configVersionOf, productConfigPlaceholder, productConsoleOrder } = src!;
   it('covers exactly the Junie-capable family, appended after IDEA and GoLand', () => {
     assert.deepEqual(
       JETBRAINS_PRODUCTS.map((product) => product.id),
@@ -285,6 +285,43 @@ d?.('jetbrains-proxy product table scope', () => {
     assert.equal(jetbrainsProduct('goland')?.id, 'goland');
     assert.equal(jetbrainsProduct(' pycharm ')?.id, 'pycharm');
     assert.equal(jetbrainsProduct('idea'), null);
+  });
+
+  it('lists every supported product, present rows first and absent rows appended', () => {
+    const presentIds = new Set(['webstorm', 'android-studio']);
+    const states = JETBRAINS_PRODUCTS.map((product) => ({
+      product,
+      install: null,
+      configDir: null,
+      available: presentIds.has(product.id),
+      settingsFile: null,
+      version: null,
+      exists: false,
+      hooked: false,
+      backupExists: false,
+    }));
+    // Group order is contract: present products keep the table order, and the
+    // absent ones follow in the same order — the card's first row is a present
+    // product whenever one exists.
+    assert.deepEqual(
+      productConsoleOrder(states).map((state) => state.product.id),
+      [
+        'webstorm',
+        'android-studio',
+        'intellij-idea',
+        'goland',
+        'pycharm',
+        'phpstorm',
+        'clion',
+        'rider',
+        'rubymine',
+        'rustrover',
+        'datagrip',
+      ],
+    );
+    // Nothing present still lists the whole roster (every row disabled on the card).
+    const allAbsent = states.map((state) => ({ ...state, available: false }));
+    assert.equal(productConsoleOrder(allAbsent).length, JETBRAINS_PRODUCTS.length);
   });
 
   it('carries the documented Junie floor only where JetBrains publishes one', () => {

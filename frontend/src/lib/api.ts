@@ -115,9 +115,9 @@ export interface ClientStatus {
    *  launcher); `exists` probed at status time. Mirrors backend ClientArtifact. */
   artifacts?: ClientArtifact[];
 
-  /** Family adapters (JetBrains): the product instances this machine has, each
-   *  with its own takeover state. Absent = single-product adapter. Mirrors
-   *  backend ClientProductStatus. */
+  /** Family adapters (JetBrains): every supported product, present ones first;
+   *  absent ones carry `available: false` and render disabled. Absent list =
+   *  single-product adapter. Mirrors backend ClientProductStatus. */
   products?: ClientProductStatus[];
 
   /** Last inference traffic fingerprinted to this client's UA (ms epoch,
@@ -181,6 +181,9 @@ export interface ClientProductStatus {
   displayName: string;
   /** Brand asset key for the row's logo; absent = the id is the asset name. */
   icon?: string;
+  /** Supported but not present on this machine: listed disabled, never acted on.
+   *  Absent = available. */
+  available?: boolean;
   version: string | null;
   configPath: string;
   exists: boolean;

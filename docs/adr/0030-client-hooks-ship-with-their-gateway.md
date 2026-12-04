@@ -71,6 +71,8 @@ interface ClientHookStatus {
 
 `ClientProductStatus` gained `icon?: string` for the same reason: a JetBrains product's id (`intellij-idea`) is not its mark's file name (`idea`), and that fact belongs to the package that defines the product, not to a console ternary.
 
+`ClientProductStatus` also gained `available?: boolean`, because a family card lists the WHOLE roster, not just what this machine happens to have: present products first (the package's table order), absent ones appended disabled, with the package's own `not_installed` hover copy. A roster that shrinks to the detected subset makes the package's coverage invisible on every machine missing a product. An `available: false` row never reaches an aggregate, a detail panel or an action target — setup/teardown still loop only present products — and `absent = available` keeps a hook that never sets the field on the old behaviour.
+
 Consequences, all of them deletions:
 
 - `CliAction` lost its four launch verbs; `main()` resolves the first argv token through `findLaunchVerb()` (registry: core + every loaded package) before OCR's own flag parsing. A new package adds `ocr <verb>` with no core change.
