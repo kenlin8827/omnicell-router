@@ -6,7 +6,13 @@ import { pathToFileURL } from 'node:url';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { UpstreamError } from '../resilience/error-classifier.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { DEFAULT_STREAM_TIMEOUT_MS } from '../config/defaults.js';
+import { DEFAULT_STREAM_TIMEOUT_MS, PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS, PLUGIN_ENVIRONMENT_TTL_MS } from '../config/defaults.js';
+import {
+  acknowledgeEnvironment,
+  activeEnvironmentAcks,
+  clearEnvironmentAcks,
+  readEnvironmentAcks,
+} from './environment-ack.js';
 import {
   emitUpstreamRequestOnce,
   emitUpstreamResponseOnce,
@@ -23,6 +29,9 @@ import type {
   PluginConfigField,
   PluginConfigSection,
   PluginEntryResult,
+  PluginEnvironmentAdvisory,
+  PluginEnvironmentReport,
+  PluginEnvironmentState,
   PluginManifest,
   PluginProviderPreset,
   PluginView,
@@ -630,6 +639,19 @@ async function importPlugin(
     });
   }
   manifestsById.set(manifest.id, manifest);
+  // The environment probe rides the SAME staging map as the registry (ADR-0042):
+  // a package that failed past this point never contributes a probe, and a
+  // rebuild that throws leaves the previous probe set live.
+  //
+  // Read from `returned`, not `loaded`: a single-part package returns its plugin
+  // OBJECT directly, and `asEntryResult` reshapes that into `{ provider }`,
+  // dropping every method the shape test does not name. `environment` is on both
+  // spellings at the top level, so this one read covers single- and multi-part.
+  const returnedEnvironment = (returned as { environment?: unknown }).environment;
+  if (typeof returnedEnvironment === 'function') {
+    const probe = (returnedEnvironment as () => Promise<PluginEnvironmentReport[]>).bind(returned);
+    nextEnvironment.set(manifest.id, () => probe());
+  }
   return { ...loaded, view };
 }
 
@@ -904,6 +926,29 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   registry.clear();
   for (const [k, v] of nextRegistry) registry.set(k, v);
   nextRegistry.clear();
+  // Environment probes swap at the same commit point (ADR-0042). Answers for
+  // packages that are gone are dropped so a stale badge cannot outlive its
+  // package; one that merely lost its `environment()` loses its probe with it.
+  environmentProbes.clear();
+  for (const [id, probe] of nextEnvironment) environmentProbes.set(id, probe);
+  nextEnvironment.clear();
+  for (const id of [...environmentCache.keys()]) {
+    if (!environmentProbes.has(id)) {
+      environmentCache.delete(id);
+      environmentVersions.delete(id);
+    }
+  }
+  // A package whose VERSION changed has a different machine contract (new
+  // requirements, or a fixed probe), so the previous answer — and the
+  // acknowledgements it was reconciled against — describe a build that is no
+  // longer installed. Dropping the cached answer makes the next console pass
+  // re-ask instead of showing an upgrade's old verdict for up to a TTL.
+  for (const view of views) {
+    if (!view.loaded) continue;
+    const previous = environmentVersions.get(view.id);
+    if (previous !== undefined && previous !== view.version) environmentCache.delete(view.id);
+    environmentVersions.set(view.id, view.version);
+  }
   // The wire vocabulary follows the same commit point: the protocol decision
   // points (`wireFor`, the dispatch tables, the console vocabulary) read this
   // set instead of enumerating vendor protocols, so a loaded/removed plugin
@@ -966,6 +1011,219 @@ let disabledViews: PluginView[] = [];
  *  load — the console listing derives from this, NOT from the model-service
  *  registry, so gateways and boot-time failures stay visible (ADR-0017). */
 let lastViews: PluginView[] = [];
+
+/**
+ * The `environment()` closures of packages that loaded with one (ADR-0042).
+ *
+ * Staged exactly like `registry` (build into `nextEnvironment`, swap at the
+ * commit point) so a rebuild that throws leaves the previous probe set live
+ * instead of half-populated — a console refresh must never be answered from a
+ * map that a failed load emptied.
+ */
+const environmentProbes = new Map<string, () => Promise<PluginEnvironmentReport[]>>();
+const nextEnvironment = new Map<string, () => Promise<PluginEnvironmentReport[]>>();
+
+/** Last answer per plugin, with the single-flight latch. Holds the package's
+ *  OWN reports; acknowledgements are layered on at read time so a dismissal
+ *  never contaminates a fresh probe's answer. */
+const environmentCache = new Map<string, PluginEnvironmentState & { probing?: Promise<PluginEnvironmentState> }>();
+
+/** Version each cached answer was produced for. An upgrade invalidates the
+ *  answer at the commit point — the cache is keyed by plugin id, and an id
+ *  outlives the build its verdict described. */
+const environmentVersions = new Map<string, string>();
+
+function isEnvironmentReport(value: unknown): value is PluginEnvironmentReport {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.code === 'string' && r.code !== '';
+}
+
+/** Normalize whatever a package returned. A malformed list is NOT an error to
+ *  surface as a package failure: the engine answers `unknown` for it, because
+ *  "the probe is broken" and "the machine is not ready" are different facts and
+ *  only one of them is the operator's to act on. */
+function normalizeEnvironmentReports(raw: unknown): PluginEnvironmentReport[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isEnvironmentReport).map((report) => ({
+    code: report.code,
+    // `outdated` is NOT `missing`: "installed but not good enough" and "not
+    // installed" carry opposite remedies (upgrade vs install), and the plugin's
+    // path does not always make them distinguishable — qoder's CLIs are found
+    // by a login record as much as by a binary. Keeping the status token shows
+    // that fact without the engine deciding which one it is.
+    status: STATUS_TOKENS.has(report.status as string) ? report.status : 'unknown',
+    ...(report.params ? { params: report.params } : {}),
+  }));
+}
+
+const STATUS_TOKENS = new Set(['present', 'missing', 'outdated', 'unsupported', 'unknown']);
+
+async function runEnvironmentProbe(
+  id: string,
+  probe: () => Promise<PluginEnvironmentReport[]>
+): Promise<PluginEnvironmentState> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // The bound lives HERE, once, for every package. A probe is a read of local
+    // state (a file, a `--version` banner), so it can never legitimately need
+    // longer than a version spawn; one that does is a package bug and must not
+    // hold the console for it.
+    const timeout = new Promise<never>((_resolve, reject) => {
+      // NOT unref'd, deliberately: this timer is the ONLY thing that can settle
+      // a probe that never answers. An unref'd timer lets Bun park the loop with
+      // nothing pending and never fire (observed: a hung `environment()` hung
+      // the caller for the whole test run), which defeats the bound entirely.
+      timer = setTimeout(
+        () => reject(new Error(`environment() did not answer within ${PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS} ms`)),
+        PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS
+      );
+    });
+    const reports = await Promise.race([probe(), timeout]);
+    return { reports: normalizeEnvironmentReports(reports), checkedAt: Date.now() };
+  } catch (err) {
+    // A thrown/timed-out probe is `unknown`, never `missing`: the package code
+    // may simply have failed, and calling that "your machine is missing a
+    // dependency" is an accusation the engine cannot support.
+    console.warn(`[OCR] plugins: ${id} environment() probe failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { reports: [{ code: 'probe_failed', status: 'unknown' }], checkedAt: Date.now() };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Ask one package's `environment()` (ADR-0042), cached stale-while-revalidate.
+ *
+ * `fresh` (the console's single re-check button) re-runs the probe. Without it a
+ * report younger than `PLUGIN_ENVIRONMENT_TTL_MS` answers from cache, and an
+ * older one answers from cache WITH a background refresh — the same contract
+ * `probeClientVersion` follows. The console calls this on mount, so a cached
+ * answer must be the normal case and a probe must never be the reason a page
+ * stalls.
+ *
+ * A probe's answer is committed only if the installed VERSION is still the one
+ * it was asked for: an upgrade can land while a probe is in flight, and the
+ * previous build's verdict is not a fact about the new one.
+ */
+function probeEnvironmentFor(id: string, fresh: boolean): Promise<PluginEnvironmentState> {
+  const probe = environmentProbes.get(id);
+  if (!probe) return Promise.resolve({ reports: [], checkedAt: 0 });
+  const version = environmentVersions.get(id);
+  const commit = (running: Promise<PluginEnvironmentState>): Promise<PluginEnvironmentState> =>
+    running.then((state) => {
+      // Dropped when a reload replaced the package: whatever this probe saw is
+      // about code that is no longer installed.
+      if (environmentVersions.get(id) === version) environmentCache.set(id, state);
+      return state;
+    });
+  const hit = environmentCache.get(id);
+  if (hit) {
+    if (hit.probing) return hit.probing;
+    if (fresh || Date.now() - hit.checkedAt >= PLUGIN_ENVIRONMENT_TTL_MS) {
+      const running = commit(runEnvironmentProbe(id, probe));
+      environmentCache.set(id, { ...hit, probing: running });
+      void running.finally(() => {
+        const current = environmentCache.get(id);
+        if (current?.probing === running) environmentCache.set(id, { ...current, probing: undefined });
+      });
+      // A re-check waits for the answer; a TTL expiry does not.
+      return fresh ? running : Promise.resolve({ ...hit, stale: true });
+    }
+    return Promise.resolve(hit);
+  }
+  const running = commit(runEnvironmentProbe(id, probe));
+  environmentCache.set(id, { reports: [], checkedAt: 0, probing: running });
+  return running;
+}
+
+/**
+ * Probe every loaded package that declares `environment()` and return the
+ * answers, keyed by plugin id. `ids` narrows the set (the acknowledgement
+ * round-trip re-reads one package); `fresh` bypasses the TTL.
+ *
+ * Never called from `loadInstalledPlugins()`: a load is a filesystem walk plus
+ * module imports, and adding subprocess spawns to it would make every boot and
+ * every dev edit pay for a check nobody asked to see. The console reaches it on
+ * mount and on every package-set change, which is cheap because the answers are
+ * cached and only a package with no answer spawns anything.
+ */
+export async function refreshPluginEnvironment(
+  opts: { ids?: readonly string[]; fresh?: boolean } = {}
+): Promise<Record<string, PluginEnvironmentState>> {
+  const wanted = opts.ids ? opts.ids.filter((id) => environmentProbes.has(id)) : [...environmentProbes.keys()];
+  const entries = await Promise.all(
+    wanted.map(async (id) => [id, await probeEnvironmentFor(id, opts.fresh === true)] as const)
+  );
+  const out: Record<string, PluginEnvironmentState> = {};
+  for (const [id, state] of entries) out[id] = withAcknowledgements(id, state);
+  return out;
+}
+
+/**
+ * Layer the operator's acknowledgements onto one cached answer (ADR-0042).
+ *
+ * Applied at READ time, never stored: an acknowledgement is a statement about
+ * the operator, and the probe's answer is a statement about the machine — folding
+ * one into the other would make a re-armed probe inherit an old dismissal, and
+ * would lose which is which. Acknowledged reports stay in `reports` (the panel
+ * lists them as ignored); the badge is what stops counting them.
+ */
+function withAcknowledgements(id: string, state: PluginEnvironmentState): PluginEnvironmentState {
+  const view = lastViews.find((v) => v.id === id) ?? disabledViews.find((v) => v.id === id);
+  const acks = new Set(view ? activeEnvironmentAcks(environmentAckPath(), id, view.version) : []);
+  const reports: PluginEnvironmentAdvisory[] = state.reports.map((report) =>
+    acks.has(report.code) ? { ...report, acknowledged: true } : report
+  );
+  return { reports, checkedAt: state.checkedAt, ...(state.stale ? { stale: true } : {}) };
+}
+
+/** The acknowledgement ledger's path — one root for every plugin artifact. */
+function environmentAckPath(): string {
+  return join(pluginsRoot(), 'environment-ack.json');
+}
+
+/**
+ * Dismiss one package's advisories for the INSTALLED version (ADR-0042).
+ *
+ * The escape hatch: a package's environment verdict can be wrong, and without
+ * this a wrong verdict is a badge the operator can never clear. It changes no
+ * lifecycle state — the package was, and stays, loaded and usable.
+ */
+export function acknowledgePluginEnvironment(id: string, codes: readonly string[]): {
+  acknowledged: string[];
+  environment: PluginEnvironmentState | undefined;
+} {
+  const view = lastViews.find((v) => v.id === id) ?? disabledViews.find((v) => v.id === id);
+  if (!view) throw new Error(`unknown plugin '${id}'`);
+  const book = acknowledgeEnvironment(environmentAckPath(), id, view.version, codes);
+  const entry = book[id];
+  const cached = environmentCache.get(id);
+  return {
+    acknowledged: entry?.codes ?? [],
+    environment: cached && cached.checkedAt !== 0 ? withAcknowledgements(id, cached) : undefined,
+  };
+}
+
+/** Re-arm every advisory for one package (forget its acknowledgements). */
+export function clearPluginEnvironmentAcks(id: string): void {
+  clearEnvironmentAcks(environmentAckPath(), id);
+}
+
+/** The ledger as the console reads it, keyed by package id. */
+export function listPluginEnvironmentAcks(): ReturnType<typeof readEnvironmentAcks> {
+  return readEnvironmentAcks(environmentAckPath());
+}
+
+/** The cached environment answer for one plugin, without probing. */
+function environmentFor(id: string): PluginEnvironmentState | undefined {
+  const hit = environmentCache.get(id);
+  if (!hit) return undefined;
+  // A cache entry created only to hold the in-flight probe has nothing to show.
+  if (hit.checkedAt === 0) return undefined;
+  return withAcknowledgements(id, hit);
+}
+
 
 /** Facts for a disabled plugin, WITHOUT importing its code: the manifest from
  *  the load dir when it was unpacked, else straight out of the package zip (a
@@ -1661,6 +1919,49 @@ function presetWireIsBroken(raw: Record<string, unknown>): boolean {
   return defWireOf(raw) === 'unroutable';
 }
 
+/** The baseURL a RAW defs-file node dials — same slot precedence as
+ *  `defWireOf`, normalized so case and a trailing slash never split a match. */
+function defBaseUrlOf(raw: Record<string, unknown>): string {
+  const settings = raw.settings && typeof raw.settings === 'object' ? (raw.settings as Record<string, unknown>) : {};
+  const options = raw.options && typeof raw.options === 'object' ? (raw.options as Record<string, unknown>) : {};
+  return String(settings.baseURL ?? options.baseURL ?? raw.baseURL ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\/+$/, '');
+}
+
+/** A preset provider whose wire the CLIENT MATERIALIZER downgraded.
+ *
+ *  The opencode client has no SDK package for a plugin wire, so the materializer
+ *  writes the compatible fallback (`CLIENT_COMPATIBLE_PACKAGE`, see
+ *  `def-materialize.ts#clientPackageFallbackFor`) into the client copy. The
+ *  one-shot boot import then reads that client file back as truth and lands the
+ *  fallback wire in `providers.json`, where the def IS routable — so
+ *  `presetWireIsBroken` never fires — but can never reach its plugin: no
+ *  executor on the wire, and the console answers "not on a plugin wire with a
+ *  web-login capability".
+ *
+ *  Scope is deliberately the PRESET'S OWN endpoint: a fallback-wired def at any
+ *  other baseURL is an operator's routing choice and stays untouched. A retired
+ *  node shape stays with the defs import, same as `presetWireIsBroken`.
+ *
+ *  `compatibleWire` is `CLIENT_COMPATIBLE_PACKAGE`, read from the SAME dynamic
+ *  user-config import `syncPluginPresets` already makes: a test that mocks that
+ *  module without the constant simply never matches here (it is exercising the
+ *  boot pool, not presets), instead of dying on a missing named export. */
+function presetWireWasDowngraded(
+  raw: Record<string, unknown>,
+  presetWire: string,
+  presetBaseUrl: string,
+  compatibleWire: string
+): boolean {
+  if (!isPluginWire(presetWire)) return false;
+  if (raw.npm !== undefined || raw.options !== undefined) return false;
+  if (!compatibleWire || defWireOf(raw) !== compatibleWire) return false;
+  const base = defBaseUrlOf(raw);
+  return base !== '' && base === presetBaseUrl.trim().toLowerCase().replace(/\/+$/, '');
+}
+
 /** Rewrite ONLY the routing slot of a broken preset def. Every other slot the
  *  operator owns (name, baseURL/settings, headers, env, body, models) rides
  *  through untouched — the def could not have routed anywhere before, so no
@@ -1697,7 +1998,7 @@ function presetDefName(preset: PluginProviderPreset): string {
  *  just stops being claimed.
  *  Returns the provider ids registered or wire-repaired (boot/reload logging). */
 export async function syncPluginPresets(): Promise<string[]> {
-  const { upsertProviderDef, deleteProviderDef } = await import('../opencode/user-config.js');
+  const { upsertProviderDef, deleteProviderDef, CLIENT_COMPATIBLE_PACKAGE } = await import('../opencode/user-config.js');
   const { readProviderDefsFile, writeProviderDefs } = await import('../opencode/provider-defs.js');
   const created: string[] = [];
   const ledger = readRegistrations();
@@ -1748,7 +2049,8 @@ export async function syncPluginPresets(): Promise<string[]> {
         // it only joins the ledger, so uninstall leaves it alone. A BARE
         // stub (isMeaningfulDef === false) is machine residue, not operator
         // state: fall through and let the preset take the id over.
-        if (presetWireIsBroken(raw)) {
+        const downgraded = presetWireWasDowngraded(raw, presetWire, preset.baseUrl, CLIENT_COMPATIBLE_PACKAGE);
+        if (presetWireIsBroken(raw) || downgraded) {
           const repaired = repairPresetWire(raw, presetWire);
           const providers = { ...(readProviderDefsFile()?.providers ?? {}) };
           providers[preset.providerId] = repaired;
@@ -1757,7 +2059,9 @@ export async function syncPluginPresets(): Promise<string[]> {
           written[preset.providerId] = repaired;
           created.push(preset.providerId);
           console.warn(
-            `[OCR] plugins: repaired provider '${preset.providerId}' (plugin ${view.id}) — wire '${defWireOf(raw)}' -> '${presetWire}'`
+            `[OCR] plugins: repaired provider '${preset.providerId}' (plugin ${view.id}) — wire '${defWireOf(raw)}' -> '${presetWire}'${
+              downgraded ? ' (client-compatible fallback read back by the importer)' : ''
+            }`
           );
           continue;
         }
@@ -2039,6 +2343,20 @@ export function getPluginWarningLabels(
   id: string
 ): Record<string, string | Record<string, string>> | undefined {
   return manifestsById.get(id)?.warningLabels;
+}
+
+/** Console listing WITH the cached environment answer attached (ADR-0042).
+ *
+ *  A separate reader from `listInstalledPlugins()` on purpose: that one is used
+ *  by dispatch, uninstall and the API-key routes, none of which should start
+ *  carrying a probe's timestamp, and the console is the only caller that wants
+ *  one. The cached answer is attached; probing is the caller's explicit step
+ *  (`refreshPluginEnvironment`), never a side effect of listing. */
+export function listInstalledPluginsWithEnvironment(): PluginView[] {
+  return listInstalledPlugins().map((view) => {
+    const environment = environmentFor(view.id);
+    return environment ? { ...view, environment } : view;
+  });
 }
 
 /** Console config write: validate + persist + fire the plugin's optional

@@ -115,6 +115,38 @@ d?.('jetbrains-proxy status honesty', () => {
   });
 });
 
+d?.('jetbrains-proxy streaming patch mode', () => {
+  const { junieStreamingPatchMode } = src!;
+  it('defaults to off, so an upgrade or fresh install never rewrites a jar behind the operator', () => {
+    assert.equal(junieStreamingPatchMode(undefined), 'off');
+    assert.equal(junieStreamingPatchMode(''), 'off');
+  });
+
+  it('treats an unrecognised stored value as invalid, never as off', () => {
+    // Reading a typo as `off` would actively revert a previous patch.
+    assert.equal(junieStreamingPatchMode('nonsense'), 'invalid');
+    assert.equal(junieStreamingPatchMode('OFF'), 'invalid');
+    assert.equal(junieStreamingPatchMode(false), 'invalid');
+    assert.equal(junieStreamingPatchMode(42), 'invalid');
+  });
+
+  it('honours the two opt-in modes', () => {
+    assert.equal(junieStreamingPatchMode('auto'), 'auto');
+    assert.equal(junieStreamingPatchMode('apply'), 'apply');
+  });
+
+  it('points at the switch when the option is off and a gate computes streaming off', () => {
+    const { junieStreamingPatchHint } = src!;
+    assert.match(junieStreamingPatchHint('off', 2), /2 jar\(s\) compute streaming off.*Auto/);
+    assert.equal(junieStreamingPatchHint('off', 0), '');
+    // `auto`/`apply` act on the jar instead of hinting, and an invalid value is
+    // a config error that is already reported on its own.
+    assert.equal(junieStreamingPatchHint('auto', 2), '');
+    assert.equal(junieStreamingPatchHint('apply', 2), '');
+    assert.equal(junieStreamingPatchHint('invalid', 2), '');
+  });
+});
+
 d?.('jetbrains-proxy teardown without a backup', () => {
   const { patchProxySettingsXml, stripManagedProxyBlock } = src!;
   it('strips the block it wrote when the backup is gone', () => {

@@ -130,6 +130,16 @@ export const ClientsPage: React.FC = () => {
   const confirmDialog = useConfirm();
   const [clients, setClients] = useState<ClientStatus[]>([]);
   const [loading, setLoading] = useState(false);
+  /** WHICH card/action a click started. `loading` is page-wide (it disables
+   *  every card), so it cannot tell the pressed button that it is the one
+   *  running; a slow setup otherwise looked frozen (click, nothing moves).
+   *  `resync` keeps the plain setup and the re-hook button of one row apart. */
+  const [pendingAction, setPendingAction] = useState<{
+    client: string;
+    action: 'setup' | 'teardown';
+    product?: string;
+    resync?: boolean;
+  } | null>(null);
   /** Roster refresh in flight (getStatus reload). Separate from `loading`:
    *  setup/teardown actions keep the cards interactive-looking and must not
    *  collapse the list into a spinner — only a roster (re)load does. */
@@ -916,6 +926,7 @@ export const ClientsPage: React.FC = () => {
     // fresh attempt that may pass this time.
     clearKeyError(clientName);
     setLoading(true);
+    setPendingAction({ client: clientName, action, product, resync: opts.resync });
     // This client's owning package (row `pluginId`) declares the presentation
     // copy: success toast, failure errors, hook hint. Core adapters declare
     // none and keep the console-owned copy.
@@ -1113,6 +1124,7 @@ export const ClientsPage: React.FC = () => {
       // after the first successful action (setup or teardown both ended with
       // grey, unclickable buttons).
       setLoading(false);
+      setPendingAction(null);
     }
   };
 
@@ -2040,6 +2052,16 @@ export const ClientsPage: React.FC = () => {
     );
   };
 
+  /** Is THIS button the one running? Matched on client + action + product,
+   *  with `resync` separating the plain setup from its row's re-hook. */
+  const isActionPending = (clientName: string, action: 'setup' | 'teardown', product?: string, resync?: boolean) =>
+    pendingAction !== null &&
+    pendingAction.client === clientName &&
+    pendingAction.action === action &&
+    pendingAction.product === product &&
+    !!pendingAction.resync === !!resync;
+  const spinIcon = <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />;
+
   /** Primary takeover/teardown button; `stretched` fills the form's action row.
    *  `compact` (collapsed card header) renders the re-hook action icon-only —
    *  the header row never wraps and already carries the long teardown label. */
@@ -2063,7 +2085,7 @@ export const ClientsPage: React.FC = () => {
           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'teardown'); }}
           disabled={loading}
         >
-          <Undo2 size={12} />
+          {isActionPending(c.name, 'teardown') ? spinIcon : <Undo2 size={12} />}
           <span>{t(isLauncher ? 'clients.launcherTeardownBtn' : 'clients.teardownBtn')}</span>
         </button>
         {/* Re-hook (the former extraModels-only "resync models" action,
@@ -2098,7 +2120,7 @@ export const ClientsPage: React.FC = () => {
                 : undefined
           }
         >
-          <RefreshCw size={12} />
+          <RefreshCw size={12} style={isActionPending(c.name, 'setup', undefined, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
           {!compact && <span>{t(isLauncher ? 'clients.launcherRehookBtn' : 'clients.rehookBtn')}</span>}
         </button>
       </>
@@ -2113,7 +2135,7 @@ export const ClientsPage: React.FC = () => {
         {/* Same primary style as the takeover setup, but the icon names the
             lighter semantics: a launcher only generates a start script, it
             does not take the client's config over. */}
-        {isLauncher ? <Rocket size={12} /> : <ArrowUpRight size={12} />}
+        {isActionPending(c.name, 'setup') ? spinIcon : isLauncher ? <Rocket size={12} /> : <ArrowUpRight size={12} />}
         <span>{t(isLauncher ? 'clients.launcherSetupBtn' : 'clients.setupBtn')}</span>
       </button>
     );
@@ -2571,7 +2593,7 @@ export const ClientsPage: React.FC = () => {
                                               disabled={loading}
                                               onClick={e => { e.stopPropagation(); void handleToggle(c.name, 'setup', p.id); }}
                                             >
-                                              <RefreshCw size={11} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                                              <RefreshCw size={11} style={isActionPending(c.name, 'setup', p.id) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                                               <span>{pluginClientText(clientTextOf(c)?.family?.ca_reimport, lang)}</span>
                                             </button>
                                           )}
@@ -2614,7 +2636,9 @@ export const ClientsPage: React.FC = () => {
                                       onClick={e => { e.stopPropagation(); handleToggle(c.name, p.hooked ? 'teardown' : 'setup', p.id); }}
                                       disabled={loading}
                                     >
-                                      {p.hooked ? <Undo2 size={12} /> : <ArrowUpRight size={12} />}
+                                      {isActionPending(c.name, p.hooked ? 'teardown' : 'setup', p.id)
+                                        ? spinIcon
+                                        : p.hooked ? <Undo2 size={12} /> : <ArrowUpRight size={12} />}
                                       <span>{t(p.hooked
                                         ? (c.hookKind === 'launcher' ? 'clients.launcherTeardownBtn' : 'clients.teardownBtn')
                                         : (c.hookKind === 'launcher' ? 'clients.launcherSetupBtn' : 'clients.setupBtn'))}</span>
@@ -2635,7 +2659,7 @@ export const ClientsPage: React.FC = () => {
                                           aria-label={rehookLabel}
                                           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'setup', p.id, { resync: true }); }}
                                         >
-                                          <RefreshCw size={12} />
+                                          <RefreshCw size={12} style={isActionPending(c.name, 'setup', p.id, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                                           <span>{rehookLabel}</span>
                                         </button>
                                       );

@@ -12,6 +12,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { Chip } from '../components/Chip';
 import { DROPDOWN_PANEL_Z, dropdownSurfaceStyle, dropdownOptionStyle, positionDropdown, type DropdownPosition } from '../components/dropdown';
 import { modelOption, sortModelOptions } from '../lib/model-options';
 import { Dialog } from '../components/Dialog';
@@ -839,40 +840,54 @@ interface TurnGroup {
 
 const NO_TURN_KEY = 'turn:none';
 
+/**
+ * Numeric band summary of one turn's exchanges: time range, token sums, cost,
+ * and the unpriced count. Extracted so the model-filtered tree can re-summarize
+ * a SUBSET of a turn without re-deriving the band's identity (key / turnIndex)
+ * or losing its prompt, which always comes from the FULL turn.
+ */
+const summarizeTurn = (
+  traces: TraceRecord[]
+): Pick<TurnGroup, 'start' | 'end' | 'inputTokens' | 'outputTokens' | 'cachedTokens' | 'costUsd' | 'unpriced'> => {
+  let start = traces[0].timestamp;
+  let end = traces[0].timestamp + traces[0].execution.latencyMs;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedTokens = 0;
+  let costUsd = 0;
+  let unpriced = 0;
+  for (const tr of traces) {
+    start = Math.min(start, tr.timestamp);
+    end = Math.max(end, tr.timestamp + tr.execution.latencyMs);
+    inputTokens += tr.finops.inputTokens;
+    outputTokens += tr.finops.outputTokens;
+    cachedTokens += tr.finops.cachedTokens;
+    if (tr.finops.costUsd !== undefined) costUsd += tr.finops.costUsd;
+    else unpriced += 1;
+  }
+  return { start, end, inputTokens, outputTokens, cachedTokens, costUsd, unpriced };
+};
+
 const groupByTurn = (traces: TraceRecord[]): TurnGroup[] => {
-  const byKey = new Map<string, TurnGroup>();
+  const byKey = new Map<string, { turnIndex: number | null; traces: TraceRecord[] }>();
   for (const tr of traces) {
     const turnIndex = tr.turnIndex ?? null;
     const key = turnIndex === null ? NO_TURN_KEY : `turn:${turnIndex}`;
     let g = byKey.get(key);
     if (!g) {
-      g = {
-        key,
-        turnIndex,
-        traces: [],
-        start: tr.timestamp,
-        end: tr.timestamp + tr.execution.latencyMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedTokens: 0,
-        costUsd: 0,
-        unpriced: 0,
-      };
+      g = { turnIndex, traces: [] };
       byKey.set(key, g);
     }
     g.traces.push(tr);
-    g.start = Math.min(g.start, tr.timestamp);
-    g.end = Math.max(g.end, tr.timestamp + tr.execution.latencyMs);
-    g.inputTokens += tr.finops.inputTokens;
-    g.outputTokens += tr.finops.outputTokens;
-    g.cachedTokens += tr.finops.cachedTokens;
-    if (tr.finops.costUsd !== undefined) g.costUsd += tr.finops.costUsd;
-    else g.unpriced += 1;
   }
-  // Chronological by first exchange: turn indexes are monotonic, and the
-  // no-turn bucket sorts by where it actually ran instead of pinning to an
-  // arbitrary end. The newest-first toggle reverses this array.
-  return [...byKey.values()].sort((a, b) => a.start - b.start);
+  return (
+    [...byKey.entries()]
+      .map(([key, g]) => ({ key, turnIndex: g.turnIndex, traces: g.traces, ...summarizeTurn(g.traces) }))
+      // Chronological by first exchange: turn indexes are monotonic, and the
+      // no-turn bucket sorts by where it actually ran instead of pinning to an
+      // arbitrary end. The newest-first toggle reverses this array.
+      .sort((a, b) => a.start - b.start)
+  );
 };
 
 export const SessionsPage: React.FC = () => {
@@ -1137,6 +1152,10 @@ export const SessionsPage: React.FC = () => {
   // grid. Same columns and rows either way; only the band lines differ.
   // Reset per modal open.
   const [detailView, setDetailView] = useState<'tree' | 'flat'>('tree');
+  // Request-detail model filter: `null` = every model. Single-select by design
+  // — the question is "show me THIS model's rows"; clicking the active chip
+  // again returns to all. Reset per modal open.
+  const [modelFilter, setModelFilter] = useState<string | null>(null);
   // Request-detail tree: which `turnIndex` bands are open (their exchange
   // children visible). Emptied per modal open — every band starts folded and
   // its own line (time range, prompt, steps, sums) is the overview. There is no
@@ -1261,6 +1280,7 @@ export const SessionsPage: React.FC = () => {
       // reset).
       setDetailDesc(true);
       setDetailView('tree');
+      setModelFilter(null);
       setOpenTurns(new Set());
       setDetailFull(false);
       setTimeline({
@@ -1448,9 +1468,61 @@ export const SessionsPage: React.FC = () => {
   const shortModel = (ns: string | null, m: string): string =>
     ns && m.startsWith(`${ns}/`) ? m.slice(ns.length + 1) : m;
 
+  // Request-detail model filter, derived from the LOADED traces (never the
+  // polled row): a chip therefore always has rows behind it. `null` = all.
+  const detailModelCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tr of timeline?.traces ?? []) {
+      const m = tr.execution.modelUsed;
+      counts.set(m, (counts.get(m) ?? 0) + 1);
+    }
+    return counts;
+  }, [timeline?.traces]);
+  // Request count descending (the dominant model leads); ties keep first-seen
+  // order (Map insertion = chronological), with the id as the final code-unit
+  // tiebreak so the row is stable across renders.
+  const detailModels = useMemo(
+    () =>
+      [...detailModelCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+        .map(([m]) => m),
+    [detailModelCounts]
+  );
+  // A filter naming a model this session never served reads as "all" instead
+  // of hiding every row.
+  const modelFiltered = modelFilter !== null && detailModelCounts.has(modelFilter);
+  const visibleTraces = useMemo(
+    () =>
+      timeline
+        ? modelFiltered
+          ? timeline.traces.filter((tr) => tr.execution.modelUsed === modelFilter)
+          : timeline.traces
+        : [],
+    [timeline?.traces, modelFiltered, modelFilter]
+  );
+
   // Request-detail tree bands (chronological; the render reverses them for
   // the newest-first toggle). `allTurnsOpen` drives the header's bulk toggle.
-  const turnGroups = timeline ? groupByTurn(timeline.traces) : [];
+  // Bands are re-summarized over the VISIBLE subset so their numbers match the
+  // rows below them; the band PROMPT always comes from the FULL turn, because
+  // a fallback turn's prompt-start exchange may belong to another model.
+  const fullTurnGroups = useMemo(() => (timeline ? groupByTurn(timeline.traces) : []), [timeline?.traces]);
+  const turnPromptByKey = useMemo(() => {
+    const prompts = new Map<string, string>();
+    for (const g of fullTurnGroups) {
+      const summary = g.traces.find((tr) => (tr.request?.userPromptSummary ?? '').length > 0)?.request
+        ?.userPromptSummary;
+      if (summary) prompts.set(g.key, summary);
+    }
+    return prompts;
+  }, [fullTurnGroups]);
+  const turnGroups = useMemo(() => {
+    if (!modelFiltered) return fullTurnGroups;
+    return fullTurnGroups.flatMap((g) => {
+      const kept = g.traces.filter((tr) => tr.execution.modelUsed === modelFilter);
+      return kept.length > 0 ? [{ ...g, traces: kept, ...summarizeTurn(kept) }] : [];
+    });
+  }, [fullTurnGroups, modelFiltered, modelFilter]);
   const allTurnsOpen = turnGroups.length > 0 && turnGroups.every(g => openTurns.has(g.key));
   const toggleTurn = (key: string) =>
     setOpenTurns(prev => {
@@ -1459,6 +1531,19 @@ export const SessionsPage: React.FC = () => {
       else next.add(key);
       return next;
     });
+  // Selecting a model opens every band that has visible rows — a filter whose
+  // matches are still folded reads as "no results". "All" leaves folds alone.
+  const applyModelFilter = (next: string | null) => {
+    setModelFilter(next);
+    if (next === null) return;
+    setOpenTurns(
+      new Set(
+        (timeline ? groupByTurn(timeline.traces) : [])
+          .filter((g) => g.traces.some((tr) => tr.execution.modelUsed === next))
+          .map((g) => g.key)
+      )
+    );
+  };
   // Declared once so the band's `colSpan` can never drift from the child rows'
   // column count.
   const detailColumns: ScrollTableColumn[] = [
@@ -2690,6 +2775,98 @@ export const SessionsPage: React.FC = () => {
                           </span>
                         ),
                       },
+                      // Per-model split of the same total (backend aggregate,
+                      // trace-derived). Rendered ONLY for a genuinely mixed
+                      // session — a single-model session's card stays exactly
+                      // as it was, and the backend omits the field entirely.
+                      ...(timeline.session.byModel && timeline.session.byModel.length > 1
+                        ? [(() => {
+                            const rows = timeline.session.byModel!;
+                            // Shares are meaningful only when every model has a
+                            // price; with an unpriced one the denominator is a
+                            // floor, so the percentage is withheld outright.
+                            const allPriced = rows.every((r) => r.unpricedRequests === 0);
+                            const pricedTotal = rows.reduce((n, r) => n + r.costUsd, 0);
+                            return {
+                              key: 'costByModel',
+                              label: t('sessions.thCostByModel'),
+                              span: 2,
+                              children: (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, width: '100%' }}>
+                                  {rows.map((r) => {
+                                    const share =
+                                      allPriced && pricedTotal > 0
+                                        ? Math.round((r.costUsd / pricedTotal) * 100)
+                                        : null;
+                                    return (
+                                      <div
+                                        key={r.model}
+                                        style={{
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          gap: 10,
+                                          minWidth: 0,
+                                          fontFamily: FONT_MONO,
+                                          fontSize: 'var(--text-xs)',
+                                        }}
+                                      >
+                                        <span
+                                          title={r.model}
+                                          style={{
+                                            flex: '1 1 auto',
+                                            minWidth: 0,
+                                            overflow: 'hidden',
+                                            textOverflow: 'ellipsis',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          {r.model}
+                                        </span>
+                                        <span style={{ color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                                          {t('sessions.modelReqCount', { n: r.requests })}
+                                        </span>
+                                        {r.unpricedRequests > 0 && (
+                                          <span style={{ color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                                            {t('sessions.modelUnpriced', { n: r.unpricedRequests })}
+                                          </span>
+                                        )}
+                                        <span
+                                          title={
+                                            r.unpricedRequests > 0
+                                              ? `${formatCost(r.costUsd)} — ${t('sessions.costUnknownTip')}`
+                                              : formatCost(r.costUsd)
+                                          }
+                                          style={{
+                                            color:
+                                              r.unpricedRequests > 0 ? 'var(--text-dim)' : 'var(--accent-amber)',
+                                            fontWeight: 'var(--font-semibold)',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          {r.unpricedRequests > 0
+                                            ? `≥ ${formatCostCompact(r.costUsd)}`
+                                            : formatCostCompact(r.costUsd)}
+                                        </span>
+                                        {share !== null && (
+                                          <span
+                                            style={{
+                                              color: 'var(--text-dim)',
+                                              width: 34,
+                                              textAlign: 'right',
+                                              whiteSpace: 'nowrap',
+                                            }}
+                                          >
+                                            {share}%
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ),
+                            };
+                          })()]
+                        : []),
                       {
                         key: 'requests',
                         label: t('sessions.thRequests'),
@@ -3139,7 +3316,11 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                   }}
                 >
                   {timeline.detailOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <span>{t('sessions.requestsTitle', { count: timeline.traces.length })}</span>
+                  <span>
+                    {t('sessions.requestsTitle', {
+                      count: modelFiltered ? `${visibleTraces.length}/${timeline.traces.length}` : timeline.traces.length,
+                    })}
+                  </span>
                   {/* View toggle: `tree` folds every exchange under its turn
                       band, `flat` lays the whole recorded list out as one
                       grid. Icon + title name the mode a click switches TO
@@ -3220,6 +3401,29 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                   </button>
                   )}
                 </div>
+                {/* Model filter for the detail rows — the app-wide chip
+                    control, shown only when the session actually mixed
+                    models. Single-select; re-clicking the active chip returns
+                    to all. It filters ONLY this panel: the summary card and
+                    the switch trail always describe the whole session. */}
+                {timeline.detailOpen && detailModels.length > 1 && (
+                  <div className="chip-row" style={{ padding: '0 12px 8px' }}>
+                    <Chip
+                      label={t('sessions.allModels')}
+                      pressed={!modelFiltered}
+                      onToggle={() => applyModelFilter(null)}
+                    />
+                    {detailModels.map((m) => (
+                      <Chip
+                        key={m}
+                        label={m}
+                        title={m}
+                        pressed={modelFiltered && modelFilter === m}
+                        onToggle={() => applyModelFilter(modelFilter === m ? null : m)}
+                      />
+                    ))}
+                  </div>
+                )}
                 {timeline.detailOpen && (
                 <ScrollTable
                   // Open: the body is this card's flex-fill scroll region —
@@ -3243,14 +3447,14 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                   style={{ border: 'none', borderRadius: 0, margin: '0 12px 12px' }}
                 >
                   {detailView === 'flat'
-                    ? (detailDesc ? [...timeline.traces].reverse() : timeline.traces).map(renderTraceRow)
+                    ? (detailDesc ? [...visibleTraces].reverse() : visibleTraces).map(renderTraceRow)
                     : (detailDesc ? [...turnGroups].reverse() : turnGroups).map(g => {
                     const open = openTurns.has(g.key);
-                    // The band's prompt comes from the prompt-start exchange;
-                    // continuation-only groups fall back to an empty line.
-                    const summary =
-                      g.traces.find(tr => (tr.request?.userPromptSummary ?? '').length > 0)?.request
-                        .userPromptSummary ?? '';
+                    // The band's prompt comes from the prompt-start exchange of
+                    // the FULL turn (a filtered subset may have dropped it when
+                    // a fallback served it on another model); continuation-only
+                    // groups fall back to an empty line.
+                    const summary = turnPromptByKey.get(g.key) ?? '';
                     return (
                       <React.Fragment key={g.key}>
                         {/* Turn band — the tree's parent line. Full-width by

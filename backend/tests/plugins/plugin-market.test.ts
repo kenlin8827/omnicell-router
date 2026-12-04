@@ -549,21 +549,30 @@ describe('the market route setting', () => {
 
   it('keeps sources when only the route changes, and adds/removes one source at a time', () => {
     writeMarketSettings({ egress: 'direct', sources: [] });
-    expect(addMarketSource({ target: 'acme' })).toMatchObject({ sources: [{ target: 'acme' }] });
+    expect(addMarketSource({ target: 'acme', label: 'Acme' })).toMatchObject({ sources: [{ target: 'acme', label: 'Acme' }] });
     // A route flip must not wipe the scan scope.
     expect(writeMarketSettings({ egress: 'proxy' })).toMatchObject({ sources: [{ target: 'acme' }] });
     // The same target twice is one source, refused at the boundary.
-    expect(() => addMarketSource({ target: 'ACME' })).toThrow(/already a source/);
+    expect(() => addMarketSource({ target: 'ACME', label: 'Acme again' })).toThrow(/already a source/);
     expect(removeMarketSource('acme').sources).toEqual([]);
     // Removing an unknown target is idempotent, not an error.
     expect(removeMarketSource('missing').sources).toEqual([]);
   });
 
+  it('REQUIRES a label when adding a source', () => {
+    // The label names the source on every card its scan produces, so a row
+    // without one is unattributable (ADR-0037 §9).
+    writeMarketSettings({ egress: 'direct', sources: [] });
+    expect(() => addMarketSource({ target: 'acme', label: '' })).toThrow(/label is required/);
+    expect(() => addMarketSource({ target: 'acme', label: '   ' })).toThrow(/label is required/);
+    expect(readMarketSettings().sources).toEqual([]);
+  });
+
   describe('removing a source prunes its cards', () => {
     it('drops the entries only the removed SCOPE could reach', async () => {
       writeMarketSettings({ egress: 'direct', sources: [] });
-      addMarketSource({ target: 'acme' });
-      addMarketSource({ target: 'other' });
+      addMarketSource({ target: 'acme', label: 'Acme' });
+      addMarketSource({ target: 'other', label: 'Other' });
       const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
       writeSourceIndex({
         source: 'file',
@@ -583,8 +592,8 @@ describe('the market route setting', () => {
 
     it('keeps an entry a remaining OVERLAPPING source still matches', async () => {
       writeMarketSettings({ egress: 'direct', sources: [] });
-      addMarketSource({ target: 'acme' });
-      addMarketSource({ target: 'acme/widget-models' });
+      addMarketSource({ target: 'acme', label: 'Acme' });
+      addMarketSource({ target: 'acme/widget-models', label: 'Widgets' });
       const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
       writeSourceIndex({
         source: 'file',
@@ -604,7 +613,7 @@ describe('the market route setting', () => {
 
     it('clears the index when the LAST source goes', async () => {
       writeMarketSettings({ egress: 'direct', sources: [] });
-      addMarketSource({ target: 'acme' });
+      addMarketSource({ target: 'acme', label: 'Acme' });
       const { writeSourceIndex, readSourceIndex, sourceIndexPath } = await import(
         '../../src/plugins/source-index.js'
       );
@@ -638,22 +647,30 @@ describe('the market route setting', () => {
   it('edits a source IN PLACE: label and token are replaceable', () => {
     writeMarketSettings({ egress: 'direct', sources: [] });
     addMarketSource({ target: 'acme', token: 'github_pat_first', label: 'Acme' });
-    // `undefined` keeps a field — the console never received the token, so a
-    // blank form field can only mean "leave it alone".
+    // The label is REQUIRED on every edit, so it is always sent — there is no
+    // "omit to keep" for it.
     expect(updateMarketSource({ target: 'acme', label: 'Acme plugins' }).sources).toMatchObject([
       { target: 'acme', token: 'github_pat_first', label: 'Acme plugins' },
     ]);
-    // A string replaces.
-    expect(updateMarketSource({ target: 'acme', token: 'github_pat_second' }).sources).toMatchObject([
+    // A token string replaces; omitted keeps the stored one.
+    expect(updateMarketSource({ target: 'acme', token: 'github_pat_second', label: 'Acme plugins' }).sources).toMatchObject([
       { target: 'acme', token: 'github_pat_second', label: 'Acme plugins' },
     ]);
-    // `null` / `''` CLEARS (a cleared token = anonymous, public repositories only).
-    expect(updateMarketSource({ target: 'acme', token: null, label: '' }).sources).toMatchObject([
-      { target: 'acme' },
+    // `null` CLEARS a token (anonymous, public repositories only).
+    expect(updateMarketSource({ target: 'acme', token: null, label: 'Acme plugins' }).sources).toMatchObject([
+      { target: 'acme', label: 'Acme plugins' },
     ]);
     expect(readMarketSettings().sources[0]?.token).toBeUndefined();
     // An unknown identity is a refusal, not a silent append.
     expect(() => updateMarketSource({ target: 'other', label: 'x' })).toThrow(/not a configured source/);
+  });
+
+  it('REFUSES a blank label on an edit, because a source cannot become nameless', () => {
+    writeMarketSettings({ egress: 'direct', sources: [] });
+    addMarketSource({ target: 'acme', label: 'Acme' });
+    expect(() => updateMarketSource({ target: 'acme', label: '' })).toThrow(/label is required/);
+    // The refusal left the stored row untouched.
+    expect(readMarketSettings().sources[0]?.label).toBe('Acme');
   });
 
   it('renames a source\u2019s SCOPE, keeping its token, label and add date', () => {
@@ -662,7 +679,7 @@ describe('the market route setting', () => {
     const addedAt = added.sources[0]!.addedAt;
     expect(addedAt).toBeTruthy();
 
-    const renamed = updateMarketSource({ target: 'acme', nextTarget: 'https://github.com/acme/plugins.git' });
+    const renamed = updateMarketSource({ target: 'acme', nextTarget: 'https://github.com/acme/plugins.git', label: 'Acme' });
     // The target is NORMALIZED on the way in (a pasted URL is a scope, not an error).
     expect(renamed.sources).toMatchObject([{ target: 'acme/plugins', token: 'github_pat_keep', label: 'Acme' }]);
     // Everything the row owns survives: a rename is not a delete + add.
@@ -672,10 +689,10 @@ describe('the market route setting', () => {
       { target: 'acme/plugins', label: 'Renamed' },
     ]);
     // An unusable scope is refused, never silently dropped.
-    expect(() => updateMarketSource({ target: 'acme/plugins', nextTarget: 'not a scope' })).toThrow(/is not owner/);
+    expect(() => updateMarketSource({ target: 'acme/plugins', nextTarget: 'not a scope', label: 'Acme' })).toThrow(/is not owner/);
     // Colliding with ANOTHER row is refused: two rows for one scope scan it twice.
-    addMarketSource({ target: 'other' });
-    expect(() => updateMarketSource({ target: 'acme/plugins', nextTarget: 'other' })).toThrow(/already a source/);
+    addMarketSource({ target: 'other', label: 'Other' });
+    expect(() => updateMarketSource({ target: 'acme/plugins', nextTarget: 'other', label: 'Acme' })).toThrow(/already a source/);
   });
 
   it('never answers with the token VALUE, only with whether there is one', () => {

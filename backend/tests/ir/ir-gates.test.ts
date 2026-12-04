@@ -8,7 +8,7 @@ import { canonicalToResponsesObject } from '../../src/ir/adapters/openai-respons
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 import { canonicalResponseToEvents } from '../../src/ir/stream.js';
 import { ChatEventEncoder } from '../../src/ir/adapters/openai-chat-stream.js';
-import { assertCanonicalRequestSupported, withDialContext } from '../../src/ir/validate.js';
+import { assertCanonicalRequestSupported, assertCanonicalResponseSupported, assertCanonicalStreamEventSupported, withDialContext } from '../../src/ir/validate.js';
 import type { CanonicalRequest, CanonicalResponse } from '../../src/ir/types.js';
 
 const model = { id: 'm', upstreamModel: 'upstream' } as ModelRegistration;
@@ -64,6 +64,32 @@ describe('IR fail-visible request gates', () => {
       expect(wrapped.code).toBe('tool_type');
       expect(wrapped.protocol).toBe('anthropic-messages');
     }
+  });
+
+  test('portable protocols refuse a reasoning item summary; Responses replays it', () => {
+    const withSummary = request({
+      input: [
+        { type: 'reasoning', id: 'rs_1', text: 'think', summary: ['short', 'detailed'] },
+        ...input,
+      ],
+    });
+    // The PORTABLE chat wire and the signed-thinking carriers have no request
+    // field for a summary replay; only Responses owns one.
+    for (const wire of ['openai-chat', 'anthropic-messages', 'google-gemini'] as const) {
+      expect(() => assertCanonicalRequestSupported(withSummary, wire))
+        .toThrow(/Structured reasoning summaries/);
+    }
+    expect(() => assertCanonicalRequestSupported(withSummary, 'openai-responses')).not.toThrow();
+    // The summary CONTROL, its event stream and every outbound summary stay
+    // refused on the chat carrier.
+    expect(() => assertCanonicalRequestSupported(request({ reasoning: { summary: 'auto' } }), 'openai-chat'))
+      .toThrow(/Reasoning summaries/);
+    expect(() => assertCanonicalStreamEventSupported(
+      { type: 'response.reasoning_summary.delta', index: 0, summaryIndex: 0, text: 's' }, 'openai-chat',
+    )).toThrow(/Streaming structured reasoning summaries/);
+    expect(() => assertCanonicalResponseSupported(
+      response([{ type: 'reasoning', id: 'rs_1', text: 't', summary: ['s'] }]), 'openai-chat',
+    )).toThrow(/Structured reasoning summaries/);
   });
 
   test('emits Responses logprobs controls and rejects fields with no faithful target', () => {

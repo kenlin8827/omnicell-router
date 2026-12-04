@@ -177,6 +177,66 @@ describe('plugin market routes', () => {
     expect(res.body).toContain('POST/PATCH/DELETE /plugins/market/sources');
   });
 
+  it('refuses to add a source without a label', async () => {
+    // The label names the source on every card its scan produces, so it is
+    // required at the boundary — a missing or blank one is a 400, never a row
+    // the console has to guess a name for.
+    for (const payload of [{ target: 'acme' }, { target: 'acme', label: '   ' }]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/admin/plugins/market/sources',
+        headers: { 'content-type': 'application/json' },
+        payload,
+      });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/plugins/market/sources' })).body)).toMatchObject({
+      sources: [],
+    });
+  });
+
+  it('re-labels a source`s cards on a LABEL-only edit, not just a scope rename', async () => {
+    // `via` is the name printed on every card the source found. A label-only
+    // edit used to leave it stale (only a scope rename rewrote it), so the
+    // operator changed a source's display name and the market kept showing the
+    // old one until the row cache expired. The label IS the display name.
+    await app.inject({
+      method: 'POST',
+      url: '/api/admin/plugins/market/sources',
+      headers: { 'content-type': 'application/json' },
+      payload: { target: 'acme', token: 'github_pat_LABEL12345', label: 'Acme' },
+    });
+    const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
+    writeSourceIndex({
+      source: 'file',
+      scanned: 1,
+      skipped: 0,
+      entries: [{ repo: 'acme/widgets', id: 'widgets', ok: true, via: 'Acme' }],
+    });
+
+    const edited = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/plugins/market/sources',
+      headers: { 'content-type': 'application/json' },
+      // NO `nextTarget`: this is a label-only save.
+      payload: { target: 'acme', label: 'Acme plugins' },
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(readSourceIndex()!.entries[0]!.via).toBe('Acme plugins');
+
+    // A source can never become nameless: an empty label is refused.
+    const cleared = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/plugins/market/sources',
+      headers: { 'content-type': 'application/json' },
+      payload: { target: 'acme', label: '' },
+    });
+    expect(cleared.statusCode).toBe(400);
+    expect(cleared.body).toContain('body.label is required');
+    // The refusal left the printed name alone.
+    expect(readSourceIndex()!.entries[0]!.via).toBe('Acme plugins');
+  });
+
   it('renames a source through the route, taking its scan verdict with it', async () => {
     await app.inject({
       method: 'POST',
@@ -201,13 +261,13 @@ describe('plugin market routes', () => {
       method: 'POST',
       url: '/api/admin/plugins/market/sources',
       headers: { 'content-type': 'application/json' },
-      payload: { target: 'other' },
+      payload: { target: 'other', label: 'Other' },
     });
     const collided = await app.inject({
       method: 'PATCH',
       url: '/api/admin/plugins/market/sources',
       headers: { 'content-type': 'application/json' },
-      payload: { target: 'acme/plugins', nextTarget: 'other' },
+      payload: { target: 'acme/plugins', nextTarget: 'other', label: 'Acme' },
     });
     expect(collided.statusCode).toBe(400);
     expect(collided.body).toContain('already a source');
@@ -227,8 +287,8 @@ describe('plugin market routes', () => {
       method: 'PATCH',
       url: '/api/admin/plugins/market/sources',
       headers: { 'content-type': 'application/json' },
-      // `label` omitted = keep; `token` omitted = keep. A blank box on a form
-      // that never showed the value must not clear it.
+      // `label` is required on every edit; `token` omitted = keep. A blank box
+      // on a form that never showed the value must not clear it.
       payload: { target: 'acme', label: 'Acme plugins' },
     });
     expect(patched.statusCode).toBe(200);
@@ -240,7 +300,7 @@ describe('plugin market routes', () => {
       method: 'PATCH',
       url: '/api/admin/plugins/market/sources',
       headers: { 'content-type': 'application/json' },
-      payload: { target: 'acme', token: null },
+      payload: { target: 'acme', token: null, label: 'Acme plugins' },
     });
     expect(JSON.parse(cleared.body)).toMatchObject({ sources: [{ target: 'acme', authenticated: false }] });
 
@@ -264,7 +324,7 @@ describe('plugin market routes', () => {
       method: 'POST',
       url: '/api/admin/plugins/market/sources',
       headers: { 'content-type': 'application/json' },
-      payload: { target: 'acme' },
+      payload: { target: 'acme', label: 'Acme' },
     });
     const { writeSourceIndex, readSourceIndex } = await import('../../src/plugins/source-index.js');
     writeSourceIndex({
@@ -321,7 +381,7 @@ describe('plugin market routes', () => {
       method: 'PATCH',
       url: '/api/admin/plugins/market/sources',
       headers: { 'content-type': 'application/json' },
-      payload: { target: 'acme', token: null },
+      payload: { target: 'acme', token: null, label: 'Acme plugins' },
     });
     expect(
       (JSON.parse(cleared.body) as { sources: Array<{ authenticated: boolean; hint?: string }> }).sources[0]

@@ -53,7 +53,15 @@ function normalizeReplayedTrace(raw: unknown): ExecutionTrace | null {
       delete fin.cachedPromptTokens;
     }
     delete fin.savedCostUsd;
-    fin.costUsd = Number(fin.costUsd) || 0;
+    // `costUsd` is OPTIONAL — absent means the price was unknown at request
+    // time, and every aggregate counts it as an unpriced turn. Coerce only a
+    // value that IS present: `Number(undefined) || 0` laundered an unpriced
+    // turn into a confident $0 the next time the process booted.
+    if (fin.costUsd !== undefined) {
+      const cost = Number(fin.costUsd);
+      if (Number.isFinite(cost)) fin.costUsd = cost;
+      else delete fin.costUsd;
+    }
   }
   const req = record.request;
   if (req && typeof req === 'object') {

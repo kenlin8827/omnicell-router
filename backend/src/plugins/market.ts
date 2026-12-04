@@ -529,7 +529,14 @@ export interface MarketSource {
   target: string;
   /** Optional GitHub PAT. Absent = anonymous (public repositories only). */
   token?: string;
-  /** Display label for the console (falls back to the target). */
+  /**
+   * The source's DISPLAY NAME — REQUIRED by every write verb (ADR-0037 §9): it
+   * is what each card the scan produces prints, and it is the name a later
+   * rename matches on. Absent here only on a row written before the rule, or
+   * read back from a hand-edited `market.json`; `writeMarketSettings` accepts
+   * such a row so a legacy install keeps its scope, and the scan falls back to
+   * `target` when printing it. The add/edit verbs refuse a row without one.
+   */
   label?: string;
   /** When the row was added (display only). */
   addedAt?: string;
@@ -1013,14 +1020,22 @@ export function writeMarketSettings(next: {
 }
 
 /** Add ONE source. A duplicate target is refused: two rows for the same owner
- *  would scan it twice and report its repositories as duplicates. */
-export function addMarketSource(input: { target: string; token?: string; label?: string }): MarketSettings {
-  const row = normalizeSourceRow({ ...input, addedAt: new Date().toISOString() });
-  if (!row) throw new Error(`'${input.target}' is not owner, owner/repo or owner/pattern*`);
+ *  would scan it twice and report its repositories as duplicates. `label` is
+ *  REQUIRED (see `requireSourceLabel`): it is what the source's cards print. */
+export function addMarketSource(input: { target: string; token?: string; label: string }): MarketSettings {
+  const target = normalizeSourceTarget(input.target);
+  if (!target) throw new Error(`'${input.target}' is not owner, owner/repo or owner/pattern*`);
+  const label = requireSourceLabel(input.label);
   const current = readMarketSettings();
-  if (current.sources.some((source) => source.target.toLowerCase() === row.target.toLowerCase())) {
-    throw new Error(`'${row.target}' is already a source`);
+  if (current.sources.some((source) => source.target.toLowerCase() === target.toLowerCase())) {
+    throw new Error(`'${target}' is already a source`);
   }
+  const row: MarketSource = {
+    target,
+    label,
+    ...(typeof input.token === 'string' && input.token.trim() ? { token: input.token.trim() } : {}),
+    addedAt: new Date().toISOString(),
+  };
   return writeMarketSettings({
     egress: current.egress,
     registrySync: current.registrySync,
@@ -1062,6 +1077,21 @@ export function pruneSourceIndexForRemovedSource(remaining: readonly MarketSourc
 }
 
 /**
+ * The display name a source row MUST carry (ADR-0037 §9/§11).
+ *
+ * `label` is REQUIRED: it is what a scanned card prints instead of a generic
+ * "source" badge, so a row without one leaves its cards unattributable. The
+ * label is ALSO what `relabelSourceEntries` matches on when that display name
+ * changes, so a nameless row could not have its cards re-labelled at all.
+ * Absent or blank is refused; any other value is the operator's to choose.
+ */
+export function requireSourceLabel(raw: unknown): string {
+  const label = typeof raw === 'string' ? raw.trim() : '';
+  if (!label) throw new Error('body.label is required — give this source a name to show on its cards');
+  return label;
+}
+
+/**
  * Edit ONE source IN PLACE (ADR-0037 §11), including its SCOPE.
  *
  * `target` identifies the row being edited and `nextTarget` is the scope it
@@ -1081,20 +1111,19 @@ export function pruneSourceIndexForRemovedSource(remaining: readonly MarketSourc
  *  - re-saving the SAME scope is not a collision, so a label-only edit keeps
  *    working.
  *
- * The other fields follow the console's mask rule — the token VALUE never
- * reaches the console, so an edit form can only ever say "keep", "replace" or
- * "clear", never "this is the current one":
+ * The other fields follow the console's mask rule:
  *
- *  - `undefined` — keep what is stored (a form that never showed the secret
- *    cannot send it back, and a blank field means "leave it alone");
- *  - `null` or `''` — CLEAR the field (a token cleared = anonymous, public
- *    repositories only; a label cleared = no label);
- *  - a string — replace it.
+ *  - `label` is REQUIRED on every edit (`requireSourceLabel`), so it is always
+ *    sent and can never be cleared — there is no fallback name to fall back to;
+ *  - `token` — the VALUE never reaches the console, so a form can only ever say
+ *    "keep", "replace" or "clear", never "this is the current one":
+ *    `undefined` keeps what is stored, `null` / `''` CLEARS it (anonymous,
+ *    public repositories only), a string replaces it.
  */
 export function updateMarketSource(input: {
   target: string;
   nextTarget?: string;
-  label?: string | null;
+  label: string | null;
   token?: string | null;
 }): MarketSettings {
   const identity = normalizeSourceTarget(input.target) ?? input.target;
@@ -1115,13 +1144,14 @@ export function updateMarketSource(input: {
     nextTarget = normalized;
   }
 
-  const nextLabel =
-    input.label === undefined ? row.label : typeof input.label === 'string' && input.label.trim() ? input.label : undefined;
+  // A label is REQUIRED, so `null` / `''` (the old "clear it" spelling) is a
+  // refusal here too: there is no fallback name to fall back TO.
+  const label = requireSourceLabel(input.label);
   const nextToken =
     input.token === undefined ? row.token : typeof input.token === 'string' && input.token.trim() ? input.token : undefined;
   const updated: MarketSource = {
     target: nextTarget,
-    ...(nextLabel ? { label: nextLabel.trim() } : {}),
+    label,
     ...(nextToken ? { token: nextToken.trim() } : {}),
     ...(row.addedAt ? { addedAt: row.addedAt } : {}),
   };
@@ -1171,16 +1201,54 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  */
 function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): typeof fetch {
   if (settings.egress !== 'proxy') return fetchImpl ?? fetch;
+  const endpoint = marketEgressProxy(settings);
+  return ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    return fetchViaProxy(url, init ?? {}, endpoint);
+  }) as typeof fetch;
+}
+
+/**
+ * The outbound endpoint a `proxy` market read dials, resolved the same way
+ * `marketTransport` resolves it.
+ *
+ * A source build is a SEPARATE process (`git clone`), so it cannot ride the
+ * `fetch` transport above. It gets this URL instead, through the child's
+ * environment — otherwise the card would read through the operator's proxy and
+ * the clone would dial direct, which is exactly the leak `egress: 'proxy'`
+ * exists to prevent. Refusing here (rather than falling back to direct) keeps
+ * that promise for the build too.
+ */
+function marketEgressProxy(settings: MarketSettings): string {
+  if (settings.egress !== 'proxy') {
+    throw new Error('market egress endpoint requested for a direct market setting');
+  }
   const endpoint = egressEndpointUrl();
   if (!endpoint) {
     throw new Error(
       'the plugin market is set to use the outbound proxy, but no usable proxy endpoint is configured — enable `proxy.enabled` with a valid URL (or a mihomo core), or set the market to direct'
     );
   }
-  return ((input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    return fetchViaProxy(url, init ?? {}, endpoint);
-  }) as typeof fetch;
+  return endpoint;
+}
+
+/**
+ * The CONCRETE credential a row's `git clone` must present (ADR-0037 §8).
+ *
+ * `tokenForRowKey` answers the three scopes the market reads with:
+ *
+ *  - a string — that SOURCE row's own token;
+ *  - `null` — a source that carries NO token: anonymous, and the clone must be
+ *    anonymous too (a source row never inherits the env token);
+ *  - `undefined` — a registry row, whose scope is the env tier.
+ *
+ * A clone cannot express the third case as "no credential", so it is resolved
+ * to `GITHUB_TOKEN` here — the same token the card's own reads carried.
+ */
+export function rowAuthToken(key: string, settings?: MarketSettings): string | undefined {
+  const resolved = tokenForRowKey(key, settings);
+  if (resolved === null) return undefined;
+  return resolved ?? envGithubToken();
 }
 
 type FetchResult<T> = { ok: true; value: T } | { ok: false; status?: number; error: string };
@@ -2148,6 +2216,22 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
     const live = installedState(rest, installed, sources);
     return live ? { ...rest, installed: live } : rest;
   };
+  // PROVENANCE is a property of the ENTRY, not of the manifest answer it was read
+  // with — so it is composed live on every read for the same reason the install
+  // state is. A row cached thirty minutes ago carries the `originLabel` of the
+  // scan that produced it, and serving that verbatim kept a renamed (or newly
+  // labelled) source's OLD name on every card until the TTL ran out, because a
+  // cache hit never reaches `fetchRow` and therefore never sees the new entry.
+  // The entry is the current truth: it is rebuilt from `market.json` and
+  // `source-index.json` on this very read.
+  const withEntryProvenance = (row: PluginMarketRow, entry: NormalizedRegistryEntry): PluginMarketRow => {
+    const { origin: _origin, originLabel: _originLabel, ...rest } = row;
+    return {
+      ...rest,
+      ...(entry.origin ? { origin: entry.origin } : {}),
+      ...(entry.originLabel ? { originLabel: entry.originLabel } : {}),
+    };
+  };
   const rows = await Promise.all(
     mergedEntries.map(async (entry) => {
       const cached = readCachedRow(entry);
@@ -2158,14 +2242,15 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
       // scanned plugin a full GitHub re-read (up to 5 calls per card), which is
       // a far worse trade than a rule-version stamp.
       if (!deps.refresh && cached && now - cached.fetchedAt < MARKET_CACHE_TTL_MS) {
-        return { ...withLiveState(cached.row), fetchedAt: cached.fetchedAt };
+        return { ...withLiveState(withEntryProvenance(cached.row, entry)), fetchedAt: cached.fetchedAt };
       }
       const { row, logoFile, staleFallback } = await fetchRow(entry, installed, now, transport, sources);
       if (staleFallback) {
         stale = true;
         // The live install state still applies: a row served from the last good
-        // cache must read as installed if the operator installed it since.
-        return withLiveState(row);
+        // cache must read as installed if the operator installed it since — and
+        // its provenance must read as the entry says it is, for the same reason.
+        return withLiveState(withEntryProvenance(row, entry));
       }
       if (!row.error) writeCachedRow(entry, { fetchedAt: now, row, ...(logoFile ? { logoFile } : {}) });
       return row;
@@ -2231,6 +2316,7 @@ export async function prepareMarketPackage(
     // Looked up lazily so a `release`-only host never loads the build module
     // (and its `bun`/`git` assumptions) at all.
     const { buildPackageFromSource, gatewayBackendDir } = await import('./market-source.js');
+    const settings = readMarketSettings();
     const defaultBranch = await resolveDefaultBranch(row, deps);
     // AN UPGRADE MOVES TO THE REPOSITORY'S TIP, not to the ref the registry
     // happens to name. A `code` entry pinned to `ref: 'v0.8.0'` describes a
@@ -2239,9 +2325,26 @@ export async function prepareMarketPackage(
     // version picker) wins, and with no ref the build follows the default
     // branch. The registry pin still decides which version the CARD describes.
     const buildRef = deps.ref ?? (deps.upgrade ? defaultBranch : row.ref);
+    // The clone authenticates as the SAME scope that read the card, and leaves
+    // on the SAME leg. A private source's token is the only credential any of
+    // its reads has (ADR-0037 §8), and a `git` child is a process the market
+    // does not otherwise reach — without this it dials anonymously and direct.
+    const token = rowAuthToken(row.key, settings);
+    let egressProxy: string | undefined;
+    if (settings.egress === 'proxy') {
+      // A refused endpoint is a refusal, not a silent direct build — unless the
+      // clone runs on the test seam, where there is no proxy to resolve.
+      try {
+        egressProxy = marketEgressProxy(settings);
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    }
     const built = await buildPackageFromSource(row.repo, {
       ...(buildRef ? { ref: buildRef } : {}),
       ...(row.subdir ? { subdir: row.subdir } : {}),
+      ...(token ? { token } : {}),
+      ...(egressProxy ? { egressProxy } : {}),
       // A source tree with no release has no "latest release" to name — its
       // default branch IS the latest version.
       defaultBranch,

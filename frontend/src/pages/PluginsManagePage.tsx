@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download, RefreshCw, Puzzle, ScrollText, Trash2, Upload, Power, PowerOff, Settings2 } from 'lucide-react';
+import { Download, RefreshCw, Puzzle, ScrollText, Trash2, Upload, Power, PowerOff, Settings2, Check } from 'lucide-react';
 import { ScrollTable } from '../components/ScrollTable';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Combobox } from '../components/Combobox';
@@ -13,6 +13,7 @@ import { isDesktopShell } from '../lib/download';
 import { startDownload } from '../lib/download-manager';
 import { useI18n } from '../i18n/I18nContext';
 import { pickLocaleText } from '../lib/plugin-config';
+import { pluginWarningText } from '../lib/warnings';
 import { useToast } from '../components/ToastProvider';
 import { useConfirmChoice } from '../components/ConfirmProvider';
 import { FONT_MONO } from '../lib/fonts';
@@ -69,6 +70,13 @@ export function PluginsManagePage(): React.ReactElement {
   const [reloading, setReloading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
+  /** A page-wide probe is in flight (the header's single re-check), and which
+   *  package's answer is expanded. Environment preflight is a machine-side axis
+   *  (ADR-0042): it never runs on a page READ, but it does run by itself when
+   *  the page mounts — a badge the operator has to summon one row at a time is
+   *  a badge they will not see. */
+  const [envChecking, setEnvChecking] = useState(false);
+  const [envOpen, setEnvOpen] = useState<Record<string, boolean>>({});
   const fileInput = useRef<HTMLInputElement>(null);
   /** The family strip's pending count — read once, silent on failure. */
   const pendingUpdates = usePendingPluginUpdates();
@@ -88,9 +96,111 @@ export function PluginsManagePage(): React.ReactElement {
     }
   }, []);
 
+  /** One retry is enough for a stale-while-revalidate answer: the second read
+   *  normally finds the refreshed entry, and looping on it would hammer a
+   *  backend that keeps answering stale. */
+  const staleRetry = useRef(false);
+  /** Latest translator, read through a ref. `useI18n().t` is a NEW function on
+   *  every render, so having it in `runEnvironment`'s dependency list would give
+   *  that callback a new identity each render — and the effect that runs the
+   *  probe depends on the callback, so the probe would re-fire on every state
+   *  update, forever. The ref keeps the callback stable and still localized. */
+  const tr = useRef(t);
+  tr.current = t;
+
+  /**
+   * Probe every loaded package's `environment()` and fold the answers into the
+   * rows (ADR-0042).
+   *
+   * Runs by ITSELF: on mount, and again whenever the package set changes
+   * (install / uninstall / reload / enable-toggle). A preflight the operator has
+   * to summon one row at a time reports nothing — the badge exists to be seen,
+   * not to be requested. `fresh` is only the explicit re-check on an expanded
+   * panel: the automatic passes honor the TTL cache, which is what keeps a page
+   * open cheap once every package has an answer.
+   *
+   * Failure is silent unless the operator asked (`fresh`) — the plugins list
+   * must still render when the probe route is unavailable (an older backend, a
+   * dropped child process), and inventing a console-side verdict for it would be
+   * the second judgment ADR-0042 forbids.
+   */
+  const runEnvironment = useCallback(
+    async (fresh: boolean): Promise<void> => {
+      // The spinner belongs to the button the operator pressed. An automatic
+      // pass has nothing on screen waiting for it (the panel is usually
+      // collapsed), and flashing a control the operator did not click reads as
+      // a glitch.
+      if (fresh) setEnvChecking(true);
+      try {
+        const res = await opencodeApi.pluginEnvironment({ fresh });
+        const env = res.environment ?? {};
+        setPlugins((prev) =>
+          prev.map((p) => (Object.prototype.hasOwnProperty.call(env, p.id) ? { ...p, environment: env[p.id] } : p))
+        );
+        // A stale answer means the backend started a background refresh while
+        // it answered. Pick the refreshed value up once so the "(cached)" mark
+        // clears without anyone pressing anything. The latch resets on the next
+        // non-stale answer, so a later stale read retries too.
+        const stale = Object.values(env).some((state) => state.stale);
+        if (!fresh && stale && !staleRetry.current) {
+          staleRetry.current = true;
+          window.setTimeout(() => void runEnvironment(false), 1500);
+        } else if (!stale) {
+          staleRetry.current = false;
+        }
+      } catch (err) {
+        if (fresh) toast.error(`${tr.current('pluginPage.envTitle')}: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        if (fresh) setEnvChecking(false);
+      }
+    },
+    [toast]
+  );
+
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** Re-probe whenever the loaded SET changes — install, uninstall, reload and
+   *  the enable/disable switch all funnel through `plugins`, so one dependency
+   *  covers every path instead of a call at each mutation site (and a forgotten
+   *  call site would leave a new row badge-less). Cached answers answer
+   *  instantly; only a package with no answer yet spawns anything. */
+  const loadedKey = useMemo(
+    () =>
+      plugins
+        .filter((p) => p.loaded)
+        .map((p) => p.id)
+        .sort()
+        .join(','),
+    [plugins]
+  );
+  useEffect(() => {
+    if (loadedKey === '') return;
+    void runEnvironment(false);
+  }, [loadedKey, runEnvironment]);
+
+  /** Dismiss one advisory (or re-arm the package's whole list with `codes: []`).
+   *  SOFT by contract: the acknowledgement touches the badge only — the package
+   *  stays loaded and usable, which is why this is not the disable switch. The
+   *  answer carries the refreshed environment, so the row updates without a
+   *  second probe. */
+  const setAck = useCallback(
+    async (id: string, codes: string[], rearm: boolean): Promise<void> => {
+      try {
+        await opencodeApi.acknowledgePluginEnvironment(id, codes);
+        // Re-read the row's answer so the acknowledged flags and the badge agree
+        // with the ledger the backend just wrote (no probe: cached answer only).
+        const res = await opencodeApi.pluginEnvironment({ id });
+        const env = res.environment?.[id];
+        if (env) setPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, environment: env } : p)));
+        else if (rearm) await runEnvironment(false);
+      } catch (err) {
+        toast.error(`${t('pluginPage.envTitle')}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [runEnvironment, t, toast]
+  );
 
   const uninstall = async (id: string): Promise<void> => {
     // Uninstall is destructive BEYOND the package: it removes every artifact the
@@ -299,7 +409,7 @@ export function PluginsManagePage(): React.ReactElement {
           { key: 'version', label: t('pluginPage.colVersion'), width: 80 },
           { key: 'type', label: t('pluginPage.colType'), width: 190 },
           { key: 'status', label: t('pluginPage.colStatus'), width: 140 },
-          { key: 'actions', label: t('pluginPage.colActions'), align: 'center', width: 540 },
+          { key: 'actions', label: t('pluginPage.colActions'), align: 'center', width: 480 },
         ]}
         minWidth={1160}
         empty={loading ? t('common.loading') : (query || statusFilter) ? t('pluginPage.noMatch') : t('pluginPage.empty')}
@@ -319,7 +429,8 @@ export function PluginsManagePage(): React.ReactElement {
             return true;
           })
           .map((p) => (
-          <tr key={p.id}>
+          <React.Fragment key={p.id}>
+          <tr>
             <td style={CELL}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <div style={p.disabled ? LOGO_DORMANT : undefined}>
@@ -416,12 +527,76 @@ export function PluginsManagePage(): React.ReactElement {
                   {new Date(p.loadedAt).toLocaleTimeString()}
                 </div>
               )}
+              {/* Environment preflight (ADR-0042). SOFT and QUIET: the probe runs
+                  by itself, so the row must not shout about a healthy answer. An
+                  open advisory is a count badge; a clean answer is a dim check
+                  glyph; nothing at all when the package declares no probe. The
+                  engine never summarizes the package's verdict into words of its
+                  own, because "too old" and "not installed" are different facts
+                  only the package can tell apart. Never shown for a row that
+                  failed to load. */}
+              {p.loaded && p.environment ? (
+                <div style={{ marginTop: 4 }}>
+                  {(() => {
+                    const active = p.environment.reports.filter(
+                      (r) => !r.acknowledged && r.status !== 'present' && r.status !== 'unsupported'
+                    );
+                    const open = (): void => setEnvOpen((prev) => ({ ...prev, [p.id]: !prev[p.id] }));
+                    if (active.length === 0) {
+                      // Checked and clean: a dim glyph, not a word and not a
+                      // button — the row must stay quiet, but "checked" has to be
+                      // distinguishable from "never asked". Clicking still opens
+                      // the detail (timestamp, and any ignored advisories).
+                      return (
+                        <span
+                          onClick={open}
+                          style={{
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 'var(--text-xs)',
+                            color: 'var(--text-dim)',
+                            opacity: 0.75,
+                          }}
+                          title={`${t('pluginPage.envOk')} · ${t('pluginPage.envCheckedAt', {
+                            time: new Date(p.environment.checkedAt).toLocaleTimeString(),
+                          })}`}
+                        >
+                          <Check size={11} aria-hidden />
+                          {t('pluginPage.envOk')}
+                        </span>
+                      );
+                    }
+                    const tone = active.some((r) => r.status === 'missing' || r.status === 'outdated')
+                      ? 'badge-warning'
+                      : 'badge-info';
+                    return (
+                      <span
+                        className={`badge ${tone}`}
+                        title={p.environment.reports
+                          .filter((r) => !r.acknowledged)
+                          .map(
+                            (r) =>
+                              pluginWarningText(p.warningLabels, r.code, r.params, lang) ??
+                              `${r.code}${r.status ? ` (${r.status})` : ''}`
+                          )
+                          .join('\n')}
+                        onClick={open}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        {t('pluginPage.envBadge', { count: String(active.length) })}
+                      </span>
+                    );
+                  })()}
+                </div>
+              ) : null}
             </td>
             <td style={CELL}>
               {/* Row-level actions use the compact button size — a full-height .btn inside a
                   7px-padded cell pushes the row past every other management table.
                   flex containers ignore text-align, so the button row centers itself. */}
-              <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
                 {/* No switch on a refused row: `incompatible` comes from the
                     ENGINE gate, so enabling it would change the ledger and
                     nothing else — the remedy is an upgrade, tooltip included. */}
@@ -483,6 +658,82 @@ export function PluginsManagePage(): React.ReactElement {
               </div>
             </td>
           </tr>
+          {envOpen[p.id] && p.environment ? (
+            <tr>
+              <td colSpan={5} style={{ ...CELL, paddingTop: 0 }}>
+                <div style={{ padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 6 }}>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: 6 }}>
+                    {t('pluginPage.envCheckedAt', { time: new Date(p.environment.checkedAt).toLocaleTimeString() })}
+                    {p.environment.stale ? ` ${t('pluginPage.envStale')}` : ''}
+                    {' · '}
+                    {t('pluginPage.envHint')}
+                    {/* The re-check lives HERE, beside the answer it refreshes,
+                        instead of in the table cell or the header: the badge is
+                        what the operator reads, so it is where they fix it after
+                        installing the Cursor update an advisory asked for. One
+                        button, on the expanded panel — the automatic pass already
+                        covers "just tell me". */}
+                    <button
+                      className="btn btn-sm"
+                      style={{ marginLeft: 8 }}
+                      onClick={() => void runEnvironment(true)}
+                      disabled={envChecking}
+                      title={t('pluginPage.envCheckHint')}
+                    >
+                      <RefreshCw
+                        size={11}
+                        aria-hidden
+                        style={envChecking ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
+                      />
+                      {envChecking ? t('pluginPage.envChecking') : t('pluginPage.envCheck')}
+                    </button>
+                  </div>
+                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 'var(--text-sm)' }}>
+                    {p.environment.reports.map((r, i) => {
+                      const text =
+                        pluginWarningText(p.warningLabels, r.code, r.params, lang) ??
+                        `${r.code}${r.status ? ` (${r.status})` : ''}`;
+                      const color = r.acknowledged
+                        ? 'var(--text-dim)'
+                        : r.status === 'missing' || r.status === 'outdated'
+                          ? 'var(--color-warning, #b45309)'
+                          : !r.status || r.status === 'unknown'
+                            ? 'var(--text-dim)'
+                            : 'var(--color-success, #15803d)';
+                      return (
+                        <li key={`${r.code}-${i}`} style={{ color, marginBottom: 3 }}>
+                          <span style={r.acknowledged ? { textDecoration: 'line-through' } : undefined}>{text}</span>
+                          {r.status === 'unsupported' ? ` · ${t('pluginPage.envOptional')}` : ''}
+                          {/* The escape hatch, per advisory: a package's probe can
+                              be wrong, and this must never require disabling the
+                              package (which would change what the engine runs). */}
+                          {r.acknowledged ? (
+                            <button
+                              className="btn btn-sm"
+                              style={{ marginLeft: 8 }}
+                              onClick={() => void setAck(p.id, [], true)}
+                            >
+                              {t('pluginPage.envUnack')}
+                            </button>
+                          ) : (
+                            <button
+                              className="btn btn-sm"
+                              style={{ marginLeft: 8 }}
+                              title={t('pluginPage.envAckHint')}
+                              onClick={() => void setAck(p.id, [r.code], false)}
+                            >
+                              {t('pluginPage.envAck')}
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </td>
+            </tr>
+          ) : null}
+          </React.Fragment>
         ))}
       </ScrollTable>
       {configTarget ? (

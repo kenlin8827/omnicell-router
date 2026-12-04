@@ -56,7 +56,7 @@ ADR-0008 曾把所有转换统一到 `ChatCompletionRequest`。那是务实的�
 
 4. **厂商知识命名空间化，丢失必须可见**。载体自有数据放在 `VendorBag` 或 `extension` item／part。同载体转换可原样回放；异载体 opaque item、不支持的媒体来源、工具种类、引用、签名或缓存控制抛 `IrUnsupportedError`，映射为 `400 unsupported_parameter`，绝不置空或 JSON 字符串化成另一种含义。Gemini grounding／logprob 响应元数据在存在忠实目标映射前，保留为 opaque extension 输出。
 
-5. **渲染 payload 前经过同一能力闸门**。每个南向适配器调用 `assertCanonicalRequestSupported`，依据 `ir/capabilities.ts` 的可执行矩阵检查。矩阵覆盖 content／source 种类、工具、结构化输出、推理、状态、generation、归因与缓存断点。客户端专用的 `stream_options` 由北向 Chat 编码器消费，不误报为上游能力缺失。
+5. **渲染 payload 前经过同一能力闸门**。每个南向适配器调用 `assertCanonicalRequestSupported`，依据 `ir/capabilities.ts` 的可执行矩阵检查。矩阵覆盖 content／source 种类、工具、结构化输出、推理、状态、generation、归因与缓存断点。客户端专用的 `stream_options` 由北向 Chat 编码器消费，不误报为上游能力缺失。插件兼容**不是**该矩阵的能力：插件 wire 的 canonical 请求先经插件 Chat 边界（`providers/executors/plugin-adapter.ts` 的 `toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门。该边界可以把推理 item 的 `summary` 折入它本就渲染进 `reasoning_content` 的 item 文本，并可丢弃 Chat 契约无法承载的**输出塑形偏好**（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表）。承载 prompt 的内容只折叠、绝不丢弃，其余无法表达的特性仍然显式失败，因此插件兼容不会放宽三大核心协议或 canonical IR。
 
 6. **payload 使用显式白名单**。provider 不把客户端请求对象 spread 进上游正文。通用 OpenAI-compatible Chat 仍按缓存完整性闸门要求，在自身边界剥离载体专属缓存标记；这是刻意的适配器策略，不是第二套规范模型或跨协议转换链。
 

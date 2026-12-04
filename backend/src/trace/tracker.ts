@@ -308,6 +308,23 @@ export interface UsageStatsSummary {
   keys: KeyUsageRow[];
 }
 
+/**
+ * Per-model slice of one session's recorded spend, as a trace-derived view —
+ * never routing state. Emitted only when a session was served by MORE THAN ONE
+ * model: a single-model session's total already says everything, and the
+ * sessions list is polled, so the common case must not grow the payload.
+ */
+export interface SessionModelCostRow {
+  /** Registered id exactly as served (`provider/model`, or a bare id for a hand-configured model). */
+  model: string;
+  /** Exchanges served by this model. */
+  requests: number;
+  /** Cost of this model's requests that could be priced; see {@link unpricedRequests}. */
+  costUsd: number;
+  /** Requests on this model whose price was unknown — excluded from `costUsd`. */
+  unpricedRequests: number;
+}
+
 export class TraceTracker {
   private traces = new Map<string, ExecutionTrace>(); // requestId -> trace
   /** sessionId -> requestId[] — one entry per RECORD. */
@@ -652,6 +669,12 @@ export class TraceTracker {
      * Non-zero means the total is a floor, not the session's real spend.
      */
     unpricedTurns: number;
+    /**
+     * Per-model split of `requests` / `costUsd`, priced cost descending.
+     * Present ONLY when the session served more than one model — a
+     * single-model session omits it so the polled sessions list stays lean.
+     */
+    byModel?: SessionModelCostRow[];
     totalLatencyMs: number;
     genOutputTokens: number;
     genMsSum: number;
@@ -692,6 +715,7 @@ export class TraceTracker {
     let stalledMsSum = 0;
     let stallWindowMs = 0;
     const ttftSamples: number[] = [];
+    const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
     for (const t of traces) {
       if (prevModel !== null && t.execution.modelUsed !== prevModel) switchCount++;
@@ -701,6 +725,17 @@ export class TraceTracker {
       cachedTokens += t.finops.cachedTokens;
       if (t.finops.costUsd !== undefined) costUsd += t.finops.costUsd;
       else unpricedTurns++;
+      let modelRow = byModelRows.get(t.execution.modelUsed);
+      if (!modelRow) {
+        modelRow = { model: t.execution.modelUsed, requests: 0, costUsd: 0, unpricedRequests: 0 };
+        byModelRows.set(t.execution.modelUsed, modelRow);
+      }
+      modelRow.requests++;
+      // Same skip-and-count semantics as the session total: an unpriced
+      // request is excluded from the model's sum and counted, so neither
+      // figure silently reads as confident.
+      if (t.finops.costUsd !== undefined) modelRow.costUsd += t.finops.costUsd;
+      else modelRow.unpricedRequests++;
       totalLatencyMs += t.execution.latencyMs;
       if (typeof t.execution.genMs === 'number') {
         genOutputTokens += t.finops.outputTokens;
@@ -713,6 +748,15 @@ export class TraceTracker {
       }
     }
     const last = traces[traces.length - 1];
+    const byModel =
+      byModelRows.size > 1
+        ? [...byModelRows.values()]
+            .map((r) => ({ ...r, costUsd: Number(r.costUsd.toFixed(6)) }))
+            // Priced cost descending — "who ate the bill" order. Unpriced
+            // models carry cost 0 and land last; ties break on the model id
+            // by code unit (localeCompare collation varies by ICU build).
+            .sort((a, b) => b.costUsd - a.costUsd || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0))
+        : undefined;
     return {
       traceCount: traces.length,
       switchCount,
@@ -721,6 +765,7 @@ export class TraceTracker {
       cachedTokens,
       costUsd: Number(costUsd.toFixed(6)),
       unpricedTurns,
+      byModel,
       totalLatencyMs,
       genOutputTokens,
       genMsSum,

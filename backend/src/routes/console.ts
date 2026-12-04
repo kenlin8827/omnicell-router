@@ -5405,8 +5405,65 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/plugins`, async () => {
       // views only — a read route must not clear+rebuild the live registry
       // (in-flight dispatch/probe would see an empty plugin set mid-rebuild)
-      const { listInstalledPlugins } = await import('../plugins/host.js');
-      return { status: 'ok', plugins: listInstalledPlugins() };
+      const { listInstalledPluginsWithEnvironment } = await import('../plugins/host.js');
+      return { status: 'ok', plugins: listInstalledPluginsWithEnvironment() };
+    });
+    /**
+     * Environment preflight for the loaded packages (ADR-0042).
+     *
+     * ONE route, and NOT folded into `GET /plugins`: that listing is polled from
+     * the page, so folding a subprocess-spawning probe into it would run every
+     * package's check on every poll. `fresh` is the console's explicit re-check
+     * button; without it a report inside the TTL is served from cache (stale-
+     * while-revalidate), which is what makes "I just installed the CLI" fixable
+     * with one click instead of a restart.
+     *
+     * The engine decides nothing here. Each answer is the package's own verdict
+     * in its own vocabulary, resolved by the console through that package's
+     * `warningLabels`; core holds no vendor knowledge and no minimum versions.
+     */
+    app.get(`${prefix}/plugins/environment`, async (req) => {
+      const query = req.query as Record<string, string | undefined>;
+      const ids = typeof query.id === 'string' && query.id.trim() !== '' ? [query.id.trim()] : undefined;
+      const { refreshPluginEnvironment } = await import('../plugins/host.js');
+      const environment = await refreshPluginEnvironment({
+        ...(ids ? { ids } : {}),
+        fresh: query.fresh === '1' || query.fresh === 'true',
+      });
+      return { status: 'ok', environment };
+    });
+    /**
+     * Dismiss (or re-arm) one package's environment advisories (ADR-0042).
+     *
+     * The escape hatch a SOFT warning requires: the verdict comes from the
+     * package's own probe, and a package can be wrong. Acknowledging changes NO
+     * lifecycle state — the package stays loaded, enabled and routable; it only
+     * stops the dismissed codes from counting toward the badge. Records are
+     * scoped to the installed VERSION, so a new build re-arms them.
+     *
+     * `codes` omitted/empty clears the package's record (the console's "show
+     * these again"); a non-empty list adds to it.
+     */
+    app.post(`${prefix}/plugins/environment/ack`, async (req, reply) => {
+      const body = req.body as { id?: unknown; codes?: unknown } | undefined;
+      const id = typeof body?.id === 'string' ? body.id.trim() : '';
+      if (!id) return reply.code(400).send({ status: 'error', error: 'id is required' });
+      const codes = Array.isArray(body?.codes)
+        ? body.codes.filter((c): c is string => typeof c === 'string' && c !== '')
+        : [];
+      const { acknowledgePluginEnvironment, clearPluginEnvironmentAcks, listPluginEnvironmentAcks } = await import(
+        '../plugins/host.js'
+      );
+      try {
+        if (codes.length === 0) {
+          clearPluginEnvironmentAcks(id);
+          return { status: 'ok', acknowledged: [], acks: listPluginEnvironmentAcks() };
+        }
+        const result = acknowledgePluginEnvironment(id, codes);
+        return { status: 'ok', ...result, acks: listPluginEnvironmentAcks() };
+      } catch (err) {
+        return reply.code(404).send({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+      }
     });
     app.post(`${prefix}/plugins/reload`, async () => {
       const { loadInstalledPlugins, syncPluginPresets, listInstalledPlugins } = await import('../plugins/host.js');
@@ -5646,12 +5703,18 @@ export function registerConsoleRoutes(
           .code(400)
           .send({ status: 'error', error: 'body.target is required (owner, owner/repo or owner/pattern*)' });
       }
+      // The label is REQUIRED (ADR-0037 §9): it names the source on every card
+      // the scan produces, and it is what a later rename matches on. A missing
+      // or blank one is a 400 here, not a row the console has to guess at.
+      if (typeof body.label !== 'string' || !body.label.trim()) {
+        return reply.code(400).send({ status: 'error', error: 'body.label is required — give this source a name' });
+      }
       const { addMarketSource, describeMarketSources } = await import('../plugins/market.js');
       try {
         const settings = addMarketSource({
           target: body.target,
+          label: body.label,
           ...(typeof body.token === 'string' && body.token.trim() ? { token: body.token } : {}),
-          ...(typeof body.label === 'string' && body.label.trim() ? { label: body.label } : {}),
         });
         return { status: 'ok', sources: describeMarketSources(settings.sources) };
       } catch (err) {
@@ -5662,17 +5725,23 @@ export function registerConsoleRoutes(
     // EDIT one row in place, its SCOPE included. `target` identifies the row and
     // `nextTarget` (optional) is the scope it should carry afterwards — a rename
     // is one field away from the row instead of a delete + add that would lose
-    // `addedAt` and a token the console can no longer read. `label` / `token`
-    // take `undefined` = keep, `null` or `''` = clear, a string = replace. The
-    // console never received the token, so "blank" can only mean "keep" — an
-    // edit that silently dropped a credential because the form could not show it
-    // would break a private source on an unrelated label change.
+    // `addedAt` and a token the console can no longer read.
+    //
+    // `label` is REQUIRED (ADR-0037 §9): absent or blank is a 400, because it
+    // is the name every card of this source prints. `token` takes `undefined` =
+    // keep, `null` or `''` = clear, a string = replace. The console never
+    // received the token, so "blank" can only mean "keep" — an edit that
+    // silently dropped a credential because the form could not show it would
+    // break a private source on an unrelated label change.
     app.patch(`${prefix}/plugins/market/sources`, async (req, reply) => {
       const body = (req.body ?? {}) as { target?: unknown; nextTarget?: unknown; label?: unknown; token?: unknown };
       if (typeof body.target !== 'string' || !body.target.trim()) {
         return reply.code(400).send({ status: 'error', error: 'body.target is required' });
       }
-      for (const field of ['label', 'token', 'nextTarget'] as const) {
+      if (typeof body.label !== 'string' || !body.label.trim()) {
+        return reply.code(400).send({ status: 'error', error: 'body.label is required — give this source a name' });
+      }
+      for (const field of ['token', 'nextTarget'] as const) {
         const value = body[field];
         if (value !== undefined && value !== null && typeof value !== 'string') {
           return reply.code(400).send({ status: 'error', error: `body.${field} must be a string or null` });
@@ -5691,25 +5760,31 @@ export function registerConsoleRoutes(
       try {
         const settings = updateMarketSource({
           target: body.target,
+          label: body.label,
           ...(typeof body.nextTarget === 'string' ? { nextTarget: body.nextTarget } : {}),
-          ...(body.label !== undefined ? { label: body.label as string | null } : {}),
           ...(body.token !== undefined ? { token: body.token as string | null } : {}),
         });
         const { forgetSourceOutcome, relabelSourceEntries } = await import('../plugins/source-index.js');
         // The stored verdict described the OLD credential or scope: drop it, or
-        // the row would claim a credential/scope that is gone works.
-        forgetSourceOutcome(body.target);
-        // A renamed row takes its cards' provenance with it (`via` is the name
-        // the console prints), but only when the old name was unambiguous:
-        // with two rows sharing that name the index cannot say which one it was,
-        // and the next Sync re-derives it anyway.
-        if (before && renamed && intended) {
+        // the row would claim a credential/scope that is gone works. A
+        // LABEL-only edit changes neither, so its verdict is still the truth
+        // about the fields the scan actually ran with and must survive.
+        const credentialsChanged = body.token !== undefined;
+        if (renamed || credentialsChanged) forgetSourceOutcome(body.target);
+        // A row's DISPLAY NAME is what the console prints on each of its cards
+        // (`via`), so any change to it — the label ALONE or a scope rename — must
+        // travel to the index. Rewriting only on a rename left a label-only edit
+        // showing the old name for the whole row cache TTL. Skipped when the OLD
+        // name was ambiguous: with two rows sharing it the index cannot say which
+        // one claimed an entry, and the next Sync re-derives `via` anyway.
+        if (before && intended) {
           const beforeName = before.label ?? before.target;
           const afterRow = settings.sources.find((row) => row.target === intended);
+          const afterName = afterRow ? (afterRow.label ?? afterRow.target) : undefined;
           const shared = settings.sources.some(
             (row) => row.target !== intended && (row.label ?? row.target) === beforeName
           );
-          if (afterRow && !shared) relabelSourceEntries(beforeName, afterRow.label ?? afterRow.target);
+          if (afterName && afterName !== beforeName && !shared) relabelSourceEntries(beforeName, afterName);
         }
         return { status: 'ok', sources: describeMarketSources(settings.sources) };
       } catch (err) {

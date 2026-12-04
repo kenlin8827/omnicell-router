@@ -1403,6 +1403,14 @@ hiddenBadge: string;
     thCost: string;
     costUnknownTip: string;
     requestsTitle: string;
+    /** Session-detail summary label: the per-model cost split (multi-model only). */
+    thCostByModel: string;
+    /** One model's request count in the cost split, e.g. "12 requests". */
+    modelReqCount: string;
+    /** One model's unpriced request count in the cost split. */
+    modelUnpriced: string;
+    /** Request-detail filter chip that clears the model filter. */
+    allModels: string;
     requestsSortAsc: string;
     requestsSortDesc: string;
     /** Parent-band label for the `turnIndex: null` bucket — requests that
@@ -3695,6 +3703,19 @@ hiddenBadge: string;
     statusDisabled: string;
     statusIncompatible: string;
     incompatibleHint: string;
+    envTitle: string;
+    envCheck: string;
+    envCheckHint: string;
+    envChecking: string;
+    envOk: string;
+    envCheckedAt: string;
+    envStale: string;
+    envOptional: string;
+    envHint: string;
+    envBadge: string;
+    envAck: string;
+    envUnack: string;
+    envAckHint: string;
     disable: string;
     disableOk: string;
     disableFail: string;
@@ -3891,6 +3912,7 @@ hiddenBadge: string;
     sourceTargetHint: string;
     sourceLabel: string;
     sourceLabelPlaceholder: string;
+    sourceLabelRequired: string;
     sourceAdd: string;
     sourceAdded: string;
     sourceAddFail: string;

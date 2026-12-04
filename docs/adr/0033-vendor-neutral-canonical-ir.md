@@ -125,7 +125,17 @@ semantic model. The model must sit above all of them.
    matrix in `ir/capabilities.ts`. The matrix covers content and source kinds,
    tools, structured output, reasoning, state, generation, attribution and cache
    breakpoints. Client-only `stream_options` is consumed by the northbound Chat
-   encoder and is not misreported as an upstream capability.
+   encoder and is not misreported as an upstream capability. Plugin compat is NOT
+   a capability of that matrix: a plugin wire's canonical request is degraded at
+   the plugin Chat boundary (`toPluginChatRequest` in
+   `providers/executors/plugin-adapter.ts`) before the SAME strict `openai-chat`
+   gate runs. That boundary may fold a reasoning item's `summary` into the item
+   text it already renders into `reasoning_content`, and may drop output-shaping
+   preferences the Chat contract cannot carry (`text.verbosity`,
+   `reasoning.summary`, `reasoning.include`, the Responses `include` list).
+   Prompt-bearing content is folded, never dropped, and every other
+   unrepresentable feature still fails visibly, so plugin compat never widens the
+   three core protocols or the canonical IR.
 
 6. **Payloads are explicit whitelists.** No provider spreads a client request
    into an upstream body. Generic OpenAI-compatible Chat still strips

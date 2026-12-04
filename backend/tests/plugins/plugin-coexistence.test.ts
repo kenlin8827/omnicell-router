@@ -21,8 +21,10 @@ import {
 import { getOcrHomeDir } from '../../src/cli/paths.js';
 import { bundlePluginDir } from '../../src/plugins/pack.js';
 import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
-import { readProviderDefsFile, writeProviderDefs } from '../../src/opencode/provider-defs.js';
+import { importProviderDefsFromClient, readProviderDefsFile, writeProviderDefs } from '../../src/opencode/provider-defs.js';
 import { deleteProviderDef } from '../../src/opencode/user-config.js';
+import { materializeDefs } from '../../src/opencode/credentials/def-materialize.js';
+import { resolveDefaultPaths } from '../../src/opencode/credentials/paths.js';
 
 /** The RAW def node for an id, or undefined when the file has no such entry. */
 const defOf = (pid: string) => readProviderDefsFile()?.providers?.[pid] as Record<string, unknown> | undefined;
@@ -881,6 +883,66 @@ describe('preset registration: wire repair, protocol guard, ledger hygiene', () 
 
     expect(await syncPluginPresets()).toContain(PROVIDER);
     expect(defOf(PROVIDER)?.protocols).toEqual([ID]);
+  });
+
+  it('repairs a preset def the client-compatible fallback downgraded at the preset endpoint', async () => {
+    // The materializer writes `openai-chat` into the client copy of a plugin
+    // wire (no SDK package exists for it); the one-shot boot import reads that
+    // copy back as truth, so the def routes but has no executor and the console
+    // answers "not on a plugin wire with a web-login capability". Same endpoint
+    // as the preset = same provider, so the preset's wire wins.
+    writeProviderDefs({
+      [PROVIDER]: {
+        name: 'Operator Name',
+        protocols: ['openai-chat'],
+        settings: { baseURL: 'https://preset.invalid/v1' },
+        models: { keep: { name: 'Keep' } },
+      },
+    });
+    installPluginPackage(repairPackage());
+    await loadInstalledPlugins();
+
+    expect(await syncPluginPresets()).toContain(PROVIDER);
+    expect(defOf(PROVIDER)).toMatchObject({
+      name: 'Operator Name',
+      protocols: [ID],
+      settings: { baseURL: 'https://preset.invalid/v1' },
+      models: { keep: { name: 'Keep' } },
+    });
+  });
+
+  it('heals the materializer→import round trip for a plugin-wire provider', async () => {
+    // End-to-end regression: the client copy of a plugin wire necessarily says
+    // `openai-compatible` (no SDK package exists), and an EMPTY book seeded by
+    // the boot import reads that copy back as `openai-chat`. The import runs
+    // before plugins load, so the preset pass is the one place that can restore
+    // the authored wire.
+    writeProviderDefs({
+      [PROVIDER]: {
+        name: 'Operator Name',
+        protocols: [ID],
+        settings: { baseURL: 'https://preset.invalid/v1' },
+        models: { keep: { name: 'Keep' } },
+      },
+    });
+    installPluginPackage(repairPackage());
+    await loadInstalledPlugins();
+    await syncPluginPresets();
+    materializeDefs(resolveDefaultPaths());
+
+    // A fresh install on a machine that already used the client: the book is
+    // empty and the boot import seeds it from the materialized copy.
+    writeProviderDefs({});
+    expect(importProviderDefsFromClient({ paths: resolveDefaultPaths() }).imported).toBe(1);
+    expect(defOf(PROVIDER)?.protocols).toEqual(['openai-chat']); // the lossy hop, pinned
+
+    expect(await syncPluginPresets()).toContain(PROVIDER);
+    expect(defOf(PROVIDER)).toMatchObject({
+      name: 'Operator Name',
+      protocols: [ID],
+      settings: { baseURL: 'https://preset.invalid/v1' },
+      models: { keep: { name: 'Keep' } },
+    });
   });
 
   it('never overwrites a def that already routes (operator endpoint wins)', async () => {

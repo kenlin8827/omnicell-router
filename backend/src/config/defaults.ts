@@ -529,6 +529,28 @@ export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 export const PLUGIN_REGISTRY_MAX_BYTES = 1024 * 1024;
 
 /**
+ * Wall-clock bound on ONE plugin `environment()` call (ADR-0042).
+ *
+ * The engine owns the timeouts and the caching because a plugin must not have
+ * to re-invent them: eight packages would otherwise agree today and drift into
+ * eight different numbers. Five seconds is the same bound `probeClientVersion`
+ * already gives a `--version` spawn — an environment probe may only look at
+ * local facts (a file, a command banner), never dial a network or start a
+ * daemon, so anything slower is a bug in the package, not a slow machine.
+ */
+export const PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS = 5_000;
+
+/**
+ * How long one plugin's environment report is served before the next read
+ * re-runs `environment()`, stale-while-revalidate (ADR-0042).
+ *
+ * Same shape and the same reasoning as `versionProbeCache`'s 10-minute window:
+ * installing a CLI out of band must not leave a red badge on screen forever,
+ * and the answer is cheap enough that a short TTL is affordable.
+ */
+export const PLUGIN_ENVIRONMENT_TTL_MS = 10 * 60 * 1000;
+
+/**
  * How long a completed registry sync's answer is reused before the next read
  * re-fetches it (ADR-0037 §12).
  *

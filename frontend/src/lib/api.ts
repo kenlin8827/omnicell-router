@@ -1519,6 +1519,23 @@ export interface SessionHandoffResult {
   compression: SessionHandoffCompression | null;
 }
 
+/**
+ * Per-model slice of a session's recorded spend (trace-derived, never routing
+ * state). Present only when the session served MORE THAN ONE model — a
+ * single-model session's total already says everything, so the polled list
+ * stays lean. Mirrors the backend `SessionModelCostRow`.
+ */
+export interface SessionModelCostRow {
+  /** Registered id exactly as served (`provider/model`, or a bare id). */
+  model: string;
+  /** Exchanges served by this model. */
+  requests: number;
+  /** Cost of this model's requests that could be priced; see `unpricedRequests`. */
+  costUsd: number;
+  /** Requests on this model whose price was unknown — excluded from `costUsd`. */
+  unpricedRequests: number;
+}
+
 export interface SessionRecord {
   id: string;
   /** Gateway-internal loopback row (reserved `ocr-internal:` session id —
@@ -1595,6 +1612,9 @@ export interface SessionRecord {
   /** Turns whose model carried no price, excluded from `costUsd`. Non-zero
    *  means the total is a floor, not the session's real spend. */
   unpricedTurns: number;
+  /** Per-model split of `requests` / `costUsd` (priced cost descending).
+   *  Absent for a single-model session — see {@link SessionModelCostRow}. */
+  byModel?: SessionModelCostRow[];
   /** Summed end-to-end latency (ms) across the session's traces. Part of the
    *  admin payload; the console renders per-turn latency instead. */
   totalLatencyMs: number;
@@ -5915,6 +5935,35 @@ export interface PluginViewInfo {
    *  its fix is an upgrade of either side — nothing the operator can toggle
    *  here, so the drawer hides the disable/enable actions for it. */
   incompatible?: boolean;
+  /** What the package's own `environment()` reported on the last probe
+   *  (ADR-0042) — a SOFT advisory axis, separate from `incompatible`: a
+   *  machine-side prerequisite may be absent while the package itself loads and
+   *  works for everything that does not need it. Nothing here can stop a
+   *  package from loading; `acknowledged` marks a code the operator dismissed
+   *  for THIS version. `checkedAt` lets the panel say "checked N minutes ago"
+   *  instead of presenting a cached answer as live truth. */
+  environment?: PluginEnvironmentStateView;
+}
+
+/** One package's last environment answer (mirrors backend
+ *  `PluginEnvironmentState`). */
+export interface PluginEnvironmentStateView {
+  reports: Array<{
+    /** A key of this package's `warningLabels`. */
+    code: string;
+    status?: 'present' | 'missing' | 'outdated' | 'unsupported' | 'unknown';
+    params?: Record<string, string>;
+    /** The operator dismissed this code for the installed version. */
+    acknowledged?: boolean;
+  }>;
+  checkedAt: number;
+  /** Served from cache after an expired refresh — the previous probe's answer. */
+  stale?: boolean;
+}
+
+/** One package's environment probe answers, keyed by plugin id (ADR-0042). */
+export interface PluginEnvironmentMap {
+  [id: string]: PluginEnvironmentStateView;
 }
 
 // ---------------------------------------------------------------------------
@@ -7307,6 +7356,32 @@ export const opencodeApi = {
     return ocJson(await fetch('/api/admin/plugins'));
   },
 
+  /** Run (or read) the environment preflight for the loaded packages (ADR-0042).
+   *  `fresh` bypasses the TTL cache — the console's explicit re-check. The probe
+   *  spawns subprocesses, which is why it is a verb of its own and never folded
+   *  into `listPlugins()`. */
+  async pluginEnvironment(opts: { id?: string; fresh?: boolean } = {}): Promise<{ status: string; environment: PluginEnvironmentMap }> {
+    const query = new URLSearchParams();
+    if (opts.id) query.set('id', opts.id);
+    if (opts.fresh) query.set('fresh', '1');
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return ocJson(await fetch(`/api/admin/plugins/environment${suffix}`));
+  },
+
+  /** Dismiss one package's environment advisories for the installed version, or
+   *  re-arm them by passing no codes (ADR-0042). This is the escape hatch: the
+   *  verdict is the package's, a package can be wrong, and a soft warning with
+   *  no way to silence it is a badge the operator can never clear. */
+  async acknowledgePluginEnvironment(id: string, codes: string[]): Promise<{ status: string; acknowledged: string[] }> {
+    return ocJson(
+      await fetch('/api/admin/plugins/environment/ack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, codes }),
+      })
+    );
+  },
+
   /** URL of an installed plugin's package: packaged zips are returned
    *  verbatim, dev-tree plugins are zipped on the fly by the backend. */
   pluginPackageUrl(id: string): string {
@@ -7413,8 +7488,9 @@ export const opencodeApi = {
   },
 
   /** Add ONE source. `target` is `owner`, `owner/repo` or `owner/pattern*`;
+   *  `label` is REQUIRED — it names the source on every card its scan produces;
    *  `token` is OPTIONAL — an empty one scans public repositories only. */
-  async addPluginMarketSource(input: { target: string; token?: string; label?: string }): Promise<PluginMarketSources> {
+  async addPluginMarketSource(input: { target: string; label: string; token?: string }): Promise<PluginMarketSources> {
     return ocJson(
       await fetch('/api/admin/plugins/market/sources', {
         method: 'POST',
@@ -7425,14 +7501,15 @@ export const opencodeApi = {
   },
 
   /** Edit ONE source in place. `target` is the row's identity (not editable);
-   *  `label`/`token` take `undefined` = keep, `null` = clear, a string = replace.
-   *  The token VALUE never reaches the console, so a form can only ever say
+   *  `label` is REQUIRED (blank or equal to the scope is refused); `token`
+   *  takes `undefined` = keep, `null` = clear, a string = replace. The token
+   *  VALUE never reaches the console, so a form can only ever say
    *  keep/replace/clear — never "this is the current one". */
   async updatePluginMarketSource(input: {
     target: string;
     /** Rename the row's SCOPE. Omitted = keep the current scope. */
     nextTarget?: string;
-    label?: string | null;
+    label: string;
     token?: string | null;
   }): Promise<PluginMarketSources> {
     return ocJson(
