@@ -180,12 +180,12 @@ export const EgressPatternsPage: React.FC = () => {
             <label style={fieldLabel}>{t('proxyPatterns.endpoint')}</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <code style={{
-                fontFamily: 'var(--font-mono, monospace)',
+                fontFamily: 'var(--font-mono)',
                 fontSize: 'var(--text-xs)',
                 padding: '3px 8px',
-                borderRadius: 'var(--radius-sm, 6px)',
+                borderRadius: '6px',
                 border: '1px solid var(--divider)',
-                background: 'var(--bg-inset, transparent)',
+                background: 'transparent',
                 color: 'var(--text-dim)',
               }}>
                 {endpointUrl || '—'}
