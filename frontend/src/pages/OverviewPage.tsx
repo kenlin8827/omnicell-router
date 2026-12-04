@@ -18,6 +18,9 @@ import { useI18n } from '../i18n/I18nContext';
 
 import { FONT_MONO } from '../lib/fonts';
 const REFRESH_INTERVAL_MS = 10_000;
+/** Roster body cap: about six client rows, then the card scrolls internally
+ *  instead of stretching the page. */
+const CLIENTS_CARD_BODY_MAX_HEIGHT = 424;
 
 // Time-range presets for the Overview's usage cards. '0' = the backend's
 // default whole-trace-ring window (no `since` param sent).
@@ -83,6 +86,12 @@ export const OverviewPage: React.FC = () => {
   // only. Null while the first window fetch is pending or when the window
   // has no streamed turns.
   const toksRate = totals ? decodeRate(totals.genOutputTokens, totals.genMsSum) : null;
+
+  // Hooked clients lead: the card answers "what is connected right now", so a
+  // not-hooked row never sits above a hooked one. Array.sort is stable, so the
+  // backend registry order holds within each group. Proxy-access rows are the
+  // same roster (`hookKind !== 'config'`) the Clients page's proxy tab shows.
+  const roster = [...clients].sort((a, b) => Number(b.hooked) - Number(a.hooked));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -195,8 +204,8 @@ export const OverviewPage: React.FC = () => {
             </div>
             <Link to="/clients" className="btn btn-sm">{t('overview.manage')}</Link>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {clients.map(c => (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: `${CLIENTS_CARD_BODY_MAX_HEIGHT}px`, overflowY: 'auto', paddingRight: '2px' }}>
+            {roster.map(c => (
               <div
                 key={c.name}
                 style={{
@@ -207,21 +216,46 @@ export const OverviewPage: React.FC = () => {
                   borderRadius: '8px',
                   background: 'var(--well-bg)',
                   border: '1px solid var(--card-border)',
+                  flexShrink: 0,
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
                   <BrandIcon name={c.icon ?? c.name} size={18} />
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     {/* One flat list, so the two OpenCode rows (config hook vs proxy
                         mode) need the qualifier here — /clients keeps it implicit in
                         the tab and shows the hook's `shortName`. */}
-                    <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)' }}>{c.displayName}</div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                      <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {c.displayName}
+                      </div>
+                      {/* Proxy rows are the same roster the Clients page's proxy tab
+                          lists; the tag states the access mode so this flat card
+                          never hides that half. */}
+                      {c.hookKind !== 'config' && (
+                        <span
+                          style={{
+                            flexShrink: 0,
+                            fontSize: 'var(--text-xs)',
+                            lineHeight: '16px',
+                            padding: '0 6px',
+                            borderRadius: '999px',
+                            border: '1px solid color-mix(in srgb, var(--accent) 35%, transparent)',
+                            background: 'color-mix(in srgb, var(--accent) 8%, transparent)',
+                            color: 'var(--accent)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {t('clients.tabProxy')}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {c.configPath}
                     </div>
                   </div>
                 </div>
-                <div>
+                <div style={{ flexShrink: 0 }}>
                   {c.hooked ? (
                     <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
                   ) : (
@@ -231,7 +265,10 @@ export const OverviewPage: React.FC = () => {
                   )}
                 </div>
               </div>
-            )) || <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>...</div>}
+            ))}
+            {clients.length === 0 && (
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>...</div>
+            )}
           </div>
         </div>
 
