@@ -152,6 +152,55 @@ describe('TraceTracker SQLite persistence (write-through + boot replay)', () => 
     }
   });
 
+  it('an unpriced turn stays unpriced across a restart (absent costUsd is not laundered to 0)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const a = new TraceTracker(100, { ...PERSIST, dir });
+      opened.push(a);
+      await a.whenReady;
+      if (!a.isPersisted()) return;
+
+      const now = Date.now();
+      // Two models so the replayed aggregates also emit a per-model split.
+      a.record(
+        mkTrace({
+          sessionId: 'unpriced-s',
+          timestamp: now - 1000,
+          execution: { modelUsed: 'p/priced', provider: 'p', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+          finops: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, costUsd: 0.02 },
+        })
+      );
+      a.record(
+        mkTrace({
+          sessionId: 'unpriced-s',
+          timestamp: now,
+          execution: { modelUsed: 'p/free', provider: 'p', tierUsed: 'lite', latencyMs: 10, fallbackOccurred: false },
+          finops: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+        })
+      );
+
+      // Tracker B: "the gateway restarted" — replay must preserve absence.
+      const b = new TraceTracker(100, { ...PERSIST, dir });
+      opened.push(b);
+      await b.whenReady;
+      const replayed = b.getTracesBySession('unpriced-s');
+      assert.equal(replayed.length, 2);
+      assert.equal(replayed[1].finops.costUsd, undefined, 'absent costUsd must replay as absent, never 0');
+
+      const agg = b.getSessionAggregates('unpriced-s');
+      assert.equal(agg.unpricedTurns, 1, 'the unpriced turn is still counted as unpriced after replay');
+      assert.equal(agg.costUsd, 0.02, 'only the priced model contributes to the sum');
+      assert.ok(agg.byModel, 'two models emit the per-model split');
+      const free = agg.byModel!.find(r => r.model === 'p/free');
+      assert.ok(free);
+      assert.equal(free.costUsd, 0);
+      assert.equal(free.unpricedRequests, 1);
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
+
   it('retention sweep drops rows older than the cutoff', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
     const opened: TraceTracker[] = [];
@@ -250,6 +299,69 @@ describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggreg
     assert.equal(agg.ttftP95Ms, undefined);
     assert.equal(agg.genMsSum, 0);
     assert.equal(agg.genOutputTokens, 0);
+  });
+
+  it('splits session cost per model only when more than one model served', () => {
+    const tracker = new TraceTracker(500);
+    const now = Date.now();
+    // Two priced models, plus one unpriced request on the cheaper model.
+    tracker.record(
+      mkTrace({
+        sessionId: 'mixed',
+        timestamp: now - 300,
+        execution: { modelUsed: 'p/pro', provider: 'p', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+        finops: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, costUsd: 0.03 },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'mixed',
+        timestamp: now - 200,
+        execution: { modelUsed: 'p/lite', provider: 'p', tierUsed: 'lite', latencyMs: 10, fallbackOccurred: false },
+        finops: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, costUsd: 0.001 },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'mixed',
+        timestamp: now - 100,
+        execution: { modelUsed: 'p/lite', provider: 'p', tierUsed: 'lite', latencyMs: 10, fallbackOccurred: false },
+        finops: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 }, // unpriced
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'solo',
+        timestamp: now,
+        execution: { modelUsed: 'p/lite', provider: 'p', tierUsed: 'lite', latencyMs: 10, fallbackOccurred: false },
+        finops: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, costUsd: 0.002 },
+      })
+    );
+
+    const mixed = tracker.getSessionAggregates('mixed');
+    assert.ok(mixed.byModel, 'multi-model session carries the split');
+    assert.deepEqual(mixed.byModel!.map((r) => r.model), ['p/pro', 'p/lite'], 'priced cost descending');
+    assert.deepEqual(mixed.byModel!.map((r) => r.requests), [1, 2]);
+    assert.equal(mixed.byModel![0].costUsd, 0.03);
+    assert.equal(mixed.byModel![1].costUsd, 0.001, 'unpriced request excluded from the model sum');
+    assert.equal(mixed.byModel![1].unpricedRequests, 1);
+    assert.equal(
+      Number(mixed.byModel!.reduce((n, r) => n + r.costUsd, 0).toFixed(6)),
+      mixed.costUsd,
+      'the split sums to the session total'
+    );
+    assert.equal(
+      mixed.byModel!.reduce((n, r) => n + r.unpricedRequests, 0),
+      mixed.unpricedTurns,
+      'per-model unpriced counts sum to the session count'
+    );
+    assert.equal(mixed.switchCount, 1, 'pro -> lite is one adjacent model change');
+
+    assert.equal(
+      tracker.getSessionAggregates('solo').byModel,
+      undefined,
+      'single-model session omits the split so the polled list stays lean'
+    );
   });
 
   it('sums TTFT / decode windows only over streamed turns', () => {

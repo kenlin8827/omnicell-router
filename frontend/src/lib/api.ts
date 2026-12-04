@@ -1519,6 +1519,23 @@ export interface SessionHandoffResult {
   compression: SessionHandoffCompression | null;
 }
 
+/**
+ * Per-model slice of a session's recorded spend (trace-derived, never routing
+ * state). Present only when the session served MORE THAN ONE model — a
+ * single-model session's total already says everything, so the polled list
+ * stays lean. Mirrors the backend `SessionModelCostRow`.
+ */
+export interface SessionModelCostRow {
+  /** Registered id exactly as served (`provider/model`, or a bare id). */
+  model: string;
+  /** Exchanges served by this model. */
+  requests: number;
+  /** Cost of this model's requests that could be priced; see `unpricedRequests`. */
+  costUsd: number;
+  /** Requests on this model whose price was unknown — excluded from `costUsd`. */
+  unpricedRequests: number;
+}
+
 export interface SessionRecord {
   id: string;
   /** Gateway-internal loopback row (reserved `ocr-internal:` session id —
@@ -1595,6 +1612,9 @@ export interface SessionRecord {
   /** Turns whose model carried no price, excluded from `costUsd`. Non-zero
    *  means the total is a floor, not the session's real spend. */
   unpricedTurns: number;
+  /** Per-model split of `requests` / `costUsd` (priced cost descending).
+   *  Absent for a single-model session — see {@link SessionModelCostRow}. */
+  byModel?: SessionModelCostRow[];
   /** Summed end-to-end latency (ms) across the session's traces. Part of the
    *  admin payload; the console renders per-turn latency instead. */
   totalLatencyMs: number;
