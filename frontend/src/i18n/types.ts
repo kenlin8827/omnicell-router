@@ -2532,9 +2532,12 @@ hiddenBadge: string;
     title: string;
     desc: string;
     refresh: string;
-    /** Zoom affordance on an open client row: re-renders the SAME expanded
-     *  form inside a large centered dialog (body mounts once, in either frame). */
-    zoomOpen: string;
+    /** Back bar of the drilled-in detail card: returns to the roster. */
+    backToList: string;
+    /** Roster layout toggle: table-style rows. */
+    viewList: string;
+    /** Roster layout toggle: tile grid. */
+    viewCard: string;
     configPath: string;
     /** Cursor owns launcher scripts, not a config file: the card lists every
      *  launcher path (primary + CLI) under this label. */
