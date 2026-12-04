@@ -4067,6 +4067,7 @@ export const esES: TranslationDict = {
     mirrorInUse: 'En uso',
     mirrorOfficial: 'Oficial',
     mirrorChina: 'China',
+    egressLabel: 'Ruta de descarga',
     egressDirect: 'Directo',
     egressProxy: 'Proxy',
     egressDirectHint: 'La lista y las descargas no usan el proxy de salida del gateway; la configuración de red del sistema decide la ruta',

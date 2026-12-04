@@ -330,7 +330,11 @@ direct: a silent direct dial is exactly the leak the switch exists to prevent.
 
 The leg and the mirror are orthogonal and compose: `hfEndpoint` picks WHICH host is
 asked, `egress` picks HOW the connection leaves the machine. The switch therefore does
-not replace the mirror presets.
+not replace the mirror presets. The console paints ONE stored setting on THREE
+surfaces — the model market header, the engines page header, and the local-settings
+form row (`useLocalModelEgress` on the front end) — because a leg-dependent failure is
+first SEEN where the download is clicked: a release probe that died over a dead
+direct dial must not send the operator hunting for a switch on another page.
 
 Every download-plane leg goes through the transport, because "the list used the proxy
 while the download dialed direct" is the same leak with a nicer UI: Hub metadata reads,
@@ -340,11 +344,16 @@ probe, and the DFlash2 drafter fetch (a CHILD process, so it receives the endpoi
 
 The HuggingFace read-through window keys by `(leg, url)` and the settings PUT drops it
 on a leg change, so the NEXT read over the new leg cannot be answered from the old
-leg's cached bytes. Flipping the switch itself re-reads nothing: rows already on screen
+leg's cached bytes. The release-availability cache (`availabilityCache` in
+`routes/local-models.ts`) is the same story: its rows were probed over one leg, so a
+flip drops it too and the next console read re-probes over the new one. Flipping the
+switch itself re-reads nothing: rows already on screen
 describe which files a repo has, not which route carried them, so an automatic re-read
 would blank the cards and lose the browsing position for data that did not change — and
 would turn a switch into a burst of failures when the newly picked leg cannot dial. The
-console's refresh control is what re-issues the active tab's read over the new leg.
+console's refresh control is what re-issues the active tab's read over the new leg
+(the engines page re-runs its availability probe on a flip, so a chip that read
+"unavailable" over a dead direct dial flips to the truth over the proxy).
 
 The child-process rendering (`localProxyEnv()`) follows the environment-variable
 convention rather than inventing one, and two behaviours there are deliberate:

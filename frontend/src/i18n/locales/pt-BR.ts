@@ -4069,6 +4069,7 @@ export const ptBR: TranslationDict = {
     mirrorInUse: 'Em uso',
     mirrorOfficial: 'Oficial',
     mirrorChina: 'China',
+    egressLabel: 'Rota de download',
     egressDirect: 'Direto',
     egressProxy: 'Proxy',
     egressDirectHint: 'A lista e os downloads não usam o proxy de saída do gateway; as configurações de rede do sistema decidem o caminho',

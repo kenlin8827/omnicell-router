@@ -4441,6 +4441,8 @@ hiddenBadge: string;
     /** Country badge on a regional endpoint preset — the country NAME only,
      *  never "domestic/local": the row that wins is whichever is fastest here. */
     mirrorChina: string;
+    /** The leg-switch field label (local-settings form row). */
+    egressLabel: string;
     /** The market's leg switch: direct dial vs the outbound proxy. */
     egressDirect: string;
     egressProxy: string;

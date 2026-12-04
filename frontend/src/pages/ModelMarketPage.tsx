@@ -20,8 +20,10 @@
  * The market reads the Hub through the gateway (`HF_ENDPOINT` picks a mirror —
  * hf-mirror.com where the hub is not directly reachable), and its LEG is the
  * operator's choice: `direct` or the outbound proxy (`local-settings.json`
- * `egress`), switched from this page's header. The two compose — the mirror
- * picks the host, the leg picks how the connection leaves the machine.
+ * `egress`), switchable here and on the engines and local-settings pages —
+ * one stored setting, three painted switches (`useLocalModelEgress`). The two
+ * compose — the mirror picks the host, the leg picks how the connection
+ * leaves the machine.
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Download, ExternalLink, HardDriveDownload, Loader2, MemoryStick, Microchip, RefreshCw, RotateCw, Search, Sparkles } from 'lucide-react';
@@ -52,6 +54,7 @@ import { SearchInput } from '../components/SearchInput';
 import { Chip } from '../components/Chip';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
+import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -278,17 +281,12 @@ export const ModelMarketPage: React.FC = () => {
    *  comparison table, not a document. The detail lines stay one click away
    *  (`localModels.catalogDetails`) and always in the row tooltip. */
   const [showCatalogDetails, setShowCatalogDetails] = useState(false);
-  /** The market's leg (ADR-0022 / ADR-0044): `direct` or the operator's
-   *  outbound proxy. The backend owns the setting; this copy is painted from
-   *  `/settings` on mount and from the PUT's answer. */
-  const [egress, setEgress] = useState<LocalEgress>('direct');
-  /** The saved leg has been READ. Until then the switch is unresolved, not
-   *  `direct`: a failed settings read must not repaint a saved `proxy`. */
-  const [egressKnown, setEgressKnown] = useState(false);
-  const [egressBusy, setEgressBusy] = useState(false);
-  /** `proxy` picked and a usable endpoint exists. False means every read
-   *  refuses — warned inline instead of letting the first click fail. */
-  const [proxyConfigured, setProxyConfigured] = useState(true);
+  /** The market's leg (ADR-0022 / ADR-0044), shared with the engines and
+   *  settings pages: `direct` or the operator's outbound proxy. The backend
+   *  owns the setting; this copy is painted from `/settings` on mount and from
+   *  the PUT's answer. */
+  const leg = useLocalModelEgress();
+  const { egress, known: egressKnown, busy: egressBusy, proxyConfigured } = leg;
 
   // Live transfer view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels a download nor loses its progress bar.
@@ -369,30 +367,6 @@ export const ModelMarketPage: React.FC = () => {
     }
   }, [toast, markRead]);
 
-  /** Read the backend's leg once: the switch is a mirror of a saved setting,
-   *  never its own truth. */
-  const loadEgress = useCallback(async () => {
-    try {
-      const settings = await api.getLocalModelSettings();
-      // A response with no `egress` field is an older gateway, not a `direct`
-      // pick: treat it as UNKNOWN so the switch cannot claim a leg the backend
-      // never stored.
-      if (settings.egress !== 'proxy' && settings.egress !== 'direct') return;
-      setEgress(settings.egress);
-      setProxyConfigured(settings.proxyEndpointConfigured === true);
-      setEgressKnown(true);
-    } catch {
-      // The setting is UNKNOWN, not `direct`. Painting the default here is how a
-      // saved `proxy` looked "not remembered" after a reload: the read failed,
-      // the switch fell back to direct, and the operator saw their pick revert.
-      // Keep `egressKnown` false so the switch renders as unresolved instead.
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadEgress();
-  }, [loadEgress]);
-
   /**
    * Flip the market's leg. This SAVES and repaints — nothing else.
    *
@@ -405,30 +379,21 @@ export const ModelMarketPage: React.FC = () => {
    *
    * The next read — the refresh button, a new search, a new detail view — uses
    * the new leg, because the backend drops its read-through cache on the PUT.
-   * A failed PUT paints the previous segment back: the switch never claims a
-   * leg the backend did not accept.
+   * A failed PUT paints the previous segment back (the hook rolls the leg
+   * back): the switch never claims a leg the backend did not accept.
    */
   const changeEgress = async (next: LocalEgress): Promise<void> => {
-    if (next === egress) return;
     const previous = egress;
-    setEgress(next);
-    setEgressKnown(true);
-    setEgressBusy(true);
     try {
-      await api.updateLocalModelSettings({ egress: next });
+      await leg.change(next);
     } catch (err) {
-      setEgress(previous);
       toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`);
       return;
-    } finally {
-      setEgressBusy(false);
     }
     toast.success(t('localModels.egressSaved'));
     // Everything on screen was read before this moment, i.e. over the previous
     // leg — that is exactly the "list is stale" state the notice reports.
     setLegAtRead(previous);
-    // The save is the truth; a failed re-read must not repaint the old segment.
-    void loadEgress();
   };
 
   const runDetect = useCallback(async () => {

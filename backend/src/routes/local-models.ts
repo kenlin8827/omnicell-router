@@ -966,8 +966,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // A leg change makes the Hub reads held in the short window the OLD leg's
     // answers; dropping them is what lets the console re-read over the new one
     // instead of appearing to do nothing (the key carries the leg too, this is
-    // the memory bound's half of the same contract).
-    if (resolveLocalEgress().egress !== egressBefore) resetHfCache();
+    // the memory bound's half of the same contract). The release-availability
+    // cache is the same story — its rows were probed over one leg — so a flip
+    // re-probes on the next console read instead of standing on old bytes.
+    if (resolveLocalEgress().egress !== egressBefore) {
+      resetHfCache();
+      availabilityCache = null;
+    }
     return { status: 'ok' };
   });
 

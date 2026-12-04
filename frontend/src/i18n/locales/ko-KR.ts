@@ -4067,6 +4067,7 @@ export const koKR: TranslationDict = {
     mirrorInUse: '사용 중',
     mirrorOfficial: '공식',
     mirrorChina: '중국',
+    egressLabel: '다운로드 경로',
     egressDirect: '직접 연결',
     egressProxy: '프록시',
     egressDirectHint: '모델 목록과 다운로드는 게이트웨이의 아웃바운드 프록시를 사용하지 않으며, 시스템 자체의 네트워크 설정이 경로를 결정합니다',

@@ -16,10 +16,13 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle, Gauge, Save, Settings, X } from 'lucide-react';
 import {
   api,
+  type LocalEgress,
   type LocalEngineCatalogRow,
   type LocalModelSettingsResponse,
   type LocalSettingSource,
 } from '../lib/api';
+import { useLocalModelEgress } from '../lib/useLocalModelEgress';
+import { SegGroup } from '../components/SegGroup';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
@@ -79,6 +82,7 @@ export const LocalSettingsPage: React.FC = () => {
   const [latencies, setLatencies] = useState<Record<string, number | 'fail'>>({});
   const [pinging, setPinging] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const leg = useLocalModelEgress();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -280,22 +284,44 @@ export const LocalSettingsPage: React.FC = () => {
                   })}
                 </div>
               </div>
-              {/* The market's leg is chosen on the marketplace page; this line
-                  reports the leg in effect (the probes below ride it) and a
-                  `proxy` pick that cannot dial, because the mirror probes would
-                  then all fail for a reason nobody sees here. */}
+              {/* The market's leg, editable here as on the market and engines
+                  pages — one stored setting, three painted switches. The page
+                  keeps the full hint text because this is the form where the
+                  operator reads before picking; the probe rows below ride the
+                  chosen leg, so a `proxy` pick that cannot dial is warned
+                  before the probes run and fail for a reason nobody sees. */}
               {settings && (
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                  {settings.egress === 'proxy'
-                    ? `${t('localModels.egressProxy')} · ${t('localModels.egressProxyHint')}`
-                    : `${t('localModels.egressDirect')} · ${t('localModels.egressDirectHint')}`}
-                </div>
-              )}
-              {settings?.egress === 'proxy' && !settings.proxyEndpointConfigured && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                  <AlertTriangle size={12} />
-                  <span>{t('localModels.egressNoEndpoint')}</span>
-                </div>
+                <Field label={t('localModels.egressLabel')} hint={t(leg.egress === 'proxy' ? 'localModels.egressProxyHint' : 'localModels.egressDirectHint')}>
+                  {leg.known ? (
+                    <>
+                      <SegGroup
+                        size="sm"
+                        value={leg.egress}
+                        onChange={(v) => {
+                          void leg.change(v as LocalEgress)
+                            .then(() => toast.success(t('localModels.egressSaved')))
+                            .catch((err) => toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`));
+                        }}
+                        options={[
+                          { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: leg.busy },
+                          { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: leg.busy },
+                        ]}
+                      />
+                      {leg.egress === 'proxy' && !leg.proxyConfigured && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+                          <AlertTriangle size={12} />
+                          {t('localModels.egressNoEndpoint')}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                      {settings.egress === 'proxy'
+                        ? `${t('localModels.egressProxy')} · ${t('localModels.egressProxyHint')}`
+                        : `${t('localModels.egressDirect')} · ${t('localModels.egressDirectHint')}`}
+                    </span>
+                  )}
+                </Field>
               )}
             </div>
 

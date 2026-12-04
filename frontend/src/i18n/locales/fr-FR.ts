@@ -4089,6 +4089,7 @@ export const frFR: TranslationDict = {
     mirrorInUse: 'Utilise',
     mirrorOfficial: 'Officiel',
     mirrorChina: 'Chine',
+    egressLabel: 'Route de téléchargement',
     egressDirect: 'Direct',
     egressProxy: 'Proxy',
     egressDirectHint: 'La liste et les téléchargements n’utilisent pas le proxy sortant de la passerelle ; les réglages réseau du système décident du chemin',

@@ -4067,6 +4067,7 @@ export const jaJP: TranslationDict = {
     mirrorInUse: '使用中',
     mirrorOfficial: '公式',
     mirrorChina: '中国',
+    egressLabel: 'ダウンロード経路',
     egressDirect: '直接',
     egressProxy: 'プロキシ',
     egressDirectHint: 'モデル一覧とダウンロードはゲートウェイの送信プロキシを使用せず、システム自身のネットワーク設定が経路を決めます',

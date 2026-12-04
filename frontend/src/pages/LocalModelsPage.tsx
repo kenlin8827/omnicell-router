@@ -15,7 +15,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   type DrafterStatus,
@@ -26,6 +26,9 @@ import {
   type LocalEnginesResponse,
   type LocalInstallResult,
 } from '../lib/api';
+import { useLocalModelEgress } from '../lib/useLocalModelEgress';
+import type { LocalEgress } from '../lib/api';
+import { SegGroup } from '../components/SegGroup';
 import {
   cancelTransfer,
   getTransferSnapshot,
@@ -214,6 +217,24 @@ export const LocalModelsPage: React.FC = () => {
   /** The setup field the directory picker is open for, if any. */
   const [setupPicker, setSetupPicker] = useState<{ engineId: string; fieldKey: string } | null>(null);
 
+  // The market's leg (ADR-0022 / ADR-0043) — engine release lookups and asset
+  // downloads dial through the same transport, so the switch lives here too.
+  // A probe answer describes the leg it ran over; a flip re-runs the probe so
+  // "no release" from an unreachable host is not left standing as a fact.
+  const leg = useLocalModelEgress();
+  const [probing, setProbing] = useState(false);
+  const runProbe = useCallback(async () => {
+    setProbing(true);
+    try {
+      const res = await api.getLocalEngineAvailability();
+      setAvail(Object.fromEntries(res.engines.map((row) => [row.id, row])));
+    } catch {
+      // An unavailable host keeps the previous chips; install time re-discovers.
+    } finally {
+      setProbing(false);
+    }
+  }, []);
+
   // Live install view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels an install nor loses its progress readout.
   // Only `engine:` legs gate this page: a marketplace GGUF download has its
@@ -276,16 +297,31 @@ export const LocalModelsPage: React.FC = () => {
   // Release availability probe on mount: drives chip state, fails silently —
   // an offline machine keeps every chip enabled and discovers at install time.
   useEffect(() => {
-    void api.getLocalEngineAvailability()
-      .then((res) => setAvail(Object.fromEntries(res.engines.map((row) => [row.id, row]))))
-      .catch(() => undefined);
+    void runProbe();
     void api.getLocalModelSettings()
       .then((res) => {
         setSetupStored(res.engineSetup ?? {});
         setSetupResolved(res.engineSetupResolved ?? {});
       })
       .catch(() => undefined);
-  }, []);
+  }, [runProbe]);
+
+  // A leg change makes the on-screen probe answers stale (they ran over the
+  // previous route): re-run once the save settles, so a chip that read
+  // "unavailable" over a dead direct dial flips to the truth over the proxy.
+  // The FIRST known read is the baseline, not a flip — a saved `proxy` must
+  // not double-probe on every page load.
+  const legRef = useRef<LocalEgress | null>(null);
+  useEffect(() => {
+    if (!leg.known) return;
+    if (legRef.current === null) {
+      legRef.current = leg.egress;
+      return;
+    }
+    if (legRef.current === leg.egress) return;
+    legRef.current = leg.egress;
+    void runProbe();
+  }, [leg.known, leg.egress, runProbe]);
 
   /** The edited setup values of one engine (draft over stored). */
   const setupDraft = (engineId: string): Record<string, string> => setupDrafts[engineId] ?? setupStored[engineId] ?? {};
@@ -925,9 +961,40 @@ export const LocalModelsPage: React.FC = () => {
               </div>
             )}
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-sm" onClick={() => void refresh()} disabled={busyLeg !== null}>
-              <RefreshCw size={13} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {/* The leg, switchable here too (the market header carries the
+                same control; both paint one stored setting). Unresolved while
+                the settings read has not landed — a loader, never a segment. */}
+            {leg.known ? (
+              <>
+                <SegGroup
+                  size="sm"
+                  value={leg.egress}
+                  onChange={(v) => {
+                    void leg.change(v as LocalEgress)
+                      .then(() => toast.success(t('localModels.egressSaved')))
+                      .catch((err) => toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`));
+                  }}
+                  options={[
+                    { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: leg.busy },
+                    { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: leg.busy },
+                  ]}
+                />
+                {leg.egress === 'proxy' && !leg.proxyConfigured && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }} title={t('localModels.egressNoEndpoint')}>
+                    <AlertTriangle size={12} />
+                  </span>
+                )}
+              </>
+            ) : (
+              <Loader2 size={13} style={SPIN} aria-label={t('common.refresh')} />
+            )}
+            <button
+              className="btn btn-sm"
+              onClick={() => { void refresh(); void runProbe(); }}
+              disabled={busyLeg !== null || probing}
+            >
+              <RefreshCw size={13} aria-hidden style={probing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('localModels.refresh')}</span>
             </button>
           </div>
