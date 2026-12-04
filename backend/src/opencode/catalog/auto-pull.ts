@@ -2,8 +2,11 @@ import { catalogModelToDef } from '../provider-defs.js';
 import { loadConfig } from '../../config/index.js';
 import { assertAllowedUpstream, UpstreamUrlError } from '../../utils/upstream-url-guard.js';
 import { redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
+import { proxiedFetch } from '../../utils/proxy.js';
+import { setHeaderCaseInsensitive } from '../../providers/executors/http-json.js';
 import type { CatalogModel } from './types.js';
-import { wireFor } from '../../providers/wire.js';
+import { normalizeOpenAICompatible } from './sources/registry.js';
+import { anthropicMessagesUrl, baseForWire, wireFor } from '../../providers/wire.js';
 import { isPluginWire } from '../../providers/plugin-wires.js';
 import { isMachineLoginValue } from '../credentials/types.js';
 
@@ -16,7 +19,10 @@ import { isMachineLoginValue } from '../credentials/types.js';
  *              (no /models route exists on that transport class — qoder's
  *              exchange host answers 404; its catalog lives on the signed
  *              /algo gateway, which only the plugin can fetch)
- *  - live:     provider has baseURL + credential → pull its own /v1/models
+ *  - live:     provider has baseURL + credential → pull its own model list,
+ *              with the request built for the def's WIRE (Anthropic x-api-key +
+ *              /v1/models + pagination, Gemini x-goog-api-key + {models}, every
+ *              other wire Bearer + {data}), plus the def's own headers
  *  - catalog:  otherwise → static merged catalog (builtin → extensions)
  *  - merged:   BUILTIN providers (first-party catalog coverage) with a live
  *              capability → catalog first (metadata-authoritative base), then
@@ -34,6 +40,160 @@ import { isMachineLoginValue } from '../credentials/types.js';
 export interface PullResult {
   httpStatus: number;
   body: Record<string, any>;
+}
+
+/** Bound for model-list pagination — a broken upstream must never loop. */
+const MAX_MODEL_LIST_PAGES = 10;
+const MODEL_LIST_PAGE_SIZE = '1000';
+
+interface LiveModelListResult {
+  ok: boolean;
+  models: CatalogModel[];
+  /** Human-readable failure — every caller surfaces this verbatim. */
+  error?: string;
+  reasonCode?: 'pull_unreachable' | 'pull_redirect' | 'pull_http' | 'pull_non_json';
+  url: string;
+  httpStatus?: number;
+  upstreamBody?: string;
+  cause?: string;
+  authHint?: boolean;
+}
+
+/** The def's wire, resolved the same way the executors resolve it. */
+async function defWire(def: any): Promise<string> {
+  const { primaryProtocol, normalizeProtocols } = await import('../../providers/protocols-field.js');
+  const protocols = normalizeProtocols(def?.protocols ?? def?.package ?? def?.npm);
+  return protocols.length > 0 ? wireFor(primaryProtocol(protocols)) : 'openai-chat';
+}
+
+/** Where a wire's model list lives: Anthropic's /v1/models mount (same base
+ *  normalization the /messages executor applies), /models everywhere else. */
+function liveModelsUrl(wire: string, baseURL: string): string {
+  const base = baseForWire(wire as any, String(baseURL).replace(/\/+$/, ''));
+  if (wire === 'anthropic-messages') {
+    return anthropicMessagesUrl(base).replace(/\/messages$/, '/models');
+  }
+  return `${base}/models`;
+}
+
+/** The credential carrier each wire actually accepts — NOT Bearer for all. */
+function liveAuthHeaders(wire: string, key: string): Record<string, string> {
+  if (wire === 'anthropic-messages') return { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
+  if (wire === 'google-gemini') return { 'x-goog-api-key': key };
+  return { Authorization: `Bearer ${key}` };
+}
+
+function withQuery(url: string, params: Record<string, string>): string {
+  const u = new URL(url);
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+/** One list page → models (+ the query params that fetch the next page). */
+function normalizeModelListPage(raw: any, wire: string): { models: CatalogModel[]; next?: Record<string, string> } {
+  if (wire === 'google-gemini') {
+    const list: any[] = Array.isArray(raw?.models) ? raw.models : [];
+    const models = list
+      .map((m) => {
+        const rawName = String(m?.name ?? '');
+        // Gemini names entries `models/<id>`; the def id the executor addresses
+        // is the bare one.
+        const id = rawName.startsWith('models/') ? rawName.slice('models/'.length) : rawName;
+        return { id, name: m?.displayName || undefined, source: 'openai-compatible' as const };
+      })
+      .filter((m) => m.id);
+    const token = typeof raw?.nextPageToken === 'string' && raw.nextPageToken ? raw.nextPageToken : undefined;
+    return { models, ...(token ? { next: { pageToken: token, pageSize: MODEL_LIST_PAGE_SIZE } } : {}) };
+  }
+  // OpenAI-compatible family ({data:[…]}). Anthropic answers the same shape but
+  // names the model in `display_name` and paginates on has_more/last_id.
+  const models = normalizeOpenAICompatible(raw).map((m) => {
+    if (wire !== 'anthropic-messages') return m;
+    const match = Array.isArray(raw?.data) ? raw.data.find((r: any) => String(r?.id) === m.id) : undefined;
+    const display = match?.display_name;
+    return display && !m.name ? { ...m, name: String(display) } : m;
+  });
+  const lastId = raw?.has_more === true && typeof raw?.last_id === 'string' ? raw.last_id : undefined;
+  return { models, ...(lastId ? { next: { limit: MODEL_LIST_PAGE_SIZE, after_id: lastId } } : {}) };
+}
+
+/**
+ * The ONE live model-list request, shared by the manual/connect pull and the
+ * periodic sweep so the two can never drift. Wire-aware auth + URL + response
+ * shape + pagination; operator-declared def headers win over the wire defaults;
+ * the dial honours the egress proxy (a model-less call matches `provider/*`).
+ */
+async function fetchLiveModelList(opts: {
+  providerId: string;
+  baseURL: string;
+  wire: string;
+  key: string;
+  headers?: Record<string, string>;
+}): Promise<LiveModelListResult> {
+  const url = liveModelsUrl(opts.wire, opts.baseURL);
+  let pageUrl =
+    opts.wire === 'anthropic-messages'
+      ? withQuery(url, { limit: MODEL_LIST_PAGE_SIZE })
+      : opts.wire === 'google-gemini'
+        ? withQuery(url, { pageSize: MODEL_LIST_PAGE_SIZE })
+        : url;
+  const models: CatalogModel[] = [];
+  for (let page = 0; page < MAX_MODEL_LIST_PAGES; page++) {
+    const headers = liveAuthHeaders(opts.wire, opts.key);
+    for (const [k, v] of Object.entries(opts.headers ?? {})) {
+      if (typeof v === 'string') setHeaderCaseInsensitive(headers, k, v);
+    }
+    let res: Response;
+    try {
+      res = await proxiedFetch(
+        pageUrl,
+        { headers, redirect: 'manual', signal: AbortSignal.timeout(15000) },
+        { provider: opts.providerId }
+      );
+    } catch (err: any) {
+      const cause = err?.cause?.code || err?.cause?.message || err?.message;
+      return {
+        ok: false,
+        models,
+        url,
+        reasonCode: 'pull_unreachable',
+        cause: cause ? String(cause) : undefined,
+        error: `cannot reach ${url}${cause ? ` (${String(cause)})` : ''}`,
+      };
+    }
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        ok: false,
+        models,
+        url,
+        reasonCode: 'pull_redirect',
+        error: `Upstream redirected (${res.status}); credentialed pulls do not follow redirects.`,
+      };
+    }
+    if (!res.ok) {
+      const rawBody = await res.text().catch(() => '');
+      const text = redactUpstreamBody(rawBody, headers);
+      return {
+        ok: false,
+        models,
+        url,
+        reasonCode: 'pull_http',
+        httpStatus: res.status,
+        upstreamBody: text || undefined,
+        authHint: res.status === 401 || res.status === 403,
+        error: `Upstream answered HTTP ${res.status} for ${url}${text ? `: ${text}` : ''}`,
+      };
+    }
+    const raw = await res.json().catch(() => null);
+    if (!raw) {
+      return { ok: false, models, url, reasonCode: 'pull_non_json', error: `Upstream answered non-JSON for ${url}` };
+    }
+    const parsed = normalizeModelListPage(raw, opts.wire);
+    models.push(...parsed.models);
+    if (!parsed.next) break;
+    pageUrl = withQuery(pageUrl, parsed.next);
+  }
+  return { ok: true, models, url };
 }
 
 export async function pullLiveModels(id: string, opts: { pattern?: string; ids?: string[]; dryRun?: boolean }): Promise<PullResult> {
@@ -78,48 +238,36 @@ export async function pullLiveModels(id: string, opts: { pattern?: string; ids?:
     };
   }
 
-  const url = `${String(baseURL).replace(/\/+$/, '')}/models`;
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      headers: { Authorization: `Bearer ${key}` },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15000),
-    });
-  } catch (err: any) {
-    const cause = err?.cause?.code || err?.cause?.message || err?.message;
-    return { httpStatus: 502, body: { success: false, reasonCode: 'pull_unreachable', url, cause: cause ? String(cause) : undefined } };
-  }
-  if (res.status >= 300 && res.status < 400) {
+  // Wire-aware request: the wire decides the URL mount, the credential carrier
+  // and the response shape; the def's own headers ride along (they win).
+  const live = await fetchLiveModelList({
+    providerId: id,
+    baseURL: String(baseURL),
+    wire: await defWire(def),
+    key,
+    headers: def?.options?.headers ?? def?.headers,
+  });
+  if (!live.ok) {
     return {
-      httpStatus: 502,
-      body: { success: false, reasonCode: 'pull_redirect', url, error: `Upstream redirected (${res.status}); credentialed pulls do not follow redirects.` },
-    };
-  }
-  if (!res.ok) {
-    const raw = await res.text().catch(() => '');
-    const text = redactUpstreamBody(raw, { Authorization: `Bearer ${key}` });
-    return {
-      httpStatus: res.status === 401 || res.status === 403 ? 401 : 502,
+      httpStatus: live.reasonCode === 'pull_http' ? (live.httpStatus === 401 || live.httpStatus === 403 ? 401 : 502) : 502,
       body: {
         success: false,
-        reasonCode: 'pull_http',
-        authHint: res.status === 401 || res.status === 403,
-        url,
-        httpStatus: res.status,
-        upstreamBody: text || undefined,
+        reasonCode: live.reasonCode,
+        url: live.url,
+        // Always present: the connect-time fill and the console pull surface
+        // this sentence, and a generic "auto-fill failed" hides the operator's
+        // actual fix (wrong key vs wrong endpoint).
+        error: live.error,
+        ...(live.httpStatus !== undefined ? { httpStatus: live.httpStatus } : {}),
+        ...(live.upstreamBody ? { upstreamBody: live.upstreamBody } : {}),
+        ...(live.cause ? { cause: live.cause } : {}),
+        ...(live.authHint ? { authHint: live.authHint } : {}),
       },
     };
   }
-  const raw = await res.json().catch(() => null);
-  if (!raw) {
-    return { httpStatus: 502, body: { success: false, reasonCode: 'pull_non_json', url } };
-  }
-  const { normalizeOpenAICompatible } = await import('./sources/registry.js');
-  const models = normalizeOpenAICompatible(raw);
   // Auto-enrich from the aggregated catalog (pricing/limits/modalities for the
   // same ids) BEFORE writing — fill-missing-only, own entries excluded.
-  const enriched = await enrichFromCatalog(models, id);
+  const enriched = await enrichFromCatalog(live.models, id);
   const pattern = opts.pattern?.trim();
   // Explicit id selection (console pull-preview click-to-select) narrows the
   // matched set on TOP of the pattern; ids not matched are simply absent.
@@ -357,27 +505,18 @@ export async function autoPullProviderModels(): Promise<AutoPullEntry[]> {
         // Builtin (first-party catalog) providers merge: the static catalog is
         // the metadata-authoritative base, the live list only tops up ids the
         // catalog does not know yet (dedup by id, catalog entries win).
-        let liveModels: CatalogModel[] | undefined;
-        let liveError: string | undefined;
-        try {
-          const res = await fetch(`${String(baseURL).replace(/\/+$/, '')}/models`, {
-            headers: { Authorization: `Bearer ${key}` },
-            redirect: 'manual',
-            signal: AbortSignal.timeout(15000),
-          });
-          if (res.status >= 300 && res.status < 400) liveError = `redirect ${res.status}`;
-          else if (!res.ok) liveError = `HTTP ${res.status}`;
-          else {
-            const raw = await res.json().catch(() => null);
-            if (!raw) liveError = 'non-JSON payload';
-            else {
-              const { normalizeOpenAICompatible } = await import('./sources/registry.js');
-              liveModels = normalizeOpenAICompatible(raw).filter((m) => matchesGlobPattern(pattern, m.id));
-            }
-          }
-        } catch (err: any) {
-          liveError = err?.message || String(err);
-        }
+        // Same wire-aware request as the manual/connect pull (one engine, no
+        // drift): the sweep used to assume Bearer + /models, which silently
+        // failed for every Anthropic/Gemini def.
+        const live = await fetchLiveModelList({
+          providerId: v.id,
+          baseURL: String(baseURL),
+          wire,
+          key,
+          headers: def?.options?.headers ?? def?.headers,
+        });
+        const liveModels = live.ok ? live.models.filter((m) => matchesGlobPattern(pattern, m.id)) : undefined;
+        const liveError = live.ok ? undefined : live.error;
         if (await isBuiltinCatalogProvider(v.id)) {
           const { catalogRepository } = await import('./repository.js');
           const provider = await catalogRepository.getProvider(v.id);
