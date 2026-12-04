@@ -1436,6 +1436,9 @@ export const KeysPage: React.FC = () => {
   const [refreshingConnected, setRefreshingConnected] = useState(false);
   // Transient "just copied" marker for a card's endpoint (Check icon swap).
   const [copiedEndpoint, setCopiedEndpoint] = useState<string | null>(null);
+  // Connect landing: a FIRST connection asks the Connected tab to jump to that
+  // provider's card (see focusConnectedCard / the effect below).
+  const [focusProviderId, setFocusProviderId] = useState<string | null>(null);
   const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   // The backend-owned OCR protocol vocabulary (providers/vocabulary.ts) —
   // dropdown order and display labels come from here, so the gateway's wire
@@ -1884,6 +1887,48 @@ export const KeysPage: React.FC = () => {
     return connectedResults.slice(start, start + connectedPageSize);
   }, [connectedResults, connectedPage, connectedPageSize]);
 
+  /**
+   * Land the operator on a provider they JUST connected. A first connection
+   * adds a card to the Connected tab, which may sit behind another tab, a
+   * filter, or page 2+ — the announcement alone left them to go find it.
+   * Filters reset because they were chosen for the OLD list; the destination
+   * is "show me the thing I just created".
+   */
+  const focusConnectedCard = (id: string) => {
+    setActiveTab('connected');
+    setConnectedQuery('');
+    setConnectedOrigin('all');
+    setConnectedStatus('all');
+    setConnectedPage(1);
+    setFocusProviderId(id);
+  };
+
+  // Second half of the connect landing: once the refreshed list is in hand,
+  // flip to the page holding the card, then scroll to and flash it (same
+  // one-shot ring as the settings section nav). A miss is final — callers only
+  // ask for focus AFTER a successful refresh, so an absent id means the
+  // provider did not land in the Connected list (never a "wait longer").
+  useEffect(() => {
+    if (!focusProviderId) return;
+    const index = connectedResults.findIndex((p) => p.id === focusProviderId);
+    if (index < 0) {
+      setFocusProviderId(null);
+      return;
+    }
+    const targetPage = Math.floor(index / connectedPageSize) + 1;
+    if (connectedPage !== targetPage) {
+      setConnectedPage(targetPage);
+      return;
+    }
+    setFocusProviderId(null);
+    const el = document.getElementById(`provider-card-${focusProviderId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('jump-flash');
+    void el.offsetWidth; // restart the CSS animation
+    el.classList.add('jump-flash');
+  }, [focusProviderId, connectedResults, connectedPage, connectedPageSize]);
+
   const catalogResults = useMemo(() => {
     const q = catalogQuery.trim().toLowerCase();
     let list = q
@@ -2202,7 +2247,10 @@ export const KeysPage: React.FC = () => {
     try {
       const res = await opencodeApi.connectLocal(id);
       announceFill(res, t('op.connectLocalOk'));
-      await Promise.all([refreshAll(), loadCatalog()]);
+      const [providersOk] = await Promise.all([refreshAll(), loadCatalog()]);
+      // This door only exists for a NOT-yet-connected provider, so a success
+      // always grows the Connected tab — land on the new card.
+      if (providersOk) focusConnectedCard(id);
     } catch (err: any) {
       if (err?.reasonCode === 'local_login_unavailable') {
         toast.error(t('op.connectLocalNoLogin'));
@@ -2539,6 +2587,7 @@ export const KeysPage: React.FC = () => {
             return (
             <div
               key={p.id}
+              id={`provider-card-${p.id}`}
               className="sub-card provider-card"
               data-disabled={p.disabled ? 'true' : undefined}
               // Takedown is a card-level state, so the surface says it too: a
@@ -3338,15 +3387,24 @@ export const KeysPage: React.FC = () => {
                   // connectedIds is the pre-write snapshot — a first connect is
                   // NOT in it yet; announce lands before refreshAll() returns.
                   announceConnect(res, ac.id);
+                  // A first connection grows the Connected tab, so land on its
+                  // card. A deduped key, or another key on an already-connected
+                  // provider, changes no card — stay where the operator is.
+                  const landOnCard = !res.deduped && !keyedProviderIds.has(ac.id);
                   setAddCredential(null);
-                  refreshAll();
+                  void refreshAll().then((ok) => {
+                    if (ok && landOnCard) focusConnectedCard(ac.id);
+                  });
                 }}
                 onConnected={(fill) => {
                   if (fill?.providerReEnabled) toast.success(t('op.providerAutoEnabled', { id: ac.id }));
                   announceFill(fill);
+                  const landOnCard = !keyedProviderIds.has(ac.id);
                   setAddCredential(null);
                   loadCatalog();
-                  refreshAll();
+                  void refreshAll().then((ok) => {
+                    if (ok && landOnCard) focusConnectedCard(ac.id);
+                  });
                 }}
               />
             );

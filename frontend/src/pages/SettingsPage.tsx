@@ -104,9 +104,9 @@ export const SettingsPage: React.FC = () => {
     const el = document.getElementById(`settings-${sectionParam}`);
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    el.classList.remove('settings-jump-flash');
+    el.classList.remove('jump-flash');
     void el.offsetWidth;
-    el.classList.add('settings-jump-flash');
+    el.classList.add('jump-flash');
   }, [loading, sectionParam]);
 
   // Pending-change detection for the Console Access block. The password field
@@ -392,9 +392,9 @@ export const SettingsPage: React.FC = () => {
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     // Grid siblings share a row top, so the scroll may move 0px — the flash
     // guarantees every chip click has visible feedback.
-    el.classList.remove('settings-jump-flash');
+    el.classList.remove('jump-flash');
     void el.offsetWidth; // restart the CSS animation
-    el.classList.add('settings-jump-flash');
+    el.classList.add('jump-flash');
   };
 
   return (

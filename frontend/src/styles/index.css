@@ -702,14 +702,15 @@ details.tool-call > summary::-webkit-details-marker {
   margin-bottom: 0;
 }
 
-/* In-page nav feedback: brief accent ring on the jumped-to card (see
-   SettingsPage jumpTo) — visible even when the scroll distance is zero. */
-@keyframes settings-jump-flash {
+/* In-page "landed here" feedback: brief accent ring on the jumped-to element
+   (SettingsPage section nav, KeysPage connect landing) — visible even when the
+   scroll distance is zero. */
+@keyframes jump-flash {
   0% { box-shadow: 0 0 0 2px var(--accent); }
   100% { box-shadow: 0 0 0 2px transparent; }
 }
-.settings-jump-flash {
-  animation: settings-jump-flash 1.2s ease-out;
+.jump-flash {
+  animation: jump-flash 1.2s ease-out;
 }
 
 .card-title {
