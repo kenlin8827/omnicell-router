@@ -140,16 +140,17 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       const { loadInstalledPlugins, applyPluginConfig, getPluginConfig } = await import('../../src/plugins/host.js');
       await loadInstalledPlugins();
       await assert.rejects(() => applyPluginConfig('no-such-plugin', {}), /unknown or unloaded/);
-      // A model-service package that ships NO `configSchema` of its own is no
-      // longer "nothing to configure": core injects the outbound-leg switch into
-      // every package that owns traffic (ADR-0022 amendment), so the drawer has
-      // exactly that one row and a write of any other key is dropped with a
-      // warning instead of rejected. `workbuddy-models` is the dev tree's
-      // schema-less half — a rename here turns this into "unknown or unloaded".
+      // A package that owns traffic always gets the outbound-leg switch from
+      // core (ADR-0022 amendment), whether or not it declares settings of its
+      // own. `workbuddy-models` declares two fields, so this case now covers the
+      // MIXED shape too: the injected `egress` row lands alongside the package's
+      // own keys, and a write of any OTHER key is dropped with a warning instead
+      // of rejected.
       const cfg = getPluginConfig('workbuddy-models');
       assert.ok(cfg, 'workbuddy-models must be loaded from the dev tree');
-      assert.deepEqual(cfg!.schema.map((f) => f.key), ['egress']);
+      assert.deepEqual(cfg!.schema.map((f) => f.key), ['egress', 'autoCheckin', 'checkinNow']);
       assert.equal(cfg!.values.egress, 'inherit');
+      assert.equal(cfg!.values.autoCheckin, false, 'a package default is merged, never invented');
       const applied = await applyPluginConfig('workbuddy-models', { x: 1, egress: 'direct' });
       assert.equal(applied.values.egress, 'direct');
       assert.ok(applied.warnings.some((w) => w.includes('x')), 'an undeclared key is dropped, not stored');
