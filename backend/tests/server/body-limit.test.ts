@@ -1,5 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { loadConfig } from '../../src/config/index.js';
 import { createServer } from '../../src/server.js';
@@ -21,8 +22,11 @@ import { bodyLimitFor, configureBodyLimits } from '../../src/surfaces/body-admis
  * {statusCode, code, error, message} shape, which clients render as an opaque
  * `413 "Payload Too Large"`).
  *
- * Real `listen` + `fetch`, not `app.inject`: the point of the suite is the
- * HTTP body limit, so it must be exercised through the transport.
+ * Real `listen` above, never `app.inject`: the point of the suite is the
+ * HTTP body limit, so it must be exercised through the transport. Most cases
+ * use `fetch`; the OVERSIZED case uses a raw socket with a paced upload —
+ * flooding the whole 36 MB in one write races the refusal against a socket
+ * reset on Bun's stack, which was the suite's own flake (see postOversized).
  */
 const TEST_KEY = 'sk-ocr-bodylimit-test';
 
@@ -56,6 +60,66 @@ describe('native-leg request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
     } catch {}
     return { status: res.status, json };
   };
+
+  /**
+   * Byte-exact oversized upload: the server answers the 413 the moment the
+   * stream crosses the cap, usually with megabytes still in flight — `fetch`
+   * then throws ECONNRESET on the close instead of returning the written
+   * response (a client artifact, but the failure IS the case under test). A
+   * raw socket keeps every byte that arrived before the reset and returns the
+   * parsed status + envelope.
+   */
+  const postOversized = (
+    path: string,
+    raw: string
+  ): Promise<{ status: number; json: any; text: string }> =>
+    new Promise((resolve) => {
+      const socket = net.connect((app.server.address() as AddressInfo).port, '127.0.0.1', () => {
+        socket.write(
+          `POST ${path} HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer ${TEST_KEY}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(raw)}\r\nconnection: close\r\n\r\n`
+        );
+        // PACED, not flooded: a single back-to-back write of the whole 36 MB
+        // fills the loopback pipe before the server can stop reading — the
+        // reply is written but the RST races it and the client sees zero bytes
+        // (verified on Bun 1.4.5: slow upload delivers the 413, fast upload
+        // delivers nothing). 128 KiB per 5 ms tick keeps the server ahead, so
+        // the refusal arrives while the upload is still flowing — the exact
+        // situation the case exists to prove.
+        const chunk = 128 * 1024;
+        let sent = 0;
+        const timer = setInterval(() => {
+          sent += chunk;
+          socket.write(raw.slice(sent - chunk, sent));
+          if (sent >= Buffer.byteLength(raw)) clearInterval(timer);
+        }, 5);
+      });
+      const chunks: Buffer[] = [];
+      const settle = (): void => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        const split = text.indexOf('\r\n\r\n');
+        const head = split === -1 ? '' : text.slice(0, split);
+        const status = Number((head.split('\r\n')[0] ?? '').split(' ')[1] ?? NaN) || 0;
+        const body = split === -1 ? '' : text.slice(split + 4);
+        // The chunked frame may wrap the JSON; parse from the first brace to
+        // the last one (same recovery the MITM-leg helper uses).
+        const start = body.indexOf('{');
+        const end = body.lastIndexOf('}');
+        let json: any = null;
+        if (start !== -1 && end > start) {
+          try {
+            json = JSON.parse(body.slice(start, end + 1));
+          } catch {}
+        }
+        resolve({ status, json, text: body });
+      };
+      socket.on('data', (c) => chunks.push(c as Buffer));
+      socket.on('error', () => undefined);
+      socket.on('close', settle);
+      socket.setTimeout(20000, () => {
+        socket.destroy();
+        settle();
+      });
+    });
 
   /** Chat body whose serialized size is at least `bytes`. */
   const chatBody = (bytes: number): string =>
@@ -94,11 +158,11 @@ describe('native-leg request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
 
   it('rejects past the cap with the SURFACE envelope, naming the limit', async () => {
     const raw = chatBody(GATEWAY_MAX_BODY_BYTES + 4 * 1024 * 1024);
-    const { status, json } = await post('/v1/chat/completions', raw);
-    assert.equal(status, 413);
+    const { status, json, text } = await postOversized('/v1/chat/completions', raw);
+    assert.equal(status, 413, `status line: ${JSON.stringify(text.slice(0, 120))}`);
     // OpenAI chat envelope: { error: { message, type, code } } — never the
     // Fastify default whose `error` is the reason-phrase STRING.
-    assert.equal(typeof json?.error, 'object', JSON.stringify(json));
+    assert.equal(typeof json?.error, 'object', JSON.stringify(text.slice(0, 500)));
     assert.match(String(json.error.message), /32 MiB/);
     assert.equal(json.error.code, 'payload_too_large');
   });
