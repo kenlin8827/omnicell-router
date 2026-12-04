@@ -324,6 +324,49 @@ export const MIHOMO_DELAY_TIMEOUT_MS = 5000;
 export const DEFAULT_HEADROOM_PORT = 8787;
 export const DEFAULT_HEADROOM_URL = `http://127.0.0.1:${DEFAULT_HEADROOM_PORT}`;
 
+/**
+ * First port the local-model runner (backend/src/local/runner.ts) offers a
+ * launched inference server; later concurrent runs increment until a free
+ * port answers no listener. 4800 sits clear of the gateway (4000), the dev
+ * stack (4700), the forward proxy (4555) and llama.cpp's own 8080 default.
+ */
+export const DEFAULT_LOCAL_RUN_PORT = 4800;
+
+/** Wall-clock a local inference server may spend loading weights before the
+ *  run is called `failed` — multi-GB GGUF loads from disk legitimately take
+ *  minutes, so this is a hang guard, not a responsiveness budget. */
+export const LOCAL_RUN_READY_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Local run auto-restart budget: at most this many restarts inside the
+ *  window before the run is declared failed (a crash-looping engine stops
+ *  being restarted rather than being nursed forever). */
+export const LOCAL_RUN_MAX_RESTARTS = 3;
+export const LOCAL_RUN_RESTART_WINDOW_MS = 5 * 60 * 1000;
+
+/** How often the console's runs poll may re-probe a row the boot sweep closed
+ *  as `gateway-restarted` (its engine may still be loading; see the readopt
+ *  window in backend/src/local/runner.ts). */
+export const LOCAL_RUN_READOPT_INTERVAL_MS = 30_000;
+
+/**
+ * Ended local runs whose transcript (resident ring + `run-logs/<id>.json`
+ * snapshot) is retained. A ring is bounded at 500 lines × 2000 chars, so this
+ * caps the transcript side at a few MB of heap / tens of MB on disk however
+ * many times engines are launched; the run RECORD is not counted (tiny, and
+ * it is the console's history, cleared explicitly by prune / delete).
+ */
+export const LOCAL_RUN_LOG_KEEP_RUNS = 30;
+
+/**
+ * The context a launch resolves to when the model's header declares no trained
+ * ceiling AND the engine owns ctx (so the gateway's ladder never runs). Every
+ * engine-owned resolver (`StrataProfile.maxContext` default, the runner's
+ * fallback, the plan preview's, the tuner's) reads THIS one value — four copies
+ * of `32768` is exactly the drift twin AGENTS.md forbids, and the console's ctx
+ * picker would climb past a ceiling no launch honours.
+ */
+export const LOCAL_DEFAULT_CTX = 32768;
+
 /** Headroom call timeout when `compression.headroom.timeoutMs` is unset. */
 export const DEFAULT_HEADROOM_TIMEOUT_MS = 3000;
 

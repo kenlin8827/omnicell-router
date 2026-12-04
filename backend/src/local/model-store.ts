@@ -1,0 +1,1365 @@
+/**
+ * Local GGUF model registry + downloader (Local Models marketplace).
+ *
+ * A "model" here is one downloaded file from a HuggingFace repo — the unit
+ * llama-server actually loads. Files live at
+ * `<ocrHome>/models/<owner>/<name>/<filename>.gguf` and the registry at
+ * `<ocrHome>/models/installed.json` mirrors the engine registry's shape.
+ *
+ * Downloads reuse the engine asset pipeline (`proxy/asset-download`): a
+ * `.part` file plus a validator sidecar survive a cancel or a crash, the
+ * next attempt resumes with `Range`/`If-Range`, and an LFS sha256 (the Hub
+ * publishes it in the tree API) is verified before a record is written —
+ * resume is never a way to serve spliced weights.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  cleanupAssetPart,
+  downloadAssetToFile,
+  withAssetLock,
+} from '../egress-proxy/asset-download.js';
+import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from './hf.js';
+import { engineById, engineSupportFor } from './engines.js';
+import type { EngineServeVerdict } from './engine-runtime.js';
+import { readGgufMeta } from './gguf.js';
+import { llamaDraftChoiceUsable, matchDraftsOnDisk, strataDraftingUsable, type DraftMatch } from './draft-match.js';
+import { resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata.js';
+import { resolveHfToken, resolveModelsDir } from './settings.js';
+
+/** Model weights run far past engine archives; 512GB is a sanity ceiling. */
+const MAX_MODEL_BYTES = 512 * 1024 * 1024 * 1024;
+
+/** Header facts cached on a model record after the first GGUF scan (the
+ *  engine badges and the run planner read these without re-parsing). */
+export interface InstalledModelMeta {
+  /** When the header was read (ms epoch). */
+  at: number;
+  arch?: string;
+  name?: string;
+  layers?: number;
+  maxCtx?: number;
+  experts?: number;
+  expertsUsed?: number;
+  /** Attention geometry for the KV estimate (heads/kvHeads/headDim). */
+  heads?: number;
+  kvHeads?: number;
+  headDim?: number;
+  embedding?: number;
+  /** Engines that can serve the file through the runner (ADR-0045). */
+  runnable: string[];
+  moe: boolean;
+  /** Per-engine verdicts (serves / family / needsSetup / reason), so the
+   *  console can explain a blocked engine without hardcoding its id. */
+  engines?: Record<string, EngineServeVerdict>;
+  /** Header-scan generation. Bumped whenever a gate's ANSWER can change for an
+   *  unchanged file (a new engine, a widened family list, a new verdict field),
+   *  so cached rows re-derive once instead of showing a stale "unsupported". */
+  scanVersion?: number;
+  /** @deprecated ADR-0045: read `engines[id].family`. Only records cached
+   *  before the migration carry it; it is never written anew. */
+  strataFamily?: boolean;
+}
+
+export interface InstalledModel {
+  /** Registry key: `<repo>/<filename>` — unique, and the delete route's id. */
+  id: string;
+  /**
+   * Operator-chosen short name (ADR-0044 §7). When set, the model's gateway
+   * registration id is `local/<name>` instead of `local/<repo>/<filename>`,
+   * and it is the name the launched server answers as (`servedNameFor`).
+   * Optional: an unset name keeps the registry-id spelling. The registry key
+   * above never changes — runs, profiles and the file on disk stay anchored
+   * to it, so a rename touches only the gateway-visible id.
+   */
+  name?: string;
+  repo: string;
+  filename: string;
+  /**
+   * Operator enable/disable switch. A disabled model is a registry row, not a
+   * routable address: it stays installed on disk (downloads and storage are
+   * untouched) but it is excluded from the `local` provider's registrations
+   * (`localModelRegistrations`), so `/v1/models` omits it, no client request
+   * can reach it, and the run page does not offer it. `false` means disabled —
+   * the field is absent by default because an older build reading an entry
+   * written before this feature must treat the model as enabled. Re-enabling
+   * restores the registration through the same pool refresh as a rename.
+   */
+  enabled?: boolean;
+  /** Absolute path of the stored file. */
+  filePath: string;
+  /**
+   * EVERY file this install wrote, relative to the models root — shard
+   * siblings, a ready-made pack's `pack/*.bin`, its PLE table and embedding.
+   * `filePath` alone is the LAUNCH anchor, so deleting a row by it left the
+   * rest on disk: a removed NVFP4 size reclaimed 6 GB of 128 GB. Absent on rows
+   * written before this field (and on imports, whose files are the operator's),
+   * where removal falls back to the anchor alone.
+   */
+  files?: string[];
+  size: number;
+  quant?: string;
+  paramsB?: number;
+  /** Bytes an interrupted earlier attempt had already fetched. */
+  resumedFrom?: number;
+  downloadedAt: number;
+  meta?: InstalledModelMeta;
+  /** Drafters this file can run, filled on import, download, and Detect. */
+  draftMatch?: DraftMatch;
+  /**
+   * Operator-supplied launch profiles, keyed by engine id (ADR-0045 — the
+   * generalised form of ADR-0044 §4). A profile lives on the RECORD, not in a
+   * global setting, because its inputs are per-model build artifacts: the
+   * profile is exactly as portable as the model it describes. Presence is what
+   * lets that engine claim the file as runnable.
+   */
+  profiles?: Record<string, unknown>;
+  /**
+   * @deprecated Single-engine spelling kept for records written before
+   * ADR-0045. Always read profiles through `profilesOf`/`profileFor`; the next
+   * write migrates the value into `profiles`.
+   */
+  strata?: StrataProfile;
+}
+
+export function modelsRoot(): string {
+  return resolveModelsDir().dir;
+}
+
+function modelsStateFile(): string {
+  return path.join(modelsRoot(), 'installed.json');
+}
+
+export function readInstalledModels(): Record<string, InstalledModel> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(modelsStateFile(), 'utf8')) as Record<string, InstalledModel>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeInstalledModels(state: Record<string, InstalledModel>): void {
+  fs.mkdirSync(modelsRoot(), { recursive: true });
+  fs.writeFileSync(modelsStateFile(), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/**
+ * Every stored profile for one model, legacy fields folded in. The single
+ * read path: nothing outside this module should touch `record.strata`.
+ */
+export function profilesOf(row: InstalledModel): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (row.profiles && typeof row.profiles === 'object') Object.assign(out, row.profiles);
+  if (row.strata && out.strata === undefined) out.strata = row.strata;
+  return out;
+}
+
+/** The stored profile of one engine, or undefined when unset. */
+export function profileFor(row: InstalledModel, engineId: string): unknown {
+  return profilesOf(row)[engineId];
+}
+
+/**
+ * Current header-scan generation; see `InstalledModelMeta.scanVersion`.
+ *
+ * 3: Strata's verdict stopped depending on a stored profile and started
+ * depending on whether its workspace resolves on disk (ADR-0045 §8). A cached
+ * row from generation 2 answers a question this build no longer asks, so it is
+ * re-derived once rather than leaving the console on a stale "needs setup".
+ *
+ * 4: verdicts gained `buildable` (ADR-0045 §9 — the missing pack is one the
+ * engine can build itself). A generation-3 row carries a pack refusal WITHOUT
+ * the flag, so the console would never offer the build action until the row
+ * was re-derived for another reason.
+ *
+ * 5: Strata's layout moved under the gateway home (ADR-0045 §13). A generation-4
+ * row can say `serves: true` because the model file sat inside a developer
+ * checkout the gateway no longer consults, and it never carries `buildable`
+ * for a model whose only gap is the pack under `<ocrHome>/strata/data`.
+ *
+ * Generation 5 is not a disk clock. A row scanned before the control bundle
+ * landed still says `serve/server.py` is missing after the file exists.
+ * `strataDiskStale` re-derives that row on the next list; an engine install
+ * rescans the registry outright (ADR-0045 §13).
+ *
+ * 6: a ready-made pack (NVFP4) became servable — its anchor is the DENSE half,
+ * so the generation-5 MoE-header gate refuses it — and the projector scan
+ * widened to the catalog download's `<owner>/<repo>` folders. A row cached
+ * under generation 5 carries a refusal (or a text-only launch) this build no
+ * longer gives.
+ *
+ * 7: a runnable model reports `preparable` (the draft layer it can still
+ * build). Generation 6 was written by builds that predate the flag, so their
+ * rows would never offer that build until something else re-derived them.
+ */
+export const META_SCAN_VERSION = 7;
+
+/**
+ * A family match that does not serve is a function of the runtime on disk,
+ * not of the GGUF header. Re-resolve it. A dense refusal is not: layout
+ * resolution would disagree with the expert check and rescan forever.
+ *
+ * A SERVING row is normally final, with one exception: `preparable` is a disk
+ * fact too (the draft layer either exists or it does not), and the layer can
+ * appear without the gateway (the vendor's own installer, a copied folder).
+ * Left alone, the row would keep offering a Pack that answers `nothing-to-do`
+ * forever — the dead button this module exists to avoid.
+ */
+function strataDiskStale(row: InstalledModel): boolean {
+  const verdict = row.meta?.engines?.strata;
+  if (!verdict || verdict.family !== true) return false;
+  if (verdict.serves === true) {
+    if (verdict.preparable !== true) return false;
+    // One cheap probe (a few stats), never a full lookahead: this runs on every
+    // list call for every runnable Strata model.
+    return strataDraftLayerPresent(profileFor(row, 'strata'));
+  }
+  const again = resolveStrataLayout({ modelPath: row.filePath, profile: profileFor(row, 'strata'), ...(row.meta?.arch ? { arch: row.meta.arch } : {}) });
+  if (again.ok) return true;
+  if (Boolean(again.buildable) !== Boolean(verdict.buildable)) return true;
+  return again.reason !== verdict.reason;
+}
+
+/** Read + cache the GGUF header facts for one record (badges, planner). */
+function metaFor(row: InstalledModel): InstalledModelMeta {
+  const parsed = readGgufMeta(row.filePath);
+  const support = engineSupportFor(row.filePath, parsed.ok ? parsed : null, profilesOf(row));
+  return {
+    at: Date.now(),
+    scanVersion: META_SCAN_VERSION,
+    ...(parsed.arch ? { arch: parsed.arch } : {}),
+    ...(parsed.name ? { name: parsed.name } : {}),
+    ...(parsed.layers != null ? { layers: parsed.layers } : {}),
+    ...(parsed.maxCtx != null ? { maxCtx: parsed.maxCtx } : {}),
+    ...(parsed.experts != null ? { experts: parsed.experts } : {}),
+    ...(parsed.expertsUsed != null ? { expertsUsed: parsed.expertsUsed } : {}),
+    ...(parsed.heads != null ? { heads: parsed.heads } : {}),
+    ...(parsed.kvHeads != null ? { kvHeads: parsed.kvHeads } : {}),
+    ...(parsed.headDim != null ? { headDim: parsed.headDim } : {}),
+    ...(parsed.embedding != null ? { embedding: parsed.embedding } : {}),
+    runnable: support.runnable,
+    moe: support.moe,
+    engines: support.engines,
+    // `strataFamily` is deliberately not re-derived: every family claim now
+    // lives in the per-engine verdict, so no shared field names an engine.
+  };
+}
+
+/** Drop registry rows whose file vanished (manual cleanup keeps the list honest). */
+export function listInstalledModels(): InstalledModel[] {
+  const state = readInstalledModels();
+  let dirty = false;
+  const rows = Object.values(state).filter((row) => {
+    try {
+      return fs.statSync(row.filePath).isFile();
+    } catch {
+      delete state[row.id];
+      dirty = true;
+      return false;
+    }
+  });
+  // Lazy header scan: a record without meta gets one, persisted back so the
+  // next list call is a pure registry read. Downloads are sha-verified, so a
+  // cached header cannot go stale under the same path for downloaded rows.
+  // `engines` is the ADR-0045 verdict block and `scanVersion` its generation —
+  // a row cached before either existed, or by a gate that has since widened
+  // (ADR-0045 §6), is re-derived once, so an upgrade never leaves the console
+  // showing a verdict the current code would no longer give.
+  for (const row of rows) {
+    const stale = !row.meta || !row.meta.engines || row.meta.scanVersion !== META_SCAN_VERSION || strataDiskStale(row);
+    if (stale && row.filePath.toLowerCase().endsWith('.gguf')) {
+      row.meta = metaFor(row);
+      state[row.id] = row;
+      dirty = true;
+    }
+  }
+  if (dirty) {
+    try {
+      writeInstalledModels(state);
+    } catch {
+      // A failed write only re-runs the scan next time.
+    }
+  }
+  // Newest first: the displayed date IS the sort key, so the card order and
+  // the tertiary meta line never disagree (a download sorts by fetch time, an
+  // import by the file's own mtime). Registry id is the stable tiebreak.
+  return rows.sort((a, b) => b.downloadedAt - a.downloadedAt || a.id.localeCompare(b.id));
+}
+
+/** Storage used by the models directory, best effort (the card footer). */
+export function modelsDiskUsage(): number {
+  let total = 0;
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 6) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(abs, depth + 1);
+      else if (entry.isFile() && !entry.name.endsWith('.json')) {
+        try {
+          total += fs.statSync(abs).size;
+        } catch {
+          // A file that vanished mid-walk contributes nothing.
+        }
+      }
+    }
+  };
+  walk(modelsRoot(), 0);
+  return total;
+}
+
+export type ModelDownloadStage = 'download' | 'finalize';
+
+export type ModelDownloadEvent =
+  | { type: 'stage'; stage: ModelDownloadStage; asset: string }
+  | { type: 'download-start'; asset: string; total: number }
+  | { type: 'progress'; asset: string; downloaded: number; total: number }
+  | { type: 'stage'; stage: 'finalize' };
+
+export interface DownloadModelOptions {
+  repo: string;
+  filename: string;
+  /** Pinned commit (`resolve/<sha>` instead of `resolve/main`). */
+  revision?: string;
+  /** Expected total size + digest from the tree API (drive the verifier). */
+  size?: number;
+  sha256?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: ModelDownloadEvent) => void;
+}
+
+export type DownloadModelResult =
+  | { ok: true; installed: InstalledModel; resumedFrom: number }
+  | { ok: false; code: string; error: string };
+
+/** One filename segment relative to the repo root — no traversal, no absolute. */
+function validRepoFile(filename: string): boolean {
+  const normalized = filename.replace(/\\/g, '/');
+  return !!normalized && !normalized.startsWith('/') && !normalized.split('/').some((seg) => seg === '..' || seg === '');
+}
+
+type DownloadFileOutcome =
+  | { ok: true; filePath: string; size: number; resumedFrom: number }
+  | { ok: false; code: string; error: string };
+
+/**
+ * The content index: sha256 → the file already on disk that carries it.
+ *
+ * An engine catalog routinely pins ONE file into several models (Strata's NVFP4
+ * repositories share a 51 GB n-gram table and a 1.3 GB embedding; the vendor
+ * links them instead of downloading twice). Without this, the second size of a
+ * family costs another 52 GB of disk for bytes that are already there. Entries
+ * are written ONLY after a download verified its digest, so an index hit is a
+ * verified file, never a guess.
+ */
+interface ContentIndexEntry {
+  /** Path relative to the models root. */
+  rel: string;
+  size: number;
+}
+
+function contentIndexFile(): string {
+  return path.join(modelsRoot(), 'catalog-files.json');
+}
+
+function readContentIndex(): Record<string, ContentIndexEntry> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(contentIndexFile(), 'utf8')) as Record<string, ContentIndexEntry>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Record one verified file, keyed by its digest. Best effort: a failed write
+ *  only costs a future re-download. Written to a temp file and renamed, so a
+ *  crash mid-write cannot leave a truncated index (a torn JSON would silently
+ *  switch deduplication off until the next install rewrote it). */
+function rememberContent(sha256: string, filePath: string, size: number): void {
+  const target = contentIndexFile();
+  try {
+    const index = readContentIndex();
+    index[sha256] = { rel: path.relative(modelsRoot(), filePath), size };
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const temp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, `${JSON.stringify(index, null, 2)}\n`);
+    fs.renameSync(temp, target);
+  } catch {
+    // The download itself succeeded; the index is an optimisation.
+    try {
+      fs.rmSync(`${target}.${process.pid}.tmp`, { force: true });
+    } catch {
+      // an orphan temp file is harmless
+    }
+  }
+}
+
+/** The on-disk copy of a digest, when it is still there, the right size, AND
+ *  still carries that digest's verification mark.
+ *
+ *  The mark is what makes this safe to hard-link into another model: the index
+ *  is a convenience record written after a verified download, while the `.sha256`
+ *  sidecar is the per-file claim that THIS path was verified. Requiring it means
+ *  a file the gateway never verified (copied in by hand, restored from a backup
+ *  without its sidecar, written by another tool) is never propagated as
+ *  "verified bytes". Neither record is a live hash — re-reading a 51 GB file on
+ *  every install would defeat the dedupe — so this detects an unproven file, not
+ *  a same-length rewrite that keeps its mark. */
+function contentHit(sha256: string, size?: number): string | undefined {
+  const entry = readContentIndex()[sha256];
+  if (!entry) return undefined;
+  if (size != null && entry.size !== size) return undefined;
+  const abs = path.join(modelsRoot(), entry.rel);
+  if (!verifiedAs(abs, sha256, size ?? entry.size)) return undefined;
+  return abs;
+}
+
+/** The files one install wrote, as paths relative to the models root, always with
+ *  `/` separators (a record is portable text; Windows separators would differ
+ *  from the `repo/file` spelling everywhere else). A path outside the root is
+ *  dropped: removal only ever deletes inside it, and a record must not carry an
+ *  entry the delete path would refuse anyway. */
+function repoRelativeFiles(done: Array<{ filePath: string }>): string[] {
+  const root = path.resolve(modelsRoot());
+  const out: string[] = [];
+  for (const entry of done) {
+    const abs = path.resolve(entry.filePath);
+    if (!abs.startsWith(root + path.sep)) continue;
+    const rel = path.relative(root, abs).split(path.sep).join('/');
+    if (rel && !out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+/**
+ * Download one repo file into the models tree WITHOUT registering it.
+ * Concurrent calls for the SAME destination serialise on the final path
+ * (two tabs must not interleave `.part` writes); different files download
+ * side by side. Split-weight shards land as plain files here — the caller
+ * registers once it has the whole group (or, for one file, right away).
+ */
+/** Sidecar a verified file carries: the digest that was actually checked against
+ *  its bytes. It is what lets a re-run skip a multi-GB file WITHOUT trusting its
+ *  size alone — and what stops a corrupted file from being hard-linked into
+ *  another model as "verified bytes" (the dedupe chain's whole premise). Written
+ *  only after `downloadAssetToFile` verified the digest. */
+function verifiedMarkPath(filePath: string): string {
+  return `${filePath}.sha256`;
+}
+
+function writeVerifiedMark(filePath: string, sha256: string): void {
+  try {
+    fs.writeFileSync(verifiedMarkPath(filePath), `${sha256}\n`);
+  } catch {
+    // A missing mark only costs one re-download later.
+  }
+}
+
+/** True when this exact file was verified against `sha256` (a mark, no rehash). */
+function verifiedAs(filePath: string, sha256: string, size?: number): boolean {
+  try {
+    if (size != null && fs.statSync(filePath).size !== size) return false;
+    const mark = fs.readFileSync(verifiedMarkPath(filePath), 'utf8').trim().toLowerCase();
+    return mark === sha256.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+async function downloadRepoFile(
+  repo: string,
+  filename: string,
+  opts: { revision?: string; size?: number; sha256?: string; signal?: AbortSignal; onEvent?: (event: ModelDownloadEvent) => void },
+): Promise<DownloadFileOutcome> {
+  const emit = (event: ModelDownloadEvent) => opts.onEvent?.(event);
+  const [owner, name] = repo.split('/');
+  const finalPath = path.join(modelsRoot(), owner, name, filename);
+  const partPath = `${finalPath}.part`;
+
+  return withAssetLock(finalPath, async () => {
+    // 1. Already here and PROVEN: a file of the pinned size whose verification
+    //    mark carries the pinned digest needs no transfer. Size alone is not
+    //    enough — a truncated or foreign file of the same byte count would be
+    //    accepted here and then hard-linked into other models as "verified".
+    //    Without a digest (a Hub download re-run) the old size check still
+    //    applies, because there is nothing better to compare against.
+    if (opts.size != null) {
+      try {
+        if (fs.statSync(finalPath).isFile() && fs.statSync(finalPath).size === opts.size) {
+          const proven = opts.sha256 ? verifiedAs(finalPath, opts.sha256, opts.size) : false;
+          if (proven) {
+            rememberContent(opts.sha256!, finalPath, opts.size);
+            return { ok: true, filePath: finalPath, size: opts.size, resumedFrom: 0 };
+          }
+          if (!opts.sha256) {
+            return { ok: true, filePath: finalPath, size: opts.size, resumedFrom: 0 };
+          }
+          // Size matches but the mark does not: re-download over it (the
+          // downloader verifies the digest and replaces the file).
+        }
+      } catch {
+        // absent — download it
+      }
+    }
+    // 2. Another model in this tree already holds these exact bytes (the
+    //    engine catalog pins one file into several sizes): LINK it. A hard
+    //    link costs no bytes and keeps both models independently removable,
+    //    because the inode survives either unlink.
+    if (opts.sha256) {
+      const shared = contentHit(opts.sha256, opts.size);
+      if (shared && path.resolve(shared) !== path.resolve(finalPath)) {
+        emit({ type: 'stage', stage: 'finalize' });
+        try {
+          fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+          fs.linkSync(shared, finalPath);
+          const size = fs.statSync(finalPath).size;
+          // The source was verified, and the inode is the same bytes: the mark
+          // is carried over so this copy is provably verified too.
+          writeVerifiedMark(finalPath, opts.sha256);
+          rememberContent(opts.sha256, finalPath, size);
+          return { ok: true, filePath: finalPath, size, resumedFrom: 0 };
+        } catch {
+          // A different volume, or no hard links on this filesystem: fall
+          // through and download normally. Correctness never depends on it.
+        }
+      }
+    }
+    emit({ type: 'stage', stage: 'download', asset: filename });
+    let result;
+    try {
+      result = await downloadAssetToFile({
+        url: hfFileUrl(repo, filename, opts.revision),
+        partPath,
+        fetchImpl: fetch,
+        maxBytes: MAX_MODEL_BYTES,
+        headers: {
+          'User-Agent': 'omnicell-router',
+          // The console-configured token (settings chain) is what unlocks a
+          // gated repo — the env var alone used to leave page-set tokens dead.
+          ...(resolveHfToken().token ? { Authorization: `Bearer ${resolveHfToken().token}` } : {}),
+        },
+        ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+        onProgress: (downloaded, total) => {
+          emit({ type: 'progress', asset: filename, downloaded, total });
+        },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'download failed';
+      return { ok: false, code: 'download-failed', error: message };
+    }
+    if (!result.ok) return { ok: false, code: result.code, error: result.error };
+
+    emit({ type: 'stage', stage: 'finalize' });
+    try {
+      // A catalog file may live in a per-model subfolder of the repo.
+      fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+      // Rename, don't copy: a finished 20GB part must not be written twice.
+      fs.renameSync(partPath, finalPath);
+      cleanupAssetPart(partPath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'move failed';
+      return { ok: false, code: 'install-failed', error: `could not move the download into place (${message})` };
+    }
+    // Verified bytes only: `downloadAssetToFile` checked the digest above.
+    if (opts.sha256) {
+      writeVerifiedMark(finalPath, opts.sha256);
+      rememberContent(opts.sha256, finalPath, result.size);
+    }
+    return { ok: true, filePath: finalPath, size: result.size, resumedFrom: result.resumedFrom };
+  });
+}
+
+/**
+ * Drop a stored draft choice only when it is PROVABLY unusable (see the two
+ * predicates in `draft-match.ts`). What is on disk decides what the picker
+ * offers, never what the profile keeps: a draft GGUF outside the models root and
+ * a drafting mode whose layer has not been fetched yet are both legitimate, and
+ * a re-scan must not erase either (ADR-0045: Detect "does not remove a choice").
+ */
+function pruneDraftChoice(row: InstalledModel): void {
+  const llama = row.profiles?.llamacpp;
+  if (llama && typeof llama === 'object' && !Array.isArray(llama)) {
+    const profile = llama as Record<string, unknown>;
+    if (!llamaDraftChoiceUsable(profile.specType, profile.draftModel)) {
+      delete profile.specType;
+    }
+  }
+  const strataProfile = (row.profiles?.strata ?? row.strata) as { drafting?: string } | undefined;
+  if (strataProfile && !strataDraftingUsable(strataProfile.drafting)) {
+    delete strataProfile.drafting;
+  }
+}
+
+function fillLlamaDraft(row: InstalledModel, match: DraftMatch): void {
+  const kinds = Object.keys(match.files);
+  if (kinds.length !== 1) return;
+  const profiles = profilesOf(row);
+  const llama = (profiles.llamacpp && typeof profiles.llamacpp === 'object' && !Array.isArray(profiles.llamacpp))
+    ? { ...(profiles.llamacpp as Record<string, unknown>) }
+    : {};
+  if (llama.specType != null) return;
+  llama.specType = kinds[0];
+  llama.draftModel = match.files[kinds[0]];
+  profiles.llamacpp = llama;
+  row.profiles = profiles;
+  delete row.strata;
+}
+
+/** Re-pair every installed model with the drafters currently on disk. */
+export function refreshDraftMatches(): InstalledModel[] {
+  const state = readInstalledModels();
+  const rows = Object.values(state);
+  const metas = new Map(rows.map((row) => [row.filePath, readGgufMeta(row.filePath)]));
+  for (const row of rows) {
+    const first = row.draftMatch == null;
+    const match = matchDraftsOnDisk({
+      filename: row.filename,
+      meta: metas.get(row.filePath) ?? { ok: false },
+      others: rows.filter((other) => other.id !== row.id).map((other) => ({
+        filePath: other.filePath,
+        filename: other.filename,
+        meta: metas.get(other.filePath) ?? { ok: false },
+      })),
+    });
+    if (first) fillLlamaDraft(row, match);
+    pruneDraftChoice(row);
+    row.draftMatch = match;
+  }
+  writeInstalledModels(state);
+  return Object.values(state);
+}
+
+/** Write one registry row; the files on disk are the caller's responsibility. */
+function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): DownloadModelResult {
+  const installed: InstalledModel = { ...model, downloadedAt: Date.now() };
+  try {
+    const state = readInstalledModels();
+    state[installed.id] = installed;
+    writeInstalledModels(state);
+    try {
+      const refreshed = refreshDraftMatches().find((row) => row.id === installed.id);
+      if (refreshed) Object.assign(installed, refreshed);
+    } catch {
+      // The row is already stored. A pairing failure leaves it unmatched.
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'state write failed';
+    return { ok: false, code: 'install-failed', error: `model downloaded but the record write failed (${message})` };
+  }
+  return { ok: true, installed, resumedFrom: installed.resumedFrom ?? 0 };
+}
+
+/**
+ * Download one repo file into the models tree and register it. Concurrent
+ * calls for the SAME destination serialise on the final path (two tabs must
+ * not interleave `.part` writes); different files download side by side.
+ */
+export async function downloadHfModel(opts: DownloadModelOptions): Promise<DownloadModelResult> {
+  if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
+  if (!validRepoFile(opts.filename)) return { ok: false, code: 'invalid-file', error: `invalid file name '${opts.filename}'` };
+  const filename = opts.filename.replace(/\\/g, '/');
+  const result = await downloadRepoFile(opts.repo, filename, {
+    ...(opts.revision ? { revision: opts.revision } : {}),
+    ...(opts.size != null ? { size: opts.size } : {}),
+    ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+  });
+  if (!result.ok) return result;
+  return registerInstalled({
+    id: `${opts.repo}/${filename}`,
+    repo: opts.repo,
+    filename,
+    filePath: result.filePath,
+    size: result.size,
+    ...(parseGgufQuant(filename) ? { quant: parseGgufQuant(filename) } : {}),
+    ...(parseParamsB(filename) ?? parseParamsB(opts.repo)
+      ? { paramsB: parseParamsB(filename) ?? parseParamsB(opts.repo) }
+      : {}),
+    ...(result.resumedFrom > 0 ? { resumedFrom: result.resumedFrom } : {}),
+  });
+}
+
+export interface DownloadModelGroupOptions {
+  repo: string;
+  /** Ordered shard parts, shard 1 first; each `{path, size?, sha256?}`. */
+  parts: Array<{ path: string; size?: number; sha256?: string }>;
+  /** Pinned commit (`resolve/<sha>` instead of `resolve/main`). */
+  revision?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: ModelDownloadEvent) => void;
+}
+
+/**
+ * Download a split-weight group (…-00001-of-00002.gguf …) and register ONE
+ * model anchored at shard 1 — llama-server handed that path discovers the
+ * siblings itself. Shards fetch sequentially (one `.part` stream at a time);
+ * a mid-group failure keeps every staged part on disk, so the next attempt
+ * resumes each shard where it stopped. Progress reports cumulative bytes
+ * against the whole group.
+ */
+export async function downloadHfModelGroup(opts: DownloadModelGroupOptions): Promise<DownloadModelResult> {
+  if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
+  const parts = opts.parts.filter((part) => validRepoFile(part.path));
+  if (parts.length < 2) return { ok: false, code: 'invalid-file', error: 'a split group needs at least two shard parts' };
+  const firstMatch = SHARD_RE.exec(path.basename(parts[0].path));
+  if (!firstMatch || Number(firstMatch[2]) !== 1) {
+    return { ok: false, code: 'invalid-file', error: `group must be ordered with shard 1 first ('${parts[0].path}')` };
+  }
+  const baseName = firstMatch[1];
+  // The group key: same base name and shard count on every part.
+  for (const part of parts) {
+    const match = SHARD_RE.exec(path.basename(part.path));
+    if (!match || match[1].toLowerCase() !== baseName.toLowerCase() || Number(match[3]) !== parts.length) {
+      return { ok: false, code: 'invalid-file', error: `inconsistent shard group ('${part.path}')` };
+    }
+  }
+
+  const emit = (event: ModelDownloadEvent) => opts.onEvent?.(event);
+  const groupTotal = parts.reduce((sum, part) => sum + (part.size ?? 0), 0);
+  const doneFiles: Array<{ filePath: string; size: number; resumedFrom: number }> = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    const completedBefore = doneFiles.reduce((sum, done) => sum + done.size, 0);
+    const result = await downloadRepoFile(opts.repo, part.path.replace(/\\/g, '/'), {
+      ...(opts.revision ? { revision: opts.revision } : {}),
+      ...(part.size != null ? { size: part.size } : {}),
+      ...(part.sha256 ? { sha256: part.sha256 } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      onEvent: (event) => {
+        // Rewrite per-part progress into group-cumulative bytes so the bar
+        // climbs monotonically to the real total instead of resetting per shard.
+        if (event.type === 'progress') {
+          emit({
+            type: 'progress',
+            asset: part.path,
+            downloaded: completedBefore + event.downloaded,
+            total: groupTotal > 0 ? groupTotal : event.total,
+          });
+        } else {
+          emit(event);
+        }
+      },
+    });
+    if (!result.ok) {
+      return { ok: false, code: result.code, error: `${part.path}: ${result.error}` };
+    }
+    doneFiles.push(result);
+  }
+
+  const primary = parts[0].path.replace(/\\/g, '/');
+  const size = doneFiles.reduce((sum, done) => sum + done.size, 0);
+  const resumedFrom = doneFiles.reduce((sum, done) => sum + done.resumedFrom, 0);
+  return registerInstalled({
+    id: `${opts.repo}/${primary}`,
+    repo: opts.repo,
+    filename: primary,
+    filePath: doneFiles[0].filePath,
+    // Every shard: removing a split model must reclaim all of it, not just the
+    // anchor llama-server is handed.
+    files: repoRelativeFiles(doneFiles),
+    size,
+    ...(parseGgufQuant(baseName) ? { quant: parseGgufQuant(baseName) } : {}),
+    ...(parseParamsB(baseName) ?? parseParamsB(opts.repo)
+      ? { paramsB: parseParamsB(baseName) ?? parseParamsB(opts.repo) }
+      : {}),
+    ...(resumedFrom > 0 ? { resumedFrom } : {}),
+  });
+}
+
+/**
+ * Bytes available on the volume holding `dir` (the nearest existing ancestor is
+ * measured for a directory that does not exist yet). `undefined` when the
+ * platform cannot answer — a missing reading must never refuse an install.
+ */
+export function freeDiskBytes(dir: string): number | undefined {
+  let probe = path.resolve(dir);
+  for (let depth = 0; depth < 8; depth += 1) {
+    try {
+      const stats = fs.statfsSync(probe);
+      return Number(stats.bavail) * Number(stats.bsize);
+    } catch {
+      const parent = path.dirname(probe);
+      if (parent === probe) return undefined;
+      probe = parent;
+    }
+  }
+  return undefined;
+}
+
+/** Disk headroom kept free beyond the bytes an install writes: a full volume
+ *  makes every unrelated write (registry, logs, captures) fail too. */
+export const INSTALL_DISK_MARGIN_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * Install one model from an engine's OWN catalog (ADR-0045 §5): every file the
+ * engine pinned, at the engine's commit, verified against the engine's digests,
+ * registered as ONE model anchored at shard 1. An engine catalog answers an
+ * exact file list, so this path does no tree lookup and no guesswork — what the
+ * engine would have downloaded is what lands here, and a mismatch fails the
+ * install instead of producing a model the engine would refuse.
+ */
+export interface CatalogModelDownloadOptions {
+  repo: string;
+  revision?: string;
+  /** The pinned files, shard 1 first. */
+  files: Array<{ path: string; size?: number; sha256?: string }>;
+  /** The file the registry row is anchored at (a ready-made pack anchors its
+   *  dense GGUF; everything else anchors shard 1). Absent = the first file. */
+  anchor?: string;
+  /** The vision projector the engine pairs with the model, when it has one. */
+  mmproj?: { path: string; size?: number; sha256?: string };
+  signal?: AbortSignal;
+  onEvent?: (event: ModelDownloadEvent) => void;
+}
+
+export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): Promise<DownloadModelResult> {
+  if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
+  const files = opts.files.filter((file) => validRepoFile(file.path));
+  if (files.length === 0) return { ok: false, code: 'invalid-file', error: 'the catalog entry names no downloadable file' };
+  // The declared anchor IS the launch argument (`--native` / `--pack`), so a
+  // value that is not one of the pinned files is refused — falling back to
+  // `files[0]` would hand the engine a different file than the catalog chose.
+  const declaredAnchor = opts.anchor?.replace(/\\/g, '/');
+  if (declaredAnchor && !files.some((file) => file.path.replace(/\\/g, '/') === declaredAnchor)) {
+    return { ok: false, code: 'invalid-file', error: `the declared anchor '${opts.anchor}' is not one of the pinned files` };
+  }
+  const wanted = opts.mmproj && validRepoFile(opts.mmproj.path) ? [...files, opts.mmproj] : files;
+  const total = wanted.reduce((sum, file) => sum + (file.size ?? 0), 0);
+  // A 129 GB install on a fuller disk fails at 90% and leaves the operator with
+  // nothing but a `.part` and a full volume. Refuse up front, naming both
+  // numbers — and only for bytes that still have to be written (a resumed
+  // install counts what is missing, not the whole set).
+  const stillNeeded = wanted.reduce((sum, file) => {
+    if (file.size == null) return sum;
+    const rel = file.path.replace(/\\/g, '/');
+    const finalPath = path.join(modelsRoot(), ...opts.repo.split('/'), ...rel.split('/'));
+    try {
+      if (fs.statSync(finalPath).size === file.size) {
+        // A size match counts only when the file was PROVEN (or when the
+        // catalog pins no digest): a half-written file of the right length must
+        // not make this install look complete.
+        if (!file.sha256 || verifiedAs(finalPath, file.sha256, file.size)) return sum;
+      }
+    } catch {
+      // not on disk
+    }
+    if (file.sha256 && contentHit(file.sha256, file.size)) return sum;
+    // A resumed install already holds part of the file: count only the tail, or
+    // a 129 GB download stopped at 90% is refused on a volume that has room for
+    // the last 13 GB.
+    let resumedBytes = 0;
+    try {
+      resumedBytes = fs.statSync(`${finalPath}.part`).size;
+    } catch {
+      resumedBytes = 0;
+    }
+    return sum + Math.max(0, file.size - Math.max(0, resumedBytes));
+  }, 0);
+  if (stillNeeded > 0) {
+    const free = freeDiskBytes(modelsRoot());
+    const needed = stillNeeded + INSTALL_DISK_MARGIN_BYTES;
+    if (free != null && free < needed) {
+      return {
+        ok: false,
+        code: 'insufficient-disk',
+        error: `not enough space in ${modelsRoot()}: this install needs ${Math.ceil(needed / 1e9)} GB more (files + 1 GB headroom), ${Math.floor(free / 1e9)} GB free`,
+      };
+    }
+  }
+
+  const doneFiles: Array<{ filePath: string; size: number; resumedFrom: number }> = [];
+  for (let index = 0; index < wanted.length; index += 1) {
+    const file = wanted[index];
+    const completedBefore = doneFiles.reduce((sum, done) => sum + done.size, 0);
+    const result = await downloadRepoFile(opts.repo, file.path.replace(/\\/g, '/'), {
+      ...(opts.revision ? { revision: opts.revision } : {}),
+      ...(file.size != null ? { size: file.size } : {}),
+      ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      onEvent: (event) => {
+        // One bar for the whole install: per-file progress arrives reset, and a
+        // row that jumps backwards reads as a failed restart.
+        if (event.type === 'progress') {
+          opts.onEvent?.({
+            type: 'progress',
+            asset: file.path,
+            downloaded: completedBefore + event.downloaded,
+            total: total > 0 ? total : event.total,
+          });
+        } else {
+          opts.onEvent?.(event);
+        }
+      },
+    });
+    if (!result.ok) return { ok: false, code: result.code, error: `${file.path}: ${result.error}` };
+    doneFiles.push(result);
+  }
+
+  const primary = declaredAnchor ?? files[0].path.replace(/\\/g, '/');
+  const anchorIndex = Math.max(0, files.findIndex((file) => file.path.replace(/\\/g, '/') === primary));
+  const size = doneFiles.slice(0, files.length).reduce((sum, done) => sum + done.size, 0);
+  const resumedFrom = doneFiles.reduce((sum, done) => sum + done.resumedFrom, 0);
+  const baseName = path.basename(primary);
+  const quant = parseGgufQuant(baseName);
+  const paramsB = parseParamsB(baseName) ?? parseParamsB(opts.repo);
+  return registerInstalled({
+    id: `${opts.repo}/${primary}`,
+    repo: opts.repo,
+    filename: primary,
+    filePath: doneFiles[anchorIndex].filePath,
+    // The whole install, so removing the row reclaims every byte it wrote
+    // (shards, a ready pack's pack/, PLE table, embedding, projector).
+    files: repoRelativeFiles(doneFiles),
+    size,
+    ...(quant ? { quant } : {}),
+    ...(paramsB ? { paramsB } : {}),
+    ...(resumedFrom > 0 ? { resumedFrom } : {}),
+  });
+}
+
+/**
+ * Set (or, with `null`, clear) one model's launch profile for one engine.
+ *
+ * The shape is the ENGINE's: normalization comes from its runtime, so this
+ * function never learns a field name. The meta block is re-derived in the same
+ * write because `runnable` is a FUNCTION of the profiles (ADR-0045) — a profile
+ * change that did not refresh it would leave the console claiming an engine
+ * the runner would refuse.
+ */
+export function setEngineProfile(
+  id: string,
+  engineId: string,
+  raw: unknown
+): { ok: true; model: InstalledModel } | { ok: false; code: string; error: string } {
+  const engine = engineById(engineId);
+  if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${engineId}'` };
+  const spec = engine.runtime?.profile;
+  if (!spec) return { ok: false, code: 'engine-has-no-profile', error: `${engine.name} takes no launch profile` };
+
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record) return { ok: false, code: 'model-missing', error: 'model is not installed' };
+
+  const profiles = profilesOf(record);
+  if (raw === null) {
+    delete profiles[engineId];
+  } else {
+    const normalized = spec.normalize(raw);
+    if (!normalized.ok) return normalized;
+    profiles[engineId] = normalized.profile;
+  }
+  // Migrate forward: the legacy single-engine field is folded into `profiles`
+  // on the first write, so reads have exactly one path from here on.
+  if (profiles[engineId] === undefined) delete profiles[engineId];
+  record.profiles = profiles;
+  delete record.strata;
+  record.meta = metaFor(record);
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: err instanceof Error ? err.message : 'could not persist the profile' };
+  }
+  return { ok: true, model: record };
+}
+
+/**
+ * The shape of an operator-chosen model name (ADR-0044 §7): a single URL- and
+ * config-safe token — it becomes the tail of the gateway id (`local/<name>`),
+ * so slashes, whitespace and shell-ish characters are out. Starts with a
+ * letter or digit; 1-64 chars.
+ */
+export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * Set (or, with an empty string / null, clear) one model's operator name.
+ *
+ * Uniqueness is case-insensitive across the registry: the name becomes a
+ * gateway-visible id tail, and two ids differing only by case would route
+ * differently per surface. The registry KEY (`<repo>/<file>`) never changes —
+ * a rename moves only the `local/<…>` spelling, so the caller is responsible
+ * for reporting which config references the old id orphaned (the route scans
+ * and warns; nothing is silently rewritten).
+ */
+export function setModelName(
+  id: string,
+  raw: unknown
+): { ok: true; model: InstalledModel; previousName?: string } | { ok: false; code: string; error: string } {
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record) return { ok: false, code: 'model-missing', error: 'model is not installed' };
+
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  const previousName = record.name;
+  if (!name) {
+    if (record.name === undefined) return { ok: true, model: record };
+    delete record.name;
+  } else {
+    if (!MODEL_NAME_RE.test(name)) {
+      return {
+        ok: false,
+        code: 'invalid-name',
+        error: `invalid model name '${name}': use 1-64 chars of letters, digits, '.', '_' or '-', starting with a letter or digit`,
+      };
+    }
+    const clash = Object.values(state).find(
+      (row) => row.id !== id && row.name !== undefined && row.name.toLowerCase() === name.toLowerCase()
+    );
+    if (clash) {
+      return { ok: false, code: 'name-taken', error: `the name '${name}' already belongs to ${clash.id}` };
+    }
+    if (record.name === name) return { ok: true, model: record };
+    record.name = name;
+  }
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: err instanceof Error ? err.message : 'could not persist the name' };
+  }
+  return { ok: true, model: record, ...(previousName !== undefined ? { previousName } : {}) };
+}
+
+/** Strata's profile writer — a named alias of the generic one (ADR-0044 §4). */
+export function setStrataProfile(
+  id: string,
+  raw: unknown
+): { ok: true; model: InstalledModel } | { ok: false; code: string; error: string } {
+  return setEngineProfile(id, 'strata', raw);
+}
+
+/**
+ * Enable / disable one model (the console's status toggle). The registry key,
+ * profile and file on disk never change — `enabled: false` only retires the
+ * gateway-visible id until re-enabled, which is why a disabled model cannot be
+ * launched in the meantime.
+ */
+export function setModelEnabled(
+  id: string,
+  enabled: boolean
+): { ok: true; model: InstalledModel } | { ok: false; code: string; error: string } {
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record) return { ok: false, code: 'model-missing', error: 'model is not installed' };
+  if (enabled) {
+    if (record.enabled !== false) return { ok: true, model: record };
+    delete record.enabled;
+  } else {
+    record.enabled = false;
+  }
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: err instanceof Error ? err.message : 'could not persist the toggle' };
+  }
+  return { ok: true, model: record };
+}
+
+/**
+ * Re-derive and persist ONE record's meta block out of band. The verdicts are
+ * a function of the DISK (ADR-0045 §8), and an engine build (ADR-0045 §9) is
+ * exactly such a change: the pack it wrote flips `serves` without any profile
+ * or registry edit, and only a rescan lets the console see it.
+ */
+export function rescanModelMeta(id: string): void {
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record || !record.filePath.toLowerCase().endsWith('.gguf')) return;
+  record.meta = metaFor(record);
+  try {
+    writeInstalledModels(state);
+  } catch {
+    // A failed write only re-runs the scan on the next list.
+  }
+}
+
+/** Re-derive every GGUF row. An engine install changes the disk the verdicts
+ *  read (the control bundle, the binary) without touching the model files. */
+export function rescanInstalledModels(): void {
+  const state = readInstalledModels();
+  let dirty = false;
+  for (const record of Object.values(state)) {
+    if (!record.filePath.toLowerCase().endsWith('.gguf')) continue;
+    record.meta = metaFor(record);
+    dirty = true;
+  }
+  if (!dirty) return;
+  try {
+    writeInstalledModels(state);
+  } catch {
+    // The next list retries a row whose verdict still disagrees with disk.
+  }
+}
+
+/** Delete one model file and its registry row. */
+export function removeHfModel(id: string): { ok: boolean; error?: string } {
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record) return { ok: false, error: 'model is not installed' };
+  if (record.repo === IMPORT_REPO) {
+    // Imported rows point at the user's own files: unregister only — the
+    // file on disk is the user's and is never touched.
+    delete state[id];
+    try {
+      writeInstalledModels(state);
+    } catch {
+      // File stays; a failed state write only leaves a stale row.
+    }
+    return { ok: true };
+  }
+  // Only ever delete inside the models root — same containment rule the
+  // engine uninstall applies to a corrupt record.
+  const root = path.resolve(modelsRoot());
+  // Every file the install wrote, not just the launch anchor: a split-weight
+  // model keeps its shards beside the anchor, and a ready-made pack keeps its
+  // `pack/*.bin`, PLE table and embedding under the repo's own layout. A file
+  // that is HARD-LINKED into a sibling model costs nothing to unlink here — the
+  // shared inode survives through the other model's path.
+  const targets = new Set<string>([path.resolve(record.filePath)]);
+  for (const rel of record.files ?? []) {
+    targets.add(path.resolve(root, rel));
+  }
+  const inside = [...targets].filter((target) => target.startsWith(root + path.sep));
+  if (inside.length === 0) {
+    return { ok: false, error: 'model record points outside the models root; remove it manually' };
+  }
+  for (const file of inside) {
+    try {
+      fs.rmSync(file, { force: true, maxRetries: 2 });
+      // Its verification mark and any staged residue belong to it: left behind,
+      // they keep the emptied folder alive and outlive the row they describe.
+      for (const sidecar of [`${file}.sha256`, `${file}.part`, `${file}.part.json`]) {
+        fs.rmSync(sidecar, { force: true });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'delete failed';
+      return { ok: false, error: `could not delete the model file (${message})` };
+    }
+  }
+  // A ready pack leaves `pack/` and the repo folder behind as empty shells.
+  // Prune upward, but never past the models root and never a folder that still
+  // holds another model's files.
+  for (const file of inside) {
+    let dir = path.dirname(file);
+    while (dir.startsWith(root + path.sep)) {
+      try {
+        if (fs.readdirSync(dir).length > 0) break;
+        fs.rmdirSync(dir);
+      } catch {
+        break;
+      }
+      dir = path.dirname(dir);
+    }
+  }
+  delete state[id];
+  try {
+    writeInstalledModels(state);
+  } catch {
+    // File gone; a failed state write only leaves a stale row.
+  }
+  return { ok: true };
+}
+
+/**
+ * Repo marker for rows imported from the local disk. Such rows register the
+ * file where it lies (multi-GB weights are never copied) and deleting them
+ * only drops the registry entry.
+ */
+export const IMPORT_REPO = 'local-import';
+
+export interface ImportLocalResult {
+  imported: InstalledModel[];
+  skipped: number;
+  errors: string[];
+}
+
+type ImportOne =
+  | { kind: 'imported'; model: InstalledModel }
+  | { kind: 'duplicate' }
+  | { kind: 'error'; error: string };
+
+/**
+ * Collapse split weights into one registrable unit per group: llama-server
+ * is handed the FIRST shard and discovers the siblings itself, so only that
+ * path may enter the registry — registering every shard would list one
+ * model N times and each row would under-report the real weight size.
+ * Groups are keyed by directory + base name + shard count; an incomplete
+ * group is an error, never a partial registration that cannot run.
+ */
+function resolveShardGroups(files: string[], errors: string[]): Array<{ primary: string; parts: string[] }> {
+  const singles: string[] = [];
+  const groups = new Map<string, { total: number; parts: Map<number, string> }>();
+  for (const file of files) {
+    const match = SHARD_RE.exec(path.basename(file));
+    if (!match) {
+      singles.push(file);
+      continue;
+    }
+    const key = `${path.dirname(file).toLowerCase()}::${match[1].toLowerCase()}::${match[3]}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { total: Number(match[3]), parts: new Map() };
+      groups.set(key, group);
+    }
+    group.parts.set(Number(match[2]), file);
+  }
+  const resolved: Array<{ primary: string; parts: string[] }> = singles.map((file) => ({ primary: file, parts: [file] }));
+  for (const group of groups.values()) {
+    const missing: number[] = [];
+    for (let part = 1; part <= group.total; part += 1) {
+      if (!group.parts.has(part)) missing.push(part);
+    }
+    const primary = group.parts.get(1);
+    if (missing.length > 0 || !primary) {
+      const name = primary ? path.basename(primary) : `…-of-${String(group.total).padStart(5, '0')}.gguf`;
+      errors.push(`${name}: incomplete split model, missing shard(s) ${missing.map((n) => String(n).padStart(5, '0')).join(', ')}`);
+      continue;
+    }
+    resolved.push({ primary, parts: Array.from({ length: group.total }, (_, i) => group.parts.get(i + 1)!) });
+  }
+  return resolved;
+}
+
+/** Register one on-disk .gguf file into `state` (not persisted here). */
+function importLocalFile(absPath: string, state: Record<string, InstalledModel>, sizeOverride?: number): ImportOne {
+  try {
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile()) return { kind: 'error', error: `${absPath}: not a file` };
+    const size = sizeOverride ?? stat.size;
+    if (size > MAX_MODEL_BYTES) return { kind: 'error', error: `${absPath}: exceeds the 512GB ceiling` };
+    if (Object.values(state).some((row) => path.resolve(row.filePath) === path.resolve(absPath))) {
+      return { kind: 'duplicate' };
+    }
+    const filename = path.basename(absPath);
+    if (!filename.toLowerCase().endsWith('.gguf')) return { kind: 'error', error: `${absPath}: not a .gguf file` };
+    // Quant/params live in the base name; the shard suffix is noise for both.
+    const baseName = filename.replace(SHARD_RE, '$1');
+    // Unique key even when two folders hold the same filename.
+    let id = `${IMPORT_REPO}/${filename}`;
+    let n = 2;
+    while (state[id]) id = `${IMPORT_REPO}/${filename.replace(/\.gguf$/i, '')}-${n++}.gguf`;
+    const model: InstalledModel = {
+      id,
+      repo: IMPORT_REPO,
+      filename,
+      filePath: path.resolve(absPath),
+      size,
+      ...(parseGgufQuant(baseName) ? { quant: parseGgufQuant(baseName) } : {}),
+      ...(parseParamsB(baseName) ? { paramsB: parseParamsB(baseName) } : {}),
+      // For an imported file the honest timestamp is the file's own mtime —
+      // the import moment says nothing about when the weights were produced,
+      // while a downloaded row records its fetch time (registerInstalled).
+      downloadedAt: Math.round(stat.mtimeMs),
+    };
+    state[model.id] = model;
+    return { kind: 'imported', model };
+  } catch (err) {
+    return { kind: 'error', error: `${absPath}: ${err instanceof Error ? err.message : 'stat failed'}` };
+  }
+}
+
+/**
+ * Import .gguf files that already exist on this machine. `target` may be one
+ * file or a directory (walked up to depth 4, 200-file cap). Records point at
+ * the original paths — nothing is copied or moved. Split weights
+ * (`-00001-of-00002.gguf` …) collapse into ONE row anchored at the first
+ * shard, with the size of all shards combined.
+ */
+export function importLocalModels(target: string): ImportLocalResult {
+  const abs = path.resolve(target);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(abs);
+  } catch (err) {
+    return { imported: [], skipped: 0, errors: [err instanceof Error ? err.message : 'path not found'] };
+  }
+  const state = readInstalledModels();
+  const imported: InstalledModel[] = [];
+  const errors: string[] = [];
+  let skipped = 0;
+
+  const files: string[] = [];
+  if (stat.isFile()) {
+    files.push(abs);
+    // Picking one shard of a split model imports the whole set: scan the
+    // sibling shards in the same directory so a group stays a group.
+    const shardMatch = SHARD_RE.exec(path.basename(abs));
+    if (shardMatch) {
+      try {
+        for (const entry of fs.readdirSync(path.dirname(abs), { withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const sibling = path.join(path.dirname(abs), entry.name);
+          if (path.resolve(sibling) === path.resolve(abs)) continue;
+          const siblingMatch = SHARD_RE.exec(entry.name);
+          if (siblingMatch && siblingMatch[1].toLowerCase() === shardMatch[1].toLowerCase() && siblingMatch[3] === shardMatch[3]) {
+            files.push(sibling);
+          }
+        }
+      } catch {
+        // Sibling scan is best effort; the single file still imports.
+      }
+    }
+  } else if (stat.isDirectory()) {
+    const walk = (dir: string, depth: number): void => {
+      if (depth > 4 || files.length >= 200) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (err) {
+        errors.push(`${dir}: ${err instanceof Error ? err.message : 'read failed'}`);
+        return;
+      }
+      for (const entry of entries) {
+        if (files.length >= 200) return;
+        const child = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(child, depth + 1);
+        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.gguf')) files.push(child);
+      }
+    };
+    walk(abs, 0);
+  }
+  if (files.length === 0) {
+    errors.push(`${abs}: no .gguf files found`);
+    return { imported, skipped, errors };
+  }
+
+  for (const group of resolveShardGroups(files, errors)) {
+    // The size a planner sees is the whole weight set, not one shard.
+    let size: number | undefined;
+    if (group.parts.length > 1) {
+      try {
+        size = group.parts.reduce((sum, part) => sum + fs.statSync(part).size, 0);
+      } catch (err) {
+        errors.push(`${group.primary}: ${err instanceof Error ? err.message : 'shard size failed'}`);
+        continue;
+      }
+    }
+    const outcome = importLocalFile(group.primary, state, size);
+    if (outcome.kind === 'imported') imported.push(outcome.model);
+    else if (outcome.kind === 'duplicate') skipped += 1;
+    else errors.push(outcome.error);
+  }
+  if (imported.length > 0) {
+    try {
+      writeInstalledModels(state);
+      try {
+        const refreshed = new Map(refreshDraftMatches().map((row) => [row.id, row]));
+        for (let i = 0; i < imported.length; i += 1) {
+          const again = refreshed.get(imported[i].id);
+          if (again) imported[i] = again;
+        }
+      } catch {
+        // Rows are stored. Pairing can be repeated from Detect.
+      }
+    } catch (err) {
+      return { imported: [], skipped, errors: [`record write failed: ${err instanceof Error ? err.message : 'unknown'}`] };
+    }
+  }
+  return { imported, skipped, errors };
+}
