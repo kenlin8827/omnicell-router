@@ -52,6 +52,10 @@ frontend/.vite/
 # Local code-graph index (CodeGraph MCP cache), never part of the tree.
 /.codegraph/
 
+# Local GitNexus knowledge-graph index (built by `gitnexus analyze`), never part
+# of the tree.
+/.gitnexus/
+
 # Local rollback snapshots (not source; never part of the tree).
 /.recovery/
 /.openidea/

@@ -5,6 +5,7 @@ export const enUS: TranslationDict = {
     selectedCount: '{n} selected',
     showSelectedOnly: 'Selected only',
     close: 'Close',
+    useCustom: 'Use this value',
   },
   duration: {
     ms: 'ms',

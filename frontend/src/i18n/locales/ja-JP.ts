@@ -12,6 +12,7 @@ export const jaJP: TranslationDict = {
     selectedCount: '{n} 件を選択中',
     showSelectedOnly: '選択のみ表示',
     close: '閉じる',
+    useCustom: 'この値を使用',
   },
   duration: {
     ms: 'ms',

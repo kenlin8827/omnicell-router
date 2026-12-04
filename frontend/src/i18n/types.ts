@@ -34,6 +34,8 @@ export interface TranslationDict {
     showSelectedOnly: string;
     /** Multi-select panel header × button that closes the panel. */
     close: string;
+    /** Editable picker: the row that commits a typed value not in the list. */
+    useCustom: string;
   };
   /** Unit labels for the shared DurationInput (components/DurationInput.tsx). */
   duration: {

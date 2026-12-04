@@ -5,6 +5,7 @@ export const zhCN: TranslationDict = {
     selectedCount: '已选 {n} 项',
     showSelectedOnly: '只看已选',
     close: '关闭',
+    useCustom: '使用此值',
   },
   duration: {
     ms: '毫秒',

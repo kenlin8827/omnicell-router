@@ -892,6 +892,35 @@ export interface GatewayCatalog {
   capabilities?: Record<string, GatewayCatalogCapabilities>;
 }
 
+/**
+ * What a gateway-visible id means to the routing ladder, WITHOUT selecting a
+ * member or advancing a rotation cursor (`resolveModel`, ADR-0003).
+ *
+ * Explicit kinds (`registered` / `variant` / `legacy`) name one physical model.
+ * Virtual kinds (`tier` / `combo` / `auto`) resolve their member per request,
+ * so they carry no `modelId` until the reservation seam lands.
+ */
+export interface GatewayModelResolution {
+  kind: 'registered' | 'variant' | 'legacy' | 'tier' | 'combo' | 'auto' | 'unresolved' | 'unknown';
+  /** The id the caller asked for, echoed verbatim. */
+  rawModelId?: string;
+  /** Physical model id (what the ladder expanded the ref to) — explicit kinds only. */
+  factModelId?: string;
+  provider?: string;
+  wire?: string;
+  /**
+   * Catalog display name (`models.dev` `name`) looked up by `factModelId` in
+   * the provider defs, when the catalog states one. Absent = not stated —
+   * never a guess. Lets a gateway recognize a model whose ids are both opaque
+   * deployment aliases.
+   */
+  factModelName?: string;
+  /** Variant id when `kind === 'variant'`. */
+  variantId?: string;
+  /** Human-readable reason when the id is malformed or its combo is unusable. */
+  error?: string;
+}
+
 export interface ClientGatewayHost {
   log(...args: unknown[]): void;
   /** The live OCR home directory (bookkeeping, CA material paths). */
@@ -910,6 +939,14 @@ export interface ClientGatewayHost {
   chat(body: Record<string, unknown>, sink: GatewayChatSink, signal?: AbortSignal): Promise<void>;
   /** Current routing surface for AvailableModels-style fabrication. */
   catalog(): GatewayCatalog;
+  /**
+   * Describe what a gateway-visible id addresses, using the SAME ladder the
+   * chat pipeline executes. Pure and draw-free: it reads the registry and
+   * never advances a tier/combo rotation cursor. Optional so a plugin stays
+   * loadable against a host that predates it (callers fall back to the
+   * vendor-neutral metadata pair).
+   */
+  resolveModel?(modelId: string): GatewayModelResolution;
   /**
    * Relay a decrypted exchange upstream through the CORE transport policy:
    * `ingressProxy.rules` egress (direct / `proxy.url`) and upstream TLS trust

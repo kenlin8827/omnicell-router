@@ -79,6 +79,14 @@ type ComboboxBaseProps = {
    * the option count (e.g. Quick Connect key picker).
    */
   forceFilter?: boolean;
+  /**
+   * Accept a value that is not in `options`: the filter input is always
+   * rendered, and a typed query becomes the first "use this value" row,
+   * committed on click/Enter. For pickers whose list is only a SUGGESTION —
+   * e.g. a mapping row's client model id, where an id the client has not
+   * reported yet is still legal. Single-select only.
+   */
+  allowCustom?: boolean;
   /** Non-interactive trigger (e.g. a slot owned by another control). */
   disabled?: boolean;
   /** Validation error state — red border on the trigger, cleared by the caller. */
@@ -137,7 +145,7 @@ export type ComboboxProps = ComboboxBaseProps &
 const FILTER_THRESHOLD = 8;
 
 export const Combobox: React.FC<ComboboxProps> = (props) => {
-  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, multiple, disabled, variant, hideMetaInTrigger, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
+  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, allowCustom, multiple, disabled, variant, hideMetaInTrigger, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -162,7 +170,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
       : [];
   const activeSingleValue = multiple ? '' : (props.value as string);
   const selected = multiple ? undefined : options.find((o) => o.value === activeSingleValue);
-  const showFilter = forceFilter || options.length > FILTER_THRESHOLD;
+  const showFilter = forceFilter || allowCustom || options.length > FILTER_THRESHOLD;
 
   const emitValues = (next: string[]) => {
     if (multiple) (props as { multiple: true; onChange: (v: string[]) => void }).onChange(next);
@@ -182,6 +190,15 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options, query, multiple, selectedOnly, values]);
+
+  // Editable mode: a query matching no option is a committable value, offered
+  // as the first row so Enter takes it without arrowing past matches.
+  const customValue = allowCustom && !multiple ? query.trim() : '';
+  const customOption: ComboboxOption | null =
+    customValue && !options.some((o) => o.value.toLowerCase() === customValue.toLowerCase())
+      ? { value: customValue, label: customValue, meta: t('combobox.useCustom') }
+      : null;
+  const visible = customOption ? [customOption, ...filtered] : filtered;
 
   const position = useCallback(() => {
     const el = triggerRef.current;
@@ -279,15 +296,15 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
-      if (filtered.length) setActive((a) => (a + 1) % filtered.length);
+      if (visible.length) setActive((a) => (a + 1) % visible.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      if (filtered.length) setActive((a) => (a - 1 + filtered.length) % filtered.length);
+      if (visible.length) setActive((a) => (a - 1 + visible.length) % visible.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
-      if (filtered[active]) pick(filtered[active]);
+      if (visible[active]) pick(visible[active]);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -374,10 +391,14 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              color: selected ? 'var(--text-main)' : 'var(--text-dim)',
+              color: selected || (allowCustom && activeSingleValue) ? 'var(--text-main)' : 'var(--text-dim)',
             }}
           >
-            {selected ? (selected.triggerLabel ?? selected.label) : (placeholder ?? '')}
+            {selected
+              ? (selected.triggerLabel ?? selected.label)
+              : allowCustom && activeSingleValue
+                ? activeSingleValue
+                : (placeholder ?? '')}
           </span>
         )}
         {!hideMetaInTrigger && selected?.meta && (
@@ -489,7 +510,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
               </div>
             )}
             <div ref={listRef} role="listbox" style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              {filtered.map((o, i) => {
+              {visible.map((o, i) => {
                 const isActive = i === active;
                 const isSelected = values.includes(o.value);
                 return (
@@ -558,7 +579,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                   </div>
                 );
               })}
-              {filtered.length === 0 && (
+              {visible.length === 0 && (
                 <div style={{ padding: '10px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', textAlign: 'center' }}>
                   {t('common.noResults')}
                 </div>

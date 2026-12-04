@@ -12,6 +12,7 @@ export const deDE: TranslationDict = {
     selectedCount: '{n} ausgewählt',
     showSelectedOnly: 'Nur ausgewählte',
     close: 'Schließen',
+    useCustom: 'Diesen Wert verwenden',
   },
   duration: {
     ms: 'ms',

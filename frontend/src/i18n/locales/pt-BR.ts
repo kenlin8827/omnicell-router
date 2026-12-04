@@ -12,6 +12,7 @@ export const ptBR: TranslationDict = {
     selectedCount: '{n} selecionados',
     showSelectedOnly: 'Somente selecionados',
     close: 'Fechar',
+    useCustom: 'Usar este valor',
   },
   duration: {
     ms: 'ms',

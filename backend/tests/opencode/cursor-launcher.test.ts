@@ -32,7 +32,6 @@ const d = src ? describe : null;
 
 const base = {
   binary: 'C:\\Apps\\Cursor.exe',
-  agentBinary: 'C:\\Apps\\cursor-agent.exe',
   port: 4555,
   caPath: 'C:\\ocr\\ingress-proxy\\ca.pem',
 };
@@ -47,7 +46,9 @@ const adapter = () => {
 
 /** Launcher path in the CURRENT sandbox (the hook derives it from the host). */
 const launcher = (): string => src!.launcherPath(getOcrHomeDir());
-const agentLauncher = (): string => src!.agentLauncherPath(getOcrHomeDir());
+/** Retired CLI launcher (0.4.0 and earlier): only setup/teardown still touch it. */
+const legacyAgentLauncher = (): string =>
+  path.join(path.dirname(launcher()), `${process.platform === 'win32' ? 'cursor-agent-launcher.cmd' : process.platform === 'darwin' ? 'cursor-agent-launcher.command' : 'cursor-agent-launcher.sh'}`);
 
 /**
  * Run one DECLARED launch verb — the same resolution `ocr cursor` does, so a
@@ -59,12 +60,10 @@ async function runVerb(verb: string, argv: string[] = []): Promise<LauncherRunRe
   return runLauncherScript(hit.script, argv, hit.detached, hit.missingHint);
 }
 
-type ScriptLineKind = 'preamble' | 'comment' | 'env' | 'launch' | 'exit' | 'stray';
+type ScriptLineKind = 'preamble' | 'comment' | 'env' | 'launch' | 'stray';
 
-/** win32 main: `@echo off` + `setlocal`, two REM lines, four env lines, launch. */
+/** win32: `@echo off` + `setlocal`, two REM lines, four env lines, launch. */
 const WIN32_SEQUENCE: ScriptLineKind[] = ['preamble', 'preamble', 'comment', 'comment', 'env', 'env', 'env', 'env', 'launch'];
-/** The win32 CLI launcher adds the `exit /b` that returns the shim's code. */
-const WIN32_AGENT_SEQUENCE: ScriptLineKind[] = [...WIN32_SEQUENCE, 'exit'];
 /** POSIX: the shebang, two comments, five env lines, launch. */
 const POSIX_SEQUENCE: ScriptLineKind[] = ['preamble', 'comment', 'comment', 'env', 'env', 'env', 'env', 'env', 'launch'];
 
@@ -91,8 +90,7 @@ function classify(line: string, platform: NodeJS.Platform): ScriptLineKind {
     if (line === '@echo off' || line === 'setlocal') return 'preamble';
     if (/^REM /.test(line)) return 'comment';
     if (/^set "[A-Za-z_]\w*=/.test(line)) return 'env';
-    if (/^(?:start|call) "/.test(line)) return 'launch';
-    if (/^exit \/b /.test(line)) return 'exit';
+    if (/^start "/.test(line)) return 'launch';
     return 'stray';
   }
   if (line === '#!/bin/sh') return 'preamble';
@@ -132,16 +130,14 @@ function assertStatementSequence(script: string, platform: NodeJS.Platform, expe
 /** The ONE launch line of a script: exactly one statement may start the app and
  *  it must be the LAST statement — a forwarding suffix that landed in an
  *  earlier statement (or inside a quoted argument) never sees the caller's
- *  args. The only sanctioned tail is the win32 CLI launcher's `exit /b`, which
- *  must come AFTER the call to carry the shim's exit code back. */
+ *  args. */
 function launchStatement(script: string, platform: NodeJS.Platform): string {
   const all = statements(script, platform);
   const stray = all.filter((line) => classify(line, platform) === 'stray');
   assert.deepEqual(stray, [], `no unrecognised statement expected: ${stray.join(' | ')}`);
   const launches = all.filter((line) => classify(line, platform) === 'launch');
   assert.equal(launches.length, 1, `exactly one launch line expected, got: ${launches.join(' | ')}`);
-  const tail = classify(all[all.length - 1], platform) === 'exit' ? all.slice(0, -1) : all;
-  assert.equal(tail[tail.length - 1], launches[0], `the launch line must be the last statement: ${all.join(' | ')}`);
+  assert.equal(all[all.length - 1], launches[0], `the launch line must be the last statement: ${all.join(' | ')}`);
   return launches[0];
 }
 
@@ -188,50 +184,31 @@ function posixEnv(caPath: string): { name: string; value: string }[] {
 d?.('Cursor launcher scripts', () => {
   const { buildCursorLaunchers, CURSOR_NO_PROXY } = src!;
   it('win32 carries the Chromium flag, the Node env and the loopback bypass', () => {
-    const { main, agent } = buildCursorLaunchers({ platform: 'win32', ...base });
+    const { main } = buildCursorLaunchers({ platform: 'win32', ...base });
 
     assertStatementSequence(main, 'win32', WIN32_SEQUENCE);
     assert.deepEqual(envAssignments(main, 'win32'), win32Env());
     assertUniqueEnvNames(main, 'win32');
     assertLaunchShape(launchStatement(main, 'win32'), 'win32', base.binary);
     assert.ok(!main.includes('export '), 'a win32 script must not carry POSIX exports');
-
-    assert.ok(agent);
-    assertStatementSequence(agent, 'win32', WIN32_AGENT_SEQUENCE);
-    assert.deepEqual(envAssignments(agent, 'win32'), win32Env());
-    assertUniqueEnvNames(agent, 'win32');
-    // The CLI launcher forwards the caller's args but never carries the
-    // Chromium flag — that one belongs to the IDE.
-    assert.equal(launchStatement(agent, 'win32'), `call "${base.agentBinary}" %*`);
-    assert.ok(!agent.includes('--proxy-server'));
   });
 
-  it('win32 scopes the env to the launcher and calls the CLI shim', () => {
-    const { main, agent } = buildCursorLaunchers({ platform: 'win32', ...base });
-
-    for (const body of [main, agent!]) {
-      // `setlocal` as the first statement after `@echo off`: without it the
-      // `set` lines rewrite the CALLING shell's proxy env and echo state.
-      assert.deepEqual(statements(body, 'win32').slice(0, 2), ['@echo off', 'setlocal']);
-    }
-    // `cursor-agent` may be a .cmd shim: `call` keeps an `exit` inside it from
-    // killing the caller's cmd.exe, and the exit code still comes back — so the
-    // `exit /b` tail is deliberate AND last.
-    assert.deepEqual(statements(agent!, 'win32').slice(-2), [`call "${base.agentBinary}" %*`, 'exit /b %ERRORLEVEL%']);
+  it('win32 scopes the env to the launcher', () => {
+    const { main } = buildCursorLaunchers({ platform: 'win32', ...base });
+    // `setlocal` as the first statement after `@echo off`: without it the
+    // `set` lines rewrite the CALLING shell's proxy env and echo state.
+    assert.deepEqual(statements(main, 'win32').slice(0, 2), ['@echo off', 'setlocal']);
   });
 
   it('win32 sets ONE no_proxy variable — the env block is case-insensitive', () => {
-    const { main, agent } = buildCursorLaunchers({ platform: 'win32', ...base });
-
-    for (const body of [main, agent!]) {
-      const noProxy = envAssignments(body, 'win32').filter((a) => a.name.toLowerCase() === 'no_proxy');
-      assert.deepEqual(noProxy, [{ name: 'NO_PROXY', value: CURSOR_NO_PROXY }]);
-    }
+    const { main } = buildCursorLaunchers({ platform: 'win32', ...base });
+    const noProxy = envAssignments(main, 'win32').filter((a) => a.name.toLowerCase() === 'no_proxy');
+    assert.deepEqual(noProxy, [{ name: 'NO_PROXY', value: CURSOR_NO_PROXY }]);
   });
 
   it('posix exports the same contract, in BOTH no_proxy spellings', () => {
     const caPath = '/home/u/.omnicell-router/ingress-proxy/ca.pem';
-    const { main } = buildCursorLaunchers({ platform: 'linux', binary: '/opt/cursor/cursor', agentBinary: null, port: 4555, caPath });
+    const { main } = buildCursorLaunchers({ platform: 'linux', binary: '/opt/cursor/cursor', port: 4555, caPath });
 
     assertStatementSequence(main, 'linux', POSIX_SEQUENCE);
     assert.deepEqual(envAssignments(main, 'linux'), posixEnv(caPath));
@@ -251,7 +228,6 @@ d?.('Cursor launcher scripts', () => {
     const { main } = buildCursorLaunchers({
       platform: 'darwin',
       binary: '/Applications/Cursor.app/Contents/MacOS/Cursor',
-      agentBinary: null,
       port: 4555,
       caPath,
     });
@@ -266,10 +242,9 @@ d?.('Cursor launcher scripts', () => {
   it('darwin carries the same env contract through a .command body', () => {
     const caPath = '/Users/u/.omnicell-router/ingress-proxy/ca.pem';
     const binary = '/Applications/Cursor.app/Contents/MacOS/Cursor';
-    const { main, agent } = buildCursorLaunchers({
+    const { main } = buildCursorLaunchers({
       platform: 'darwin',
       binary,
-      agentBinary: '/Users/u/.cursor/bin/cursor-agent',
       port: 4555,
       caPath,
     });
@@ -285,30 +260,19 @@ d?.('Cursor launcher scripts', () => {
     assertLaunchShape(launch, 'darwin', binary);
     assert.match(launch, />\/dev\/null 2>&1 &$/, `the detached launch must not hold the terminal: ${launch}`);
     assert.ok(!main.includes('exec "'));
-
-    // The CLI launcher stays foreground — it IS the terminal session.
-    assert.ok(agent);
-    assertStatementSequence(agent, 'darwin', POSIX_SEQUENCE);
-    assert.deepEqual(envAssignments(agent, 'darwin'), posixEnv(caPath));
-    assert.equal(launchStatement(agent, 'darwin'), 'exec "/Users/u/.cursor/bin/cursor-agent" "$@"');
-    assert.ok(!agent.includes('--proxy-server'));
-  });
-
-  it('omits the CLI launcher when cursor-agent is absent', () => {
-    const scripts = buildCursorLaunchers({ platform: 'win32', binary: base.binary, agentBinary: null, port: 4555, caPath: base.caPath });
-    assert.equal(scripts.agent, undefined);
   });
 });
 
 d?.('Cursor adapter teardown', () => {
-  it('removes BOTH launchers, not only the IDE one', async () => {
+  it('removes the launcher AND a retired CLI launcher left by an older release', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-cursor-launcher-'));
     const previous = process.env.OCR_HOME;
     process.env.OCR_HOME = home;
     try {
-      // Fixture derived from the exported helpers, never re-spelled here: the
-      // filename and platform extension are the adapter's contract.
-      const files = [launcher(), agentLauncher()];
+      // The live launcher comes from the exported helper (its filename is the
+      // adapter's contract); the CLI one is the RETIRED name, which teardown
+      // must still sweep so an upgrade leaves no dead artifact behind.
+      const files = [launcher(), legacyAgentLauncher()];
       for (const file of files) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, 'managed');
@@ -327,29 +291,25 @@ d?.('Cursor adapter teardown', () => {
 });
 
 d?.('Cursor adapter status', () => {
-  it('echoes the CLI launcher as a secondary artifact, not only the IDE one', async () => {
+  it('names the launcher as the owned artifact and reports it present', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-cursor-status-'));
     const previous = {
       OCR_HOME: process.env.OCR_HOME,
       CURSOR_BIN: process.env.CURSOR_BIN,
-      CURSOR_AGENT_BIN: process.env.CURSOR_AGENT_BIN,
     };
     process.env.OCR_HOME = home;
-    // Pin both binaries so detection never depends on the host machine.
+    // Pin the binary so detection never depends on the host machine.
     const binary = path.join(home, 'Cursor');
-    const agent = path.join(home, 'cursor-agent');
-    for (const p of [binary, agent]) fs.writeFileSync(p, '');
+    fs.writeFileSync(binary, '');
     process.env.CURSOR_BIN = binary;
-    process.env.CURSOR_AGENT_BIN = agent;
     try {
-      fs.mkdirSync(path.dirname(agentLauncher()), { recursive: true });
-      fs.writeFileSync(agentLauncher(), 'managed');
+      fs.mkdirSync(path.dirname(launcher()), { recursive: true });
+      fs.writeFileSync(launcher(), 'managed');
 
       const status = await adapter().getStatus();
 
-      // The card must be able to render every owned path (the hint promises
-      // two launchers) — a single `configPath` would hide the CLI one.
-      assert.deepEqual(status.artifacts, [{ path: agentLauncher(), exists: true }]);
+      assert.equal(status.configPath, launcher());
+      assert.equal(status.exists, true);
     } finally {
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
@@ -376,8 +336,7 @@ if (process.platform !== 'win32') {
       fs.mkdirSync(caDir, { recursive: true });
       fs.writeFileSync(path.join(caDir, 'ca.pem'), 'test-ca');
       const binary = path.join(home, 'Cursor');
-      const agent = path.join(home, 'cursor-agent');
-      for (const p of [binary, agent]) fs.writeFileSync(p, '');
+      fs.writeFileSync(binary, '');
 
       const original = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
       fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -395,10 +354,8 @@ if (process.platform !== 'win32') {
       );
       const previous = {
         CURSOR_BIN: process.env.CURSOR_BIN,
-        CURSOR_AGENT_BIN: process.env.CURSOR_AGENT_BIN,
       };
       process.env.CURSOR_BIN = binary;
-      process.env.CURSOR_AGENT_BIN = agent;
 
       return () => {
         for (const [key, value] of Object.entries(previous)) {
@@ -411,25 +368,25 @@ if (process.platform !== 'win32') {
       };
     };
 
-    it('re-arms the exec bit on pre-existing launchers', async () => {
+    it('re-arms the exec bit and sweeps the retired CLI launcher', async () => {
       const restore = armSandbox();
       try {
-        const targets = [launcher(), agentLauncher()];
-        for (const p of targets) {
-          fs.mkdirSync(path.dirname(p), { recursive: true });
-          // 0644: what a restored backup / a copy / an older build leaves behind.
-          fs.writeFileSync(p, 'stale', 'utf8');
-          fs.chmodSync(p, 0o644);
-          assert.equal(fs.statSync(p).mode & 0o111, 0, `precondition: ${path.basename(p)} is not executable`);
-        }
+        const target = launcher();
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        // 0644: what a restored backup / a copy / an older build leaves behind.
+        fs.writeFileSync(target, 'stale', 'utf8');
+        fs.chmodSync(target, 0o644);
+        assert.equal(fs.statSync(target).mode & 0o111, 0, 'precondition: the launcher is not executable');
+        // The 0.4.0 CLI launcher must not survive an upgrade.
+        fs.mkdirSync(path.dirname(legacyAgentLauncher()), { recursive: true });
+        fs.writeFileSync(legacyAgentLauncher(), 'retired');
 
         const result = await adapter().setup();
 
         assert.equal(result.success, true);
-        for (const p of targets) {
-          assert.notEqual(fs.statSync(p).mode & 0o111, 0, `${path.basename(p)} must be executable after setup`);
-          assert.ok(fs.readFileSync(p, 'utf8').startsWith('#!/bin/sh'));
-        }
+        assert.notEqual(fs.statSync(target).mode & 0o111, 0, 'the launcher must be executable after setup');
+        assert.ok(fs.readFileSync(target, 'utf8').startsWith('#!/bin/sh'));
+        assert.equal(fs.existsSync(legacyAgentLauncher()), false, 'a retired CLI launcher must be swept by setup');
       } finally {
         restore();
       }
@@ -472,11 +429,12 @@ d?.('ocr cursor passthrough', () => {
       const ide = await runVerb('cursor');
       assert.equal(ide.ok, false);
       assert.match(ide.message ?? '', /ocr setup cursor-proxy/);
-
-      const agent = await runVerb('cursor-agent');
-      assert.equal(agent.ok, false);
-      assert.match(agent.message ?? '', /cursor-agent CLI installed/);
     });
+  });
+
+  it('publishes no cursor-agent verb — the CLI is relay-only', async () => {
+    const hit = adapter().launchVerbs().find((v) => v.verb === 'cursor-agent');
+    assert.equal(hit, undefined);
   });
 
   it('forwards the launcher exit code', async () => {

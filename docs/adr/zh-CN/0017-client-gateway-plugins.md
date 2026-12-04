@@ -2,7 +2,7 @@
 
 ## 状态
 
-已实现 — 2026-11-05。修订 2026-11-10：参考实现的厂商细节（协议语料与 RPC 集、抓取数字、operator 设置、测试开关）改由各插件自己的仓库记录 —— 本记录只陈述宿主契约，§4 降为指针加进程内 key seam。修订 2026-12-02：厂商中立清扫 —— 正文移除具体客户端与包名，示例改为通用表述。
+已实现 — 2026-11-05。修订 2026-11-10：参考实现的厂商细节（协议语料与 RPC 集、抓取数字、operator 设置、测试开关）改由各插件自己的仓库记录 —— 本记录只陈述宿主契约，§4 降为指针加进程内 key seam。修订 2026-12-02：厂商中立清扫 —— 正文移除具体客户端与包名，示例改为通用表述。修订 2026-12-04：host SDK 增加不抽选的 `resolveModel` 寻址读取，使模型家族元数据可在首次补全之前陈述，且不推进轮询游标。再修订 2026-12-04：`resolveModel` 的答案给出 `rawModelId`（调用方传入的原 id）、`factModelId`（展开后的实际物理模型）与 `factModelName`（按 `factModelId` 从 provider def 反查的目录展示名），使注册 id 为不透明部署别名的模型仍可被识别。
 
 ## 背景
 
@@ -21,7 +21,7 @@ client-gateway 插件声明接管入站 ingress proxy 上的整台 SNI 主机，
 
 - `hosts: readonly string[]` —— 接管的主机。声明只携带一条传输事实：这些主机的出站腿（ADR-0018 修订 5）——它指定的是某条**腿**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然决定 `ingress`。
 - `match(info)` / `handle(req, res)` —— 每请求准入与完整生命周期。网关在 h1 腿看到 node-http req/res，在 h2 腿看到 http2 兼容层（同形 API）。
-- `ClientGatewayHost` SDK（自包含，与 model-service host SDK 同规则 —— 打包插件永不按路径 import backend 模块）：`chat(body, sink, signal)` 让一次规范 OpenAI 形态的补全走与 `/v1/chat/completions` 完全相同的 `dispatchSurface` 管线（模型解析、tier、熔断、捕获全部生效）；`catalog()` 暴露路由面供模型目录类应答构造；`ocrHome()` 供工件状态使用。
+- `ClientGatewayHost` SDK（自包含，与 model-service host SDK 同规则 —— 打包插件永不按路径 import backend 模块）：`chat(body, sink, signal)` 让一次规范 OpenAI 形态的补全走与 `/v1/chat/completions` 完全相同的 `dispatchSurface` 管线（模型解析、tier、熔断、捕获全部生效）；`catalog()` 暴露路由面供模型目录类应答构造；`ocrHome()` 供工件状态使用。`resolveModel(modelId)` 用与 `chat` **完全相同**的寻址阶梯描述一个 id 指向什么 —— 只读取注册表，不抽选、不推进 tier/combo 轮询游标。显式引用（registered id / variant 兄弟 id / 裸上游名）指向**一个**物理模型；虚拟引用（tier 别名 / combo / auto）逐请求解析成员，因此不携带家族声明。需要在首次补全**之前**陈述模型家族元数据的网关从这里读取；没有物理模型就是真实答案，绝不猜。每个答案都回显 `rawModelId`；显式引用还会给出 `factModelId` 与 `factModelName` —— 后者是按 `factModelId` 从 provider def 反查的目录展示名（`models.dev` `name`），也是注册 id 为不透明部署别名时、provider 之前的家族信号。目录未声明的名字保持缺省，绝不猜。
 
   **`catalog()` 携带能力，而不只是 id。** id 只回答"有哪些模型"；而厂商客户端还会从同一个应答里取它的**上下文预算**和**思考级别控件**，所以纯 id 的 catalog 逼得每个网关自己编造这两项 —— 编造的 200K 窗口让客户端过早压缩一个 1M 上下文的模型，编造的"支持思考"标志又没有级别表，运营者根本无从选择。宿主因此把路由面本就掌握的事实投影成一张以网关可见 id 为键的 `capabilities` 表：`contextWindow` / `maxOutputTokens`（catalog 的真实 `limit`）、`vision`（声明的图像输入）、`supportedEfforts`（该注册项**自己**解析出的级别阶梯，已按 ADR-0035 剔除 `none`）。投影与读平面其余部分一样分层（ADR-0009 立场）：具体 id 报告它的注册项实际会服务什么；虚拟 id（`auto` / tier 别名 / combo）对**限额**报告成员集包络（最小上下文、视觉能力取交集），对**思考级别**报告宽松全阶梯，因为网关逐请求钳制并通过 `X-OCR-Thinking-*` 报告实际服务的级别 —— 这正是 `/v1/models` 早已对虚拟引用发布的声明。事实未知的 id **缺席**这张表，绝不填默认值；渲染客户端 picker 的网关回落到自己的历史常量，而**从未声明过的事实**（视觉）一律不予声称，而不是猜测。该接缝保持同步（它在请求路径上）：注册表漂移时后台刷新投影，开机后的第一次调用只答 id —— 即修订前的契约。
 

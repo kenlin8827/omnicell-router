@@ -110,10 +110,10 @@ export interface ClientHookStatus {
    */
   catalogIds?: string[];
 
-  /** Additional files this adapter owns beyond `configPath` — Cursor publishes
-   *  a second launcher for the `cursor-agent` CLI. `exists` is probed at status
-   *  time so the console can list every artifact without a second round-trip.
-   *  Absent for single-artifact adapters. */
+  /** Additional files this adapter owns beyond `configPath` (e.g. a second
+   *  launcher for another binary the client ships). `exists` is probed at
+   *  status time so the console can list every artifact without a second
+   *  round-trip. Absent for single-artifact adapters. */
   artifacts?: ClientArtifact[];
 
   /** Family adapters only: the product instances this machine actually has,

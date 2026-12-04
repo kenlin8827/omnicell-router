@@ -2,10 +2,11 @@ import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { dispatchSurface } from './dispatch.js';
 import { chatSurface } from './chat.js';
 import type { ModelAccessGate, TransportContext } from './types.js';
-import type { GatewayCatalog, GatewayChatSink } from '../plugins/types.js';
+import type { GatewayCatalog, GatewayChatSink, GatewayModelResolution } from '../plugins/types.js';
+import { resolveModel } from '../providers/model-resolution.js';
 import { GatewayCatalogProjection } from './gateway-catalog.js';
 import { loadConfig } from '../config/index.js';
-import type { ApiKeyConfig } from '../config/types.js';
+import type { ApiKeyConfig, ModelRegistration } from '../config/types.js';
 import { checkModelAccess, getModelAccessPolicy } from '../auth/model-access.js';
 import { isApiKeyUsable } from '../auth/api-keys.js';
 import { apiKeySubject, getRateLimiter } from '../ratelimit/rate-limiter.js';
@@ -51,6 +52,24 @@ export interface GatewayChatServices {
   ): Promise<void>;
   /** Current routing surface (+ capability map) for AvailableModels-style fabrication. */
   catalog(): GatewayCatalog;
+  /** Draw-free description of what an id addresses (see resolveModel). */
+  resolveModel?(modelId: string): GatewayModelResolution;
+}
+
+function explicitResolution(
+  kind: 'registered' | 'variant' | 'legacy',
+  model: ModelRegistration,
+  rawModelId: string,
+  factModelName?: string
+): GatewayModelResolution {
+  return {
+    kind,
+    rawModelId,
+    factModelId: model.id,
+    provider: model.provider,
+    ...(model.wire ? { wire: model.wire } : {}),
+    ...(factModelName ? { factModelName } : {}),
+  };
 }
 
 let services: GatewayChatServices | undefined;
@@ -95,6 +114,50 @@ export function buildGatewayChatServices(
   );
   return {
     catalog: () => catalog.get(),
+    // Registry ladder plus the catalog name snapshot — no session, no
+    // selection, no cursor advance. This is the same ladder the chat dispatch
+    // will walk, so an explicit ref's physical model (and therefore its prompt
+    // family) is known up front; the display name is the last family signal
+    // when the id and upstream name are both opaque.
+    resolveModel: (modelId) => {
+      const resolved = resolveModel(modelId, orchestrator.getRegistry());
+      switch (resolved.kind) {
+        case 'registered':
+          return explicitResolution(
+            'registered',
+            resolved.model,
+            modelId,
+            catalog.nameOf(resolved.model.id)
+          );
+        case 'legacy':
+          return explicitResolution(
+            'legacy',
+            resolved.model,
+            modelId,
+            catalog.nameOf(resolved.model.id)
+          );
+        case 'variant':
+          return {
+            ...explicitResolution(
+              'variant',
+              resolved.model,
+              modelId,
+              catalog.nameOf(resolved.model.id)
+            ),
+            variantId: resolved.variantId,
+          };
+        case 'tier':
+          return { kind: 'tier', rawModelId: modelId };
+        case 'combo':
+          return { kind: 'combo', rawModelId: modelId };
+        case 'auto':
+          return { kind: 'auto', rawModelId: modelId };
+        case 'unresolved':
+          return { kind: 'unresolved', rawModelId: modelId };
+        case 'error':
+          return { kind: 'unknown', rawModelId: modelId, error: resolved.message };
+      }
+    },
     run: async (body, sink, signal, opts) => {
       const boundKeyId = opts?.keyId?.trim() ?? '';
       const key = resolveGatewayKey(boundKeyId, resolveKey);

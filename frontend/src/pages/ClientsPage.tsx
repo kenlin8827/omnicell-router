@@ -313,8 +313,8 @@ export const ClientsPage: React.FC = () => {
   /** Manual-tab connectivity probe: optional API key draft + last result. */
   const [manualKey, setManualKey] = useState('');
   const [manualTest, setManualTest] = useState<{ state: 'running' | 'ok' | 'fail'; detail?: string } | null>(null);
-  /** Hook-tab filter: case-insensitive substring over display name, adapter
-   *  name and config path — the client roster keeps growing. */
+  /** Roster filter (config + proxy tabs): case-insensitive substring over
+   *  display name, adapter name and config path — both rosters keep growing. */
   const [filter, setFilter] = useState('');
   /** Live gateway port for the manual-endpoint guide (status poll; the
    *  snippet helper owns the origin/daemon fallbacks and the viewer host). */
@@ -1793,6 +1793,7 @@ export const ClientsPage: React.FC = () => {
                                           <Combobox
                                             value={row.clientId}
                                             disabled={busy}
+                                            allowCustom
                                             onChange={(v) => patchRow(index, { clientId: v ?? '' })}
                                             // The row's own value stays listed: an id
                                             // the client has not reported (yet) must
@@ -1865,15 +1866,32 @@ export const ClientsPage: React.FC = () => {
                                         {t('clients.mappingAdd')}
                                       </button>
                                       <span style={{ width: 12 }} />
-                                      <input
-                                        className="input"
-                                        style={{ width: 150, fontFamily: FONT_MONO }}
-                                        value={batch.pattern}
-                                        disabled={busy || catalogIds.length === 0}
-                                        onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
-                                        placeholder={t('clients.mappingPatternPlaceholder')}
-                                        title={t('clients.mappingPatternHint')}
-                                      />
+                                      {catalogIds.length > 0 ? (
+                                        // Same control as a row's client-id cell:
+                                        // the catalog ids are suggestions, and a
+                                        // wildcard pattern is typed straight in.
+                                        <Combobox
+                                          style={{ width: 150, fontFamily: FONT_MONO }}
+                                          value={batch.pattern}
+                                          disabled={busy}
+                                          allowCustom
+                                          onChange={(v) => setBatch({ ...batch, pattern: v ?? '' })}
+                                          options={catalogIds.map((id) => ({ value: id, label: id }))}
+                                          placeholder={t('clients.mappingPatternPlaceholder')}
+                                          panelMinWidth={240}
+                                        />
+                                      ) : (
+                                        <input
+                                          className="input"
+                                          style={{ width: 150, fontFamily: FONT_MONO }}
+                                          value={batch.pattern}
+                                          disabled={busy}
+                                          onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
+                                          placeholder={t('clients.mappingPatternPlaceholder')}
+                                          title={t('clients.mappingPatternHint')}
+                                        />
+                                      )}
+                                      <InfoTip text={t('clients.mappingPatternHint')} />
                                       {catalogIds.length > 0 ? (
                                         <Combobox
                                           style={{ width: 220 }}
@@ -2253,8 +2271,9 @@ export const ClientsPage: React.FC = () => {
         )}
 
 
-        {/* Hook-tab roster filter: name / adapter id / config path substring. */}
-        {activeTab === 'hook' && (
+        {/* Roster filter (config + proxy tabs): name / adapter id / config
+            path substring. The manual tab has no roster, so it shows none. */}
+        {activeTab !== 'manual' && (
           <div style={{ position: 'relative', marginBottom: '12px' }}>
             <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
@@ -2283,11 +2302,13 @@ export const ClientsPage: React.FC = () => {
               {t('common.loading')}
             </div>
           )}
-          {clients.filter(c => activeTab === 'proxy'
-            ? c.hookKind !== 'config'
-            : activeTab === 'hook'
-              && c.hookKind === 'config'
-              && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())))).map(c => {
+          {clients.filter(c => {
+            const inRoster = activeTab === 'proxy'
+              ? c.hookKind !== 'config'
+              : activeTab === 'hook' && c.hookKind === 'config';
+            return inRoster
+              && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())));
+          }).map(c => {
             const open = expanded === c.name;
             // Folding the card away also dismisses its validation flag: the red
             // box belongs to the expanded form, not to the collapsed row.

@@ -206,6 +206,12 @@ export function sourceBuildReady(): boolean {
  * root is: `<parent>/plugins/<id>/` beside `<parent>/backend` (THIS gateway's
  * backend) and `<parent>/node_modules` (THIS gateway's dependency tree).
  *
+ * The host may carry no TypeScript: a prebuilt distribution and the desktop
+ * installer both ship `backend/dist` with no `src` (the sidecar is a compiled
+ * binary). There `gatewayBackendDir()` is named by `OCR_BACKEND_DIR` and the
+ * workspace's `backend/src` links to the COMPILED tree, so the plugin's
+ * `../../backend/src/…` specifier still resolves.
+ *
  * PRIVATE REPOSITORIES. Everything the card read with rides the build too: the
  * source's token authenticates the clone (`x-access-token`, delivered through
  * the child's environment, never argv), and `egress: 'proxy'` sends the clone
@@ -367,7 +373,13 @@ export async function buildPackageFromSource(
     // is moved whole, so the tree keeps its own relative layout.
     const pluginDir = path.join(workspace, 'plugins', manifest.id);
     fs.renameSync(repoPluginDir, pluginDir);
-    linkWorkspaceRoot(workdir, opts.backendDir);
+    try {
+      linkWorkspaceRoot(workdir, opts.backendDir);
+    } catch (err) {
+      // A host that cannot expose its backend is a fact about THIS deployment,
+      // not about the repository: answer it as a reason instead of throwing.
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
 
     // Dependencies are the plugin's OWN (`bun install` beside its manifest). The
     // packager inlines them into the bundle, so this step is what makes the
@@ -409,19 +421,51 @@ export async function buildPackageFromSource(
   }
 }
 
-/** This gateway's `backend/` directory, as the source build must expose it at
- *  the workspace root (module location is `<root>/backend/{src|dist}/plugins/`). */
+/** Whether a directory carries the backend tree a source build can expose:
+ *  the sources of a checkout, or the compiled output a prebuilt/packaged host
+ *  carries instead. */
+function carriesBackend(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, 'src', 'plugins')) || fs.existsSync(path.join(dir, 'dist', 'plugins'))
+  );
+}
+
+/**
+ * This gateway's `backend/` directory, as the source build must expose it at
+ * the workspace root (module location is `<root>/backend/{src|dist}/plugins/`).
+ *
+ * `import.meta.url` is only meaningful in a source-launched host. A compiled
+ * Bun binary reports `file:///…/~BUN/root/…`, which exists nowhere on disk, and
+ * the desktop sidecar additionally has no checkout beside it — so the shells
+ * that carry their backend name it as `OCR_BACKEND_DIR`, and the executable /
+ * cwd fallbacks cover a portable unpacks-next-to-the-binary layout. A
+ * candidate wins only when it actually carries a backend tree, so a moved or
+ * half-installed override is skipped instead of trusted.
+ */
 export function gatewayBackendDir(): string {
   const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-  return path.resolve(here, '../..');
+  const moduleRelative = path.resolve(here, '../..');
+  const candidates = [
+    process.env.OCR_BACKEND_DIR?.trim(),
+    moduleRelative,
+    path.join(path.dirname(process.execPath), 'backend'),
+    path.join(process.cwd(), 'backend'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && carriesBackend(candidate)) return path.resolve(candidate);
+  }
+  return moduleRelative;
 }
 
 /**
  * Give the workspace the checkout's shape at its root, so what resolves in a
  * real checkout resolves in a market build too:
  *
- *  - `backend/` — a plugin's `../../backend/src/…` specifier (the ADR-0035
- *    mapper, and every core helper the reference packages import);
+ *  - `backend/src` (and `backend/dist`) — a plugin's `../../backend/src/…`
+ *    specifier (the ADR-0035 mapper, and every core helper the reference
+ *    packages import). The host may carry no sources, so `src` links to the
+ *    COMPILED tree when that is all there is; the compiled output stays
+ *    reachable at `backend/dist` either way;
  *  - `node_modules/` — the GATEWAY's dependencies. A source tree carries no
  *    `package.json` of its own in the reference repositories, and one of them
  *    imports `protobufjs`, which is the gateway's dependency, not the plugin's:
@@ -430,18 +474,33 @@ export function gatewayBackendDir(): string {
  *    `Could not resolve: "protobufjs"`, which reads as a missing dependency the
  *    plugin author cannot fix.
  *
- * Both are junctions/links (one hop, no copying of this gateway's sources); a
+ * All are junctions/links (one hop, no copying of this gateway's sources); a
  * platform that cannot make one gets a REFUSAL that says why, never a
  * half-linked tree that fails later inside the bundler with an unrelated
  * message. A gateway installed without `node_modules` (a self-contained build)
  * simply has none to expose, and the plugin's own `bun install` covers it.
  */
 function linkWorkspaceRoot(workdir: string, backendDir: string): void {
+  // Junction targets must be absolute on Windows.
+  const backendRoot = path.resolve(backendDir);
   const ws = path.join(workdir, 'ws');
+  const source = path.join(backendRoot, 'src');
+  const compiled = path.join(backendRoot, 'dist');
+  const srcTarget = fs.existsSync(path.join(source, 'plugins')) ? source : compiled;
+  if (!fs.existsSync(path.join(srcTarget, 'plugins'))) {
+    throw new Error(
+      `this host carries no gateway backend at ${backendRoot}: neither src/plugins nor dist/plugins exists, so a plugin's \`../../backend/src/…\` import cannot resolve`
+    );
+  }
+  const backendLink = path.join(ws, 'backend');
+  fs.mkdirSync(backendLink, { recursive: true });
   const links: Array<{ from: string; to: string; required: boolean }> = [
-    { from: backendDir, to: path.join(ws, 'backend'), required: true },
     // `<backend>/../node_modules` is the checkout root's dependency tree.
-    { from: path.join(backendDir, '..', 'node_modules'), to: path.join(ws, 'node_modules'), required: false },
+    { from: path.join(backendRoot, '..', 'node_modules'), to: path.join(ws, 'node_modules'), required: false },
+    { from: srcTarget, to: path.join(backendLink, 'src'), required: true },
+    ...(fs.existsSync(compiled)
+      ? [{ from: compiled, to: path.join(backendLink, 'dist'), required: true }]
+      : []),
   ];
   for (const link of links) {
     if (!link.required && !fs.existsSync(link.from)) continue;

@@ -32,6 +32,9 @@ import { STAR_REMINDER_CHANGED_EVENT, isStarNudgeDone } from '../lib/starReminde
 
 /** Latest release the operator dismissed; a NEWER release prompts again. */
 const UPDATE_DISMISSED_KEY = 'ocr_update_dismissed_version';
+/** How often an open console re-reads the gateway's cached update snapshot.
+ *  The gateway's own 6 h success TTL keeps the GitHub call rate unchanged. */
+const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 interface NavItemDef {
   to: string;
@@ -303,29 +306,50 @@ export const Layout: React.FC = () => {
     return () => clearInterval(interval);
   }, [refreshStatus]);
 
-  /** One background read per console load; while the gateway's GitHub call is
-   *  still in flight the answer is `checking: true` and a few short polls
+  /** The console re-reads the gateway's cached update snapshot on a cadence
+   *  (a long-lived window must learn about a release without a reload), and
+   *  once more when the window regains focus. While the gateway's GitHub call
+   *  is still in flight the answer is `checking: true` and a few short polls
    *  collect the settled snapshot. Failures are silent — a gateway with no
    *  egress must not grow an error strip for a display-only check. */
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
     let attempts = 0;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      attempts += 1;
       try {
         const info = await api.getUpdateCheck();
         if (cancelled) return;
         setUpdateInfo(info);
-        attempts += 1;
         if (info.checking && attempts < 5) timer = window.setTimeout(poll, 4000);
       } catch {
         // Display-only: older gateways and offline starts simply show nothing.
+      } finally {
+        inFlight = false;
       }
     };
-    void poll();
+    const tick = () => {
+      attempts = 0;
+      window.clearTimeout(timer);
+      void poll();
+    };
+    tick();
+    const interval = window.setInterval(tick, UPDATE_CHECK_INTERVAL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
     };
   }, []);
 
