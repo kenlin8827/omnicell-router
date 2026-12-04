@@ -15,7 +15,7 @@ import { humanizeKey } from './format';
 describe('humanizeKey', () => {
   it('spaces camelCase and capitalizes the head', () => {
     expect(humanizeKey('previewBytes')).toBe('Preview bytes');
-    expect(humanizeKey('interceptLegacy')).toBe('Intercept legacy');
+    expect(humanizeKey('interceptDesktop')).toBe('Intercept desktop');
   });
 
   it('spaces snake_case and kebab-case', () => {
