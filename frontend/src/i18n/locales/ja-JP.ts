@@ -4027,6 +4027,7 @@ export const jaJP: TranslationDict = {
     installedSearchPlaceholder: 'モデルを検索（ファイル名 / リポジトリ / 量子化）…',
     installedSearchEmpty: '一致するモデルはありません',
     diskUsage: 'ディスク使用量',
+    partialBytes: '未完了のダウンロード {size} を含む（1週間後に自動解放）',
     importAction: 'ローカルモデルを取り込む',
     importPlaceholder: '.gguf ファイルまたはフォルダの絶対パス…',
     importDone: '{n} 件のモデルを取り込みました',

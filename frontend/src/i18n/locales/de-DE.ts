@@ -4030,6 +4030,7 @@ export const deDE: TranslationDict = {
     installedSearchPlaceholder: 'Modelle suchen (Dateiname / Repo / Quant)…',
     installedSearchEmpty: 'Keine passenden Modelle',
     diskUsage: 'Festplatte belegt',
+    partialBytes: '{size} unvollständiger Downloads — nach einer Woche automatisch freigegeben',
     importAction: 'Lokales Modell importieren',
     importPlaceholder: 'Absoluter Pfad zu einer .gguf-Datei oder einem Ordner…',
     importDone: '{n} Modelldatei(en) importiert',

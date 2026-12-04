@@ -4027,6 +4027,7 @@ export const esES: TranslationDict = {
     installedSearchPlaceholder: 'Buscar modelos (archivo / repo / cuantización)…',
     installedSearchEmpty: 'Sin modelos coincidentes',
     diskUsage: 'Disco usado',
+    partialBytes: '{size} de descargas sin terminar — se liberan automáticamente tras una semana',
     importAction: 'Importar modelo local',
     importPlaceholder: 'Ruta absoluta a un archivo .gguf o carpeta…',
     importDone: 'Se importaron {n} archivo(s) de modelo',

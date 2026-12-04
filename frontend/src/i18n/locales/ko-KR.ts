@@ -4027,6 +4027,7 @@ export const koKR: TranslationDict = {
     installedSearchPlaceholder: '모델 검색 (파일명 / 저장소 / 양자화)…',
     installedSearchEmpty: '일치하는 모델이 없습니다',
     diskUsage: '디스크 사용량',
+    partialBytes: '미완료 다운로드 {size} 포함 (1주일 후 자동 정리)',
     importAction: '로컬 모델 가져오기',
     importPlaceholder: '.gguf 파일 또는 폴더의 절대 경로…',
     importDone: '모델 {n}개를 가져왔습니다',

@@ -47,6 +47,11 @@ import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
 import { localModelId } from '../local/local-provider.js';
 import { requestPoolRefresh } from '../providers/pool-refresh.js';
 import { installEngine, pruneSupersededInstall, uninstallEngine, type InstallEvent } from '../local/install.js';
+import {
+  engineDownloadPartBytes,
+  modelPartBytes,
+  startAbandonedPartSweep,
+} from '../local/part-sweep.js';
 import { autoCtx, nglForPlan, planPlacement, CTX_LADDER, KV_ELEM_Q8_0 } from '../local/plan.js';
 import {
   benchmarkLocalRun,
@@ -175,6 +180,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       status: 'ok' as const,
       platform: process.platform,
       arch: process.arch,
+      // Abandoned archives staged under `engines/downloads`, before the
+      // retention sweep reclaims them (ADR-0022).
+      partialBytes: engineDownloadPartBytes(),
       engines: ENGINES.map((engine) => ({
         id: engine.id,
         name: engine.name,
@@ -582,8 +590,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // Installed model list + disk usage in one read (the management card).
+  // `diskUsageBytes` counts the whole tree (staged `.part` files included);
+  // `partialBytes` is the share an interrupted download staged and the
+  // retention sweep will reclaim.
   app.get('/api/admin/local-models/models', async () => {
-    return { status: 'ok' as const, models: listInstalledModels(), diskUsageBytes: modelsDiskUsage() };
+    return {
+      status: 'ok' as const,
+      models: listInstalledModels(),
+      diskUsageBytes: modelsDiskUsage(),
+      partialBytes: modelPartBytes(),
+    };
   });
 
   // Streaming model download. One NDJSON leg per file (`model:<repo>/<file>`)
@@ -1078,6 +1094,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // Adopt survivors of a previous gateway lifetime (fire-and-forget at route
   // registration = server boot).
   void restoreLocalRuns();
+  // A part is only kept for the next RETRY; one whose model is never fetched
+  // again has no registry row to delete (ADR-0022), so boot + an hourly pass
+  // reclaim it.
+  startAbandonedPartSweep();
 
   // The placement-plan panel (`localModels.runPlanTitle`): what a launch of this
   // model on this engine target would place where (and the ctx/ngl the runner

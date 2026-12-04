@@ -391,6 +391,12 @@ export const InstalledModelsPage: React.FC = () => {
                 {t('localModels.diskUsage')}: {fmtSize(installed.diskUsageBytes)}
               </span>
             )}
+            {installed && installed.partialBytes > 0 && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                <HardDrive size={12} />
+                {t('localModels.partialBytes', { size: fmtSize(installed.partialBytes) })}
+              </span>
+            )}
             <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={detectingDrafts} onClick={() => void detectDrafts()}>
               {detectingDrafts && <Loader2 size={12} style={SPIN} />}
               <span>{t('localModels.runSpecDetect')}</span>

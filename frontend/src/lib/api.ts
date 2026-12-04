@@ -3239,6 +3239,9 @@ export interface LocalEnginesResponse {
   status: 'ok';
   platform: string;
   arch: string;
+  /** Staged engine archives under `engines/downloads` (an interrupted install);
+   *  the retention sweep reclaims them after a week (ADR-0022). */
+  partialBytes: number;
   engines: LocalEngineCatalogRow[];
 }
 
@@ -3467,6 +3470,9 @@ export interface LocalModelsListResponse {
   status: 'ok';
   models: LocalInstalledModel[];
   diskUsageBytes: number;
+  /** Share of `diskUsageBytes` an interrupted download staged (`.part`); the
+   *  gateway's retention sweep reclaims it after a week (ADR-0022). */
+  partialBytes: number;
 }
 
 export interface LocalModelDownloadResult {

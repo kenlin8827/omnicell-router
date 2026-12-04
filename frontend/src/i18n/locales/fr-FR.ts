@@ -4049,6 +4049,7 @@ export const frFR: TranslationDict = {
     installedSearchPlaceholder: "Rechercher des modèles (fichier / dépôt / quantification)…",
     installedSearchEmpty: "Aucun modèle correspondant",
     diskUsage: 'Disque utilisé',
+    partialBytes: 'dont {size} de téléchargements inachevés — récupérés automatiquement après une semaine',
     importAction: 'Importer un modele local',
     importPlaceholder: "Chemin absolu d'un fichier .gguf ou d'un dossier…",
     importDone: '{n} fichier(s) de modele importes',

@@ -4391,6 +4391,9 @@ hiddenBadge: string;
     installedSearchPlaceholder: string;
     installedSearchEmpty: string;
     diskUsage: string;
+    /** The share of `diskUsage` an interrupted download staged ({size} interpolated);
+     *  the retention sweep reclaims it after a week. */
+    partialBytes: string;
     /** Import on-disk .gguf files (register in place, never copied). */
     importAction: string;
     importPlaceholder: string;

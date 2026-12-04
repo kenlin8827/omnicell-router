@@ -4029,6 +4029,7 @@ export const ptBR: TranslationDict = {
     installedSearchPlaceholder: 'Buscar modelos (arquivo / repositório / quantização)…',
     installedSearchEmpty: 'Nenhum modelo correspondente',
     diskUsage: 'Disco usado',
+    partialBytes: '{size} de downloads inacabados — liberados automaticamente após uma semana',
     importAction: 'Importar modelo local',
     importPlaceholder: 'Caminho absoluto para um arquivo .gguf ou pasta…',
     importDone: '{n} arquivo(s) de modelo importado(s)',

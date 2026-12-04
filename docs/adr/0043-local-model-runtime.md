@@ -225,6 +225,10 @@ delete), and a transcript that aged out reads as empty rather than as a lie.
 Build jobs carry the same discipline inside their own registry: finished jobs
 beyond `FINISHED_JOBS_KEPT` lose both the job entry and its ring when the next
 job finishes, instead of being hidden by a list filter that never freed them.
+Download staging gets the same treatment from the asset layer: an interrupted
+transfer's `.part` is kept for the next click, so `part-sweep.ts` reclaims the
+ones nothing will retry (boot + hourly, 7-day window; the contract lives in
+ADR-0022).
 
 ### 6. llama.cpp is the only *unconditional* run target; Strata needs a profile
 

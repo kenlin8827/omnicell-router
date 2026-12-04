@@ -182,5 +182,7 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 > 取消是**结果**，不是失败，而且只属于一条腿。每个 `abort()` 都带原因：路由以 `client disconnected` abort，页面说出自己的原因（`<leg> download cancelled by the operator`、`page closed during the <leg> download`）；每条腿在模块级注册表里各占一个条目（`lib/transferStore`），所以点 Geo 同步再也打不断正在跑的核心安装。不带原因的 `abort()` 正是那句引擎原文 "signal is aborted without reason" 被包成笼统"操作失败"的来源。两条 abort 路径都回 `download-aborted`，控制台按"传输已中断、下次点击接着传"渲染；路由的 catch 把 `signal.aborted` 映射到同一个 code 而不是 `install-failed`；流 promise 以 abort 拒绝时什么都不弹。
 >
 > 新代码沿用既有结果形状：`download-incomplete`、`download-aborted`、`checksum-failed`（两腿同一个码——字节栽在同一条检验上），安装结果另加 `resumedFrom` / `verified`。
+>
+> **保留的前提是「还有下一次重试」，所以分段不能活得比这个理由更久。** `PART_TTL_MS` 只决定一段已存前缀还能不能拼进新的尝试；而一个再也不会被下载的资源留下的分段，从前没有任何东西回收，它也**没有 registry 行可以删**。于是中断的传输会永远躺在 `models/<owner>/<repo>/` 或 `engines/downloads/` 里。`backend/src/local/part-sweep.ts` 补上这一半：`sweepAbandonedParts` 在启动时与每小时各走一遍两个暂存根，把 mtime 超过 `ABANDONED_PART_AGE_MS`（7 天）的 `.part` 连同 sidecar 经 `cleanupAssetPart` 回收。判据是**时间而不是锁**：`withAssetLock` 的键各调用方不同，锁探测对其中至少一个是错的；而超过窗口的分段不可能是进行中的传输，写流每写一块都会更新 mtime。窗口刻意**长于**续传 TTL：回收一段重试本来还能用的前缀就是一次无声的几十 GB 重下，所以清扫只删续传路径本来就已经拒绝的分段。暂存字节数以 `partialBytes` 出现在 models 与 engines 的读接口上，模型卡片渲染在「占用磁盘」旁边。
 
 `.download` 作为**传输暂存名**退役：再没有东西往它里面下载，地理腿直接把校验过的 `.part` 改名就位，数据库因此不再回读进内存。它在另一处换了含义继续存在——安装路径把**解开后**的可执行文件写到那里再做最后一次改名，因为那些字节与 `.part` 里装的压缩包本就不是同一样东西。地理腿旧文里「各自先写临时文件再改名覆盖」的说法由这句替换：`refresh: true` 依然不会拿可用的数据库换一个坏的。

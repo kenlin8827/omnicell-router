@@ -4008,6 +4008,7 @@ export const zhCN: TranslationDict = {
     installedSearchPlaceholder: '搜索模型（文件名 / 仓库 / 量化）…',
     installedSearchEmpty: '没有匹配的模型',
     diskUsage: '占用磁盘',
+    partialBytes: '含未完成下载 {size}（一周后自动回收）',
     importAction: '导入本地模型',
     importPlaceholder: '输入 .gguf 文件或文件夹的绝对路径…',
     importDone: '已导入 {n} 个模型文件',

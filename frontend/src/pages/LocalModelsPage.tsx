@@ -38,7 +38,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
-import { formatTimestamp } from '../lib/format';
+import { fmtGiB, formatTimestamp } from '../lib/format';
 import { isNewerVersion } from '../lib/version';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -912,8 +912,18 @@ export const LocalModelsPage: React.FC = () => {
       <div className="pane-section-scroll">
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', maxWidth: 560, lineHeight: 'var(--leading-normal)' }}>
-            {t('localModels.description')}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxWidth: 560 }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('localModels.description')}
+            </div>
+            {/* Staged engine archives die with the sweep once they are a week
+                old (ADR-0022) — shown so the operator does not read them as an
+                install in progress. */}
+            {catalog.partialBytes > 0 && (
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {t('localModels.partialBytes', { size: fmtGiB(catalog.partialBytes) })}
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button className="btn btn-sm" onClick={() => void refresh()} disabled={busyLeg !== null}>

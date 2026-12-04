@@ -4057,6 +4057,7 @@ export const enUS: TranslationDict = {
     installedSearchPlaceholder: 'Search models (filename / repo / quant)…',
     installedSearchEmpty: 'No matching models',
     diskUsage: 'Disk used',
+    partialBytes: '{size} of unfinished downloads — reclaimed automatically after a week',
     importAction: 'Import local model',
     importPlaceholder: 'Absolute path to a .gguf file or folder…',
     importDone: 'Imported {n} model file(s)',
