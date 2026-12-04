@@ -130,3 +130,20 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 - **`overrides.json` version 2** 与 **`ocr.json` version 6**（烧版本重建）同一干净规则。
 - **边界上的遗留名。** models.dev 仍发 `npm`；ingest 译成 `protocols`。opencode 客户端仍说 `package`；物化把 OCR `protocols` 映到 SDK `package`（导出），导入反向。插件 zip 的 manifest 仍可带 `protocol` 或 `npm`；加载边界归一成内存 `protocols`，预设同步只写干净 defs。这些外部拼写绝不写回 OCR 真源。
 - **保真拨号。** 请求时从模型已解析的 `protocols` 选一条线：入站面 id 若在集合中则拨它；否则按声明顺序找第一条 `assertCanonicalRequestSupported` 放行的；再否则 `protocols[0]`（现有门禁诚实性）。`DispatchingProvider` 为集合中每个 id 注册执行器。见 ADR-0033 修订案。
+
+## 修订案 —— 客户端兼容兜底会被导入读回（2026-12-04）
+
+收窄 2026-11-23 那条「任何**可路由** wire 上的 def 永不被触碰」。
+
+插件 wire 的 provider 在客户端副本里必然写成 `openai-compatible`（见上文「客户端无法加载的协议做替换」：opencode 客户端没有 `qoder` / `workbuddy` 的 SDK 包，`def-materialize.ts#clientPackageFallbackFor` 于是渲染 `CLIENT_COMPATIBLE_PACKAGE`）。一次性启动导入在绑定凭据库时运行——**早于**任何插件加载，因此无法查询预设——把这份客户端副本当真相读回，把 `protocols: ["openai-chat"]` 写进 `providers.json`。这个 def **可路由**（核心 wire），所以 `presetWireIsBroken` 从不触发；它又带 name/models/settings，预设注册把它当运维所有而保留：provider 就此钉在一条没有执行器的 wire 上，网页登录回答 `provider '…' is not on a plugin wire with a web-login capability`——这次是**导入写出的** def，而不是 2026-11-23 修订案覆盖的裸 stub。凡是从客户端文件种子出来的安装（已用过 opencode 的机器上全新安装、从 `providers.json` 之前的版本升级、环境书册导入还原）都会中招。
+
+因此预设注册增加第二个修复触发条件，作用域刻意收得很窄，绝不会碰到运维自己的路由选择。满足以下全部条件时才重写路由槽（仍是只改路由槽、仍记录注册快照）：
+
+- 预设的 wire 是**插件 wire**（核心 wire 的预设不存在「被降级」）；
+- def 当前解析出的 wire 恰好是 `CLIENT_COMPATIBLE_PACKAGE`——物化器的兜底值，而不是任意核心 wire；
+- def 的 baseURL（`settings.baseURL` / `options.baseURL` / `baseURL`，忽略大小写与结尾斜杠）**等于**预设的 `baseUrl`；
+- 节点不是退役的 v1 形状（`npm` / `options`）——那归 defs 导入负责。
+
+兜底 wire 但 baseURL 是**其它**地址的 def 保持不动：那是运维有意把预设 id 指向兼容端点，仍属于 2026-11-23 规则的范畴。启动日志会点名原因（`client-compatible fallback read back by the importer`），修复后的节点与其它修复一样成为注册快照。
+
+全新安装、此前没有任何客户端配置的机器不会遇到这个回环：预设按作者声明的 wire 注册，之后的每次导入都是只增。

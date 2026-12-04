@@ -1919,6 +1919,49 @@ function presetWireIsBroken(raw: Record<string, unknown>): boolean {
   return defWireOf(raw) === 'unroutable';
 }
 
+/** The baseURL a RAW defs-file node dials — same slot precedence as
+ *  `defWireOf`, normalized so case and a trailing slash never split a match. */
+function defBaseUrlOf(raw: Record<string, unknown>): string {
+  const settings = raw.settings && typeof raw.settings === 'object' ? (raw.settings as Record<string, unknown>) : {};
+  const options = raw.options && typeof raw.options === 'object' ? (raw.options as Record<string, unknown>) : {};
+  return String(settings.baseURL ?? options.baseURL ?? raw.baseURL ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\/+$/, '');
+}
+
+/** A preset provider whose wire the CLIENT MATERIALIZER downgraded.
+ *
+ *  The opencode client has no SDK package for a plugin wire, so the materializer
+ *  writes the compatible fallback (`CLIENT_COMPATIBLE_PACKAGE`, see
+ *  `def-materialize.ts#clientPackageFallbackFor`) into the client copy. The
+ *  one-shot boot import then reads that client file back as truth and lands the
+ *  fallback wire in `providers.json`, where the def IS routable — so
+ *  `presetWireIsBroken` never fires — but can never reach its plugin: no
+ *  executor on the wire, and the console answers "not on a plugin wire with a
+ *  web-login capability".
+ *
+ *  Scope is deliberately the PRESET'S OWN endpoint: a fallback-wired def at any
+ *  other baseURL is an operator's routing choice and stays untouched. A retired
+ *  node shape stays with the defs import, same as `presetWireIsBroken`.
+ *
+ *  `compatibleWire` is `CLIENT_COMPATIBLE_PACKAGE`, read from the SAME dynamic
+ *  user-config import `syncPluginPresets` already makes: a test that mocks that
+ *  module without the constant simply never matches here (it is exercising the
+ *  boot pool, not presets), instead of dying on a missing named export. */
+function presetWireWasDowngraded(
+  raw: Record<string, unknown>,
+  presetWire: string,
+  presetBaseUrl: string,
+  compatibleWire: string
+): boolean {
+  if (!isPluginWire(presetWire)) return false;
+  if (raw.npm !== undefined || raw.options !== undefined) return false;
+  if (!compatibleWire || defWireOf(raw) !== compatibleWire) return false;
+  const base = defBaseUrlOf(raw);
+  return base !== '' && base === presetBaseUrl.trim().toLowerCase().replace(/\/+$/, '');
+}
+
 /** Rewrite ONLY the routing slot of a broken preset def. Every other slot the
  *  operator owns (name, baseURL/settings, headers, env, body, models) rides
  *  through untouched — the def could not have routed anywhere before, so no
@@ -1955,7 +1998,7 @@ function presetDefName(preset: PluginProviderPreset): string {
  *  just stops being claimed.
  *  Returns the provider ids registered or wire-repaired (boot/reload logging). */
 export async function syncPluginPresets(): Promise<string[]> {
-  const { upsertProviderDef, deleteProviderDef } = await import('../opencode/user-config.js');
+  const { upsertProviderDef, deleteProviderDef, CLIENT_COMPATIBLE_PACKAGE } = await import('../opencode/user-config.js');
   const { readProviderDefsFile, writeProviderDefs } = await import('../opencode/provider-defs.js');
   const created: string[] = [];
   const ledger = readRegistrations();
@@ -2006,7 +2049,8 @@ export async function syncPluginPresets(): Promise<string[]> {
         // it only joins the ledger, so uninstall leaves it alone. A BARE
         // stub (isMeaningfulDef === false) is machine residue, not operator
         // state: fall through and let the preset take the id over.
-        if (presetWireIsBroken(raw)) {
+        const downgraded = presetWireWasDowngraded(raw, presetWire, preset.baseUrl, CLIENT_COMPATIBLE_PACKAGE);
+        if (presetWireIsBroken(raw) || downgraded) {
           const repaired = repairPresetWire(raw, presetWire);
           const providers = { ...(readProviderDefsFile()?.providers ?? {}) };
           providers[preset.providerId] = repaired;
@@ -2015,7 +2059,9 @@ export async function syncPluginPresets(): Promise<string[]> {
           written[preset.providerId] = repaired;
           created.push(preset.providerId);
           console.warn(
-            `[OCR] plugins: repaired provider '${preset.providerId}' (plugin ${view.id}) — wire '${defWireOf(raw)}' -> '${presetWire}'`
+            `[OCR] plugins: repaired provider '${preset.providerId}' (plugin ${view.id}) — wire '${defWireOf(raw)}' -> '${presetWire}'${
+              downgraded ? ' (client-compatible fallback read back by the importer)' : ''
+            }`
           );
           continue;
         }

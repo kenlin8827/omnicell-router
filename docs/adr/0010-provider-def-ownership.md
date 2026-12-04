@@ -138,3 +138,20 @@ Supersedes the 2026-11-19 amendment that kept the catalog slot name `npm` while 
 - **`overrides.json` version 2** and **`ocr.json` version 6** (burn/rebuild) follow the same cleanliness rule.
 - **Boundary-only legacy names.** models.dev still publishes `npm`; ingest translates to `protocols`. The opencode client still speaks `package`; materialization maps OCR `protocols` → SDK `package` on export and the reverse on import. Plugin zip manifests may still carry `protocol` or `npm`; the load boundary normalizes to in-memory `protocols` and preset sync writes clean defs. None of those external spellings are written back into OCR truth.
 - **Prefer-native dial.** At request time the gateway picks one wire from the model's resolved `protocols`: inbound surface id if listed, else the first declaration-order entry that admits the canonical request under `assertCanonicalRequestSupported`, else `protocols[0]` (existing gate honesty). `DispatchingProvider` registers executors for every id in the set. See ADR-0033 amendment.
+
+## Amendment — the client-compatible fallback is read back by the import (2026-12-04)
+
+Narrows the 2026-11-23 rule "A def on any ROUTABLE wire is never touched".
+
+The client copy of a plugin-wire provider necessarily says `openai-compatible` (see the client-unloadable substitution above: the opencode client has no SDK package for `qoder` / `workbuddy`, so `def-materialize.ts#clientPackageFallbackFor` renders `CLIENT_COMPATIBLE_PACKAGE`). The one-shot boot import runs while the credential store binds — BEFORE any plugin is loaded, so it cannot consult a preset — and reads that copy back as truth, landing `protocols: ["openai-chat"]` in `providers.json`. That def ROUTES (core wire), so `presetWireIsBroken` never fired, and it carries name/models/settings, so preset registration kept it as operator-owned: the provider was wedged on a wire with no executor and no web login, answering `provider '…' is not on a plugin wire with a web-login capability` — now for a def the IMPORT wrote, not the bare stub the 2026-11-23 amendment covers. Installs seeded from a client file (a fresh install on a machine that already used opencode, an upgrade from a pre-`providers.json` release, an env book-set restore) all hit it.
+
+Preset registration therefore gains a second repair trigger, scoped so it can never reach an operator's own routing choice. The routing slot is rewritten (same slot-only repair, same registration snapshot) when ALL hold:
+
+- the preset's wire is a PLUGIN wire (a core-wire preset is never "downgraded");
+- the def's current wire is exactly `CLIENT_COMPATIBLE_PACKAGE` — the materializer's fallback, not any core wire;
+- the def's baseURL (`settings.baseURL` / `options.baseURL` / `baseURL`, case- and trailing-slash-normalized) EQUALS the preset's `baseUrl`;
+- the node is not a retired v1 shape (`npm` / `options`), which the defs import owns.
+
+A fallback-wired def at any OTHER baseURL stays untouched: that is an operator deliberately pointing the preset id at a compatible endpoint, and it remains the 2026-11-23 rule's case. The boot log names the cause (`client-compatible fallback read back by the importer`), and the healed node becomes the registration snapshot like every other repair.
+
+A fresh install with no prior client config never hits the round trip: presets register the authored wire, and every import afterwards is add-only.
