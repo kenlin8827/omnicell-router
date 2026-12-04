@@ -4068,7 +4068,7 @@ export const deDE: TranslationDict = {
     useMirror: 'Nutzen',
     mirrorInUse: 'In Nutzung',
     mirrorOfficial: 'Offiziell',
-    mirrorChina: 'China-Spiegel',
+    mirrorChina: 'China',
     egressDirect: 'Direkt',
     egressProxy: 'Proxy',
     egressDirectHint: 'Modellliste und Downloads nutzen nicht den ausgehenden Proxy des Gateways; die Netzwerkeinstellungen des Systems bestimmen den Weg',

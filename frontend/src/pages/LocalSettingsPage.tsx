@@ -24,9 +24,11 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
 
-/** Built-in mirror presets, mirroring the reference product's server list:
- *  latency-probed in one click, applied with a per-row button. Only endpoints
- *  that serve the real Hub API surface (search + resolve/main) are listed. */
+/** Built-in endpoint presets: latency-probed in one click, applied with a
+ *  per-row button. Only endpoints that serve the real Hub API surface (search +
+ *  resolve/main) are listed. The regional badge states the country NAME, never
+ *  a preference — the row that wins is whichever answers fastest on this
+ *  machine, which is what the probe measures. */
 const MIRROR_PRESETS: { url: string; badgeKey?: 'mirrorOfficial' | 'mirrorChina' }[] = [
   { url: 'https://huggingface.co', badgeKey: 'mirrorOfficial' },
   { url: 'https://hf-mirror.com', badgeKey: 'mirrorChina' },

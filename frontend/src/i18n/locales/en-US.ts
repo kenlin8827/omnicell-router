@@ -4095,7 +4095,7 @@ export const enUS: TranslationDict = {
     useMirror: 'Use',
     mirrorInUse: 'In use',
     mirrorOfficial: 'Official',
-    mirrorChina: 'China mirror',
+    mirrorChina: 'China',
     egressDirect: 'Direct',
     egressProxy: 'Proxy',
     egressDirectHint: 'The model list and download do not use the gateway’s outbound proxy; the system’s own network settings decide the path',
