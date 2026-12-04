@@ -167,6 +167,36 @@ describe('client-side chunk forwarding', () => {
     expect(chatSurface.encodeChunk!(event, { model: 'p/m', includeUsage: true })).toContain('"usage"');
   });
 
+  it('a client that opted into usage gets the terminal frame on the relayed leg', async () => {
+    // The gateway plugin path depends on this: it sends
+    // `stream_options.include_usage` and reads the terminal usage chunk off the
+    // relay to fill the client's compaction budget. If the opt-in stopped
+    // reaching the encoder, `extended_usage` would never be emitted and
+    // auto-compaction would silently die again.
+    const { t, ops } = makeTransport();
+    const orchestrator = {
+      process: async (_req: CanonicalRequest, _c: unknown, relay?: any) => {
+        relay.stageRouting({ modelUsed: 'p/m', tierUsed: 'lite', layerUsed: 'layer0', requestId: 't', sessionId: 's' });
+        relay.onChunk({ type: 'response.created', id: 'resp-1', model: 'p/m', createdAt: 1 });
+        relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'message', role: 'assistant', content: [] } });
+        relay.onChunk({ type: 'response.output_text.delta', index: 0, partIndex: 0, text: 'ok' });
+        relay.onChunk({ type: 'response.usage', usage: { inputTokens: 11, outputTokens: 2, totalTokens: 13 } });
+        return bufferedResult();
+      },
+    } as unknown as Parameters<typeof runChatSurface>[2];
+
+    await runChatSurface(
+      t,
+      chatSurface,
+      orchestrator,
+      streamRequest({ stream_options: { include_usage: true } }),
+    );
+    const frames = ops.filter((o) => o.op === 'write').map((o) => String(o.arg));
+    const usageFrames = frames.filter((f) => f.includes('"usage"'));
+    expect(usageFrames.length).toBeGreaterThan(0);
+    expect(usageFrames[0]).toContain('"prompt_tokens":11');
+  });
+
   it('the buffered canonical re-chunker emits reasoning deltas before the answer', () => {
     const result = bufferedResult({
       response: responseIR('answer', {
