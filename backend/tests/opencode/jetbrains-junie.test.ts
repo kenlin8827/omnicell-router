@@ -466,9 +466,9 @@ d?.('Junie model profiles', () => {
     removeJunieModels,
   } = src!;
   it('prefixes an already-versioned base URL without ever double-suffixing it', () => {
-    // `responses` is the generator default (Junie's chat request object has no
-    // streaming executor), so the no-double-suffix rule is asserted on the
-    // DEFAULT path and the chat path is asked for explicitly.
+    // `responses` is the generator default (it is the only wire Junie streams
+    // on), so the no-double-suffix rule is asserted on the DEFAULT path and the
+    // chat path is asked for explicitly.
     const base = buildJunieProfiles('http://127.0.0.1:4000', 'sk-ocr-test');
     assert.equal(base[0].body.baseUrl, 'http://127.0.0.1:4000/v1/responses');
     assert.equal(
@@ -484,7 +484,7 @@ d?.('Junie model profiles', () => {
     assert.equal(buildJunieProfiles('http://h:1/', 'k')[0].body.baseUrl, 'http://h:1/v1/responses');
   });
 
-  it('resolves the Responses endpoint without ever stacking protocol paths', () => {
+  it('resolves the Responses endpoint by default without ever stacking protocol paths', () => {
     assert.equal(junieEndpointUrl('http://127.0.0.1:4000'), 'http://127.0.0.1:4000/v1/responses');
     assert.equal(junieEndpointUrl('http://127.0.0.1:4000', 'chat'), 'http://127.0.0.1:4000/v1/chat/completions');
     assert.equal(junieEndpointUrl('http://127.0.0.1:4000', 'responses'), 'http://127.0.0.1:4000/v1/responses');
@@ -501,16 +501,16 @@ d?.('Junie model profiles', () => {
     );
   });
 
-  it('emits an OpenAIResponses profile by default, with chat as the explicit escape hatch', () => {
+  it('emits an OpenAIResponses profile by default, with chat as the explicit option', () => {
     const responses = buildJunieProfiles('http://127.0.0.1:4700', 'sk-ocr-test');
     assert.equal(responses.length, JUNIE_VIRTUAL_MODELS.length);
     for (const profile of responses) {
       assert.equal(profile.body.apiType, 'OpenAIResponses');
       assert.equal(profile.body.baseUrl, 'http://127.0.0.1:4700/v1/responses');
-      assert.deepEqual(profile.body.extraBody, { store: true });
-      // The streaming gate must NEVER be forced from the generator: doing so on
-      // the chat wire made Junie's batch parser read SSE and throw.
-      assert.equal((profile.body.extraBody as Record<string, unknown>).stream, undefined);
+      // Neither `store` nor `stream` is injected: Junie never sends
+      // previous_response_id (so a stored node is unreferenceable), and the
+      // Responses client's own sendStreaming decides the stream flag.
+      assert.equal(profile.body.extraBody, undefined);
     }
     const chat = buildJunieProfiles('http://127.0.0.1:4700', 'sk-ocr-test', undefined, 'chat');
     for (const profile of chat) {
