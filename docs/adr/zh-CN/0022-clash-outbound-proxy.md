@@ -179,7 +179,7 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 >
 > 停下来的字节必须活下来，否则续传就是假话。传输被中途切断时写盘队列是 flush（`end()`）而不是丢弃：实测带着缓冲字节 destroy 一个写流，只留下 0 字节的 `.part`，取消后重新点击反而整段重拉。一个字节都没落盘的分段不留 sidecar——孤零零的验证符会让从零重来看起来像续传。
 
-> 取消是**结果**，不是失败，而且只属于一条腿。每个 `abort()` 都带原因：路由以 `client disconnected` abort，页面说出自己的原因（`<leg> download cancelled by the operator`、`page closed during the <leg> download`）；页面按腿各持一个 controller（`useTransferAbort`），所以点 Geo 同步再也打不断正在跑的核心安装。不带原因的 `abort()` 正是那句引擎原文 "signal is aborted without reason" 被包成笼统"操作失败"的来源。两条 abort 路径都回 `download-aborted`，控制台按"传输已中断、下次点击接着传"渲染；路由的 catch 把 `signal.aborted` 映射到同一个 code 而不是 `install-failed`；流 promise 以 abort 拒绝时什么都不弹。
+> 取消是**结果**，不是失败，而且只属于一条腿。每个 `abort()` 都带原因：路由以 `client disconnected` abort，页面说出自己的原因（`<leg> download cancelled by the operator`、`page closed during the <leg> download`）；每条腿在模块级注册表里各占一个条目（`lib/transferStore`），所以点 Geo 同步再也打不断正在跑的核心安装。不带原因的 `abort()` 正是那句引擎原文 "signal is aborted without reason" 被包成笼统"操作失败"的来源。两条 abort 路径都回 `download-aborted`，控制台按"传输已中断、下次点击接着传"渲染；路由的 catch 把 `signal.aborted` 映射到同一个 code 而不是 `install-failed`；流 promise 以 abort 拒绝时什么都不弹。
 >
 > 新代码沿用既有结果形状：`download-incomplete`、`download-aborted`、`checksum-failed`（两腿同一个码——字节栽在同一条检验上），安装结果另加 `resumedFrom` / `verified`。
 

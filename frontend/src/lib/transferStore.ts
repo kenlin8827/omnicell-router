@@ -4,7 +4,7 @@
  *
  * This deliberately lives OUTSIDE React. The previous wiring kept the download
  * loop and its AbortController inside the page component, and the unmount
- * cleanup of `useTransferAbort` treated a route change the same as closing the
+ * cleanup treated a route change the same as closing the
  * app: walking away from the marketplace mid-download aborted the stream AND
  * posted the gateway cancel, so coming back showed no progress bar and the
  * operator had to click Download again to resume. A download is measured in
@@ -63,7 +63,7 @@ export interface TransferEntry {
 const FINAL_LINGER_MS = 4000;
 
 /** How long a superseding click waits for the gateway to take the cancel it
- *  replaces (an admin POST on loopback). Same bound as `useTransferAbort`. */
+ *  replaces (an admin POST on loopback). */
 const ACK_WAIT_MS = 1500;
 
 function sleep(ms: number): Promise<void> {

@@ -735,11 +735,11 @@ export const ClashPage: React.FC = () => {
   const [coreLogs, setCoreLogs] = useState<MihomoCoreLogLine[]>([]);
   /** Core and geo downloads run for minutes and may run at the same time. They
    *  live in the module-scope transfer registry (`lib/transferStore`): leaving
-   *  the page neither cancels them nor loses their progress readout — the old
-   *  `useTransferAbort` wiring treated a route change as "close the app" and
-   *  killed the transfer. The gateway still gets told first-class on a real
-   *  cancel (each leg carries its `cancelMihomoTransfer` key), the partial file
-   *  stays on disk, and the next click resumes where it stopped (ADR-0022). */
+   *  the page neither cancels them nor loses their progress readout, because a
+   *  route change is not "the app is closing". The gateway still gets told
+   *  first-class on a real cancel (each leg carries its `cancelMihomoTransfer`
+   *  key), the partial file stays on disk, and the next click resumes where it
+   *  stopped (ADR-0022). */
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
   /** Active run view of one mihomo leg, or undefined when idle/finished. */
   const mihomoRun = (leg: string) => {

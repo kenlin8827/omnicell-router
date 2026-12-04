@@ -1050,8 +1050,8 @@ set — that shape predates `mode` and still asks for the core.
 > A cancel is an OUTCOME, never a failure, and it belongs to ONE leg. Every
 > `abort()` carries a reason: the route aborts with `client disconnected`, the
 > page names its own (`<leg> download cancelled by the operator`, `page closed
-> during the <leg> download`), and the page keeps one
-> controller per leg (`useTransferAbort`), so starting a geo sync can no longer
+> during the <leg> download`), and each leg runs in its own module-scope
+> registry entry (`lib/transferStore`), so starting a geo sync can no longer
 > abort a running core install. A reasonless `abort()` is what reached the
 > console as the engine string "signal is aborted without reason" behind a
 > generic "operation failed" toast. Both abort paths answer
