@@ -12,6 +12,7 @@ import {
   pluginSourcesPath,
   readPluginSources,
   recordPluginSource,
+  writeMarketSettings,
 } from '../../src/plugins/market.js';
 import { listInstalledPlugins, loadInstalledPlugins, pluginsRoot } from '../../src/plugins/host.js';
 import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
@@ -241,6 +242,70 @@ describe('version monitor', () => {
 });
 
 describe('upgrade verbs', () => {
+  it('upgrades a hand-installed plugin by MANIFEST ID when no provenance exists', async () => {
+    // An uploaded zip carries no `sources.json` record, yet the updates page
+    // still matches the package to its repository through the manifest id and
+    // offers an upgrade. The verb must use the same two-fact identity — the
+    // ledger first, then the id — or the page offers an upgrade it then refuses.
+    await install('1.0.0');
+    expect(readPluginSources()[ID]).toBeUndefined();
+    writeMarketSettings({ egress: 'direct', sources: [], registrySync: false });
+    fs.mkdirSync(pluginsRoot(), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRoot(), 'registry.json'), JSON.stringify({ plugins: [{ repo: REPO }] }), 'utf8');
+    process.env.OCR_PLUGIN_REGISTRY = path.join(pluginsRoot(), 'registry.json');
+
+    const remoteManifest = {
+      id: ID,
+      name: 'Widget Models',
+      version: '1.4.2',
+      apiVersion: SUPPORTED_PLUGIN_API,
+      type: 'model-service',
+      wires: [ID],
+    };
+    const zip = packageZip('1.4.2');
+    const downloadUrl = `https://github.com/${REPO}/releases/download/v1.4.2/${ID}.zip`;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/contents/plugin.json')) {
+        return new Response(
+          JSON.stringify({ content: Buffer.from(JSON.stringify(remoteManifest), 'utf8').toString('base64') }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.4.2',
+            assets: [{ name: `${ID}.zip`, browser_download_url: downloadUrl }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === downloadUrl) return new Response(zip, { status: 200 });
+      if (/\/repos\/[^/]+\/[^/]+$/.test(url)) {
+        return new Response(JSON.stringify({ stargazers_count: 0, default_branch: 'main' }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/admin/plugins/${ID}/upgrade`,
+        headers: { 'content-type': 'application/json' },
+        payload: {},
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      await loadInstalledPlugins();
+      expect(listInstalledPlugins().find((plugin) => plugin.id === ID)?.version).toBe('1.4.2');
+      // The upgrade hands the package its provenance, so every later read
+      // matches by repository without needing the id fallback.
+      expect(readPluginSources()[ID]?.repo).toBe(REPO);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it('refuses an OLDER package unless the caller pins a ref (a downgrade is explicit)', async () => {
     // The version gate lives in `installPluginPackage`; a plain upgrade must not
     // bypass it (the market verb turns the throw into a 400), while a PINNED ref

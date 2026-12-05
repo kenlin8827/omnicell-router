@@ -5992,15 +5992,26 @@ export function registerConsoleRoutes(
       const { id } = req.params as { id: string };
       const { ref } = req.query as { ref?: string };
       const { installFromMarket } = await import('../plugins/market-install.js');
-      const { readPluginSources } = await import('../plugins/market.js');
+      const { loadMarket, readPluginSources } = await import('../plugins/market.js');
+      const { rowForInstalled } = await import('../plugins/market-updates.js');
       const { listInstalledPlugins } = await import('../plugins/host.js');
       const view = listInstalledPlugins().find((plugin) => plugin.id === id);
       if (!view) return reply.code(404).send({ status: 'error', error: `plugin '${id}' is not installed` });
-      const repo = readPluginSources()[id]?.repo;
+      // The ledger is the only evidence of WHERE an install came from, so it
+      // wins — and it needs no market read. A package installed by HAND (an
+      // uploaded zip carries no provenance) falls back to the manifest id, the
+      // same two-fact identity the updates monitor uses; without the fallback
+      // the page offers an upgrade this verb could never run.
+      const sources = readPluginSources();
+      let repo: string | undefined = sources[id]?.repo;
+      if (!repo) {
+        const { rows } = await loadMarket();
+        repo = rowForInstalled(view, rows, sources)?.repo;
+      }
       if (!repo) {
         return reply
           .code(422)
-          .send({ status: 'error', error: `plugin '${id}' was not installed from the market — no repository to upgrade from` });
+          .send({ status: 'error', error: `plugin '${id}' matches no repository in the market — nothing to upgrade from` });
       }
       // A pinned rebuild of the SAME or an OLDER version is a deliberate choice;
       // an unpinned upgrade moves to the repository's tip (the version gate
