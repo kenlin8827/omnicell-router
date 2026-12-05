@@ -4447,6 +4447,22 @@ hiddenBadge: string;
     sourceDefault: string;
     /** Mirror preset list (latency probe + one-click apply). */
     mirrorPresets: string;
+    /** Open the add-mirror dialog (URL + required chip label). */
+    mirrorAdd: string;
+    /** Dialog title for a new mirror row. */
+    mirrorAddTitle: string;
+    /** Dialog field: the mirror's base URL. */
+    mirrorUrlLabel: string;
+    mirrorUrlHint: string;
+    /** Inline dialog error: the URL is not an http(s) base URL. */
+    mirrorUrlInvalid: string;
+    /** Inline dialog error: the URL is already a row. */
+    mirrorDuplicate: string;
+    /** Dialog field: the row's chip label, ≤10 characters. */
+    mirrorNameLabel: string;
+    mirrorNameHint: string;
+    /** Drop an operator-added row; the effective mirror is unchanged. */
+    mirrorRemove: string;
     pingAction: string;
     pinging: string;
     pingFailed: string;

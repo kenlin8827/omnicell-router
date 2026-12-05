@@ -73,13 +73,18 @@ import { cancelDrafterFetch, drafterStatus, startDrafterFetch } from '../local/s
 import { dropStats, pruneStats, statsFor } from '../local/run-stats.js';
 import { machineSnapshot, touchMachineSampler } from '../local/machine-stats.js';
 import {
+  HF_MIRROR_PRESETS_MAX,
+  HF_MIRROR_PRESET_LABEL_MAX,
   defaultModelsDir,
+  isMirrorUrl,
+  normalizeMirrorUrl,
   readLocalModelSettings,
   resolveHfEndpoint,
   resolveHfToken,
   resolveLocalEgress,
   resolveModelsDir,
   writeLocalModelSettings,
+  type HfMirrorPreset,
 } from '../local/settings.js';
 import { localProxyConfigured, localTransport } from '../local/transport.js';
 
@@ -870,6 +875,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       hfEndpoint: endpoint.url,
       hfEndpointSource: endpoint.source,
       hfEndpointStored: stored.hfEndpoint ?? '',
+      /** Operator-added mirror rows, shown beside the built-in presets. Picker
+       *  data only: the effective mirror is `hfEndpoint` above. */
+      hfEndpointPresets: stored.hfEndpointPresets ?? [],
       hfTokenSet: token.source !== 'none',
       hfTokenSource: token.source,
       hfTokenHint: token.token ? `••••${token.token.slice(-4)}` : '',
@@ -917,12 +925,54 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       else delete stored.egress;
     }
     if (typeof body.hfEndpoint === 'string') {
-      const value = body.hfEndpoint.trim().replace(/\/+$/, '');
-      if (value && !/^https?:\/\//i.test(value)) {
+      const value = normalizeMirrorUrl(body.hfEndpoint);
+      if (value && !isMirrorUrl(value)) {
         return reply.status(400).send({ status: 'error', message: 'mirror URL must start with http:// or https://' });
       }
       if (value) stored.hfEndpoint = value;
       else delete stored.hfEndpoint;
+    }
+    // Operator-added mirror presets: the WHOLE list per call (add and remove
+    // are both a list replacement), validated so the picker never renders a
+    // row the market cannot dial or a row with no chip text. Built-in presets
+    // are not stored here. The console always sends objects (the add dialog
+    // collects URL + label); read-side tolerance for bare strings is for files
+    // this field briefly stored, not a second write contract.
+    if (body.hfEndpointPresets !== undefined) {
+      if (!Array.isArray(body.hfEndpointPresets)) {
+        return reply.status(400).send({ status: 'error', message: 'hfEndpointPresets must be an array of { url, label }' });
+      }
+      const presets: HfMirrorPreset[] = [];
+      for (const raw of body.hfEndpointPresets) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          return reply.status(400).send({ status: 'error', message: 'every mirror preset must be an object with url and label' });
+        }
+        const entry = raw as Record<string, unknown>;
+        if (typeof entry.url !== 'string' || typeof entry.label !== 'string') {
+          return reply.status(400).send({ status: 'error', message: 'every mirror preset needs a url and a label' });
+        }
+        const value = normalizeMirrorUrl(entry.url);
+        if (!value) continue;
+        if (!isMirrorUrl(value)) {
+          return reply.status(400).send({ status: 'error', message: `mirror preset '${value}' must start with http:// or https://` });
+        }
+        const label = entry.label.trim();
+        if (!label) {
+          return reply.status(400).send({ status: 'error', message: `mirror preset '${value}' needs a label` });
+        }
+        if ([...label].length > HF_MIRROR_PRESET_LABEL_MAX) {
+          return reply.status(400).send({
+            status: 'error',
+            message: `mirror label '${label}' is longer than ${HF_MIRROR_PRESET_LABEL_MAX} characters`,
+          });
+        }
+        if (!presets.some((preset) => preset.url === value)) presets.push({ url: value, label });
+      }
+      if (presets.length > HF_MIRROR_PRESETS_MAX) {
+        return reply.status(400).send({ status: 'error', message: `at most ${HF_MIRROR_PRESETS_MAX} mirror presets` });
+      }
+      if (presets.length > 0) stored.hfEndpointPresets = presets;
+      else delete stored.hfEndpointPresets;
     }
     if (typeof body.hfToken === 'string') {
       const value = body.hfToken.trim();

@@ -10,6 +10,10 @@
  * - hfToken: bearer token for gated repos. Env: HF_TOKEN / OCR_HF_TOKEN.
  * - modelsDir: where GGUF weights are stored; default `<ocrHome>/models`.
  *
+ * `hfEndpointPresets` is the operator's own mirror list (console-only): extra
+ * rows in the settings page's preset picker. It is never a fallback — the
+ * effective mirror stays `hfEndpoint` above, picked explicitly by the operator.
+ *
  * `egress` is the market's LEG choice (console-only, no env spelling): `direct`
  * dials the runtime's own fetch, `proxy` dials the operator's outbound endpoint.
  * It is a separate axis from `hfEndpoint`: the mirror decides WHICH HOST is
@@ -26,6 +30,11 @@ import { getOcrHomeDir } from '../cli/paths.js';
 export interface LocalModelSettings {
   /** HuggingFace base URL override (mirror). Absent = env/default. */
   hfEndpoint?: string;
+  /** Operator-added mirrors, shown as extra rows in the settings page's
+   *  preset list. Picker rows only — NEVER a fallback chain: the effective
+   *  mirror stays the single `hfEndpoint` above, and picking a row is still an
+   *  explicit apply. Absent = only the built-in presets. */
+  hfEndpointPresets?: HfMirrorPreset[];
   /** Bearer token override. Absent = env/anonymous. */
   hfToken?: string;
   /** GGUF storage directory override. Absent = `<ocrHome>/models`. */
@@ -44,6 +53,57 @@ export interface LocalModelSettings {
  *  operator's outbound endpoint — never a third "guess" leg. */
 export type LocalEgress = 'direct' | 'proxy';
 
+/** One operator-added mirror: the base URL plus the short label the settings
+ *  page paints as the row's chip (the built-ins carry regional badges instead,
+ *  custom rows have no built-in identity, so the operator names them). */
+export interface HfMirrorPreset {
+  url: string;
+  label: string;
+}
+
+/** Upper bound on operator-added mirror presets: the list is picker rows, not
+ *  a browsing surface, and an unbounded array would turn the settings file
+ *  into a host list nobody scrolls. */
+export const HF_MIRROR_PRESETS_MAX = 12;
+
+/** Row labels are chips, not descriptions: ten characters, counted by code
+ *  point so ten CJK characters fit and an emoji is one. */
+export const HF_MIRROR_PRESET_LABEL_MAX = 10;
+
+/** Trim + drop trailing slashes — the one spelling of a mirror URL, shared by
+ *  the stored endpoint, the env fallback and every preset row. */
+export function normalizeMirrorUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+/** A preset is a real HTTP(S) base URL, nothing else. */
+export function isMirrorUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
+/** Trim + slice a label to the chip budget, by code point. */
+export function clampMirrorLabel(raw: string): string {
+  return [...raw.trim()].slice(0, HF_MIRROR_PRESET_LABEL_MAX).join('').trim();
+}
+
+/** The label to store/display: the clamped input, or a hostname-derived chip
+ *  for a legacy URL-only row / hand-edited entry missing its label — the
+ *  picker row always needs something to paint. A host longer than the budget
+ *  is reduced to its leading label (the part that names the mirror; an IPv4
+ *  address keeps all four parts and just clamps). */
+export function presetLabelOrDefault(raw: string, url: string): string {
+  const label = clampMirrorLabel(raw);
+  if (label) return label;
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '');
+    if ([...host].length <= HF_MIRROR_PRESET_LABEL_MAX) return host;
+    if (/^\d+(?:\.\d+){3}$/.test(host)) return clampMirrorLabel(host);
+    return clampMirrorLabel(host.split('.')[0]);
+  } catch {
+    return clampMirrorLabel(url.replace(/^https?:\/\//i, ''));
+  }
+}
+
 export function localSettingsFile(): string {
   return path.join(getOcrHomeDir(), 'local-settings.json');
 }
@@ -61,6 +121,26 @@ export function readLocalModelSettings(): LocalModelSettings {
     for (const key of ['hfEndpoint', 'hfToken', 'modelsDir'] as const) {
       const value = parsed[key];
       if (typeof value === 'string' && value.trim()) out[key] = value.trim();
+    }
+    // Preset rows: drop anything that is not a usable base URL (a hand-edited
+    // file must not put junk in the picker), then dedupe and bound. A bare URL
+    // string is the interim shape this file briefly stored — read it with the
+    // host as label instead of losing the row.
+    if (Array.isArray(parsed.hfEndpointPresets)) {
+      const presets: HfMirrorPreset[] = [];
+      for (const raw of parsed.hfEndpointPresets) {
+        const url = typeof raw === 'string' ? raw : (raw as { url?: unknown } | null)?.url;
+        if (typeof url !== 'string') continue;
+        const normalized = normalizeMirrorUrl(url);
+        if (!isMirrorUrl(normalized) || presets.some((preset) => preset.url === normalized)) continue;
+        const rawLabel = typeof raw === 'string' ? '' : (raw as { label?: unknown }).label;
+        presets.push({
+          url: normalized,
+          label: presetLabelOrDefault(typeof rawLabel === 'string' ? rawLabel : '', normalized),
+        });
+        if (presets.length >= HF_MIRROR_PRESETS_MAX) break;
+      }
+      if (presets.length > 0) out.hfEndpointPresets = presets;
     }
     if (parsed.egress === 'proxy') out.egress = 'proxy';
     else if (parsed.egress === 'direct') out.egress = 'direct';
@@ -95,9 +175,9 @@ export type SettingsSource = 'setting' | 'env' | 'default';
 /** Effective HuggingFace base URL (trailing slashes stripped). */
 export function resolveHfEndpoint(): { url: string; source: SettingsSource } {
   const stored = readLocalModelSettings().hfEndpoint;
-  if (stored) return { url: stored.replace(/\/+$/, ''), source: 'setting' };
+  if (stored) return { url: normalizeMirrorUrl(stored), source: 'setting' };
   const env = process.env.HF_ENDPOINT?.trim() || process.env.OCR_HF_ENDPOINT?.trim();
-  if (env) return { url: env.replace(/\/+$/, ''), source: 'env' };
+  if (env) return { url: normalizeMirrorUrl(env), source: 'env' };
   return { url: 'https://huggingface.co', source: 'default' };
 }
 

@@ -3527,12 +3527,22 @@ export type LocalSettingSource = 'setting' | 'env' | 'default' | 'none';
 /** The market's leg: direct dial, or through the operator's outbound proxy. */
 export type LocalEgress = 'direct' | 'proxy';
 
+/** One operator-added mirror row: the base URL and the ≤10-character chip
+ *  label shown before it (built-in presets carry regional badges instead). */
+export interface HfMirrorPreset {
+  url: string;
+  label: string;
+}
+
 export interface LocalModelSettingsResponse {
   status: 'ok';
   hfEndpoint: string;
   hfEndpointSource: LocalSettingSource;
   /** The console-stored override, '' when unset (drives the input's initial value). */
   hfEndpointStored: string;
+  /** Operator-added mirror rows, rendered as extra rows beside the built-in
+   *  presets. Picker rows only — the effective mirror is `hfEndpoint`. */
+  hfEndpointPresets: HfMirrorPreset[];
   hfTokenSet: boolean;
   hfTokenSource: LocalSettingSource;
   /** Masked hint (`••••abcd`), '' when no token is in effect. */
@@ -6764,8 +6774,10 @@ export const api = {
   },
 
   /** Partial settings update: omitted keys unchanged, '' clears a field. An
-   *  engineSetup entry replaces that engine's setup ({} clears it). */
-  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>> }): Promise<{ status: string; message?: string }> {
+   *  engineSetup entry replaces that engine's setup ({} clears it), and
+   *  hfEndpointPresets replaces the WHOLE operator preset list (add and
+   *  remove are both a list write). */
+  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>> }): Promise<{ status: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

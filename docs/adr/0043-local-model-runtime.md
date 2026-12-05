@@ -415,3 +415,45 @@ itself wedged cannot hold the page's spinner either. The deadline is NOT applied
 
 Pinned by `backend/tests/local/hf-cache.test.ts` ("a stalled read rejects at the deadline
 instead of hanging the page", "a caller abort keeps its own reason").
+
+## Amendment — 2026-12-05: mirror presets are operator-extensible
+
+The settings page shipped exactly two built-in mirror rows (the public hub and
+`hf-mirror.com`). A hardcoded list can never name the mirror an operator actually has:
+a campus proxy, a private LAN mirror, an enterprise gateway. Typing a URL and clicking
+Use proved it worked and then threw it away, so the next visit started from two rows
+again.
+
+`local-settings.json` now carries `hfEndpointPresets: { url, label }[]` — operator-added
+rows beside the built-ins, added and removed on the settings page. Each row is the base
+URL plus the short chip label it paints where the built-ins show a regional badge: the
+product named those, a custom mirror has no built-in identity, so the operator names it.
+Adding opens a small dialog instead of reusing the URL field above — that field is the
+EFFECTIVE mirror, and saving a preset from it would conflate "what downloads use" with
+"what the list remembers". Both dialog fields are required; the label is capped at
+`HF_MIRROR_PRESET_LABEL_MAX` = 10 characters, counted by code point so ten CJK characters
+fit, clamped as it is typed and enforced again at the API.
+
+The list is picker data ONLY: it is never a fallback chain, the effective mirror stays
+the single `hfEndpoint` (console → `HF_ENDPOINT` → public hub), and adding a row changes
+nothing until the operator clicks Use on it. Removing a row never changes the effective
+mirror either — the URL just stops being pinned, and the current value keeps working
+through the ordinary setting.
+
+Writes are validated at the settings PUT (`http://`/`https://` only, trailing slashes
+stripped, a required label within the chip budget, exact duplicate URLs collapsed, at
+most `HF_MIRROR_PRESETS_MAX` = 12) and reads re-validate the same way, because
+`local-settings.json` is an operator-editable file — a hand-edited junk entry must not
+reach the probe/apply rows. Read-side tolerance covers the interim URL-string shape and a
+missing label: such a row keeps its mirror and takes a host-derived chip (the hostname,
+or its leading label when the host outgrows the budget); an overlong label is truncated
+to the budget. The built-in presets are not stored: they are the product's own list, and
+only the operator's additions round-trip.
+
+Custom rows get the same affordances as the built-ins — the latency probe endpoint
+already accepts any URL and rides the market's `egress` leg, so a saved row is probed
+over the route its download would take.
+
+Pinned by `backend/tests/local/settings-route.test.ts` (add/remove round-trip, invalid
+URLs, missing/empty/overlong labels, the bound, the read-side cleanup including the
+URL-string legacy shape, and "a preset never changes the effective mirror").
