@@ -34,10 +34,14 @@ import { Combobox } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 import { Pagination } from '../components/Pagination';
+import { ScrollTable } from '../components/ScrollTable';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 const KEY_PAGE_SIZE = 20;
+/** Floor for the key table. Below it the body scrolls sideways instead of
+ *  crushing columns until the row buttons slide under the card edge. */
+const KEY_TABLE_MIN_WIDTH = 860;
 const KEY_PAGE_SIZES = [10, 20, 50, 100, 200];
 
 
@@ -649,7 +653,24 @@ export const ApiKeysPage: React.FC = () => {
   }, [revealKey, selectedKeyId]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '24px',
+        // The canvas locks its only child to the viewport and hands the LAST
+        // card the leftover height. This page is a document (metrics, the key
+        // list, the connect guide): that rule crushes the list card — its
+        // overflow:hidden zeroes the flex min-height, so rows and the
+        // horizontal scrollbar are clipped and nothing scrolls. Scroll the
+        // page, and never grow wider than the panel.
+        flex: '1 1 auto',
+        minHeight: 0,
+        minWidth: 0,
+        overflowX: 'hidden',
+        overflowY: 'auto',
+      }}
+    >
       {/* 1. Header Hero Card */}
       <div
         className="card"
@@ -701,7 +722,7 @@ export const ApiKeysPage: React.FC = () => {
       </div>
 
       {/* 2. Metrics Statistics Row */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '16px', flex: '0 0 auto', minWidth: 0 }}>
         <div className="card">
           <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
             {t('apiKeys.totalKeys')}
@@ -745,7 +766,7 @@ export const ApiKeysPage: React.FC = () => {
       </div>
 
       {/* 3. Keys Table Container */}
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+      <div className="card" style={{ padding: 0, overflow: 'hidden', flex: '0 0 auto', minWidth: 0 }}>
         {loading ? (
           <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-muted)' }}>
             {t('common.loading')}
@@ -779,29 +800,19 @@ export const ApiKeysPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto', minHeight: 260 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
-              <thead>
-                <tr
-                  style={{
-                    background: 'var(--bg-elev)',
-                    borderBottom: '1px solid var(--divider)',
-                    fontSize: 'var(--text-xs)',
-                    fontWeight: 'var(--font-bold)',
-                    color: 'var(--text-dim)',
-                    textTransform: 'uppercase',
-                    letterSpacing: 'var(--tracking-wide)',
-                  }}
-                >
-                  <th style={{ padding: '12px 20px', whiteSpace: 'nowrap' }}>{t('apiKeys.thName')}</th>
-                  <th style={{ padding: '12px 20px' }}>{t('apiKeys.thKey')}</th>
-                  <th style={{ padding: '12px 20px', whiteSpace: 'nowrap' }}>{t('apiKeys.thAccess')}</th>
-                  <th style={{ padding: '12px 20px', whiteSpace: 'nowrap' }}>{t('apiKeys.thStatus')}</th>
-                  <th style={{ padding: '12px 20px' }}>{t('apiKeys.thCreated')}</th>
-                  <th style={{ padding: '12px 20px', textAlign: 'right' }}>{t('apiKeys.thActions')}</th>
-                </tr>
-              </thead>
-              <tbody>
+          <ScrollTable
+            minWidth={KEY_TABLE_MIN_WIDTH}
+            style={{ border: 'none', borderRadius: 0, flex: '0 0 auto' }}
+            headCellStyle={{ padding: '12px 20px', background: 'var(--bg-elev)' }}
+            columns={[
+              { key: 'name', label: t('apiKeys.thName') },
+              { key: 'key', label: t('apiKeys.thKey') },
+              { key: 'access', label: t('apiKeys.thAccess') },
+              { key: 'status', label: t('apiKeys.thStatus') },
+              { key: 'created', label: t('apiKeys.thCreated') },
+              { key: 'actions', label: t('apiKeys.thActions'), align: 'right' },
+            ]}
+          >
                 {pagedKeys.map((item) => {
                   const isVisible = showSecret[item.id];
                   const plain = revealedKeys[item.id];
@@ -810,13 +821,7 @@ export const ApiKeysPage: React.FC = () => {
                     : item.key; // list is already masked
 
                   return (
-                    <tr
-                      key={item.id}
-                      style={{
-                        borderBottom: '1px solid var(--divider)',
-                        transition: 'background 0.15s ease',
-                      }}
-                    >
+                    <tr key={item.id}>
                       {/* Name & Desc */}
                       <td style={{ padding: '14px 20px' }}>
                         <div
@@ -1042,9 +1047,7 @@ export const ApiKeysPage: React.FC = () => {
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+          </ScrollTable>
         )}
         {keys.length > 0 && (
           <div style={{ padding: '0 20px 16px' }}>
@@ -1062,7 +1065,7 @@ export const ApiKeysPage: React.FC = () => {
       </div>
 
       {/* 4. Quick Connect Integration Card */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: '0 0 auto', minHeight: 'auto', minWidth: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Terminal size={18} color="var(--accent)" />
