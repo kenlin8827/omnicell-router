@@ -81,6 +81,26 @@ reports every build target unavailable (the v1.1.0 incident, 2026-11-26).
 `listTags` applies the same filter, so the version picker never offers a tag
 no target could install from.
 
+Strata's release channel needs the same discipline for a different reason:
+since v0.2.27 an app release carries the installers, the control bundle and
+the update feed only. Engine archives stay pinned to the release that built
+them (general `strata-engine` 0.1.73 on v0.2.25, the Qwen4 `strata-q4-lite`
+family on v0.2.26, `strata-hy4` on v0.2.21), so resolving `/releases/latest`
+and matching THAT release's asset names reports every target unavailable (the
+v0.2.27 incident, 2026-12-05). `resolveRelease` therefore reads the vendor feed
+(`strata-feed.json`, `schema_version` 1, served from the stable
+`releases/latest/download/` URL) and builds the release from its
+`engine.packages` plus `control.packages`: the tag is the feed's app version
+(`v0.2.27`) for display, and every package keeps its own URL in
+`ResolvedRelease.assetUrls` — the installer never guesses
+`releases/download/<tag>/<asset>` for a feed-pinned archive. The release-list
+walk is the fallback when the feed is unreachable or malformed, and it accepts
+only a release carrying a `strata-engine-` archive — app/control-only tags and
+the model-specific `q4-lite` / `hy4` / `inkling` / `ling32` channels are
+skipped. The control bundle is versioned independently of the engine (0.1.74.4
+next to 0.1.73), so its companion lookup takes an exact engine-version archive
+when the release has one and the newest matching front-end otherwise.
+
 ### 2a. Updating is reinstalling, and an upgrade reclaims what it replaces
 
 There is no separate update endpoint and no version pin to move: an update is

@@ -160,16 +160,31 @@ describe('a fresh machine installs an engine and its front-end from one release'
           return Buffer.concat([tarHeader(name, bytes.length), Buffer.from(bytes), Buffer.alloc(padded - bytes.length)]);
         }));
 
-    const assets = [engineAsset, controlAsset];
+    // The feed pins the engine archive to the release that built it (v0.2.22)
+    // while the app release itself (v0.2.23) carries only the front-end. The
+    // installer must use the feed's URLs, never releases/download/<app tag>.
+    // The two tags MUST differ: if the installer ignored the feed and built
+    // URLs from the app tag, matching tags would make that bug invisible.
+    const appVersion = '0.2.23';
+    const engineTag = 'v0.2.22';
+    const engineUrl = `https://github.com/Niko1221/Strata/releases/download/${engineTag}/${engineAsset}`;
+    const controlUrl = `https://github.com/Niko1221/Strata/releases/download/v${appVersion}/${controlAsset}`;
+    const requested: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('/releases/latest')) {
-        return new Response(JSON.stringify({ tag_name: 'v0.2.23', assets: assets.map((name) => ({ name })) }), { status: 200 });
+      requested.push(url);
+      if (url.endsWith('strata-feed.json')) {
+        return new Response(JSON.stringify({
+          schema_version: 1,
+          app: { version: appVersion },
+          engine: { packages: [{ url: engineUrl }] },
+          control: { packages: [{ url: controlUrl }] },
+        }), { status: 200 });
       }
-      if (url.endsWith(engineAsset)) {
+      if (url === engineUrl) {
         return new Response(engineArchive, { status: 200, headers: { 'content-length': String(engineArchive.length) } });
       }
-      if (url.endsWith(controlAsset)) {
+      if (url === controlUrl) {
         return new Response(controlArchive, { status: 200, headers: { 'content-length': String(controlArchive.length) } });
       }
       return new Response('not found', { status: 404 });
@@ -178,6 +193,8 @@ describe('a fresh machine installs an engine and its front-end from one release'
     const result = await installEngine({ engineId: 'strata', target: targetId });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
+    expect(requested).toContain(engineUrl);
+    expect(requested).toContain(controlUrl);
     expect(result.installed.version).toBe(version);
     expect(result.installed.binaries.length).toBeGreaterThan(0);
 

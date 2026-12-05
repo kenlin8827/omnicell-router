@@ -33,6 +33,8 @@
 
 llama.cpp 的发布遍历只把携带 `llama-<tag>-bin-*` 资产的发布算作有效：稳定版 `v*` tag 只带一个 `nightly-tag.txt` 指针文件，且发布当天排在发布列表**最前**，若按“有任意资产即算数”就会解析到这个指针发布，把所有构建目标报为不可用（2026-11-26 的 v1.1.0 事件）。`listTags` 应用同一过滤，版本选择器永远不会给出任何目标都无法安装的 tag。
 
+Strata 的发布通道需要同一纪律，但原因不同：自 v0.2.27 起，应用发布只携带安装器、控制包和更新 feed；引擎归档仍固定在构建它的那次发布上（通用 `strata-engine` 0.1.73 在 v0.2.25，Qwen4 `strata-q4-lite` 家族在 v0.2.26，`strata-hy4` 在 v0.2.21），因此解析 `/releases/latest` 并匹配**该发布自己**的资产名，会把每个目标都报为不可用（2026-12-05 的 v0.2.27 事件）。`resolveRelease` 因此读取厂商 feed（`strata-feed.json`，`schema_version` 1，经稳定的 `releases/latest/download/` URL 提供），由其 `engine.packages` 加 `control.packages` 构造发布：tag 用 feed 的应用版本（`v0.2.27`）供展示，每个包在 `ResolvedRelease.assetUrls` 中保留自己的 URL——安装器绝不为 feed 钉住的归档猜测 `releases/download/<tag>/<asset>`。feed 不可达或格式错误时回退到发布列表遍历，且只接受携带 `strata-engine-` 归档的发布——只有应用/控制包的 tag 以及模型专用的 `q4-lite` / `hy4` / `inkling` / `ling32` 通道都会跳过。控制包的版本与引擎独立（0.1.74.4 与 0.1.73 并列），因此伴随包查找优先取与引擎版本完全一致的归档，否则取匹配平台的最新前端。
+
 ### 2a. 更新即重装，升级会回收被替换的版本
 
 没有单独的更新端点，也没有需要移动的版本锁：**更新就是对已存在的 `(engine, target)` 发起同一次安装调用**，由它解析当前发布并解包进按版本命名的目录。

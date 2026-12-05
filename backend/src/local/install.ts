@@ -29,6 +29,7 @@ import {
   writeInstalledEngines,
   type EngineDef,
   type InstalledEngine,
+  type ResolvedRelease,
 } from './engines.js';
 import { extractTarGz, safeEntryPath } from './tar.js';
 import { localTransport } from './transport.js';
@@ -80,6 +81,13 @@ function partPathFor(asset: string): string {
 /** Release asset download URL (canonical GitHub spelling, tag-encoded). */
 function assetUrl(repo: string, tag: string, asset: string): string {
   return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
+}
+
+/** Where one resolved asset lives: the channel's explicit URL when it named
+ *  one (a feed pins packages to the releases that built them), else the
+ *  canonical URL on the resolved tag. */
+function downloadUrl(release: ResolvedRelease, repo: string, asset: string): string {
+  return release.assetUrls?.[asset] ?? assetUrl(repo, release.tag, asset);
 }
 
 /** Look for the engine's server binaries among the unpacked files. */
@@ -193,7 +201,7 @@ export function hoistSingleRoot(dest: string): void {
  */
 async function installCompanion(
   engine: EngineDef,
-  tag: string,
+  url: string,
   asset: string,
   dest: string,
   position: { assetIndex: number; assetTotal: number },
@@ -203,7 +211,7 @@ async function installCompanion(
   emit({ type: 'stage', stage: 'download', asset, ...position });
   const partPath = partPathFor(asset);
   const downloaded = await downloadAssetToFile({
-    url: assetUrl(engine.repo, tag, asset),
+    url,
     partPath,
     fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
@@ -252,7 +260,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
   // the SAME engine share no files and may run side by side.
   return withAssetLock(path.join(engineInstallRoot(), opts.engineId, target.id), async () => {
     emit({ type: 'stage', stage: 'resolve' });
-    let release: { tag: string; assets: string[] };
+    let release: ResolvedRelease;
     try {
       release = await engine.resolveRelease(localTransport(), opts.signal);
     } catch (err) {
@@ -288,7 +296,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
         emit({ type: 'stage', stage: 'download', asset, ...position });
         const partPath = partPathFor(asset);
         const downloaded = await downloadAssetToFile({
-          url: assetUrl(engine.repo, release.tag, asset),
+          url: downloadUrl(release, engine.repo, asset),
           partPath,
           fetchImpl: localTransport(),
           maxBytes: MAX_ASSET_BYTES,
@@ -336,7 +344,15 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
           assetIndex: matched.assets.length + i + 1,
           assetTotal: matched.assets.length + companions.length,
         };
-        const failed = await installCompanion(engine, release.tag, companion.asset, companion.dest, position, emit, opts.signal);
+        const failed = await installCompanion(
+          engine,
+          downloadUrl(release, engine.repo, companion.asset),
+          companion.asset,
+          companion.dest,
+          position,
+          emit,
+          opts.signal,
+        );
         if (failed) return failed;
       }
     } catch (err) {

@@ -127,10 +127,41 @@ describe('strata matchAssets (release v0.2.22 shape)', () => {
   });
 });
 
+/**
+ * Strata resolves through the vendor feed (`strata-feed.json`, schema_version
+ * 1) with the release walk as fallback. This stub serves both: a feed built
+ * from `packages`, and a release list (empty unless a test forces the walk).
+ */
+const feedFetch = (
+  appVersion: string,
+  packages: Array<{ name: string; url: string }> = [],
+  releases: Array<{ tag: string; assets: string[] }> = [],
+) =>
+  (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('strata-feed.json')) {
+      return new Response(JSON.stringify({
+        schema_version: 1,
+        app: { version: appVersion },
+        engine: { packages: packages.filter((pkg) => pkg.name.startsWith('strata-engine-')).map((pkg) => ({ url: pkg.url })) },
+        control: { packages: packages.filter((pkg) => !pkg.name.startsWith('strata-engine-')).map((pkg) => ({ url: pkg.url })) },
+      }), { status: 200 });
+    }
+    if (url.includes('/releases?')) {
+      return new Response(
+        JSON.stringify(releases.map((r) => ({ tag_name: r.tag, assets: r.assets.map((name) => ({ name })) }))),
+        { status: 200 },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
 describe('probeEngineAvailability', () => {
   const fakeFetch = (assets: string[]) =>
-    (async () =>
-      new Response(JSON.stringify({ tag_name: 'v0.2.22', assets: assets.map((name) => ({ name })) }), { status: 200 })) as typeof fetch;
+    feedFetch(
+      '0.2.22',
+      assets.map((name) => ({ name, url: `https://github.com/Niko1221/Strata/releases/download/v0.2.22/${name}` })),
+    );
 
   test('every catalog target of this platform is reported, available or not', async () => {
     const row = await probeEngineAvailability(STRATA, fakeFetch(STRATA_V0222_ASSETS));
@@ -181,6 +212,103 @@ describe('probeEngineAvailability', () => {
         }
       }
     }
+  });
+});
+
+/**
+ * The v0.2.27 incident (2026-12-05): the app release stopped carrying
+ * `strata-engine-` archives — they stay pinned to the releases that built
+ * them — so resolving `/releases/latest` and matching that release's own
+ * assets reported every target unavailable. The feed names each package's
+ * exact URL; the release walk is the fallback.
+ */
+describe('strata release resolution (the feed pins packages across releases)', () => {
+  const ENGINE_ASSETS = [
+    'strata-engine-0.1.73-windows-x86_64-cuda-cuda12.tar.gz',
+    'strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz',
+    'strata-engine-0.1.73-windows-x86_64-hip-rdna2.tar.gz',
+    'strata-engine-0.1.73-windows-x86_64-hip-rdna3.tar.gz',
+    'strata-engine-0.1.73-windows-x86_64-hip-rx9070.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-cuda-cuda12.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-cuda-cuda13.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-hip-halo.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-hip-rx6000.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-hip-rx7900.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-hip-rx9070.tar.gz',
+    'strata-engine-0.1.73-linux-x86_64-sycl.tar.gz',
+    'strata-engine-0.1.73-macos-arm64-metal.tar.gz',
+  ];
+  const CONTROL_ASSETS = [
+    'strata-control-0.1.74.4-windows-x86_64.zip',
+    'strata-control-0.1.74.4-linux-x86_64.tar.gz',
+  ];
+  const engineUrl = (name: string) => `https://github.com/Niko1221/Strata/releases/download/v0.2.25/${name}`;
+  const appUrl = (name: string) => `https://github.com/Niko1221/Strata/releases/download/v0.2.27/${name}`;
+  const feedPackages = () => [
+    ...ENGINE_ASSETS.map((name) => ({ name, url: engineUrl(name) })),
+    ...CONTROL_ASSETS.map((name) => ({ name, url: appUrl(name) })),
+  ];
+
+  test('the feed names the v0.2.25 engine archives; the tag is the v0.2.27 app release', async () => {
+    const release = await STRATA.resolveRelease(feedFetch('0.2.27', feedPackages()));
+    expect(release.tag).toBe('v0.2.27');
+    expect(release.assets).toEqual(expect.arrayContaining([...ENGINE_ASSETS, ...CONTROL_ASSETS]));
+    // Every package keeps the URL the feed named, not releases/download/v0.2.27.
+    for (const { name, url } of feedPackages()) expect(release.assetUrls?.[name]).toBe(url);
+  });
+
+  test('the availability probe reports the engine version under the app tag', async () => {
+    const row = await probeEngineAvailability(STRATA, feedFetch('0.2.27', feedPackages()));
+    expect(row.tag).toBe('v0.2.27');
+    expect(row.targets).toBeDefined();
+    const covered = process.platform === 'win32' || (process.platform === 'linux' && process.arch === 'x64');
+    for (const [targetId, target] of Object.entries(row.targets ?? {})) {
+      if (!covered) continue;
+      expect(target.available, targetId).toBe(true);
+      expect(target.version).toBe('0.1.73');
+    }
+  });
+
+  test('the control bundle may carry its own version beside the engine', () => {
+    // Feed pairing: engine 0.1.73 with control 0.1.74.4. The front-end is
+    // still installed, and an exact-version control archive still wins when a
+    // release happens to carry one.
+    const matched = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS], 'v0.2.27');
+    expect(matched?.version).toBe('0.1.73');
+    expect(matched?.companions?.[0]?.asset).toBe('strata-control-0.1.74.4-windows-x86_64.zip');
+
+    const exact = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS, 'strata-control-0.1.73-windows-x86_64.zip']);
+    expect(exact?.companions?.[0]?.asset).toBe('strata-control-0.1.73-windows-x86_64.zip');
+  });
+
+  test('without a usable feed the walk skips control-only and q4-lite-only releases', async () => {
+    // The real list shape after v0.2.27: the newest app tag carries only the
+    // installers/control/feed, v0.2.26 only the Qwen4 `strata-q4-lite` family,
+    // and the general engine channel last shipped on v0.2.25.
+    const release = await STRATA.resolveRelease(feedFetch('0.2.27', [], [
+      { tag: 'v0.2.27', assets: [...CONTROL_ASSETS, 'strata-feed.json', 'install.ps1'] },
+      { tag: 'v0.2.26', assets: ['strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda13.tar.gz'] },
+      { tag: 'v0.2.25', assets: ENGINE_ASSETS },
+    ]));
+    expect(release.tag).toBe('v0.2.25');
+    expect(release.assets).toEqual(ENGINE_ASSETS);
+  });
+
+  test('a malformed feed falls back to the release walk', async () => {
+    const malformed = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('strata-feed.json')) {
+        return new Response(JSON.stringify({ schema_version: 2, app: { version: '0.2.27' } }), { status: 200 });
+      }
+      if (url.includes('/releases?')) {
+        return new Response(JSON.stringify([
+          { tag_name: 'v0.2.25', assets: [{ name: 'strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz' }] },
+        ]), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+    const release = await STRATA.resolveRelease(malformed);
+    expect(release.tag).toBe('v0.2.25');
   });
 });
 

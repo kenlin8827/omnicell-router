@@ -17,11 +17,19 @@
  *   over the release list, first binary release wins. CUDA targets need a
  *   SECOND asset (`cudart-*`) downloaded alongside the main one; its Windows
  *   spelling has no tag while the Ubuntu one does.
- * - Strata (`Niko1221/Strata`): one stable `latest` release; engine assets are
+ * - Strata (`Niko1221/Strata`): the app release (v0.2.27) is NOT the engine
+ *   release. Since 2026-12 the app tags carry installers, the control bundle
+ *   and the update feed only; engine archives stay pinned to the release that
+ *   built them (the general `strata-engine` channel on v0.2.25, the Qwen4
+ *   `strata-q4-lite` family on v0.2.26, `strata-hy4` on v0.2.21 …) and the
+ *   vendor's signed feed (`releases/latest/download/strata-feed.json`)
+ *   carries each package's exact download URL. Engine assets are
  *   `strata-engine-<engineVer>-<os>-<arch>-<backend>[-<variant>].tar.gz` where
- *   the engine version is INDEPENDENT of the release tag — it is parsed out of
- *   the matched asset name. The control bundle (`strata-control-<engineVer>-<os>-<arch>`)
- *   is the front-end and is installed beside it, not into the engine directory.
+ *   the engine version is INDEPENDENT of both the app tag and the release the
+ *   asset lives on — it is parsed out of the matched asset name. The control
+ *   bundle (`strata-control-<controlVer>-<os>-<arch>`) is the front-end and is
+ *   installed beside the engine, not into the engine directory; its version is
+ *   independent of the engine build too.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -132,8 +140,16 @@ export interface MatchedAssets {
 }
 
 export interface ResolvedRelease {
+  /** Release tag the console shows (`b12722`, `v0.2.27`). */
   tag: string;
   assets: string[];
+  /**
+   * Full download URL per asset name, when the release channel points at
+   * packages hosted on OTHER releases (Strata's feed pins the 0.1.73 engine
+   * archives to the v0.2.25 tag). Absent entries fall back to the canonical
+   * `releases/download/<tag>/<asset>` URL.
+   */
+  assetUrls?: Record<string, string>;
 }
 
 const MB = 1024 * 1024;
@@ -343,6 +359,42 @@ function llamaAssetFor(platform: NodeJS.Platform, arch: string, targetId: string
   return null;
 }
 
+/** Stable URL of Strata's update feed (always redirects to the newest app tag). */
+const STRATA_FEED_URL = 'https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json';
+
+/** A feed package this gateway can launch: the general engine channel and the
+ *  front-end. `strata-hy4` / `strata-inkling` / `strata-ling32` / `strata-q4-lite`
+ *  are model-specific channels the gateway's `--engine strata` contract does
+ *  not serve. */
+const strataFeedAsset = (name: string): boolean =>
+  name.startsWith('strata-engine-') || name.startsWith('strata-control-') || name.startsWith('strata-terminal-');
+
+/** Last path segment of a feed `url` (the feed mixes absolute GitHub URLs with
+ *  bare asset filenames, so both spellings name the same asset). */
+function strataFeedAssetName(url: string): string {
+  const clean = url.split(/[?#]/, 1)[0] ?? '';
+  const at = clean.lastIndexOf('/');
+  const name = at >= 0 ? clean.slice(at + 1) : clean;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+interface StrataFeedPackage {
+  url?: unknown;
+}
+
+/** The signed feed (`strata-feed.json`, schema_version 1). Only the members
+ *  the installer reads are typed; the feed carries many more channels. */
+interface StrataFeed {
+  schema_version?: unknown;
+  app?: { version?: unknown };
+  engine?: { packages?: unknown };
+  control?: { packages?: unknown };
+}
+
 const STRATA: EngineDef = {
   id: 'strata',
   name: 'Strata',
@@ -405,16 +457,28 @@ const STRATA: EngineDef = {
     // Newest engine build wins, then the exact spelling over a build variant.
     candidates.sort((a, b) => compareVersions(b.version, a.version) || Number(b.exact) - Number(a.exact));
     const matched = candidates[0];
-    // The front-end is a separate archive on the same release, versioned with
-    // the engine (0.1.70 control next to the 0.1.70 engine). Windows ships a
-    // zip; every other target a tar.gz. The vendor has shipped it under BOTH
-    // `strata-control-` (current) and `strata-terminal-` (the 0.1.69 line), so
-    // both spellings are probed — a rename must not leave a fresh install with
-    // an engine and no front-end. Absent on a release → the engine still
-    // installs, and launch names the missing front-end.
+    // The front-end is a separate archive on the same release, but its version
+    // does NOT track the engine build: the vendor's feed pairs a 0.1.73 engine
+    // with control 0.1.74.4, so an exact-version lookup would leave every
+    // fresh install with an engine and no front-end. Windows ships a zip;
+    // every other target a tar.gz. The vendor has used BOTH `strata-control-`
+    // (current) and `strata-terminal-` (the 0.1.69 line), so both spellings
+    // are probed — a rename must not leave a fresh install without a
+    // front-end. Prefer an exact engine-version match when the release has
+    // one, otherwise take the newest matching archive. Absent → the engine
+    // still installs, and launch names the missing front-end.
     const controlExt = osTag.startsWith('windows') ? 'zip' : 'tar.gz';
-    const control = [`strata-control-${matched.version}-${osTag}.${controlExt}`, `strata-terminal-${matched.version}-${osTag}.${controlExt}`]
-      .find((asset) => assets.includes(asset));
+    const controlSuffix = `-${osTag}.${controlExt}`;
+    const controls: { asset: string; version: string }[] = [];
+    for (const asset of assets) {
+      for (const family of ['strata-control-', 'strata-terminal-']) {
+        if (!asset.startsWith(family) || !asset.endsWith(controlSuffix)) continue;
+        const version = asset.slice(family.length, -controlSuffix.length);
+        if (version) controls.push({ asset, version });
+      }
+    }
+    controls.sort((a, b) => compareVersions(b.version, a.version));
+    const control = (controls.find((row) => row.version === matched.version) ?? controls[0])?.asset;
     return {
       assets: [matched.name],
       version: matched.version,
@@ -422,20 +486,65 @@ const STRATA: EngineDef = {
     };
   },
   resolveRelease: async (fetchImpl, signal) => {
-    const res = await fetchImpl('https://api.github.com/repos/Niko1221/Strata/releases/latest', {
+    // Read the vendor's update feed FIRST. Since the v0.2.27 app release the
+    // installers, Control and the feed ride one tag while the engine archives
+    // stay on the releases that built them (general `strata-engine` 0.1.73 on
+    // v0.2.25, Qwen4 `strata-q4-lite` 0.1.74 on v0.2.26, `strata-hy4` 0.1.67
+    // on v0.2.21). Only the feed names each package's exact URL; resolving
+    // "latest" and matching its own asset names reported every target
+    // unavailable (the v0.2.27 incident, 2026-12-05).
+    try {
+      const res = await fetchImpl(STRATA_FEED_URL, {
+        headers: githubHeaders(),
+        ...(signal ? { signal } : {}),
+      });
+      if (res.ok) {
+        const feed = (await res.json()) as StrataFeed;
+        const appVersion = typeof feed?.app?.version === 'string' ? feed.app.version : '';
+        if (feed?.schema_version === 1 && appVersion) {
+          const assets: string[] = [];
+          const assetUrls: Record<string, string> = {};
+          const collect = (packages: unknown): void => {
+            if (!Array.isArray(packages)) return;
+            for (const pkg of packages as StrataFeedPackage[]) {
+              const url = typeof pkg?.url === 'string' ? pkg.url : '';
+              if (!url) continue;
+              const name = strataFeedAssetName(url);
+              if (!strataFeedAsset(name) || assets.includes(name)) continue;
+              assets.push(name);
+              if (/^https?:\/\//i.test(url)) assetUrls[name] = url;
+            }
+          };
+          collect(feed.engine?.packages);
+          collect(feed.control?.packages);
+          if (assets.some((name) => name.startsWith('strata-engine-'))) {
+            return { tag: `v${appVersion.replace(/^v/i, '')}`, assets, assetUrls };
+          }
+        }
+      }
+    } catch {
+      // Feed unreachable or malformed: fall through to the release walk.
+    }
+    // Fallback: walk the release list and take the newest release that still
+    // ships general `strata-engine-` archives. A control-only release (the
+    // app tags) or a model-specific one (`strata-q4-lite-`) must not win the
+    // walk — the same failure mode as llama.cpp's pointer-only stable tags.
+    const res = await fetchImpl('https://api.github.com/repos/Niko1221/Strata/releases?per_page=30', {
       headers: githubHeaders(),
       ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
       throw new Error(`Strata release lookup failed (${res.status})`);
     }
-    const release = (await res.json()) as { tag_name?: unknown; assets?: Array<{ name?: unknown }> };
-    const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
-    const assets = Array.isArray(release.assets)
-      ? release.assets.map((a) => (typeof a.name === 'string' ? a.name : '')).filter(Boolean)
-      : [];
-    if (!tag) throw new Error('Strata release has no tag');
-    return { tag, assets };
+    const list = (await res.json()) as Array<{ tag_name?: unknown; assets?: Array<{ name?: unknown }> }>;
+    for (const release of Array.isArray(list) ? list : []) {
+      const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+      const assets = Array.isArray(release.assets)
+        ? release.assets.map((a) => (typeof a.name === 'string' ? a.name : '')).filter(Boolean)
+        : [];
+      if (tag && assets.some((name) => name.startsWith('strata-engine-'))) return { tag, assets };
+    }
+    throw new Error('Strata release list has no engine release');
   },
   runtime: STRATA_RUNTIME,
   recommendTarget: ({ platform, arch, nvidia, cudaMajor }) => {
