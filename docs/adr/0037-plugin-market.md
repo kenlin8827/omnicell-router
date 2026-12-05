@@ -272,7 +272,12 @@ when present, the COMPILED tree otherwise), and `<workspace>/backend/dist`
 stays reachable too — the plugin's `../../backend/src/plugins/…` specifier keeps
 resolving in every shape. A host that carries neither tree is a refusal naming
 the directory, never a half-linked workspace that fails later inside the
-bundler.
+bundler. On Windows the desktop's resource directory is a verbatim path
+(`\\?\C:\…`). `path.resolve` keeps that prefix, and a junction whose target
+still carries it is invisible to the bundler (`existsSync` through the link is
+false, so the build reports `Could not resolve` for a file that is on disk).
+The resolver and the link step strip `\\?\` and `\\?\UNC\` before any check or
+junction, so the target is an ordinary path.
 
 The gateway dependencies a bundle-only plugin needs are part of that carry: the
 desktop installer lists `<backend/dist>`, `<backend/package.json>` (so Bun
