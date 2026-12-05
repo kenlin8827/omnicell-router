@@ -138,9 +138,9 @@ function engineSetupHash(hash: string): string | null {
 }
 
 /** scrollIntoView leaves a nested pane alone when the target is already
- *  inside the window. Drive the pane directly. */
+ *  inside the window. Drive the pane's own scroll owner directly. */
 function scrollPaneTo(el: HTMLElement) {
-  const scroller = el.closest('.pane-section-scroll');
+  const scroller = el.closest('[data-pane-scroll]');
   if (!(scroller instanceof HTMLElement)) return;
   const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 12;
   scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
@@ -152,6 +152,23 @@ const sectionTitle: React.CSSProperties = {
   gap: '6px',
   fontSize: 'var(--text-sm)',
   fontWeight: 'var(--font-semibold)',
+};
+
+/** The page's one scroll region. The card fills the canvas and its header row
+ *  (description + egress + refresh) stays put, so ONLY the probe card and the
+ *  engine list scroll — a page-level scrollbar carried the title off the top
+ *  while the operator was reading engine state, and put the rail outside the
+ *  card. `data-pane-scroll` is what `scrollPaneTo` drives for the
+ *  `#engine-setup-*` deep links. */
+const CONTENT_SCROLL: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 14,
+  flex: 1,
+  minHeight: 0,
+  overflowY: 'auto',
+  scrollbarGutter: 'stable',
+  paddingRight: 2,
 };
 
 const fmtMB = (bytes: number): string => `${(bytes / 1_048_576).toFixed(1)} MB`;
@@ -944,9 +961,8 @@ export const LocalModelsPage: React.FC = () => {
   };
 
   return (
-    <div className="pane-section">
-      <div className="pane-section-scroll">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxWidth: 560 }}>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
@@ -968,7 +984,7 @@ export const LocalModelsPage: React.FC = () => {
             {leg.known ? (
               <>
                 <SegGroup
-                  size="sm"
+                  size="md"
                   value={leg.egress}
                   onChange={(v) => {
                     void leg.change(v as LocalEgress)
@@ -1000,51 +1016,52 @@ export const LocalModelsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Dependency probe: one card, one button, results stay until the next
-            probe — the answer ages with the machine, not with the page. */}
-        <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={sectionTitle}>
-              <Cpu size={14} />
-              <span>{t('localModels.detectTitle')}</span>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 400 }}>
-                {catalog.platform}/{catalog.arch}
-              </span>
+        <div data-pane-scroll style={CONTENT_SCROLL}>
+          {/* Dependency probe: one card, one button, results stay until the next
+              probe — the answer ages with the machine, not with the page. */}
+          <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={sectionTitle}>
+                <Cpu size={14} />
+                <span>{t('localModels.detectTitle')}</span>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 400 }}>
+                  {catalog.platform}/{catalog.arch}
+                </span>
+              </div>
+              <button className="btn btn-sm" onClick={() => void runDetect()} disabled={detecting}>
+                {detecting ? <Loader2 size={13} style={SPIN} /> : <Sparkles size={13} />}
+                <span>{detecting ? t('localModels.detecting') : t('localModels.detectAction')}</span>
+              </button>
             </div>
-            <button className="btn btn-sm" onClick={() => void runDetect()} disabled={detecting}>
-              {detecting ? <Loader2 size={13} style={SPIN} /> : <Sparkles size={13} />}
-              <span>{detecting ? t('localModels.detecting') : t('localModels.detectAction')}</span>
-            </button>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('localModels.detectHint')}
+            </div>
+            {detect && (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  {detect.report.checks.map(renderCheck)}
+                </div>
+                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  <span>
+                    {t('localModels.gpusLabel')}: {detect.report.gpus.length > 0 ? detect.report.gpus.join(', ') : t('localModels.noGpu')}
+                  </span>
+                  {detect.report.cudaVersion && <span>CUDA {detect.report.cudaVersion}</span>}
+                  <span>
+                    {t('localModels.recommended')}:
+                    {' '}
+                    {catalog.engines.map((engine, index) => (
+                      <React.Fragment key={engine.id}>
+                        {index > 0 ? ' · ' : ''}
+                        {engine.name} = {detect.recommended[engine.id] ?? t('localModels.recommendNone')}
+                      </React.Fragment>
+                    ))}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-            {t('localModels.detectHint')}
-          </div>
-          {detect && (
-            <>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                {detect.report.checks.map(renderCheck)}
-              </div>
-              <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                <span>
-                  {t('localModels.gpusLabel')}: {detect.report.gpus.length > 0 ? detect.report.gpus.join(', ') : t('localModels.noGpu')}
-                </span>
-                {detect.report.cudaVersion && <span>CUDA {detect.report.cudaVersion}</span>}
-                <span>
-                  {t('localModels.recommended')}:
-                  {' '}
-                  {catalog.engines.map((engine, index) => (
-                    <React.Fragment key={engine.id}>
-                      {index > 0 ? ' · ' : ''}
-                      {engine.name} = {detect.recommended[engine.id] ?? t('localModels.recommendNone')}
-                    </React.Fragment>
-                  ))}
-                </span>
-              </div>
-            </>
-          )}
-        </div>
 
-        {catalog.engines.map(renderEngine)}
+          {catalog.engines.map(renderEngine)}
         </div>
       </div>
 

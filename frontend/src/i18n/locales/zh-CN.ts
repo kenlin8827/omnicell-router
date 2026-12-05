@@ -3932,8 +3932,6 @@ export const zhCN: TranslationDict = {
     catalogLoading: '正在载入引擎目录…',
     catalogNoEngine: '这个引擎没有自带模型目录，或者它的运行包还没安装。',
     catalogNeedsInstall: '请先安装 {engine}——它的模型目录是从已安装的引擎运行包中读取的。',
-    catalogInstalled: '已安装',
-
     catalogReinstall: '重新下载',
 
     catalogPreparing: '下载完成，正在为引擎准备（进度见已安装模型的构建日志）',

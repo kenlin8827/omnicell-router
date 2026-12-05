@@ -3954,8 +3954,6 @@ export const deDE: TranslationDict = {
     catalogLoading: 'Motorkatalog wird geladen…',
     catalogNoEngine: 'Dieser Motor bringt keinen Modellkatalog mit, oder sein Paket ist noch nicht installiert.',
     catalogNeedsInstall: 'Installiere zuerst {engine} — sein Modellkatalog wird aus dem installierten Engine-Paket gelesen.',
-    catalogInstalled: 'Installiert',
-
     catalogReinstall: 'Erneut laden',
 
     catalogPreparing: 'Heruntergeladen — wird für den Motor vorbereitet (Fortschritt im Build-Log des installierten Modells)',

@@ -472,11 +472,6 @@ td, th {
   color: var(--text-dim);
   white-space: nowrap;
 }
-.catalog-installed {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
 .catalog-family-count {
   flex: 0 0 auto;
   font-size: var(--text-xs);

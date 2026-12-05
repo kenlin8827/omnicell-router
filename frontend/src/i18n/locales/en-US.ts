@@ -3981,8 +3981,6 @@ export const enUS: TranslationDict = {
     catalogLoading: 'Loading the engine catalog…',
     catalogNoEngine: 'This engine ships no model catalog, or its bundle is not installed yet.',
     catalogNeedsInstall: 'Install {engine} first — its model catalog is read from the installed engine bundle.',
-    catalogInstalled: 'Installed',
-
     catalogReinstall: 'Download again',
 
     catalogPreparing: 'Downloaded — preparing it for the engine (progress in the installed model’s build log)',

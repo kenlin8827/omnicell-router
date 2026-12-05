@@ -3973,8 +3973,6 @@ export const frFR: TranslationDict = {
     catalogLoading: 'Chargement du catalogue du moteur…',
     catalogNoEngine: 'Ce moteur ne fournit pas de catalogue de modèles, ou son paquet n’est pas encore installé.',
     catalogNeedsInstall: 'Installez d’abord {engine} : son catalogue de modèles est lu depuis le paquet du moteur installé.',
-    catalogInstalled: 'Installé',
-
     catalogReinstall: 'Télécharger à nouveau',
 
     catalogPreparing: 'Téléchargé — préparation pour le moteur (progression dans le journal de compilation du modèle installé)',

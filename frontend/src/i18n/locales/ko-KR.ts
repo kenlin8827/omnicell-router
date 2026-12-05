@@ -3951,8 +3951,6 @@ export const koKR: TranslationDict = {
     catalogLoading: '엔진 카탈로그를 불러오는 중…',
     catalogNoEngine: '이 엔진은 모델 카탈로그를 포함하지 않았거나, 번들이 아직 설치되지 않았습니다.',
     catalogNeedsInstall: '먼저 {engine}을(를) 설치하세요. 모델 카탈로그는 설치된 엔진 번들에서 읽습니다.',
-    catalogInstalled: '설치됨',
-
     catalogReinstall: '다시 다운로드',
 
     catalogPreparing: '다운로드 완료 — 엔진용으로 준비 중(진행 상황은 설치된 모델의 빌드 로그)',

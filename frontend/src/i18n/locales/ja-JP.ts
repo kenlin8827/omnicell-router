@@ -3951,8 +3951,6 @@ export const jaJP: TranslationDict = {
     catalogLoading: 'エンジンのカタログを読み込み中…',
     catalogNoEngine: 'このエンジンはモデルカタログを同梱していないか、そのバンドルがまだインストールされていません。',
     catalogNeedsInstall: '先に {engine} をインストールしてください。モデルカタログはインストール済みのエンジンバンドルから読み取られます。',
-    catalogInstalled: 'インストール済み',
-
     catalogReinstall: '再ダウンロード',
 
     catalogPreparing: 'ダウンロード完了 — エンジン用に準備中（進捗はインストール済みモデルのビルドログ）',

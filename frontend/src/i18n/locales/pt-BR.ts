@@ -3953,8 +3953,6 @@ export const ptBR: TranslationDict = {
     catalogLoading: 'Carregando o catálogo do motor…',
     catalogNoEngine: 'Este motor não traz catálogo de modelos, ou o pacote dele ainda não está instalado.',
     catalogNeedsInstall: 'Instale {engine} primeiro: o catálogo de modelos é lido do pacote do motor instalado.',
-    catalogInstalled: 'Instalado',
-
     catalogReinstall: 'Baixar novamente',
 
     catalogPreparing: 'Baixado — preparando para o motor (progresso no log de build do modelo instalado)',

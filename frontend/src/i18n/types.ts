@@ -4312,7 +4312,6 @@ hiddenBadge: string;
     catalogLayoutPack: string;
     catalogPreparing: string;
     catalogPrepareManual: string;
-    catalogInstalled: string;
     catalogReinstall: string;
     catalogLayoutInplace: string;
     catalogLayoutReady: string;

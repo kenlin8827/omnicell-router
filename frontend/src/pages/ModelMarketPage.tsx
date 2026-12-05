@@ -1,8 +1,11 @@
 /**
  * Model Marketplace — LocModel-shaped: tabbed front page (curated picks /
  * HuggingFace search), one card per model with a quant dropdown, a
- * hardware-fit speed estimate and a one-click download. The downloaded-file
- * registry is the separate Installed Models page.
+ * hardware-fit speed estimate and a one-click download. Every row cross-checks
+ * the downloaded-file registry, so a file that is already installed offers a
+ * re-download (same button width, no extra status tag) on every tab; the
+ * registry itself — rename, disable, delete, import — stays on the separate
+ * Installed Models page.
  *
  * Row anatomy — recommended tab (4 columns, mirroring the reference product):
  *   [ name + tags + one-liner ] [ quant Combobox + size ] [ speed badge + bar ] [ download ]
@@ -57,6 +60,32 @@ import { SegGroup } from '../components/SegGroup';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+/** One width for every action-column button (download / re-download / view
+ *  versions), so the column never shifts when a row changes state. */
+const ACTION_BTN_STYLE: React.CSSProperties = { minWidth: 92, justifyContent: 'center' };
+
+/** The tab body is a fixed header column over a scrolling list: filters, the
+ *  catalog toolbar and the search box stay in place while only the cards
+ *  scroll. Letting the whole page scroll rode the controls off the top after
+ *  the first screenful, so every narrow-the-list action cost a scroll back up.
+ *  Same anatomy as the plugins market. */
+const TAB_COLUMN: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 12,
+  flex: 1,
+  minHeight: 0,
+};
+const LIST_SCROLL: React.CSSProperties = {
+  flex: 1,
+  minHeight: 0,
+  overflowY: 'auto',
+  // Reserve the rail even when the list fits, so the row grid never re-widths
+  // the first time it grows past one screen.
+  scrollbarGutter: 'stable',
+  paddingRight: 2,
+};
 
 const fmtSize = (bytes: number): string => {
   if (bytes >= 1_073_741_824) return fmtGiB(bytes);
@@ -588,6 +617,45 @@ export const ModelMarketPage: React.FC = () => {
     [fitOnly, vramBudget],
   );
 
+  /**
+   * Per-row install state, keyed by the registry id the download registers
+   * (`<repo>/<shard 1>`). "Downloaded" is not "runnable", so the row has three
+   * states and EVERY tab must show all of them: while `preparing` the download
+   * button would invite a second click that does nothing useful, and once
+   * `installed` an unqualified "Download" reads as "this never took". The
+   * engine catalog and the Hub tabs share one registry-id spelling, so one map
+   * serves every row shape.
+   */
+  const [rowStates, setRowStates] = useState<Record<string, 'installed' | 'preparing'>>({});
+
+  const syncRowStates = useCallback(async () => {
+    try {
+      const [models, builds] = await Promise.all([api.getLocalModels(), api.listLocalBuilds()]);
+      const next: Record<string, 'installed' | 'preparing'> = {};
+      for (const row of models.models) next[row.id] = 'installed';
+      // A LIVE build wins: the model is on disk, but its launch input is not
+      // finished, and that is the state the operator must not click past.
+      for (const job of builds.jobs) {
+        if (job.status === 'building') next[job.modelId] = 'preparing';
+      }
+      setRowStates(next);
+    } catch {
+      // The row state is advisory; a failed poll keeps the last known state.
+    }
+  }, []);
+
+  // Poll while the page is open. The row state must flip BOTH ways by itself —
+  // `installed` the moment a download lands (from ANY tab), `preparing` while a
+  // build runs (which may have been started from the installed page or by the
+  // auto-prepare), and back to `installed` when it finishes or fails. Two local
+  // admin GETs every few seconds is cheaper than a stale action that tells the
+  // operator a finished model is still busy (or that a busy one is ready).
+  useEffect(() => {
+    void syncRowStates();
+    const timer = setInterval(() => void syncRowStates(), 3000);
+    return () => clearInterval(timer);
+  }, [syncRowStates]);
+
   /** Stream one GGUF file down (leg `model:<repo>/<filename>`). The loop runs
    *  at module scope — route switches never touch it; only the Cancel button
    *  or closing the app stops it (staged bytes persist either way). */
@@ -607,8 +675,12 @@ export const ModelMarketPage: React.FC = () => {
           onEvent,
         }),
       onOk: (result: LocalModelDownloadResult) => {
-        if (result.status === 'ok') toast.success(t('localModels.modelDownloadDone'));
-        else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
+        if (result.status === 'ok') {
+          toast.success(t('localModels.modelDownloadDone'));
+          // Flip the row to Installed now; the page's poll keeps it current
+          // from here.
+          void syncRowStates();
+        } else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
         else toast.error(result.error || result.message || t('localModels.modelDownloadFailed'));
       },
       onCancelled: () => toast.info(t('localModels.installCancelled')),
@@ -635,7 +707,7 @@ export const ModelMarketPage: React.FC = () => {
           // is retried from there too.
           if (result.prepare?.status === 'started') toast.info(t('localModels.catalogPreparing'));
           else if (result.prepare?.status === 'refused') toast.info(t('localModels.catalogPrepareManual'));
-          // Flip the row now; the tab's poll keeps it current from here.
+          // Flip the row now; the page's poll keeps it current from here.
           void syncRowStates();
         } else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
         else toast.error(result.error || result.message || t('localModels.modelDownloadFailed'));
@@ -645,50 +717,12 @@ export const ModelMarketPage: React.FC = () => {
     });
   };
 
-  /**
-   * Per-row install state, keyed by the registry id the download registers
-   * (`<repo>/<shard 1>`). "Downloaded" is not "runnable", so the row has three
-   * states and the market must show all of them: while `preparing` the download
-   * button would invite a second click that does nothing useful, and once
-   * `installed` an unqualified "Download" reads as "this never took".
-   */
-  const [rowStates, setRowStates] = useState<Record<string, 'installed' | 'preparing'>>({});
-
-  const syncRowStates = useCallback(async () => {
-    try {
-      const [models, builds] = await Promise.all([api.getLocalModels(), api.listLocalBuilds()]);
-      const next: Record<string, 'installed' | 'preparing'> = {};
-      for (const row of models.models) next[row.id] = 'installed';
-      // A LIVE build wins: the model is on disk, but its launch input is not
-      // finished, and that is the state the operator must not click past.
-      for (const job of builds.jobs) {
-        if (job.status === 'building') next[job.modelId] = 'preparing';
-      }
-      setRowStates(next);
-    } catch {
-      // The badge is advisory; a failed poll keeps the last known state.
-    }
-  }, []);
-
-  // Poll while the catalog tab is on screen. The badge must flip BOTH ways by
-  // itself — `installed` the moment the download lands, `preparing` while a build
-  // runs (which may have been started from the installed page or by the
-  // auto-prepare), and back to `installed` when it finishes or fails. Two local
-  // admin GETs every few seconds is cheaper than a stale badge that tells the
-  // operator a finished model is still busy (or that a busy one is ready).
-  useEffect(() => {
-    if (tab !== 'official') return;
-    void syncRowStates();
-    const timer = setInterval(() => void syncRowStates(), 3000);
-    return () => clearInterval(timer);
-  }, [tab, syncRowStates]);
-
   /** Download / progress column — shared by every row shape. */
   /** The progress readout for a leg, or null when nothing is running. Split out
    *  because a row's ACTION column has to branch on "is a transfer live here"
    *  BEFORE its installed/preparing state: a re-download from an installed row
-   *  must show its progress, and an `installed` badge that swallows it makes the
-   *  click look like it did nothing. */
+   *  must show its progress, and a state that swallows it makes the click look
+   *  like it did nothing. */
   const renderTransferProgress = (leg: `model:${string}`): React.ReactNode | null => {
     const entry = transfers[leg];
     const run = entry?.phase === 'active' ? entry.run : undefined;
@@ -719,14 +753,46 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   const renderTransferCell = (leg: `model:${string}`, onStart: () => void) => renderTransferProgress(leg) ?? (
-    <button className="btn btn-sm btn-primary" style={{ minWidth: 92, justifyContent: 'center' }} onClick={onStart}>
+    <button className="btn btn-sm btn-primary" style={ACTION_BTN_STYLE} onClick={onStart}>
       <Download size={13} />
       <span>{t('localModels.modelDownload')}</span>
     </button>
   );
 
-  const renderDownloadCell = (repo: string, file: LocalHfFileEntry) =>
-    renderTransferCell(`model:${repo}/${file.path}`, () => downloadModel(repo, file));
+  /** Registry-backed state of one downloaded row, shared by the engine catalog
+   *  and the Hub tabs: `installed` offers a re-download in the SAME button box
+   *  as the download it replaces (no separate "Installed" tag — the action
+   *  already states the file is here), `preparing` says the bytes are here but
+   *  the launch input is still being built. */
+  const renderInstalledCell = (onReinstall: () => void) => (
+    <button
+      className="btn btn-sm"
+      style={ACTION_BTN_STYLE}
+      onClick={onReinstall}
+      title={t('localModels.catalogReinstall')}
+    >
+      {t('localModels.catalogReinstall')}
+    </button>
+  );
+
+  const renderPreparingCell = () => (
+    <span className="catalog-preparing" title={t('localModels.catalogPreparing')}>
+      <Loader2 size={12} style={SPIN} />
+      <span>{t('localModels.runBuilding')}</span>
+    </span>
+  );
+
+  const renderDownloadCell = (repo: string, file: LocalHfFileEntry) => {
+    const leg: `model:${string}` = `model:${repo}/${file.path}`;
+    const state = rowStates[`${repo}/${file.path}`];
+    return renderTransferProgress(leg) ?? (
+      state === 'preparing'
+        ? renderPreparingCell()
+        : state === 'installed'
+          ? renderInstalledCell(() => downloadModel(repo, file))
+          : renderTransferCell(leg, () => downloadModel(repo, file))
+    );
+  };
 
   /** Speed column: fit/speed badge + estimate bar + `~N tok/s` readout. */
   const renderSpeedCell = (repo: string, file: LocalHfFileEntry) => {
@@ -833,7 +899,7 @@ export const ModelMarketPage: React.FC = () => {
       return visibleFiles(state.files).length > 0;
     });
     return (
-      <>
+      <div style={TAB_COLUMN}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <FitChip label={t('localModels.fitOnly')} pressed={fitOnly} disabled={vramBudget == null} onToggle={() => setFitOnly((v) => !v)} title={vramBudget == null ? t('localModels.noGpu') : undefined} />
           <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
@@ -852,29 +918,31 @@ export const ModelMarketPage: React.FC = () => {
             <span>{t('localModels.filesLoading')}</span>
           </div>
         )}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {rows.map((c) => {
-            const state = repoFiles[c.repo];
-            const metaLine = (
-              <>
-                {c.vendor} · {c.desc[descLang]}
-                <span style={{ opacity: 0.7 }}> · {c.repo}</span>
-              </>
-            );
-            const badges = (
-              <>
-                {c.cats.map((k) => (
-                  <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
-                ))}
-              </>
-            );
-            return renderModelRow(c.repo, c.name, metaLine, badges, state?.files, state?.error);
-          })}
+        <div style={LIST_SCROLL}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {rows.map((c) => {
+              const state = repoFiles[c.repo];
+              const metaLine = (
+                <>
+                  {c.vendor} · {c.desc[descLang]}
+                  <span style={{ opacity: 0.7 }}> · {c.repo}</span>
+                </>
+              );
+              const badges = (
+                <>
+                  {c.cats.map((k) => (
+                    <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
+                  ))}
+                </>
+              );
+              return renderModelRow(c.repo, c.name, metaLine, badges, state?.files, state?.error);
+            })}
+          </div>
+          {!anyVisible && !tabLoading && (
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
+          )}
         </div>
-        {!anyVisible && !tabLoading && (
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
-        )}
-      </>
+      </div>
     );
   };
 
@@ -974,21 +1042,9 @@ export const ModelMarketPage: React.FC = () => {
             ? <span className="catalog-blocked-note" title={gateText}>{gateText}</span>
             : renderTransferProgress(leg) ?? (
               rowStates[`${model.repo}/${anchor.path}`] === 'preparing'
-                ? (
-                  <span className="catalog-preparing" title={t('localModels.catalogPreparing')}>
-                    <Loader2 size={12} style={SPIN} />
-                    <span>{t('localModels.runBuilding')}</span>
-                  </span>
-                )
+                ? renderPreparingCell()
                 : rowStates[`${model.repo}/${anchor.path}`] === 'installed'
-                  ? (
-                    <span className="catalog-installed">
-                      <span className="badge badge-success">{t('localModels.catalogInstalled')}</span>
-                      <button className="btn btn-sm" onClick={() => downloadCatalogModel(family, model)} title={t('localModels.catalogReinstall')}>
-                        {t('localModels.catalogReinstall')}
-                      </button>
-                    </span>
-                  )
+                  ? renderInstalledCell(() => downloadCatalogModel(family, model))
                   : renderTransferCell(leg, () => downloadCatalogModel(family, model))
             )}
         </div>
@@ -1024,7 +1080,7 @@ export const ModelMarketPage: React.FC = () => {
       );
     }
     return (
-      <>
+      <div style={TAB_COLUMN}>
         {/* Toolbar: hint text (may wrap), then the version chip and the Details
             toggle, all CENTER-aligned on one line — they used to be top-aligned,
             which put the 27px toggle ~4px below the 18px text's centre. */}
@@ -1041,83 +1097,85 @@ export const ModelMarketPage: React.FC = () => {
             title={t('localModels.catalogDetailsHint')}
           />
         </div>
-        <div className="catalog-families">
-          {catalog.families.map((family) => {
-            const open = openFamilies[family.id] === true;
-            // The layout is the engine's declaration of how these weights become
-            // a launch, so it drives the badge — and every layout here has a
-            // path now (pack the GGUFs / read them in place / the files ARE the
-            // pack).
-            const layout = family.layout;
-            const layoutLabel = layout.kind === 'gguf-pack'
-              ? `${t('localModels.catalogLayoutPack')}${(layout.packArgs ?? []).length > 0 ? ` ${(layout.packArgs ?? []).join(' ')}` : ''}`
-              : layout.kind === 'gguf-inplace'
-                ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
-                : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
-            const sizes = family.models.map((model) => model.downloadBytes);
-            const smallest = sizes.length > 0 ? fmtSize(Math.min(...sizes)) : '';
-            const largest = sizes.length > 0 ? fmtSize(Math.max(...sizes)) : '';
-            // A family whose sizes all round to the same figure (NVFP4's two
-            // builds) reads as a broken range: compare the FORMATTED values, so
-            // 119.2 GB – 119.2 GB collapses to one figure.
-            const sizeText = sizes.length === 0 ? '' : smallest === largest ? smallest : `${smallest} – ${largest}`;
-            return (
-              <div key={family.id} data-catalog-family={family.id} className={`form-section form-section-card${open ? '' : ' form-section-card-closed'}`}>
-                {/* One grid for every header: fixed indicator column, the title
-                    truncating first, the count never wrapping. Without the fixed
-                    columns a long title + by-line + refusal chip re-flowed onto a
-                    second line, so some headers were 41px and others 47px. */}
-                <button
-                  type="button"
-                  className="form-section-toggle catalog-family-head"
-                  aria-expanded={open}
-                  onClick={() => toggleFamily(family.id)}
-                  title={[family.about, family.license].filter(Boolean).join('\n') || undefined}
-                >
-                  {/* The indicator leads the row: on a collapsed accordion the
-                      left edge is where the eye looks for "there is more". */}
-                  <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
-                    {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-                  </span>
-                  <span className="catalog-family-title">{family.title}</span>
-                  <span className="catalog-family-by">{family.by}</span>
-                  {/* The layout is a RUN ATTRIBUTE, so it is shown for every
-                      family — it is what the engine will do with these weights
-                      (pack them / read them in place / they are its own format),
-                      not a verdict on whether they may be installed. */}
-                  <span className="badge catalog-layout-badge">
-                    {layoutLabel}
-                  </span>
-                  <span className="catalog-family-count">
-                    {family.models.length > 0 && (
-                      <>
-                        {family.models.length === 1
-                          ? t('localModels.catalogVariantsOne')
-                          : t('localModels.catalogVariants', { n: family.models.length })}
-                        {sizeText && <span> · {sizeText}</span>}
-                      </>
-                    )}
-                  </span>
-                </button>
-                {open && (
-                  <div className="form-section-card-body catalog-family-body">
-                    {/* The family's own copy is one line of context, not a
-                        paragraph: showed in full when the operator asked for
-                        details, otherwise it is the header's tooltip. */}
-                    {showCatalogDetails && (
-                      <div className="catalog-family-about">
-                        {family.about}
-                        {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
-                      </div>
-                    )}
-                    {family.models.map((model, index) => renderCatalogModel(family, model, index === 0))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+        <div style={LIST_SCROLL}>
+          <div className="catalog-families">
+            {catalog.families.map((family) => {
+              const open = openFamilies[family.id] === true;
+              // The layout is the engine's declaration of how these weights become
+              // a launch, so it drives the badge — and every layout here has a
+              // path now (pack the GGUFs / read them in place / the files ARE the
+              // pack).
+              const layout = family.layout;
+              const layoutLabel = layout.kind === 'gguf-pack'
+                ? `${t('localModels.catalogLayoutPack')}${(layout.packArgs ?? []).length > 0 ? ` ${(layout.packArgs ?? []).join(' ')}` : ''}`
+                : layout.kind === 'gguf-inplace'
+                  ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
+                  : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
+              const sizes = family.models.map((model) => model.downloadBytes);
+              const smallest = sizes.length > 0 ? fmtSize(Math.min(...sizes)) : '';
+              const largest = sizes.length > 0 ? fmtSize(Math.max(...sizes)) : '';
+              // A family whose sizes all round to the same figure (NVFP4's two
+              // builds) reads as a broken range: compare the FORMATTED values, so
+              // 119.2 GB – 119.2 GB collapses to one figure.
+              const sizeText = sizes.length === 0 ? '' : smallest === largest ? smallest : `${smallest} – ${largest}`;
+              return (
+                <div key={family.id} data-catalog-family={family.id} className={`form-section form-section-card${open ? '' : ' form-section-card-closed'}`}>
+                  {/* One grid for every header: fixed indicator column, the title
+                      truncating first, the count never wrapping. Without the fixed
+                      columns a long title + by-line + refusal chip re-flowed onto a
+                      second line, so some headers were 41px and others 47px. */}
+                  <button
+                    type="button"
+                    className="form-section-toggle catalog-family-head"
+                    aria-expanded={open}
+                    onClick={() => toggleFamily(family.id)}
+                    title={[family.about, family.license].filter(Boolean).join('\n') || undefined}
+                  >
+                    {/* The indicator leads the row: on a collapsed accordion the
+                        left edge is where the eye looks for "there is more". */}
+                    <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
+                      {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+                    </span>
+                    <span className="catalog-family-title">{family.title}</span>
+                    <span className="catalog-family-by">{family.by}</span>
+                    {/* The layout is a RUN ATTRIBUTE, so it is shown for every
+                        family — it is what the engine will do with these weights
+                        (pack them / read them in place / they are its own format),
+                        not a verdict on whether they may be installed. */}
+                    <span className="badge catalog-layout-badge">
+                      {layoutLabel}
+                    </span>
+                    <span className="catalog-family-count">
+                      {family.models.length > 0 && (
+                        <>
+                          {family.models.length === 1
+                            ? t('localModels.catalogVariantsOne')
+                            : t('localModels.catalogVariants', { n: family.models.length })}
+                          {sizeText && <span> · {sizeText}</span>}
+                        </>
+                      )}
+                    </span>
+                  </button>
+                  {open && (
+                    <div className="form-section-card-body catalog-family-body">
+                      {/* The family's own copy is one line of context, not a
+                          paragraph: showed in full when the operator asked for
+                          details, otherwise it is the header's tooltip. */}
+                      {showCatalogDetails && (
+                        <div className="catalog-family-about">
+                          {family.about}
+                          {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
+                        </div>
+                      )}
+                      {family.models.map((model, index) => renderCatalogModel(family, model, index === 0))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </>
+      </div>
     );
   };
 
@@ -1136,7 +1194,7 @@ export const ModelMarketPage: React.FC = () => {
       <span style={{ flexShrink: 0, width: 240, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
         {t('localModels.downloadsLabel')} {model.downloads.toLocaleString('en-US')} · {t('localModels.likesLabel')} {model.likes.toLocaleString('en-US')}
       </span>
-      <button className="btn btn-sm" style={{ flexShrink: 0, minWidth: 92, justifyContent: 'center' }} onClick={() => openRepo(model.id)}>
+      <button className="btn btn-sm" style={{ flexShrink: 0, ...ACTION_BTN_STYLE }} onClick={() => openRepo(model.id)}>
         {t('localModels.viewVersions')}
       </button>
     </div>
@@ -1190,7 +1248,7 @@ export const ModelMarketPage: React.FC = () => {
       else groups.set(dir, [file]);
     }
     return (
-      <>
+      <div style={TAB_COLUMN}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
           <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => { setDetailRepo(null); setFileFilter(''); }}>
             <ArrowLeft size={13} />
@@ -1244,29 +1302,31 @@ export const ModelMarketPage: React.FC = () => {
         {files && files.length === 0 && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.filesNone')}</div>
         )}
-        {matched.length > 0 && !grouped && (
-          <div className="sub-card" style={{ padding: '4px 16px' }}>
-            {matched.map((file, i) => renderVersionRow(repo, file, i === matched.length - 1))}
-          </div>
-        )}
-        {matched.length > 0 && grouped && (
-          <>
-            {[...groups.entries()].map(([dir, entries]) => (
-              <div key={dir || '_root'} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {dir && (
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                    <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>{dir}</span>
-                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{entries.length}</span>
+        <div style={LIST_SCROLL}>
+          {matched.length > 0 && !grouped && (
+            <div className="sub-card" style={{ padding: '4px 16px' }}>
+              {matched.map((file, i) => renderVersionRow(repo, file, i === matched.length - 1))}
+            </div>
+          )}
+          {matched.length > 0 && grouped && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {[...groups.entries()].map(([dir, entries]) => (
+                <div key={dir || '_root'} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {dir && (
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>{dir}</span>
+                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{entries.length}</span>
+                    </div>
+                  )}
+                  <div className="sub-card" style={{ padding: '4px 16px' }}>
+                    {entries.map((file, i) => renderVersionRow(repo, file, i === entries.length - 1))}
                   </div>
-                )}
-                <div className="sub-card" style={{ padding: '4px 16px' }}>
-                  {entries.map((file, i) => renderVersionRow(repo, file, i === entries.length - 1))}
                 </div>
-              </div>
-            ))}
-          </>
-        )}
-      </>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     );
   };
 
@@ -1274,7 +1334,7 @@ export const ModelMarketPage: React.FC = () => {
     detailRepo ? (
       renderRepoDetail(detailRepo)
     ) : (
-      <>
+      <div style={TAB_COLUMN}>
         <div
           style={{ display: 'flex', gap: 10, alignItems: 'center' }}
           onKeyDown={(e) => {
@@ -1301,15 +1361,17 @@ export const ModelMarketPage: React.FC = () => {
         {market?.message && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{market.message}</div>
         )}
-        {!marketLoading && (market?.models ?? []).length > 0 && (
-          <div style={{ borderTop: '1px solid var(--divider)' }}>
-            {(market?.models ?? []).map(renderSearchRow)}
-          </div>
-        )}
-        {market && market.models.length === 0 && !market.message && !marketLoading && (
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
-        )}
-      </>
+        <div style={LIST_SCROLL}>
+          {!marketLoading && (market?.models ?? []).length > 0 && (
+            <div style={{ borderTop: '1px solid var(--divider)' }}>
+              {(market?.models ?? []).map(renderSearchRow)}
+            </div>
+          )}
+          {market && market.models.length === 0 && !market.message && !marketLoading && (
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
+          )}
+        </div>
+      </div>
     );
 
   const tabs: { id: TabId; label: string }[] = [
@@ -1383,9 +1445,13 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   return (
-    <div className="pane-section">
-      <div className="pane-section-scroll">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    // The page is one height-bound column: the card fills the canvas and its
+    // chrome (title, egress switch, transfer strip, tabs) never moves — only
+    // the tab body's list scrolls (see TAB_COLUMN / LIST_SCROLL). Wrapping the
+    // whole card in a page-level scrollbar made the title and filters ride off
+    // the top, and the pane-section margins put that scrollbar outside the card.
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.marketTitle')}</span>
@@ -1396,14 +1462,15 @@ export const ModelMarketPage: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            {/* The market's leg. Same control shape as the plugin market's
-                egress switch: the saved setting is the truth, this paints it.
-                Until that read lands, show a placeholder rather than a switch
-                sitting on `direct` — a failed read must not look like a saved
-                pick that reverted. */}
+            {/* The market's leg. `md`: this is a persisted mode switch, not a
+                dense in-row filter — the same setting the launcher and the
+                settings form paint, so all three keep one size. The saved
+                setting is the truth; until that read lands, show a placeholder
+                rather than a switch sitting on `direct` — a failed read must
+                not look like a saved pick that reverted. */}
             {egressKnown ? (
               <SegGroup
-                size="sm"
+                size="md"
                 value={egress}
                 onChange={(v) => void changeEgress(v as LocalEgress)}
                 options={[
@@ -1488,7 +1555,6 @@ export const ModelMarketPage: React.FC = () => {
         {tab === 'recommended' && renderRecommended()}
         {tab === 'official' && renderOfficial()}
         {tab === 'search' && renderSearch()}
-        </div>
       </div>
     </div>
   );
