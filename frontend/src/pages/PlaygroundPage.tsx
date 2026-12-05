@@ -39,6 +39,7 @@ import { Switch } from '../components/Switch';
 import { MD_COMPONENTS, MD_PLUGINS } from '../components/Prose';
 import { copyToClipboard } from '../lib/clipboard';
 import { FONT_MONO } from '../lib/fonts';
+import { CAN_MASK_TEXT } from '../lib/secret-mask';
 import { modelOption } from '../lib/model-options';
 import type { PlaygroundPreset, PlaygroundPresetQuestion } from '../i18n/types';
 import { decodeRate, formatRate } from '../lib/format';
@@ -702,14 +703,6 @@ const readFacts = (get: (name: string) => string | undefined, status: number): T
   thinkingDegraded: nonEmpty(get(HDR.thinkDegraded)),
   thinkingSource: nonEmpty(get(HDR.thinkSource)),
 });
-
-/** True when the browser can mask an ordinary text input. `type="text"` never
- *  matches Chrome's password heuristic, so the saved-credential dropdown and
- *  the "suggest a strong password" popup never appear over a pasted API key.
- *  Firefox lacks the property — there the field falls back to a real password
- *  input (popup returns, but the key is never shown in clear). */
-const CAN_MASK_TEXT =
-  typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
 
 /** A drawer section heading. */
 const settingsSectionStyle: React.CSSProperties = {
