@@ -8,7 +8,8 @@
  * pick among the installed builds, context ladder with the planner's auto
  * pick, thinking mode, acceleration toggles, LAN access) and the start/stop
  * button. Live runs sit in a strip above the picker: the name selects that
- * model, Stop ends the run. Once the selected run is ready, gateway usage
+ * model and restores the launch form from that run's recorded options; Stop
+ * ends the run. Once the selected run is ready, gateway usage
  * (model id, cURL, direct endpoint) opens from a one-line button into a
  * dialog so the launch card stays short.
  *
@@ -67,6 +68,29 @@ interface EngineChoice {
   target: string;
   backend: string;
   label: string;
+}
+
+/** GPU build over CPU. Catalog order breaks ties — no per-engine ranking. */
+function bestEngineChoice(choices: readonly EngineChoice[]): EngineChoice | null {
+  return choices.find((c) => c.backend !== 'cpu') ?? choices[0] ?? null;
+}
+
+function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledModel): EngineChoice[] {
+  const out: EngineChoice[] = [];
+  for (const engine of catalog.engines) {
+    if (!engine.runtime) continue;
+    if (model.meta?.engines?.[engine.id]?.serves !== true) continue;
+    for (const install of engine.installs) {
+      const target = engine.targets.find((item) => item.id === install.target);
+      out.push({
+        engine: engine.id,
+        target: install.target,
+        backend: target?.backend ?? 'cpu',
+        label: `${engine.name} · ${target?.label ?? install.target}`,
+      });
+    }
+  }
+  return out;
 }
 
 /** Section caption row (mirrors the engines page's sectionTitle). */
@@ -212,25 +236,10 @@ export const LocalRunPage: React.FC = () => {
   const selectedModel = models.find((m) => m.id === modelId) ?? null;
 
   /** Runnable engine installs for the selected model, one entry per build. */
-  const engineChoices: EngineChoice[] = useMemo(() => {
-    if (!engines || !selectedModel) return [];
-    const out: EngineChoice[] = [];
-    for (const engine of engines.engines) {
-      // Install-only catalog entries are never run targets.
-      if (!engine.runtime) continue;
-      if (selectedModel.meta?.engines?.[engine.id]?.serves !== true) continue;
-      for (const install of engine.installs) {
-        const target = engine.targets.find((item) => item.id === install.target);
-        out.push({
-          engine: engine.id,
-          target: install.target,
-          backend: target?.backend ?? 'cpu',
-          label: `${engine.name} · ${target?.label ?? install.target}`,
-        });
-      }
-    }
-    return out;
-  }, [engines, selectedModel]);
+  const engineChoices: EngineChoice[] = useMemo(
+    () => (engines && selectedModel ? engineChoicesFor(engines, selectedModel) : []),
+    [engines, selectedModel],
+  );
 
   /**
    * Installed engines that CANNOT launch this model, one row per engine. They
@@ -397,14 +406,23 @@ export const LocalRunPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showLogs, drawerRun?.id, drawerRun?.status]);
 
-  // Default the engine pick to the first LAUNCHABLE choice (GPU-backed sorts
-  // first via the install order; the operator overrides explicitly).
+  // A model pick lands on the best build (GPU over CPU). A running-instance
+  // pick sets this so the recorded engine is left alone. A manual click sticks
+  // until the next model pick — this effect only fills an empty or impossible pick.
+  const stickToRunEngine = useRef(false);
   useEffect(() => {
     if (launchableChoices.length === 0) return;
-    if (!launchableChoices.some((c) => `${c.engine}:${c.target}` === enginePick)) {
-      setEnginePick(`${launchableChoices[0].engine}:${launchableChoices[0].target}`);
+    if (launchableChoices.some((c) => `${c.engine}:${c.target}` === enginePick)) return;
+    if (stickToRunEngine.current && drawerRun) {
+      const recorded = `${drawerRun.engine}:${drawerRun.target}`;
+      if (launchableChoices.some((c) => `${c.engine}:${c.target}` === recorded)) {
+        setEnginePick(recorded);
+        return;
+      }
     }
-  }, [launchableChoices, enginePick]);
+    const best = bestEngineChoice(launchableChoices);
+    if (best) setEnginePick(`${best.engine}:${best.target}`);
+  }, [launchableChoices, enginePick, drawerRun]);
 
   // The advanced drawer opens by DEFAULT: since ADR-0045 §8 an empty profile is
   // the normal case (the engine derives its launch inputs), so it is the only
@@ -441,9 +459,49 @@ export const LocalRunPage: React.FC = () => {
     };
   }, [modelId, choice, ctxPick, nglPick, kvQ8, headroom, planNonce]);
 
+  /** Write one run's recorded launch back into the form. `options.ctx === 0`
+   *  and `options.ngl < 0` stay "auto" — those are what the operator submitted;
+   *  the resolved numbers live on `run.ctx` / `run.ngl`. The model picker
+   *  passes `engine: false` so the best build wins instead of the recorded one. */
+  const fillFromRun = (run: LocalRun, opts?: { engine?: boolean }) => {
+    if (opts?.engine !== false) setEnginePick(`${run.engine}:${run.target}`);
+    const o = run.options;
+    if (!o) return;
+    setCtxPick(o.ctx ?? 0);
+    setNglPick(o.ngl ?? -1);
+    setThinking(o.reasoning ?? false);
+    setFlashAttn(o.flashAttn ?? true);
+    setKvQ8(o.kvCacheQ8 ?? true);
+    setAutoRestart(o.autoRestart ?? true);
+    setHeadroom(o.headroom ?? true);
+    setThreads(o.threads ?? 0);
+    setExtraArgs(o.extraArgs?.length ? o.extraArgs.join(' ') : '');
+  };
+
+  const runForModel = (id: string): LocalRun | undefined =>
+    runs.find((r) => r.modelId === id && (r.status === 'starting' || r.status === 'ready' || r.status === 'stopping'))
+    ?? runs.find((r) => r.modelId === id);
+
   const pickModel = (id: string) => {
+    stickToRunEngine.current = false;
     setModelId(id);
     setParams(id ? { model: id } : {}, { replace: true });
+    const model = models.find((m) => m.id === id);
+    if (model && engines) {
+      const best = bestEngineChoice(engineChoicesFor(engines, model));
+      if (best) setEnginePick(`${best.engine}:${best.target}`);
+    }
+    const run = runForModel(id);
+    if (run) fillFromRun(run, { engine: false });
+  };
+
+  /** The running-instance row: restore that launch, including its engine. */
+  const pickRun = (id: string) => {
+    stickToRunEngine.current = true;
+    setModelId(id);
+    setParams(id ? { model: id } : {}, { replace: true });
+    const run = runForModel(id);
+    if (run) fillFromRun(run);
   };
 
   const start = async (pick?: EngineChoice) => {
@@ -713,7 +771,11 @@ export const LocalRunPage: React.FC = () => {
 
   // A tuned model remembers the resource mode that measured fastest for it, so
   // the switch opens where the measurement ended instead of at the default.
+  // A run on this engine already recorded the mode it started with; the fill
+  // below owns that case, and this must not snap the switch back on the next
+  // render (the fill also changes `choice.engine`, which re-enters this effect).
   useEffect(() => {
+    if (drawerRun?.modelId === modelId && choice?.engine === drawerRun.engine) return;
     const mode = profileOfChoice?.resourceMode;
     if (mode === 'work') setHeadroom(true);
     else if (mode === 'performance') setHeadroom(false);
@@ -721,7 +783,16 @@ export const LocalRunPage: React.FC = () => {
     // tune writes one, and its models refresh lands after this render) — never
     // on every save, which would fight the operator's own click.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedModel?.id, choice?.engine, profileOfChoice?.resourceMode]);
+  }, [selectedModel?.id, choice?.engine, profileOfChoice?.resourceMode, modelId, drawerRun?.id, drawerRun?.engine]);
+
+  // Opening a model that has a run restores the form from that run (page load
+  // included — the list arrives after the first paint). The id is stable
+  // across the status poll, so editing the form is not overwritten.
+  useEffect(() => {
+    if (!modelId || !drawerRun || drawerRun.modelId !== modelId) return;
+    fillFromRun(drawerRun, { engine: stickToRunEngine.current });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId, drawerRun?.id]);
 
   // A measured speed belongs to ONE run: switching model or engine must not
   // leave the previous model's figure beside a different launch.
@@ -866,7 +937,7 @@ export const LocalRunPage: React.FC = () => {
                   )}
                   <button
                     type="button"
-                    onClick={() => pickModel(run.modelId)}
+                    onClick={() => pickRun(run.modelId)}
                     title={t('localModels.runPickLive')}
                     style={{
                       flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
