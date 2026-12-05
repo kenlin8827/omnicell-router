@@ -39,9 +39,12 @@ tmp-*.html
 #
 # The DIRECTORY is untracked, but the plugin MARKET registry beside it is
 # tracked config (ADR-0037): it names the GitHub repositories the console's
-# Plugin Market reads, and a checkout without it lists nothing.
+# Plugin Market reads, and a checkout without it lists nothing. The
+# source-load EXAMPLE is tracked too — copy it to source-load.json (local,
+# untracked) to filter which checkout plugins `bun run dev` loads (ADR-0017).
 /plugins/*
 !/plugins/registry.json
+!/plugins/source-load.example.json
 
 # Plugin packager output: a build artifact, never the runtime plugins root.
 /.plugin-dist/
