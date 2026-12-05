@@ -19,6 +19,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FONT_MONO } from '../lib/fonts';
+import { lastActiveParts } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
 /**
  * Slots to render for a client. An explicit `[]` means the client is
@@ -34,6 +35,19 @@ const clientSlots = (c: ClientStatus | undefined): { key: string; value?: string
  */
 const supportsExtraModels = (name: string): boolean =>
   name === 'opencode' || name === 'dsh' || name === 'pi' || name === 'omp' || name === 'grok' || name === 'kimi' || name === 'openclaw' || name === 'workbuddy' || name === 'codex';
+
+/**
+ * Secondary line of a FAMILY card: the products this machine actually has.
+ * A family (JetBrains IDEs, Qoder) has no single config file to name, but it
+ * must still carry the roster's shared three-line skeleton — naming the
+ * covered products keeps that middle line meaningful instead of leaving a
+ * reserved blank gap between the identity and the machine facts.
+ */
+const familyProductLine = (c: ClientStatus): string =>
+  (c.products ?? [])
+    .filter(p => p.available !== false)
+    .map(p => p.displayName)
+    .join(' · ');
 
 /** Core reasonCodes whose copy stays console-owned (shared by every adapter).
  *  Package adapters' codes resolve through the owning plugin's
@@ -143,6 +157,9 @@ export const ClientsPage: React.FC = () => {
    *  setup/teardown actions keep the cards interactive-looking and must not
    *  collapse the list into a spinner — only a roster (re)load does. */
   const [refreshing, setRefreshing] = useState(false);
+  /** Manual "check for new client versions" in flight (its own spinner: the
+   *  button bypasses the checker's TTL and waits for the registries). */
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   /** Follow-catalog auto-resync state (pending / failed issues for banner + cards). */
   const [followSync, setFollowSync] = useState<{
@@ -456,6 +473,24 @@ export const ClientsPage: React.FC = () => {
       console.error(err);
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  /** Ask the registries the hooks declare, right now. Display-only: the gateway
+   *  installs nothing, so the worst outcome is "nothing newer". */
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const updates = await api.checkClientUpdates();
+      // The rows carry the answers, so the roster must be rebuilt to show them.
+      await loadClients(true);
+      const behind = Object.values(updates).filter(u => u.available).length;
+      if (behind > 0) toast.warning(t('clients.updateCheckBehind', { n: behind }));
+      else toast.success(t('clients.updateCheckUpToDate'));
+    } catch {
+      toast.error(t('clients.updateCheckFailed'));
+    } finally {
+      setCheckingUpdates(false);
     }
   };
 
@@ -1466,9 +1501,9 @@ export const ClientsPage: React.FC = () => {
     const draft = gatewayCfg[pluginId];
     const busy = !!gatewayCfgBusy[pluginId];
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: 'var(--text-xs)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-dim)' }}>
-          {t('clients.gatewayModels', { client: c.displayName })}{' '}
+      <div className="client-panel" style={{ fontSize: 'var(--text-xs)' }}>
+        <div className="client-panel__title">
+          {t('clients.gatewayModels', { client: c.displayName })}
           <InfoTip text={t('clients.gatewayModelsInfo', { client: c.displayName })} />
         </div>
         {plugin && !plugin.loaded ? (
@@ -1557,29 +1592,16 @@ export const ClientsPage: React.FC = () => {
                 <span style={{ gridColumn: 1, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{t('clients.gatewayModelList')}</span>
                 <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    {(['default', 'custom', 'follow'] as const).map((uiMode) => {
-                      const active = mode === uiMode;
-                      return (
-                        <button
-                          key={uiMode}
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busy}
-                          onClick={() =>
-                            update({ modelListMode: uiMode })
-                          }
-                          style={active
-                            ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
-                            : undefined}
-                        >
-                          {t(uiMode === 'default'
-                            ? 'clients.modelModeDefault'
-                            : uiMode === 'custom'
-                              ? 'clients.modelModeCustom'
-                              : 'clients.modelModeFollow')}
-                        </button>
-                      );
-                    })}
+                    <SegGroup
+                      size="sm"
+                      value={mode}
+                      onChange={v => update({ modelListMode: v as 'default' | 'custom' | 'follow' })}
+                      options={([
+                        ['default', 'clients.modelModeDefault'],
+                        ['custom', 'clients.modelModeCustom'],
+                        ['follow', 'clients.modelModeFollow'],
+                      ] as const).map(([value, key]) => ({ value, label: t(key), disabled: busy }))}
+                    />
                   </div>
 
                   {mode === 'follow' && (
@@ -2083,6 +2105,101 @@ export const ClientsPage: React.FC = () => {
     );
   };
 
+  /** Roster badges, rendered identically on the tile, the list row and the
+   *  detail bar — ONE vocabulary for "what state is this client in". */
+  const renderHookBadge = (c: ClientStatus) =>
+    c.hooked ? (
+      <span className="badge badge-success">
+        {t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}
+      </span>
+    ) : (
+      <span className="badge client-idle">
+        {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
+      </span>
+    );
+
+  /** Installed CLI version — a fact chip with THREE honest outcomes: the
+   *  version, "not installed" (the probe found no such command), or "version
+   *  unknown" (the command is there but told us nothing). Only the middle one
+   *  may tell an operator to install something. */
+  const renderVersionBadge = (c: ClientStatus) => {
+    const v = c.version;
+    if (!v) return null;
+    if (v.state === 'missing') {
+      return (
+        <span className="badge client-version" data-tone="missing" title={t('clients.versionMissingTip')}>
+          {t('clients.versionMissing')}
+        </span>
+      );
+    }
+    if (v.state === 'unknown' || !v.current) {
+      return (
+        <span className="badge client-version" data-tone="unknown" title={t('clients.versionUnknownTip')}>
+          {t('clients.versionUnknown')}
+        </span>
+      );
+    }
+    return (
+      <span
+        className="badge client-version"
+        data-warn={v.meetsMin ? 'false' : 'true'}
+        title={v.meetsMin ? t('clients.versionOk') : t('clients.versionBelow', { min: v.min || '?' })}
+      >
+        v{v.current}
+      </span>
+    );
+  };
+
+  /** Newest published version, when the hook declares a release channel and the
+   *  check found something newer than this machine. Display-only: the link
+   *  opens the vendor's own page, OCR never installs or upgrades anything.
+   *  The chip carries the VERSION only — it always sits right after the
+   *  installed one, so "v2.1.325 ↗ 2.1.337" already says everything a
+   *  "new version available" label would repeat. */
+  const renderUpdateBadge = (c: ClientStatus) => {
+    const u = c.update;
+    if (!u?.available || !u.latest) return null;
+    return (
+      <a
+        className="badge client-update"
+        href={u.url}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={t('clients.updateAvailableTip', { latest: u.latest, current: c.version?.current ?? '?' })}
+        onClick={e => e.stopPropagation()}
+      >
+        <ArrowUpRight size={11} />
+        {u.latest}
+      </a>
+    );
+  };
+
+  /** Family cards: how many SUPPORTED products this machine actually has — the
+   *  tab strip also lists the absent ones, disabled, so counting the whole
+   *  roster would overstate it. */
+  const renderProductCountBadge = (c: ClientStatus) => {
+    if (!c.products) return null;
+    const installed = c.products.filter(p => p.available !== false).length;
+    if (installed <= 1) return null;
+    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
+    return label ? <span className="badge client-idle">{label}</span> : null;
+  };
+
+  /** Last inference traffic fingerprinted to this client (backend activity
+   *  ledger). The roster is ORDERED by it, so the stamp is what explains the
+   *  order; a client with no traffic this boot shows none. */
+  const renderLastActive = (c: ClientStatus) => {
+    const at = c.lastActiveAt;
+    const parts = at ? lastActiveParts(at) : null;
+    if (!at || !parts) return null;
+    return (
+      <span className="client-stamp" title={`${t('sessions.thActive')} · ${new Date(at).toLocaleString()}`}>
+        <Activity size={11} />
+        {parts.date ? `${parts.date} ${parts.time}` : parts.time}
+      </span>
+    );
+  };
+
   /** Is THIS button the one running? Matched on client + action + product,
    *  with `resync` separating the plain setup from its row's re-hook. */
   const isActionPending = (clientName: string, action: 'setup' | 'teardown', product?: string, resync?: boolean) =>
@@ -2204,6 +2321,10 @@ export const ClientsPage: React.FC = () => {
                 ]}
               />
             )}
+            <button className="btn btn-sm" onClick={handleCheckUpdates} disabled={loading || refreshing || checkingUpdates} title={t('clients.checkUpdatesTip')}>
+              <ArrowUpRight size={12} style={checkingUpdates ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <span>{t(checkingUpdates ? 'clients.checkingUpdates' : 'clients.checkUpdates')}</span>
+            </button>
             <button className="btn btn-sm" onClick={() => loadClients(true)} disabled={loading || refreshing}>
               <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('clients.refresh')}</span>
@@ -2337,15 +2458,20 @@ export const ClientsPage: React.FC = () => {
             ...(viewMode === 'card' && !focusedClient && activeTab !== 'manual'
               ? {
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
                   // Without an explicit max-content row the tracks get squeezed
                   // into the scroll container's height and clip every tile.
                   gridAutoRows: 'max-content',
                   alignContent: 'start',
-                  gap: '16px',
+                  gap: '14px',
                   alignItems: 'stretch',
+                  // The scrollport clips at its own edge, so a hover shadow on
+                  // the first or last row would be cut in half. A couple of
+                  // pixels of vertical room keeps every edge whole; horizontal
+                  // padding stays 0 so the grid keeps the page's left edge.
+                  padding: '2px 0 10px',
                 }
-              : { display: 'flex', flexDirection: 'column', gap: '12px', alignItems: 'stretch' }),
+              : { display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'stretch' }),
           }}>
           {activeTab !== 'manual' && refreshing && clients.length === 0 && (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
@@ -2364,6 +2490,11 @@ export const ClientsPage: React.FC = () => {
           }).map(c => {
             const open = focusedClient === c.name;
             const asTile = viewMode === 'card' && activeTab !== 'manual' && !open;
+            // The roster's secondary line: a single client names its config
+            // file, a family names the products it covers. Both answer the
+            // same question ("what is behind this card"), so the tile keeps
+            // ONE three-line rhythm in card and row view alike.
+            const secondaryLine = c.products?.length ? familyProductLine(c) : c.configPath;
             // The row drills INTO the client: the roster is replaced by the
             // detail card, so nothing expands in place.
             const openDetail = () => setFocusedClient(c.name);
@@ -2376,10 +2507,8 @@ export const ClientsPage: React.FC = () => {
             return (
               <div
                 key={c.name}
+                className={`client-card${asTile ? ' client-card--tile' : open ? '' : ' client-card--row'}`}
                 style={{
-                  background: 'var(--bg-elev)',
-                  border: '1px solid var(--card-border)',
-                  borderRadius: '10px',
                   // The drilled card's sticky bars need the roster's scroll
                   // container as their scrolling ancestor — clipping it would
                   // trap them inside a non-scrolling card.
@@ -2398,10 +2527,12 @@ export const ClientsPage: React.FC = () => {
                 }}
               >
                 {!open && (asTile ? (
-                // Card tile: identity on top, path next, status chips. No
-                // actions — the whole tile is one drill-in target, exactly
-                // like a row.
+                // Card tile: identity block (plate, name, takeover state, and a
+                // secondary line naming its config file or covered products)
+                // plus ONE line of machine facts under it. No actions — the
+                // whole tile is one drill-in target, exactly like a row.
                 <div
+                  className="client-tile"
                   role="button"
                   tabIndex={0}
                   onClick={openDetail}
@@ -2411,68 +2542,48 @@ export const ClientsPage: React.FC = () => {
                       openDetail();
                     }
                   }}
-                  style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexGrow: 1, boxSizing: 'border-box', padding: '14px 16px', cursor: 'pointer', userSelect: 'none' }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
-                    <BrandIcon name={c.icon ?? c.name} size={32} />
-                    <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {c.shortName ?? c.displayName}
-                    </span>
-                    <ChevronRight size={16} color="var(--text-dim)" style={{ flexShrink: 0 }} />
-                  </div>
-                  {c.products?.length ? (
-                    // A family card has no single config file to show (the
-                    // paths live in the per-product panels), but the tile still
-                    // keeps a line of the SAME height so the chips row of every
-                    // tile in a grid row lands on one baseline.
-                    <span
-                      aria-hidden="true"
-                      style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', visibility: 'hidden', overflow: 'hidden', whiteSpace: 'nowrap' }}
-                    >
-                      {c.configPath || '\u00a0'}
-                    </span>
-                  ) : (
-                    <span
-                      title={c.configPath}
-                      style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    >
-                      {c.configPath}
-                    </span>
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    {c.hooked ? (
-                      <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
-                    ) : (
-                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                        {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
+                  <span className="client-plate">
+                    <BrandIcon name={c.icon ?? c.name} size={24} />
+                  </span>
+                  <div className="client-tile__body">
+                    <div className="client-tile__title">
+                      <span className="client-name">
+                        {c.shortName ?? c.displayName}
                       </span>
-                    )}
-                    {c.version && (
+                      {renderHookBadge(c)}
+                      <ChevronRight size={15} className="client-chev" />
+                    </div>
+                    {c.products?.length ? (
+                      // A family card has no single config file to name (the
+                      // paths live in the per-product panels), so its covered
+                      // products take the line — a real second line instead of
+                      // an invisible reservation that read as a blank gap.
                       <span
-                        className="badge"
-                        title={c.version.meetsMin ? t('clients.versionOk') : t('clients.versionBelow', { min: c.version.min || '?' })}
-                        style={
-                          c.version.meetsMin
-                            ? { background: 'var(--chip-bg)', color: 'var(--text-dim)', fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }
-                            : { background: 'color-mix(in srgb, var(--accent-amber) 15%, transparent)', color: 'var(--accent-amber)', fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }
-                        }
+                        className={`client-path client-path--family${secondaryLine ? '' : ' client-path--ghost'}`}
+                        title={secondaryLine || undefined}
+                        aria-hidden={secondaryLine ? undefined : true}
                       >
-                        v{c.version.current}
+                        {secondaryLine || '\u00a0'}
+                      </span>
+                    ) : (
+                      <span className="client-path" title={c.configPath}>
+                        {c.configPath}
                       </span>
                     )}
-                    {!!c.products && c.products.filter(p => p.available !== false).length > 1 && (() => {
-                      const installed = c.products.filter(p => p.available !== false).length;
-                      const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
-                      return label ? (
-                        <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                          {label}
-                        </span>
-                      ) : null;
-                    })()}
+                    {(c.version || c.update?.available || c.lastActiveAt || (c.products?.filter(p => p.available !== false).length ?? 0) > 1) && (
+                      <div className="client-meta">
+                        {renderVersionBadge(c)}
+                        {renderUpdateBadge(c)}
+                        {renderProductCountBadge(c)}
+                        {renderLastActive(c)}
+                      </div>
+                    )}
                   </div>
                 </div>
                 ) : (
                 <div
+                  className="client-row"
                   role="button"
                   tabIndex={0}
                   onClick={openDetail}
@@ -2482,57 +2593,37 @@ export const ClientsPage: React.FC = () => {
                       openDetail();
                     }
                   }}
-                  style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 18px', cursor: 'pointer', userSelect: 'none' }}
                 >
-                  <ChevronRight size={16} color="var(--text-dim)" style={{ flexShrink: 0 }} />
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>
-                    <BrandIcon name={c.icon ?? c.name} size={22} />
+                  <span className="client-plate client-plate--sm">
+                    <BrandIcon name={c.icon ?? c.name} size={17} />
+                  </span>
+                  <span className="client-name" title={c.shortName ?? c.displayName}>
                     {c.shortName ?? c.displayName}
                   </span>
                   {c.products?.length ? (
                     // A family card has no single config file to show — the paths
-                    // live in the per-product panels below.
-                    <span style={{ flex: 1 }} />
-                  ) : (
+                    // live in the per-product panels below. Its covered products
+                    // take the cell, so the column is never an unexplained blank.
                     <span
-                      title={c.configPath}
-                      style={{ flex: 1, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      className={`client-row__path client-row__path--family${secondaryLine ? '' : ' client-row__path--ghost'}`}
+                      title={secondaryLine || undefined}
+                      aria-hidden={secondaryLine ? undefined : true}
                     >
+                      {secondaryLine || '\u00a0'}
+                    </span>
+                  ) : (
+                    <span className="client-row__path" title={c.configPath}>
                       {c.configPath}
                     </span>
                   )}
-                  {/* Family card: how many SUPPORTED products this machine
-                      actually has — the tab strip also lists the absent ones,
-                      disabled, so counting the whole roster would overstate it. */}
-                  {!!c.products && c.products.filter(p => p.available !== false).length > 1 && (() => {
-                    const installed = c.products.filter(p => p.available !== false).length;
-                    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
-                    return label ? (
-                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                        {label}
-                      </span>
-                    ) : null;
-                  })()}
-                  {c.hooked ? (
-                    <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
-                  ) : (
-                    <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                      {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
-                    </span>
-                  )}
-                  {c.version && (
-                    <span
-                      className="badge"
-                      title={c.version.meetsMin ? t('clients.versionOk') : t('clients.versionBelow', { min: c.version.min || '?' })}
-                      style={
-                        c.version.meetsMin
-                          ? { background: 'var(--chip-bg)', color: 'var(--text-dim)', fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }
-                          : { background: 'color-mix(in srgb, var(--accent-amber) 15%, transparent)', color: 'var(--accent-amber)', fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }
-                      }
-                    >
-                      v{c.version.current}
-                    </span>
-                  )}
+                  <span className="client-row__facts">
+                    {renderProductCountBadge(c)}
+                    {renderHookBadge(c)}
+                    {renderVersionBadge(c)}
+                    {renderUpdateBadge(c)}
+                    {renderLastActive(c)}
+                  </span>
+                  <ChevronRight size={15} className="client-chev" />
                 </div>
                 ))}
 
@@ -2548,21 +2639,7 @@ export const ClientsPage: React.FC = () => {
                           ? t('clients.followSyncCardFailed', { reason })
                           : t('clients.followSyncCardPending');
                   return (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px 14px',
-                        fontSize: 'var(--text-xs)',
-                        lineHeight: 'var(--leading-normal)',
-                        background: failed
-                          ? 'color-mix(in srgb, var(--accent-rose) 10%, transparent)'
-                          : 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
-                        color: failed ? 'var(--accent-rose)' : 'var(--accent-amber)',
-                        borderTop: '1px solid var(--card-border)',
-                      }}
-                    >
+                    <div className="client-alert" data-tone={failed ? 'failed' : 'pending'}>
                       <AlertTriangle size={12} style={{ flexShrink: 0 }} />
                       <span style={{ flex: 1, minWidth: 0 }}>{text}</span>
                     </div>
@@ -2593,29 +2670,28 @@ export const ClientsPage: React.FC = () => {
                     <>
                       {/* Back bar: the only way out of the drill-in. Sticky so
                           it stays reachable however long the form scrolls. */}
-                      <div style={{ position: 'sticky', top: 0, zIndex: 3, display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 14px', background: 'var(--bg-elev)', borderBottom: '1px solid var(--card-border)', borderRadius: '10px 10px 0 0' }}>
+                      <div className="client-detail__bar">
                         <button className="btn btn-sm" onClick={closeDetail} style={{ flexShrink: 0 }}>
                           <ChevronLeft size={13} />
                           <span>{t('clients.backToList')}</span>
                         </button>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', flexShrink: 0 }}>
-                          <BrandIcon name={c.icon ?? c.name} size={22} />
+                        <span className="client-plate client-plate--sm">
+                          <BrandIcon name={c.icon ?? c.name} size={17} />
+                        </span>
+                        <span className="client-name" style={{ flexShrink: 0 }}>
                           {c.shortName ?? c.displayName}
                         </span>
-                        {c.hooked ? (
-                          <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
-                        ) : (
-                          <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                            {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
-                          </span>
-                        )}
+                        {renderHookBadge(c)}
+                        {renderVersionBadge(c)}
+                        {renderUpdateBadge(c)}
                         {c.configPath && (
                           <span title={c.configPath} style={{ flex: 1, minWidth: 0, textAlign: 'right', fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {c.configPath}
                           </span>
                         )}
+                        {renderLastActive(c)}
                       </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '16px 18px', flexGrow: 1 }}>
+                  <div className="client-detail__body">
                     {/* The gateway's model surface describes the WHOLE client, so
                         it leads the detail body — above the product rows that
                         only its members carry. */}
@@ -2687,7 +2763,7 @@ export const ClientsPage: React.FC = () => {
                               show when the machine has none of them — the tabs
                               above already say which ones exist. */}
                           {selected && (
-                          <div role="tabpanel" style={{ border: '1px solid var(--card-border)', borderRadius: '10px', background: 'var(--well-bg)', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          <div role="tabpanel" className="client-panel">
                             {(() => {
                               const p = selected;
                               return (
@@ -2715,7 +2791,7 @@ export const ClientsPage: React.FC = () => {
                                     {p.hooked ? (
                                       <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
                                     ) : (
-                                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>{t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}</span>
+                                      <span className="badge client-idle">{t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}</span>
                                     )}
                                   </div>
                                   <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
@@ -2729,12 +2805,12 @@ export const ClientsPage: React.FC = () => {
                                       </div>
                                     )}
                                   </div>
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  <div className="client-facts">
+                                    <span className="client-fact">
                                       {p.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
                                       <span>{t('clients.fileExists')} {p.exists ? t('clients.yes') : t('clients.no')}</span>
                                     </span>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span className="client-fact" style={{ flexWrap: 'wrap' }}>
                                       {p.caTrusted === true ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color={p.caTrusted === false && p.hooked ? 'var(--accent-rose)' : 'var(--text-dim)'} />}
                                       {/* Trust is per product install (a JetBrains IDE
                                           reads its own JBR cacerts, Qoder its Electron/Node
@@ -2779,7 +2855,7 @@ export const ClientsPage: React.FC = () => {
                                     {/* Launcher products never provision an ACP agent, so
                                         an "agent: none" row would be noise there. */}
                                     {(c.hookKind !== 'launcher' || p.agent) && (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                      <span className="client-fact">
                                         {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
                                         <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
                                       </span>
@@ -2848,42 +2924,39 @@ export const ClientsPage: React.FC = () => {
                       // is installed). A family card omits this list — every
                       // product panel already enumerates its own scripts, so
                       // the card-level copy would repeat each path once more.
-                      <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-                        {t('clients.launcherPaths')}
+                      <div className="client-panel">
+                        <div className="client-panel__title">{t('clients.launcherPaths')}</div>
                         {[{ path: c.configPath, exists: c.exists }, ...(c.artifacts ?? [])].map(renderArtifact)}
                       </div>
                     ) : (
                       <>
-                        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-                          {t('clients.configPath')}
-                          <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: '3px' }}>
+                        <div className="client-panel">
+                          <div className="client-panel__title">{t('clients.configPath')}</div>
+                          <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
                             {c.configPath}
                           </div>
                           {c.artifacts?.map(renderArtifact)}
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                          {c.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
-                          <span>{t('clients.fileExists')} {c.exists ? t('clients.yes') : t('clients.no')}</span>
-                        </div>
-                        {/* Same rule as the product rows: no backup metric, only the
-                            anomaly that makes teardown unrecoverable. Config-rewrite
-                            hooks only — launcher/service-env hooks never write a backup. */}
-                        {c.hookKind === 'config' && c.hooked && !c.backupExists && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                            <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                            <span>{t('clients.backupMissingWarn')}</span>
+                          <div className="client-facts">
+                            <span className="client-fact">
+                              {c.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                              <span>{t('clients.fileExists')} {c.exists ? t('clients.yes') : t('clients.no')}</span>
+                            </span>
                           </div>
-                        )}
+                          {/* Same rule as the product rows: no backup metric, only the
+                              anomaly that makes teardown unrecoverable. Config-rewrite
+                              hooks only — launcher/service-env hooks never write a backup. */}
+                          {c.hookKind === 'config' && c.hooked && !c.backupExists && (
+                            <div className="client-fact" style={{ color: 'var(--accent-amber)' }}>
+                              <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                              <span>{t('clients.backupMissingWarn')}</span>
+                            </div>
+                          )}
+                        </div>
                         {c.name === 'workbuddy' && (
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderLeft: '2px solid var(--accent)', paddingLeft: '10px' }}>
-                            {t('clients.workbuddyHint')}
-                          </div>
+                          <div className="client-note">{t('clients.workbuddyHint')}</div>
                         )}
                         {c.name === 'codex' && (
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderLeft: '2px solid var(--accent)', paddingLeft: '10px' }}>
-                            {t('clients.codexHint')}
-                          </div>
+                          <div className="client-note">{t('clients.codexHint')}</div>
                         )}
                       </>
                     )}
@@ -2891,7 +2964,7 @@ export const ClientsPage: React.FC = () => {
                     {(c.hookKind !== 'config') && renderLaunchCommands(c)}
 
                     {(c.hookKind !== 'config') && (
-                      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderLeft: '2px solid var(--accent)', paddingLeft: '10px' }}>
+                      <div className="client-note">
                         {/* Per-client hint from the owning package's
                             `clientText.hint`; core adapters keep the generic
                             console copy (`clients.caHint`). */}
@@ -2902,7 +2975,7 @@ export const ClientsPage: React.FC = () => {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
                 {(c.hookKind === 'config') && (
                   <div style={{ gridColumn: '1 / -1' }}>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '6px' }}>{t('clients.apiKey')}</div>
+                    <div className="client-label">{t('clients.apiKey')}</div>
                     <Combobox
                       value={apiKeySel[c.name] || ''}
                       onChange={v => {
@@ -2923,7 +2996,7 @@ export const ClientsPage: React.FC = () => {
                 )}
                       {c.name === 'claude' && (
                   <div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '6px' }}>{t('clients.contextWindow')}</div>
+                    <div className="client-label">{t('clients.contextWindow')}</div>
                     <Combobox
                       value={ctxSel[c.name] || '262144'}
                       onChange={v => setCtxSel(prev => ({ ...prev, [c.name]: v }))}
@@ -2933,7 +3006,7 @@ export const ClientsPage: React.FC = () => {
                 )}
                 {clientSlots(c).filter(s => !isRoleTableClient(c.name) || s.key === 'main').map(s => (
                         <div key={s.key}>
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '6px' }}>
+                          <div className="client-label">
                             {slotLabels[s.key] || s.key}
                           </div>
                           <Combobox
@@ -2962,23 +3035,18 @@ export const ClientsPage: React.FC = () => {
                         const followList = fk && followLoaded ? followExtrasOf(fk) : [];
                         return (
                         <div style={{ gridColumn: '1 / -1' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('clients.models')} <InfoTip text={t('clients.modelsInfo')} /></div>
-                            <div style={{ display: 'inline-flex', gap: '4px' }}>
-                              {(['default', 'custom', 'follow'] as const).map(m => (
-                                <button
-                                  key={m}
-                                  className="btn btn-sm"
-                                  onClick={() => setModelMode(c.name, m)}
-                                  disabled={loading}
-                                  style={mode === m
-                                    ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
-                                    : undefined}
-                                >
-                                  <span>{t(m === 'default' ? 'clients.modelModeDefault' : m === 'custom' ? 'clients.modelModeCustom' : 'clients.modelModeFollow')}</span>
-                                </button>
-                              ))}
-                            </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+                            <div className="client-label" style={{ marginBottom: 0 }}>{t('clients.models')} <InfoTip text={t('clients.modelsInfo')} /></div>
+                            <SegGroup
+                              size="sm"
+                              value={mode}
+                              onChange={v => setModelMode(c.name, v as 'default' | 'custom' | 'follow')}
+                              options={([
+                                ['default', 'clients.modelModeDefault'],
+                                ['custom', 'clients.modelModeCustom'],
+                                ['follow', 'clients.modelModeFollow'],
+                              ] as const).map(([value, key]) => ({ value, label: t(key), disabled: loading }))}
+                            />
                           </div>
                           {follow ? (
                             <>
@@ -3117,7 +3185,7 @@ export const ClientsPage: React.FC = () => {
                 )}
 
                   </div>
-                      <div style={{ position: 'sticky', bottom: 0, zIndex: 3, display: 'flex', gap: '8px', flexWrap: 'wrap', padding: '12px 18px', background: 'var(--bg-elev)', borderTop: '1px solid var(--divider)', borderRadius: '0 0 10px 10px' }}>
+                      <div className="client-detail__actions">
                         {actions}
                       </div>
                     </>

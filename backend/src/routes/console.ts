@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getAllClientStatuses, setupClient, teardownClient } from '../cli/clients/index.js';
+import { getAllClientStatuses, setupClient, teardownClient, checkClientUpdatesNow } from '../cli/clients/index.js';
 import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
 import { ProviderRegistry } from '../providers/registry.js';
@@ -1283,6 +1283,15 @@ export function registerConsoleRoutes(
       }),
     };
   });
+
+  // Manual "check for new client versions" — the background queue already
+  // refreshes stale entries on every roster read; this is the one call that
+  // bypasses the TTL because the button says NOW. Display-only: it never
+  // installs or upgrades anything, it only asks the declared sources.
+  app.post('/api/admin/clients/update-check', async () => ({
+    status: 'ok',
+    updates: await checkClientUpdatesNow(),
+  }));
 
   app.get('/api/admin/clients/follow-catalog-sync', async () => ({
     status: 'ok',

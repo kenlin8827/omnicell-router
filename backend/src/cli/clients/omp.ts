@@ -236,6 +236,9 @@ export class OmpClientAdapter implements ClientAdapter {
   name = 'omp' as const;
   hookKind = 'config' as const;
   displayName = 'OMP';
+  /** `omp --version` prints `omp/18.13.1`. */
+  versionCmd = ['omp', '--version'];
+  updateSource = { kind: 'npm', package: '@oh-my-pi/pi-coding-agent' } as const;
 
   /** models.yml (or models.yaml when only that exists) — the hook target. */
   getConfigPath(): string {

@@ -1,9 +1,10 @@
-import { ClientAdapter, ClientActionResult, probeClientVersion } from './base.js';
+import { ClientAdapter, ClientActionResult, probeClientVersionState } from './base.js';
 import { CORE_ADAPTERS } from './core-adapters.js';
 import { retiredClientHint } from './reserved.js';
-import { ClientHookStatus } from '../types.js';
+import { ClientHookStatus, ClientUpdateInfo } from '../types.js';
 import { popularityRank } from '../../utils/popularity.js';
 import { compareVersions } from '../../utils/semver.js';
+import { getClientUpdateChecker } from './update-check.js';
 import { getPluginClientAdapter, listPluginClientAdapters, pluginClientRank, pluginIdForClient } from './plugin-adapters.js';
 import { noteClientSetup } from './activity.js';
 
@@ -96,18 +97,39 @@ const ROSTER_FRESH_MS = 15_000;
 
 async function buildRoster(): Promise<ClientHookStatus[]> {
   await ensurePluginClientAdapters();
-  return Promise.all(
+  const rows = await Promise.all(
     getAllClientAdapters().map(async adapter => {
       const status = await adapter.getStatus();
-      if (adapter.versionCmd) {
-        const current = await probeClientVersion(adapter.versionCmd);
-        if (current) {
-          status.version = {
-            current,
-            min: adapter.minVersion,
-            meetsMin: !adapter.minVersion || compareVersions(current, adapter.minVersion) >= 0,
-          };
-        }
+      if (status.version) {
+        // A hook that reported its OWN version fact KEEPS it. Packages detect
+        // an install by BINARY PATH (a desktop app with no CLI on PATH), so an
+        // engine probe of `versionCmd` could call an installed client "not
+        // installed" — the one answer this protocol must never give. The engine
+        // only fills the tri-state a package may have omitted.
+        const current = status.version.current ?? null;
+        const state = status.version.state ?? (current ? 'ok' : 'unknown');
+        const min = adapter.minVersion ?? status.version.min;
+        status.version = {
+          current,
+          state,
+          ...(min ? { min } : {}),
+          meetsMin: state === 'ok' && !!current && (!min || compareVersions(current, min) >= 0),
+        };
+      } else if (adapter.versionCmd) {
+        // ALWAYS stamped once a hook declares a command: the tri-state `state`
+        // is what lets the console say "not installed" honestly instead of
+        // inferring it from an absent field (a probe that failed and a hook
+        // that never declared one used to be indistinguishable).
+        const probe = await probeClientVersionState(adapter.versionCmd);
+        status.version = {
+          current: probe.version,
+          state: probe.state,
+          ...(adapter.minVersion ? { min: adapter.minVersion } : {}),
+          meetsMin:
+            probe.state === 'ok' &&
+            !!probe.version &&
+            (!adapter.minVersion || compareVersions(probe.version, adapter.minVersion) >= 0),
+        };
       }
       // Ownership + launch surface are the REGISTRY's facts, not the hook's:
       // which package provides the row, and which `ocr <verb>` commands it
@@ -118,17 +140,39 @@ async function buildRoster(): Promise<ClientHookStatus[]> {
       const launch = published.map((v) => v.verb);
       const launchAliases = published.flatMap((v) => v.aliases ?? []);
       return {
-        ...status,
-        hookKind: adapter.hookKind,
-        ...(adapter.icon ? { icon: adapter.icon } : {}),
-        ...(adapter.shortName ? { shortName: adapter.shortName } : {}),
-        ...(pluginId ? { pluginId } : {}),
-        ...(adapter.catalogPlugin ? { catalogPlugin: adapter.catalogPlugin } : {}),
-        ...(launch.length > 0 ? { launch } : {}),
-        ...(launchAliases.length > 0 ? { launchAliases } : {}),
+        status,
+        row: {
+          ...status,
+          hookKind: adapter.hookKind,
+          ...(adapter.icon ? { icon: adapter.icon } : {}),
+          ...(adapter.shortName ? { shortName: adapter.shortName } : {}),
+          ...(pluginId ? { pluginId } : {}),
+          ...(adapter.catalogPlugin ? { catalogPlugin: adapter.catalogPlugin } : {}),
+          ...(launch.length > 0 ? { launch } : {}),
+          ...(launchAliases.length > 0 ? { launchAliases } : {}),
+        } as ClientHookStatus,
+        request: adapter.updateSource
+          ? {
+              client: adapter.name,
+              source: adapter.updateSource,
+              installed: status.version?.current ?? null,
+              // A hooked client is the one whose version actually matters to
+              // this install, so it is checked first.
+              priority: status.hooked ? 0 : status.version?.state === 'ok' ? 1 : 2,
+            }
+          : undefined,
       };
     })
   );
+  // ONE batch for the whole roster: queueing row by row would start the first
+  // two arrivals before a hooked client was ever reached.
+  const updates = getClientUpdateChecker().snapshotAll(
+    rows.map((r) => r.request).filter((r): r is NonNullable<typeof r> => !!r)
+  );
+  for (const { row, request } of rows) {
+    if (request) row.update = updates[request.client];
+  }
+  return rows.map((r) => r.row);
 }
 
 export function getAllClientStatuses(options?: { refresh?: boolean }): Promise<ClientHookStatus[]> {
@@ -151,6 +195,42 @@ export function getAllClientStatuses(options?: { refresh?: boolean }): Promise<C
     publish(buildRoster()).catch(() => {});
   }
   return Promise.resolve(rosterCache.rows);
+}
+
+/**
+ * Drop the roster snapshot so the next read rebuilds it. The update checker
+ * fills its OWN cache, but the stamped rows only change when the roster is
+ * rebuilt — a manual check must not leave the console showing the old chips.
+ */
+export function invalidateRosterCache(): void {
+  rosterCache.at = 0;
+}
+
+/**
+ * Force a fresh "is there a newer version" check for every hook that declares
+ * a source, and wait for the answers — the console's manual button. Hooked
+ * clients still go first; nothing here installs or upgrades anything.
+ */
+export async function checkClientUpdatesNow(): Promise<Record<string, ClientUpdateInfo>> {
+  await ensurePluginClientAdapters();
+  // The installed version is what turns "newest published" into "you are
+  // behind", so a cold cache is built first rather than answered with nulls.
+  if (rosterCache.at === 0) await getAllClientStatuses();
+  const rows = rosterCache.rows;
+  const requests = getAllClientAdapters()
+    .filter((adapter) => adapter.updateSource)
+    .map((adapter) => {
+      const row = rows.find((r) => r.name === adapter.name);
+      return {
+        client: adapter.name,
+        source: adapter.updateSource!,
+        installed: row?.version?.current ?? null,
+        priority: row?.hooked ? 0 : 1,
+      };
+    });
+  const out = await getClientUpdateChecker().checkNow(requests);
+  invalidateRosterCache();
+  return out;
 }
 
 /**

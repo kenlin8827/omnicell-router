@@ -13,6 +13,7 @@ import {
 } from './base.js';
 import { resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
+import { compareVersions, parseVersion } from '../../utils/semver.js';
 
 /**
  * `vendor` is the hook marker. WorkBuddy validates every custom-model row
@@ -59,6 +60,58 @@ export function resolveWorkbuddyConfigPath(candidates: string[] = workbuddyConfi
   if (withFile) return withFile;
   const withDir = candidates.find(p => fs.existsSync(path.dirname(p)));
   return withDir || candidates[0];
+}
+
+/**
+ * Install roots whose `versions/<app-version>/` layout the vendor's updater
+ * writes. Windows user installs live under `%LOCALAPPDATA%\Programs`; a
+ * machine-wide install repeats the same layout under Program Files.
+ * `WORKBUDDY_INSTALL_DIR` is the escape hatch for a custom location (and the
+ * test seam — the directory layout itself is identical on every platform).
+ */
+export function workbuddyInstallRoots(): string[] {
+  const override = process.env.WORKBUDDY_INSTALL_DIR?.trim();
+  if (override) return [path.resolve(override)];
+  if (process.platform !== 'win32') return [];
+  const roots: string[] = [];
+  const local = process.env.LOCALAPPDATA?.trim();
+  if (local) roots.push(path.join(local, 'Programs', 'WorkBuddy'));
+  for (const key of ['ProgramFiles', 'ProgramFiles(x86)'] as const) {
+    const dir = process.env[key]?.trim();
+    if (dir) roots.push(path.join(dir, 'WorkBuddy'));
+  }
+  return roots;
+}
+
+/**
+ * Installed desktop build from the vendor's versioned layout. The updater
+ * keeps whole builds side by side and names each folder with the app version
+ * (`versions/5.12.3`, matching the EXE's ProductVersion), so a readdir is the
+ * whole probe — no CLI involved. A folder only counts once its
+ * `.versioned-layout-complete.json` marker exists, so a half-staged update is
+ * never reported as installed. No layout found returns null and the row
+ * carries NO version fact (the app may live somewhere this build does not
+ * know) — never "not installed".
+ */
+export function detectWorkbuddyVersion(): string | null {
+  for (const root of workbuddyInstallRoots()) {
+    const versionsDir = path.join(root, 'versions');
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(versionsDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const complete = entries
+      .filter(entry => entry.isDirectory() && parseVersion(entry.name))
+      .filter(entry =>
+        fs.existsSync(path.join(versionsDir, entry.name, '.versioned-layout-complete.json'))
+      )
+      .map(entry => entry.name)
+      .sort(compareVersions);
+    if (complete.length > 0) return complete[complete.length - 1];
+  }
+  return null;
 }
 
 interface WorkBuddyFile {
@@ -109,6 +162,11 @@ export class WorkBuddyClientAdapter implements ClientAdapter {
   name = 'workbuddy' as const;
   hookKind = 'config' as const;
   displayName = 'WorkBuddy';
+  // Deliberately NO `versionCmd` / `updateSource`: WorkBuddy is a desktop app
+  // with no CLI to ask and no public release feed this build can verify. The
+  // installed DESKTOP build is still a fact the package owns — `getStatus`
+  // reads it from the vendor's `versions/<app-version>` install layout, and an
+  // unknown layout yields no chip rather than a guess.
 
   getConfigPath(): string {
     return resolveWorkbuddyConfigPath();
@@ -142,6 +200,7 @@ export class WorkBuddyClientAdapter implements ClientAdapter {
 
     const ids = managed.map(m => String(m.id ?? '')).filter(Boolean);
     const main = ids[0];
+    const installed = detectWorkbuddyVersion();
     return {
       name: this.name,
       displayName: this.displayName,
@@ -150,6 +209,11 @@ export class WorkBuddyClientAdapter implements ClientAdapter {
       hooked,
       backupExists,
       details,
+      // Package-owned version fact: the desktop app's own build, which no CLI
+      // probe could report. Absent layout = absent fact, not "not installed".
+      ...(installed
+        ? { version: { current: installed, state: 'ok' as const, meetsMin: true } }
+        : {}),
       modelSlots: [{ key: 'main', value: main, default: 'auto' }],
       // The virtual tier block is router-owned, never echoed as user extras.
       extraModels: ids.slice(1).filter(id => !VIRTUAL_AUTO_IDS.has(id)),

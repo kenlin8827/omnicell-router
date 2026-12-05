@@ -69,6 +69,11 @@ export class DshClientAdapter implements ClientAdapter {
   name = 'dsh' as const;
   hookKind = 'config' as const;
   displayName = 'DeepSeek Harness';
+  /** `dsh --version`. A shim whose package was removed answers with a module
+   *  error, NOT a "no such command" — the probe reports that as `unknown`, so a
+   *  broken install is never rendered as "not installed". */
+  versionCmd = ['dsh', '--version'];
+  updateSource = { kind: 'npm', package: '@deepseek-ai/dsh' } as const;
 
   /**
    * The profiles ROOT (not one file): every profile under it is a hook

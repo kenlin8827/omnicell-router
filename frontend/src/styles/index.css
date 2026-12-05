@@ -2152,7 +2152,11 @@ tbody tr.is-current,
 .badge {
   font-size: var(--text-2xs);
   font-weight: var(--font-semibold);
-  padding: 2px 8px;
+  /* One 14px line + 1px pad + 1px border a side = 18px — the box a 14px name
+     occupies at --leading-title (17.5px). The inherited 1.6 line plus 2px
+     padding made every pill 22px tall, towering over the text it annotates. */
+  line-height: var(--leading-14);
+  padding: 1px 8px;
   border-radius: 999px;
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);

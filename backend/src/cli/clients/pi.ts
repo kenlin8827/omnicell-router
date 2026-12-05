@@ -166,6 +166,9 @@ export class PiClientAdapter implements ClientAdapter {
   name = 'pi' as const;
   hookKind = 'config' as const;
   displayName = 'Pi';
+  /** `pi --version` prints the bare version (`1.4.0`). */
+  versionCmd = ['pi', '--version'];
+  updateSource = { kind: 'npm', package: '@earendil-works/pi-coding-agent' } as const;
 
   getConfigPath(): string {
     return path.join(os.homedir(), '.pi', 'agent', 'models.json');

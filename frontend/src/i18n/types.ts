@@ -2606,6 +2606,21 @@ hiddenBadge: string;
     /** Codex: one hook for CLI + Desktop (openai_base_url + OCR∪stock catalog). */
     codexHint: string;
     versionOk: string;
+    /** Version probe found no such command on this machine. */
+    versionMissing: string;
+    versionMissingTip: string;
+    /** The command exists but reported no usable version. */
+    versionUnknown: string;
+    versionUnknownTip: string;
+    /** Newest published version chip (opens the vendor's own page). */
+    updateAvailableTip: string;
+    /** Manual "check for new client versions" button. */
+    checkUpdates: string;
+    checkingUpdates: string;
+    checkUpdatesTip: string;
+    updateCheckBehind: string;
+    updateCheckUpToDate: string;
+    updateCheckFailed: string;
     /** Generic hook hint for clients whose package declares no `clientText.hint`. */
     caHint: string;
     versionBelow: string;

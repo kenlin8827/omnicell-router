@@ -73,6 +73,19 @@ export interface GatewayMetrics {
 /** Where a client hook lands — mirrors backend `ClientHookKind`. */
 export type ClientHookKind = 'config' | 'launcher' | 'service-env' | 'proxy-config';
 
+/** What an installed-version probe learned (backend `ClientVersionState`). */
+export type ClientVersionState = 'ok' | 'missing' | 'unknown';
+
+/** Newest published version of a client (backend `ClientUpdateInfo`). */
+export interface ClientUpdateInfo {
+  latest: string | null;
+  available: boolean;
+  url: string;
+  checkedAt?: string;
+  checking: boolean;
+  error?: string;
+}
+
 export interface ClientStatus {
   name: string;
   displayName: string;
@@ -107,8 +120,13 @@ export interface ClientStatus {
    *  table is compiled publishes it only in its own catalog read). The console
    *  offers these ids when a mapping row names one; absent = none observed. */
   catalogIds?: string[];
-  /** Installed CLI version vs the adapter's minimum-compatible floor (absent = adapter declares no probe). */
-  version?: { current: string; min?: string; meetsMin: boolean };
+  /** Installed CLI version vs the adapter's minimum-compatible floor (absent =
+   *  the adapter declares no probe). `state` says what the probe learned:
+   *  `missing` is the ONLY one a console may render as "not installed". */
+  version?: { current: string | null; state: ClientVersionState; min?: string; meetsMin: boolean };
+  /** Newest published version from the source this hook declares; display-only.
+   *  Absent = the hook declares no verifiable release channel. */
+  update?: ClientUpdateInfo;
   /** This client's model slots; value undefined = auto (intelligent routing). */
   modelSlots: { key: string; value?: string; default?: string; description?: string }[];
   /** A file an adapter owns besides its primary `configPath` (Cursor's CLI
@@ -3829,6 +3847,16 @@ export const api = {
     const res = await fetch('/api/admin/clients' + (refresh ? '?refresh=1' : ''));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
+  },
+
+  /** Manual "check for new client versions" — bypasses the checker's TTL.
+   *  Display-only: the gateway asks the registries its hooks declare and
+   *  installs nothing. */
+  async checkClientUpdates(): Promise<Record<string, ClientUpdateInfo>> {
+    const res = await fetch('/api/admin/clients/update-check', { method: 'POST' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as { updates?: Record<string, ClientUpdateInfo> };
+    return body.updates ?? {};
   },
 
   /** Release update check — cached in the gateway; the first read starts the
