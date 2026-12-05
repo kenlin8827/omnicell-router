@@ -108,9 +108,11 @@ const CJK = /[\u3000-\u9fff\uff00-\uffef]/;
 const figureLabel = (text: string): React.CSSProperties =>
   CJK.test(text) ? { ...FIGURE_LABEL, textTransform: 'none' } : FIGURE_LABEL;
 
-/** A summary-strip figure (the header row only). */
+/** A summary-strip figure (the header row only). Centred, because the five
+ *  labels have different intrinsic widths (2-char vs 4-char CJK) and
+ *  left-aligned pairs leave a ragged hole beside short values like "—". */
 const Figure: React.FC<{ label: string; value: string; hint?: string; accent?: boolean }> = ({ label, value, hint, accent }) => (
-  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 0 }}>
     <span style={figureLabel(label)}>{label}</span>
     <span
       style={{
@@ -190,7 +192,11 @@ interface BarSegment {
 }
 
 /** One host gauge: label + value on top, a bar underneath. The bar is the
- *  point — a length reads faster than a pair of numbers. */
+ *  point — a length reads faster than a pair of numbers, and three aligned
+ *  lengths compare where three dial angles cannot. The track stays unmarked:
+ *  the fill's colour already states the 80% / 92% boundaries, and tick lines
+ *  on a ~210px track read as a grid rather than a scale. Extra weight (10px)
+ *  is what gives it presence; marks were tried and only added noise. */
 const HostBar: React.FC<{
   label: string;
   value: string;
@@ -217,7 +223,7 @@ const HostBar: React.FC<{
         aria-valuenow={Math.round(clamped)}
         aria-valuemin={0}
         aria-valuemax={100}
-        style={{ display: 'flex', height: 8, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}
+        style={{ display: 'flex', height: 10, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}
       >
         {segments && total > 0 ? (
           segments.map((seg) => (
@@ -235,8 +241,10 @@ const HostBar: React.FC<{
  *
  * Counters answer "how fast"; this answers "why". Three gauges stay visible at
  * all times (a bar length is the fastest read there is); when a resource nears
- * its ceiling the card adds one sentence naming the cause, and `Details`
- * expands per-run VRAM attribution. A reading older than three samples is
+ * its ceiling the card adds one sentence naming the cause. Per-run VRAM
+ * attribution is permanent card content rather than an expandable drawer: the
+ * legend explains the stacked bar, and when the driver cannot attribute
+ * processes the card says so in place. A reading older than three samples is
  * dimmed and dated — a stale number must never read as a live one. */
 const MachineCard: React.FC<{
   machine: LocalMachineSnapshot;
@@ -245,10 +253,11 @@ const MachineCard: React.FC<{
   ageMs: number;
   /** Per-run VRAM shares, for the stacked bar and the legend. */
   segments: BarSegment[];
-}> = ({ machine, ageMs, segments }) => {
+  /** Whether any run is live. The "driver does not attribute processes"
+   *  sentence only makes sense when there is something to attribute. */
+  hasLiveRuns: boolean;
+}> = ({ machine, ageMs, segments, hasLiveRuns }) => {
   const { t } = useI18n();
-  /** `null` follows the pressure rule; a click pins the operator's choice. */
-  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
 
   const ramPct = machine.ramTotalBytes > 0 ? (machine.ramUsedBytes / machine.ramTotalBytes) * 100 : 0;
   const vram = machine.vram;
@@ -258,7 +267,6 @@ const MachineCard: React.FC<{
   const pressureRam = ramPct >= 92;
   const pressureCpu = machine.cpuPct >= 95;
   const pressure = pressureVram || pressureRam || pressureCpu;
-  const expanded = expandedOverride ?? pressure;
 
   const age = ageMs;
   // Three missed beats is the point where a number stops describing "now".
@@ -287,12 +295,35 @@ const MachineCard: React.FC<{
   ]
     .filter((part): part is string => Boolean(part))
     .join(' · ');
+  /** The attribution foot is permanent card content: a legend when the driver
+   *  attributes process VRAM, the explanatory sentence when it cannot. */
+  const showAttribution = segments.length > 0 || (hasLiveRuns && vram != null) || Boolean(vramReadout);
 
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
         <Cpu size={13} style={{ color: 'var(--text-dim)' }} />
         <span style={figureLabel(t('localMonitor.hostTitle'))}>{t('localMonitor.hostTitle')}</span>
+        {/* Identity, not a detail: the platform and CPU are what the gauges
+            below are readings OF, so they sit beside the title instead of
+            behind the Details toggle. A driver-reported CPU name keeps its
+            own capitalisation (no uppercase transform), and an over-long
+            model string truncates with the full text in the tooltip. */}
+        <span
+          style={{
+            fontSize: 'var(--text-2xs)',
+            color: 'var(--text-dim)',
+            minWidth: 0,
+            maxWidth: 320,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+          title={`${machine.platform} ${machine.arch}${machine.cpuModel ? ` · ${machine.cpuModel}` : ''}`}
+        >
+          {machine.platform} {machine.arch}
+          {machine.cpuModel ? ` · ${machine.cpuModel}` : ''}
+        </span>
         {gpuName && (
           <span
             className="badge"
@@ -324,10 +355,6 @@ const MachineCard: React.FC<{
         >
           {t('localMonitor.hostSampled', { age: fmtDur(age) })}
         </span>
-        <button className="btn btn-sm" style={{ lineHeight: 'var(--leading-none)' }} aria-expanded={expanded} onClick={() => setExpandedOverride(!expanded)}>
-          <span>{expanded ? t('localMonitor.hostHide') : t('localMonitor.hostDetails')}</span>
-          {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-        </button>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 24, rowGap: 18 }}>
@@ -379,31 +406,25 @@ const MachineCard: React.FC<{
         </div>
       )}
 
-      {expanded && (
+      {showAttribution && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--divider)', paddingTop: 10 }}>
           {segments.length > 0 ? (
-            <>
-              {segments.map((seg) => (
-                <div key={seg.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', minWidth: 0 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: seg.color, flexShrink: 0 }} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{seg.label}</span>
-                  <span style={{ marginLeft: 'auto', fontVariantNumeric: 'tabular-nums', color: 'var(--text-muted)' }}>{fmtGiB(seg.bytes)}</span>
-                </div>
-              ))}
-            </>
-          ) : (
+            segments.map((seg) => (
+              <div key={seg.key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', minWidth: 0 }}>
+                <span style={{ width: 8, height: 8, borderRadius: 2, background: seg.color, flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{seg.label}</span>
+                <span style={{ marginLeft: 'auto', fontVariantNumeric: 'tabular-nums', color: 'var(--text-muted)' }}>{fmtGiB(seg.bytes)}</span>
+              </div>
+            ))
+          ) : hasLiveRuns && vram != null ? (
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localMonitor.hostNoAttribution')}</span>
-          )}
+          ) : null}
           {vramReadout && (
             <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
               {gpuName ? `${gpuName} · ` : ''}
               {vramReadout}
             </span>
           )}
-          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-            {machine.platform} {machine.arch}
-            {machine.cpuModel ? ` · ${machine.cpuModel}` : ''}
-          </span>
         </div>
       )}
     </div>
@@ -953,6 +974,7 @@ export const LocalMonitorPage: React.FC = () => {
                 : Date.now() - machine.sampledAt
             )}
             segments={vramSegments}
+            hasLiveRuns={activeRows.length > 0}
           />
         )}
 

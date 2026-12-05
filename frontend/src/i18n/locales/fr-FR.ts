@@ -4336,8 +4336,6 @@ export const frFR: TranslationDict = {
     hostUtil: 'util.',
     hostOther: 'Autres processus',
     hostNoAttribution: 'Ce pilote ne rapporte pas la VRAM par processus ; la barre n\'affiche donc que l\'usage de l\'hôte.',
-    hostDetails: 'Détails',
-    hostHide: 'Masquer',
     hostPressureVram: 'La VRAM est presque pleine — {name} occupe {size}. Un nouveau lancement de cette taille déborderait sur la RAM système.',
     hostPressureVramGeneric: 'La VRAM est presque pleine ({used} / {total}) et aucun run de la passerelle ne l\'occupe — un autre processus de cet hôte utilise la carte.',
     hostPressureRam: 'La RAM système est presque pleine ({used} / {total}) ; le décodage s\'effondre dès que le swap commence.',

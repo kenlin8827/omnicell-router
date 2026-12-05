@@ -4796,11 +4796,8 @@ hiddenBadge: string;
     hostUtil: string;
     /** Legend entry for VRAM held by processes outside the gateway. */
     hostOther: string;
-    /** Shown in Details when the driver reports no per-process VRAM. */
+    /** Shown under the gauges when the driver reports no per-process VRAM. */
     hostNoAttribution: string;
-    /** Expand the compact host row into gauges. */
-    hostDetails: string;
-    hostHide: string;
     /** Threshold explanation ({name} run, {size} a formatted VRAM figure). */
     hostPressureVram: string;
     /** Same, when no gateway run holds the VRAM ({used} / {total}). */

@@ -4314,8 +4314,6 @@ export const koKR: TranslationDict = {
     hostUtil: '사용률',
     hostOther: '다른 프로세스',
     hostNoAttribution: '이 드라이버는 프로세스별 VRAM을 보고하지 않으므로 막대는 호스트 전체 사용량만 보여 줍니다.',
-    hostDetails: '세부 정보',
-    hostHide: '숨기기',
     hostPressureVram: 'VRAM이 거의 가득 찼습니다 — {name}이(가) {size} 사용 중입니다. 같은 규모를 다시 실행하면 시스템 RAM으로 넘칩니다.',
     hostPressureVramGeneric: 'VRAM이 거의 가득 찼습니다({used} / {total}). 게이트웨이 run이 점유한 것이 아니라 이 호스트의 다른 프로세스가 GPU를 쓰고 있습니다.',
     hostPressureRam: '시스템 RAM이 거의 가득 찼습니다({used} / {total}). 스왑이 시작되면 디코드 속도가 급락합니다.',

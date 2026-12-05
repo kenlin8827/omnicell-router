@@ -4314,8 +4314,6 @@ export const jaJP: TranslationDict = {
     hostUtil: '使用率',
     hostOther: '他のプロセス',
     hostNoAttribution: 'このドライバーはプロセスごとの VRAM を報告しないため、バーはホスト全体の使用量のみを示します。',
-    hostDetails: '詳細',
-    hostHide: '閉じる',
     hostPressureVram: 'VRAM がほぼ満杯です — {name} が {size} 使用中。同じ規模をもう一つ起動するとシステム RAM にあふれます。',
     hostPressureVramGeneric: 'VRAM がほぼ満杯です（{used} / {total}）。ゲートウェイの run は使用しておらず、このホスト上の別のプロセスが GPU を使っています。',
     hostPressureRam: 'システム RAM がほぼ満杯です（{used} / {total}）。スワップが始まるとデコード速度が急落します。',

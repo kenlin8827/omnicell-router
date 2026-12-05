@@ -4317,8 +4317,6 @@ export const deDE: TranslationDict = {
     hostUtil: 'Auslastung',
     hostOther: 'Andere Prozesse',
     hostNoAttribution: 'Dieser Treiber meldet keinen VRAM pro Prozess; der Balken zeigt daher nur die Nutzung des gesamten Hosts.',
-    hostDetails: 'Details',
-    hostHide: 'Ausblenden',
     hostPressureVram: 'VRAM ist fast voll — {name} belegt {size}. Ein weiterer Start dieser Größe würde in den System-RAM ausweichen.',
     hostPressureVramGeneric: 'VRAM ist fast voll ({used} / {total}), und kein Gateway-Run belegt sie — ein anderer Prozess auf diesem Host nutzt die Karte.',
     hostPressureRam: 'System-RAM ist fast voll ({used} / {total}); beim Swappen bricht die Dekodierrate stark ein.',

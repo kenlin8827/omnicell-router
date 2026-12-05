@@ -4343,8 +4343,6 @@ export const enUS: TranslationDict = {
     hostUtil: 'util',
     hostOther: 'Other processes',
     hostNoAttribution: 'This driver does not report per-process VRAM, so the bar shows host-wide usage only.',
-    hostDetails: 'Details',
-    hostHide: 'Hide',
     hostPressureVram: 'VRAM is nearly full — {name} holds {size}. Another launch of this size would spill to system RAM.',
     hostPressureVramGeneric: 'VRAM is nearly full ({used} / {total}), and no gateway run owns it — something else on this host is using the card.',
     hostPressureRam: 'System RAM is nearly full ({used} / {total}); decode slows sharply once it starts swapping.',

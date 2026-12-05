@@ -4314,8 +4314,6 @@ export const esES: TranslationDict = {
     hostUtil: 'uso',
     hostOther: 'Otros procesos',
     hostNoAttribution: 'Este controlador no informa la VRAM por proceso, así que la barra solo muestra el uso del host completo.',
-    hostDetails: 'Detalles',
-    hostHide: 'Ocultar',
     hostPressureVram: 'La VRAM está casi llena — {name} ocupa {size}. Otro lanzamiento de este tamaño desbordaría a la RAM del sistema.',
     hostPressureVramGeneric: 'La VRAM está casi llena ({used} / {total}) y ningún run de la puerta de enlace la ocupa: otro proceso de este host está usando la tarjeta.',
     hostPressureRam: 'La RAM del sistema está casi llena ({used} / {total}); la decodificación se desploma en cuanto empieza el swap.',

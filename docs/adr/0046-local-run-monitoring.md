@@ -186,7 +186,9 @@ gateway.
   is about live runs. The host card (§5) sits beside them as their cause, not as
   a separate machine dashboard — three compact gauges (RAM / CPU / VRAM) whose
   bar length is the reading, with a cause sentence added only when a resource is
-  near its ceiling and `Details` expanding per-run attribution.
+  near its ceiling. Per-run VRAM attribution is permanent card content, not an
+  expandable drawer: a legend when the driver attributes processes, and an
+  explanatory sentence when it cannot.
 - A request's accounting happens inside the provider decorator, so it is
   reachable only for models the gateway serves — which is every local call by
   construction (ADR-0044 §4).

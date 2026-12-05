@@ -4316,8 +4316,6 @@ export const ptBR: TranslationDict = {
     hostUtil: 'uso',
     hostOther: 'Outros processos',
     hostNoAttribution: 'Este driver não informa VRAM por processo, então a barra mostra apenas o uso do host inteiro.',
-    hostDetails: 'Detalhes',
-    hostHide: 'Ocultar',
     hostPressureVram: 'A VRAM está quase cheia — {name} ocupa {size}. Outro lançamento desse porte transbordaria para a RAM do sistema.',
     hostPressureVramGeneric: 'A VRAM está quase cheia ({used} / {total}) e nenhum run do gateway a está ocupando — outro processo deste host está usando a placa.',
     hostPressureRam: 'A RAM do sistema está quase cheia ({used} / {total}); a decodificação despenca assim que a troca de páginas começa.',

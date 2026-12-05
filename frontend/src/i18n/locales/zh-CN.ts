@@ -4295,8 +4295,6 @@ export const zhCN: TranslationDict = {
     hostUtil: '利用率',
     hostOther: '其他进程',
     hostNoAttribution: '此驱动不报告每进程显存，因此进度条只显示整机占用。',
-    hostDetails: '详情',
-    hostHide: '收起',
     hostPressureVram: '显存接近满 — {name} 占用 {size}。再启动一个同等规模的模型会溢出到内存。',
     hostPressureVramGeneric: '显存接近满（{used} / {total}），且没有网关 run 占用它 —— 是本机上的其他程序在用这张卡。',
     hostPressureRam: '内存接近满（{used} / {total}）；一旦开始换页，解码速度会骤降。',
