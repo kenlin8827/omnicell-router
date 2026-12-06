@@ -3557,12 +3557,13 @@ export const enUS: TranslationDict = {
     },
   },
 
-  /** The plugin family's tab strip: one nav entry, three views of one subject. */
+  /** The plugin family's tab strip: one nav entry, four views of one subject. */
   pluginFamily: {
     label: 'Plugins',
     installed: 'Installed plugins',
     market: 'Plugin market',
     updates: 'Plugin updates',
+    activity: 'Plugin log',
   },
   pluginPage: {
     title: 'Plugins',
@@ -3676,6 +3677,27 @@ export const enUS: TranslationDict = {
     upgradeFail: 'Upgrade failed',
     checkedAt: 'Checked {time}',
     toMarket: 'Plugin market',
+  },
+  pluginActivity: {
+    title: 'Plugin log',
+    desc: 'Job-level activity for the selected plugin (kept {days} days on disk). Not request capture.',
+    pickPlugin: 'Select a plugin',
+    refresh: 'Refresh',
+    refreshing: 'Refreshing…',
+    loading: 'Loading…',
+    loadFail: 'Failed to load plugin log',
+    empty: 'No activity recorded yet for this plugin',
+    noPlugins: 'No plugins installed',
+    unavailable: 'This gateway build does not expose plugin activity yet — upgrade OCR to record and view job logs here.',
+    colTime: 'Time',
+    colLevel: 'Level',
+    colKind: 'Kind',
+    colMessage: 'Message',
+    level: {
+      info: 'Info',
+      warn: 'Warn',
+      error: 'Error',
+    },
   },
   downloads: {
     title: 'Downloads',

@@ -28,6 +28,10 @@ export const DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS = 512;
 /** `ingressProxy.accessLog.persistDays` backend default (day-file retention). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 
+/** Plugin activity log day-file retention — mirrors backend
+ *  `DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS`. */
+export const DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS = 14;
+
 /** Clash core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
  *  (backend/src/utils/event-ring.ts). The console caps its merged incremental
  *  tail at the same number so it never renders more than the ring holds. */

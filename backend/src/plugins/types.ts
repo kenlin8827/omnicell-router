@@ -611,6 +611,18 @@ export interface ModelServicePluginHost {
   /** Operator configuration, merged (defaults ← stored artifact, validated).
    *  Call-time lookup — always current after a console save. */
   config(): Record<string, unknown>;
+  /**
+   * Append one job-level activity row under
+   * `<ocrHome>/plugins/activity/<pluginId>/` (day JSONL, auto-pruned).
+   * For operator-visible jobs (check-in, catalog refresh) — never hot-path
+   * traffic. Fail-open: a disk error must not break the job.
+   */
+  activity(event: {
+    kind: string;
+    message: string;
+    level?: 'info' | 'warn' | 'error';
+    detail?: Record<string, unknown>;
+  }): void;
   /** The live OCR home directory — plugin state that must outlive the process
    *  (a device identity, sidecar files) belongs under it, never next to the
    *  packaged bundle, which an upgrade replaces. */

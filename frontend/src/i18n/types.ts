@@ -3695,12 +3695,13 @@ hiddenBadge: string;
     testFailed: string;
     testInactive: string;
   };
-  /** The plugin family's tab strip: one nav entry, three views of one subject. */
+  /** The plugin family's tab strip: one nav entry, four views of one subject. */
   pluginFamily: {
     label: string;
     installed: string;
     market: string;
     updates: string;
+    activity: string;
   };
   pluginPage: {
     title: string;
@@ -3996,6 +3997,28 @@ hiddenBadge: string;
     upgradeFail: string;
     checkedAt: string;
     toMarket: string;
+  };
+  /** Job-level plugin activity log (day JSONL under plugins/activity/<id>/). */
+  pluginActivity: {
+    title: string;
+    desc: string;
+    pickPlugin: string;
+    refresh: string;
+    refreshing: string;
+    loading: string;
+    loadFail: string;
+    empty: string;
+    noPlugins: string;
+    unavailable: string;
+    colTime: string;
+    colLevel: string;
+    colKind: string;
+    colMessage: string;
+    level: {
+      info: string;
+      warn: string;
+      error: string;
+    };
   };
   downloads: {
     title: string;

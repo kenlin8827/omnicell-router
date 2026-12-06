@@ -8,6 +8,7 @@ import { getOcrHomeDir } from '../cli/paths.js';
 import { UpstreamError } from '../resilience/error-classifier.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { DEFAULT_STREAM_TIMEOUT_MS, PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS, PLUGIN_ENVIRONMENT_TTL_MS } from '../config/defaults.js';
+import { appendPluginActivity } from './activity-log.js';
 import {
   acknowledgeEnvironment,
   activeEnvironmentAcks,
@@ -255,6 +256,7 @@ function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePlugin
     // healthy long tool loop, and its 504 cools the whole tier (ADR-0005 §5).
     constants: { providerTimeoutMs: DEFAULT_STREAM_TIMEOUT_MS },
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
+    activity: (event) => appendPluginActivity(manifest.id, event),
     ocrHome: () => getOcrHomeDir(),
     pluginDir: () => dir,
     // Egress policy is CORE-owned (ADR-0022): a plugin wire reaches its upstream
@@ -1726,7 +1728,14 @@ export async function uninstallPlugin(
   // console-owned traffic feed, which the package never declares because the
   // CONSOLE writes it — and which `traffic-clear` can no longer reach once
   // uninstall has dropped the gateway from the registry.
-  const stateTargets = [...declaredStateTargets(id, declaredState), join(pluginStateRoot(), 'plugins', 'traffic', id)];
+  // Traffic feeds and activity logs are console/core-owned trees keyed by
+  // plugin id — packages never declare them in `state`, but uninstall must
+  // still sweep them or a reinstall inherits stale rows.
+  const stateTargets = [
+    ...declaredStateTargets(id, declaredState),
+    join(pluginStateRoot(), 'plugins', 'traffic', id),
+    join(pluginStateRoot(), 'plugins', 'activity', id),
+  ];
   // A `state` path may be SHARED — e.g. `plugins/clients` (the launcher dir the
   // gateway hooks write their scripts into) is declared by every gateway
   // package, because a package CANNOT name a sibling's `<id>-` file and the

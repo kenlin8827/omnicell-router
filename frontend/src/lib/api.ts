@@ -9106,6 +9106,39 @@ export const opencodeApi = {
     return parsed;
   },
 
+  /** Job-level activity rows for a plugin (newest first; day JSONL on disk). */
+  async getPluginActivity(
+    id: string,
+    opts: { limit?: number } = {}
+  ): Promise<{
+    status: string;
+    retentionDays: number;
+    events: Array<{
+      ts: string;
+      kind: string;
+      level: 'info' | 'warn' | 'error';
+      message: string;
+      detail?: Record<string, unknown>;
+    }>;
+  }> {
+    const q = opts.limit !== undefined ? `?limit=${encodeURIComponent(String(opts.limit))}` : '';
+    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/activity${q}`);
+    const parsed = (await res.json()) as {
+      status: string;
+      error?: string;
+      retentionDays: number;
+      events: Array<{
+        ts: string;
+        kind: string;
+        level: 'info' | 'warn' | 'error';
+        message: string;
+        detail?: Record<string, unknown>;
+      }>;
+    };
+    if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
+    return parsed;
+  },
+
   /** Persist the FULL values object; the backend validates and reports warnings. */
   async putPluginConfig(
     id: string,

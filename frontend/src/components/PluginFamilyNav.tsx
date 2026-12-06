@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Download, Puzzle, RefreshCw, type LucideIcon } from 'lucide-react';
+import { Download, Puzzle, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 
 import { useI18n } from '../i18n/I18nContext';
 import { opencodeApi } from '../lib/api';
@@ -9,15 +9,16 @@ import { useSwr } from '../lib/swr-store';
 /**
  * The plugin FAMILY's tab strip (ADR-0037).
  *
- * `/plugins/installed`, `/plugins/market` and `/plugins/updates` are three
- * VIEWS of one subject, not three subjects:
+ * `/plugins/installed`, `/plugins/market`, `/plugins/updates` and
+ * `/plugins/activity` are VIEWS of one subject, not peer subjects:
  *
  *  - `installed` changes THIS machine's state (upload, enable, uninstall, settings);
  *  - `market`    reads remote repositories the registry names (and installs);
- *  - `updates`   compares the two and upgrades.
+ *  - `updates`   compares the two and upgrades;
+ *  - `activity`  reads job-level day JSONL each package wrote (check-in, …).
  *
  * So the nav lists the family ONCE and this strip moves between the views —
- * three peer nav entries for one noun was the noise, and a `?tab=` VIEW state
+ * peer nav entries for one noun was the noise, and a `?tab=` VIEW state
  * would have cost each view its own bookmark (`/plugins/installed?plugin=…` is a
  * real deep-link target from the Client Hub).
  *
@@ -39,6 +40,7 @@ const TABS: PluginFamilyTab[] = [
   { to: '/plugins/installed', labelKey: 'pluginFamily.installed', icon: Puzzle },
   { to: '/plugins/market', labelKey: 'pluginFamily.market', icon: Download },
   { to: '/plugins/updates', labelKey: 'pluginFamily.updates', icon: RefreshCw, badge: 'pending' },
+  { to: '/plugins/activity', labelKey: 'pluginFamily.activity', icon: ScrollText },
 ];
 
 /** True when `pathname` is one of the family's views (or the retired flat

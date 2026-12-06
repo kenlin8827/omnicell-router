@@ -168,6 +168,15 @@ export const DEFAULT_INGRESS_PROXY_INTERCEPT: InterceptPosture = 'claims';
 /** Ingress-proxy access log: day-file retention for the persisted JSONL (auto-cleanup). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 /**
+ * Plugin activity log (`plugins/activity/<id>/YYYY-MM-DD.jsonl`): how many
+ * local calendar days to keep. Job-level rows only (check-in, catalog refresh);
+ * every write prunes older day files. Not operator-tunable yet — a drift twin
+ * of the proxy access-log knob would be premature for a new ledger.
+ */
+export const DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS = 14;
+/** Soft cap on the human `message` field of one activity row. */
+export const DEFAULT_PLUGIN_ACTIVITY_MESSAGE_MAX_CHARS = 400;
+/**
  * Ingress-proxy access log: per-side INLINE capture cap when
  * `ingressProxy.accessLog.bodyBytes` is unset (1 MiB). Bounds the memory ring
  * and the JSONL rows — a browsing proxy otherwise buffers whole downloads in

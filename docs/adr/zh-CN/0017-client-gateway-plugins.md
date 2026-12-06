@@ -121,6 +121,8 @@ advisory code，就在本包 manifest 的 `warningLabels` 里声明文案（沿�
 
 控制台：`GET /api/admin/plugins/:id/config` 返回 `{schema, values}`，`PUT` 校验 + 持久化 + 触发插件可选的 `onConfigChange(config)`（钩子失败绝不回滚已持久化的保存；合并值无论如何都会通过 `config()` 到达插件）。无 schema 的插件不暴露任何字段并拒绝写入 —— 不存在自由参数袋。
 
+**修正 2026-12-06（插件活动日志）：** model-service host 增加 `activity({ kind, message, level?, detail? })`，用于包希望操作者事后能找到的**作业级**观察（每日签到、目录刷新）——不是请求流量，也不是第二份 `gateway.log`。行追加到 `<ocrHome>/plugins/activity/<pluginId>/YYYY-MM-DD.jsonl`（本地日历日）。该树由 core 拥有，与 `plugins/traffic/<id>/` 同级：卸载时清扫；包从不在 `state` 里声明它。保留天数是硬上限（`DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS` = 14）；每次写入都会修剪更旧的日文件与外来垃圾（失败开放）。`GET /api/admin/plugins/:id/activity` 返回最新优先的行加上保留事实。消息有长度上限；`detail` 只接受扁平原始值——永不写令牌或正文。
+
 网关用该机制承载它的整个 operator 面 —— 抓包、模型目录、循环、接管范围、测试开关。**哪些字段**属于插件的声明，记录在它自己的仓库里，绝不在此枚举：schema 增删或改名不该需要修订本记录。Client Hub 卡片只编辑该 schema 的模型目录子集；Plugins 页抽屉渲染其余字段。卡片从声明中推导该子集的词表——UI「不设置」对应的枚举值与承载所选 key id 的 `apiKey` 控件字段（host 的 `chat()` seam 按 `accountKeyId` 取绑定 key，所以**这一个** key 是契约；「不设置」的拼写不是）——保存时绝不写入另一网关的拼写：host 会按未知键丢弃或按枚举校验失败回落，静默丢掉操作者的模型列表选择。
 
 **2026-11-22 修订（卡片契约、映射行）：** 对 §7 中 `card` 部分的两处更正，均来自真实钩子的实践：(a) Client Hub 卡片的共用模型列表块（模式 / 快照 / 替换 / 前缀 / 默认 / 强制）是**声明词汇**，不是固定装置——只有当清单声明了其中至少一个键时才渲染，保存也只写已声明的键；model 面是别的东西的网关因此不会再带一个无用的模型列表编辑器。(b) `mappings` 加入封闭控件词汇（仅 `string[]`）：`<客户端>=<目标>[#标签]` 映射行的表格，左边是客户端自己的模型 id，右边是网关真正执行的模型。它存在的原因是：客户端可以把模型表编译进二进制（任何新增 id 都不会执行），却仍允许网关给已发布的 id 换标签并改写它的请求——映射表就是编辑这个面的方式，而在这种客户端上它是网关**唯一**的模型面。

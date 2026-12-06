@@ -5563,6 +5563,23 @@ export function registerConsoleRoutes(
       if (!cfg) return reply.code(404).send({ status: 'error', error: 'unknown or unloaded plugin' });
       return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values };
     });
+
+    // Job-level activity (check-in etc.) — day JSONL under plugins/activity/<id>/,
+    // not request capture. Newest first; retention is enforced on write.
+    app.get(`${prefix}/plugins/:id/activity`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { limit } = req.query as { limit?: string };
+      const { isValidPluginId } = await import('../plugins/manifest.js');
+      if (!isValidPluginId(id)) return reply.code(400).send({ status: 'error', error: 'invalid plugin id' });
+      const { readPluginActivity } = await import('../plugins/activity-log.js');
+      const { DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS } = await import('../config/defaults.js');
+      const n = limit !== undefined ? Number(limit) : 100;
+      return {
+        status: 'ok',
+        retentionDays: DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS,
+        events: readPluginActivity(id, { limit: Number.isFinite(n) ? n : 100 }),
+      };
+    });
     app.put(`${prefix}/plugins/:id/config`, async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = (req.body ?? {}) as { values?: unknown };
