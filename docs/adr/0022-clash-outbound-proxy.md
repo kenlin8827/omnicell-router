@@ -1050,8 +1050,8 @@ set — that shape predates `mode` and still asks for the core.
 > A cancel is an OUTCOME, never a failure, and it belongs to ONE leg. Every
 > `abort()` carries a reason: the route aborts with `client disconnected`, the
 > page names its own (`<leg> download cancelled by the operator`, `page closed
-> during the <leg> download`), and the page keeps one
-> controller per leg (`useTransferAbort`), so starting a geo sync can no longer
+> during the <leg> download`), and each leg runs in its own module-scope
+> registry entry (`lib/transferStore`), so starting a geo sync can no longer
 > abort a running core install. A reasonless `abort()` is what reached the
 > console as the engine string "signal is aborted without reason" behind a
 > generic "operation failed" toast. Both abort paths answer
@@ -1069,6 +1069,28 @@ set — that shape predates `mode` and still asks for the core.
 > Codes ride the existing result shape: `download-incomplete`,
 > `download-aborted`, `checksum-failed` (the same code for both legs — the bytes
 > failed the same test), and the install result adds `resumedFrom` / `verified`.
+>
+> **The keep is conditional on a RETRY, so a part must not outlive the reason it
+> exists.** `PART_TTL_MS` only decides whether a stored prefix may be spliced into
+> a new attempt (past it the next click deletes the part and restarts from zero);
+> nothing reclaimed a part whose asset is never fetched again, and such a part has
+> no registry row to delete — the model list can drop a row only for a file it
+> registered, and the engine uninstall only sweeps a version directory. So an
+> abandoned transfer used to sit in `models/<owner>/<repo>/` or
+> `engines/downloads/` forever, invisible until the volume filled.
+> `backend/src/local/part-sweep.ts` closes that: `sweepAbandonedParts` walks the
+> two staging roots at boot and once an hour and reclaims a `.part` — with its
+> sidecar, through `cleanupAssetPart` — whose mtime is older than
+> `ABANDONED_PART_AGE_MS` (7 days). Age, not a lock: `withAssetLock` keys differ
+> per caller (the model store locks the final path, the engine installer a
+> directory), so a lock probe would be wrong for one of them, while a part older
+> than the window cannot be mid-transfer because the write stream touches mtime
+> on every chunk. The window is deliberately LONGER than the resume TTL:
+> reclaiming a prefix a retry would still have used is a silent re-download of
+> tens of gigabytes, so the sweep only removes parts the resume path already
+> refuses. Staged bytes are reported as `partialBytes` on the models and engines
+> reads, and the models card renders them beside "Disk used", so staged bytes
+> never read as installed ones.
 >
 > `.download` is retired as the TRANSFER staging name: nothing is fetched into it
 > any more, and the geo leg installs by renaming its verified `.part` directly, so

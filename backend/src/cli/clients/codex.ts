@@ -74,6 +74,11 @@ export class CodexClientAdapter implements ClientAdapter {
   /** One hook covers Codex CLI and ChatGPT Desktop (shared ~/.codex). */
   displayName = 'Codex / ChatGPT';
   shortName = 'Codex / ChatGPT';
+  /** `codex --version` prints `codex-cli 0.166.0` on stdout (its arg0
+   *  cleanup warning goes to stderr, so the banner's first token is the CLI's). */
+  versionCmd = ['codex', '--version'];
+  /** The Codex CLI's published releases. */
+  updateSource = { kind: 'npm', package: '@openai/codex' } as const;
 
   /** Retired custom-provider id — still stripped for upgrade cleanliness. */
   private static readonly LEGACY_PROVIDER_ID = 'omnicell-router';

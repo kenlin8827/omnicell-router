@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Terminal, Check, X, RefreshCw, Undo2, ArrowUpRight, RotateCcw, ChevronDown, Eraser, Sparkles, Copy, Activity, Search, AlertTriangle, Rocket, Maximize2 } from 'lucide-react';
+import { Terminal, Check, X, RefreshCw, Undo2, ArrowUpRight, RotateCcw, ChevronLeft, ChevronRight, Eraser, Sparkles, Copy, Activity, Search, AlertTriangle, Rocket, LayoutGrid, List } from 'lucide-react';
 import { BrandIcon } from '../components/BrandIcons';
 import { Combobox } from '../components/Combobox';
-import { Dialog } from '../components/Dialog';
 import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
 import { AgentRowsTable } from '../components/AgentRowsTable';
@@ -20,6 +19,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FONT_MONO } from '../lib/fonts';
+import { lastActiveParts } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
 /**
  * Slots to render for a client. An explicit `[]` means the client is
@@ -35,6 +35,19 @@ const clientSlots = (c: ClientStatus | undefined): { key: string; value?: string
  */
 const supportsExtraModels = (name: string): boolean =>
   name === 'opencode' || name === 'dsh' || name === 'pi' || name === 'omp' || name === 'grok' || name === 'kimi' || name === 'openclaw' || name === 'workbuddy' || name === 'codex';
+
+/**
+ * Secondary line of a FAMILY card: the products this machine actually has.
+ * A family (JetBrains IDEs, Qoder) has no single config file to name, but it
+ * must still carry the roster's shared three-line skeleton — naming the
+ * covered products keeps that middle line meaningful instead of leaving a
+ * reserved blank gap between the identity and the machine facts.
+ */
+const familyProductLine = (c: ClientStatus): string =>
+  (c.products ?? [])
+    .filter(p => p.available !== false)
+    .map(p => p.displayName)
+    .join(' · ');
 
 /** Core reasonCodes whose copy stays console-owned (shared by every adapter).
  *  Package adapters' codes resolve through the owning plugin's
@@ -144,6 +157,9 @@ export const ClientsPage: React.FC = () => {
    *  setup/teardown actions keep the cards interactive-looking and must not
    *  collapse the list into a spinner — only a roster (re)load does. */
   const [refreshing, setRefreshing] = useState(false);
+  /** Manual "check for new client versions" in flight (its own spinner: the
+   *  button bypasses the checker's TTL and waits for the registries). */
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   /** Follow-catalog auto-resync state (pending / failed issues for banner + cards). */
   const [followSync, setFollowSync] = useState<{
@@ -246,7 +262,7 @@ export const ClientsPage: React.FC = () => {
    *  The tab row carries every IDE's hook/CA state, so selecting one is about
    *  showing ITS files/actions, never about discovering which IDE is broken.
    *  Falls back to the first product when unset or when a stale id survives a
-   *  status refresh. One selection per family card, unlike the card accordion. */
+   *  status refresh. One selection per family card. */
   const [activeProduct, setActiveProduct] = useState<Record<string, string>>({});
   /** Per-client model-list source: 'default' exposes no concrete models (the
    *  console renders it as the "Default" tab — the adapter's own virtual-entry
@@ -255,7 +271,7 @@ export const ClientsPage: React.FC = () => {
   const [modeSel, setModeSel] = useState<Record<string, 'default' | 'custom' | 'follow'>>({});
   /** keyId → effective-model view cache (follow mode, lazy-loaded) */
   const [keyModels, setKeyModels] = useState<Record<string, Awaited<ReturnType<typeof api.getKeyModels>>>>({});
-  /** OpenCode agent inventory (lazy: loaded when the opencode form expands) */
+  /** OpenCode agent inventory (lazy: loaded when the opencode detail opens) */
   const [agents, setAgents] = useState<OpenCodeAgentView[] | null>(null);
   /** Inventory fetch failed. `agents` deliberately STAYS null: the setup
    *  payload omits agent bindings whenever the inventory has not loaded, and
@@ -295,17 +311,12 @@ export const ClientsPage: React.FC = () => {
     { value: '200000', label: '200K' },
     { value: '1048576', label: '1M' },
   ];
-  /** Accordion: the single client whose config form is expanded (null = all
-   *  collapsed). Single-open by design — the forms are tall, and every draft
-   *  lives in page-level state keyed by client name, so collapsing never loses
-   *  edits and opening a form is always a deliberate user action. */
-  const [expanded, setExpanded] = useState<string | null>(null);
-  /** Client whose expanded form is lifted into the large dialog ("zoom").
-   *  The body mounts in exactly ONE place — the dialog while zoomed, inline
-   *  otherwise — so drafts, refs and validation state never fork. Cleared when
-   *  the row folds or the access-mode tab switches; the roster row stays put
-   *  behind the overlay. */
-  const [zoomClient, setZoomClient] = useState<string | null>(null);
+  /** The single client whose detail card has REPLACED the roster (null = list).
+   *  Drill-in by design: rows stay compact and the tall form gets the whole
+   *  content area behind a back bar — no inline expansion, no overlay. Every
+   *  draft lives in page-level state keyed by client name, so leaving the
+   *  detail never loses edits. */
+  const [focusedClient, setFocusedClient] = useState<string | null>(null);
   /** Access-mode tabs: 'hook' = setup adapters writing tokens/models into the
    *  client's own config, 'proxy' = ingress-proxy hooks (service env or launcher
    *  scripts), 'manual' = the hookup guide for anything the gateway can't auto-hook. */
@@ -316,6 +327,15 @@ export const ClientsPage: React.FC = () => {
   /** Roster filter (config + proxy tabs): case-insensitive substring over
    *  display name, adapter name and config path — both rosters keep growing. */
   const [filter, setFilter] = useState('');
+  /** Roster presentation. Card tiles are the default — the roster keeps
+   *  growing and a grid scans faster — but an explicit list choice sticks
+   *  across reloads, mirroring the harness pages' persisted layout. */
+  const [viewMode, setViewMode] = useState<'list' | 'card'>(() =>
+    localStorage.getItem('clients.view') === 'list' ? 'list' : 'card'
+  );
+  useEffect(() => {
+    localStorage.setItem('clients.view', viewMode);
+  }, [viewMode]);
   /** Live gateway port for the manual-endpoint guide (status poll; the
    *  snippet helper owns the origin/daemon fallbacks and the viewer host). */
   const [port, setPort] = useState<string>('');
@@ -456,6 +476,24 @@ export const ClientsPage: React.FC = () => {
     }
   };
 
+  /** Ask the registries the hooks declare, right now. Display-only: the gateway
+   *  installs nothing, so the worst outcome is "nothing newer". */
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const updates = await api.checkClientUpdates();
+      // The rows carry the answers, so the roster must be rebuilt to show them.
+      await loadClients(true);
+      const behind = Object.values(updates).filter(u => u.available).length;
+      if (behind > 0) toast.warning(t('clients.updateCheckBehind', { n: behind }));
+      else toast.success(t('clients.updateCheckUpToDate'));
+    } catch {
+      toast.error(t('clients.updateCheckFailed'));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
   const retryFollowSync = async () => {
     setLoading(true);
     try {
@@ -508,32 +546,41 @@ export const ClientsPage: React.FC = () => {
     return () => { alive = false; clearInterval(iv); };
   }, [activeTab]);
 
-  const expandedPluginId = expanded ? clients.find((c) => c.name === expanded)?.catalogPlugin : undefined;
+  const focusedPluginId = focusedClient ? clients.find((c) => c.name === focusedClient)?.catalogPlugin : undefined;
+
+  // A focused client can vanish from the roster (plugin removed, adapter
+  // disabled): fall back to the list instead of trapping the operator in an
+  // empty detail area whose back bar no longer mounts.
+  useEffect(() => {
+    if (focusedClient && clients.length > 0 && !clients.some(c => c.name === focusedClient)) {
+      setFocusedClient(null);
+    }
+  }, [clients, focusedClient]);
 
   // A gateway client's model surface is plugin config, not the launcher
   // adapter. Load it only when the card is opened AND the plugin is loaded; a
   // missing/disabled plugin has no config endpoint and must not look like an
   // empty catalog.
   useEffect(() => {
-    if (!expandedPluginId) return;
-    if (gatewayCfg[expandedPluginId] || !gatewayPlugins[expandedPluginId]?.loaded) return;
+    if (!focusedPluginId) return;
+    if (gatewayCfg[focusedPluginId] || !gatewayPlugins[focusedPluginId]?.loaded) return;
     let alive = true;
-    setGatewayCfgBusy((prev) => ({ ...prev, [expandedPluginId]: true }));
-    opencodeApi.getPluginConfig(expandedPluginId)
+    setGatewayCfgBusy((prev) => ({ ...prev, [focusedPluginId]: true }));
+    opencodeApi.getPluginConfig(focusedPluginId)
       .then((cfg) => {
         if (!alive) return;
         const parsed = parseGatewayCfg(cfg.values ?? {}, gatewayVocabulary(cfg.schema ?? []));
-        setGatewayCfg((prev) => ({ ...prev, [expandedPluginId]: parsed }));
-        setGatewaySchema((prev) => ({ ...prev, [expandedPluginId]: cfg.schema ?? [] }));
-        setGatewaySections((prev) => ({ ...prev, [expandedPluginId]: cfg.sections ?? [] }));
+        setGatewayCfg((prev) => ({ ...prev, [focusedPluginId]: parsed }));
+        setGatewaySchema((prev) => ({ ...prev, [focusedPluginId]: cfg.schema ?? [] }));
+        setGatewaySections((prev) => ({ ...prev, [focusedPluginId]: cfg.sections ?? [] }));
 
       })
-      .catch((err) => { if (alive) console.error(`${expandedPluginId} plugin config:`, err); })
+      .catch((err) => { if (alive) console.error(`${focusedPluginId} plugin config:`, err); })
       .finally(() => {
-        if (alive) setGatewayCfgBusy((prev) => ({ ...prev, [expandedPluginId]: false }));
+        if (alive) setGatewayCfgBusy((prev) => ({ ...prev, [focusedPluginId]: false }));
       });
     return () => { alive = false; };
-  }, [expandedPluginId, gatewayCfg, gatewayPlugins, apiKeys]);
+  }, [focusedPluginId, gatewayCfg, gatewayPlugins, apiKeys]);
 
   // Follow mode on a gateway card is the same snapshot idea as the clients
   // above: the card's picked key is the single source, so its effective view
@@ -557,14 +604,14 @@ export const ClientsPage: React.FC = () => {
   // plugin config and the key list are available (they load independently).
   // An in-page pick always wins; this only fills an empty slot.
   useEffect(() => {
-    if (!expandedPluginId) return;
-    const parsed = gatewayCfg[expandedPluginId];
+    if (!focusedPluginId) return;
+    const parsed = gatewayCfg[focusedPluginId];
     if (!parsed?.boundKeyId) return;
-    const clientName = clients.find((c) => c.catalogPlugin === expandedPluginId)?.name ?? '';
+    const clientName = clients.find((c) => c.catalogPlugin === focusedPluginId)?.name ?? '';
     const bound = apiKeys.find((k) => k.id === parsed.boundKeyId);
     if (!bound) return;
     setApiKeySel((prev) => (prev[clientName] ? prev : { ...prev, [clientName]: bound.id }));
-  }, [expandedPluginId, gatewayCfg, apiKeys]);
+  }, [focusedPluginId, gatewayCfg, apiKeys]);
 
   /** Catalog-relevant draft fields differ from the committed values — after
    *  such a save the client must re-read its own model list. Follow mode always
@@ -868,8 +915,8 @@ export const ClientsPage: React.FC = () => {
     }
   }, [clients, modeSel, apiKeySel, apiKeys, keyModels]);
 
-  /** Lazy-load the OpenCode agent inventory when the opencode form first expands. */
-  const opencodeOpen = expanded === 'opencode';
+  /** Lazy-load the OpenCode agent inventory when the opencode detail first opens. */
+  const opencodeOpen = focusedClient === 'opencode';
   useEffect(() => {
     if (opencodeOpen && agents === null && !agentsError && linksOn['opencode'] !== false) {
       api.listOpencodeAgents().then(setAgents).catch(() => setAgentsError(true));
@@ -905,15 +952,16 @@ export const ClientsPage: React.FC = () => {
     product?: string,
     opts: { acknowledgeRunning?: boolean; resync?: boolean } = {},
   ) => {
-    // Every refusal below fires while the card may still be collapsed — the fix
-    // (key picker, model mode, context form) lives inside the panel, so reveal
-    // it alongside the toast instead of making the operator find the row again.
-    const revealCard = () => setExpanded(clientName);
-    // Form-validation feedback for the key picker: flag it red, open the card,
-    // then scroll + focus the field once React has committed the expansion.
+    // Every refusal below fires while the roster is still showing — the fix
+    // (key picker, model mode, context form) lives inside the detail card, so
+    // reveal it alongside the toast instead of making the operator find the
+    // row again.
+    const revealCard = () => setFocusedClient(clientName);
+    // Form-validation feedback for the key picker: flag it red, drill into the
+    // card, then scroll + focus the field once React has committed the swap.
     const flagKeyError = () => {
       setKeyError((prev) => ({ ...prev, [clientName]: true }));
-      setExpanded(clientName);
+      setFocusedClient(clientName);
       // Smooth-scroll first, then focus with `preventScroll` — a plain focus()
       // teleports instantly and races the smooth scroll, producing a jump.
       requestAnimationFrame(() => {
@@ -1453,9 +1501,9 @@ export const ClientsPage: React.FC = () => {
     const draft = gatewayCfg[pluginId];
     const busy = !!gatewayCfgBusy[pluginId];
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: 'var(--text-xs)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-dim)' }}>
-          {t('clients.gatewayModels', { client: c.displayName })}{' '}
+      <div className="client-panel" style={{ fontSize: 'var(--text-xs)' }}>
+        <div className="client-panel__title">
+          {t('clients.gatewayModels', { client: c.displayName })}
           <InfoTip text={t('clients.gatewayModelsInfo', { client: c.displayName })} />
         </div>
         {plugin && !plugin.loaded ? (
@@ -1544,29 +1592,16 @@ export const ClientsPage: React.FC = () => {
                 <span style={{ gridColumn: 1, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{t('clients.gatewayModelList')}</span>
                 <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    {(['default', 'custom', 'follow'] as const).map((uiMode) => {
-                      const active = mode === uiMode;
-                      return (
-                        <button
-                          key={uiMode}
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busy}
-                          onClick={() =>
-                            update({ modelListMode: uiMode })
-                          }
-                          style={active
-                            ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
-                            : undefined}
-                        >
-                          {t(uiMode === 'default'
-                            ? 'clients.modelModeDefault'
-                            : uiMode === 'custom'
-                              ? 'clients.modelModeCustom'
-                              : 'clients.modelModeFollow')}
-                        </button>
-                      );
-                    })}
+                    <SegGroup
+                      size="sm"
+                      value={mode}
+                      onChange={v => update({ modelListMode: v as 'default' | 'custom' | 'follow' })}
+                      options={([
+                        ['default', 'clients.modelModeDefault'],
+                        ['custom', 'clients.modelModeCustom'],
+                        ['follow', 'clients.modelModeFollow'],
+                      ] as const).map(([value, key]) => ({ value, label: t(key), disabled: busy }))}
+                    />
                   </div>
 
                   {mode === 'follow' && (
@@ -2070,6 +2105,130 @@ export const ClientsPage: React.FC = () => {
     );
   };
 
+  /** Roster badges, rendered identically on the tile, the list row and the
+   *  detail bar — ONE vocabulary for "what state is this client in". */
+  const renderHookBadge = (c: ClientStatus) =>
+    c.hooked ? (
+      <span className="badge badge-success">
+        {t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}
+      </span>
+    ) : (
+      <span className="badge client-idle">
+        {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
+      </span>
+    );
+
+  /** Installed CLI version — a fact chip with THREE honest outcomes: the
+   *  version, "not installed" (the probe found no such command), or "version
+   *  unknown" (the command is there but told us nothing). Only the middle one
+   *  may tell an operator to install something. */
+  const renderVersionBadge = (c: ClientStatus) => {
+    const v = c.version;
+    if (!v) return null;
+    if (v.state === 'missing') {
+      return (
+        <span className="badge client-version" data-tone="missing" title={t('clients.versionMissingTip')}>
+          {t('clients.versionMissing')}
+        </span>
+      );
+    }
+    if (v.state === 'unknown' || !v.current) {
+      return (
+        <span className="badge client-version" data-tone="unknown" title={t('clients.versionUnknownTip')}>
+          {t('clients.versionUnknown')}
+        </span>
+      );
+    }
+    return (
+      <span
+        className="badge client-version"
+        data-warn={v.meetsMin ? 'false' : 'true'}
+        title={v.meetsMin ? t('clients.versionOk') : t('clients.versionBelow', { min: v.min || '?' })}
+      >
+        v{v.current}
+      </span>
+    );
+  };
+
+  /** Newest published version, when the hook declares a release channel and the
+   *  check found something newer than this machine. Display-only: the link
+   *  opens the vendor's own page, OCR never installs or upgrades anything.
+   *  The chip carries the VERSION only — it always sits right after the
+   *  installed one, so "v2.1.325 ↗ 2.1.337" already says everything a
+   *  "new version available" label would repeat. */
+  const renderUpdateBadge = (c: ClientStatus) => {
+    const u = c.update;
+    if (!u?.available || !u.latest) return null;
+    return (
+      <a
+        className="badge client-update"
+        href={u.url}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={t('clients.updateAvailableTip', { latest: u.latest, current: c.version?.current ?? '?' })}
+        onClick={e => e.stopPropagation()}
+      >
+        <ArrowUpRight size={11} />
+        {u.latest}
+      </a>
+    );
+  };
+
+  /** Family cards: how many SUPPORTED products this machine actually has — the
+   *  tab strip also lists the absent ones, disabled, so counting the whole
+   *  roster would overstate it. */
+  const renderProductCountBadge = (c: ClientStatus) => {
+    if (!c.products) return null;
+    const installed = c.products.filter(p => p.available !== false).length;
+    if (installed <= 1) return null;
+    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
+    return label ? <span className="badge client-idle">{label}</span> : null;
+  };
+
+  /** Last inference traffic fingerprinted to this client (backend activity
+   *  ledger). The roster is ORDERED by it, so the stamp is what explains the
+   *  order; a client with no traffic this boot shows none. */
+  const renderLastActive = (c: ClientStatus) => {
+    const at = c.lastActiveAt;
+    const parts = at ? lastActiveParts(at) : null;
+    if (!at || !parts) return null;
+    return (
+      <span className="client-stamp" title={`${t('sessions.thActive')} · ${new Date(at).toLocaleString()}`}>
+        <Activity size={11} />
+        {parts.date ? `${parts.date} ${parts.time}` : parts.time}
+      </span>
+    );
+  };
+
+  /** Follow-mode model-list sync state as a ROSTER pill + an InfoTip carrying
+   *  the full cause. The advisory STRIP that used to sit under the card was
+   *  the roster's only failure signal AND it made that card taller than its
+   *  neighbours, which the card grid stretches into a whole row — so the state
+   *  moves into the fact line (visible, aligned) and only the long reason is
+   *  progressive-disclosure. `pending` is informational, `failed` is not: it
+   *  needs the operator to rebind, so it keeps a coloured pill of its own. */
+  const renderFollowSyncBadge = (c: ClientStatus) => {
+    const issue = c.followCatalogIssue;
+    const failed = issue?.status === 'failed';
+    const pending = !failed && (c.followCatalogPending || issue?.status === 'pending');
+    if (!failed && !pending) return null;
+    const reason = issue?.reason;
+    const detail = failed
+      ? reason === 'api_key_unusable'
+        ? t('clients.followSyncCardKeyUnusable')
+        : t('clients.followSyncCardFailed', { reason: reason || '' })
+      : t('clients.followSyncCardPending');
+    return (
+      <>
+        <span className="badge client-sync" data-tone={failed ? 'failed' : 'pending'}>
+          <AlertTriangle size={10} />
+          {t(failed ? 'clients.followSyncChipFailed' : 'clients.followSyncChipPending')}
+        </span>
+        <InfoTip variant={failed ? 'danger' : 'warning'} text={detail} />
+      </>
+    );
+  };
+
   /** Is THIS button the one running? Matched on client + action + product,
    *  with `resync` separating the plain setup from its row's re-hook. */
   const isActionPending = (clientName: string, action: 'setup' | 'teardown', product?: string, resync?: boolean) =>
@@ -2080,10 +2239,8 @@ export const ClientsPage: React.FC = () => {
     !!pendingAction.resync === !!resync;
   const spinIcon = <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />;
 
-  /** Primary takeover/teardown button; `stretched` fills the form's action row.
-   *  `compact` (collapsed card header) renders the re-hook action icon-only —
-   *  the header row never wraps and already carries the long teardown label. */
-  const renderActionButtons = (c: ClientStatus, stretched: boolean, compact = false) => {
+  /** Primary takeover/teardown button; `stretched` fills the form's action row. */
+  const renderActionButtons = (c: ClientStatus, stretched: boolean) => {
     // A proxy client's launcher only exists to feed its gateway plugin.
     // Hooking without a loaded plugin would proxy every request transparently
     // while the UI claims OCR is active — block the setup, never the teardown.
@@ -2139,7 +2296,7 @@ export const ClientsPage: React.FC = () => {
           }
         >
           <RefreshCw size={12} style={isActionPending(c.name, 'setup', undefined, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-          {!compact && <span>{t(isLauncher ? 'clients.launcherRehookBtn' : 'clients.rehookBtn')}</span>}
+          <span>{t(isLauncher ? 'clients.launcherRehookBtn' : 'clients.rehookBtn')}</span>
         </button>
       </>
     ) : (
@@ -2179,10 +2336,29 @@ export const ClientsPage: React.FC = () => {
               );
             })()}
           </div>
-          <button className="btn btn-sm" onClick={() => loadClients(true)} disabled={loading || refreshing}>
-            <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-            <span>{t('clients.refresh')}</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
+            {/* Roster layout toggle: the manual tab has no roster, and the
+                drilled-in detail owns the whole area, so neither offers it. */}
+            {!focusedClient && activeTab !== 'manual' && (
+              <SegGroup
+                value={viewMode}
+                onChange={v => setViewMode(v as 'list' | 'card')}
+                size="md"
+                options={[
+                  { value: 'card', icon: <LayoutGrid size={14} aria-hidden />, label: t('clients.viewCard'), title: t('clients.viewCard') },
+                  { value: 'list', icon: <List size={14} aria-hidden />, label: t('clients.viewList'), title: t('clients.viewList') },
+                ]}
+              />
+            )}
+            <button className="btn btn-sm" onClick={handleCheckUpdates} disabled={loading || refreshing || checkingUpdates} title={t('clients.checkUpdatesTip')}>
+              <ArrowUpRight size={12} style={checkingUpdates ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <span>{t(checkingUpdates ? 'clients.checkingUpdates' : 'clients.checkUpdates')}</span>
+            </button>
+            <button className="btn btn-sm" onClick={() => loadClients(true)} disabled={loading || refreshing}>
+              <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <span>{t('clients.refresh')}</span>
+            </button>
+          </div>
         </div>
 
         {actionNotice && (
@@ -2225,19 +2401,21 @@ export const ClientsPage: React.FC = () => {
           </div>
         )}
 
-        {activeTab === 'hook' && (
+        {!focusedClient && activeTab === 'hook' && (
           <p style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)', marginBottom: '12px' }}>
             {t('clients.desc', { base: `${gwBase}/v1` })}
           </p>
         )}
 
         {/* Access-mode tabs — three ways in: written config (token hook),
-            transparent MITM proxy, or a manual baseURL+key hookup. */}
+            transparent MITM proxy, or a manual baseURL+key hookup. Hidden once
+            drilled into a client: switching rosters would orphan the detail. */}
+        {!focusedClient && (
         <div style={{ marginBottom: '16px' }}>
           <SegGroup
             size="lg"
             value={activeTab}
-            onChange={v => { setKeyError({}); setZoomClient(null); setActiveTab(v as typeof activeTab); }}
+            onChange={v => { setKeyError({}); setActiveTab(v as typeof activeTab); }}
             options={[
               { value: 'hook', label: t('clients.tabHook') },
               { value: 'proxy', label: t('clients.tabProxy') },
@@ -2245,10 +2423,11 @@ export const ClientsPage: React.FC = () => {
             ]}
           />
         </div>
+        )}
         {/* Proxy-tab prerequisite: every proxy hook needs the inbound forward
             proxy (service env or launcher) — without it the takeover is dead
             on arrival, so say so BEFORE the setup button. */}
-        {activeTab === 'proxy' && (fpEnabled === false || fpRunning === false || caTrust?.trusted === false) && (
+        {!focusedClient && activeTab === 'proxy' && (fpEnabled === false || fpRunning === false || caTrust?.trusted === false) && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-amber) 35%, transparent)', color: 'var(--accent-amber)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
             <X size={14} />
             <span style={{ flex: 1 }}>
@@ -2273,7 +2452,7 @@ export const ClientsPage: React.FC = () => {
 
         {/* Roster filter (config + proxy tabs): name / adapter id / config
             path substring. The manual tab has no roster, so it shows none. */}
-        {activeTab !== 'manual' && (
+        {!focusedClient && activeTab !== 'manual' && (
           <div style={{ position: 'relative', marginBottom: '12px' }}>
             <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
@@ -2284,18 +2463,45 @@ export const ClientsPage: React.FC = () => {
             />
           </div>
         )}
-        {/* Accordion: one full-width row per client — collapsed shows identity + status +
-            quick action, expanding reveals the progressive setup form. The roster's
-            own refresh feedback lives HERE, over the list: a first load (no data
-            yet) shows a centered placeholder; a re-load keeps the cards visible
-            under a translucent spinner veil instead of collapsing them. */}
-        <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {/* Roster: one compact row (or tile) per client — identity + status.
+            It carries NO actions: setup, teardown, re-hook and launcher copies
+            all live in the detail, so a misclick on a row can never act on a
+            client. Clicking a row DRILLS IN — the list is replaced by that
+            client's detail card with a back bar; nothing expands inline. The
+            roster's own refresh feedback lives HERE, over the list: a first
+            load (no data yet) shows a centered placeholder; a re-load keeps the
+            cards visible under a translucent spinner veil instead of hiding
+            them. */}
+        <div className="client-roster" style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           {refreshing && activeTab !== 'manual' && clients.length > 0 && (
             <div style={{ position: 'absolute', inset: 0, zIndex: 5, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'color-mix(in srgb, var(--bg-main) 60%, transparent)', borderRadius: '10px', pointerEvents: 'none' }}>
               <RefreshCw size={18} style={{ animation: 'ocr-spin 0.8s linear infinite', color: 'var(--text-dim)' }} />
             </div>
           )}
-          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', alignItems: 'stretch' }}>
+          <div style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            // Card view tiles share row heights; the drilled-in detail always
+            // gets the full column, so focus forces the list container back.
+            ...(viewMode === 'card' && !focusedClient && activeTab !== 'manual'
+              ? {
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                  // Without an explicit max-content row the tracks get squeezed
+                  // into the scroll container's height and clip every tile.
+                  gridAutoRows: 'max-content',
+                  alignContent: 'start',
+                  gap: '14px',
+                  alignItems: 'stretch',
+                  // The scrollport clips at its own edge, so a hover shadow on
+                  // the first or last row would be cut in half. A couple of
+                  // pixels of vertical room keeps every edge whole; horizontal
+                  // padding stays 0 so the grid keeps the page's left edge.
+                  padding: '2px 0 10px',
+                }
+              : { display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'stretch' }),
+          }}>
           {activeTab !== 'manual' && refreshing && clients.length === 0 && (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
               <RefreshCw size={16} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
@@ -2303,183 +2509,165 @@ export const ClientsPage: React.FC = () => {
             </div>
           )}
           {clients.filter(c => {
+            // Drilled in: the roster is replaced by exactly that client's card.
+            if (focusedClient) return c.name === focusedClient;
             const inRoster = activeTab === 'proxy'
               ? c.hookKind !== 'config'
               : activeTab === 'hook' && c.hookKind === 'config';
             return inRoster
               && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())));
           }).map(c => {
-            const open = expanded === c.name;
-            // Folding the card away also dismisses its validation flag: the red
-            // box belongs to the expanded form, not to the collapsed row.
-            const toggle = () => {
-              if (open) {
-                clearKeyError(c.name);
-                setZoomClient(prev => (prev === c.name ? null : prev));
-              }
-              setExpanded(prev => (prev === c.name ? null : c.name));
+            const open = focusedClient === c.name;
+            const asTile = viewMode === 'card' && activeTab !== 'manual' && !open;
+            // The TILE's second line: the products a family covers, and nothing
+            // else — a tile has no room for a machine path, so a single client
+            // gets no second line at all (the detail card names the config file
+            // in full). The LIST row is the dense, table-like view and keeps the
+            // path in its middle column; see the row's cell below.
+            const familyLine = c.products?.length ? familyProductLine(c) : '';
+            // The row drills INTO the client: the roster is replaced by the
+            // detail card, so nothing expands in place.
+            const openDetail = () => setFocusedClient(c.name);
+            // Leaving the detail also dismisses the form's validation flag —
+            // the red box belongs to the form, not to the compact row.
+            const closeDetail = () => {
+              setFocusedClient(null);
+              clearKeyError(c.name);
             };
             return (
               <div
                 key={c.name}
+                className={`client-card${asTile ? ' client-card--tile' : open ? '' : ' client-card--row'}`}
                 style={{
-                  background: 'var(--bg-elev)',
-                  border: '1px solid var(--card-border)',
-                  borderRadius: '10px',
-                  overflow: 'hidden',
+                  // The drilled card's sticky bars need the roster's scroll
+                  // container as their scrolling ancestor — clipping it would
+                  // trap them inside a non-scrolling card.
+                  overflow: open ? 'visible' : 'hidden',
                   flexShrink: 0,
+                  ...(open
+                    // The detail card fills the roster area: its content column
+                    // grows so the action bar lands on the card's bottom edge
+                    // even when the form is short.
+                    ? { display: 'flex', flexDirection: 'column', flexGrow: 1 }
+                    : {}),
+                  // A tile needs its wrapper to carry the column so the row
+                  // height comes from CONTENT; a percentage height on the tile
+                  // itself would be a cyclic percentage here and collapse it.
+                  ...(asTile ? { display: 'flex', flexDirection: 'column' } : {}),
                 }}
               >
+                {!open && (asTile ? (
+                // Card tile: identity block (plate, name, takeover state, and —
+                // for a family — the products it covers) plus ONE line of
+                // machine facts under it. No actions — the whole tile is one
+                // drill-in target, exactly like a row.
                 <div
+                  className="client-tile"
                   role="button"
                   tabIndex={0}
-                  aria-expanded={open}
-                  onClick={toggle}
+                  onClick={openDetail}
                   onKeyDown={e => {
+                    // The fact line can hold a focusable InfoTip; its own key
+                    // handling must not also drill into the card.
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      toggle();
+                      openDetail();
                     }
                   }}
-                  style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 18px', cursor: 'pointer', userSelect: 'none' }}
                 >
-                  <ChevronDown
-                    size={16}
-                    color="var(--text-dim)"
-                    style={{ flexShrink: 0, transition: 'transform 0.15s ease', transform: open ? 'rotate(180deg)' : 'none' }}
-                  />
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>
-                    <BrandIcon name={c.icon ?? c.name} size={18} />
+                  <span className="client-plate">
+                    <BrandIcon name={c.icon ?? c.name} size={24} />
+                  </span>
+                  <div className="client-tile__body">
+                    <div className="client-tile__title">
+                      <span className="client-name">
+                        {c.shortName ?? c.displayName}
+                      </span>
+                      {renderHookBadge(c)}
+                    </div>
+                    {familyLine && (
+                      // A family card names the products it covers. A tile has no
+                      // room for a machine path, so a single client renders NO
+                      // second line — not an invisible reservation that read as a
+                      // hole between the name and the fact line.
+                      <span className="client-path" title={familyLine}>
+                        {familyLine}
+                      </span>
+                    )}
+                    {(c.version || c.update?.available || c.lastActiveAt || c.followCatalogIssue || c.followCatalogPending || (c.products?.filter(p => p.available !== false).length ?? 0) > 1) && (
+                      <div className="client-meta">
+                        {renderFollowSyncBadge(c)}
+                        {renderVersionBadge(c)}
+                        {renderUpdateBadge(c)}
+                        {renderProductCountBadge(c)}
+                        {renderLastActive(c)}
+                      </div>
+                    )}
+                  </div>
+                  {/* The chevron is the CARD's drill-in affordance, not the
+                      title's: as a sibling it can centre on the card's height
+                      (a three-line family tile left it pinned to the top
+                      edge), and it matches the list row, whose grid already
+                      centres it. */}
+                  <ChevronRight size={15} className="client-chev" />
+                </div>
+                ) : (
+                <div
+                  className="client-row"
+                  role="button"
+                  tabIndex={0}
+                  onClick={openDetail}
+                  onKeyDown={e => {
+                    // The fact line can hold a focusable InfoTip; its own key
+                    // handling must not also drill into the card.
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openDetail();
+                    }
+                  }}
+                >
+                  <span className="client-plate client-plate--sm">
+                    <BrandIcon name={c.icon ?? c.name} size={17} />
+                  </span>
+                  <span className="client-name" title={c.shortName ?? c.displayName}>
                     {c.shortName ?? c.displayName}
                   </span>
-                  {c.products?.length ? (
-                    // A family card has no single config file to show — the paths
-                    // live in the per-product panels below.
-                    <span style={{ flex: 1 }} />
-                  ) : (
-                    <span
-                      title={c.configPath}
-                      style={{ flex: 1, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    >
-                      {c.configPath}
-                    </span>
-                  )}
-                  {/* Family card: how many SUPPORTED products this machine
-                      actually has — the tab strip also lists the absent ones,
-                      disabled, so counting the whole roster would overstate it. */}
-                  {!!c.products && c.products.filter(p => p.available !== false).length > 1 && (() => {
-                    const installed = c.products.filter(p => p.available !== false).length;
-                    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
-                    return label ? (
-                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                        {label}
-                      </span>
-                    ) : null;
-                  })()}
-                  {/* Collapsed launcher row: the start command is the one thing
-                      worth seeing without expanding — a plain double-click of
-                      the app would silently stay un-proxied. Clicking the chip
-                      copies; the row's own click (expand) is stopped. */}
-                  {!open && c.hooked && c.hookKind === 'launcher' && launchCommandsOf(c) && (
-                    <code
-                      role="button"
-                      tabIndex={0}
-                      title={t('clients.manualCopied')}
-                      onClick={e => { e.stopPropagation(); void copyToClipboard(launchCommandsOf(c)?.primary ?? '').then((ok) => ok && toast.success(t('clients.manualCopied'))); }}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); void copyToClipboard(launchCommandsOf(c)?.primary ?? '').then((ok) => ok && toast.success(t('clients.manualCopied'))); } }}
-                      style={{ flexShrink: 0, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-main)', background: 'var(--well-bg)', border: '1px solid var(--card-border)', borderRadius: '6px', padding: '3px 8px', cursor: 'copy' }}
-                    >
-                      {launchCommandsOf(c)?.primary}
-                    </code>
-                  )}
-                  {c.hooked ? (
-                    <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
-                  ) : (
-                    <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                      {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
-                    </span>
-                  )}
-                  {c.version && (
-                    <span
-                      className="badge"
-                      title={c.version.meetsMin ? t('clients.versionOk') : t('clients.versionBelow', { min: c.version.min || '?' })}
-                      style={
-                        c.version.meetsMin
-                          ? { background: 'var(--chip-bg)', color: 'var(--text-dim)', fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }
-                          : { background: 'color-mix(in srgb, var(--accent-amber) 15%, transparent)', color: 'var(--accent-amber)', fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }
-                      }
-                    >
-                      v{c.version.current}
-                    </span>
-                  )}
-                  {/* Zoom: the same expanded form in a large centered dialog —
-                      long chip walls and agent tables stop fighting the page
-                      scroll. Only the OPEN card offers it (there is nothing to
-                      enlarge while collapsed); the row itself stays behind. */}
-                  {open && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      title={t('clients.zoomOpen')}
-                      aria-label={t('clients.zoomOpen')}
-                      onClick={e => { e.stopPropagation(); setZoomClient(c.name); }}
-                      // The row header treats Enter/Space as its own toggle; an
-                      // inner button must keep the key (its native activation)
-                      // instead of expanding/collapsing the card under it.
-                      onKeyDown={e => e.stopPropagation()}
-                      style={{ display: 'inline-flex', alignItems: 'center', height: 24, padding: '0 6px', flexShrink: 0 }}
-                    >
-                      <Maximize2 size={13} />
-                    </button>
-                  )}
-                  {!open && !c.products?.length && renderActionButtons(c, false, true)}
+                  {/* The row's middle column: a family's covered products, or
+                      a single client's config file. The LIST is the dense,
+                      table-like view, so the column earns its width here — the
+                      tile stays lean, and the detail card names the path in
+                      full either way. */}
+                  <span
+                    className={`client-row__path${c.products?.length ? ' client-row__path--family' : ''}`}
+                    title={familyLine || c.configPath}
+                  >
+                    {familyLine || c.configPath}
+                  </span>
+                  <span className="client-row__facts">
+                    {renderFollowSyncBadge(c)}
+                    {renderProductCountBadge(c)}
+                    {renderHookBadge(c)}
+                    {renderVersionBadge(c)}
+                    {renderUpdateBadge(c)}
+                    {renderLastActive(c)}
+                  </span>
+                  <ChevronRight size={15} className="client-chev" />
                 </div>
+                ))}
 
-                {c.followCatalogIssue && (() => {
-                  const failed = c.followCatalogIssue.status === 'failed';
-                  const reason = c.followCatalogIssue.reason;
-                  const text =
-                    reason === 'ide_running'
-                      ? t('clients.followSyncCardPending')
-                      : reason === 'api_key_unusable'
-                        ? t('clients.followSyncCardKeyUnusable')
-                        : failed
-                          ? t('clients.followSyncCardFailed', { reason })
-                          : t('clients.followSyncCardPending');
-                  return (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px 14px',
-                        fontSize: 'var(--text-xs)',
-                        lineHeight: 'var(--leading-normal)',
-                        background: failed
-                          ? 'color-mix(in srgb, var(--accent-rose) 10%, transparent)'
-                          : 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
-                        color: failed ? 'var(--accent-rose)' : 'var(--accent-amber)',
-                        borderTop: '1px solid var(--card-border)',
-                      }}
-                    >
-                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                      <span style={{ flex: 1, minWidth: 0 }}>{text}</span>
-                    </div>
-                  );
-                })()}
+                {/* The sync state lives in the card's fact line as a pill +
+                    InfoTip (renderFollowSyncBadge) — no block-level strip, so
+                    every card keeps the same height. */}
 
-                {/* One body, two frames: the inline row while collapsed into
-                    the accordion, the same node inside a large dialog while
-                    zoomed. The IIFE keeps the JSX in place instead of forking
-                    it — a second copy would double-mount every ref and draft
-                    field. */}
+                {/* Drill-in detail: the roster is REPLACED by this card. The
+                    IIFE keeps the JSX in place so drafts, refs and validation
+                    state mount in exactly ONE spot. */}
                 {open && (() => {
-                  const zoomed = zoomClient === c.name;
-                  // The takeover row — pinned to the dialog's footer while
-                  // zoomed instead of riding the scroll body: teardown/rehook
-                  // are the card's primary and destructive actions, and a
-                  // form long enough to scroll must never park them out of
-                  // sight. Inline it stays the last row of the form.
+                  // Pinned to the card's bottom edge: teardown/rehook are the
+                  // card's primary and destructive actions, and a form long
+                  // enough to scroll must never park them out of sight.
                   const actions = (
                 <div style={{ display: 'flex', gap: '8px' }}>
                   {/* Family cards act per PRODUCT (nested panels) — a family-wide
@@ -2493,10 +2681,34 @@ export const ClientsPage: React.FC = () => {
                   )}
                 </div>
                   );
-                  const body = (
-                  <div style={{ padding: zoomed ? 0 : '16px 18px', borderTop: zoomed ? undefined : '1px solid var(--divider)', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  return (
+                    <>
+                      {/* Back bar: the only way out of the drill-in. Sticky so
+                          it stays reachable however long the form scrolls. */}
+                      <div className="client-detail__bar">
+                        <button className="btn btn-sm" onClick={closeDetail} style={{ flexShrink: 0 }}>
+                          <ChevronLeft size={13} />
+                          <span>{t('clients.backToList')}</span>
+                        </button>
+                        <span className="client-plate client-plate--sm">
+                          <BrandIcon name={c.icon ?? c.name} size={17} />
+                        </span>
+                        <span className="client-name" style={{ flexShrink: 0 }}>
+                          {c.shortName ?? c.displayName}
+                        </span>
+                        {renderHookBadge(c)}
+                        {renderVersionBadge(c)}
+                        {renderUpdateBadge(c)}
+                        {c.configPath && (
+                          <span title={c.configPath} style={{ flex: 1, minWidth: 0, textAlign: 'right', fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {c.configPath}
+                          </span>
+                        )}
+                        {renderLastActive(c)}
+                      </div>
+                  <div className="client-detail__body">
                     {/* The gateway's model surface describes the WHOLE client, so
-                        it leads the expanded body — above the product rows that
+                        it leads the detail body — above the product rows that
                         only its members carry. */}
                     {renderGatewayCatalog(c)}
 
@@ -2566,7 +2778,7 @@ export const ClientsPage: React.FC = () => {
                               show when the machine has none of them — the tabs
                               above already say which ones exist. */}
                           {selected && (
-                          <div role="tabpanel" style={{ border: '1px solid var(--card-border)', borderRadius: '10px', background: 'var(--well-bg)', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          <div role="tabpanel" className="client-panel">
                             {(() => {
                               const p = selected;
                               return (
@@ -2594,7 +2806,7 @@ export const ClientsPage: React.FC = () => {
                                     {p.hooked ? (
                                       <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
                                     ) : (
-                                      <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>{t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}</span>
+                                      <span className="badge client-idle">{t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}</span>
                                     )}
                                   </div>
                                   <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
@@ -2608,12 +2820,12 @@ export const ClientsPage: React.FC = () => {
                                       </div>
                                     )}
                                   </div>
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  <div className="client-facts">
+                                    <span className="client-fact">
                                       {p.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
                                       <span>{t('clients.fileExists')} {p.exists ? t('clients.yes') : t('clients.no')}</span>
                                     </span>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span className="client-fact" style={{ flexWrap: 'wrap' }}>
                                       {p.caTrusted === true ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color={p.caTrusted === false && p.hooked ? 'var(--accent-rose)' : 'var(--text-dim)'} />}
                                       {/* Trust is per product install (a JetBrains IDE
                                           reads its own JBR cacerts, Qoder its Electron/Node
@@ -2658,7 +2870,7 @@ export const ClientsPage: React.FC = () => {
                                     {/* Launcher products never provision an ACP agent, so
                                         an "agent: none" row would be noise there. */}
                                     {(c.hookKind !== 'launcher' || p.agent) && (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                      <span className="client-fact">
                                         {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
                                         <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
                                       </span>
@@ -2727,42 +2939,39 @@ export const ClientsPage: React.FC = () => {
                       // is installed). A family card omits this list — every
                       // product panel already enumerates its own scripts, so
                       // the card-level copy would repeat each path once more.
-                      <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-                        {t('clients.launcherPaths')}
+                      <div className="client-panel">
+                        <div className="client-panel__title">{t('clients.launcherPaths')}</div>
                         {[{ path: c.configPath, exists: c.exists }, ...(c.artifacts ?? [])].map(renderArtifact)}
                       </div>
                     ) : (
                       <>
-                        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-                          {t('clients.configPath')}
-                          <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: '3px' }}>
+                        <div className="client-panel">
+                          <div className="client-panel__title">{t('clients.configPath')}</div>
+                          <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
                             {c.configPath}
                           </div>
                           {c.artifacts?.map(renderArtifact)}
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                          {c.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
-                          <span>{t('clients.fileExists')} {c.exists ? t('clients.yes') : t('clients.no')}</span>
-                        </div>
-                        {/* Same rule as the product rows: no backup metric, only the
-                            anomaly that makes teardown unrecoverable. Config-rewrite
-                            hooks only — launcher/service-env hooks never write a backup. */}
-                        {c.hookKind === 'config' && c.hooked && !c.backupExists && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                            <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                            <span>{t('clients.backupMissingWarn')}</span>
+                          <div className="client-facts">
+                            <span className="client-fact">
+                              {c.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                              <span>{t('clients.fileExists')} {c.exists ? t('clients.yes') : t('clients.no')}</span>
+                            </span>
                           </div>
-                        )}
+                          {/* Same rule as the product rows: no backup metric, only the
+                              anomaly that makes teardown unrecoverable. Config-rewrite
+                              hooks only — launcher/service-env hooks never write a backup. */}
+                          {c.hookKind === 'config' && c.hooked && !c.backupExists && (
+                            <div className="client-fact" style={{ color: 'var(--accent-amber)' }}>
+                              <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                              <span>{t('clients.backupMissingWarn')}</span>
+                            </div>
+                          )}
+                        </div>
                         {c.name === 'workbuddy' && (
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderLeft: '2px solid var(--accent)', paddingLeft: '10px' }}>
-                            {t('clients.workbuddyHint')}
-                          </div>
+                          <div className="client-note">{t('clients.workbuddyHint')}</div>
                         )}
                         {c.name === 'codex' && (
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderLeft: '2px solid var(--accent)', paddingLeft: '10px' }}>
-                            {t('clients.codexHint')}
-                          </div>
+                          <div className="client-note">{t('clients.codexHint')}</div>
                         )}
                       </>
                     )}
@@ -2770,7 +2979,7 @@ export const ClientsPage: React.FC = () => {
                     {(c.hookKind !== 'config') && renderLaunchCommands(c)}
 
                     {(c.hookKind !== 'config') && (
-                      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderLeft: '2px solid var(--accent)', paddingLeft: '10px' }}>
+                      <div className="client-note">
                         {/* Per-client hint from the owning package's
                             `clientText.hint`; core adapters keep the generic
                             console copy (`clients.caHint`). */}
@@ -2781,7 +2990,7 @@ export const ClientsPage: React.FC = () => {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
                 {(c.hookKind === 'config') && (
                   <div style={{ gridColumn: '1 / -1' }}>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '6px' }}>{t('clients.apiKey')}</div>
+                    <div className="client-label">{t('clients.apiKey')}</div>
                     <Combobox
                       value={apiKeySel[c.name] || ''}
                       onChange={v => {
@@ -2802,7 +3011,7 @@ export const ClientsPage: React.FC = () => {
                 )}
                       {c.name === 'claude' && (
                   <div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '6px' }}>{t('clients.contextWindow')}</div>
+                    <div className="client-label">{t('clients.contextWindow')}</div>
                     <Combobox
                       value={ctxSel[c.name] || '262144'}
                       onChange={v => setCtxSel(prev => ({ ...prev, [c.name]: v }))}
@@ -2812,7 +3021,7 @@ export const ClientsPage: React.FC = () => {
                 )}
                 {clientSlots(c).filter(s => !isRoleTableClient(c.name) || s.key === 'main').map(s => (
                         <div key={s.key}>
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '6px' }}>
+                          <div className="client-label">
                             {slotLabels[s.key] || s.key}
                           </div>
                           <Combobox
@@ -2841,23 +3050,18 @@ export const ClientsPage: React.FC = () => {
                         const followList = fk && followLoaded ? followExtrasOf(fk) : [];
                         return (
                         <div style={{ gridColumn: '1 / -1' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('clients.models')} <InfoTip text={t('clients.modelsInfo')} /></div>
-                            <div style={{ display: 'inline-flex', gap: '4px' }}>
-                              {(['default', 'custom', 'follow'] as const).map(m => (
-                                <button
-                                  key={m}
-                                  className="btn btn-sm"
-                                  onClick={() => setModelMode(c.name, m)}
-                                  disabled={loading}
-                                  style={mode === m
-                                    ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
-                                    : undefined}
-                                >
-                                  <span>{t(m === 'default' ? 'clients.modelModeDefault' : m === 'custom' ? 'clients.modelModeCustom' : 'clients.modelModeFollow')}</span>
-                                </button>
-                              ))}
-                            </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+                            <div className="client-label" style={{ marginBottom: 0 }}>{t('clients.models')} <InfoTip text={t('clients.modelsInfo')} /></div>
+                            <SegGroup
+                              size="sm"
+                              value={mode}
+                              onChange={v => setModelMode(c.name, v as 'default' | 'custom' | 'follow')}
+                              options={([
+                                ['default', 'clients.modelModeDefault'],
+                                ['custom', 'clients.modelModeCustom'],
+                                ['follow', 'clients.modelModeFollow'],
+                              ] as const).map(([value, key]) => ({ value, label: t(key), disabled: loading }))}
+                            />
                           </div>
                           {follow ? (
                             <>
@@ -2995,32 +3199,12 @@ export const ClientsPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* Inline frame only: zoomed renders the same row in the
-                    dialog footer, where it cannot scroll away. */}
-                {!zoomed && actions}
                   </div>
+                      <div className="client-detail__actions">
+                        {actions}
+                      </div>
+                    </>
                   );
-                  // A reading/editing surface, not a takeover: 90vw × 88vh keeps
-                  // a viewport margin and gives the chip walls + agent tables
-                  // room; the body scrolls inside the dialog. Closing (×, Esc,
-                  // backdrop) folds the SAME body back into the row.
-                  return zoomed ? (
-                    <Dialog
-                      title={
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                          <BrandIcon name={c.icon ?? c.name} size={16} />
-                          {c.shortName ?? c.displayName}
-                        </span>
-                      }
-                      subtitle={c.configPath || undefined}
-                      onClose={() => setZoomClient(null)}
-                      closeLabel={t('common.close')}
-                      footerRight={actions}
-                      maxSize={{ width: '90vw', height: '88vh' }}
-                    >
-                      {body}
-                    </Dialog>
-                  ) : body;
                 })()}
               </div>
             );

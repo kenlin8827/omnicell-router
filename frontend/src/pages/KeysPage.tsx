@@ -216,8 +216,8 @@ const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ 
       <img
         src={src}
         alt={id}
-        width={Math.round(size * 0.78)}
-        height={Math.round(size * 0.78)}
+        width={Math.round(size * 0.88)}
+        height={Math.round(size * 0.88)}
         onError={() => setStep((s) => s + 1)}
         style={{ objectFit: 'contain' }}
         loading="lazy"

@@ -27,12 +27,19 @@ import { ClientsPage } from './pages/ClientsPage';
 import { EnvironmentsPage } from './pages/EnvironmentsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PluginsManagePage } from './pages/PluginsManagePage';
+import { PluginsActivityPage } from './pages/PluginsActivityPage';
 import { PluginsMarketPage } from './pages/PluginsMarketPage';
 import { PluginsUpdatesPage } from './pages/PluginsUpdatesPage';
 import { AutoPage } from './pages/AutoPage';
 import { CombosPage } from './pages/CombosPage';
 import { RouteEntriesPage } from './pages/RouteEntriesPage';
 import { YamlPage } from './pages/YamlPage';
+import { LocalModelsPage } from './pages/LocalModelsPage';
+import { LocalMonitorPage } from './pages/LocalMonitorPage';
+import { ModelMarketPage } from './pages/ModelMarketPage';
+import { InstalledModelsPage } from './pages/InstalledModelsPage';
+import { LocalRunPage } from './pages/LocalRunPage';
+import { LocalSettingsPage } from './pages/LocalSettingsPage';
 import { HarnessPage } from './pages/HarnessPage';
 import { McpDebugPage } from './pages/McpDebugPage';
 import { ConfirmProvider } from './components/ConfirmProvider';
@@ -130,6 +137,12 @@ export const App: React.FC = () => {
         <Route path="providers" element={<KeysPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="catalog" element={<CatalogSourcesPage />} />
+        <Route path="local-models" element={<LocalModelsPage />} />
+        <Route path="model-market" element={<ModelMarketPage />} />
+        <Route path="installed-models" element={<InstalledModelsPage />} />
+        <Route path="local-run" element={<LocalRunPage />} />
+        <Route path="local-monitor" element={<LocalMonitorPage />} />
+        <Route path="local-settings" element={<LocalSettingsPage />} />
         {/*
          * ONE proxy family, nested by the direction traffic faces:
          *   ingress = the listener this gateway OPENS and its rule table
@@ -183,12 +196,13 @@ export const App: React.FC = () => {
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         {/*
-         * ONE plugin family, three VIEWS of it, nested by what each one does:
+         * ONE plugin family, four VIEWS of it, nested by what each one does:
          *   installed = this machine's state (upload / enable / uninstall / settings)
          *   market    = remote repositories the registry names (read + install)
          *   updates   = installed × repositories (compare + upgrade)
+         *   activity  = job-level day JSONL each package wrote (check-in, …)
          * The page header carries the tab strip (`PluginFamilyNav`), so the nav
-         * lists the family ONCE instead of three peer entries; the paths stay
+         * lists the family ONCE instead of peer entries; the paths stay
          * distinct so each view keeps its own bookmark, back-button entry and
          * deep link. `/plugins` itself is the retired flat address — one hop to
          * `installed`, which is the page it always was.
@@ -198,6 +212,7 @@ export const App: React.FC = () => {
           <Route path="installed" element={<PluginsManagePage />} />
           <Route path="market" element={<PluginsMarketPage />} />
           <Route path="updates" element={<PluginsUpdatesPage />} />
+          <Route path="activity" element={<PluginsActivityPage />} />
         </Route>
         <Route path="yaml" element={<YamlPage />} />
         <Route path="harness/plugins" element={<HarnessPage kind="plugin" />} />

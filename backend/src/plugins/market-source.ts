@@ -421,6 +421,23 @@ export async function buildPackageFromSource(
   }
 }
 
+/**
+ * Drop a Windows verbatim prefix (`\\?\C:\…`, `\\?\UNC\server\…`).
+ *
+ * Win32 accepts the prefix, and `path.resolve` keeps it, but a directory
+ * junction whose target still carries it is invisible to Bun's bundler:
+ * `existsSync` through the link is false, and the build reports
+ * `Could not resolve: "../../backend/src/…"` for a file that is on disk.
+ * Tauri's `resource_dir()` is a verbatim path, and the desktop shell copies
+ * that string into `OCR_BACKEND_DIR`.
+ */
+function withoutVerbatimPrefix(p: string): string {
+  if (process.platform !== 'win32') return p;
+  if (p.startsWith('\\\\?\\UNC\\')) return `\\\\${p.slice('\\\\?\\UNC\\'.length)}`;
+  if (p.startsWith('\\\\?\\')) return p.slice('\\\\?\\'.length);
+  return p;
+}
+
 /** Whether a directory carries the backend tree a source build can expose:
  *  the sources of a checkout, or the compiled output a prebuilt/packaged host
  *  carries instead. */
@@ -452,9 +469,10 @@ export function gatewayBackendDir(): string {
     path.join(process.cwd(), 'backend'),
   ];
   for (const candidate of candidates) {
-    if (candidate && carriesBackend(candidate)) return path.resolve(candidate);
+    const normalized = candidate ? withoutVerbatimPrefix(candidate) : '';
+    if (normalized && carriesBackend(normalized)) return path.resolve(normalized);
   }
-  return moduleRelative;
+  return path.resolve(withoutVerbatimPrefix(moduleRelative));
 }
 
 /**
@@ -481,8 +499,10 @@ export function gatewayBackendDir(): string {
  * simply has none to expose, and the plugin's own `bun install` covers it.
  */
 function linkWorkspaceRoot(workdir: string, backendDir: string): void {
-  // Junction targets must be absolute on Windows.
-  const backendRoot = path.resolve(backendDir);
+  // Junction targets must be absolute on Windows, and must NOT keep a
+  // `\\?\` prefix — a junction aimed at one does not resolve for the bundler
+  // (see `withoutVerbatimPrefix`).
+  const backendRoot = path.resolve(withoutVerbatimPrefix(backendDir));
   const ws = path.join(workdir, 'ws');
   const source = path.join(backendRoot, 'src');
   const compiled = path.join(backendRoot, 'dist');

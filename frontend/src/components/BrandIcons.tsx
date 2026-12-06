@@ -17,11 +17,12 @@ import React from 'react';
  * offline/intranet safe.
  *
  * Sources: simple-icons (https://simpleicons.org, CC0-1.0). Note: the OpenAI
- * mark was removed from upstream simple-icons (v15+) at OpenAI's request, so
- * codex.svg is a ChatGPT-style chat-bubble mark for the unified
- * Codex / ChatGPT client card (same ~/.codex home; ChatGPT is the clearer
- * brand signal on the roster). The historical OpenAI blossom from
- * simple-icons@13 was dropped with the dual-mark experiment.
+ * blossom was removed from upstream simple-icons (v15+) at OpenAI's request,
+ * so the official blossom geometry is kept from the earlier entry;
+ * codex.svg is that blossom ALONE — no tile — for the unified Codex / ChatGPT
+ * client card (same ~/.codex home). ChatGPT's mark is black-and-white by
+ * brand, so it joins the theme-colored glyphs: the earlier green tile, the
+ * black app tile and the hand-drawn chat bubble are all gone.
  * pi.svg is derived from the official Pi press-kit mark (pi.dev/press-kit,
  * three tile paths on an 800x800 grid), rescaled to 24x24 and flattened to
  * monochrome — the colored tiles become untagged subpaths so the wrapper's
@@ -48,6 +49,22 @@ import React from 'react';
  * google.color.svg is Google's official multicolor "G" mark (Wikimedia Commons,
  *   file `Google_"G"_logo.svg`), vendored because the provider glyph for Google
  *   AI is the Gemini sparkle, not the Google brand mark.
+ *
+ * Client marks with official COLOR are `.color.svg`, so the roster draws the
+ * vendor's own artwork instead of a theme-tinted silhouette:
+ *   claude.color.svg — Claude starburst in Anthropic's #D97757.
+ *   dsh.color.svg — DeepSeek whale in the vendor's #4D6BFE.
+ *   omp / openclaw / antigravity / amp / gemini-cli `.color.svg` — the vendors'
+ *   own favicon/app-icon artwork (omp.sh's gradient tile, openclaw.ai's lobster,
+ *   antigravity.google's mark, ampcode.com's green tile, Google Gemini's
+ *   multicolor sparkle). amp's earlier simple-icons glyph was the AMP-HTML
+ *   circle — a different product — and is replaced, not kept as a fallback.
+ *   kimi.color.svg — Kimi's own favicon: black tile, white K, brand-blue
+ *   (#1783FF) dot; the earlier generic crescent moon was not the vendor mark.
+ * The remaining client marks ARE monochrome in the vendor's own identity
+ * (ChatGPT/Codex, Cursor, Grok/xAI, OpenCode, Pi, Cline, Windsurf, Factory,
+ * Zed, the JetBrains family), so they stay `<name>.svg` and follow
+ * currentColor — inventing a color would stop matching the official mark.
  */
 const BRAND_SVGS: Record<string, string> = {};
 for (const [file, raw] of Object.entries(

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ClientHookKind, ClientHookStatus } from '../types.js';
+import { ClientHookKind, ClientHookStatus, ClientUpdateSource, ClientVersionState } from '../types.js';
 import { loadConfig, getRuntimeConfigRef } from '../../config/index.js';
 import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_GATEWAY_PORT } from '../../config/defaults.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
@@ -253,6 +253,15 @@ export interface ClientAdapter {
   minVersion?: string;
   /** Command whose output reports the installed CLI version (e.g. `['kimi', '--version']`). */
   versionCmd?: string[];
+  /**
+   * Where the NEWEST PUBLISHED version of this client can be read. Declared by
+   * the hook, because "where does this vendor publish releases" is vendor
+   * knowledge — the engine only knows how to read a release source it is
+   * given, and a vendor changing channels must be a hook/package release
+   * (ADR-0042's split). Absent = this client has no verifiable release channel
+   * and the console shows no update chip at all, rather than guessing one.
+   */
+  updateSource?: ClientUpdateSource;
   getConfigPath(): string;
   /** Async by contract: adapters may probe external processes (e.g. `opencode service get env`); never block the event loop. */
   getStatus(): Promise<Omit<ClientHookStatus, 'hookKind'>>;
@@ -317,30 +326,45 @@ export interface ClientAdapter {
   refreshModelSurface?(): Promise<ClientActionResult>;
 }
 
+/** One version probe's answer: the version (when it could be read) plus what
+ *  the probe actually learned. See `ClientVersionState`. */
+export interface ClientVersionProbe {
+  state: ClientVersionState;
+  version: string | null;
+}
+
 /** Version-probe cache: one entry per command. Stale-while-revalidate: an
  *  existing entry (fresh or past VERSION_PROBE_TTL_MS) answers instantly and
  *  a past-TTL entry triggers a background re-probe, so status reads never pay
  *  the subprocess spawn again after the first call; only a cold cache blocks.
  *  CLI versions don't churn, and failures cache like successes. */
-const versionProbeCache = new Map<string, { version: string | null; at: number; probing?: Promise<string | null> }>();
+const versionProbeCache = new Map<string, { probe: ClientVersionProbe; at: number; probing?: Promise<ClientVersionProbe> }>();
 const VERSION_PROBE_TTL_MS = 10 * 60 * 1000;
 
-function runVersionProbe(cmd: string[]): Promise<string | null> {
+function runVersionProbe(cmd: string[]): Promise<ClientVersionProbe> {
   return (async () => {
-    const { ok, stdout } = await runCommand(cmd[0], cmd.slice(1), 5000);
+    const { ok, stdout, notFound } = await runCommand(cmd[0], cmd.slice(1), 5000);
     const version = ok ? stdout.match(/\d+(?:\.\d+)+/)?.[0] ?? null : null;
-    versionProbeCache.set(cmd.join(' '), { version, at: Date.now() });
-    return version;
+    // A command that is simply not there is the ONLY thing that may be called
+    // "not installed"; a broken install (a shim whose package is gone), a
+    // deadline or a non-zero exit all leave the question open.
+    const probe: ClientVersionProbe = version
+      ? { state: 'ok', version }
+      : notFound
+        ? { state: 'missing', version: null }
+        : { state: 'unknown', version: null };
+    versionProbeCache.set(cmd.join(' '), { probe, at: Date.now() });
+    return probe;
   })();
 }
 
 /**
  * Probe the installed CLI version by running the adapter's version command.
  * Returns the first `major[.minor[.patch…]]` token in the output (CLI banners
- * are prose — "kimi version 2.4.1"), or null when the command fails/times out
- * (absent client, non-zero exit).
+ * are prose — "kimi version 2.4.1") plus what the probe actually learned:
+ * `missing` (no such command) / `unknown` (it ran and told us nothing).
  */
-export function probeClientVersion(cmd: string[]): Promise<string | null> {
+export function probeClientVersionState(cmd: string[]): Promise<ClientVersionProbe> {
   const key = cmd.join(' ');
   const hit = versionProbeCache.get(key);
   if (!hit) return runVersionProbe(cmd); // cold cache: the one blocking call
@@ -349,7 +373,17 @@ export function probeClientVersion(cmd: string[]): Promise<string | null> {
     // while one background probe runs.
     hit.probing = runVersionProbe(cmd).finally(() => { hit.probing = undefined; });
   }
-  return Promise.resolve(hit.version);
+  return Promise.resolve(hit.probe);
+}
+
+/**
+ * The installed version or null — the shape `ClientAdapterHost.probeVersion`
+ * has always returned, so a package written against it keeps working. Callers
+ * that must tell "not installed" from "could not tell" use
+ * {@link probeClientVersionState}.
+ */
+export async function probeClientVersion(cmd: string[]): Promise<string | null> {
+  return (await probeClientVersionState(cmd)).version;
 }
 
 /**

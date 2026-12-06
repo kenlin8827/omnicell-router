@@ -70,6 +70,9 @@ export class OpenClawClientAdapter implements ClientAdapter {
   displayName = 'OpenClaw';
 
   versionCmd = ['openclaw', '--version'];
+  /** OpenClaw publishes on npm; its version scheme is date-based
+   *  (`2026.10.10`), which the shared semver compare orders correctly. */
+  updateSource = { kind: 'npm', package: 'openclaw' } as const;
 
   /** Provider entry this adapter owns inside `models.providers`. */
   private static readonly PROVIDER_ID = 'omnicell-router';

@@ -1,10 +1,71 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 /** Result of a one-shot command run: exit status plus captured output. */
 export interface CommandResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  /**
+   * Exit status; `null` when the process never started (spawn error) or was
+   * killed on our deadline. OPTIONAL so a hand-written `CommandRunner` (the CA
+   * trust probes' test doubles) keeps compiling.
+   */
+  code?: number | null;
+  /**
+   * The command itself does not exist on this machine (POSIX `ENOENT`, or the
+   * Windows shell's "not recognized" answer). Deliberately distinct from "it
+   * ran and failed": only this one may be reported to an operator as NOT
+   * INSTALLED — a broken install, a timeout or a non-zero exit must never
+   * masquerade as an absent client.
+   */
+  notFound?: boolean;
+}
+
+/** Spellings of "there is no such command", in the shells we spawn through.
+ *  Best-effort only: cmd.exe writes its message in the console OEM codepage, so
+ *  on a non-UTF-8 Windows it arrives here as mojibake and can never match. The
+ *  authoritative signal is {@link commandResolves}. */
+const COMMAND_NOT_FOUND_RE =
+  /not recognized as an internal or external command|不是内部或外部命令|command not found|No such file or directory/i;
+
+const isWin = process.platform === 'win32';
+
+function isRunnableFile(file: string): boolean {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) return false;
+    // Windows has no execute bit — a readable file with a runnable extension is
+    // runnable; elsewhere the x bit is the answer.
+    return isWin ? true : (stat.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Would the shell resolve this command name? Locale-independent on purpose (see
+ * {@link COMMAND_NOT_FOUND_RE}) and consulted ONLY after a run has already
+ * failed, so it can never turn a working command into a "missing" one.
+ */
+export function commandResolves(cmd: string): boolean {
+  if (!cmd) return false;
+  const extensions = isWin
+    ? ['', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)]
+    : [''];
+  // A name carrying a separator is a path, not a PATH lookup.
+  if (cmd.includes('/') || cmd.includes('\\')) {
+    return extensions.some((ext) => isRunnableFile(cmd + ext));
+  }
+  // cmd.exe also resolves the CURRENT directory before PATH.
+  const dirs = [process.cwd(), ...(process.env.PATH ?? '').split(isWin ? ';' : ':').filter(Boolean)];
+  for (const dir of dirs) {
+    for (const ext of extensions) {
+      if (isRunnableFile(path.join(dir, cmd + ext))) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -49,7 +110,6 @@ export function quoteWindowsArgs(args: string[]): string[] {
  * plugin bundle must not import backend runtime modules.
  */
 export async function runCommand(cmd: string, args: string[], timeoutMs = 5000): Promise<CommandResult> {
-  const isWin = process.platform === 'win32';
   const finalArgs = isWin ? quoteWindowsArgs(args) : args;
   // `new Promise` (not `Promise.withResolvers`): the backend tsconfig targets a
   // pre-ES2024 lib, and this file is the base every probe imports.
@@ -57,6 +117,8 @@ export async function runCommand(cmd: string, args: string[], timeoutMs = 5000):
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let code: number | null = null;
+    let spawnEnoent = false;
     // POSIX: a new process group, so the deadline can kill the whole tree (a
     // shim spawns children that keep the pipes open). Windows has no group
     // kill — `taskkill /T` below.
@@ -70,7 +132,14 @@ export async function runCommand(cmd: string, args: string[], timeoutMs = 5000):
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ok, stdout, stderr });
+      // "There is no such command" — decided ONLY for a run that already
+      // failed, from three independent signals: a spawn-level ENOENT, the
+      // shell's own wording (when it survives the codepage), or our own
+      // PATH/PATHEXT resolution. A deadline kill leaves `code` null and the
+      // command resolvable, so a hung client is never reported as missing.
+      const notFound =
+        !ok && (spawnEnoent || code === 9009 || COMMAND_NOT_FOUND_RE.test(stderr) || !commandResolves(cmd));
+      resolve({ ok, stdout, stderr, code, notFound });
     };
     const timer = setTimeout(() => {
       stderr += `${stderr ? '\n' : ''}${cmd}: timed out after ${timeoutMs}ms`;
@@ -93,8 +162,14 @@ export async function runCommand(cmd: string, args: string[], timeoutMs = 5000):
     proc.stderr?.on('data', (c: Buffer) => (stderr += String(c)));
     proc.on('error', (err) => {
       stderr += `${stderr ? '\n' : ''}${String(err)}`;
+      // Only a spawn-level ENOENT means "no such command"; every other spawn
+      // error (EACCES, EMFILE…) is a failure of a command that DOES exist.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') spawnEnoent = true;
       finish(false);
     });
-    proc.on('close', (code) => finish(code === 0));
+    proc.on('close', (c) => {
+      code = typeof c === 'number' ? c : null;
+      finish(code === 0);
+    });
   });
 }

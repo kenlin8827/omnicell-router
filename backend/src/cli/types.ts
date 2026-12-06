@@ -87,12 +87,20 @@ export interface ClientHookStatus {
   backupExists: boolean;
   details: string;
   /**
-   * Installed CLI version probe (absent when the adapter declares no
-   * versionCmd or the probe fails). `meetsMin` compares against the adapter's
-   * `minVersion` — the oldest release whose config contract the adapter's
-   * writes still honor, NOT the newest verified version.
+   * Installed CLI version probe. PRESENT whenever the adapter declares a
+   * `versionCmd` — the tri-state `state` says what the probe actually learned,
+   * so the console can tell "not installed" from "could not tell" instead of
+   * inferring both from an absent field. `meetsMin` compares against the
+   * adapter's `minVersion` — the oldest release whose config contract the
+   * adapter's writes still honor, NOT the newest verified version.
    */
   version?: ClientVersionInfo;
+  /**
+   * Newest PUBLISHED version of this client, from the source its hook declares
+   * (`ClientAdapter.updateSource`). Display-only: nothing here ever installs,
+   * downloads or gates a request. Absent = the hook declares no source.
+   */
+  update?: ClientUpdateInfo;
 
   /** This client's model slots as declared by the adapter (value undefined/'auto' = intelligent routing) */
   modelSlots: ClientModelSlot[];
@@ -182,11 +190,67 @@ export interface ClientArtifact {
   exists: boolean;
 }
 
-/** Installed-version probe result: current CLI version vs the adapter's minimum-compatible floor. */
+/**
+ * What an installed-version probe actually learned.
+ *
+ *  - `ok`      — the command ran and reported a version.
+ *  - `missing` — there is NO such command on this machine. This is the ONLY
+ *                state a console may render as "not installed".
+ *  - `unknown` — the command exists but produced nothing usable (deadline, a
+ *                non-zero exit, a banner with no version token, a broken
+ *                install). Reporting this as "not installed" would send an
+ *                operator to reinstall a client that is right there.
+ */
+export type ClientVersionState = 'ok' | 'missing' | 'unknown';
+
+/** Installed-version probe result: what is on this machine vs the adapter's minimum-compatible floor. */
 export interface ClientVersionInfo {
-  current: string;
+  /** Installed version; null unless `state` is `ok`. */
+  current: string | null;
+  /**
+   * Optional on the way IN, always present on the way OUT: a hook may report a
+   * bare version and let the engine fill the tri-state, but every roster row
+   * leaves `buildRoster` with it stamped.
+   */
+  state?: ClientVersionState;
   min?: string;
+  /** True only for a known version at or above the floor. */
   meetsMin: boolean;
+}
+
+/**
+ * Where the newest published version of a client can be read. DECLARED by the
+ * hook that owns the client (core adapter or package) — the engine knows how to
+ * read a release source, never WHICH source a vendor publishes to, so a vendor
+ * moving channels is a package release and not an engine release (same split as
+ * ADR-0042's environment preflight).
+ */
+export type ClientUpdateSource =
+  | { kind: 'npm'; package: string }
+  | { kind: 'github'; repo: string }
+  /**
+   * A vendor-owned HTTPS release endpoint the hook itself verified. Absent
+   * `pick`: the body's first non-empty line is the version (the shape xAI's
+   * installer probe reads). With `pick`: a dotted field path into a JSON body
+   * (Cursor's download API `version`). `page` is where a HUMAN gets the build —
+   * the console link is built from it, never from a payload.
+   */
+  | { kind: 'endpoint'; url: string; pick?: string; page: string };
+
+/** Newest published version, as far as the last check could tell. Display-only. */
+export interface ClientUpdateInfo {
+  /** Newest published version, normalized; null until the first successful check. */
+  latest: string | null;
+  /** Strictly newer than the installed version (false when either side is unknown/unparseable). */
+  available: boolean;
+  /** Where a human gets it — built from the DECLARED source, never from a payload. */
+  url: string;
+  /** ISO timestamp of the last successful check. */
+  checkedAt?: string;
+  /** A check for this client is in flight right now. */
+  checking: boolean;
+  /** Last failure (network / HTTP / malformed payload); cleared by success. */
+  error?: string;
 }
 
 /**

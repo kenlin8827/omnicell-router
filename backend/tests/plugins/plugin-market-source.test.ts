@@ -436,6 +436,29 @@ describe('a host without sources', () => {
     ).toBe(true);
   });
 
+  it('strips a Windows verbatim prefix before the junction, so the bundler can see the tree', async () => {
+    if (process.platform !== 'win32') return;
+    const carried = path.resolve(carriedBackend());
+    process.env.OCR_BACKEND_DIR = `\\\\?\\${carried}`;
+    expect(gatewayBackendDir()).toBe(carried);
+
+    const repo = path.join(workroot, 'repo-verbatim');
+    writeSimplePlugin(repo, 'src-verbatim', '1.0.0');
+    fs.writeFileSync(
+      path.join(repo, 'index.js'),
+      "import { marker } from '../../backend/src/plugins/helper.js';\nexport function createPlugin() { return { marker }; };\n",
+      'utf8'
+    );
+    const built = await buildPackageFromSource('acme/src-verbatim', {
+      defaultBranch: 'main',
+      backendDir: `\\\\?\\${carried}`,
+      runCommand: fakeGit(repo) as never,
+    });
+    expect('error' in built ? built.error : undefined).toBeUndefined();
+    if ('error' in built) return;
+    expect(packageIdOf(built.zip)).toBe('src-verbatim');
+  });
+
   it('resolves the checkout-relative specifier against a compiled tree', async () => {
     const carried = carriedBackend();
     const repo = path.join(workroot, 'repo-dist-only');

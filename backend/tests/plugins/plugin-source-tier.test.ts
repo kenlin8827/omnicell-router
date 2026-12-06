@@ -10,6 +10,9 @@ import {
   pluginEntrySpecifier,
   pluginPackageZip,
   pluginsRoot,
+  readSourceLoadFilter,
+  SOURCE_LOAD_FILE,
+  sourceLoadAllows,
 } from '../../src/plugins/host.js';
 import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 
@@ -90,6 +93,70 @@ describe('plugin source tier is opt-in', () => {
     const files = unzipSync(zip as Uint8Array);
     expect(files['index.js']).toBeDefined();
     expect(JSON.parse(strFromU8(files['plugin.json'] as Uint8Array))).toMatchObject({ id: ID });
+  });
+});
+
+describe('source-load.json filters the source tier', () => {
+  const A = 'src-only-a';
+  const B = 'src-only-b';
+  const C = 'src-excl-c';
+
+  afterEach(() => {
+    rmSync(join(scratch, SOURCE_LOAD_FILE), { force: true });
+    for (const id of [A, B, C]) {
+      rmSync(join(scratch, id), { recursive: true, force: true });
+      rmSync(join(pluginsRoot(), `${id}.zip`), { force: true });
+      rmSync(join(pluginsRoot(), 'unpacked', id), { recursive: true, force: true });
+    }
+  });
+
+  it('parses only/exclude and ignores a malformed file', () => {
+    writeFileSync(
+      join(scratch, SOURCE_LOAD_FILE),
+      `{ // JSON5 comments ok\n  only: ['${A}'],\n  exclude: ['${C}'],\n}`
+    );
+    const filter = readSourceLoadFilter(scratch);
+    expect(filter?.only?.has(A)).toBe(true);
+    expect(filter?.exclude?.has(C)).toBe(true);
+    expect(sourceLoadAllows(A, filter)).toBe(true);
+    expect(sourceLoadAllows(B, filter)).toBe(false);
+    expect(sourceLoadAllows(C, filter)).toBe(false);
+
+    writeFileSync(join(scratch, SOURCE_LOAD_FILE), 'not-json');
+    expect(readSourceLoadFilter(scratch)).toBeUndefined();
+  });
+
+  it('exclude keeps a directory invisible (not listed, not loaded)', async () => {
+    writeSourceTree(scratch, A);
+    writeSourceTree(scratch, C);
+    writeFileSync(join(scratch, SOURCE_LOAD_FILE), JSON.stringify({ exclude: [C] }));
+    process.env.OCR_PLUGIN_SRC_DIR = scratch;
+
+    const views = await loadInstalledPlugins();
+    expect(views.find((v) => v.id === A)?.loaded).toBe(true);
+    expect(views.find((v) => v.id === C)).toBeUndefined();
+  });
+
+  it('only allowlists; an excluded source id lets a packaged same-id win', async () => {
+    writeSourceTree(scratch, A);
+    writeSourceTree(scratch, B);
+    installPluginPackage(packageZip(B, '2.0.0'));
+    writeFileSync(join(scratch, SOURCE_LOAD_FILE), JSON.stringify({ only: [A] }));
+    process.env.OCR_PLUGIN_SRC_DIR = scratch;
+
+    const views = await loadInstalledPlugins();
+    expect(views.find((v) => v.id === A)?.source).toBe('dev');
+    expect(views.find((v) => v.id === B)?.source).toBe('packaged');
+    expect(views.find((v) => v.id === B)?.version).toBe('2.0.0');
+  });
+
+  it('only: [] loads nothing from the source tree', async () => {
+    writeSourceTree(scratch, A);
+    writeFileSync(join(scratch, SOURCE_LOAD_FILE), JSON.stringify({ only: [] }));
+    process.env.OCR_PLUGIN_SRC_DIR = scratch;
+
+    const views = await loadInstalledPlugins();
+    expect(views.find((v) => v.id === A)).toBeUndefined();
   });
 });
 

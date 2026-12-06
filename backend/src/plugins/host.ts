@@ -1,4 +1,5 @@
 import { unzipSync } from 'fflate';
+import JSON5 from 'json5';
 import { bundlePluginDir } from './pack.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -7,6 +8,7 @@ import { getOcrHomeDir } from '../cli/paths.js';
 import { UpstreamError } from '../resilience/error-classifier.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { DEFAULT_STREAM_TIMEOUT_MS, PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS, PLUGIN_ENVIRONMENT_TTL_MS } from '../config/defaults.js';
+import { appendPluginActivity } from './activity-log.js';
 import {
   acknowledgeEnvironment,
   activeEnvironmentAcks,
@@ -72,7 +74,10 @@ import { proxiedFetch, resolveEgress, type PluginEgressMode } from '../utils/pro
  * Discovery, in priority order. NOTHING is loaded from the checkout by default:
  * a source tree is read only when `OCR_PLUGIN_SRC_DIR` names one, so the console
  * lists what is INSTALLED rather than whatever happens to sit on disk.
- *   1. DEV  — `<OCR_PLUGIN_SRC_DIR>/<id>/plugin.json` (untracked source; opt-in)
+ *   1. DEV  — `<OCR_PLUGIN_SRC_DIR>/<id>/plugin.json` (untracked source; opt-in).
+ *      Optional `<OCR_PLUGIN_SRC_DIR>/source-load.json` filters WHICH directories
+ *      are considered (`only` / `exclude`); a filtered-out id is invisible here
+ *      so a same-id packaged install can win. Never touches the packaged tiers.
  *   2. BUNDLED — `<ocrHome>/plugins/bundled/*.zip` (APP-OWNED packages: staged
  *      only when `OCR_BUNDLED_PLUGIN_SRC` names a package set explicitly — no
  *      release ships one, ADR-0032 — an operator install must not shadow one,
@@ -109,6 +114,74 @@ export function pluginsRoot(): string {
 function devSourceRoot(): string | undefined {
   const override = process.env.OCR_PLUGIN_SRC_DIR?.trim();
   return override ? resolve(override) : undefined;
+}
+
+/** Developer filter for the source tier only. Lives beside the tree being
+ *  edited (`<OCR_PLUGIN_SRC_DIR>/source-load.json`), never under `<ocrHome>` —
+ *  packaged installs are operator state and must not be gated by a checkout
+ *  file. JSON5 so comments are fine. Absent / unreadable / empty object → no
+ *  filter (every directory with `plugin.json` loads, today's default). */
+export const SOURCE_LOAD_FILE = 'source-load.json';
+
+export interface SourceLoadFilter {
+  /** When set, ONLY these directory names are considered from the source tree.
+   *  An empty array loads nothing from the tree (packaged installs still can). */
+  only?: Set<string>;
+  /** Directory names skipped after `only` (or alone). Invisible — not listed,
+   *  not imported — so a same-id packaged zip is free to win. */
+  exclude?: Set<string>;
+}
+
+function stringIdSet(raw: unknown): Set<string> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const ids = raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+  return new Set(ids.map((s) => s.trim()));
+}
+
+/** Read the optional source-tree filter. Exported for tests. */
+export function readSourceLoadFilter(devRoot: string): SourceLoadFilter | undefined {
+  const path = join(devRoot, SOURCE_LOAD_FILE);
+  if (!existsSync(path)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON5.parse(readFileSync(path, 'utf8'));
+  } catch (err) {
+    console.warn(
+      `[OCR] plugins: ignoring ${SOURCE_LOAD_FILE} — ${err instanceof Error ? err.message : String(err)}`
+    );
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    console.warn(`[OCR] plugins: ignoring ${SOURCE_LOAD_FILE} — expected a JSON object with optional only/exclude arrays`);
+    return undefined;
+  }
+  const obj = parsed as Record<string, unknown>;
+  let only: Set<string> | undefined;
+  if (Object.prototype.hasOwnProperty.call(obj, 'only')) {
+    if (!Array.isArray(obj.only)) {
+      console.warn(`[OCR] plugins: ignoring ${SOURCE_LOAD_FILE} — "only" must be an array of plugin ids`);
+      return undefined;
+    }
+    only = stringIdSet(obj.only) ?? new Set();
+  }
+  let exclude: Set<string> | undefined;
+  if (Object.prototype.hasOwnProperty.call(obj, 'exclude')) {
+    if (!Array.isArray(obj.exclude)) {
+      console.warn(`[OCR] plugins: ignoring ${SOURCE_LOAD_FILE} — "exclude" must be an array of plugin ids`);
+      return undefined;
+    }
+    exclude = stringIdSet(obj.exclude);
+  }
+  if (only === undefined && (exclude === undefined || exclude.size === 0)) return undefined;
+  return { only, exclude: exclude && exclude.size > 0 ? exclude : undefined };
+}
+
+/** Whether a source-tree directory name should enter discovery. */
+export function sourceLoadAllows(name: string, filter: SourceLoadFilter | undefined): boolean {
+  if (!filter) return true;
+  if (filter.only && !filter.only.has(name)) return false;
+  if (filter.exclude?.has(name)) return false;
+  return true;
 }
 
 /** The APP-OWNED package tier: packages that are never operator-owned — they
@@ -183,6 +256,7 @@ function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePlugin
     // healthy long tool loop, and its 504 cools the whole tier (ADR-0005 §5).
     constants: { providerTimeoutMs: DEFAULT_STREAM_TIMEOUT_MS },
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
+    activity: (event) => appendPluginActivity(manifest.id, event),
     ocrHome: () => getOcrHomeDir(),
     pluginDir: () => dir,
     // Egress policy is CORE-owned (ADR-0022): a plugin wire reaches its upstream
@@ -789,9 +863,19 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   const seenIds = new Set<string>();
 
   if (devRoot && existsSync(devRoot)) {
+    const sourceFilter = readSourceLoadFilter(devRoot);
+    if (sourceFilter) {
+      const bits: string[] = [];
+      if (sourceFilter.only) bits.push(`only=[${[...sourceFilter.only].sort().join(', ')}]`);
+      if (sourceFilter.exclude) bits.push(`exclude=[${[...sourceFilter.exclude].sort().join(', ')}]`);
+      console.log(`[OCR] plugins: source-load filter — ${bits.join(' ')}`);
+    }
     for (const name of readdirSync(devRoot)) {
       const dir = join(devRoot, name);
       if (!existsSync(join(dir, 'plugin.json'))) continue;
+      // Developer filter (source-load.json): skip BEFORE any import or listing
+      // so a filtered-out id stays invisible and a packaged same-id can win.
+      if (!sourceLoadAllows(name, sourceFilter)) continue;
       // ENGINE-COMPATIBILITY gate (ADR-0036) FIRST — ahead of the disabled
       // check AND ahead of the import: code that cannot run here is never
       // imported, so a mismatch costs one manifest read instead of a thrown
@@ -1644,7 +1728,14 @@ export async function uninstallPlugin(
   // console-owned traffic feed, which the package never declares because the
   // CONSOLE writes it — and which `traffic-clear` can no longer reach once
   // uninstall has dropped the gateway from the registry.
-  const stateTargets = [...declaredStateTargets(id, declaredState), join(pluginStateRoot(), 'plugins', 'traffic', id)];
+  // Traffic feeds and activity logs are console/core-owned trees keyed by
+  // plugin id — packages never declare them in `state`, but uninstall must
+  // still sweep them or a reinstall inherits stale rows.
+  const stateTargets = [
+    ...declaredStateTargets(id, declaredState),
+    join(pluginStateRoot(), 'plugins', 'traffic', id),
+    join(pluginStateRoot(), 'plugins', 'activity', id),
+  ];
   // A `state` path may be SHARED — e.g. `plugins/clients` (the launcher dir the
   // gateway hooks write their scripts into) is declared by every gateway
   // package, because a package CANNOT name a sibling's `<id>-` file and the

@@ -62,6 +62,25 @@ const SwatchDot: React.FC<{ color: string }> = ({ color }) => (
   />
 );
 
+const ellipsisStyle: React.CSSProperties = {
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+
+/**
+ * Inline meta that only restates the badge chip — tip still has it. Provider
+ * owners (`codex-cli`, `local`) stay visible even when they prefix the id.
+ */
+export function metaCrowdsOption(o: Pick<ComboboxOption, 'meta' | 'badge'>): boolean {
+  const m = (o.meta ?? '').trim().toLowerCase();
+  if (!m) return true;
+  return !!o.badge && o.badge.trim().toLowerCase() === m;
+}
+
+/** Below this panel width, prefer meta over the trailing badge chip. */
+const DENSE_PANEL_WIDTH = 340;
+
 type ComboboxBaseProps = {
   options: ComboboxOption[];
   placeholder?: string;
@@ -312,8 +331,11 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     }
   };
 
-  // No `title` on the trigger: a native tooltip repeating the visible label is
-  // pure noise, and on Windows it pops over the list as soon as the mouse moves.
+  // No native `title` on the trigger — on Windows it pops over the open list.
+  // Closed trigger still gets the app tip (full model id when the label ellipsizes).
+  const triggerTip = !open && !multiple
+    ? (selected?.tip ?? selected?.value ?? (allowCustom && activeSingleValue ? activeSingleValue : undefined))
+    : undefined;
   return (
     <>
       <button
@@ -325,6 +347,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
         aria-haspopup="listbox"
         aria-invalid={invalid || undefined}
         aria-label={multiple && values.length > 0 ? t('combobox.selectedCount', { n: values.length }) : undefined}
+        data-tip={triggerTip}
         disabled={disabled}
         onClick={() => { if (disabled) return; (open ? close() : openPanel()); }}
         onKeyDown={onTriggerKeyDown}
@@ -513,69 +536,89 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
               {visible.map((o, i) => {
                 const isActive = i === active;
                 const isSelected = values.includes(o.value);
+                const dense = (pos?.width ?? 999) < DENSE_PANEL_WIDTH;
+                // Provider meta stays; on a dense panel the kind/wire chip yields
+                // first so `codex-cli` / `local` remain readable beside long ids.
+                const showMeta = !hoverMetaOnly && !!o.meta && !metaCrowdsOption(o);
+                const showBadge = !!o.badge && !(dense && showMeta);
+                const badgeEl = showBadge ? (
+                  <span
+                    style={{
+                      fontSize: 'var(--text-2xs)',
+                      fontWeight: 'var(--font-bold)',
+                      textTransform: 'uppercase',
+                      letterSpacing: 'var(--tracking-wide)',
+                      lineHeight: 'var(--leading-snug)',
+                      padding: '0 6px',
+                      borderRadius: 999,
+                      flexShrink: 0,
+                      color: o.badgeColor || 'var(--text-dim)',
+                      border: `1px solid color-mix(in srgb, ${o.badgeColor || 'var(--text-dim)'} 45%, transparent)`,
+                    }}
+                  >
+                    {o.badge}
+                  </span>
+                ) : null;
+                const checkEl = isSelected ? <Check size={12} color="var(--accent)" style={{ flexShrink: 0 }} /> : null;
+                // modelOption sets tip === sublabel === id: keep ONE line (name or
+                // id) and put the handle on the hover tip so a mixed list does
+                // not jump between one- and two-line row heights. A caller that
+                // wants an inline second fact sets a tip that differs from it.
+                const showSublabel = !!o.sublabel && o.tip !== o.sublabel;
                 return (
                   <div
                     key={o.value || `idx-${i}`}
                     role="option"
                     aria-selected={isSelected}
-                    data-tip={o.tip ?? o.meta}
-                    data-tip-side={hoverMetaOnly ? 'right' : undefined}
+                    data-tip={o.tip ?? o.meta ?? o.sublabel}
+                    data-tip-side={hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined}
                     onMouseEnter={() => setActive(i)}
                     onClick={() => pick(o)}
                     style={{
                       ...dropdownOptionStyle,
+                      alignItems: showSublabel ? 'flex-start' : 'center',
                       background: isActive ? 'var(--accent-bg)' : 'transparent',
                     }}
                   >
                     {o.swatch && <SwatchDot color={o.swatch} />}
                     {o.icon}
-                    {o.sublabel ? (
-                      // Two-line row: the label is the human name, the sublabel
-                      // the machine id — the same reading order as the /models
-                      // table. Only rows that HAVE a second fact grow, so the
-                      // list keeps a one-line default height.
+                    {showSublabel ? (
                       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.label}</span>
+                        <span style={{ ...ellipsisStyle }}>{o.label}</span>
                         <span
                           style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            minWidth: 0,
                             fontSize: 'var(--text-2xs)',
                             lineHeight: 'var(--leading-14)',
                             color: 'var(--text-dim)',
                           }}
                         >
-                          {o.sublabel}
+                          <span style={{ flex: 1, minWidth: 0, ...ellipsisStyle }}>{o.sublabel}</span>
+                          {showMeta && <span style={{ flexShrink: 1, minWidth: 0, maxWidth: '40%', ...ellipsisStyle }}>{o.meta}</span>}
                         </span>
                       </span>
                     ) : (
-                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {o.label}
-                      </span>
+                      <span style={{ flex: 1, minWidth: 0, ...ellipsisStyle }}>{o.label}</span>
                     )}
-                    {!hoverMetaOnly && o.meta && (
-                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 1, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.meta}</span>
-                    )}
-                    {o.badge && (
+                    {showMeta && !showSublabel && (
                       <span
                         style={{
-                          fontSize: 'var(--text-2xs)',
-                          fontWeight: 'var(--font-bold)',
-                          textTransform: 'uppercase',
-                          letterSpacing: 'var(--tracking-wide)',
-                          lineHeight: 'var(--leading-snug)',
-                          padding: '0 6px',
-                          borderRadius: 999,
-                          flexShrink: 0,
-                          color: o.badgeColor || 'var(--text-dim)',
-                          border: `1px solid color-mix(in srgb, ${o.badgeColor || 'var(--text-dim)'} 45%, transparent)`,
+                          fontSize: 'var(--text-xs)',
+                          color: 'var(--text-dim)',
+                          flexShrink: 1,
+                          minWidth: 0,
+                          maxWidth: 160,
+                          ...ellipsisStyle,
                         }}
                       >
-                        {o.badge}
+                        {o.meta}
                       </span>
                     )}
-                    {isSelected && <Check size={12} color="var(--accent)" style={{ flexShrink: 0 }} />}
+                    {badgeEl}
+                    {checkEl}
                   </div>
                 );
               })}

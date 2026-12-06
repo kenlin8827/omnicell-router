@@ -1,0 +1,799 @@
+/**
+ * The run supervisor with a faked process layer (ADR-0043 §5): launch resolves
+ * the plan into real `-ngl`/`-c` arguments, health polls migrate starting →
+ * ready, stop kills by pid, a crash restarts within budget, and the boot sweep
+ * adopts pid-alive survivors while closing the dead.
+ */
+import '../helpers/sandbox-home.js';
+import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getOcrHomeDir } from '../../src/cli/paths.js';
+import { writeInstalledEngines } from '../../src/local/engines.js';
+import { modelsRoot } from '../../src/local/model-store.js';
+import {
+  DEFAULT_RUN_OPTIONS,
+  appendRunLog,
+  deleteLocalRun,
+  listLocalRuns,
+  llamaServerArgs,
+  restoreLocalRuns,
+  runLogs,
+  setLocalRunnerDepsForTests,
+  startLocalRun,
+  stopLocalRun,
+  stopSpawnedLocalRunsSync,
+  type LocalRun,
+  type LocalRunChildLike,
+  type LocalRunSpawnLike,
+} from '../../src/local/runner.js';
+import { llamaDraftArgs, normalizeLlamaProfile } from '../../src/local/llamacpp.js';
+import { buildGguf } from '../helpers/gguf-builder.js';
+import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
+
+const FAKE_PID = 43210;
+const alivePids = new Set<number>();
+let healthy = true;
+let killed: number[] = [];
+let spawnCalls: { cmd: string; args: string[] }[] = [];
+let exitHandlers: ((code: number | null) => void)[] = [];
+
+function fakeChild(pid: number): LocalRunChildLike {
+  return {
+    pid,
+    on(event: string, listener: (...args: any[]) => void) {
+      if (event === 'exit') exitHandlers.push(listener as (code: number | null) => void);
+    },
+    stdout: { on() {} },
+    stderr: { on() {} },
+  };
+}
+
+function seedModel(): { id: string; filePath: string } {
+  const dir = modelsRoot();
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, 'tiny-llama.gguf');
+  fs.writeFileSync(filePath, buildGguf([
+    { key: 'general.architecture', type: 'string', value: 'llama' },
+    { key: 'llama.block_count', type: 'uint32', value: 32 },
+    { key: 'llama.context_length', type: 'uint32', value: 32768 },
+    { key: 'llama.embedding_length', type: 'uint32', value: 2048 },
+    { key: 'llama.attention.head_count', type: 'uint32', value: 32 },
+    { key: 'llama.attention.head_count_kv', type: 'uint32', value: 8 },
+  ]));
+  const id = 'local-import/tiny-llama.gguf';
+  fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify({
+    [id]: {
+      id,
+      repo: 'local-import',
+      filename: 'tiny-llama.gguf',
+      filePath,
+      size: fs.statSync(filePath).size,
+      downloadedAt: Date.now(),
+    },
+  }, null, 2)}\n`);
+  return { id, filePath };
+}
+
+function seedEngines(): void {
+  const root = path.join(getOcrHomeDir(), 'engines');
+  const mk = (target: string) => {
+    const installDir = path.join(root, 'llamacpp', `b8000-${target}`);
+    fs.mkdirSync(installDir, { recursive: true });
+    return {
+      engine: 'llamacpp' as const,
+      version: 'b8000',
+      target,
+      installDir,
+      binaries: [path.join(installDir, 'llama-server.exe')],
+      installedAt: Date.now(),
+    };
+  };
+  const strataDir = path.join(root, 'strata', 'e1-cuda12');
+  fs.mkdirSync(strataDir, { recursive: true });
+  const strataExe = path.join(strataDir, 'strata.exe');
+  fs.writeFileSync(strataExe, '');
+  writeInstalledEngines({
+    'llamacpp:cpu': mk('cpu'),
+    'llamacpp:vulkan': mk('vulkan'),
+    'strata:cuda12': {
+      engine: 'strata',
+      version: 'e1',
+      target: 'cuda12',
+      installDir: strataDir,
+      binaries: [strataExe],
+      installedAt: Date.now(),
+    },
+  });
+}
+
+/** A curated-family MoE checkpoint, laid out inside a real Strata workspace. */
+function seedStrataModel(): { id: string; ws: StrataFixture } {
+  const ws = makeStrataWorkspace({ slug: 'qwen3next', modelDir: 'qwen3next', fileName: 'moe-qwen3next.gguf' });
+  fs.writeFileSync(ws.modelPath, buildGguf([
+    { key: 'general.architecture', type: 'string', value: 'qwen3next' },
+    { key: 'qwen3next.block_count', type: 'uint32', value: 40 },
+    { key: 'qwen3next.context_length', type: 'uint32', value: 262144 },
+    { key: 'qwen3next.embedding_length', type: 'uint32', value: 4096 },
+    { key: 'qwen3next.attention.head_count', type: 'uint32', value: 32 },
+    { key: 'qwen3next.attention.head_count_kv', type: 'uint32', value: 8 },
+    { key: 'qwen3next.expert_count', type: 'uint32', value: 128 },
+    { key: 'qwen3next.expert_used_count', type: 'uint32', value: 8 },
+  ]));
+  const id = 'local-import/moe-qwen3next.gguf';
+  const stateFile = path.join(modelsRoot(), 'installed.json');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
+  state[id] = {
+    id,
+    repo: 'local-import',
+    filename: 'moe-qwen3next.gguf',
+    filePath: ws.modelPath,
+    size: fs.statSync(ws.modelPath).size,
+    downloadedAt: Date.now(),
+  };
+  fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  return { id, ws };
+}
+
+function runsStateFile(): string {
+  return path.join(getOcrHomeDir(), 'engines', 'runs.json');
+}
+
+let modelId = '';
+
+function applyRunnerDeps(spawnImpl?: LocalRunSpawnLike): void {
+  setLocalRunnerDepsForTests({
+    spawnImpl: spawnImpl ?? ((cmd, args) => {
+      spawnCalls.push({ cmd, args });
+      return fakeChild(FAKE_PID);
+    }),
+    killTreeImpl: (pid) => {
+      killed.push(pid);
+      alivePids.delete(pid);
+      return true;
+    },
+    pidAliveImpl: (pid) => alivePids.has(pid),
+    // Adoption checks the pid's command line before claiming it: a recycled pid
+    // belongs to a stranger. The fixture pids ARE our engine servers.
+    processCommandLineImpl: () => 'llama-server --port 55501 --model fixture.gguf',
+    healthProbe: async () => healthy,
+    readyTimeoutMs: 60_000,
+    pollIntervalMs: 5,
+    readoptIntervalMs: 30_000,
+  });
+}
+
+/** Restore the fixture defaults after a test swapped deps for one scenario. */
+function resetDeps(): void {
+  applyRunnerDeps();
+}
+
+beforeAll(() => {
+  const seeded = seedModel();
+  modelId = seeded.id;
+  seedEngines();
+  alivePids.add(FAKE_PID);
+  applyRunnerDeps();
+});
+
+afterAll(() => {
+  setLocalRunnerDepsForTests(null);
+});
+
+describe('llamaServerArgs', () => {
+  test('the plan made literal: model, host, port, ctx, ngl and toggles', () => {
+    const args = llamaServerArgs(
+      { port: 4801, host: '127.0.0.1', ctx: 4096, ngl: 0, options: { ...DEFAULT_RUN_OPTIONS, extraArgs: ['--prio', '2'] } },
+      '/models/tiny.gguf',
+    );
+    expect(args).toEqual([
+      '-m', '/models/tiny.gguf',
+      '--host', '127.0.0.1',
+      '--port', '4801',
+      '-c', '4096',
+      '-ngl', '0',
+      '-lv', '4',
+      '--flash-attn', 'on',
+      '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0',
+      '--prio', '2',
+    ]);
+  });
+
+  test('reasoning and threads add their flags only when set', () => {
+    const args = llamaServerArgs(
+      { port: 4801, host: '127.0.0.1', ctx: 8192, ngl: 999, options: { ...DEFAULT_RUN_OPTIONS, reasoning: true, threads: 8, flashAttn: false, kvCacheQ8: false, extraArgs: [] } },
+      '/models/tiny.gguf',
+    );
+    expect(args).toContain('--jinja');
+    expect(args).toContain('--reasoning-format');
+    expect(args).toContain('-t');
+    expect(args).not.toContain('--flash-attn');
+    expect(args).not.toContain('--cache-type-k');
+  });
+
+  test('a draft type is a flag, and a draft-* type without a file is refused', () => {
+    const ngram = llamaDraftArgs({ specType: 'ngram-simple' });
+    expect(ngram.ok).toBe(true);
+    if (ngram.ok) {
+      expect(llamaServerArgs(
+        { port: 1, host: '127.0.0.1', ctx: 512, ngl: 0, options: { ...DEFAULT_RUN_OPTIONS, flashAttn: false, kvCacheQ8: false, extraArgs: [] }, draftArgs: ngram.args },
+        '/m.gguf',
+      )).toContain('--spec-type');
+    }
+    const mtp = llamaDraftArgs({ specType: 'draft-mtp' });
+    expect(mtp.ok).toBe(true);
+    if (mtp.ok) expect(mtp.args).toEqual(['--spec-type', 'draft-mtp']);
+    const missing = llamaDraftArgs({ specType: 'draft-dflash2' });
+    expect(missing.ok).toBe(false);
+    const named = llamaDraftArgs({ specType: 'draft-simple', draftModel: '/drafts/small.gguf' });
+    expect(named.ok).toBe(true);
+    if (named.ok) expect(named.args).toEqual(['--spec-type', 'draft-simple', '-md', '/drafts/small.gguf']);
+    const dropped = normalizeLlamaProfile({ specType: 'draft-dspine', draftModel: '/x.gguf' });
+    expect(dropped.ok).toBe(true);
+    if (dropped.ok) expect(dropped.profile.specType).toBeUndefined();
+    // A gateway-placement engine's profile keeps only its OWN knobs: ctx /
+    // resourceMode belong to the launch form (ADR-0045 tune amendment), and
+    // `setEngineProfile` would drop them here — which is why a tune reports
+    // `persisted: false` for llama.cpp instead of claiming a save.
+    const tune = normalizeLlamaProfile({ maxContext: 8192, resourceMode: 'work', specType: 'draft-mtp' });
+    expect(tune.ok).toBe(true);
+    if (tune.ok) {
+      expect(tune.profile).toEqual({ specType: 'draft-mtp' });
+    }
+  });
+});
+
+describe('startLocalRun', () => {
+  test('an unknown model is refused', async () => {
+    const res = await startLocalRun({ modelId: 'nope/missing.gguf', engine: 'llamacpp' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe('model-missing');
+  });
+
+  test('a DISABLED model is refused by name (the run picker never offers it)', async () => {
+    const { setModelEnabled } = await import('../../src/local/model-store.js');
+    const off = setModelEnabled(modelId, false);
+    expect(off.ok).toBe(true);
+    try {
+      const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.code).toBe('model-disabled');
+    } finally {
+      setModelEnabled(modelId, true);
+    }
+  });
+
+  test('strata refuses a dense checkpoint and says it is dense', async () => {
+    // A dense file has nothing to offload, so the refusal is inherent — unlike
+    // an undocumented MoE, which stays offered (ADR-0045 §6).
+    const res = await startLocalRun({ modelId, engine: 'strata' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('engine-cannot-serve');
+      expect(res.error).toContain('dense');
+    }
+  });
+
+  test('strata refuses a curated Family MoE whose workspace is not on disk, naming the artefact', async () => {
+    // No workspace: the engine has nothing to spawn and no config to write, so
+    // the refusal names what is missing on disk instead of demanding a path.
+    const loose = path.join(modelsRoot(), 'loose-moe.gguf');
+    fs.writeFileSync(loose, buildGguf([
+      { key: 'general.architecture', type: 'string', value: 'qwen3next' },
+      { key: 'qwen3next.block_count', type: 'uint32', value: 40 },
+      { key: 'qwen3next.expert_count', type: 'uint32', value: 128 },
+    ]));
+    const stateFile = path.join(modelsRoot(), 'installed.json');
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
+    const id = 'local-import/loose-moe.gguf';
+    state[id] = { id, repo: 'local-import', filename: 'loose-moe.gguf', filePath: loose, size: fs.statSync(loose).size, downloadedAt: Date.now() };
+    fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+
+    const res = await startLocalRun({ modelId: id, engine: 'strata' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('engine-cannot-serve');
+      expect(res.error).toContain('serve/server.py');
+      expect(res.error).toContain('generated here');
+    }
+  });
+
+  test('strata launches with NO operator profile: workspace resolved, config generated', async () => {
+    // `strata.exe` is a stdin worker that exits 2 on any unknown flag (`--port`
+    // included), so the leg is `serve/server.py`, and the run config it reads —
+    // pack, shard, PLE, expert profile, draft, ctx, kv — is written here from
+    // the model's own workspace (ADR-0045 §8).
+    const moe = seedStrataModel();
+    const res = await startLocalRun({ modelId: moe.id, engine: 'strata' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.run.engine).toBe('strata');
+    expect(res.run.ngl).toBe(-1);
+    expect(res.run.ctx).toBe(32768);
+
+    const call = spawnCalls[spawnCalls.length - 1];
+    expect(call.cmd).toBe(moe.ws.python);
+    expect(call.args[0]).toBe(moe.ws.entry);
+    expect(call.args.slice(1, 4)).toEqual(['--engine', 'strata', '--config']);
+    expect(call.args[call.args.indexOf('--port') + 1]).toBe(String(res.run.port));
+    // The engine flags live in the generated config — the front-end never sees them.
+    expect(call.args).not.toContain('--pack');
+    expect(call.args).not.toContain('-ngl');
+    expect(call.args).not.toContain('--max-context');
+
+    const configPath = call.args[4];
+    expect(configPath).toContain(path.join('strata', 'configs'));
+    expect(path.basename(configPath)).toBe('qwen3next-ctx32768.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      exe: string;
+      args: string[];
+      cwd: string;
+      tokenizer?: string;
+      model_name?: string;
+    };
+    expect(config.cwd).toBe(moe.ws.workspace);
+    expect(config.args[0]).toBe('--pack');
+    expect(config.args[1]).toBe(moe.ws.pack);
+    expect(config.args[config.args.indexOf('--native') + 1]).toBe(moe.ws.modelPath);
+    expect(config.args[config.args.indexOf('--max-context') + 1]).toBe('32768');
+    expect(config.args[config.args.indexOf('--mtp') + 1]).toBe(moe.ws.mtp);
+    expect(config.tokenizer).toBe(path.join(moe.ws.pack, 'tokenizer'));
+    expect(config.model_name).toBe('qwen3next');
+    stopLocalRun(res.run.id);
+  });
+
+  test('explicit cpu target launches with ngl 0 and planner ctx', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.run.status).toBe('starting');
+    expect(res.run.target).toBe('cpu');
+    expect(res.run.ngl).toBe(0);
+    expect(res.run.ctx).toBeGreaterThanOrEqual(8192);
+    expect(res.run.port).toBeGreaterThanOrEqual(4800);
+    expect(res.run.pid).toBe(FAKE_PID);
+    const call = spawnCalls[spawnCalls.length - 1];
+    expect(call.cmd).toContain('llama-server');
+    expect(call.args).toContain('-ngl');
+    expect(call.args[call.args.indexOf('-ngl') + 1]).toBe('0');
+    expect(call.args[call.args.indexOf('-c') + 1]).toBe(String(res.run.ctx));
+    stopLocalRun(res.run.id);
+  });
+
+  test('explicit ctx/ngl override the planner', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 4096, ngl: 7 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.run.ctx).toBe(4096);
+    expect(res.run.ngl).toBe(7);
+    stopLocalRun(res.run.id);
+  });
+
+  test('no target pick prefers the GPU-backed install', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.run.target).toBe('vulkan');
+    stopLocalRun(res.run.id);
+  });
+});
+
+describe('status lifecycle', () => {
+  test('health poll migrates starting → ready; stop kills by pid', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    healthy = true;
+    const rows = await listLocalRuns();
+    const row = rows.find((r) => r.id === res.run.id);
+    expect(row?.status).toBe('ready');
+    expect(row?.readyAt).toBeGreaterThan(0);
+    killed = [];
+    expect(stopLocalRun(res.run.id).ok).toBe(true);
+    expect(killed).toContain(FAKE_PID);
+    const after = await listLocalRuns();
+    expect(after.find((r) => r.id === res.run.id)?.status).toBe('stopped');
+    const log = runLogs(res.run.id);
+    expect(log.some((line) => line.text.includes('ready'))).toBe(true);
+  });
+
+  test('a crash within budget restarts and counts', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { autoRestart: true } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const handler = exitHandlers[exitHandlers.length - 1];
+    handler(1); // crash: non-zero exit
+    // The crashed pid is reaped but the run is mid-restart: keep it alive-ish
+    // and unhealthy so the poll shows the restart state, not a death verdict.
+    alivePids.add(FAKE_PID);
+    healthy = false;
+    const rows = await listLocalRuns();
+    const row = rows.find((r) => r.id === res.run.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.restarts).toBe(1);
+    expect(row?.lastError).toContain('restart 1/');
+    // Still owned: the monitor must not offer a delete that the backend refuses
+    // with run-live, and a crash mid-restart is not a failed record.
+    const refused = deleteLocalRun(res.run.id);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.code).toBe('run-live');
+    // Stop before the 2s respawn timer fires so it no-ops.
+    stopLocalRun(res.run.id);
+    healthy = true;
+  });
+
+  test('a crash-restart re-arms the readiness window (the load-timeout guard must not kill it)', async () => {
+    // The guard in listLocalRuns() measures `Date.now() - startedAt`. A model
+    // that had been serving for hours and then crashed is ALREADY past the
+    // 10-minute budget, so without a fresh window its respawned engine would be
+    // killed on the next poll with "load timed out" — a restart that can never
+    // succeed.
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { autoRestart: true } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const handler = exitHandlers[exitHandlers.length - 1];
+    const before = Date.now();
+    handler(1);
+    alivePids.add(FAKE_PID);
+    healthy = false;
+    const row = (await listLocalRuns()).find((r) => r.id === res.run.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.startedAt).toBeGreaterThanOrEqual(before);
+    expect(row?.readyAt).toBeUndefined();
+    // Not killed as a timeout, even though the ORIGINAL launch is old.
+    expect(row?.lastErrorCode).toBe('crashed-restarting');
+    stopLocalRun(res.run.id);
+    healthy = true;
+  });
+
+  test('a failed start can be deleted, and so can an engine that exited', async () => {
+    applyRunnerDeps(() => {
+      throw new Error('boom');
+    });
+    try {
+      const spawned = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      expect(spawned.ok).toBe(false);
+      const failed = (await listLocalRuns()).find((run) => run.lastErrorCode === 'spawn-failed');
+      expect(failed?.status).toBe('failed');
+      expect(deleteLocalRun(failed!.id)).toEqual({ ok: true });
+      expect((await listLocalRuns()).some((run) => run.id === failed!.id)).toBe(false);
+    } finally {
+      applyRunnerDeps();
+    }
+
+    const exited = await startLocalRun({
+      modelId,
+      engine: 'llamacpp',
+      target: 'cpu',
+      options: { autoRestart: false },
+    });
+    expect(exited.ok).toBe(true);
+    if (!exited.ok) return;
+    exitHandlers[exitHandlers.length - 1]?.(1);
+    const row = (await listLocalRuns()).find((run) => run.id === exited.run.id);
+    expect(row?.status).toBe('failed');
+    expect(row?.lastErrorCode).toBe('engine-exited');
+    expect(deleteLocalRun(exited.run.id)).toEqual({ ok: true });
+  });
+
+  test('a poll during the restart gap does not turn the run into a failed record', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { autoRestart: true } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.delete(FAKE_PID);
+    exitHandlers[exitHandlers.length - 1]?.(1);
+    const row = (await listLocalRuns()).find((run) => run.id === res.run.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.lastErrorCode).toBe('crashed-restarting');
+    const refused = deleteLocalRun(res.run.id);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.code).toBe('run-live');
+    stopLocalRun(res.run.id);
+    alivePids.add(FAKE_PID);
+  });
+});
+
+describe('boot sweep', () => {
+  const base = (id: string, pid: number, status: LocalRun['status'], port: number): LocalRun => ({
+    id,
+    modelId,
+    engine: 'llamacpp',
+    target: 'cpu',
+    binary: '/x/llama-server.exe',
+    host: '127.0.0.1',
+    port,
+    pid,
+    status,
+    ctx: 8192,
+    ngl: 0,
+    options: { ...DEFAULT_RUN_OPTIONS },
+    startedAt: Date.now() - 60_000,
+    restarts: 0,
+    apiPath: '/v1',
+  });
+
+  function seedRunRecord(record: LocalRun): void {
+    fs.mkdirSync(path.dirname(runsStateFile()), { recursive: true });
+    const existing = JSON.parse(fs.readFileSync(runsStateFile(), 'utf8')) as Record<string, LocalRun>;
+    existing[record.id] = record;
+    fs.writeFileSync(runsStateFile(), `${JSON.stringify(existing, null, 2)}\n`);
+  }
+
+  test('a pid-alive survivor is adopted — even when its endpoint is deaf at boot time', async () => {
+    // The readiness contract: llama-server answers /health 503 while loading,
+    // and Strata's server.py does not bind its port before the engine is
+    // READY (ADR-0045 §12). A boot probe over a cold model previously
+    // tombstoned exactly this row as gateway-restarted.
+    const survivor = base('run-restore-alive', 55501, 'ready', 4990);
+    seedRunRecord(survivor);
+    alivePids.add(55501);
+    healthy = false;
+    await restoreLocalRuns();
+
+    // Adopted on the pid alone: re-enters `starting`, the readiness poll
+    // resumes, and only then does it flip back to ready.
+    let row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('starting');
+    healthy = true;
+    row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('ready');
+    expect(runLogs(survivor.id).some((line) => line.text.includes('adopted'))).toBe(true);
+    // Cleanup: stop the adopted run so the sync teardown leaves it alone.
+    stopLocalRun(survivor.id);
+  });
+
+  test('a survivor closed by the previous lifetime loses its tombstone on adoption', async () => {
+    const survivor = base('run-restore-tombstone', 55521, 'starting', 4991);
+    survivor.lastErrorCode = 'gateway-restarted';
+    survivor.lastError = 'gateway restarted while the engine was running';
+    seedRunRecord(survivor);
+    alivePids.add(55521);
+    healthy = false;
+    await restoreLocalRuns();
+
+    let row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.lastErrorCode).toBeUndefined();
+    healthy = true;
+    row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('ready');
+    stopLocalRun(survivor.id);
+  });
+
+  test('a record whose process is gone is closed, not adopted', async () => {
+    const dead = base('run-restore-dead', 55531, 'starting', 4992);
+    seedRunRecord(dead);
+    await restoreLocalRuns();
+
+    const row = (await listLocalRuns()).find((r) => r.id === dead.id);
+    expect(row?.status).toBe('failed');
+    expect(row?.lastErrorCode).toBe('gateway-restarted');
+    expect(deleteLocalRun(dead.id).ok).toBe(true);
+  });
+
+  test('a RECYCLED pid is not adopted, and the record stops pointing at it', async () => {
+    // The dangerous case: the gateway was killed, the engine died with it, and
+    // the OS reused that pid for an unrelated process. Adopting on "pid is
+    // alive" alone would make the console claim — and a later Stop kill with
+    // `taskkill /T` — a stranger's process tree.
+    const survivor = base('run-restore-recycled', 55551, 'ready', 4994);
+    seedRunRecord(survivor);
+    alivePids.add(55551);
+    setLocalRunnerDepsForTests({
+      pidAliveImpl: (pid) => alivePids.has(pid),
+      processCommandLineImpl: () => 'C:\\Windows\\System32\\notepad.exe',
+      healthProbe: async () => true,
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      readyTimeoutMs: 5_000,
+      pollIntervalMs: 5,
+      readoptIntervalMs: 30_000,
+    });
+    try {
+      await restoreLocalRuns();
+      const row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+      expect(row?.status).toBe('failed');
+      // The pid is DROPPED: a tombstone must not keep a handle on a stranger.
+      expect(row?.pid ?? null).toBeNull();
+      expect(String(row?.lastError)).toContain('another process');
+      // And a stop on that row never reaches taskkill for it.
+      stopLocalRun(survivor.id);
+      expect(killed).not.toContain(55551);
+    } finally {
+      resetDeps();
+    }
+  });
+
+  test('stop leaves a recycled pid alone instead of killing a stranger', async () => {
+    // The same rule on the stop path: the child EXITED but this process never
+    // observed the exit (a hitched handle), so the OS reused its pid. The
+    // `children` entry still exists, which is exactly why its presence cannot
+    // be trusted as proof of identity.
+    const child = { pid: 55561, exitCode: null as number | null, killed: false, on() {}, stdout: { on() {} }, stderr: { on() {} } };
+    applyRunnerDeps(() => child);
+    const run = await startLocalRun({ modelId, engine: 'llamacpp', options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    // The exit nobody saw, then the pid's reuse by something else.
+    child.exitCode = 1;
+    setLocalRunnerDepsForTests({
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      pidAliveImpl: () => true,
+      processCommandLineImpl: () => 'C:\\Windows\\System32\\notepad.exe',
+      healthProbe: async () => true,
+      readyTimeoutMs: 5_000,
+      pollIntervalMs: 5,
+    });
+    try {
+      const stopped = stopLocalRun(run.run.id);
+      expect(stopped.ok).toBe(true);
+      // The record closes, but no process was touched…
+      expect(killed).not.toContain(55561);
+      // …and it no longer holds a pid a later action could act on.
+      const row = (await listLocalRuns()).find((r) => r.id === run.run.id);
+      expect(row?.pid ?? null).toBeNull();
+      expect(runLogs(run.run.id).some((line) => line.text.includes('no longer looks like this engine'))).toBe(true);
+    } finally {
+      resetDeps();
+    }
+  });
+
+  test('the load-timeout guard does not kill a pid that no longer proves it is ours', async () => {
+    // The same enemy as stop, on the branch the console reaches by itself: the
+    // guard awaits the health probe, so an adopted row whose engine died in that
+    // window has had time to lose its pid to the OS. `taskkill /T` there would
+    // take a stranger's process tree down.
+    //
+    // The child handle is hitched (the exit was never observed), which is
+    // exactly why its presence cannot be trusted as proof of identity.
+    const child = { pid: 55571, exitCode: null as number | null, killed: false, on() {}, stdout: { on() {} }, stderr: { on() {} } };
+    applyRunnerDeps(() => child);
+    const run = await startLocalRun({ modelId, engine: 'llamacpp', options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    const startedPid = child.pid;
+    // The exit nobody saw, then the pid's reuse by something else.
+    child.exitCode = 1;
+    setLocalRunnerDepsForTests({
+      spawnImpl: () => fakeChild(55572),
+      pidAliveImpl: () => true,
+      processCommandLineImpl: () => 'C:\\Windows\\System32\\notepad.exe',
+      healthProbe: async () => false,
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      // Already past the window on the very next poll.
+      readyTimeoutMs: 0,
+      pollIntervalMs: 5,
+    });
+    try {
+      const row = (await listLocalRuns()).find((r) => r.id === run.run.id);
+      expect(row?.status).toBe('failed');
+      expect(row?.lastErrorCode).toBe('load-timeout');
+      expect(killed).not.toContain(startedPid);
+      // The row must not keep pointing at a pid it could not prove.
+      expect(row?.pid ?? null).toBeNull();
+      expect(runLogs(run.run.id).some((line) => line.text.includes('no longer looks like this engine'))).toBe(true);
+    } finally {
+      resetDeps();
+    }
+  });
+});
+
+describe('run logs', () => {
+  test('reading an unknown id mints no ring and answers empty', () => {
+    // The drawer polls whatever id the console holds; an unknown one must not
+    // grow the in-memory ring map until the next sweep.
+    expect(runLogs('run-does-not-exist-0')).toEqual([]);
+    // An id that cannot be a run at all is refused just as quietly.
+    expect(runLogs('../../etc/passwd')).toEqual([]);
+  });
+});
+
+describe('readopt window', () => {
+  test('a closed gateway-restarted row re-adopts once its engine answers', async () => {
+    // A row an OLD sweep closed while the engine was still loading: nothing
+    // is alive-serving it, it sits `failed` with the tombstone, and the boot
+    // sweep skips failed rows. The console poll revives it when both the pid
+    // and the endpoint answer again.
+    const newest: LocalRun = {
+      id: 'run-readopt-newest',
+      modelId,
+      engine: 'llamacpp',
+      target: 'cpu',
+      binary: '/x/llama-server.exe',
+      host: '127.0.0.1',
+      port: 4993,
+      pid: 55541,
+      status: 'failed',
+      lastError: 'gateway restarted while the engine was running',
+      lastErrorCode: 'gateway-restarted',
+      stoppedAt: Date.now() - 60_000,
+      ctx: 8192,
+      ngl: 0,
+      options: { ...DEFAULT_RUN_OPTIONS },
+      startedAt: Date.now() - 120_000,
+      restarts: 0,
+      apiPath: '/v1',
+    };
+    const stale = { ...newest, id: 'run-readopt-stale', port: 4994, pid: 55542 };
+    fs.mkdirSync(path.dirname(runsStateFile()), { recursive: true });
+    const existing = JSON.parse(fs.readFileSync(runsStateFile(), 'utf8')) as Record<string, LocalRun>;
+    existing[newest.id] = newest;
+    existing[stale.id] = stale;
+    fs.writeFileSync(runsStateFile(), `${JSON.stringify(existing, null, 2)}\n`);
+
+    // Dead pids must never be re-adoptable.
+    alivePids.add(55541);
+
+    // The first poll flips the surviving one to ready and clears its
+    // tombstone; the stale one (dead pid) stays failed.
+    healthy = true;
+    const rows = await listLocalRuns();
+    const revived = rows.find((r) => r.id === newest.id);
+    expect(revived?.status).toBe('ready');
+    expect(revived?.lastError).toBeUndefined();
+    expect(rows.find((r) => r.id === stale.id)?.status).toBe('failed');
+
+    // A repeat poll runs the same probes again — the row is only ever
+    // returned once.
+    const repeated = (await listLocalRuns()).filter((r) => r.id === newest.id);
+    expect(repeated).toHaveLength(1);
+    expect(runLogs(newest.id).some((line) => line.text.includes('re-adopted'))).toBe(true);
+
+    // Cleanup: stop the re-adopted run so the sync teardown leaves it alone.
+    stopLocalRun(newest.id);
+    alivePids.add(55541);
+    expect(deleteLocalRun(newest.id).ok).toBe(true);
+  });
+});
+
+describe('failed-launch log snapshot', () => {
+  test('the engine lines survive a gateway restart, and deleting the run removes them', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    appendRunLog(res.run.id, 'stderr', 'ggml_cuda: out of memory');
+    // A gateway line is the failure marker (exit, spawn error, timeout) and
+    // flushes the ring immediately — the stderr above is already in it.
+    appendRunLog(res.run.id, 'gateway', 'process exited (code 1)');
+    const file = path.join(getOcrHomeDir(), 'engines', 'run-logs', `${res.run.id}.json`);
+    const disk = JSON.parse(fs.readFileSync(file, 'utf8')) as { text: string }[];
+    expect(disk.some((line) => line.text.includes('out of memory'))).toBe(true);
+
+    // An id this process has never logged replays from the snapshot alone,
+    // which is what the next boot's drawer does.
+    const replayId = 'run-replay-oom';
+    const replayFile = path.join(getOcrHomeDir(), 'engines', 'run-logs', `${replayId}.json`);
+    fs.mkdirSync(path.dirname(replayFile), { recursive: true });
+    fs.writeFileSync(replayFile, JSON.stringify([
+      { id: 'r-1', ts: 1, stream: 'stderr', text: 'ggml_cuda: out of memory' },
+    ]));
+    expect(runLogs(replayId).map((line) => line.text)).toEqual(['ggml_cuda: out of memory']);
+
+    stopLocalRun(res.run.id);
+    alivePids.add(FAKE_PID);
+    expect(deleteLocalRun(res.run.id).ok).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
+describe('exit teardown', () => {
+  test('stopSpawnedLocalRunsSync kills only spawned children', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    killed = [];
+    stopSpawnedLocalRunsSync();
+    expect(killed).toContain(FAKE_PID);
+    stopLocalRun(res.run.id);
+  });
+});

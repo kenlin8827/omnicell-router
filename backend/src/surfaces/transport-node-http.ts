@@ -5,8 +5,8 @@ import {
   emitClientResponse,
   type ClientExchangeContext,
 } from '../observability/http-exchange.js';
-import type { ProtocolSurface, TransportContext } from './types.js';
-import { bodyLimitFor, payloadTooLarge, requestBodyTimeout } from './body-admission.js';
+import type { TransportContext } from './types.js';
+import { bodyLimitFor, payloadTooLarge, requestBodyTimeout, writeRefusalAnswer } from './body-admission.js';
 import { REQUEST_BODY_IDLE_TIMEOUT_MS } from '../config/defaults.js';
 import { createClientLegWatchdog, writeWithBackpressure, type ClientLegWatchdog } from './transport-backpressure.js';
 
@@ -106,6 +106,13 @@ export function readRequestBody(
   });
 }
 
+/** The minimal envelope surface: enough to build a rejection body. Declared
+ *  structurally so both a `ProtocolSurface` and the admin plane's adapter can
+ *  be passed without either importing the other. */
+export interface PreDispatchEnvelope {
+  errorBody(status: number, message: string, code?: string): unknown;
+}
+
 /**
  * Pre-dispatch error (413 oversized body / 400 invalid JSON): sent through
  * the surface's own error envelope BEFORE any orchestrator call, so no
@@ -114,7 +121,7 @@ export function readRequestBody(
  */
 export function sendPreDispatchError(
   res: http.ServerResponse,
-  surface: ProtocolSurface,
+  surface: PreDispatchEnvelope,
   status: number,
   message: string,
   code?: string,
@@ -132,22 +139,9 @@ export function sendPreDispatchError(
     return;
   }
   try {
-    // The MITM leg serves BOTH HTTP/1.1 and the http2 compatibility API. h2
-    // forbids connection-specific fields (writeHead throws
-    // ERR_HTTP2_INVALID_CONNECTION_HEADERS, which used to eat the whole
-    // envelope), so `connection: close` is spoken only on the h1 leg.
-    const isH2 = (res as unknown as { stream?: unknown }).stream !== undefined;
-    res.writeHead(status, {
-      'content-type': 'application/json; charset=utf-8',
-      ...(isH2 ? {} : { connection: 'close' }),
-      ...(headers ?? {}),
-    });
-    res.end(serialized);
-    // The body was deliberately left unread, so this connection is not reusable.
-    // destroySoon() — never destroy() — flushes the answer first and then closes
-    // the transport; on the h2 leg it ends the affected stream, not the
-    // multiplexed session.
-    (res as unknown as { destroySoon?: () => void }).destroySoon?.();
+    // ONE writer for every refusal (see `writeRefusalAnswer`): answer first,
+    // declare `content-length`, then drain the refused body (bounded) and close.
+    writeRefusalAnswer(res, status, serialized, { headers });
   } catch (err) {
     logWriteError(err, 'node-http pre-dispatch error write failed');
   }

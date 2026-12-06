@@ -28,6 +28,10 @@ export const DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS = 512;
 /** `ingressProxy.accessLog.persistDays` backend default (day-file retention). */
 export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
 
+/** Plugin activity log day-file retention — mirrors backend
+ *  `DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS`. */
+export const DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS = 14;
+
 /** Clash core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
  *  (backend/src/utils/event-ring.ts). The console caps its merged incremental
  *  tail at the same number so it never renders more than the ring holds. */
@@ -50,6 +54,22 @@ export const PROXY_ACCESS_LOG_PERSIST_DAYS_MAX = 365;
 
 /** `compression.headroom.url` backend default (loopback-only sidecar). */
 export const DEFAULT_HEADROOM_URL = 'http://127.0.0.1:8787';
+
+/** First port the local-model runner offers a launched engine — mirrors
+ *  backend `DEFAULT_LOCAL_RUN_PORT` (backend/src/config/defaults.ts). */
+export const DEFAULT_LOCAL_RUN_PORT = 4800;
+
+/** Context ladder the local-run ctx picker shows before the first plan
+ *  response arrives — mirrors backend `CTX_LADDER` (backend/src/local/plan.ts).
+ *  Once a plan lands, `LocalPlanResponse.ctxLadder` is the source and this
+ *  copy is never read again. Update both copies in the same commit. */
+export const LOCAL_CTX_LADDER = [8192, 16384, 32768, 65536, 131072] as const;
+
+/** Live poll cadence of the run board — mirrors backend `MACHINE_TICK_MS`
+ *  (backend/src/local/machine-stats.ts), which samples the host on this beat
+ *  precisely so a reading is never older than one refresh. A board that polled
+ *  slower would show a host figure the sampler no longer matches. */
+export const LOCAL_MONITOR_POLL_MS = 2000;
 
 /** `proxy.mihomo.mixedPort` backend default (ADR-0022). */
 export const DEFAULT_MIHOMO_MIXED_PORT = 7890;

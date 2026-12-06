@@ -17,6 +17,12 @@ export class ClaudeClientAdapter implements ClientAdapter {
   name = 'claude' as const;
   hookKind = 'config' as const;
   displayName = 'Claude Code';
+  /** `claude --version` prints `2.1.325 (Claude Code)` — the banner's first
+   *  version token is the CLI's own. */
+  versionCmd = ['claude', '--version'];
+  /** Claude Code's published releases; the native installer and the npm
+   *  package ship the same version numbers. */
+  updateSource = { kind: 'npm', package: '@anthropic-ai/claude-code' } as const;
 
   getConfigPath(): string {
     const home = os.homedir();

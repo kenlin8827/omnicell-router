@@ -128,6 +128,11 @@ export class OpenCodeClientAdapter implements ClientAdapter {
   name = 'opencode' as const;
   hookKind = 'config' as const;
   displayName = 'OpenCode';
+  /** `opencode --version` prints `opencode v2.4.3`. */
+  versionCmd = ['opencode', '--version'];
+  /** Current OpenCode releases publish as `@opencode/cli` (the older
+   *  `opencode-ai` line is a different, stale version scheme). */
+  updateSource = { kind: 'npm', package: '@opencode/cli' } as const;
 
   getConfigPath(): string {
     return getOpenCodeConfigPath();

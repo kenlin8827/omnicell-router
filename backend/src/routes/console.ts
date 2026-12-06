@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getAllClientStatuses, setupClient, teardownClient } from '../cli/clients/index.js';
+import { getAllClientStatuses, setupClient, teardownClient, checkClientUpdatesNow } from '../cli/clients/index.js';
 import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
 import { ProviderRegistry } from '../providers/registry.js';
@@ -32,6 +32,7 @@ import { runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { SMART_ASSIGN_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
+import { registerLocalModelRoutes } from './local-models.js';
 import { reconcileMihomoSidecar, getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
@@ -1282,6 +1283,15 @@ export function registerConsoleRoutes(
       }),
     };
   });
+
+  // Manual "check for new client versions" — the background queue already
+  // refreshes stale entries on every roster read; this is the one call that
+  // bypasses the TTL because the button says NOW. Display-only: it never
+  // installs or upgrades anything, it only asks the declared sources.
+  app.post('/api/admin/clients/update-check', async () => ({
+    status: 'ok',
+    updates: await checkClientUpdatesNow(),
+  }));
 
   app.get('/api/admin/clients/follow-catalog-sync', async () => ({
     status: 'ok',
@@ -5553,6 +5563,23 @@ export function registerConsoleRoutes(
       if (!cfg) return reply.code(404).send({ status: 'error', error: 'unknown or unloaded plugin' });
       return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values };
     });
+
+    // Job-level activity (check-in etc.) — day JSONL under plugins/activity/<id>/,
+    // not request capture. Newest first; retention is enforced on write.
+    app.get(`${prefix}/plugins/:id/activity`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { limit } = req.query as { limit?: string };
+      const { isValidPluginId } = await import('../plugins/manifest.js');
+      if (!isValidPluginId(id)) return reply.code(400).send({ status: 'error', error: 'invalid plugin id' });
+      const { readPluginActivity } = await import('../plugins/activity-log.js');
+      const { DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS } = await import('../config/defaults.js');
+      const n = limit !== undefined ? Number(limit) : 100;
+      return {
+        status: 'ok',
+        retentionDays: DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS,
+        events: readPluginActivity(id, { limit: Number.isFinite(n) ? n : 100 }),
+      };
+    });
     app.put(`${prefix}/plugins/:id/config`, async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = (req.body ?? {}) as { values?: unknown };
@@ -5982,15 +6009,26 @@ export function registerConsoleRoutes(
       const { id } = req.params as { id: string };
       const { ref } = req.query as { ref?: string };
       const { installFromMarket } = await import('../plugins/market-install.js');
-      const { readPluginSources } = await import('../plugins/market.js');
+      const { loadMarket, readPluginSources } = await import('../plugins/market.js');
+      const { rowForInstalled } = await import('../plugins/market-updates.js');
       const { listInstalledPlugins } = await import('../plugins/host.js');
       const view = listInstalledPlugins().find((plugin) => plugin.id === id);
       if (!view) return reply.code(404).send({ status: 'error', error: `plugin '${id}' is not installed` });
-      const repo = readPluginSources()[id]?.repo;
+      // The ledger is the only evidence of WHERE an install came from, so it
+      // wins — and it needs no market read. A package installed by HAND (an
+      // uploaded zip carries no provenance) falls back to the manifest id, the
+      // same two-fact identity the updates monitor uses; without the fallback
+      // the page offers an upgrade this verb could never run.
+      const sources = readPluginSources();
+      let repo: string | undefined = sources[id]?.repo;
+      if (!repo) {
+        const { rows } = await loadMarket();
+        repo = rowForInstalled(view, rows, sources)?.repo;
+      }
       if (!repo) {
         return reply
           .code(422)
-          .send({ status: 'error', error: `plugin '${id}' was not installed from the market — no repository to upgrade from` });
+          .send({ status: 'error', error: `plugin '${id}' matches no repository in the market — nothing to upgrade from` });
       }
       // A pinned rebuild of the SAME or an OLDER version is a deliberate choice;
       // an unpinned upgrade moves to the repository's tip (the version gate
@@ -6453,6 +6491,10 @@ export function registerConsoleRoutes(
   });
 
   registerMihomoRoutes(app);
+
+  // Local inference engines (llama.cpp / Strata): catalog, dependency probe,
+  // streaming install, uninstall. Under /api/admin/* → covered by webAuth.
+  registerLocalModelRoutes(app);
 
   /* ---------------------------------------------------------------------- *
    * 12b. Request-capture archive browser (CaptureRecorder; opt-in audit log)

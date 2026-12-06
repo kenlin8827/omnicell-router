@@ -14,6 +14,7 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { Drawer } from '../components/Drawer';
 import { Dialog } from '../components/Dialog';
 import { FONT_MONO } from '../lib/fonts';
+import { CAN_MASK_TEXT } from '../lib/secret-mask';
 
 /**
  * Plugin SOURCES (ADR-0037 §9/§10).
@@ -484,11 +485,17 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
           {form.mode === 'add' ? (
             <div style={FIELD}>
               <label style={{ ...LABEL, marginBottom: 0 }}>{t('pluginMarket.sourceTarget')}</label>
+              {/* Every control in this dialog opts OUT of browser / password-manager
+                  autofill: a plugin source form is not a login, so a filled-in
+                  "username" or a "save this password?" bubble is noise over a
+                  scope string. See the token box below for the strictest case. */}
               <input
                 className="input"
                 style={{ width: '100%', fontFamily: FONT_MONO }}
                 placeholder={t('pluginMarket.sourceTargetPlaceholder')}
                 autoFocus
+                autoComplete="off"
+                spellCheck={false}
                 value={form.target}
                 onChange={(e) => setForm({ ...form, target: e.target.value })}
                 onKeyDown={(e) => {
@@ -508,6 +515,8 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                 style={{ width: '100%', fontFamily: FONT_MONO }}
                 placeholder={t('pluginMarket.sourceTargetPlaceholder')}
                 autoFocus
+                autoComplete="off"
+                spellCheck={false}
                 value={form.nextTarget}
                 onChange={(e) => setForm({ ...form, nextTarget: e.target.value })}
                 onKeyDown={(e) => {
@@ -525,6 +534,8 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
               style={{ width: '100%' }}
               placeholder={t('pluginMarket.sourceLabelPlaceholder')}
               autoFocus
+              autoComplete="off"
+              spellCheck={false}
               value={form.label}
               onChange={(e) => setForm({ ...form, label: e.target.value })}
               onKeyDown={(e) => {
@@ -537,9 +548,19 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
           <div style={FIELD}>
             <label style={{ ...LABEL, marginBottom: 0 }}>{t('pluginMarket.sourceToken')}</label>
             <input
-              className="input"
-              type="password"
+              className="input secret-mask"
+              // `type="password"` is unusable here: Chrome (and any manager on the
+              // same heuristic) treats it as a login field even with
+              // `autoComplete="new-password"` — it prefills a saved site credential
+              // on mount and drapes "save / generate password" over the box. No
+              // autocomplete value suppresses that; not being a password field is
+              // the only reliable lever, `.secret-mask` doing the masking (the
+              // KeysPage re-auth gate uses the same recipe). A browser that cannot
+              // mask a text input keeps a real password field instead of showing
+              // the PAT in clear.
+              type={CAN_MASK_TEXT ? 'text' : 'password'}
               autoComplete="off"
+              spellCheck={false}
               style={{ width: '100%', fontFamily: FONT_MONO }}
               // A stored value is never echoed, so an EXISTING token can
               // only be replaced or cleared — its box starts out inert. A row
@@ -566,6 +587,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
               >
                 <input
                   type="checkbox"
+                  autoComplete="off"
                   checked={form.clearToken}
                   onChange={(e) => {
                     setForm({ ...form, clearToken: e.target.checked, token: '' });
@@ -581,6 +603,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
               >
                 <input
                   type="checkbox"
+                  autoComplete="off"
                   checked={replacingToken}
                   onChange={(e) => {
                     setReplacingToken(e.target.checked);

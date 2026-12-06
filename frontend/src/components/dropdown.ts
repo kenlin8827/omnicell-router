@@ -29,8 +29,9 @@ export function positionDropdown(
   const r = trigger.getBoundingClientRect();
   const spaceBelow = window.innerHeight - r.bottom;
   const openUp = spaceBelow < maxHeight && r.top > spaceBelow;
-  const width = Math.max(r.width, minWidth);
-  // Clamp horizontally: a panel wider than its trigger must not overflow the right edge.
+  // Floor at minWidth for legibility, then clamp to the viewport — a panel that
+  // only shifted `left` still spilled past the right edge on narrow screens.
+  const width = Math.min(Math.max(r.width, minWidth), Math.max(0, window.innerWidth - 16));
   const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
   return openUp
     ? { left, width, bottom: window.innerHeight - r.top + 4 }
@@ -57,6 +58,10 @@ export const dropdownOptionStyle: React.CSSProperties = {
   fontSize: 'var(--text-sm)',
   cursor: 'pointer',
   color: 'var(--text-main)',
+  // Keep a dense row inside a viewport-clamped panel — without this, nowrap
+  // meta/badge content forces the row past the panel edge on narrow screens.
+  minWidth: 0,
+  overflow: 'hidden',
   // Mono for model ids, but JetBrains Mono/Consolas have no CJK glyphs — without
   // these fallbacks Chinese labels render in the OS default monospace (SimSun on
   // Windows), which looks unlike the rest of the UI. Same stack as the .input rule.

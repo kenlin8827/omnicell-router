@@ -1166,9 +1166,16 @@ export class ProviderRegistry {
    * The same smooth round-robin core serves the tier pools; cursors are
    * combo-scoped (and strategy-scoped).
    * Falls back to the full member list when every member is tripped.
+   *
+   * An EMPTY member list is a caller bug (the combo either does not exist or
+   * has no registered member) and throws — the same contract as the rotation
+   * core. Callers check `resolveCombo(...)` first; `undefined` from the old
+   * `members[0]` return was never part of this signature.
    */
   public pickComboLeader(comboId: string, members: ModelRegistration[]): ModelRegistration {
-    if (members.length === 0) return members[0];
+    if (members.length === 0) {
+      throw new Error(`pickComboLeader: combo '${comboId}' has no resolved members`);
+    }
     // Single-member combos still go through the rotation core on rotation
     // strategies so a shrunk pool resets its cursor (same rule as the tiers).
     const strategy = normalizeSelectionStrategy(this.combos.get(comboId)?.selection);

@@ -18,15 +18,17 @@ describe('modelOption', () => {
       value: 'qoder/gmodel',
       label: 'GLM-5.4',
       sublabel: 'qoder/gmodel',
+      tip: 'qoder/gmodel',
     });
   });
 
   it('keeps ONE line when the def has no name', () => {
     // No second line to draw: the id is the only fact, and an empty sublabel
-    // would render as a two-line row with a blank second line.
-    expect(modelOption('qoder/gmodel')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel' });
-    expect(modelOption('qoder/gmodel', '')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel' });
-    expect(modelOption('qoder/gmodel', '   ')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel' });
+    // would render as a two-line row with a blank second line. Tip still
+    // carries the id so a truncated one-liner stays verifiable on hover.
+    expect(modelOption('qoder/gmodel')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
+    expect(modelOption('qoder/gmodel', '')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
+    expect(modelOption('qoder/gmodel', '   ')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
   });
 
   it('treats an id-shaped "name" as no name (catalog pull fallback)', () => {
@@ -45,6 +47,7 @@ describe('modelOption', () => {
       value: 'qoder/gmodel',
       label: 'GLM-5.4',
       sublabel: 'qoder/gmodel',
+      tip: 'qoder/gmodel',
       triggerLabel: 'qoder/gmodel',
     });
     // Nothing to disambiguate → no trigger override at all.

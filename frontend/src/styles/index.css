@@ -358,6 +358,368 @@ td, th {
   padding: 16px;
 }
 
+/* ── Model catalog tab (ModelMarketPage, engine-catalog) ─────────────────
+   ONE alignment system, in three parts, so nothing floats between gutters:
+
+     • the family header is a fixed-column grid (indicator · title · by · flag ·
+       count), so every header is the same height and its count is right-aligned
+       to the card's inner edge;
+     • the body is inset by exactly the header's indicator column (10 + 16 + 8),
+       so a size row's NAME starts on the same x as the family title — children
+       align with the parent's LABEL, never with its disclosure arrow;
+     • a size row is a two-column grid whose content edges are the header's
+       (left: the name column, right: the count column), so the Download buttons
+       form one column under the family's size figures. */
+.catalog-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+}
+.catalog-toolbar-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: var(--leading-normal);
+}
+.catalog-toolbar-version {
+  flex: 0 0 auto;
+  font-size: var(--text-2xs);
+}
+
+.catalog-families {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Compounds on purpose (`.form-section-card …`): the shared
+   `.form-section-toggle` / `.form-section-card-body` rules sit LATER in this file,
+   so equal-specificity selectors here would lose their padding to them — the
+   header would indent 16px instead of 10, and the rows would drift 24px left of
+   the family title they belong under. */
+.form-section-card .catalog-family-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 16px 6px 10px;
+}
+.catalog-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
+  color: var(--text-dim);
+}
+.catalog-chevron[data-open='true'] {
+  color: var(--accent);
+}
+.catalog-family-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  letter-spacing: var(--tracking-wide);
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The by-line takes the slack: it is the one field whose truncation loses
+   nothing an operator needs, so every header keeps one line and the count
+   stays pinned to the card's inner right edge. */
+.catalog-family-by {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The layout badge is a RUN ATTRIBUTE, not a warning: it names what the engine
+   will do with these weights (pack them / read them in place / they are its own
+   format), never whether they may be installed. */
+/* Two classes on purpose: the shared `.badge` rule sits LATER in this file and
+   uppercases every badge. A layout string is a flag/arch name, so it must read as
+   written (`--compat-bf16`, `qwen35moe`). */
+.catalog-family-head .catalog-layout-badge {
+  flex: 0 0 auto;
+  font-size: var(--text-2xs);
+  line-height: var(--leading-16);
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  text-transform: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+.catalog-blocked-note {
+  font-size: var(--text-xs);
+  color: var(--accent-amber);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+.catalog-preparing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.catalog-family-count {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Compound on purpose: the generic `.form-section-card-body { padding: 16px }`
+   sits LATER in this file, so a bare `.catalog-family-body` would lose the
+   padding to it and the rows would drift 24px left of the family title. */
+.form-section-card .catalog-family-body {
+  display: flex;
+  flex-direction: column;
+  /* Left inset = the header's indicator column (10 + 16 + 8), so the first size
+     row's name lines up with the family title above it. Right matches the
+     header's, so the Download buttons sit under the family's size figures. */
+  padding: 2px 16px 8px 34px;
+}
+.catalog-family-about {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+  padding-bottom: 4px;
+}
+
+.catalog-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 44px;
+  padding: 8px;
+  /* The hover band reaches into the body's inset without moving the content. */
+  margin: 0 -8px;
+  border-radius: 8px;
+  transition: background 0.12s ease;
+}
+.catalog-row:hover {
+  background: var(--surface-hover);
+}
+.catalog-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.catalog-name {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+.catalog-size-name {
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  color: var(--text-main);
+}
+/* The three metrics are one flex line of their own: when a pane is too narrow
+   they wrap as a BLOCK under the name instead of leaving one badge on line two. */
+.catalog-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.catalog-fit-flag {
+  font-size: var(--text-2xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.catalog-action {
+  flex: 0 0 auto;
+}
+/* The size's own sentence and its provenance WRAP — never ellipsized. These
+   lines carry the "why this size" and the pin (repo@commit, engine floor), so a
+   clamp hides exactly the half a chooser needs; the row grows instead. */
+.catalog-copy {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+.catalog-prov {
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  opacity: 0.85;
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+.catalog-prov .mono {
+  font-family: var(--font-mono);
+  opacity: 0.95;
+}
+/* Narrow panes: the action drops under the identity instead of squeezing the
+   badges into a second line each, and the family header gives up its by-line —
+   never its refusal flag (that one explains a missing action). */
+@media (max-width: 720px) {
+  .catalog-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 8px;
+  }
+  .catalog-family-by {
+    display: none;
+  }
+}
+
+/* ── Installed-model row (InstalledModelsPage) ──────────────────────────
+   ONE card per row (the list is a single column). Three columns: identity ·
+   provenance · actions, with the flexible column first so every row's
+   provenance and buttons land on the SAME x — a row-scanned list reads as a
+   table, and the eye can compare size/date down the column.
+   (`minmax(0, max-content)` + `justify-content: start` packed the content
+   left, but then each row's buttons sat at a different x depending on its
+   title length; the ragged right edge read as broken.)
+   The action column is a tray of up to THREE buttons per line, wrapped in JSX;
+   it is sized by its content (see `.installed-row-actions`) so it never leaves
+   an empty band between the provenance facts and the buttons.
+   Narrow (≤1080px): provenance and actions drop under the identity, sharing
+   the text column's left margin, and all actions share one line.
+   Very narrow (≤620px): the tray goes full width. */
+.installed-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'main facts actions';
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+}
+.installed-row-main {
+  grid-area: main;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.installed-row-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  /* The first chip is a PILL: its 8px horizontal padding pushes the visible
+     label 8px right of the column, while the "Drafts:" row below starts with
+     plain text at the column edge — so the chip row looked indented against
+     it. Pulling the strip back by exactly one pill padding lines the chip
+     LABELS up with the text lines above and below; the pill's rounded edge
+     bleeds 8px left, which is the standard way pill rows hang off a text
+     column. */
+  margin-left: -8px;
+}
+.installed-row-facts {
+  grid-area: facts;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  text-align: right;
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.installed-row-size {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-main);
+}
+.installed-row-actions {
+  grid-area: actions;
+  /* A COLUMN of lines, sized by its CONTENT: a fixed width left a wide empty
+     band inside the column (Chinese labels are ~70px, German ~110px), and the
+     same band separated actions from the facts column. Line chunking happens in
+     JSX (three per line on a wide layout, one line when stacked), so flex-wrap
+     here would re-introduce the width-based cap that locales disagree about. */
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  /* Line-to-line gap: 8px, not the 6px used BETWEEN buttons. A vertical gap is
+     compared against a 30px button height, while the horizontal one is compared
+     against 70–110px button widths, so the same 6px reads as a tight grid
+     vertically. 8px separates the wrapped line without costing height: the
+     tray stays 68px, under the ~69px the text block already occupies. */
+  gap: 8px;
+  width: max-content;
+  max-width: 100%;
+  /* Hug the row's right edge; the facts column then sits 16px away instead of
+     being pushed apart by a fixed box. */
+  justify-self: end;
+}
+.installed-row-action-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-start;
+  /* Safety valve for locales whose three labels exceed the row: they wrap
+     inside their own line instead of overflowing the card. */
+  flex-wrap: wrap;
+}
+/* The wrapped line is a continuation of the trio above, so it CENTERS under it:
+   a lone Pack button flushed left reads as a separate column, and the three
+   slots it continues are already a self-contained block. */
+.installed-row-action-line-wrapped {
+  justify-content: center;
+}
+/* Buttons keep their NATURAL width: the tray is content-sized and right
+   aligned, so a wider label grows the tray leftwards instead of padding the
+   buttons. Only the destructive action carries extra styling. */
+.installed-row-action-line > .installed-row-remove {
+  color: var(--accent-rose);
+}
+@media (max-width: 1080px) {
+  .installed-row {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'main'
+      'facts'
+      'actions';
+    row-gap: 6px;
+  }
+  /* Dropped onto its own line: the three facts reflow to ONE line separated
+     by middots, so the stacked card stays compact (three extra lines made the
+     narrow card read as a paragraph). */
+  .installed-row-facts {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-start;
+    text-align: left;
+    gap: 0 6px;
+  }
+  .installed-row-facts > span + span::before {
+    content: '·';
+    margin-right: 6px;
+    opacity: 0.55;
+  }
+  /* Stacked layout: the tray spans the card and its single line starts at the
+     text block's left margin, so the actions read as a footer under the row
+     (content sizing is only needed to pin the column on the wide grid). */
+  .installed-row-actions {
+    width: 100%;
+    justify-self: stretch;
+  }
+}
+
 /* Provider grid cards: interactive feedback lives on the container (the card
    holds its own action buttons). Disabled/taken-down cards keep their rose
    frame and never lift on hover. */
@@ -730,6 +1092,14 @@ details.tool-call > summary::-webkit-details-marker {
   padding: 8px 14px;
   font-size: var(--text-sm);
   font-weight: var(--font-semibold);
+  /* Declared, not inherited. `<a class="btn">` inherits the container's
+     line-height while `<button class="btn">` gets the UA's `normal` (form
+     controls do not inherit it), so the SAME class rendered 28.5px on a link
+     and 24px on a button — a 4.5px drift that showed up as one taller button
+     beside three shorter ones. One explicit token gives every .btn one
+     height whichever element carries it, and 1.1 keeps the button its current
+     size (the anchors were the outliers). */
+  line-height: var(--leading-metric);
   border-radius: 8px;
   border: 1px solid var(--card-border);
   background: var(--btn-bg);
@@ -1777,7 +2147,11 @@ tbody tr.is-current,
 .badge {
   font-size: var(--text-2xs);
   font-weight: var(--font-semibold);
-  padding: 2px 8px;
+  /* One 14px line + 1px pad + 1px border a side = 18px — the box a 14px name
+     occupies at --leading-title (17.5px). The inherited 1.6 line plus 2px
+     padding made every pill 22px tall, towering over the text it annotates. */
+  line-height: var(--leading-14);
+  padding: 1px 8px;
   border-radius: 999px;
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
@@ -1819,6 +2193,15 @@ tbody tr.is-current,
   background: transparent;
   color: var(--accent-amber);
   border: 1px solid color-mix(in srgb, var(--accent-amber) 45%, transparent);
+}
+/* Outline badge whose hue the CALLER supplies (`--badge-tone`) — for facts that
+   are not statuses (marketplace category tags). Same fill/border language as
+   the fixed-hue variants above; keeping it here rather than in the component
+   stops a caller from reintroducing a tinted block. */
+.badge-tone {
+  background: transparent;
+  color: var(--badge-tone);
+  border: 1px solid color-mix(in srgb, var(--badge-tone) 45%, transparent);
 }
 
 /* ScrollTable (components/ScrollTable.tsx): the head is a normal row OUTSIDE the scrolling body —

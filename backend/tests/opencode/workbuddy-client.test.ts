@@ -6,6 +6,7 @@ import {
   WorkBuddyClientAdapter,
   workbuddyConfigCandidates,
   resolveWorkbuddyConfigPath,
+  detectWorkbuddyVersion,
 } from '../../src/cli/clients/workbuddy.js';
 import { setGatewayMetaDeps, type GatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';
@@ -331,5 +332,71 @@ describe('WorkBuddy config path resolution', () => {
       path.join(tmpDir, 'absent-a', 'models.json'),
       path.join(tmpDir, 'absent-b', 'models.json'),
     ])).toBe(path.join(tmpDir, 'absent-a', 'models.json'));
+  });
+});
+
+/**
+ * Version fact: WorkBuddy is a desktop app, so the vendor's versioned install
+ * layout is the only source. The override env var is the test seam; the real
+ * machine roots are Windows-only.
+ */
+describe('WorkBuddy version detection', () => {
+  let tmpDir: string;
+  let installDir: string;
+  const saved = process.env.WORKBUDDY_INSTALL_DIR;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-workbuddy-version-'));
+    installDir = path.join(tmpDir, 'WorkBuddy');
+    process.env.WORKBUDDY_INSTALL_DIR = installDir;
+  });
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env.WORKBUDDY_INSTALL_DIR;
+    else process.env.WORKBUDDY_INSTALL_DIR = saved;
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  });
+
+  /** One completed build: the folder name IS the app version, and the vendor
+   *  writes a completion marker when the staged tree is whole. */
+  const layout = (version: string, complete = true): void => {
+    const dir = path.join(installDir, 'versions', version);
+    fs.mkdirSync(dir, { recursive: true });
+    if (complete) fs.writeFileSync(path.join(dir, '.versioned-layout-complete.json'), '{}');
+  };
+
+  it('reads the newest completed build from versions/<app-version>', () => {
+    layout('5.12.3');
+    layout('5.9.10');
+    layout('5.10.0');
+    expect(detectWorkbuddyVersion()).toBe('5.12.3');
+  });
+
+  it('ignores a half-staged update that has no completion marker', () => {
+    layout('5.12.3');
+    layout('5.13.0', false);
+    expect(detectWorkbuddyVersion()).toBe('5.12.3');
+  });
+
+  it('returns null when no install layout exists, and the row carries no version chip', async () => {
+    expect(detectWorkbuddyVersion()).toBeNull();
+    const adapter = new WorkBuddyClientAdapter();
+    adapter.getConfigPath = () => path.join(tmpDir, 'models.json');
+    expect((await adapter.getStatus()).version).toBeUndefined();
+  });
+
+  it('reports the detected build as an ok tri-state fact', async () => {
+    layout('5.12.3');
+    const adapter = new WorkBuddyClientAdapter();
+    adapter.getConfigPath = () => path.join(tmpDir, 'models.json');
+    expect((await adapter.getStatus()).version).toEqual({
+      current: '5.12.3',
+      state: 'ok',
+      meetsMin: true,
+    });
   });
 });

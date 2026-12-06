@@ -48,6 +48,9 @@ export class KimiClientAdapter implements ClientAdapter {
    */
   minVersion = '0.2.0';
   versionCmd = ['kimi', '--version'];
+  /** Kimi Code CLI's published releases — NOT the archived `kimi-cli` lineage
+   *  (a different product on a different version scheme). */
+  updateSource = { kind: 'npm', package: '@moonshot-ai/kimi-code' } as const;
   /** Provider table id this adapter owns inside `[providers]` — the full
    *  product name, never the OCR abbreviation: the vendor's own managed
    *  entries use `managed:kimi-code` style ids, and bare vendor names

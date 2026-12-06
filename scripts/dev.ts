@@ -129,9 +129,11 @@ async function main(): Promise<void> {
   // dev` is where that happens. Everything else — `bun run start`, the desktop
   // sidecar, a packaged install — keeps the source tier opt-in, so an installed
   // gateway never lists plugins nobody installed. Opt out here with an empty
-  // `OCR_PLUGIN_SRC_DIR=`, or point it at another tree. The default is ABSOLUTE:
-  // the loader resolves a relative value against the backend child's cwd, which
-  // would make the source tier depend on where `bun run dev` was launched from.
+  // `OCR_PLUGIN_SRC_DIR=`, or point it at another tree. To load only SOME of the
+  // tree, copy `plugins/source-load.example.json` → `plugins/source-load.json`
+  // and set `only` / `exclude`. The default is ABSOLUTE: the loader resolves a
+  // relative value against the backend child's cwd, which would make the source
+  // tier depend on where `bun run dev` was launched from.
   const backendEnv = {
     ...process.env,
     PORT: devPort,

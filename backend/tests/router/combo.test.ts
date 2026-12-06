@@ -373,6 +373,18 @@ describe('Custom Model Combos: exposure & config plumbing', () => {
     assert.equal(registry.isCombo('combo-new'), true);
     assert.equal(registry.resolveCombo('combo-new').length, 1);
   });
+
+  it('pickComboLeader fails loud on an empty member list (never returns undefined)', () => {
+    // The declared return type is ModelRegistration; the old `members[0]` on an
+    // empty pool handed callers an `undefined` that tsc cannot see (no
+    // noUncheckedIndexedAccess). Callers guard with resolveCombo(...).length
+    // first, so an empty list reaching here is a caller bug.
+    const { registry } = makeOrchestrator(baseConfig);
+    assert.throws(
+      () => registry.pickComboLeader('combo-empty', []),
+      /no resolved members/
+    );
+  });
 });
 
 describe('Custom Model Combos: operator disable', () => {

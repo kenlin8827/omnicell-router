@@ -1,0 +1,775 @@
+/**
+ * Local Models — the local GGUF registry as its own page.
+ *
+ * Rows come from two sources: files downloaded through the marketplace
+ * (repo = the HF id, lives under `<ocrHome>/models`) and files imported from
+ * anywhere on this machine (repo `local-import`, registered in place — the
+ * file is never copied, and removing the row keeps the file on disk). The
+ * page lists both, totals the models-dir disk usage, and offers per-row
+ * removal with a confirm dialog.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, PackageOpen, Pencil, Play, Power, PowerOff, Trash2 } from 'lucide-react';
+import {
+  api,
+  type LocalBuildJob,
+  type LocalInstalledModel,
+  type LocalEngineCatalogRow,
+  type LocalModelsListResponse,
+} from '../lib/api';
+import { localModelGatewayId } from '../lib/local-model';
+import { useI18n } from '../i18n/I18nContext';
+import { useToast } from '../components/ToastProvider';
+import { useConfirm } from '../components/ConfirmProvider';
+import { SearchInput } from '../components/SearchInput';
+import { FilePickerModal } from '../components/FilePickerModal';
+import { formatTimestamp, fmtGiB } from '../lib/format';
+
+const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+/** Repo marker the backend stamps on imported rows (keep in sync with model-store). */
+const IMPORT_REPO = 'local-import';
+
+/** One chip label per drafter. n-gram variants collapse to a single chip. */
+function draftChipLabels(model: LocalInstalledModel, t: (key: string) => string): string[] {
+  const choices = model.draftMatch?.choices;
+  if (!choices) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const label = (value: string): string => {
+    if (value === 'draft-simple') return t('localModels.runSpecDraftSimple');
+    if (value === 'draft-eagle3') return 'EAGLE-3';
+    if (value === 'draft-mtp' || value === 'mtp') return 'MTP';
+    if (value === 'draft-dflash') return 'DFlash';
+    if (value === 'draft-dflash2' || value === 'dflash2') return 'DFlash2';
+    if (value === 'draft-dspark') return 'DSpark';
+    if (value === 'draft-lilicorr') return 'LiliCorr';
+    if (value.startsWith('ngram-')) return 'n-gram';
+    return value;
+  };
+  for (const list of Object.values(choices)) {
+    for (const value of list) {
+      const text = label(value);
+      if (seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+    }
+  }
+  return out;
+}
+
+const fmtSize = (bytes: number): string => {
+  if (bytes >= 1_073_741_824) return fmtGiB(bytes);
+  return `${(bytes / 1_048_576).toFixed(0)} MB`;
+};
+
+/** Hard cap on row action buttons per line on a WIDE layout. Enforced by
+ *  rendering explicit lines rather than relying on flex wrapping: the same tray
+ *  width fits four short CJK labels but only three long German ones, so a
+ *  width-based wrap would silently stop capping in some locales. Under the
+ *  stacked (narrow) breakpoint the buttons share ONE line instead.
+ *
+ *  THREE is not arbitrary — it is the tray's fixed trio (Run · Enable/Disable ·
+ *  Remove). Because the first line is then identical on every row, the tray's
+ *  content width is identical too, so the provenance column never shifts; a
+ *  fourth slot on line one makes the one row that has it wider and drags the
+ *  whole column left. */
+const ACTIONS_PER_LINE = 3;
+
+const chunk = <T,>(items: T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+/** Matches the `.installed-row` stacking breakpoint in index.css. */
+const STACKED_QUERY = '(max-width: 1080px)';
+
+const useStackedRow = (): boolean => {
+  const [stacked, setStacked] = useState(() => window.matchMedia(STACKED_QUERY).matches);
+  useEffect(() => {
+    const media = window.matchMedia(STACKED_QUERY);
+    const sync = (): void => setStacked(media.matches);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+  return stacked;
+};
+
+/**
+ * One engine's Pack build as a row button (ADR-0045 §9 — import → Pack → Run).
+ * A not-runnable model's build is its primary action (rendered first, in the
+ * primary style); a runnable model's build is an extra step that wraps onto the
+ * tray's second line. Every label is the CURRENT wording at its natural width —
+ * the tray is content-sized and right-aligned, so a wider label only grows the
+ * tray leftwards instead of padding its buttons.
+ */
+const PackActionButton: React.FC<{
+  /** Engine name — only when several engines need their own build. */
+  label: string | null;
+  building: boolean;
+  primary?: boolean;
+  onStart: () => void;
+}> = ({ label, building, primary, onStart }) => {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className={primary ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+      style={{ flexShrink: 0 }}
+      disabled={building}
+      title={t('localModels.modelPackAction')}
+      onClick={onStart}
+    >
+      {building ? <Loader2 size={12} style={SPIN} /> : <Hammer size={12} />}
+      <span>{label ?? (building ? t('localModels.runBuilding') : t('localModels.packAction'))}</span>
+    </button>
+  );
+};
+
+export const InstalledModelsPage: React.FC = () => {
+  const { t } = useI18n();
+  const toast = useToast();
+  const confirmDialog = useConfirm();
+  /** Stacked layout (the CSS breakpoint): actions share one line there instead
+   *  of being capped per line. */
+  const stacked = useStackedRow();
+  const actionsPerLine = stacked ? Number.MAX_SAFE_INTEGER : ACTIONS_PER_LINE;
+  const [installed, setInstalled] = useState<LocalModelsListResponse | null>(null);
+  /** Engine catalog, for display names + which engines take a launch profile
+   *  (ADR-0045: this page names no engine). */
+  const [engines, setEngines] = useState<LocalEngineCatalogRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  /** Import-from-disk row (paste an absolute .gguf file or folder path). */
+  const [showImport, setShowImport] = useState(false);
+  const [importPath, setImportPath] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [detectingDrafts, setDetectingDrafts] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  /** Engine build jobs (ADR-0045 §9) — a building one spins the row's Pack button. */
+  const [builds, setBuilds] = useState<LocalBuildJob[]>([]);
+  /** Client-side filter for the model list (filename / repo / quant). */
+  const [query, setQuery] = useState('');
+  /** Status filter: all / enabled / disabled (the enable-disable switch). */
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [toggling, setToggling] = useState<string | null>(null);
+  /** Inline rename state (ADR-0044 §7): the row being named + the draft. An
+   *  empty draft on save CLEARS the name (the file stem becomes the display
+   *  identity again). */
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  /** Ids of jobs SEEN mid-build; their exit is what triggers the verdict refresh. */
+  const buildingRef = useRef<Set<string>>(new Set());
+
+  const refresh = useCallback(async () => {
+    try {
+      setInstalled(await api.getLocalModels());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  const refreshBuilds = useCallback(async () => {
+    try {
+      const data = await api.listLocalBuilds();
+      setBuilds(data.jobs);
+    } catch {
+      // A transient poll failure keeps the previous view.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    void api.getLocalEngines().then((res) => setEngines(res.engines)).catch(() => undefined);
+    void refreshBuilds();
+  }, [refresh, refreshBuilds]);
+
+  // Poll while any build is live.
+  useEffect(() => {
+    if (!builds.some((b) => b.status === 'building')) return;
+    const timer = setInterval(() => void refreshBuilds(), 2000);
+    return () => clearInterval(timer);
+  }, [builds, refreshBuilds]);
+
+  // A finished build flipped the model's verdict server-side (rescanModelMeta):
+  // refresh the rows so the Pack button becomes the Run button.
+  useEffect(() => {
+    const seen = buildingRef.current;
+    for (const job of builds) {
+      if (job.status === 'building') {
+        seen.add(job.id);
+        continue;
+      }
+      if (!seen.has(job.id)) continue;
+      seen.delete(job.id);
+      if (job.status === 'done') toast.success(t('localModels.packDone'));
+      else toast.error(job.error || t('localModels.runBuildFailed'));
+      void refresh();
+    }
+  }, [builds, refresh, toast, t]);
+
+  /** Pack from the models page (ADR-0045 §9): the engine builds the launch
+   *  input it derived as missing (Strata: the pack); Run stays a separate
+   *  click that appears once the rescan flips the verdict. */
+  const startPack = async (model: LocalInstalledModel, engineId: string) => {
+    const result = await api.startLocalBuild({ modelId: model.id, engine: engineId });
+    if (result.status !== 'ok' || !result.job) {
+      toast.error(result.message || t('localModels.runBuildFailed'));
+      return;
+    }
+    toast.success(t('localModels.packStarted'));
+    await refreshBuilds();
+  };
+
+  const engineName = useCallback(
+    (id: string): string => engines.find((engine) => engine.id === id)?.name ?? id,
+    [engines]
+  );
+
+
+  const removeModel = async (model: LocalInstalledModel) => {
+    const ok = await confirmDialog({
+      title: t('localModels.modelRemoveConfirmTitle'),
+      description: `${model.filename} · ${fmtSize(model.size)}`,
+      confirmLabel: t('localModels.modelRemove'),
+    });
+    if (!ok) return;
+    const result = await api.removeLocalModel(model.id);
+    if (result.status === 'ok') {
+      toast.success(t('localModels.modelRemoved'));
+      void refresh();
+    } else {
+      toast.error(result.message || t('localModels.modelDownloadFailed'));
+    }
+  };
+
+  const models = installed?.models ?? [];
+  // Filter over every field a row shows — filename, operator name, repo,
+  // quant and the header name — so a pasted model name lands on its whole
+  // quant family. The status filter is an AND on top of it (a disabled model
+  // only shows under 'disabled' or 'all').
+  const visibleModels = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const byStatus = (m: LocalInstalledModel): boolean =>
+      statusFilter === 'all' || (statusFilter === 'disabled') === (m.enabled === false);
+    const byQuery = (m: LocalInstalledModel): boolean =>
+      `${m.filename} ${m.name ?? ''} ${m.repo} ${m.quant ?? ''} ${m.meta?.name ?? ''}`.toLowerCase().includes(q);
+    return models.filter((m) => byStatus(m) && byQuery(m));
+  }, [models, query, statusFilter]);
+  const disabledCount = useMemo(() => models.filter((m) => m.enabled === false).length, [models]);
+  /** The All chip counts every model matching the SEARCH, not the current
+   *  status filter (under "Disabled" the old code showed the disabled count). */
+  const allCount = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return models.filter((m) =>
+      `${m.filename} ${m.name ?? ''} ${m.repo} ${m.quant ?? ''} ${m.meta?.name ?? ''}`.toLowerCase().includes(q)
+    ).length;
+  }, [models, query]);
+
+  /** Enable / disable one model. A disabled model leaves the run picker and
+   *  the gateway catalog (the pool refresh re-lists it out); re-enabling
+   *  restores both. A model with a live run is refused by the backend. */
+  const toggleEnabled = async (model: LocalInstalledModel) => {
+    if (toggling) return;
+    setToggling(model.id);
+    try {
+      // Send the OPPOSITE of the current state: `enabled === false` means
+      // "currently disabled, enable it"; an absent field means enabled, so
+      // the same expression flips it to disable.
+      const result = await api.setLocalModelEnabled(model.id, model.enabled === false);
+      if (result.status !== 'ok' || !result.model) {
+        toast.error(result.message || t('localModels.modelToggleFailed'));
+        return;
+      }
+      const updated = result.model;
+      setInstalled((prev) =>
+        prev ? { ...prev, models: prev.models.map((m) => (m.id === updated.id ? updated : m)) } : prev
+      );
+      toast.success(
+        updated.enabled === false
+          ? t('localModels.modelDisabledToast', { name: updated.name ?? updated.filename })
+          : t('localModels.modelEnabledToast', { name: updated.name ?? updated.filename })
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  /** Save (or clear, on an empty draft) the operator name of one row. The
+   *  backend answer carries the re-registered gateway id and the config spots
+   *  that still reference the OLD id (tier rules / combos / key access /
+   *  settings) — the rename is applied, the references are a loud warning,
+   *  never a silent rewrite (ADR-0044 §7). */
+  const saveRename = async (model: LocalInstalledModel) => {
+    if (renaming) return;
+    setRenaming(true);
+    try {
+      const result = await api.setLocalModelName(model.id, renameDraft.trim());
+      if (result.status !== 'ok' || !result.model) {
+        toast.error(result.message || t('localModels.modelNameFailed'));
+        return;
+      }
+      const updated = result.model;
+      setInstalled((prev) =>
+        prev ? { ...prev, models: prev.models.map((m) => (m.id === updated.id ? updated : m)) } : prev
+      );
+      setRenameId(null);
+      const refs = result.references ?? [];
+      if (refs.length > 0 && result.previousGatewayId && result.previousGatewayId !== result.gatewayId) {
+        toast.info(
+          t('localModels.modelNameRefsWarning', {
+            n: refs.length,
+            from: result.previousGatewayId,
+            to: result.gatewayId ?? '',
+          })
+        );
+      } else {
+        toast.success(t('localModels.modelNameSaved'));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  /** Import one .gguf file or a folder of them from this machine. */
+  const runImport = async () => {
+    const target = importPath.trim();
+    if (!target || importing) return;
+    setImporting(true);
+    try {
+      const result = await api.importLocalModels(target);
+      if (result.imported.length > 0) {
+        toast.success(t('localModels.importDone', { n: result.imported.length }));
+        setShowImport(false);
+        setImportPath('');
+        void refresh();
+      } else if (result.skipped > 0) {
+        toast.info(t('localModels.importDuplicate'));
+      } else {
+        toast.error(result.errors[0] || t('localModels.importNoneFound'));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const detectDrafts = async () => {
+    if (detectingDrafts) return;
+    setDetectingDrafts(true);
+    try {
+      await api.detectModelDrafts();
+      await refresh();
+      toast.success(t('localModels.installedDraftsDone'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetectingDrafts(false);
+    }
+  };
+
+  return (
+    <div className="pane-section">
+      <div className="pane-section-scroll">
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.installedTitle')}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            {installed && installed.diskUsageBytes > 0 && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                <HardDrive size={12} />
+                {t('localModels.diskUsage')}: {fmtSize(installed.diskUsageBytes)}
+              </span>
+            )}
+            {installed && installed.partialBytes > 0 && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                <HardDrive size={12} />
+                {t('localModels.partialBytes', { size: fmtSize(installed.partialBytes) })}
+              </span>
+            )}
+            <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={detectingDrafts} onClick={() => void detectDrafts()}>
+              {detectingDrafts && <Loader2 size={12} style={SPIN} />}
+              <span>{t('localModels.runSpecDetect')}</span>
+            </button>
+            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={() => setShowImport((v) => !v)}>
+              <FolderPlus size={13} />
+              <span>{t('localModels.importAction')}</span>
+            </button>
+          </div>
+        </div>
+
+        {showImport && (
+          <div
+            style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !importing) void runImport();
+            }}
+          >
+            <SearchInput value={importPath} onChange={setImportPath} placeholder={t('localModels.importPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
+            <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
+              <FolderOpen size={14} />
+              <span>{t('localModels.browse')}</span>
+            </button>
+            <button className="btn btn-primary" style={{ height: 36, flexShrink: 0, minWidth: 76, justifyContent: 'center' }} onClick={() => void runImport()} disabled={importing}>
+              {importing ? <Loader2 size={14} style={SPIN} /> : <FolderPlus size={14} />}
+              <span>{t('localModels.importAction')}</span>
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            <PackageOpen size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
+            …
+          </div>
+        ) : models.length === 0 ? (
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.installedNone')}</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {/* Search box on any non-empty list: even a handful of models
+                benefits from paste-to-filter (drop a filename, land on its
+                quant family). The status chips sit beside it. */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <SearchInput value={query} onChange={setQuery} placeholder={t('localModels.installedSearchPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 360 }} />
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(['all', 'enabled', 'disabled'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    className="btn btn-sm"
+                    aria-pressed={statusFilter === status}
+                    onClick={() => setStatusFilter(status)}
+                    style={statusFilter === status ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : undefined}
+                  >
+                    {status === 'all' && (
+                      <span>{t('localModels.statusAll')}{disabledCount > 0 ? ` (${allCount})` : ''}</span>
+                    )}
+                    {status === 'enabled' && <span>{t('localModels.statusEnabled')}</span>}
+                    {status === 'disabled' && (
+                      <span>{t('localModels.statusDisabled')}{disabledCount > 0 ? ` (${disabledCount})` : ''}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {visibleModels.length === 0 ? (
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.installedSearchEmpty')}</div>
+            ) : null}
+            {visibleModels.map((model) => {
+              /* Family-locked engines that CANNOT serve yet: the family match
+                 is what makes them worth offering, the `?` names the gap
+                 (ADR-0045 §8). A serving engine is already named by the
+                 runnable badges — rendering it here too would duplicate it. */
+              const gapEngines = engines.filter((engine) => {
+                const verdict = model.meta?.engines?.[engine.id];
+                return verdict?.family === true && verdict.serves !== true;
+              });
+              const hasBadges =
+                !!model.quant || (model.meta?.runnable.length ?? 0) > 0 || !!model.meta?.moe || gapEngines.length > 0;
+              /* Action tray inputs: what the row can do, and what it still has
+                 to build first (ADR-0045 §9 — import → Pack → Run). A model
+                 that already RUNS can still be `preparable` (Strata's draft
+                 layer, ~2× decode): that build rides the second line, so the
+                 difference in speed is visible and finable instead of silent. */
+              const runnable = (model.meta?.runnable.length ?? 0) > 0;
+              const packable = engines.filter((engine) => {
+                const verdict = model.meta?.engines?.[engine.id];
+                return verdict?.buildable === true || verdict?.preparable === true;
+              });
+              /* A not-runnable model's Pack build IS its primary action, so it
+                 leads the tray; a runnable model's Pack build is an extra step
+                 and rides the second line. */
+              const primaryPack = runnable ? null : packable[0] ?? null;
+              const trailingPacks = runnable ? packable : packable.slice(1);
+              /* The tray's buttons in visual order; `chunk` below enforces the
+                 three-per-line cap, so this is the whole action list. */
+              const rowActions: React.ReactNode[] = [
+                runnable ? (
+                  /* Navigation only: the row lands on the run page with the
+                     model preselected, and the LAUNCH stays an explicit click
+                     there (the planner's automatic parameter set is already the
+                     default, so nothing is lost by the extra step). A DISABLED
+                     model has no run to reach — the run page's picker omits it —
+                     so the button is withheld and the enable switch is the only
+                     forward path. It renders as a non-link: a keyboard user
+                     must not be able to activate a path the mouse cannot. */
+                  model.enabled === false ? (
+                    <span
+                      key="run"
+                      className="btn btn-sm btn-primary"
+                      aria-disabled="true"
+                      style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
+                      title={t('localModels.modelDisabledHint')}
+                    >
+                      <Play size={12} />
+                      <span>{t('localModels.runAction')}</span>
+                    </span>
+                  ) : (
+                    <Link
+                      key="run"
+                      to={`/local-run?model=${encodeURIComponent(model.id)}`}
+                      className="btn btn-sm btn-primary"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <Play size={12} />
+                      <span>{t('localModels.runAction')}</span>
+                    </Link>
+                  )
+                ) : null,
+                primaryPack ? (
+                  <PackActionButton
+                    key="pack-primary"
+                    label={packable.length > 1 ? engineName(primaryPack.id) : null}
+                    building={builds.some(
+                      (b) => b.modelId === model.id && b.engine === primaryPack.id && b.status === 'building'
+                    )}
+                    primary
+                    onStart={() => void startPack(model, primaryPack.id)}
+                  />
+                ) : null,
+                <button
+                  key="toggle"
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flexShrink: 0 }}
+                  title={
+                    model.enabled === false
+                      ? t('localModels.modelEnableAction')
+                      : t('localModels.modelDisableAction')
+                  }
+                  disabled={toggling === model.id}
+                  onClick={() => void toggleEnabled(model)}
+                >
+                  {toggling === model.id ? <Loader2 size={12} style={SPIN} /> : model.enabled === false ? <Power size={12} /> : <PowerOff size={12} />}
+                  <span>{model.enabled === false ? t('localModels.modelEnable') : t('localModels.modelDisable')}</span>
+                </button>,
+                <button
+                  key="remove"
+                  type="button"
+                  className="btn btn-sm installed-row-remove"
+                  style={{ flexShrink: 0 }}
+                  title={t('localModels.modelRemoveConfirmTitle')}
+                  onClick={() => void removeModel(model)}
+                >
+                  <Trash2 size={12} />
+                  <span>{t('localModels.modelRemove')}</span>
+                </button>,
+                ...trailingPacks.map((engine) => (
+                  <PackActionButton
+                    key={`pack-${engine.id}`}
+                    label={packable.length > 1 ? engineName(engine.id) : null}
+                    building={builds.some(
+                      (b) => b.modelId === model.id && b.engine === engine.id && b.status === 'building'
+                    )}
+                    onStart={() => void startPack(model, engine.id)}
+                  />
+                )),
+              ].filter(Boolean) as React.ReactNode[];
+              return (
+              <div key={model.id} className="sub-card installed-row">
+                <div className="installed-row-main">
+                  {renameId === model.id ? (
+                    /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels,
+                       an empty value clears the name. */
+                    <div
+                      style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void saveRename(model);
+                        if (e.key === 'Escape') setRenameId(null);
+                      }}
+                    >
+                      <input
+                        className="input"
+                        autoFocus
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        placeholder={t('localModels.modelNamePlaceholder')}
+                        spellCheck={false}
+                        style={{ flex: '1 1 180px', minWidth: 0, height: 28, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+                      />
+                      <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => void saveRename(model)}>
+                        {renaming ? <Loader2 size={12} style={SPIN} /> : <span>{t('localModels.modelNameSave')}</span>}
+                      </button>
+                      <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => setRenameId(null)}>
+                        <span>{t('common.cancel')}</span>
+                      </button>
+                    </div>
+                  ) : (
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                    {/* The primary id (ADR-0044 §7): a NAMED model leads with
+                        its operator name — the name IS the gateway id
+                        (`local/<name>`, hover shows it), so it owns the title
+                        spot and the file drops to the tertiary line below. An
+                        unnamed model keeps the filename as its title.
+                        Never ellipsized: GGUF names carry their identity in the
+                        tail (quant, shard, size), so the full token wraps
+                        instead of hiding the part that tells two files apart. */}
+                    <span
+                      style={{ fontSize: 'var(--text-sm)', fontWeight: 600, fontFamily: 'var(--font-mono)', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}
+                      title={model.name ? localModelGatewayId(model) : model.filePath}
+                    >
+                      {model.name ?? model.filename}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ flexShrink: 0, minHeight: 0, padding: '1px 6px' }}
+                      title={t('localModels.modelNameAction')}
+                      onClick={() => {
+                        setRenameId(model.id);
+                        setRenameDraft(model.name ?? '');
+                      }}
+                    >
+                      <Pencil size={11} />
+                    </button>
+                  </div>
+                  )}
+                  {/* A NAMED model's file is its own tertiary line (ADR-0044
+                      §7): the name took the title spot, and folding the file
+                      into the source/size/date line would make it run long.
+                      Wraps rather than truncates — the quant suffix lives at
+                      the end of the filename. Hover still shows the full path. */}
+                  {model.name && (
+                    <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }} title={model.filePath}>
+                      {model.filename}
+                    </div>
+                  )}
+                  {/* Capability chips, inline in the info block (quant / which
+                      engines can serve it / MoE). They used to sit in their own
+                      status column, but the only true STATE it carried — the
+                      "disabled" badge — duplicated the action button, so the
+                      column went away and the capability facts moved here. */}
+                  {hasBadges && (
+                    <div className="installed-row-chips">
+                      {model.quant && <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{model.quant}</span>}
+                      {/* Runnable-engine badges: which engines can serve this
+                          file, straight from the verdict block of the header scan. */}
+                      {model.meta?.runnable.map((engine) => (
+                        <span key={engine} className="badge badge-success" style={{ fontSize: 'var(--text-2xs)' }}>
+                          {engineName(engine)}
+                        </span>
+                      ))}
+                      {model.meta?.moe && (
+                        <span
+                          className="badge"
+                          style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-violet)', borderColor: 'var(--accent-violet)' }}
+                          title={t('localModels.moeHint')}
+                        >
+                          MoE{model.meta.experts ? ` · ${model.meta.expertsUsed ?? '?'}⁄${model.meta.experts}` : ''}
+                        </span>
+                      )}
+                      {gapEngines.map((engine) => {
+                        const verdict = model.meta?.engines?.[engine.id];
+                        return (
+                          <span
+                            key={engine.id}
+                            className="badge"
+                            style={{ fontSize: 'var(--text-2xs)' }}
+                            title={verdict?.reason || t('localModels.strataProfileMissing')}
+                          >
+                            {engine.name}{verdict?.buildable ? '' : ' ?'}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDrafts')}</span>
+                    {model.draftMatch ? (
+                      draftChipLabels(model, t).length > 0 ? (
+                        draftChipLabels(model, t).map((label) => (
+                          <span key={label} className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{label}</span>
+                        ))
+                      ) : (
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsEmpty')}</span>
+                      )
+                    ) : (
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsNone')}</span>
+                    )}
+                  </div>
+                  {gapEngines.map((engine) => {
+                    const verdict = model.meta?.engines?.[engine.id];
+                    if (!verdict?.reason || verdict.buildable) return null;
+                    return (
+                      <div key={engine.id} style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', overflowWrap: 'anywhere' }}>
+                        {engine.name}: {verdict.reason}
+                      </div>
+                    );
+                  })}
+                </div>
+                {/* Provenance facts — size / origin / date — in their OWN
+                    column instead of a fourth line under the title. Stacked so
+                    the column's height matches the facts block beside it, and
+                    every row scans the same way: what it is, how big/fresh,
+                    what can be done with it. A downloaded row keeps its repo id
+                    on the origin label's hover. */}
+                <div className="installed-row-facts" title={model.repo === IMPORT_REPO ? undefined : model.repo}>
+                  <span className="installed-row-size">{fmtSize(model.size)}</span>
+                  <span>{model.repo === IMPORT_REPO ? t('localModels.importedRepo') : t('localModels.downloadedRepo')}</span>
+                  <span>{formatTimestamp(model.downloadedAt)}</span>
+                </div>
+                {/* Action tray — its OWN column (grid area `actions`), rendered
+                    as explicit LINES: at most THREE buttons per line on a WIDE
+                    layout, all of them on one line once the row stacks (narrow).
+
+                    The tray is sized by its CONTENT and right-aligned to the
+                    row's edge: a fixed width left a wide empty band inside the
+                    column (Chinese labels are ~70px, German ~110px) and padded
+                    every button to the width of its longest alternative wording.
+                    Buttons therefore keep their natural width, and a label that
+                    grows (Building pack…) grows the tray leftwards. Splitting at
+                    three also keeps the tray's width IDENTICAL across rows,
+                    because line one is always the fixed trio below — so the
+                    provenance column never shifts. The first line is right-aligned
+                    to the row's edge; a wrapped line is CENTERED under it, so it
+                    reads as an extension of the line above rather than a separate
+                    column. Chunking in JS (not `flex-wrap`) is what enforces the
+                    cap: a width-based wrap fits four short CJK labels where it
+                    only holds three long German ones. Order is primary (Run, or
+                    the Pack build when the model cannot run yet) · Enable/Disable
+                    · Remove, with any FURTHER Pack build appended last so it lands
+                    on the wrapped line. */}
+                <div className="installed-row-actions">
+                  {chunk(rowActions, actionsPerLine).map((line, lineIndex) => (
+                    <div
+                      key={lineIndex}
+                      className={
+                        lineIndex === 0
+                          ? 'installed-row-action-line'
+                          : 'installed-row-action-line installed-row-action-line-wrapped'
+                      }
+                    >
+                      {line}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              );
+            })}
+          </div>
+        )}
+        </div>
+      </div>
+      <FilePickerModal
+        open={pickerOpen}
+        mode="gguf"
+        initialPath={importPath}
+        onPick={(p) => {
+          setImportPath(p);
+          setPickerOpen(false);
+        }}
+        onClose={() => setPickerOpen(false)}
+      />
+    </div>
+  );
+};

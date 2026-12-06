@@ -29,6 +29,19 @@ export class GrokClientAdapter implements ClientAdapter {
   name = 'grok' as const;
   hookKind = 'config' as const;
   displayName = 'Grok Build CLI';
+  /** `grok --version` prints `grok 1.0.77 (50ca579fa996)` — the first token is
+   *  the release, the hash in parentheses is a build id. */
+  versionCmd = ['grok', '--version'];
+  /**
+   * xAI publishes the released CLI version as the first line of
+   * `https://x.ai/cli/stable` — the exact probe its own `install.sh` reads.
+   * The human download page is `https://x.ai/cli` (no `/stable`).
+   */
+  updateSource = {
+    kind: 'endpoint',
+    url: 'https://x.ai/cli/stable',
+    page: 'https://x.ai/cli',
+  } as const;
 
   /** Provider table id this adapter owns inside `[model_providers]`. */
   private static readonly PROVIDER_ID = 'ocr';
