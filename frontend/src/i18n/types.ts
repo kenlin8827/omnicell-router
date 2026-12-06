@@ -1877,6 +1877,11 @@ hiddenBadge: string;
       /** Org/team credit package (Qoder Teams: `orgResourcePackage`) — the
        *  second pool behind the account's own quota. */
       orgPool: string;
+      /** WorkBuddy CreditGroup kinds (summary face). */
+      planBase: string;
+      planBonus: string;
+      addonCredits: string;
+      benefitCredits: string;
       balance: string;
       sessionHours: string;
       session5h: string;

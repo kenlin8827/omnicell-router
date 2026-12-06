@@ -18,6 +18,10 @@ const WINDOW_CLASS_RANK: Record<string, number> = {
   modelWeekly: 1,
   monthly: 2,
   credits: 4,
+  planBase: 4,
+  planBonus: 4,
+  addonCredits: 4,
+  benefitCredits: 4,
   balance: 4,
 };
 
