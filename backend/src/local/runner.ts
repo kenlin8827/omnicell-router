@@ -66,7 +66,7 @@ import {
 import type { EngineLeg } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
-import { profileFor, profilesOf, readInstalledModels, type InstalledModel } from './model-store.js';
+import { profileFor, profilesOf, readInstalledModels, setLaunchDefaults, type InstalledModel } from './model-store.js';
 import { detectDependencies } from './detect.js';
 
 export { llamaServerArgs } from './llamacpp.js';
@@ -710,6 +710,14 @@ export async function startLocalRun(opts: {
   engine: string;
   target?: string;
   options?: Partial<LocalRunOptions>;
+  /**
+   * When true (the default), a successful spawn writes the submitted form
+   * onto `InstalledModel.launchDefaults[engine]` so the next visit seeds the
+   * run page. Tune candidates pass false so a mid-search pair does not become
+   * the remembered launch; the winner relaunch leaves the default on, seeding
+   * from the prior blob so only the measured ctx/headroom change.
+   */
+  rememberDefaults?: boolean;
 }): Promise<StartRunResult> {
   const model: InstalledModel | undefined = readInstalledModels()[opts.modelId];
   if (!model) return { ok: false, code: 'model-missing', error: `model '${opts.modelId}' is not in the registry` };
@@ -837,6 +845,11 @@ export async function startLocalRun(opts: {
     releaseRun(run);
     return { ok: false, code: 'spawn-failed', error: spawned.error };
   }
+  // Remember the SUBMITTED form (auto ctx stays 0), not the resolved ctx/ngl —
+  // the next Start should re-plan when the operator left the chips on auto.
+  if (opts.rememberDefaults !== false) {
+    setLaunchDefaults(opts.modelId, engine.id, options);
+  }
   return { ok: true, run };
 }
 
@@ -858,6 +871,8 @@ export async function launchLegs(run: LocalRun, modelPath: string, model: Instal
       ...(vramMb != null ? { vramMb } : {}),
       // The operator's name, when set — the engine answers as it (ADR-0044 §7).
       ...(model?.name?.trim() ? { servedName: model.name.trim() } : {}),
+      // llama.cpp auto draft reads this; Strata ignores it (its front-end picks).
+      ...(model?.draftMatch ? { draftMatch: model.draftMatch } : {}),
       port: run.port,
       host: run.host,
       ctx: run.ctx,

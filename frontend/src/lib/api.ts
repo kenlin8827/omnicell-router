@@ -2652,7 +2652,7 @@ export interface HarnessHostView {
    *  `universal` is unranked here and pinned first by id. */
   rank: number;
   /** Present on this machine (executable on PATH, config dir, or an existing skills root). The
-   *  console rail hides undetected hosts — but never one whose rows are already landed. */
+   *  console rail sorts detected hosts ahead of undetected ones. */
   detected: boolean;
   hasSkills: boolean;
   /** Plugin-capable host: a verified package-manager landing exists for it. */
@@ -3476,12 +3476,31 @@ export interface LocalInstalledModel {
   draftMatch?: { at: number; choices: Record<string, string[]>; files: Record<string, string> };
   /** Operator launch profiles, keyed by engine id (ADR-0045). */
   profiles?: Record<string, unknown>;
+  /**
+   * Host-side last-successful-launch form, keyed by engine id. Distinct from
+   * `profiles` (engine-owned shape): the run page seeds ctx / resource mode /
+   * ngl / … from this when there is no active run.
+   */
+  launchDefaults?: Record<string, LocalLaunchDefaults>;
   /** Strata's profile, when the operator supplied one (legacy spelling). */
   strata?: LocalStrataProfile;
   /** Operator enable/disable switch: `false` retires the gateway id but keeps
    *  the file and the registry row. Absent means enabled (rows written before
    *  the flag existed). */
   enabled?: boolean;
+}
+
+/** Form slice remembered across visits (mirrors backend `LaunchDefaults`). */
+export interface LocalLaunchDefaults {
+  ctx: number;
+  ngl: number;
+  flashAttn: boolean;
+  kvCacheQ8: boolean;
+  reasoning: boolean;
+  autoRestart: boolean;
+  headroom: boolean;
+  threads: number;
+  extraArgs: string[];
 }
 
 export interface LocalModelsListResponse {
@@ -3519,6 +3538,17 @@ export interface LocalImportResponse {
   imported: LocalInstalledModel[];
   skipped: number;
   errors: string[];
+}
+
+/** Import dialog source: Path escape hatch, or a known on-disk library. */
+export type LocalImportSource = 'path' | 'huggingface' | 'lmstudio' | 'ollama';
+
+/** Soft probe of HF cache / LM Studio / Ollama libraries (discovery only). */
+export interface LocalLibrarySource {
+  id: 'huggingface' | 'lmstudio' | 'ollama';
+  root?: string;
+  present: boolean;
+  modelCount: number;
 }
 
 /** Where an effective settings value came from (console setting → env → default). */
@@ -3592,11 +3622,26 @@ export interface FsEntry {
   type: 'dir' | 'file';
 }
 
+/**
+ * One quick-jump place in the file picker's sidebar. Opaque product ids —
+ * the console only needs `path` + `labelKey`; adding a place is a backend
+ * append, never a frontend enum change.
+ */
+export interface FsPlace {
+  id: string;
+  path: string;
+  labelKey: string;
+}
+
 export interface FsListingResponse {
   status: 'ok';
   /** Resolved absolute path of the listed directory ('' = the drive list). */
   path: string;
   parent: string | null;
+  /** Gateway-machine home directory — the picker's Home jump. */
+  home: string;
+  /** Flexible quick-jump directory list (sidebar "Places"). */
+  places: FsPlace[];
   entries: FsEntry[];
 }
 
@@ -6829,11 +6874,19 @@ export const api = {
     return body as { status: string; ok?: boolean; ms?: number; error?: string };
   },
 
-  /** Server-side directory listing for the folder picker (empty path = drives/home). */
-  async listFsDirectory(path = '', includeFiles = false): Promise<FsListingResponse> {
+  /** Server-side directory listing for the folder picker (empty path = drives/home).
+   *  `ext` filters files (no dots); omit it with `files: true` to list every file. */
+  async listFsDirectory(
+    path = '',
+    opts: { files?: boolean; ext?: string[] } | boolean = false,
+  ): Promise<FsListingResponse> {
+    const normalized = typeof opts === 'boolean' ? { files: opts } : opts;
     const qs = new URLSearchParams();
     if (path) qs.set('path', path);
-    if (includeFiles) qs.set('files', '1');
+    if (normalized.files) qs.set('files', '1');
+    if (normalized.ext && normalized.ext.length > 0) {
+      qs.set('ext', normalized.ext.map((e) => e.replace(/^\./, '').toLowerCase()).join(','));
+    }
     const res = await fetch(`/api/admin/local-models/fs?${qs.toString()}`);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
@@ -6848,12 +6901,23 @@ export const api = {
     return body as { status: 'ok'; models: LocalInstalledModel[] };
   },
 
-  /** Import on-disk .gguf files (one file or a folder) into the registry. */
-  async importLocalModels(path: string): Promise<LocalImportResponse> {
+  /** Soft probe of known on-disk libraries (LM Studio / Ollama). */
+  async listLocalLibraries(): Promise<{ status: 'ok'; libraries: LocalLibrarySource[] }> {
+    const res = await fetch('/api/admin/local-models/libraries');
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as { status: 'ok'; libraries: LocalLibrarySource[] };
+  },
+
+  /** Import on-disk .gguf files (Path / LM Studio / Ollama) into the registry. */
+  async importLocalModels(
+    path: string,
+    source: LocalImportSource = 'path',
+  ): Promise<LocalImportResponse> {
     const res = await fetch('/api/admin/local-models/models/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path }),
+      body: JSON.stringify(source === 'path' ? { source, path } : { source }),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);

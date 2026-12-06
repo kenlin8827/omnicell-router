@@ -231,8 +231,8 @@ export const LocalModelsPage: React.FC = () => {
   const [setupResolved, setSetupResolved] = useState<Record<string, Record<string, string>>>({});
   const [setupDrafts, setSetupDrafts] = useState<Record<string, Record<string, string>>>({});
   const [setupSaving, setSetupSaving] = useState<Record<string, boolean>>({});
-  /** The setup field the directory picker is open for, if any. */
-  const [setupPicker, setSetupPicker] = useState<{ engineId: string; fieldKey: string } | null>(null);
+  /** The setup field the path picker is open for, if any. */
+  const [setupPicker, setSetupPicker] = useState<{ engineId: string; fieldKey: string; mode: 'dir' | 'file' } | null>(null);
 
   // The market's leg (ADR-0022 / ADR-0043) — engine release lookups and asset
   // downloads dial through the same transport, so the switch lives here too.
@@ -923,12 +923,16 @@ export const LocalModelsPage: React.FC = () => {
                         }))
                       }
                     />
-                    {field.picker === 'directory' && (
+                    {(field.picker === 'directory' || field.picker === 'file') && (
                       <button
                         className="btn btn-sm"
                         style={{ flexShrink: 0, justifyContent: 'center' }}
                         title={t('localModels.engineSetupBrowse')}
-                        onClick={() => setSetupPicker({ engineId: engine.id, fieldKey: field.key })}
+                        onClick={() => setSetupPicker({
+                          engineId: engine.id,
+                          fieldKey: field.key,
+                          mode: field.picker === 'file' ? 'file' : 'dir',
+                        })}
                       >
                         <FolderOpen size={13} />
                       </button>
@@ -1065,12 +1069,12 @@ export const LocalModelsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Engine setup directory picker: the same server-side browser the
+      {/* Engine setup path picker: the same server-side browser the
           storage-dir setting uses — it walks the GATEWAY machine's filesystem,
           which is the machine the path must exist on. */}
       <FilePickerModal
         open={setupPicker !== null}
-        mode="dir"
+        mode={setupPicker?.mode ?? 'dir'}
         initialPath={setupPicker ? setupValue(setupPicker.engineId, setupPicker.fieldKey) : ''}
         onPick={(picked) => {
           if (setupPicker) {

@@ -218,24 +218,23 @@ resolve time rather than guessed.
   recorded host and every other host is an alias. Install, inventory and the console all use that rule.
 - **Ownership and readership are two answers, and the console asks both.** `skillOwner()` answers "who
   owns this copy" (install target, claims, removal); `skillReaders()` answers "who can LOAD it"
-  (`CopyView.readers`, owner first). The skills page's harness rail renders TWO containers with ONE
-  shared order — the SAME popularity rank that orders the Clients page's adapter roster
-  (`utils/popularity.ts`), a pure function of the host catalog, so no interaction can reshuffle
-  either block: `universal` pinned first, then every runtime by that rank (host-catalog order
-  breaking ties; the rank is a curated, dated table of gradually.ai + JetBrains/npm/GitHub signals,
-  never a live fetch). The primary container shows `universal` plus the one-click hosts whose
-  presence markers fire (`hostDetected`); the second container holds every other runtime — even a
-  detected one the one-click integration does not cover — and only MOUNTS on one "load more" click,
-  APPENDED after the primary block, never interleaved. Writes stay owner-only
+  (`CopyView.readers`, owner first). The skills page's harness rail lists EVERY axis host in ONE
+  order — a pure function of the host catalog, so no interaction can reshuffle it: `universal`
+  pinned first, then detected hosts ahead of undetected ones, then the SAME popularity rank that
+  orders the Clients page's adapter roster (`utils/popularity.ts`; host-catalog order breaking
+  ties; the rank is a curated, dated table of gradually.ai + JetBrains/npm/GitHub signals, never
+  a live fetch). A long catalog earns a filter; nothing is held behind a "load more" click —
+  reachable install targets stay one glance away. Writes stay owner-only
   (`KIND_META.skill.installAxis = 'skills-owner'`): the rail is a lens, never a fan-out permission.
-- **Presence is measured, and undetected hosts leave the rail.** Each adapter declares `presence`
-  markers — an executable name probed on PATH and/or its config directory — and `hostDetected()`
-  answers from those markers plus the existence of any of the host's global skills roots (a runtime
-  that left its skills tree behind stays visible, or its copies would become unmanageable). Whether
-  the console rail shows a host is the rail bullet above: one-click membership plus presence.
-  `universal` is always detected, so a machine with no runtime installed still has a landing spot.
-  The catalog itself stays static — presence is a per-machine measurement on the hosts endpoint,
-  never a membership change in `HOSTS`.
+- **Presence is measured, and ranks + dims the rail — it does not gate membership.** Each adapter
+  declares `presence` markers — an executable name probed on PATH and/or its config directory —
+  and `hostDetected()` answers from those markers plus the existence of any of the host's global
+  skills roots (a runtime that left its skills tree behind still sorts as detected, or its copies
+  would become hard to find). The console rail shows every axis host; detection moves a host above
+  the undetected ones and leaves undetected rows at half opacity (the active row keeps full weight).
+  Install dialogs still refuse undetected targets. `universal` is always detected, so a machine with
+  no runtime installed still has a landing spot. The catalog itself stays static — presence is a
+  per-machine measurement on the hosts endpoint, never a membership change in `HOSTS`.
 - **Roots are measured through this process.** `adapter.skillRoots(ctx, scope)` answers candidate roots
   with `origin: 'default' | 'env-override'` and a precedence index; `OPENCODE_CONFIG_DIR` relocates
   opencode's root and `PI_CONFIG_DIR` relocates omp's (`DSH_HOME` relocates dsh's user skills

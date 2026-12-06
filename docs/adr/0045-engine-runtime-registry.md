@@ -537,10 +537,16 @@ run page seeds its switch from — and the model is left running with it. That
 save is only real for an engine whose profile DECLARES those keys (Strata):
 `setEngineProfile` runs the engine's own `normalize`, so a gateway-placement
 engine (llama.cpp, whose ctx and resource mode come from the launch form) drops
-them. The job therefore reports `persisted: false` and the console says the
-reading applies to the launch it started, instead of claiming a save the next
-load would contradict. The tuner never edits an engine's own env tuning, never
-downloads, and never writes a run config the vendor wrote.
+them. The job therefore reports `persisted: false` and the console says so, instead of
+claiming a save the next load would contradict. Separately, every successful
+operator Start (and the tune's winner relaunch — never a mid-search candidate)
+writes the submitted form onto `InstalledModel.launchDefaults[engineId]`: a
+host-owned store, not an engine profile, so a gateway-placement engine that
+keeps no ctx there still reopens the form where the last launch left it. The
+run page seeds from an active run first, then from those defaults, then from
+an engine profile's `resourceMode` when nothing else is set. The tuner never
+edits an engine's own env tuning, never downloads, and never writes a run
+config the vendor wrote.
 
 ## Amendment — 2026-11-28: the engine's own catalog is the download list
 
@@ -819,3 +825,20 @@ Auto-prepare is scoped to CATALOG downloads. A Hub-search download is an
 arbitrary GGUF whose pack the vendor never validated, and starting a multi-hour
 pack for one unasked is a different decision from finishing an official install;
 that path keeps the manual Pack button.
+
+## Amendment — 2026-12-06: llama.cpp auto matches Strata; the picker offers less
+
+llama.cpp's empty `specType` is no longer "off". It is AUTO, the same shape as
+Strata's absent `drafting`: `resolveLlamaDraft` / `pickLlamaAutoDraft` pick a
+trained paired GGUF (DFlash2 → EAGLE-3 → DFlash → DSpark → LiliCorr → small
+model) then MTP, and never n-gram. Explicit `off` disables drafting. The run
+page's placeholder is therefore `runSpecAuto` for both engines, and Detect no
+longer writes a choice into the profile on first scan — the match list is enough
+for auto to resolve at launch (`draftMatch` rides `EngineRunFacts`).
+
+The console filters the select to what `draftMatch.choices` says is on this
+machine (n-gram variants collapse to one `ngram-simple` row; a currently
+selected value always survives so a hand-typed path outside the models root is
+not erased). The paired draft path shows as a one-line status; the path input
+stays behind "Edit path". Estimated speed carries a note that draft
+acceleration is not in that number — Measure is.

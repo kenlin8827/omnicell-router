@@ -224,6 +224,34 @@ function skipArray(reader: HeaderReader): boolean {
 }
 
 /**
+ * True when the file opens with the GGUF magic. Used by library importers that
+ * resolve content-addressed blobs (Ollama) where the path has no `.gguf`
+ * suffix — a four-byte read, never a full header parse.
+ */
+export function fileLooksLikeGguf(filePath: string): boolean {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    const buf = Buffer.alloc(4);
+    const n = fs.readSync(fd, buf, 0, 4, 0);
+    if (n < 4) return false;
+    return buf.readUInt32LE(0) === GGUF_MAGIC;
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore close failures after a probe.
+    }
+  }
+}
+
+/**
  * Parse the metadata section of one GGUF file. Never throws: a truncated or
  * foreign file returns `{ ok: false, reason }`. The returned meta is the
  * parsed prefix view — absent fields mean the header did not declare them.

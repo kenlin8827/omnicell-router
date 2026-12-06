@@ -1877,6 +1877,11 @@ hiddenBadge: string;
       /** Org/team credit package (Qoder Teams: `orgResourcePackage`) — the
        *  second pool behind the account's own quota. */
       orgPool: string;
+      /** WorkBuddy CreditGroup kinds (summary face). */
+      planBase: string;
+      planBonus: string;
+      addonCredits: string;
+      benefitCredits: string;
       balance: string;
       sessionHours: string;
       session5h: string;
@@ -2302,12 +2307,9 @@ hiddenBadge: string;
     removeDirtyDesc: string;
     removeDone: string;
     removeFailed: string;
-    pluginOnly: string;
     railTitle: string;
     skillsNoHarness: string;
-    skillsOnly: string;
     mcpNoHarness: string;
-    mcpOnly: string;
     mcpAdd: string;
     mcpAddTitle: string;
     mcpAddSubtitle: string;
@@ -2425,11 +2427,10 @@ hiddenBadge: string;
     originLocalFile: string;
     railCount: string;
     railAria: string;
+    railUndetected: string;
     sourceCountAria: string;
     railFilter: string;
     railNoMatch: string;
-    railMore: string;
-    railLess: string;
     noBrowsableSource: string;
     installGateTitle: string;
     installGateDesc: string;
@@ -4436,6 +4437,17 @@ hiddenBadge: string;
     partialBytes: string;
     /** Import on-disk .gguf files (register in place, never copied). */
     importAction: string;
+    /** Import source switch: Path / LM Studio / Ollama. */
+    importSourcePath: string;
+    importSourceHuggingFace: string;
+    importSourceLmStudio: string;
+    importSourceOllama: string;
+    /** Library probe status: {n} models at {path}. */
+    importLibraryReady: string;
+    /** Library probe: product not installed ({name}). */
+    importLibraryMissing: string;
+    /** Library folder exists but no importable GGUF. */
+    importLibraryEmpty: string;
     importPlaceholder: string;
     importDone: string;
     importDuplicate: string;
@@ -4513,14 +4525,22 @@ hiddenBadge: string;
     /** Folder picker (server-side browse). */
     browse: string;
     pickerTitleDir: string;
+    pickerTitleFile: string;
     pickerTitleImport: string;
-    pickerUp: string;
+    pickerHome: string;
     pickerDrives: string;
+    pickerFavorites: string;
+    /** Sidebar section for the flexible quick-jump directory list. */
+    pickerPlaces: string;
+    pickerRecents: string;
     pickerEmpty: string;
+    pickerLoading: string;
     pickerChooseDir: string;
     pickerChooseFile: string;
     /** Editable path-bar placeholder (paste a path + Enter jumps there). */
     pickerPathHint: string;
+    /** Places row for OCR's GGUF storage directory. */
+    pickerModelsDir: string;
     /** Run console — model pick, layered plan, launch options. */
     runAction: string;
     runManage: string;
@@ -4562,6 +4582,10 @@ hiddenBadge: string;
     runSpecOff: string;
     /** Re-pair this model with the drafters currently on disk. */
     runSpecDetect: string;
+    /** Button label once a pairing already exists (rescan, not first detect). */
+    runSpecRescan: string;
+    /** Badge when Auto has resolved a concrete drafter: `{name}`. */
+    runSpecAutoUsing: string;
     runSpecHint: string;
     /** llama.cpp's draft list (`--spec-type`), not Strata's four modes. */
     runSpecLlamaHint: string;
@@ -4574,6 +4598,10 @@ hiddenBadge: string;
     /** Path of the GGUF a llama.cpp `draft-*` type reads. */
     runDraftModel: string;
     runDraftModelHint: string;
+    /** One-line paired-file status: `{name}` is the draft GGUF basename. */
+    runDraftPaired: string;
+    /** Reveal the hand-edit path field under the paired status. */
+    runDraftEditPath: string;
     /** Vision-leg switch (engines whose `accepts.vision` is true). */
     runVision: string;
     runVisionLabel: string;
@@ -4605,6 +4633,8 @@ hiddenBadge: string;
     runKvQ8Hint: string;
     runAutoRestart: string;
     runEstSpeed: string;
+    /** Under the estimate: draft acceleration is not in this number. */
+    runEstSpeedNote: string;
     /** One fixed-prompt speed reading of the running model. */
     runBenchmark: string;
     runBenchmarkDone: string;

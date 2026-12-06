@@ -134,6 +134,10 @@ export interface EngineRunFacts {
   /** Detected total VRAM (MiB) — the machine fact an engine-owned resource
    *  rule (Strata's reserve floor) reads. Absent = no reading. */
   vramMb?: number;
+  /** Drafters currently paired with this model (ADR-0045). llama.cpp reads
+   *  it when the profile's draft choice is auto (absent). Absent = no pairing
+   *  yet, so auto drafts nothing. */
+  draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> };
 }
 
 /** Port allocation for auxiliary legs (never a fixed port — ADR-0043 §5). */

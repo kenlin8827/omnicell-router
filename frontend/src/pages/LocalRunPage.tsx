@@ -20,7 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams, useOutletContext } from 'react-router-dom';
 import {
-  BrainCircuit, ChevronDown, ChevronRight, Copy, Cpu, FolderCog, Gauge, Hammer, HardDrive,
+  BrainCircuit, ChevronDown, ChevronRight, Copy, Cpu, FolderCog, FolderOpen, Gauge, Hammer, HardDrive,
   MemoryStick, Microchip,
   Image as ImageIcon, Loader2, Play, ScrollText, Square, Zap,
 } from 'lucide-react';
@@ -39,10 +39,11 @@ import {
 } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { fmtGiB, fmtLatency, formatSpeed } from '../lib/format';
-import { engineProfileOf, hasEngineProfile } from '../lib/local-profile';
+import { engineProfileOf, hasEngineProfile, launchDefaultsOf } from '../lib/local-profile';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
 import { localBuildErrorMessage, localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-error';
 import { LOCAL_CTX_LADDER } from '../lib/defaults';
+import { draftFileLabel, offeredDraftValues, pickLlamaAutoDraft } from '../lib/local-draft';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
@@ -50,6 +51,7 @@ import { Dialog } from '../components/Dialog';
 import { LocalRunLogPane } from '../components/LocalRunLogPane';
 import { SegGroup } from '../components/SegGroup';
 import { EngineProfileFields } from '../components/EngineProfileFields';
+import { FilePickerModal } from '../components/FilePickerModal';
 import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -195,6 +197,10 @@ export const LocalRunPage: React.FC = () => {
   const [threads, setThreads] = useState(0);
   const [extraArgs, setExtraArgs] = useState('');
   const [detectingDrafts, setDetectingDrafts] = useState(false);
+  /** Hand-edit the paired draft GGUF path (hidden until asked). */
+  const [editDraftPath, setEditDraftPath] = useState(false);
+  /** Server-side path picker for draft GGUF / mmproj overrides. */
+  const [pathPicker, setPathPicker] = useState<null | { field: 'draftModel' | 'mmproj'; path: string }>(null);
   /** The last measured speed (the engine's reading, not the estimate). */
   const [benchmarking, setBenchmarking] = useState(false);
   const [benchSpeed, setBenchSpeed] = useState<number | null>(null);
@@ -478,6 +484,29 @@ export const LocalRunPage: React.FC = () => {
     setExtraArgs(o.extraArgs?.length ? o.extraArgs.join(' ') : '');
   };
 
+  /** Seed the form from host-side launchDefaults (last successful Start / tune). */
+  const fillFromDefaults = (defaults: {
+    ctx: number;
+    ngl: number;
+    flashAttn: boolean;
+    kvCacheQ8: boolean;
+    reasoning: boolean;
+    autoRestart: boolean;
+    headroom: boolean;
+    threads: number;
+    extraArgs: string[];
+  }) => {
+    setCtxPick(defaults.ctx ?? 0);
+    setNglPick(defaults.ngl ?? -1);
+    setThinking(defaults.reasoning ?? false);
+    setFlashAttn(defaults.flashAttn ?? true);
+    setKvQ8(defaults.kvCacheQ8 ?? true);
+    setAutoRestart(defaults.autoRestart ?? true);
+    setHeadroom(defaults.headroom ?? true);
+    setThreads(defaults.threads ?? 0);
+    setExtraArgs(defaults.extraArgs?.length ? defaults.extraArgs.join(' ') : '');
+  };
+
   const runForModel = (id: string): LocalRun | undefined =>
     runs.find((r) => r.modelId === id && (r.status === 'starting' || r.status === 'ready' || r.status === 'stopping'))
     ?? runs.find((r) => r.modelId === id);
@@ -492,7 +521,16 @@ export const LocalRunPage: React.FC = () => {
       if (best) setEnginePick(`${best.engine}:${best.target}`);
     }
     const run = runForModel(id);
-    if (run) fillFromRun(run, { engine: false });
+    if (run) {
+      fillFromRun(run, { engine: false });
+      return;
+    }
+    // No live run: prefer the remembered form for the engine we just picked.
+    if (model && engines) {
+      const best = bestEngineChoice(engineChoicesFor(engines, model));
+      const remembered = best ? launchDefaultsOf(model, best.engine) : null;
+      if (remembered) fillFromDefaults(remembered);
+    }
   };
 
   /** The running-instance row: restore that launch, including its engine. */
@@ -531,6 +569,9 @@ export const LocalRunPage: React.FC = () => {
       } else {
         toast.success(t('localModels.runStarted'));
         setShowLogs(true);
+        // A successful Start writes launchDefaults; keep the list in sync so a
+        // later model re-pick seeds from what we just launched.
+        void api.getLocalModels().then((list) => setModels(list.models)).catch(() => undefined);
       }
       await refreshRuns();
     } catch (err) {
@@ -542,9 +583,11 @@ export const LocalRunPage: React.FC = () => {
 
   /**
    * "Tune this model": the gateway tries a few (context, resource mode) pairs,
-   * measures each with the same fixed prompt, keeps the fastest and saves it on
-   * the model — then leaves that launch running. Each candidate is a full model
-   * load, so the progress line reports which one it is on.
+   * measures each with the same fixed prompt, keeps the fastest (and saves it
+   * when the engine's profile can hold it), leaves that launch running, and
+   * seeds the form with the winner so the next Start reuses it even when the
+   * engine keeps no launch profile. Each candidate is a full model load, so the
+   * progress line reports which one it is on.
    */
   const tuneModel = async () => {
     if (!selectedModel || !choice || tuning) return;
@@ -582,6 +625,12 @@ export const LocalRunPage: React.FC = () => {
       if (!pageAlive.current) return;
       if (!lost && job.state !== 'running') {
         if (job.state === 'done' && job.best) {
+          // Seed the launch form with the winner so the next Start reuses it —
+          // including measured-only engines that keep no launch profile. Do not
+          // wait for refreshRuns: the job carries the numbers the relaunch used.
+          setCtxPick(job.best.ctx);
+          setHeadroom(job.best.headroom);
+          stickToRunEngine.current = true;
           setTuneNote(`${job.best.tokPerSec} tok/s`);
           setTunePersisted(job.persisted !== false);
           toast.success(
@@ -769,21 +818,34 @@ export const LocalRunPage: React.FC = () => {
   /** The picked engine's stored profile — the capability switches read it. */
   const profileOfChoice = selectedModel && choice ? engineProfileOf(selectedModel, choice.engine) : null;
 
-  // A tuned model remembers the resource mode that measured fastest for it, so
-  // the switch opens where the measurement ended instead of at the default.
-  // A run on this engine already recorded the mode it started with; the fill
-  // below owns that case, and this must not snap the switch back on the next
-  // render (the fill also changes `choice.engine`, which re-enters this effect).
+  // When there is no active run on this engine, seed the form from host-side
+  // launchDefaults (last successful Start / tune winner). Fall back to an
+  // engine profile's resourceMode when nothing was remembered yet (Strata).
+  // An active run's fillFromRun owns the form and must not be overridden.
   useEffect(() => {
-    if (drawerRun?.modelId === modelId && choice?.engine === drawerRun.engine) return;
+    if (!choice || !selectedModel) return;
+    if (drawerRun?.modelId === modelId && choice.engine === drawerRun.engine) return;
+    const defaults = launchDefaultsOf(selectedModel, choice.engine);
+    if (defaults) {
+      fillFromDefaults(defaults);
+      return;
+    }
     const mode = profileOfChoice?.resourceMode;
     if (mode === 'work') setHeadroom(true);
     else if (mode === 'performance') setHeadroom(false);
-    // Re-seed when the model/engine changes AND when a saved mode arrives (a
-    // tune writes one, and its models refresh lands after this render) — never
-    // on every save, which would fight the operator's own click.
+    // Re-seed on model/engine change and when defaults/mode arrive after a
+    // models refresh — never on every keystroke of an unrelated form field.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedModel?.id, choice?.engine, profileOfChoice?.resourceMode, modelId, drawerRun?.id, drawerRun?.engine]);
+  }, [
+    selectedModel?.id,
+    choice?.engine,
+    selectedModel?.launchDefaults?.[choice?.engine ?? '']?.ctx,
+    selectedModel?.launchDefaults?.[choice?.engine ?? '']?.headroom,
+    profileOfChoice?.resourceMode,
+    modelId,
+    drawerRun?.id,
+    drawerRun?.engine,
+  ]);
 
   // Opening a model that has a run restores the form from that run (page load
   // included — the list arrives after the first paint). The id is stable
@@ -798,7 +860,22 @@ export const LocalRunPage: React.FC = () => {
   // leave the previous model's figure beside a different launch.
   useEffect(() => {
     setBenchSpeed(null);
+    setEditDraftPath(false);
   }, [selectedModel?.id, choice?.engine]);
+
+  // Import/download already scan; if this model still has no pairing, scan
+  // once so Auto has something to resolve and the picker can filter.
+  const autoDetectFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedModel || selectedModel.draftMatch != null) return;
+    if (autoDetectFor.current === selectedModel.id) return;
+    autoDetectFor.current = selectedModel.id;
+    setDetectingDrafts(true);
+    void api.detectModelDrafts()
+      .then((result) => setModels(result.models))
+      .catch(() => { /* soft: the full list stays until the operator rescans */ })
+      .finally(() => setDetectingDrafts(false));
+  }, [selectedModel?.id, selectedModel?.draftMatch]);
 
   // The tune poll loop lives in a handler, not an effect; this is its unmount
   // gate, so navigating away stops it instead of polling a dead page.
@@ -830,16 +907,41 @@ export const LocalRunPage: React.FC = () => {
     : specField?.key === 'drafting' && profileOfChoice?.mtp === 'off'
       ? 'off'
       : '';
-  const specNeedsModel = specField?.options?.find((option) => option.value === specValue)?.needsModel === true;
+  // Empty = auto. For display of "will use X" and the paired file, resolve
+  // the llama.cpp-shaped select (`specType`) the same way the launch does —
+  // branch on the field key, never on `engine === 'llamacpp'` (ADR-0045).
+  const autoPick = !specValue && specField?.key === 'specType'
+    ? pickLlamaAutoDraft(selectedModel?.draftMatch)
+    : null;
+  const effectiveSpec = specValue || autoPick?.specType || '';
+  const specNeedsModel = Boolean(
+    effectiveSpec
+    && specField?.options?.find((option) => option.value === effectiveSpec)?.needsModel === true,
+  );
+  const offered = choice && specField
+    ? offeredDraftValues(choice.engine, selectedModel?.draftMatch, specValue)
+    : null;
   const specOptions = specField
     ? [
-        { value: '', label: t(specField.placeholderKey ?? 'localModels.runSpecOff') },
-        ...(specField.options ?? []).map((option) => ({
-          value: option.value,
-          label: option.labelKey ? t(option.labelKey) : option.label,
-        })),
+        { value: '', label: t(specField.placeholderKey ?? 'localModels.runSpecAuto') },
+        ...(specField.options ?? [])
+          .filter((option) => offered == null || offered.has(option.value))
+          .map((option) => ({
+            value: option.value,
+            label: option.labelKey ? t(option.labelKey) : option.label,
+          })),
       ]
     : [];
+  const pairedDraftPath = (() => {
+    if (!specNeedsModel) return '';
+    const stored = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
+    if (stored) return stored;
+    if (autoPick?.draftModel) return autoPick.draftModel;
+    if (effectiveSpec && selectedModel?.draftMatch?.files?.[effectiveSpec]) {
+      return selectedModel.draftMatch.files[effectiveSpec];
+    }
+    return '';
+  })();
   const visionOff = profileOfChoice?.mmproj === 'off';
 
   /**
@@ -1334,18 +1436,28 @@ export const LocalRunPage: React.FC = () => {
                 <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runCtxHint')}</span>
               </div>
 
-              {/* Speculative draft. The options are the engine's own profile
-                  select (label `runSpec`): Strata's four modes, llama.cpp's
-                  `--spec-type` list. Empty is that field's placeholder. */}
+              {/* Speculative draft. Empty = Auto (both engines). The picker
+                  only lists what this machine can run once draftMatch exists. */}
               {specField && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <BrainCircuit size={13} />
                     <span>{t('localModels.runSpec')}</span>
+                    {autoPick && !specValue && (
+                      <span className="badge" style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+                        {t('localModels.runSpecAutoUsing', {
+                          name: (specField.options?.find((o) => o.value === autoPick.specType)?.labelKey
+                            ? t(specField.options.find((o) => o.value === autoPick.specType)!.labelKey!)
+                            : specField.options?.find((o) => o.value === autoPick.specType)?.label)
+                            ?? autoPick.specType,
+                        })}
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm"
                       disabled={detectingDrafts}
+                      title={t('localModels.runSpecDetect')}
                       onClick={() => {
                         setDetectingDrafts(true);
                         void api.detectModelDrafts()
@@ -1354,25 +1466,60 @@ export const LocalRunPage: React.FC = () => {
                           .finally(() => setDetectingDrafts(false));
                       }}
                     >
-                      {t('localModels.runSpecDetect')}
+                      {detectingDrafts ? <Loader2 size={12} style={SPIN} /> : null}
+                      <span>{selectedModel?.draftMatch ? t('localModels.runSpecRescan') : t('localModels.runSpecDetect')}</span>
                     </button>
                   </div>
                   <Combobox value={specValue} onChange={onSpecChange} options={specOptions} />
-                  {specNeedsModel && (
-                    <input
-                      className="input"
-                      key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : ''}`}
-                      defaultValue={typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : ''}
-                      placeholder={t('localModels.runDraftModel')}
-                      spellCheck={false}
-                      onBlur={(e) => {
-                        const next = e.target.value.trim();
-                        const prev = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
-                        if (next === prev) return;
-                        void saveCapability({ draftModel: next || null });
-                      }}
-                      style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
-                    />
+                  {specNeedsModel && pairedDraftPath && !editDraftPath && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                        {t('localModels.runDraftPaired', { name: draftFileLabel(pairedDraftPath) })}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ minHeight: 0, padding: '2px 8px', fontSize: 'var(--text-2xs)' }}
+                        onClick={() => setEditDraftPath(true)}
+                      >
+                        {t('localModels.runDraftEditPath')}
+                      </button>
+                    </div>
+                  )}
+                  {specNeedsModel && (editDraftPath || !pairedDraftPath) && (
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input
+                        className="input"
+                        key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${pairedDraftPath}`}
+                        defaultValue={pairedDraftPath}
+                        placeholder={t('localModels.runDraftModel')}
+                        spellCheck={false}
+                        onBlur={(e) => {
+                          const next = e.target.value.trim();
+                          const prev = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
+                          if (next === prev) {
+                            if (pairedDraftPath) setEditDraftPath(false);
+                            return;
+                          }
+                          void saveCapability({ draftModel: next || null }).then(() => {
+                            if (next) setEditDraftPath(false);
+                          });
+                        }}
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ flexShrink: 0, placeContent: 'center' }}
+                        title={t('localModels.browse')}
+                        onClick={() => setPathPicker({
+                          field: 'draftModel',
+                          path: pairedDraftPath || selectedModel?.filePath || '',
+                        })}
+                      >
+                        <FolderOpen size={13} />
+                      </button>
+                    </div>
                   )}
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(specField.hint ?? 'localModels.runSpecHint')}</span>
                 </div>
@@ -1393,20 +1540,36 @@ export const LocalRunPage: React.FC = () => {
                   />
                   {!visionOff && (
                     <>
-                      <input
-                        className="input"
-                        key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}`}
-                        defaultValue={typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}
-                        placeholder={t('localModels.strataMmproj')}
-                        spellCheck={false}
-                        onBlur={(e) => {
-                          const next = e.target.value.trim();
-                          const prev = typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : '';
-                          if (next === prev) return;
-                          void saveCapability({ mmproj: next || null });
-                        }}
-                        style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
-                      />
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          className="input"
+                          key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}`}
+                          defaultValue={typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}
+                          placeholder={t('localModels.strataMmproj')}
+                          spellCheck={false}
+                          onBlur={(e) => {
+                            const next = e.target.value.trim();
+                            const prev = typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : '';
+                            if (next === prev) return;
+                            void saveCapability({ mmproj: next || null });
+                          }}
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, placeContent: 'center' }}
+                          title={t('localModels.browse')}
+                          onClick={() => setPathPicker({
+                            field: 'mmproj',
+                            path: typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off'
+                              ? profileOfChoice.mmproj
+                              : (selectedModel?.filePath ?? ''),
+                          })}
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      </div>
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.strataMmprojHint')}</span>
                     </>
                   )}
@@ -1545,7 +1708,8 @@ export const LocalRunPage: React.FC = () => {
                 <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
               )}
 
-              {/* Estimates + the start button. */}
+              {/* Estimates + the start button. The speed number is bandwidth
+                  only — draft acceleration never changes it (use Measure). */}
               <div style={{ display: 'flex', gap: 10 }}>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runEstSpeed')}</span>
@@ -1556,6 +1720,7 @@ export const LocalRunPage: React.FC = () => {
                         ? t('localModels.estSpeed', { n: declaration.estTokPerSec })
                         : '—'}
                   </span>
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runEstSpeedNote')}</span>
                 </div>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runFirstLoad')}</span>
@@ -1839,6 +2004,23 @@ export const LocalRunPage: React.FC = () => {
           </div>
         </Dialog>
       )}
+      <FilePickerModal
+        open={pathPicker !== null}
+        mode="file"
+        accept={pathPicker?.field === 'draftModel' ? ['gguf'] : undefined}
+        initialPath={pathPicker?.path ?? ''}
+        onPick={(picked) => {
+          if (!pathPicker) return;
+          const field = pathPicker.field;
+          setPathPicker(null);
+          if (field === 'draftModel') {
+            void saveCapability({ draftModel: picked }).then(() => setEditDraftPath(false));
+          } else {
+            void saveCapability({ mmproj: picked });
+          }
+        }}
+        onClose={() => setPathPicker(null)}
+      />
     </div>
   );
 };

@@ -112,16 +112,13 @@ interface KindMeta {
   marketKey: string;
   /** One install writes to ONE runtime (`single`), or one payload fans out to N landings (`multi`). */
   installMode: 'single' | 'multi';
-  /** Copy for an install that can target only one runtime — present exactly when it is `single`. */
-  singleHintKey?: string;
   /** The inventory carries a local discovery scan (`discovered[]`), so "tracked" is not the total. */
   discovery: boolean;
   /** Extra line under an empty list, for a kind with no discovery scan. */
   emptyNoteKey?: string;
-  /** Rail copy — present exactly when the kind has a host axis (the rail exists only then). The
-   *  TITLE is not here: one column header, one word ("Harness"), because it is the same control on all
-   *  three pages. What differs per kind is what the pick MEANS, and that is the hint's job. */
-  rail?: { hintKey: string; emptyKey: string };
+  /** Rail empty-state copy — present exactly when the kind has a host axis. The title is one shared
+   *  word ("Harness"); the selected row already names the scope, so there is no per-pick hint. */
+  rail?: { emptyKey: string };
 }
 
 const KIND_META: Record<Kind, KindMeta> = {
@@ -138,10 +135,7 @@ const KIND_META: Record<Kind, KindMeta> = {
     marketKey: 'harness.marketSkills',
     installMode: 'multi',
     discovery: true,
-    rail: {
-      hintKey: 'harness.skillsOnly',
-      emptyKey: 'harness.skillsNoHarness',
-    },
+    rail: { emptyKey: 'harness.skillsNoHarness' },
   },
   mcp: {
     landing: 'hasMcp',
@@ -159,10 +153,7 @@ const KIND_META: Record<Kind, KindMeta> = {
     // same observation the plugin page does over `plugin[]`: a server the operator added by hand
     // is installed, shows up here, and is removable by dropping that member from its own file.
     discovery: true,
-    rail: {
-      hintKey: 'harness.mcpOnly',
-      emptyKey: 'harness.mcpNoHarness',
-    },
+    rail: { emptyKey: 'harness.mcpNoHarness' },
   },
   plugin: {
     landing: 'hasExt',
@@ -173,7 +164,6 @@ const KIND_META: Record<Kind, KindMeta> = {
     installedKey: 'harness.installedPlugins',
     marketKey: 'harness.marketPlugins',
     installMode: 'single',
-    singleHintKey: 'harness.pluginOnly',
     // Plugins DO get a discovery scan: the runtime's own store is readable (pi's
     // `settings.json` `packages[]`, opencode's `plugin[]`, claude's `installed_plugins.json`
     // `plugins` map). Those rows are observation of an install
@@ -181,10 +171,7 @@ const KIND_META: Record<Kind, KindMeta> = {
     // inverse of the record it read (ADR-0015 §D8.10).
     discovery: true,
     emptyNoteKey: 'harness.extScopeNote',
-    rail: {
-      hintKey: 'harness.pluginOnly',
-      emptyKey: 'harness.extNoHarness',
-    },
+    rail: { emptyKey: 'harness.extNoHarness' },
   },
 };
 
@@ -1024,43 +1011,39 @@ const needsAttention = (row: Row): boolean =>
     ? artifactNeedsAttention(row.artifact)
     : row.copies.some((c) => c.state === 'missing' || c.state === 'foreign'));
 
+/** One host as a rail row — ComboboxOption plus presence, so undetected hosts can dim without
+ *  stretching the shared picker type. */
+type RailHostOption = ComboboxOption & { detected: boolean };
+
 /**
  * The harness rail: the page's first axis, as a vertical picker left of the content column.
- * Kind-agnostic on purpose — which hosts have an axis, what a click does and what the pick MEANS are
- * the caller's decisions (`KIND_META`), so all three kinds share one implementation.
+ * Kind-agnostic on purpose — which hosts have an axis and what a click does are the caller's
+ * decisions (`KIND_META`), so all three kinds share one implementation.
  *
  *    ┌ HARNESS ────────┐   ← `harness.railTitle`, the same word on every page (CSS uppercases it)
- *    │ [filter…      ] │   ← only when the catalog is long enough for the input to earn its row
+ *    │ [filter…      ] │   ← whenever there is more than one host to narrow
  *    │ ▪ opencode   3  │   ← HostIcon + label + landed count (+ health dot when not clean)
- *    │ ▫ show 6 more   │   ← collapsed tail (hosts neither integrated nor landed) behind one click
- *    └ only opencode's ────┘   ← hintKey names the pick, "only {name}'s …" (emptyKey instead when nothing has one)
+ *    │ ▫ cursor     0  │   ← undetected hosts stay listed, but dimmed
+ *
+ * Every axis host is listed; order alone ranks them (universal → detected → popularity). The
+ * selected row is the scope — restating it as a foot caption would only repeat the highlight.
  */
 const HarnessRail: React.FC<{
-  hosts: ComboboxOption[];
+  hosts: RailHostOption[];
   counts: Record<string, { count: number; warn: boolean }>;
   activeId: string;
   onSelect: (id: string) => void;
-  hintKey: string;
   emptyKey: string;
   /** The host catalog + inventory arrive from one slow scan; until they do the rail would read as
    *  "no harness on this machine", which is a claim — show the spinner instead of the empty line. */
   loading: boolean;
-  /** Hosts the page holds back until "load more" is clicked; 0 renders nothing. */
-  hiddenCount: number;
-  /** Whether the hidden tail is currently revealed (the row then offers "collapse" instead). */
-  expanded: boolean;
-  /** Length of the default (clients-integrated) block; when the tail is revealed, a divider
-   *  separates it from the appended hidden hosts. */
-  primaryCount: number;
-  onToggle: () => void;
-}> = ({ hosts, counts, activeId, onSelect, hintKey, emptyKey, loading, hiddenCount, expanded, primaryCount, onToggle }) => {
+}> = ({ hosts, counts, activeId, onSelect, emptyKey, loading }) => {
   const { t } = useI18n();
   const [filter, setFilter] = useState('');
-  /** The bottom hint names the harness it scopes — the display label of the rail's current pick. */
-  const activeLabel = hosts.find((o) => o.value === activeId)?.label;
-  // The input costs a row of width and a row of height, so it only appears once the catalog is longer
-  // than a glance can scan — the same threshold the shared `Combobox` uses for its own filter.
-  const canFilter = hosts.length > 8;
+  // Show as soon as there is more than one host to choose among. The old `> 8` threshold matched
+  // Combobox's own filter gate, but MCP-capable landings are often fewer than that — the control
+  // then never appeared on the page that most needs a quick name lookup.
+  const canFilter = hosts.length > 1;
   const needle = filter.trim().toLowerCase();
   // The ACTIVE host is never filtered away: the rail must always answer "where am I", even while the
   // operator is typing a name that excludes it.
@@ -1068,47 +1051,11 @@ const HarnessRail: React.FC<{
     (option) =>
       option.value === activeId || !needle || `${option.label} ${option.value}`.toLowerCase().includes(needle)
   );
-  // Two containers by construction: the primary block, and the hidden tail in its own group that
-  // only mounts once expanded — the seam between them is structural, not a divider inside a list.
-  const primaryEnd = Math.min(primaryCount, hosts.length);
-  const blocks = [
-    { key: 'primary', options: visible.slice(0, primaryEnd) },
-    ...(expanded && primaryEnd < visible.length
-      ? [{ key: 'hidden', options: visible.slice(primaryEnd) }]
-      : []),
-  ];
-  const renderRow = (option: ComboboxOption) => {
-    const active = option.value === activeId;
-    const cell = counts[option.value] ?? { count: 0, warn: false };
-    return (
-      <button
-        key={option.value}
-        type="button"
-        className="harness-rail-row"
-        // Selected state, not a toggle: the row IS the scope of the page beside it.
-        aria-current={active ? 'true' : undefined}
-        aria-label={t('harness.railAria')
-          .replace('{name}', option.label)
-          .replace('{count}', String(cell.count))}
-        title={t('harness.railCount').replace('{n}', String(cell.count))}
-        // The row hands the pick to `onSelect`; what a pick RESETS is the page's business
-        // (it lives with the URL effect so Back/Forward replays the same chain).
-        onClick={() => onSelect(option.value)}
-      >
-        {option.icon}
-        <span className="harness-rail-label">{option.label}</span>
-        {cell.warn && <span className="harness-rail-dot" aria-hidden />}
-        <span className="harness-rail-count" aria-hidden>
-          {cell.count}
-        </span>
-      </button>
-    );
-  };
   return (
     <nav className="harness-rail" aria-label={t('harness.railTitle')}>
-      {/* Two boxes, two jobs: the nav stretches to the frame's full height (the border has to reach
-          the bottom of the content column), the inner list pins sticky (the picker stays in view
-          while the page scrolls). */}
+      {/* The nav stretches to the frame's full height (the border has to reach the bottom of the
+          content column); the inner list pins sticky so the picker stays in view while the page
+          scrolls. */}
       <div className="harness-rail-inner">
         <div className="harness-rail-title">{t('harness.railTitle')}</div>
         {canFilter && (
@@ -1137,39 +1084,49 @@ const HarnessRail: React.FC<{
         )}
         {hosts.length === 0 ? (
           loading ? (
-            <span className="harness-rail-hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="harness-rail-empty" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <RefreshCw size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} aria-hidden />
               {t('harness.scanning')}
             </span>
           ) : (
-            <span className="harness-rail-hint">{t(emptyKey)}</span>
+            <span className="harness-rail-empty">{t(emptyKey)}</span>
           )
         ) : visible.length === 0 ? (
           // Filtered to nothing: say so, and keep the field usable — an empty rail with no explanation
           // reads as "this machine has no runtimes".
           <span className="harness-rail-empty">{t('harness.railNoMatch')}</span>
         ) : (
-          blocks.map((block) => (
-            <div key={block.key} className={`harness-rail-group harness-rail-group-${block.key}`}>
-              {block.options.map(renderRow)}
-            </div>
-          ))
-        )}
-        {(hiddenCount > 0 || expanded) && (
-          <button type="button" className="harness-rail-row" onClick={onToggle}>
-            <span className="harness-rail-label" style={{ color: 'var(--text-dim)' }}>
-              {hiddenCount > 0
-                ? t('harness.railMore').replace('{n}', String(hiddenCount))
-                : t('harness.railLess')}
-            </span>
-          </button>
+          visible.map((option) => {
+            const active = option.value === activeId;
+            const cell = counts[option.value] ?? { count: 0, warn: false };
+            const countLabel = t('harness.railCount').replace('{n}', String(cell.count));
+            const aria = t('harness.railAria')
+              .replace('{name}', option.label)
+              .replace('{count}', String(cell.count));
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={`harness-rail-row${option.detected ? '' : ' is-undetected'}`}
+                // Selected state, not a toggle: the row IS the scope of the page beside it.
+                aria-current={active ? 'true' : undefined}
+                aria-label={option.detected ? aria : `${aria}. ${t('harness.railUndetected')}`}
+                title={option.detected ? countLabel : t('harness.railUndetected')}
+                // The row hands the pick to `onSelect`; what a pick RESETS is the page's business
+                // (it lives with the URL effect so Back/Forward replays the same chain).
+                onClick={() => onSelect(option.value)}
+              >
+                {option.icon}
+                <span className="harness-rail-label">{option.label}</span>
+                {cell.warn && <span className="harness-rail-dot" aria-hidden />}
+                <span className="harness-rail-count" aria-hidden>
+                  {cell.count}
+                </span>
+              </button>
+            );
+          })
         )}
       </div>
-      {/* Bottom-anchored: the card is full height, so the explanation sits at its foot —
-          trailing the rows directly leaves a band of dead space above the border. No active label
-          means an empty rail (the emptyKey line above already says so), and a hint with a hole where
-          the harness name belongs is worse than no hint. */}
-      {activeLabel && <div className="harness-rail-hint">{t(hintKey, { name: activeLabel })}</div>}
     </nav>
   );
 };
@@ -1499,7 +1456,6 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     // Card is the default; only an explicit operator choice of 'list' sticks.
     localStorage.getItem(`harness.view.${kind}`) === 'list' ? 'list' : 'card'
   );
-  const [showAllHosts, setShowAllHosts] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1681,16 +1637,14 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     return artifact ? runtimeFor(artifact.name) : undefined;
   };
 
-  /** Every host the kind has an axis for, BEFORE the presence filter. Rail counts are computed
-   *  over this full list so a landed-but-undetected host still carries its number. */
+  /** Every host the kind has an axis for. The rail lists them all; order ranks usefulness. */
   const landingHosts = useMemo(
     () => (landing ? hosts.filter((h) => h[landing]) : []),
     [hosts, landing]
   );
 
-  /** Rail counts over EVERY axis host — the count is a property of the host, not of whether the
-   *  rail currently shows it. Reuses `scopedTo`/`rowServes`, so the rail can never disagree with
-   *  the table it selects. */
+  /** Rail counts over every axis host. Reuses `scopedTo`/`rowServes`, so the rail can never
+   *  disagree with the table it selects. */
   const railCounts = useMemo(() => {
     const counts: Record<string, { count: number; warn: boolean }> = {};
     for (const host of landingHosts) {
@@ -1711,63 +1665,27 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
   }, [landingHosts, trackedRows, discoveredRows, kind, runtimeIndex]);
 
   /** The harness segment the URL asks for, validated against the catalog: an unknown or missing
-   *  id is not a harness, it is a broken URL. Validated against every axis host (not just the
-   *  admitted ones) so a deep link to a collapsed host still pins its page. */
+   *  id is not a harness, it is a broken URL. */
   const harness = useMemo(
     () => (landingHosts.some((h) => h.id === requestedHarness) ? requestedHarness : ''),
     [landingHosts, requestedHarness]
   );
 
-  /** The hosts the ONE-CLICK integration covers — a frontend mirror of the
-   *  harness host set, not the client ids (`opencode-gateway` folds to `opencode`).
-   *  Hosts OUTSIDE this set are never admitted by default, however installed they are. */
-  const ONE_CLICK_HOSTS: Record<string, true> = { opencode: true, claude: true, codex: true, pi: true, dsh: true, omp: true, grok: true, kimi: true, openclaw: true };
-
-  /** ONE comparator for BOTH rail containers: `universal` pinned FIRST (always visible, top of
-   *  the primary container), then the backend's popularity rank — the SAME rank that orders the
-   *  Clients page's adapter roster (ADR-0015). Catalog order breaks ties. The order is a pure
-   *  function of the host catalog — no click, selection or expand state feeds it, so interacting
-   *  with the rail can never reshuffle either container. */
-  const compareHosts = useCallback((a: HarnessHostView, b: HarnessHostView) => {
-    return (a.id === SHARED_HOST ? -1 : a.rank) - (b.id === SHARED_HOST ? -1 : b.rank);
-  }, []);
-
-  /** Primary-container membership, INDEPENDENT of every interaction: exactly the clients
-   *  integration (detected one-click hosts) — the hidden container holds everything else,
-   *  including `universal`... which still renders FIRST, in the primary container. */
-  const isPrimaryHost = useCallback(
-    (h: HarnessHostView) => h.id === SHARED_HOST || (ONE_CLICK_HOSTS[h.id] && h.detected === true),
-    []
-  );
-
-  /** Default admission: exactly the clients integration (detected one-click hosts). Everything
-   *  else — `universal`, detected hosts outside the one-click set, hosts without presence
-   *  markers — hides in the second container behind one "load more" click. */
-  const admittedHosts = useMemo(() => {
-    const set = new Set<string>();
-    for (const h of landingHosts) {
-      if (showAllHosts || isPrimaryHost(h)) {
-        set.add(h.id);
-      }
-    }
-    return set;
-  }, [landingHosts, showAllHosts, isPrimaryHost]);
-
-  const harnessOptions = useMemo(() => {
-    // Catalog index as the tie-break keeps unranked hosts in a stable, predictable spot.
+  /** Rail order: `universal` pinned first, then detected hosts ahead of undetected ones, then the
+   *  backend's popularity rank (same as the Clients page roster, ADR-0015). Catalog index breaks
+   *  ties. Pure function of the host catalog — a pick never reshuffles the list. Undetected hosts
+   *  stay listed (dimmed in the rail); only install targets still require presence. */
+  const harnessOptions = useMemo((): RailHostOption[] => {
     const catIndex = new Map(landingHosts.map((h, i) => [h.id, i]));
-    const ordered = [...landingHosts].sort(
-      (a, b) => compareHosts(a, b) || (catIndex.get(a.id) ?? 0) - (catIndex.get(b.id) ?? 0)
-    );
-    // Two containers: primary (admitted) first, hidden tail appended — each sorted by the SAME
-    // comparator above, so expanding never reshuffles either block.
-    return [
-      ordered.filter((h) => admittedHosts.has(h.id)),
-      ordered.filter((h) => !admittedHosts.has(h.id)),
-    ].flat().map((h) => hostOption(h));
-  }, [landingHosts, admittedHosts, compareHosts]);
-  /** How many non-integrated hosts the collapsed rail is holding back (the "load more" badge). */
-  const hiddenHostCount = showAllHosts ? 0 : landingHosts.filter((h) => !admittedHosts.has(h.id)).length;
+    return [...landingHosts]
+      .sort((a, b) => {
+        if (a.id === SHARED_HOST) return -1;
+        if (b.id === SHARED_HOST) return 1;
+        if (a.detected !== b.detected) return a.detected ? -1 : 1;
+        return a.rank - b.rank || (catIndex.get(a.id) ?? 0) - (catIndex.get(b.id) ?? 0);
+      })
+      .map((h) => ({ ...hostOption(h), detected: h.detected }));
+  }, [landingHosts]);
 
   /** The exclusion earns its place only where readership creates a shared set (skills) and the page
    *  is pinned to a runtime other than that shared location itself. */
@@ -1938,8 +1856,9 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
    * `.agents/skills`), so a host with no skills root, or one that is an alias of another host's
    * directory, is not a target. MCP and plugins need their OWN verified landing — a shared skills
    * directory says nothing about having a server config to merge into or a package manager to run.
-   * Both axes share the presence rule: an undetected host is not offered anywhere (the rail hides it
-   * too) — `universal` is always detected, so bootstrapping a fresh machine still has a target.
+   * Both axes share the presence rule: an undetected host is not an install target (the rail still
+   * lists it, dimmed) — `universal` is always detected, so bootstrapping a fresh machine still has
+   * a target.
    */
   const installHostOffers = useMemo(
     () =>
@@ -5601,11 +5520,6 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                       {singleTarget.icon}
                       <span>{singleTarget.label}</span>
                     </div>
-                    {installMeta.singleHintKey && (
-                      <div className="form-hint">
-                        {t(installMeta.singleHintKey, { name: singleTarget.label })}
-                      </div>
-                    )}
                   </>
                 ) : (
                   /* No harness on THIS page can take it (a skills page has no runtime axis, so there
@@ -6272,13 +6186,8 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         counts={railCounts}
         activeId={harness}
         onSelect={pickHarness}
-        hintKey={railCopy.hintKey}
         emptyKey={railCopy.emptyKey}
         loading={!inventory}
-        hiddenCount={hiddenHostCount}
-        expanded={showAllHosts}
-        primaryCount={landingHosts.filter(isPrimaryHost).length}
-        onToggle={() => setShowAllHosts((v) => !v)}
       />
       <div className="harness-body">{content}</div>
     </div>

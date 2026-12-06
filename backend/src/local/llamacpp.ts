@@ -57,10 +57,12 @@ export function llamaServerArgs(run: LlamaLaunchFacts, modelPath: string): strin
   return args;
 }
 
-/** `--spec-type` values this build accepts, minus `none` (the empty choice).
+/** `--spec-type` values this build accepts, minus `none`.
  *  Names match llama.cpp's speculative doc. A separate GGUF is required for
  *  every drafter except MTP (heads inside the main file) and n-gram.
- *  `draft-dspine` is not in this build. */
+ *  `draft-dspine` is not in this build.
+ *  The empty profile choice is AUTO (resolved at launch from `draftMatch`);
+ *  explicit `off` disables drafting — same shape as Strata's `drafting`. */
 export const LLAMA_SPEC_TYPES: ReadonlyArray<{ value: string; label: string; labelKey?: string; needsModel: boolean }> = [
   { value: 'draft-simple', label: 'draft-simple', labelKey: 'localModels.runSpecDraftSimple', needsModel: true },
   { value: 'draft-eagle3', label: 'EAGLE-3', needsModel: true },
@@ -78,9 +80,28 @@ export const LLAMA_SPEC_TYPES: ReadonlyArray<{ value: string; label: string; lab
 
 const LLAMA_SPEC_VALUES: ReadonlySet<string> = new Set(LLAMA_SPEC_TYPES.map((row) => row.value));
 
+/** Trained drafters first, then MTP. Never n-gram (small gain, not a default). */
+export const LLAMA_AUTO_PRIORITY: readonly string[] = [
+  'draft-dflash2',
+  'draft-eagle3',
+  'draft-dflash',
+  'draft-dspark',
+  'draft-lilicorr',
+  'draft-simple',
+  'draft-mtp',
+];
+
 export interface LlamaProfile {
+  /** Absent = auto. `off` = none. Otherwise a `--spec-type` value. */
   specType?: string;
   draftModel?: string;
+}
+
+/** The draftMatch slice auto reads — kept local so this file does not import
+ *  `draft-match.ts` (that module imports `LLAMA_SPEC_TYPES` from here). */
+export interface LlamaDraftMatchSlice {
+  choices: Record<string, string[]>;
+  files: Record<string, string>;
 }
 
 function llamaStr(value: unknown): string | undefined {
@@ -97,15 +118,58 @@ export function normalizeLlamaProfile(raw: unknown): { ok: true; profile: LlamaP
   const src = raw as Record<string, unknown>;
   const profile: LlamaProfile = {};
   const specType = llamaStr(src.specType);
-  if (specType && LLAMA_SPEC_VALUES.has(specType)) profile.specType = specType;
+  if (specType === 'off' || (specType && LLAMA_SPEC_VALUES.has(specType))) profile.specType = specType;
   const draftModel = llamaStr(src.draftModel);
   if (draftModel) profile.draftModel = draftModel;
   return { ok: true, profile };
 }
 
-/** Flags for one draft choice. A `draft-*` type with no file is a launch error. */
+/** What llama.cpp auto will launch, or null when drafting stays off. */
+export function pickLlamaAutoDraft(match: LlamaDraftMatchSlice): { specType: string; draftModel?: string } | null {
+  const choices = new Set(match.choices.llamacpp ?? []);
+  for (const kind of LLAMA_AUTO_PRIORITY) {
+    if (!choices.has(kind)) continue;
+    const row = LLAMA_SPEC_TYPES.find((item) => item.value === kind);
+    if (!row) continue;
+    if (row.needsModel) {
+      const file = match.files[kind];
+      if (!file) continue;
+      return { specType: kind, draftModel: file };
+    }
+    return { specType: kind };
+  }
+  return null;
+}
+
+/** Absent `specType` = auto; `off` = none; anything else is forced. */
+export function resolveLlamaDraft(
+  profile: LlamaProfile,
+  match?: LlamaDraftMatchSlice | null,
+): LlamaProfile {
+  if (profile.specType === 'off') return {};
+  if (profile.specType) {
+    return {
+      specType: profile.specType,
+      ...(profile.draftModel ? { draftModel: profile.draftModel } : {}),
+    };
+  }
+  if (!match) return {};
+  const picked = pickLlamaAutoDraft(match);
+  if (!picked) return {};
+  return {
+    specType: picked.specType,
+    ...(picked.draftModel
+      ? { draftModel: picked.draftModel }
+      : profile.draftModel
+        ? { draftModel: profile.draftModel }
+        : {}),
+  };
+}
+
+/** Flags for one draft choice. A `draft-*` type with no file is a launch error.
+ *  Call after `resolveLlamaDraft` so auto/`off` are already collapsed. */
 export function llamaDraftArgs(profile: LlamaProfile): { ok: true; args: string[] } | { ok: false; error: string } {
-  if (!profile.specType) return { ok: true, args: [] };
+  if (!profile.specType || profile.specType === 'off') return { ok: true, args: [] };
   const row = LLAMA_SPEC_TYPES.find((item) => item.value === profile.specType);
   if (!row) return { ok: true, args: [] };
   if (row.needsModel && !profile.draftModel) {
@@ -130,13 +194,16 @@ const LLAMA_PROFILE: EngineProfileSpec = {
         // The run page owns the draft select (it is where the paired draft GGUF
         // is picked alongside it); the drawer must not paint a second copy.
         runPageOwned: true,
-        placeholderKey: 'localModels.runSpecOff',
-        options: LLAMA_SPEC_TYPES.map((row): EngineFieldOption => ({
-          value: row.value,
-          label: row.label,
-          ...(row.labelKey ? { labelKey: row.labelKey } : {}),
-          ...(row.needsModel ? { needsModel: true } : {}),
-        })),
+        placeholderKey: 'localModels.runSpecAuto',
+        options: [
+          ...LLAMA_SPEC_TYPES.map((row): EngineFieldOption => ({
+            value: row.value,
+            label: row.label,
+            ...(row.labelKey ? { labelKey: row.labelKey } : {}),
+            ...(row.needsModel ? { needsModel: true } : {}),
+          })),
+          { value: 'off', label: 'off', labelKey: 'localModels.runSpecOff' },
+        ],
       },
       {
         key: 'draftModel',
@@ -153,6 +220,7 @@ const LLAMA_PROFILE: EngineProfileSpec = {
   paths: (raw) => {
     const profile = normalizeLlamaProfile(raw);
     if (!profile.ok || !profile.profile.draftModel) return [];
+    if (profile.profile.specType === 'off' || !profile.profile.specType) return [];
     const row = LLAMA_SPEC_TYPES.find((item) => item.value === profile.profile.specType);
     return row?.needsModel ? [profile.profile.draftModel] : [];
   },
@@ -172,7 +240,9 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
   legs: async (facts) => {
     const normalized = normalizeLlamaProfile(facts.profile);
     if (!normalized.ok) return { error: normalized.error };
-    const draft = llamaDraftArgs(normalized.profile);
+    // Auto resolves from the model's draftMatch (runner stamps it on facts).
+    const resolved = resolveLlamaDraft(normalized.profile, facts.draftMatch);
+    const draft = llamaDraftArgs(resolved);
     if (!draft.ok) return { error: draft.error };
     const leg: EngineLeg = {
       key: facts.runId,

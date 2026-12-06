@@ -42,6 +42,7 @@ import {
   setModelName,
   type ModelDownloadEvent,
 } from '../local/model-store.js';
+import { importFromLibrary, listFsPlaces, listLibrarySources, type LibrarySourceId } from '../local/library-import.js';
 import { loadConfig } from '../config/index.js';
 import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
 import { localModelId } from '../local/local-provider.js';
@@ -680,16 +681,43 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     t.finish();
   });
 
-  // Import .gguf files that already exist on this machine. `path` is one file
-  // or a directory (walked shallowly); records point at the original files —
-  // nothing is copied, and deleting an imported row keeps the file on disk.
+  // Soft probe of known on-disk libraries (LM Studio / Ollama). Discovery
+  // only — never dials their HTTP APIs. The Path source needs no entry here.
+  app.get('/api/admin/local-models/libraries', async () => ({
+    status: 'ok' as const,
+    libraries: listLibrarySources(),
+  }));
+
+  // Import .gguf files that already exist on this machine. `source` selects
+  // the discovery path (`path` | `huggingface` | `lmstudio` | `ollama`);
+  // `path` is required only for the Path source. Records point at the
+  // original files — nothing is copied, and deleting an imported row keeps
+  // the file on disk.
   app.post('/api/admin/local-models/models/import', async (req, reply) => {
-    const body = (req.body ?? {}) as { path?: unknown };
-    const target = typeof body.path === 'string' ? body.path.trim() : '';
-    if (!target) {
+    const body = (req.body ?? {}) as { path?: unknown; source?: unknown };
+    const sourceRaw = typeof body.source === 'string' ? body.source.trim().toLowerCase() : 'path';
+    const source = (
+      sourceRaw === 'huggingface' || sourceRaw === 'lmstudio' || sourceRaw === 'ollama' || sourceRaw === 'path'
+        ? sourceRaw
+        : null
+    ) as LibrarySourceId | null;
+    if (!source) {
+      return reply.status(400).send({
+        status: 'error',
+        message: 'source must be path, huggingface, lmstudio, or ollama',
+      });
+    }
+    const result =
+      source === 'path'
+        ? (() => {
+            const target = typeof body.path === 'string' ? body.path.trim() : '';
+            if (!target) return null;
+            return importLocalModels(target);
+          })()
+        : importFromLibrary(source);
+    if (!result) {
       return reply.status(400).send({ status: 'error', message: 'path is required' });
     }
-    const result = importLocalModels(target);
     if (result.imported.length > 0) requestPoolRefresh();
     return {
       status: 'ok' as const,
@@ -1076,14 +1104,32 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
 
   // ---- Server-side directory browser (the console's folder picker) -------
 
-  // One listing per call: dirs always, .gguf files when `files=1`. No path on
-  // Windows enumerates drives (the picker's start screen); elsewhere it falls
-  // back to the home directory. Read-only — names and types, nothing else.
+  // One listing per call: dirs always; files when `files=1`. Optional `ext` is a
+  // comma-separated extension list (no dots) — empty means every file. No path
+  // on Windows enumerates drives (the picker's start screen); elsewhere it
+  // falls back to the home directory. Every ok payload also carries `home` and
+  // `places` (a flexible quick-jump list — today HF / LM Studio / Ollama, any
+  // future root is just another row). Read-only.
   app.get('/api/admin/local-models/fs', async (req, reply) => {
     const raw = String((req.query as { path?: unknown }).path ?? '').trim();
     const wantFiles = String((req.query as { files?: unknown }).files ?? '') === '1';
+    const exts = String((req.query as { ext?: unknown }).ext ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase().replace(/^\./, ''))
+      .filter(Boolean);
+    const home = os.homedir();
+    const places = listFsPlaces();
 
-    const listDir = (dir: string): { status: 'ok'; path: string; parent: string | null; entries: Array<{ name: string; path: string; type: 'dir' | 'file' }> } | { status: 'error'; message: string } => {
+    type FsOk = {
+      status: 'ok';
+      path: string;
+      parent: string | null;
+      home: string;
+      places: Array<{ id: string; path: string; labelKey: string }>;
+      entries: Array<{ name: string; path: string; type: 'dir' | 'file' }>;
+    };
+
+    const listDir = (dir: string): FsOk | { status: 'error'; message: string } => {
       let resolved: string;
       try {
         resolved = path.resolve(dir);
@@ -1101,8 +1147,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         try {
           if (d.isDirectory()) {
             entries.push({ name: d.name, path: path.join(resolved, d.name), type: 'dir' });
-          } else if (wantFiles && d.isFile() && d.name.toLowerCase().endsWith('.gguf')) {
-            entries.push({ name: d.name, path: path.join(resolved, d.name), type: 'file' });
+          } else if (wantFiles && d.isFile()) {
+            if (exts.length === 0 || exts.some((ext) => d.name.toLowerCase().endsWith(`.${ext}`))) {
+              entries.push({ name: d.name, path: path.join(resolved, d.name), type: 'file' });
+            }
           }
         } catch {
           // A raced deletion or a permission oddity — skip the entry, keep the listing.
@@ -1110,7 +1158,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       }
       entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }) : a.type === 'dir' ? -1 : 1));
       const parent = path.dirname(resolved);
-      return { status: 'ok' as const, path: resolved, parent: parent !== resolved ? parent : null, entries };
+      return { status: 'ok' as const, path: resolved, parent: parent !== resolved ? parent : null, home, places, entries };
     };
 
     if (!raw) {
@@ -1124,9 +1172,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
             // Unreadable drive letter — skip it.
           }
         }
-        return { status: 'ok' as const, path: '', parent: null, entries: drives };
+        return { status: 'ok' as const, path: '', parent: null, home, places, entries: drives };
       }
-      return listDir(os.homedir());
+      return listDir(home);
     }
     const result = listDir(raw);
     if (result.status === 'ok') return result;
