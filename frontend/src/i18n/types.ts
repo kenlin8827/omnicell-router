@@ -2705,6 +2705,9 @@ hiddenBadge: string;
     followSyncCardPending: string;
     followSyncCardKeyUnusable: string;
     followSyncCardFailed: string;
+    /** Short roster PILL; the long cause rides the InfoTip beside it */
+    followSyncChipFailed: string;
+    followSyncChipPending: string;
     /** Truncation toggle for long model-chip walls (follow/custom lists) */
     modelsMore: string;
     modelsClear: string;

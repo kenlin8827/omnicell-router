@@ -119,12 +119,11 @@
   white-space: nowrap;
 }
 
-/* The tile's SECOND line: the config file a single client owns, or the
-   products a family covers (see `.client-path--family`). It is never blank —
-   a reserved-but-invisible line read as a hole between the name and the
-   machine facts, which is exactly the "some tiles only have two lines" bug. */
+/* The tile's SECOND line: the products a family covers, and nothing else —
+   the config file moved to the drill-in detail. A single client therefore
+   renders NO second line rather than a reserved-but-invisible one, which
+   read as a hole between the name and the machine facts. */
 .client-path {
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--text-dim);
   line-height: var(--leading-snug);
@@ -133,37 +132,38 @@
   white-space: nowrap;
 }
 
-/* Product names are not paths, so they keep the UI face; the size, dim tone
-   and ellipsis still make them part of the same secondary line. */
-.client-path--family {
-  font-family: inherit;
-}
-
-/* Only a degenerate case (a family whose products are all absent from this
-   machine) keeps the slot without text, so the three-line rhythm survives. */
-.client-path--ghost {
-  visibility: hidden;
-}
-
 /* The machine facts (installed version, newer release, last traffic) get their
    OWN line under the identity block — they answer "what is on this machine",
    which is a different question from "who is this" — but they are NOT a
-   footer: no rule above them, no tinted band, no extra padding. The text
-   column's own `gap` spaces all three lines equally; any room left over when
-   a grid row stretches the tile falls BELOW the facts, never between them. */
+   footer: no rule above them, no tinted band, no extra padding. Any room left
+   over when a grid row stretches the tile falls BELOW the facts, never between
+   them. */
 .client-meta {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  /* The body gap alone (4 px) was sized for a THREE-line tile, where the
+     products line did the separating. A single client now has two lines, so
+     the fact row needs its own breathing room or the version chip hangs off
+     the name. Kept as a margin on the facts (not a bigger body gap) so the
+     name → products stay tight when that line exists. */
+  margin-top: 4px;
 }
 
 /* ── List row ──────────────────────────────────────────────────────────── */
 
+/* The roster's scroll container is the query container for the row layout: the
+   console sidebar collapses, so the width a row actually gets is NOT the
+   viewport width (shell.css uses the same technique for its rail). */
+.client-roster {
+  container-type: inline-size;
+}
+
 /* ONE column template for every row: plate | name | path | facts | chevron.
    The plate owns a fixed track and the name a fixed width, so the icon and the
-   path start at the same x on every card — a flex row began each path after a
-   different-length name, which made the whole list look ragged. Each row is
+   path start at the same x on every row — a flexible name began each path after
+   a different-length name, which made the whole list look ragged. Each row is
    its own card (its own grid), so only fixed tracks can line the columns up. */
 .client-row {
   display: grid;
@@ -179,6 +179,10 @@
   min-width: 0;
 }
 
+/* The row's middle column: a single client's config path (mono — it IS a
+   machine path) or the products a family covers. The list is the dense,
+   table-like view, so it earns this column; the tile stays lean and the detail
+   card names the path in full either way. */
 .client-row__path {
   min-width: 0;
   font-family: var(--font-mono);
@@ -189,17 +193,25 @@
   white-space: nowrap;
 }
 
-/* Family rows name their covered products here — text, not a machine path
-   (declared after the mono rule so it wins the tie). */
+/* Product names are not paths, so they keep the UI face. */
 .client-row__path--family {
   font-family: inherit;
 }
 
-/* A family row names its covered products here; only a family whose products
-   are all absent falls back to the ghost, which keeps the cell (and thus the
-   facts column) in place, exactly like the tile's ghost line. */
-.client-row__path--ghost {
-  visibility: hidden;
+/* Narrow roster: the path is the first column to go. What it holds — a config
+   file, or a family's products — is a DETAIL fact, and squeezing it into a
+   third of a narrow row only ever showed `C:\Users\…`. The row falls back to
+   identity + facts, and the name takes the space the fixed track and the path
+   used to hold (a 160px name in a 600px row wastes the one column that carries
+   the identity). */
+@container (max-width: 720px) {
+  .client-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto auto;
+  }
+
+  .client-row__path {
+    display: none;
+  }
 }
 
 .client-row__facts {
@@ -305,10 +317,12 @@
   transition: color 0.16s ease, transform 0.16s ease;
 }
 
-/* In the tile the chevron closes the title row, so it takes the free space
-   after the name and the state chip. */
-.client-tile__title .client-chev {
-  margin-left: auto;
+/* In the tile the chevron is a sibling of the text column (not a child of the
+   title row), so `align-self` can centre it on the CARD's height — pinned to
+   the title it sat on the top edge of a three-line family tile while the list
+   row's grid centred it. The plate and the text column stay top-aligned. */
+.client-tile > .client-chev {
+  align-self: center;
 }
 
 .client-card--tile:hover .client-chev,
@@ -317,24 +331,25 @@
   transform: translateX(2px);
 }
 
-/* Follow-catalog advisory strip under a roster entry. */
-.client-alert {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  font-size: var(--text-xs);
-  line-height: var(--leading-normal);
-  border-top: 1px solid var(--divider);
+/* Follow-mode model-list sync: a state PILL in the fact line, with the full
+   cause behind the InfoTip beside it. This replaced the advisory strip that
+   used to sit under the card — same information, but the card no longer grows
+   taller than its neighbours (which the card grid stretches into a whole row).
+   Rose = a hard failure that needs the operator (an unusable key); amber =
+   merely waiting on a running app. */
+.client-sync {
+  gap: 3px;
 }
 
-.client-alert[data-tone='failed'] {
-  background: color-mix(in srgb, var(--accent-rose) 8%, transparent);
+.client-sync[data-tone='failed'] {
+  background: color-mix(in srgb, var(--accent-rose) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-rose) 35%, transparent);
   color: var(--accent-rose);
 }
 
-.client-alert[data-tone='pending'] {
-  background: color-mix(in srgb, var(--accent-amber) 8%, transparent);
+.client-sync[data-tone='pending'] {
+  background: color-mix(in srgb, var(--accent-amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 35%, transparent);
   color: var(--accent-amber);
 }
 

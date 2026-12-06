@@ -2200,6 +2200,35 @@ export const ClientsPage: React.FC = () => {
     );
   };
 
+  /** Follow-mode model-list sync state as a ROSTER pill + an InfoTip carrying
+   *  the full cause. The advisory STRIP that used to sit under the card was
+   *  the roster's only failure signal AND it made that card taller than its
+   *  neighbours, which the card grid stretches into a whole row — so the state
+   *  moves into the fact line (visible, aligned) and only the long reason is
+   *  progressive-disclosure. `pending` is informational, `failed` is not: it
+   *  needs the operator to rebind, so it keeps a coloured pill of its own. */
+  const renderFollowSyncBadge = (c: ClientStatus) => {
+    const issue = c.followCatalogIssue;
+    const failed = issue?.status === 'failed';
+    const pending = !failed && (c.followCatalogPending || issue?.status === 'pending');
+    if (!failed && !pending) return null;
+    const reason = issue?.reason;
+    const detail = failed
+      ? reason === 'api_key_unusable'
+        ? t('clients.followSyncCardKeyUnusable')
+        : t('clients.followSyncCardFailed', { reason: reason || '' })
+      : t('clients.followSyncCardPending');
+    return (
+      <>
+        <span className="badge client-sync" data-tone={failed ? 'failed' : 'pending'}>
+          <AlertTriangle size={10} />
+          {t(failed ? 'clients.followSyncChipFailed' : 'clients.followSyncChipPending')}
+        </span>
+        <InfoTip variant={failed ? 'danger' : 'warning'} text={detail} />
+      </>
+    );
+  };
+
   /** Is THIS button the one running? Matched on client + action + product,
    *  with `resync` separating the plain setup from its row's re-hook. */
   const isActionPending = (clientName: string, action: 'setup' | 'teardown', product?: string, resync?: boolean) =>
@@ -2443,7 +2472,7 @@ export const ClientsPage: React.FC = () => {
             load (no data yet) shows a centered placeholder; a re-load keeps the
             cards visible under a translucent spinner veil instead of hiding
             them. */}
-        <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <div className="client-roster" style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           {refreshing && activeTab !== 'manual' && clients.length > 0 && (
             <div style={{ position: 'absolute', inset: 0, zIndex: 5, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'color-mix(in srgb, var(--bg-main) 60%, transparent)', borderRadius: '10px', pointerEvents: 'none' }}>
               <RefreshCw size={18} style={{ animation: 'ocr-spin 0.8s linear infinite', color: 'var(--text-dim)' }} />
@@ -2490,11 +2519,12 @@ export const ClientsPage: React.FC = () => {
           }).map(c => {
             const open = focusedClient === c.name;
             const asTile = viewMode === 'card' && activeTab !== 'manual' && !open;
-            // The roster's secondary line: a single client names its config
-            // file, a family names the products it covers. Both answer the
-            // same question ("what is behind this card"), so the tile keeps
-            // ONE three-line rhythm in card and row view alike.
-            const secondaryLine = c.products?.length ? familyProductLine(c) : c.configPath;
+            // The TILE's second line: the products a family covers, and nothing
+            // else — a tile has no room for a machine path, so a single client
+            // gets no second line at all (the detail card names the config file
+            // in full). The LIST row is the dense, table-like view and keeps the
+            // path in its middle column; see the row's cell below.
+            const familyLine = c.products?.length ? familyProductLine(c) : '';
             // The row drills INTO the client: the roster is replaced by the
             // detail card, so nothing expands in place.
             const openDetail = () => setFocusedClient(c.name);
@@ -2527,16 +2557,19 @@ export const ClientsPage: React.FC = () => {
                 }}
               >
                 {!open && (asTile ? (
-                // Card tile: identity block (plate, name, takeover state, and a
-                // secondary line naming its config file or covered products)
-                // plus ONE line of machine facts under it. No actions — the
-                // whole tile is one drill-in target, exactly like a row.
+                // Card tile: identity block (plate, name, takeover state, and —
+                // for a family — the products it covers) plus ONE line of
+                // machine facts under it. No actions — the whole tile is one
+                // drill-in target, exactly like a row.
                 <div
                   className="client-tile"
                   role="button"
                   tabIndex={0}
                   onClick={openDetail}
                   onKeyDown={e => {
+                    // The fact line can hold a focusable InfoTip; its own key
+                    // handling must not also drill into the card.
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       openDetail();
@@ -2552,27 +2585,19 @@ export const ClientsPage: React.FC = () => {
                         {c.shortName ?? c.displayName}
                       </span>
                       {renderHookBadge(c)}
-                      <ChevronRight size={15} className="client-chev" />
                     </div>
-                    {c.products?.length ? (
-                      // A family card has no single config file to name (the
-                      // paths live in the per-product panels), so its covered
-                      // products take the line — a real second line instead of
-                      // an invisible reservation that read as a blank gap.
-                      <span
-                        className={`client-path client-path--family${secondaryLine ? '' : ' client-path--ghost'}`}
-                        title={secondaryLine || undefined}
-                        aria-hidden={secondaryLine ? undefined : true}
-                      >
-                        {secondaryLine || '\u00a0'}
-                      </span>
-                    ) : (
-                      <span className="client-path" title={c.configPath}>
-                        {c.configPath}
+                    {familyLine && (
+                      // A family card names the products it covers. A tile has no
+                      // room for a machine path, so a single client renders NO
+                      // second line — not an invisible reservation that read as a
+                      // hole between the name and the fact line.
+                      <span className="client-path" title={familyLine}>
+                        {familyLine}
                       </span>
                     )}
-                    {(c.version || c.update?.available || c.lastActiveAt || (c.products?.filter(p => p.available !== false).length ?? 0) > 1) && (
+                    {(c.version || c.update?.available || c.lastActiveAt || c.followCatalogIssue || c.followCatalogPending || (c.products?.filter(p => p.available !== false).length ?? 0) > 1) && (
                       <div className="client-meta">
+                        {renderFollowSyncBadge(c)}
                         {renderVersionBadge(c)}
                         {renderUpdateBadge(c)}
                         {renderProductCountBadge(c)}
@@ -2580,6 +2605,12 @@ export const ClientsPage: React.FC = () => {
                       </div>
                     )}
                   </div>
+                  {/* The chevron is the CARD's drill-in affordance, not the
+                      title's: as a sibling it can centre on the card's height
+                      (a three-line family tile left it pinned to the top
+                      edge), and it matches the list row, whose grid already
+                      centres it. */}
+                  <ChevronRight size={15} className="client-chev" />
                 </div>
                 ) : (
                 <div
@@ -2588,6 +2619,9 @@ export const ClientsPage: React.FC = () => {
                   tabIndex={0}
                   onClick={openDetail}
                   onKeyDown={e => {
+                    // The fact line can hold a focusable InfoTip; its own key
+                    // handling must not also drill into the card.
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       openDetail();
@@ -2600,23 +2634,19 @@ export const ClientsPage: React.FC = () => {
                   <span className="client-name" title={c.shortName ?? c.displayName}>
                     {c.shortName ?? c.displayName}
                   </span>
-                  {c.products?.length ? (
-                    // A family card has no single config file to show — the paths
-                    // live in the per-product panels below. Its covered products
-                    // take the cell, so the column is never an unexplained blank.
-                    <span
-                      className={`client-row__path client-row__path--family${secondaryLine ? '' : ' client-row__path--ghost'}`}
-                      title={secondaryLine || undefined}
-                      aria-hidden={secondaryLine ? undefined : true}
-                    >
-                      {secondaryLine || '\u00a0'}
-                    </span>
-                  ) : (
-                    <span className="client-row__path" title={c.configPath}>
-                      {c.configPath}
-                    </span>
-                  )}
+                  {/* The row's middle column: a family's covered products, or
+                      a single client's config file. The LIST is the dense,
+                      table-like view, so the column earns its width here — the
+                      tile stays lean, and the detail card names the path in
+                      full either way. */}
+                  <span
+                    className={`client-row__path${c.products?.length ? ' client-row__path--family' : ''}`}
+                    title={familyLine || c.configPath}
+                  >
+                    {familyLine || c.configPath}
+                  </span>
                   <span className="client-row__facts">
+                    {renderFollowSyncBadge(c)}
                     {renderProductCountBadge(c)}
                     {renderHookBadge(c)}
                     {renderVersionBadge(c)}
@@ -2627,24 +2657,9 @@ export const ClientsPage: React.FC = () => {
                 </div>
                 ))}
 
-                {!open && c.followCatalogIssue && (() => {
-                  const failed = c.followCatalogIssue.status === 'failed';
-                  const reason = c.followCatalogIssue.reason;
-                  const text =
-                    reason === 'ide_running'
-                      ? t('clients.followSyncCardPending')
-                      : reason === 'api_key_unusable'
-                        ? t('clients.followSyncCardKeyUnusable')
-                        : failed
-                          ? t('clients.followSyncCardFailed', { reason })
-                          : t('clients.followSyncCardPending');
-                  return (
-                    <div className="client-alert" data-tone={failed ? 'failed' : 'pending'}>
-                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                      <span style={{ flex: 1, minWidth: 0 }}>{text}</span>
-                    </div>
-                  );
-                })()}
+                {/* The sync state lives in the card's fact line as a pill +
+                    InfoTip (renderFollowSyncBadge) — no block-level strip, so
+                    every card keeps the same height. */}
 
                 {/* Drill-in detail: the roster is REPLACED by this card. The
                     IIFE keeps the JSX in place so drafts, refs and validation
