@@ -34,25 +34,26 @@ export interface SortableOption {
  * Display for ONE addressable model row in a picker — the single rule every
  * model dropdown uses (never re-derived per page).
  *
- * The panel always shows BOTH facts when a def has a human name (`GLM-5.4` for
- * id `gmodel`): the name on the primary line, the gateway-visible id beneath
- * it, because the id is what gets written into config and must stay
- * verifiable. A def with NO name — or a "name" that only repeats the id
- * (`catalogModelToDef` writes the id tail as a fallback for bare /v1/models
- * rows, and operators routinely paste the id into the name field) — keeps ONE
- * line, the id. So a mixed list never pads nameless rows into two-line height,
- * and never hides the id on the row that actually has a name.
+ * When a def has a human name (`GLM-5.4` for id `gmodel`) the option carries
+ * both: `label` = name, `sublabel` = id. Combobox renders the name on ONE line
+ * and puts the id on the hover tip (`tip`), so a mixed list of named and
+ * nameless models stays even height — a second inline line next to one-line
+ * neighbours was the jarring jump. A def with NO name — or a "name" that only
+ * repeats the id (`catalogModelToDef` writes the id tail as a fallback for bare
+ * /v1/models rows) — keeps ONE line, the id. Filtering still matches `sublabel`.
  *
  * `configBound` is for pickers whose value is written VERBATIM into a client
  * config (slot pins, agent rows, combo members, allowed-model lists): there the
- * trigger shows the id too, because the id is the contract with that file — the
- * panel still carries the name on its first line.
+ * trigger shows the id too, because the id is the contract with that file.
+ *
+ * `tip` is always the id: that is how the gateway-visible handle stays
+ * verifiable when the row ellipsizes or shows the name alone.
  */
 export function modelOption(
   id: string,
   name?: string,
   opts: { configBound?: boolean } = {},
-): { value: string; label: string; sublabel?: string; triggerLabel?: string } {
+): { value: string; label: string; sublabel?: string; triggerLabel?: string; tip: string } {
   const n = (name ?? '').trim();
   // A name that only repeats the id — or the id's last path segment — says
   // nothing the id does not already say. Compared case-insensitively: catalog
@@ -61,11 +62,12 @@ export function modelOption(
   // (The models dialog edits by the same rule.)
   const lower = n.toLowerCase();
   const redundant = !n || lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase();
-  if (redundant) return { value: id, label: id };
+  if (redundant) return { value: id, label: id, tip: id };
   return {
     value: id,
     label: n,
     sublabel: id,
+    tip: id,
     ...(opts.configBound ? { triggerLabel: id } : {}),
   };
 }

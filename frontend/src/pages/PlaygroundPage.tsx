@@ -3650,19 +3650,12 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 <Combobox
                   value={model}
                   onChange={(v) => setModel(v)}
-                  options={modelOptions.map((m) => {
-                    const wire = wireById[m.id];
-                    return {
-                      ...modelOption(m.id, nameById[m.id]),
-                      meta: m.owned_by,
-                      // 'openai' is the unremarkable default — badge only what
-                      // changes how the request is served (translation / no chat at all).
-                      badge: wire && wire !== 'openai-chat' ? (wire === 'systemone' ? t('chat.wireSystemone') : wire) : undefined,
-                      badgeColor: wire === 'systemone' ? 'var(--accent-rose)' : undefined,
-                    };
-                  })}
+                  options={modelOptions.map((m) => ({
+                    ...modelOption(m.id, nameById[m.id]),
+                    // Provider on the right; wire stays the selected-model InfoTip.
+                    meta: m.owned_by,
+                  }))}
                   placeholder={t('chat.modelPlaceholder')}
-                  panelMinWidth={320}
                   style={{ width: '100%' }}
                 />
               </div>
