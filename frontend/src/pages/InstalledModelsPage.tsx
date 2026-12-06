@@ -14,16 +14,19 @@ import { FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, PackageOpen, Pencil
 import {
   api,
   type LocalBuildJob,
+  type LocalImportSource,
   type LocalInstalledModel,
+  type LocalLibrarySource,
   type LocalEngineCatalogRow,
   type LocalModelsListResponse,
 } from '../lib/api';
-import { localModelGatewayId } from '../lib/local-model';
+import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { SearchInput } from '../components/SearchInput';
 import { FilePickerModal } from '../components/FilePickerModal';
+import { SegGroup } from '../components/SegGroup';
 import { formatTimestamp, fmtGiB } from '../lib/format';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -142,9 +145,12 @@ export const InstalledModelsPage: React.FC = () => {
    *  (ADR-0045: this page names no engine). */
   const [engines, setEngines] = useState<LocalEngineCatalogRow[]>([]);
   const [loading, setLoading] = useState(true);
-  /** Import-from-disk row (paste an absolute .gguf file or folder path). */
+  /** Import-from-disk row (Path escape hatch, or a known library). */
   const [showImport, setShowImport] = useState(false);
+  const [importSource, setImportSource] = useState<LocalImportSource>('path');
   const [importPath, setImportPath] = useState('');
+  const [libraries, setLibraries] = useState<LocalLibrarySource[]>([]);
+  const [librariesLoading, setLibrariesLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [detectingDrafts, setDetectingDrafts] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -155,9 +161,9 @@ export const InstalledModelsPage: React.FC = () => {
   /** Status filter: all / enabled / disabled (the enable-disable switch). */
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [toggling, setToggling] = useState<string | null>(null);
-  /** Inline rename state (ADR-0044 §7): the row being named + the draft. An
-   *  empty draft on save CLEARS the name (the file stem becomes the display
-   *  identity again). */
+  /** Inline rename state (ADR-0044 §7): the row being named + the draft.
+   *  Opening an unnamed row prefills the file stem (the pre-naming display
+   *  identity); an empty draft on save CLEARS the name. */
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -292,8 +298,8 @@ export const InstalledModelsPage: React.FC = () => {
       );
       toast.success(
         updated.enabled === false
-          ? t('localModels.modelDisabledToast', { name: updated.name ?? updated.filename })
-          : t('localModels.modelEnabledToast', { name: updated.name ?? updated.filename })
+          ? t('localModels.modelDisabledToast', { name: localModelDisplayName(updated) })
+          : t('localModels.modelEnabledToast', { name: localModelDisplayName(updated) })
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -340,17 +346,42 @@ export const InstalledModelsPage: React.FC = () => {
     }
   };
 
-  /** Import one .gguf file or a folder of them from this machine. */
+  const refreshLibraries = useCallback(async () => {
+    setLibrariesLoading(true);
+    try {
+      const res = await api.listLocalLibraries();
+      setLibraries(res.libraries);
+    } catch {
+      setLibraries([]);
+    } finally {
+      setLibrariesLoading(false);
+    }
+  }, []);
+
+  /** Open/close the import strip; probing libraries only when opening. */
+  const toggleImport = () => {
+    setShowImport((open) => {
+      const next = !open;
+      if (next) void refreshLibraries();
+      return next;
+    });
+  };
+
+  const selectedLibrary = libraries.find((row) => row.id === importSource) ?? null;
+
+  /** Import one .gguf file / folder, or every unit from a known library. */
   const runImport = async () => {
-    const target = importPath.trim();
-    if (!target || importing) return;
+    if (importing) return;
+    if (importSource === 'path' && !importPath.trim()) return;
+    if (importSource !== 'path' && (!selectedLibrary?.present || selectedLibrary.modelCount <= 0)) return;
     setImporting(true);
     try {
-      const result = await api.importLocalModels(target);
+      const result = await api.importLocalModels(importPath.trim(), importSource);
       if (result.imported.length > 0) {
         toast.success(t('localModels.importDone', { n: result.imported.length }));
         setShowImport(false);
         setImportPath('');
+        setImportSource('path');
         void refresh();
       } else if (result.skipped > 0) {
         toast.info(t('localModels.importDuplicate'));
@@ -401,7 +432,7 @@ export const InstalledModelsPage: React.FC = () => {
               {detectingDrafts && <Loader2 size={12} style={SPIN} />}
               <span>{t('localModels.runSpecDetect')}</span>
             </button>
-            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={() => setShowImport((v) => !v)}>
+            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={toggleImport}>
               <FolderPlus size={13} />
               <span>{t('localModels.importAction')}</span>
             </button>
@@ -409,21 +440,68 @@ export const InstalledModelsPage: React.FC = () => {
         </div>
 
         {showImport && (
-          <div
-            style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !importing) void runImport();
-            }}
-          >
-            <SearchInput value={importPath} onChange={setImportPath} placeholder={t('localModels.importPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
-            <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
-              <FolderOpen size={14} />
-              <span>{t('localModels.browse')}</span>
-            </button>
-            <button className="btn btn-primary" style={{ height: 36, flexShrink: 0, minWidth: 76, justifyContent: 'center' }} onClick={() => void runImport()} disabled={importing}>
-              {importing ? <Loader2 size={14} style={SPIN} /> : <FolderPlus size={14} />}
-              <span>{t('localModels.importAction')}</span>
-            </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <SegGroup
+              size="sm"
+              wrap
+              value={importSource}
+              onChange={(v) => setImportSource(v as LocalImportSource)}
+              options={[
+                { value: 'path', label: t('localModels.importSourcePath') },
+                { value: 'huggingface', label: t('localModels.importSourceHuggingFace') },
+                { value: 'lmstudio', label: t('localModels.importSourceLmStudio') },
+                { value: 'ollama', label: t('localModels.importSourceOllama') },
+              ]}
+            />
+            <div
+              style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !importing) void runImport();
+              }}
+            >
+              {importSource === 'path' ? (
+                <>
+                  <SearchInput value={importPath} onChange={setImportPath} placeholder={t('localModels.importPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
+                  <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
+                    <FolderOpen size={14} />
+                    <span>{t('localModels.browse')}</span>
+                  </button>
+                </>
+              ) : (
+                <div style={{ flex: '1 1 240px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  {librariesLoading ? (
+                    <span>…</span>
+                  ) : !selectedLibrary?.present ? (
+                    <span>
+                      {t('localModels.importLibraryMissing', {
+                        name:
+                          importSource === 'huggingface'
+                            ? 'HuggingFace'
+                            : importSource === 'lmstudio'
+                              ? 'LM Studio'
+                              : 'Ollama',
+                      })}
+                    </span>
+                  ) : selectedLibrary.modelCount <= 0 ? (
+                    <span>{t('localModels.importLibraryEmpty')}</span>
+                  ) : (
+                    <span>{t('localModels.importLibraryReady', { n: selectedLibrary.modelCount, path: selectedLibrary.root ?? '' })}</span>
+                  )}
+                </div>
+              )}
+              <button
+                className="btn btn-primary"
+                style={{ height: 36, flexShrink: 0, minWidth: 76, placeContent: 'center' }}
+                onClick={() => void runImport()}
+                disabled={
+                  importing ||
+                  (importSource === 'path' ? !importPath.trim() : !selectedLibrary?.present || selectedLibrary.modelCount <= 0)
+                }
+              >
+                {importing ? <Loader2 size={14} style={SPIN} /> : <FolderPlus size={14} />}
+                <span>{t('localModels.importAction')}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -580,7 +658,7 @@ export const InstalledModelsPage: React.FC = () => {
                 <div className="installed-row-main">
                   {renameId === model.id ? (
                     /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels,
-                       an empty value clears the name. */
+                       draft starts as name-or-stem; an empty value clears. */
                     <div
                       style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                       onKeyDown={(e) => {
@@ -610,7 +688,8 @@ export const InstalledModelsPage: React.FC = () => {
                         its operator name — the name IS the gateway id
                         (`local/<name>`, hover shows it), so it owns the title
                         spot and the file drops to the tertiary line below. An
-                        unnamed model keeps the filename as its title.
+                        unnamed model keeps the file stem as its title
+                        (`localModelDisplayName`).
                         Never ellipsized: GGUF names carry their identity in the
                         tail (quant, shard, size), so the full token wraps
                         instead of hiding the part that tells two files apart. */}
@@ -618,7 +697,7 @@ export const InstalledModelsPage: React.FC = () => {
                       style={{ fontSize: 'var(--text-sm)', fontWeight: 600, fontFamily: 'var(--font-mono)', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}
                       title={model.name ? localModelGatewayId(model) : model.filePath}
                     >
-                      {model.name ?? model.filename}
+                      {localModelDisplayName(model)}
                     </span>
                     <button
                       type="button"
@@ -627,7 +706,9 @@ export const InstalledModelsPage: React.FC = () => {
                       title={t('localModels.modelNameAction')}
                       onClick={() => {
                         setRenameId(model.id);
-                        setRenameDraft(model.name ?? '');
+                        // Unnamed → stem (the current display identity); never
+                        // leave the field blank so Save can promote it as-is.
+                        setRenameDraft(localModelDisplayName(model));
                       }}
                     >
                       <Pencil size={11} />
@@ -762,7 +843,9 @@ export const InstalledModelsPage: React.FC = () => {
       </div>
       <FilePickerModal
         open={pickerOpen}
-        mode="gguf"
+        mode="file"
+        accept={['gguf']}
+        allowPickDir
         initialPath={importPath}
         onPick={(p) => {
           setImportPath(p);

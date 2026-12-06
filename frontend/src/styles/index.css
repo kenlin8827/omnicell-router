@@ -2438,7 +2438,7 @@ tbody tr.is-current,
 }
 /* Sticky lives here, not on the card: the card is as tall as the content column,
    so a sticky card could never travel; the list inside it can.
-   6px between rows + a 40px row height: one step above the sidebar's own rhythm
+   8px between rows + a 40px row height: one step above the sidebar's own rhythm
    (8px vertical padding + 14px text) — this rail is a secondary picker, so its
    rows breathe more than the primary nav's.
    The host catalog can outgrow both the card and the viewport (13+ runtimes ≈ 650px
@@ -2448,16 +2448,15 @@ tbody tr.is-current,
   position: sticky;
   top: 0;
   /* `100%` (= the card's definite height) keeps the list inside the card so the rail's
-     border aligns with the content column; the 44px reserve leaves the foot hint its
-     two lines; `100dvh` keeps every row reachable while the list is stuck to the
-     viewport top. `flex: 0 0 40px` on the rows stops the capped flex column from
-     shrinking them instead of scrolling. */
-  max-height: min(calc(100% - 44px), 100dvh);
+     border aligns with the content column; `100dvh` keeps every row reachable while the
+     list is stuck to the viewport top. `flex: 0 0 40px` on the rows stops the capped
+     flex column from shrinking them instead of scrolling. */
+  max-height: min(100%, 100dvh);
   overflow-y: auto;
   scrollbar-width: thin;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 /* Market row name = the detail dialog's opener. Styled as a link, sized as the cell's text so the
    table's ellipsis rules still apply to the button itself. */
@@ -2502,23 +2501,16 @@ tbody tr.is-current,
 .harness-rail-row:hover {
   background: var(--surface-hover);
 }
-/* The hidden tail lives in its own container below the primary one. Groups are transparent flex
-   columns so the rows keep their exact rhythm inside `.harness-rail-inner` (40px flex-basis); the
-   seam is the second group's border-top, drawn only while it is mounted (expanded). */
-.harness-rail-group {
-  display: flex;
-  flex-direction: column;
-  flex: 0 0 auto;
-}
-.harness-rail-group-hidden {
-  border-top: 1px solid var(--card-border);
-  margin-top: 4px;
-  padding-top: 4px;
-}
 .harness-rail-row[aria-current='true'] {
   background: var(--surface-hover);
   border-color: var(--card-border);
   color: var(--accent);
+}
+/* Catalog-only hosts stay listed (reachable as a deep link / future install once present), but
+   fade so "on this machine" reads at a glance. The active row keeps full weight — selection is
+   stronger than presence. Brand icons are painted, so opacity is the only reliable mute. */
+.harness-rail-row.is-undetected:not([aria-current='true']) {
+  opacity: 0.5;
 }
 .harness-rail-row:focus-visible {
   outline: 2px solid var(--accent);
@@ -2531,8 +2523,7 @@ tbody tr.is-current,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A detected host stays visible even at zero: it is a reachable install entry, so it
-   dims instead of disappearing. (Undetected hosts are filtered out upstream, not here.) */
+/* Zero is still a reachable install entry for a detected host — dim text, not a missing digit. */
 .harness-rail-count {
   flex: 0 0 auto;
   font-family: var(--font-mono);
@@ -2562,15 +2553,8 @@ tbody tr.is-current,
   text-transform: uppercase;
   color: var(--text-dim);
 }
-.harness-rail-hint {
-  margin-top: auto;
-  padding: 10px 8px 2px 8px;
-  font-size: var(--text-xs);
-  line-height: var(--leading-tight);
-  color: var(--text-dim);
-}
-/* The rail's filter: a name box, not a search form — it narrows the 13-row catalog to the one
-   runtime the operator has in mind. Card tokens only, so every theme carries it unchanged. */
+/* The rail's filter: a name box, not a search form — it narrows the catalog to the one runtime
+   the operator has in mind (shown whenever there is more than one host). Card tokens only. */
 .harness-rail-filter {
   flex: 0 0 auto;
   display: flex;
@@ -2618,8 +2602,7 @@ tbody tr.is-current,
 .harness-rail-filter-clear:hover {
   color: var(--text-main);
 }
-/* "No harness matches that filter" — inside the list, so it must not inherit the bottom hint's
-   `margin-top: auto` (that would push it to the foot of the rail). */
+/* Empty / scanning / no-filter-match copy inside the list. */
 .harness-rail-empty {
   padding: 6px 8px;
   font-size: var(--text-xs);
@@ -2650,19 +2633,7 @@ tbody tr.is-current,
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
-  }
-  /* The group is a row-list container on desktop; in the chip row it must not exist as a box at
-     all — a column group stacked every runtime into one tall block, and a row group would keep
-     the whole primary block on a single (scrolling) line. `display: contents` lets the rows
-     themselves wrap with the title, the filter and the "show more" toggle. */
-  .harness-rail-group {
-    display: contents;
-  }
-  /* The revealed tail keeps its seam as a divider on its first chip: the group has no box of
-     its own to carry a border now. */
-  .harness-rail-group-hidden .harness-rail-row:first-child {
-    border-left-color: var(--card-border);
+    gap: 8px;
   }
   .harness-rail-title {
     flex: 0 0 auto;
@@ -2683,8 +2654,5 @@ tbody tr.is-current,
     width: auto;
     height: 40px;
     padding: 0 10px;
-  }
-  .harness-rail-hint {
-    display: none;
   }
 }

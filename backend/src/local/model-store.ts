@@ -116,11 +116,36 @@ export interface InstalledModel {
    */
   profiles?: Record<string, unknown>;
   /**
+   * Host-side last-successful-launch form, keyed by engine id (ADR-0045).
+   * Distinct from `profiles`: an engine profile is engine-owned shape (draft
+   * choice, pack paths, …); these are the gateway launch-form knobs (ctx,
+   * resource mode, ngl, …) so a gateway-placement engine that keeps no ctx in
+   * its profile still reopens the form where the last Start / tune left it.
+   */
+  launchDefaults?: Record<string, LaunchDefaults>;
+  /**
    * @deprecated Single-engine spelling kept for records written before
    * ADR-0045. Always read profiles through `profilesOf`/`profileFor`; the next
    * write migrates the value into `profiles`.
    */
   strata?: StrataProfile;
+}
+
+/**
+ * The run-page form slice remembered across visits. Same field names as
+ * `LocalRunOptions` so a Start can round-trip without a translation table;
+ * defined here so the store does not import the runner.
+ */
+export interface LaunchDefaults {
+  ctx: number;
+  ngl: number;
+  flashAttn: boolean;
+  kvCacheQ8: boolean;
+  reasoning: boolean;
+  autoRestart: boolean;
+  headroom: boolean;
+  threads: number;
+  extraArgs: string[];
 }
 
 export function modelsRoot(): string {
@@ -159,6 +184,72 @@ export function profilesOf(row: InstalledModel): Record<string, unknown> {
 /** The stored profile of one engine, or undefined when unset. */
 export function profileFor(row: InstalledModel, engineId: string): unknown {
   return profilesOf(row)[engineId];
+}
+
+/** Last-successful-launch form for one engine, or undefined when unset. */
+export function launchDefaultsFor(row: InstalledModel, engineId: string): LaunchDefaults | undefined {
+  const raw = row.launchDefaults?.[engineId];
+  return raw ? normalizeLaunchDefaults(raw) ?? undefined : undefined;
+}
+
+/** Clamp one stored launch-defaults blob into a form the run page can seed. */
+export function normalizeLaunchDefaults(raw: unknown): LaunchDefaults | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const num = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback;
+  const bool = (v: unknown, fallback: boolean): boolean =>
+    typeof v === 'boolean' ? v : fallback;
+  const ctx = Math.max(0, num(src.ctx, 0));
+  const ngl = Math.max(-1, num(src.ngl, -1));
+  const threads = Math.max(0, num(src.threads, 0));
+  const extraArgs = Array.isArray(src.extraArgs)
+    ? src.extraArgs.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).slice(0, 32)
+    : [];
+  return {
+    ctx,
+    ngl,
+    flashAttn: bool(src.flashAttn, true),
+    kvCacheQ8: bool(src.kvCacheQ8, true),
+    reasoning: bool(src.reasoning, false),
+    autoRestart: bool(src.autoRestart, true),
+    headroom: bool(src.headroom, true),
+    threads,
+    extraArgs,
+  };
+}
+
+/**
+ * Set (or, with `null`, clear) the host-side launch form remembered for one
+ * model × engine. Does not touch `profiles` or re-derive meta — these knobs
+ * never change whether an engine can serve the file.
+ */
+export function setLaunchDefaults(
+  id: string,
+  engineId: string,
+  raw: unknown
+): { ok: true; model: InstalledModel } | { ok: false; code: string; error: string } {
+  if (!engineById(engineId)) return { ok: false, code: 'unknown-engine', error: `unknown engine '${engineId}'` };
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record) return { ok: false, code: 'model-missing', error: 'model is not installed' };
+
+  const next: Record<string, LaunchDefaults> = { ...(record.launchDefaults ?? {}) };
+  if (raw === null) {
+    delete next[engineId];
+  } else {
+    const normalized = normalizeLaunchDefaults(raw);
+    if (!normalized) return { ok: false, code: 'launch-defaults-invalid', error: 'launch defaults must be an object' };
+    next[engineId] = normalized;
+  }
+  if (Object.keys(next).length === 0) delete record.launchDefaults;
+  else record.launchDefaults = next;
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: err instanceof Error ? err.message : 'could not persist launch defaults' };
+  }
+  return { ok: true, model: record };
 }
 
 /**
@@ -602,28 +693,14 @@ function pruneDraftChoice(row: InstalledModel): void {
   }
 }
 
-function fillLlamaDraft(row: InstalledModel, match: DraftMatch): void {
-  const kinds = Object.keys(match.files);
-  if (kinds.length !== 1) return;
-  const profiles = profilesOf(row);
-  const llama = (profiles.llamacpp && typeof profiles.llamacpp === 'object' && !Array.isArray(profiles.llamacpp))
-    ? { ...(profiles.llamacpp as Record<string, unknown>) }
-    : {};
-  if (llama.specType != null) return;
-  llama.specType = kinds[0];
-  llama.draftModel = match.files[kinds[0]];
-  profiles.llamacpp = llama;
-  row.profiles = profiles;
-  delete row.strata;
-}
-
-/** Re-pair every installed model with the drafters currently on disk. */
+/** Re-pair every installed model with the drafters currently on disk.
+ *  Does not write a draft choice into the profile: absent `specType` is
+ *  AUTO and resolves from `draftMatch` at launch (ADR-0045). */
 export function refreshDraftMatches(): InstalledModel[] {
   const state = readInstalledModels();
   const rows = Object.values(state);
   const metas = new Map(rows.map((row) => [row.filePath, readGgufMeta(row.filePath)]));
   for (const row of rows) {
-    const first = row.draftMatch == null;
     const match = matchDraftsOnDisk({
       filename: row.filename,
       meta: metas.get(row.filePath) ?? { ok: false },
@@ -633,7 +710,6 @@ export function refreshDraftMatches(): InstalledModel[] {
         meta: metas.get(other.filePath) ?? { ok: false },
       })),
     });
-    if (first) fillLlamaDraft(row, match);
     pruneDraftChoice(row);
     row.draftMatch = match;
   }
@@ -1231,8 +1307,15 @@ function resolveShardGroups(files: string[], errors: string[]): Array<{ primary:
   return resolved;
 }
 
-/** Register one on-disk .gguf file into `state` (not persisted here). */
-function importLocalFile(absPath: string, state: Record<string, InstalledModel>, sizeOverride?: number): ImportOne {
+/** Register one on-disk .gguf file into `state` (not persisted here).
+ *  `filenameOverride` lets content-addressed blobs (Ollama) register under a
+ *  human name that still ends in `.gguf`. */
+function importLocalFile(
+  absPath: string,
+  state: Record<string, InstalledModel>,
+  sizeOverride?: number,
+  filenameOverride?: string,
+): ImportOne {
   try {
     const stat = fs.statSync(absPath);
     if (!stat.isFile()) return { kind: 'error', error: `${absPath}: not a file` };
@@ -1241,7 +1324,7 @@ function importLocalFile(absPath: string, state: Record<string, InstalledModel>,
     if (Object.values(state).some((row) => path.resolve(row.filePath) === path.resolve(absPath))) {
       return { kind: 'duplicate' };
     }
-    const filename = path.basename(absPath);
+    const filename = (filenameOverride?.trim() || path.basename(absPath));
     if (!filename.toLowerCase().endsWith('.gguf')) return { kind: 'error', error: `${absPath}: not a .gguf file` };
     // Quant/params live in the base name; the shard suffix is noise for both.
     const baseName = filename.replace(SHARD_RE, '$1');
@@ -1346,6 +1429,44 @@ export function importLocalModels(target: string): ImportLocalResult {
       }
     }
     const outcome = importLocalFile(group.primary, state, size);
+    if (outcome.kind === 'imported') imported.push(outcome.model);
+    else if (outcome.kind === 'duplicate') skipped += 1;
+    else errors.push(outcome.error);
+  }
+  if (imported.length > 0) {
+    try {
+      writeInstalledModels(state);
+      try {
+        const refreshed = new Map(refreshDraftMatches().map((row) => [row.id, row]));
+        for (let i = 0; i < imported.length; i += 1) {
+          const again = refreshed.get(imported[i].id);
+          if (again) imported[i] = again;
+        }
+      } catch {
+        // Rows are stored. Pairing can be repeated from Detect.
+      }
+    } catch (err) {
+      return { imported: [], skipped, errors: [`record write failed: ${err instanceof Error ? err.message : 'unknown'}`] };
+    }
+  }
+  return { imported, skipped, errors };
+}
+
+/**
+ * Register an explicit list of on-disk GGUF units (path + display filename).
+ * Used by library importers that resolve content-addressed blobs — same
+ * in-place / no-copy contract as `importLocalModels`.
+ */
+export function importLocalModelEntries(
+  entries: Array<{ path: string; filename?: string; size?: number }>,
+): ImportLocalResult {
+  const state = readInstalledModels();
+  const imported: InstalledModel[] = [];
+  const errors: string[] = [];
+  let skipped = 0;
+  for (const entry of entries) {
+    const abs = path.resolve(entry.path);
+    const outcome = importLocalFile(abs, state, entry.size, entry.filename);
     if (outcome.kind === 'imported') imported.push(outcome.model);
     else if (outcome.kind === 'duplicate') skipped += 1;
     else errors.push(outcome.error);

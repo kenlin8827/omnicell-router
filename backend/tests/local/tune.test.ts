@@ -28,7 +28,7 @@ import {
   type EngineDef,
 } from '../../src/local/engines.js';
 import type { EngineProfileSpec } from '../../src/local/engine-runtime.js';
-import { modelsRoot, profileFor, readInstalledModels } from '../../src/local/model-store.js';
+import { launchDefaultsFor, modelsRoot, profileFor, readInstalledModels, setLaunchDefaults } from '../../src/local/model-store.js';
 import {
   activeRunFor,
   benchmarkLocalRun,
@@ -243,17 +243,39 @@ describe('tune this model', () => {
     stopLocalRun(live!.id);
   });
 
-  test('an engine that keeps no ctx reports measured-only and writes nothing', async () => {
+  test('an engine that keeps no ctx reports measured-only but remembers launchDefaults', async () => {
+    // Prior operator choices must survive the winner relaunch — Tune only
+    // measures ctx/headroom, so seeding from DEFAULT_RUN_OPTIONS would wipe
+    // flashAttn / reasoning / etc. down to stock.
+    setLaunchDefaults(modelId, DROPPER, {
+      ...DEFAULT_RUN_OPTIONS,
+      flashAttn: false,
+      kvCacheQ8: false,
+      reasoning: true,
+      threads: 6,
+      extraArgs: ['--verbose'],
+    });
+
     const started = startTuneJob({ modelId, engine: DROPPER, headroom: false });
     expect(started.ok).toBe(true);
     if (!started.ok) return;
 
     const job = await settle(started.job);
     expect(job.state).toBe('done');
-    // The measurement is real, but the profile cannot carry the numbers — the
-    // job must say so (the console renders the "measured only" note).
+    // The measurement is real, but the engine PROFILE cannot carry the numbers —
+    // the job must say so (the console renders the "measured only" note).
     expect(job.persisted).toBe(false);
     expect(profileFor(readInstalledModels()[modelId]!, DROPPER)).toBeUndefined();
+    // Host-side launchDefaults still remember the winner so the next visit
+    // seeds the form (candidates pass rememberDefaults: false).
+    const remembered = launchDefaultsFor(readInstalledModels()[modelId]!, DROPPER);
+    expect(remembered?.ctx).toBe(job.best!.ctx);
+    expect(remembered?.headroom).toBe(job.best!.headroom);
+    expect(remembered?.flashAttn).toBe(false);
+    expect(remembered?.kvCacheQ8).toBe(false);
+    expect(remembered?.reasoning).toBe(true);
+    expect(remembered?.threads).toBe(6);
+    expect(remembered?.extraArgs).toEqual(['--verbose']);
     // The relaunch still happens with the winning numbers.
     const live = activeRunFor(modelId);
     expect(live?.ctx).toBe(job.best!.ctx);

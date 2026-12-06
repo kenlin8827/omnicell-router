@@ -16,7 +16,7 @@ import { LOCAL_DEFAULT_CTX, LOCAL_RUN_READY_TIMEOUT_MS } from '../config/default
 import { detectDependencies } from './detect.js';
 import { engineById, installedEnginesFor } from './engines.js';
 import { readGgufMeta } from './gguf.js';
-import { profileFor, readInstalledModels, setEngineProfile } from './model-store.js';
+import { launchDefaultsFor, profileFor, readInstalledModels, setEngineProfile } from './model-store.js';
 import { autoCtx, KV_ELEM_Q8_0 } from './plan.js';
 import {
   activeRunFor,
@@ -215,6 +215,9 @@ async function runJob(job: TuneJob, candidates: Array<{ ctx: number; headroom: b
       modelId: job.modelId,
       engine: job.engine,
       options: { ...DEFAULT_RUN_OPTIONS, ctx: candidate.ctx, headroom: candidate.headroom, autoRestart: false },
+      // A candidate is a throwaway measurement; only the winner relaunch below
+      // may rewrite the host-side launchDefaults the next visit seeds from.
+      rememberDefaults: false,
     });
     if (!started.ok) {
       // Nothing was started, so nothing is left to stop.
@@ -298,12 +301,18 @@ async function runJob(job: TuneJob, candidates: Array<{ ctx: number; headroom: b
   }
 
   // Leave the winner RUNNING — a tune that ends stopped would make the operator
-  // load the model again to use the answer it just found.
+  // load the model again to use the answer it just found. Seed from the prior
+  // launchDefaults (not stock DEFAULT_RUN_OPTIONS) so flashAttn / kv / reasoning
+  // / ngl / threads / extraArgs the operator already chose survive; only the
+  // two numbers Tune measured are overwritten. Candidates pass
+  // rememberDefaults: false; the winner keeps the default on so the next visit
+  // seeds from this pair.
   await stopActive(job.modelId, job);
+  const prior = launchDefaultsFor(readInstalledModels()[job.modelId]!, job.engine);
   const relaunch = await startLocalRun({
     modelId: job.modelId,
     engine: job.engine,
-    options: { ...DEFAULT_RUN_OPTIONS, ctx: best.ctx, headroom: best.headroom },
+    options: { ...(prior ?? DEFAULT_RUN_OPTIONS), ctx: best.ctx, headroom: best.headroom },
   });
   if (!relaunch.ok) log(job, `the tuned launch was refused: ${relaunch.error}`);
   job.state = 'done';

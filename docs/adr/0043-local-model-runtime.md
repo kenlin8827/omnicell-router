@@ -457,3 +457,26 @@ over the route its download would take.
 Pinned by `backend/tests/local/settings-route.test.ts` (add/remove round-trip, invalid
 URLs, missing/empty/overlong labels, the bound, the read-side cleanup including the
 URL-string legacy shape, and "a preset never changes the effective mirror").
+
+## Amendment — 2026-12-06: import source switch (known libraries)
+
+The Installed-models import strip gains a source switch — **Path** (the
+existing absolute file/folder escape hatch) / **HuggingFace** / **LM Studio**
+/ **Ollama**. Product and cache sources are DISCOVERY only (never a Hub or
+runtime dial):
+
+- HuggingFace resolves the local hub cache (`HF_HUB_CACHE` → `$HF_HOME/hub`
+  → `$XDG_CACHE_HOME/huggingface/hub` → `~/.cache/huggingface/hub`) and
+  reuses `importLocalModels(root)`. This is also how Unsloth-downloaded
+  GGUFs are picked up — Unsloth has no private library root of its own. The
+  Marketplace remains the path that DOWNLOADS from the Hub into OCR storage.
+- LM Studio resolves `settings.json` `downloadsFolder` when present, else
+  `~/.lmstudio/models`, then reuses `importLocalModels(root)`.
+- Ollama resolves `$OLLAMA_MODELS` or `~/.ollama/models`, walks manifests,
+  and registers only layers whose blob opens with the GGUF magic (display
+  name `name-tag.gguf`) — never dials `:11434`.
+- Nothing is copied; deleting an imported row still leaves the file on disk.
+
+Pinned by `backend/tests/local/library-import.test.ts` and the
+`GET /api/admin/local-models/libraries` + `source` field on
+`POST .../models/import` routes.

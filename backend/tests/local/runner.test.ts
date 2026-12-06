@@ -231,6 +231,11 @@ describe('llamaServerArgs', () => {
     const dropped = normalizeLlamaProfile({ specType: 'draft-dspine', draftModel: '/x.gguf' });
     expect(dropped.ok).toBe(true);
     if (dropped.ok) expect(dropped.profile.specType).toBeUndefined();
+    // `off` is a real sentinel (empty = auto), same shape as Strata's drafting.
+    const off = normalizeLlamaProfile({ specType: 'off' });
+    expect(off.ok).toBe(true);
+    if (off.ok) expect(off.profile.specType).toBe('off');
+    expect(llamaDraftArgs({ specType: 'off' })).toEqual({ ok: true, args: [] });
     // A gateway-placement engine's profile keeps only its OWN knobs: ctx /
     // resourceMode belong to the launch form (ADR-0045 tune amendment), and
     // `setEngineProfile` would drop them here — which is why a tune reports

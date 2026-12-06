@@ -23,9 +23,10 @@
  *   port       → gateway-allocated per launch, never operator input
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { FolderOpen, Loader2 } from 'lucide-react';
 import { Field, FormSection, FieldRow } from './Form';
 import { Combobox } from './Combobox';
+import { FilePickerModal } from './FilePickerModal';
 import { api, type LocalEngineProfileGroup, type LocalInstalledModel } from '../lib/api';
 import { engineProfileOf } from '../lib/local-profile';
 import { useI18n } from '../i18n/I18nContext';
@@ -125,6 +126,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
   const [saving, setSaving] = useState(false);
   /** A `customizable` select currently showing its typed input, per field key. */
   const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
+  const [pathPicker, setPathPicker] = useState<null | { key: string; mode: 'dir' | 'file' }>(null);
 
   // Re-seed whenever the record or the engine changes (switch model/engine, or
   // a save round-trips).
@@ -293,6 +295,30 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                         onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
                         style={mono}
                       />
+                    ) : field.picker ? (
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          className="input"
+                          type="text"
+                          value={form[field.key] ?? ''}
+                          placeholder={ghostText(field, t)}
+                          spellCheck={false}
+                          onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                          style={{ ...(field.mono ? mono : {}), flex: 1, minWidth: 0 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, placeContent: 'center' }}
+                          title={t('localModels.browse')}
+                          onClick={() => setPathPicker({
+                            key: field.key,
+                            mode: field.picker === 'file' ? 'file' : 'dir',
+                          })}
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      </div>
                     ) : (
                       <input
                         className="input"
@@ -318,6 +344,17 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
           </FormSection>
         );
       })}
+
+      <FilePickerModal
+        open={pathPicker !== null}
+        mode={pathPicker?.mode ?? 'dir'}
+        initialPath={pathPicker ? (form[pathPicker.key] || model.filePath) : ''}
+        onPick={(picked) => {
+          if (pathPicker) setForm((prev) => ({ ...prev, [pathPicker.key]: picked }));
+          setPathPicker(null);
+        }}
+        onClose={() => setPathPicker(null)}
+      />
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         {configured && (

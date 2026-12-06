@@ -7,6 +7,10 @@
  * whose name shares the target's, and Strata's MTP / DFlash2 need the
  * artefact already under the gateway data directory. Nothing is downloaded
  * here.
+ *
+ * llama.cpp's empty profile is AUTO (same shape as Strata's absent
+ * `drafting`): see `pickLlamaAutoDraft` / `resolveLlamaDraft` in
+ * `llamacpp.ts`. Explicit `off` disables drafting. Auto never picks n-gram.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +30,11 @@ export interface DraftMatch {
 const NGRAM = LLAMA_SPEC_TYPES.filter((row) => row.value.startsWith('ngram-')).map((row) => row.value);
 
 const QUANT = /^(q\d.*|iq\d.*|gguf|imatrix|hf|of|\d{4,})$/;
+/** Parameter-count tokens (`7b`, `32b`, `70b`). When BOTH names advertise one,
+ *  they must agree — otherwise same-family different-size pairs
+ *  (`…-7B-Instruct` ↔ `…-32B-eagle3`) share enough brand tokens to clear the
+ *  threshold and Auto launches `-md` with the wrong draft. */
+const SIZE = /^\d+b$/;
 
 function tokens(text: string): string[] {
   return text.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length >= 2 && !QUANT.test(token));
@@ -36,6 +45,19 @@ function shared(a: string[], b: string[]): number {
   let n = 0;
   for (const token of b) if (have.has(token)) n += 1;
   return n;
+}
+
+function sizeTokens(list: string[]): string[] {
+  return list.filter((token) => SIZE.test(token));
+}
+
+/** True when at least one side has no size token, or they share one. */
+function sizesAgree(a: string[], b: string[]): boolean {
+  const mine = sizeTokens(a);
+  const theirs = sizeTokens(b);
+  if (mine.length === 0 || theirs.length === 0) return true;
+  const have = new Set(mine);
+  return theirs.some((token) => have.has(token));
 }
 
 /** The llama.cpp spec type a draft file's name announces, if any. */
@@ -78,6 +100,7 @@ export function matchDrafts(input: {
     const kind = draftKindOf(`${other.filename} ${other.meta.name ?? ''}`);
     if (!kind) continue;
     const theirs = tokens(`${other.filename} ${other.meta.name ?? ''}`);
+    if (!sizesAgree(mine, theirs)) continue;
     if (shared(mine, theirs) < 2) continue;
     llama.add(kind);
     if (!files[kind]) files[kind] = other.filePath;
@@ -125,6 +148,7 @@ export function matchDraftsOnDisk(input: {
  */
 export function llamaDraftChoiceUsable(specType: unknown, draftModel: unknown): boolean {
   if (typeof specType !== 'string' || specType.trim() === '') return true;
+  if (specType === 'off') return true;
   const row = LLAMA_SPEC_TYPES.find((item) => item.value === specType);
   if (!row) return false; // a flag this build dropped (e.g. a retired draft type)
   if (!row.needsModel) return true; // MTP reads heads in the main file; n-gram needs none
