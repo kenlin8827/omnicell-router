@@ -49,6 +49,10 @@
   // an operator already installed from it.
   plugins: [
     {
+      repo: 'omnicell-router-plugins/codex-cli-models',
+      method: 'code',
+    },
+    {
       repo: 'omnicell-router-plugins/qoder-cli-models',
       method: 'code',
     },
