@@ -12,13 +12,11 @@ export const MEMBER_QUICK_CHIP_CAP = 8;
 /** Rotation-share (weight) field, shared by BOTH member-row editors (combo and
  *  tier). One box size and one CENTRED value: a left-aligned digit in a narrow
  *  box reads as a stray label rather than an editable value, and two different
- *  sizes made the two pages look like two unrelated controls. */
+ *  sizes made the two pages look like two unrelated controls. Height rides the
+ *  global `.input` floor (36px) — the row editors no longer pin 30px controls. */
 export const MEMBER_WEIGHT_INPUT = {
   width: '52px',
-  height: 30,
-  minHeight: 30,
-  boxSizing: 'border-box' as const,
-  padding: '3px 6px',
+  padding: '5px 6px',
   fontSize: 'var(--text-xs)',
   textAlign: 'center' as const,
   flexShrink: 0,
