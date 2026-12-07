@@ -91,7 +91,7 @@ describe('cache integrity: Anthropic breakpoints survive conversion', () => {
   });
 });
 
-describe('cache integrity: streaming and buffered legs agree', () => {
+describe('cache integrity: streaming and buffered paths agree', () => {
   test('Anthropic SSE message_start carries cache_read_input_tokens like the JSON body', () => {
     const response = {
       id: 'chatcmpl-1',

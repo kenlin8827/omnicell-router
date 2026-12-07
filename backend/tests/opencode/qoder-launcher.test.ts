@@ -77,7 +77,7 @@ d?.('qoder launcher — Windows', () => {
     for (const line of lines) assert.notEqual(classify(line, 'win32'), 'stray', line);
   });
 
-  it('routes Chromium through --proxy-server and the Node/gRPC legs through lowercase env', () => {
+  it('routes Chromium through --proxy-server and the Node/gRPC transports through lowercase env', () => {
     const env = assignments(lines, 'win32');
     assert.equal(env.get('grpc_proxy'), PROXY_URL);
     assert.equal(env.get('https_proxy'), PROXY_URL);

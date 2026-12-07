@@ -34,10 +34,10 @@ export interface ProviderConfig {
   headers?: Record<string, string>;
   /** Wall-clock cap for a BUFFERED provider call. Default 30 min. */
   timeoutMs?: number;
-  /** Wall-clock cap for the STREAMED provider leg. Default 60 min. */
+  /** Wall-clock cap for the STREAMED provider call. Default 60 min. */
   streamTimeoutMs?: number;
   /**
-   * SSE idle watchdog for the streamed leg: abort after this long with no
+   * SSE idle watchdog for the streamed path: abort after this long with no
    * bytes at all. Default 5 min (`DEFAULT_STREAM_IDLE_TIMEOUT_MS`); keep-alive
    * comments / `ping` frames count as progress, so long thinking survives.
    * Ignored by buffered calls (they have no progress signal).
@@ -718,7 +718,7 @@ export interface IngressProxyRule {
  * the audit posture (`intercept: 'all'`); everything else is a blind tunnel. The
  * decrypted request is inspected — LLM-protocol traffic enters the routing
  * pipeline, anything else is forwarded transparently. The generated CA must be
- * trusted by the clients that DO use the intercepted leg (`<caDir>/ca.pem`).
+ * trusted by the clients that DO use the intercepted transport (`<caDir>/ca.pem`).
  *
  * ONE ordered rule table (ADR-0018): each row names the host's whole outcome
  * with two fields — `ingress` (intercept / passthrough / reject) and `egress`
@@ -794,9 +794,9 @@ export interface IngressProxyConfig {
   maxConnections?: number;
   caDir?: string; // MITM CA dir; default ~/.omnicell-router/ingress-proxy
   /**
-   * Upstream TLS trust for the proxy's ORIGIN legs (ADR-0019).
+   * Upstream TLS trust for the proxy's ORIGIN connections (ADR-0019).
    *
-   * The proxy validates the REAL target certificate on every origin leg, so an
+   * The proxy validates the REAL target certificate on every origin connection, so an
    * origin signed by a PRIVATE CA (a corporate TLS-inspection chain, an internal
    * service, a staging box) fails closed with a 502 until that CA is trusted
    * here. Hot-applies on save (the options are resolved per request and an h2
@@ -845,7 +845,7 @@ export interface Layer2DecisionConfig {
    * decision-model distillation. Default OFF (state carries user conversation
    * content); hot-applied on config save — no restart; writes pause once the
    * file exceeds 64 MB. NOT to be confused with the requestCapture audit
-   * log, which captures the decision layer's HTTP leg under the single
+   * log, which captures the decision layer's HTTP exchange under the single
    * capture master instead.
    */
   collectEnabled?: boolean;
@@ -940,7 +940,7 @@ export interface ResponsesSurfaceConfig {
 export type StreamingClientMode = 'allow' | 'deny' | 'always';
 
 /**
- * Upstream transport mode — how the PROVIDER leg is called, independent of
+ * Upstream transport mode — how the PROVIDER is called, independent of
  * the client. The two axes exist separately because "the client wants JSON"
  * and "the gateway wants SSE from the provider" are different questions
  * (Kong's `response_streaming` is the same split; ADR-0008 §1).
@@ -978,7 +978,7 @@ export type StreamingUpstreamMode = 'follow' | 'stream' | 'buffered';
 export interface StreamingConfig {
   /** Response shape written to the caller. Absent = `allow`. */
   client?: { mode?: StreamingClientMode };
-  /** Provider-leg transport. Absent = `follow`. */
+  /** Provider call transport. Absent = `follow`. */
   upstream?: { mode?: StreamingUpstreamMode };
 }
 
@@ -1206,7 +1206,7 @@ export interface TracePersistConfig {
 
 /**
  * Session-snapshot handoff store (ADR-0038). The semantic, turn-level transcript
- * of a conversation — the canonical request as the provider leg saw it (post
+ * of a conversation — the canonical request as the provider call saw it (post
  * admission-scrub, pre-compression) plus the canonical response — written at the
  * trace seam so a conversation can be MOVED to another instance.
  *
@@ -1353,7 +1353,7 @@ export interface RateLimitPersistConfig {
 export interface BodyLimitsConfig {
   /**
    * Inference plane (`/v1/*` — chat, responses, anthropic, systemone + the MITM
-   * and h2 forward legs, which share the one number). Default
+   * and h2 forward transports, which share the one number). Default
    * `GATEWAY_MAX_BODY_BYTES`; sized for a multi-million-token context plus base64
    * attachments. Every admin upload route keeps its own declared cap and is never
    * lowered by this value.

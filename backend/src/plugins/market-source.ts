@@ -161,7 +161,7 @@ function cloneRefMissingRef(result: CommandResult): boolean {
 }
 
 /** Whether the child never reached the server (TLS, DNS, proxy, packet loss).
- *  Reported as a transport failure, naming the leg so a proxy misconfiguration
+ *  Reported as a transport failure, naming the egress so a proxy misconfiguration
  *  is visible instead of hiding behind a clone error. */
 function cloneTransportFailure(result: CommandResult): boolean {
   return /ssl_error|openssl|curl \d+|could not resolve host|failed to connect|connection (refused|reset|timed out)|rpc failed|expected flush after ref listing|network is unreachable/i.test(
@@ -215,7 +215,7 @@ export function sourceBuildReady(): boolean {
  * PRIVATE REPOSITORIES. Everything the card read with rides the build too: the
  * source's token authenticates the clone (`x-access-token`, delivered through
  * the child's environment, never argv), and `egress: 'proxy'` sends the clone
- * and the dependency install down the same outbound leg the card was read on.
+ * and the dependency install down the same outbound egress the card was read on.
  */
 export async function buildPackageFromSource(
   repo: string,
@@ -233,7 +233,7 @@ export async function buildPackageFromSource(
      *  failing with `Invalid username or token` is a half-working install. */
     token?: string;
     /**
-     * The outbound leg the market is set to, resolved by the caller from
+     * The outbound egress the market is set to, resolved by the caller from
      * `utils/proxy.ts` (`proxy.url` in manual mode, the Clash mixed port in
      * mihomo mode). Omitted = direct: a market read and the build it starts
      * must not leave the machine on two different routes.
@@ -276,8 +276,14 @@ export async function buildPackageFromSource(
     const env = { ...process.env };
     delete env.https_proxy;
     delete env.HTTPS_PROXY;
+    // The AMBIENT `GIT_CONFIG_*` set is replaced, never merged: a stale count or
+    // key from the spawning shell would survive into a child that must carry
+    // only the config this build chose (and none at all for `bun install`).
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('GIT_CONFIG_')) delete env[key];
+    }
     const proxyEnv: NodeJS.ProcessEnv = opts.egressProxy ? { https_proxy: opts.egressProxy, HTTPS_PROXY: opts.egressProxy } : {};
-    // The dependency install rides the same leg but never the credential: a
+    // The dependency install rides the same egress but never the credential: a
     // GitHub PAT is meaningless to an npm resolver, and `GIT_CONFIG_*` (carrying
     // the extraheader) would hand it to any `git` a prepare script spawns.
     const installEnv: NodeJS.ProcessEnv = { ...env, ...proxyEnv };
@@ -386,7 +392,7 @@ export async function buildPackageFromSource(
     // result self-contained (ADR-0017 §6).
     if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
       opts.onLog?.(`bun install in ${repo}`);
-      // The dependency install leaves the machine too, so it rides the SAME leg
+      // The dependency install leaves the machine too, so it rides the SAME egress
       // and the same credential-free environment as the clone (a registry that
       // needs a token is a `registry` setting in the plugin's own .npmrc).
       const install = exec('bun', ['install', '--no-env-file'], pluginDir, INSTALL_TIMEOUT_MS, installEnv);

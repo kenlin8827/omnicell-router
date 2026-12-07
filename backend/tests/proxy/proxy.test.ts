@@ -79,7 +79,7 @@ describe('resolveEgress verdict', () => {
       mode: 'direct',
       reason: 'no-endpoint',
       // The include DID match, so the operator demanded the proxy; `wantsProxy`
-      // carries that intent even though there is no leg to report.
+      // carries that intent even though there is no egress to report.
       wantsProxy: true,
     });
   });

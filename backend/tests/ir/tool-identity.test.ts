@@ -28,7 +28,7 @@ const toolCalls = (output: OutputItem[]): ToolCall[] => output.filter((item) => 
  *
  * The failure this pins was silent in one direction and loud in the other: a lenient
  * OpenAI-compatible server that omits `tool_calls[].id` produced canonical items with an
- * empty id; the wire leg minted a random anchor the client then echoed back; and the stored
+ * empty id; the wire path minted a random anchor the client then echoed back; and the stored
  * turn kept `callId: ''`. On the NEXT turn of a `previous_response_id` chain the gateway
  * rendered its own history and answered `400 tool_call_id` — a request the client did
  * nothing wrong with, failing on state the gateway wrote. A positional fallback mint
@@ -138,7 +138,7 @@ describe('an unnamed upstream tool call is minted once, in canonical state', () 
  * `output_item.done`, and the accumulator lets the later frame REPLACE the earlier one
  * (`ir/stream.ts`). A mint that happens per read therefore gives one call two canonical names,
  * and the name a client was handed mid-stream is not the name its tool result pairs against.
- * The stream legs must name an unnamed call ONCE per output index.
+ * The stream paths must name an unnamed call ONCE per output index.
  */
 describe('a minted name survives every re-read of one item', () => {
   it('names a Responses stream tool call once across added, done and both slots', () => {
@@ -177,7 +177,7 @@ describe('a minted name survives every re-read of one item', () => {
     assert.equal(kept.item.callId, 'call_upstream_1');
   });
 
-  it('names an Anthropic stream tool_use the way the buffered leg names it', () => {
+  it('names an Anthropic stream tool_use the way the buffered path names it', () => {
     const decoder = new AnthropicMessagesStreamDecoder();
     const events = [
       ...decoder.push({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: 'read' } }),
@@ -186,9 +186,9 @@ describe('a minted name survives every re-read of one item', () => {
     const items = events
       .filter((event) => event.type.startsWith('response.output_item'))
       .map((event) => event.item) as ToolCall[];
-    assert.ok(items.length >= 2, 'the stream leg emits both lifecycle frames');
+    assert.ok(items.length >= 2, 'the stream path emits both lifecycle frames');
     for (const item of items) {
-      assert.match(item.id ?? '', /^call_[0-9a-f]{16,}$/, 'the stream leg is not the one leg that leaves a call unnamed');
+      assert.match(item.id ?? '', /^call_[0-9a-f]{16,}$/, 'the stream path is not the one path that leaves a call unnamed');
       assert.equal(item.callId, item.id);
     }
     assert.equal(items[0]?.id, items[items.length - 1]?.id, 'one item, one name');

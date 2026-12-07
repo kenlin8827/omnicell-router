@@ -22,7 +22,7 @@ function writeSseFrames(t: TransportContext, frames: Iterable<string>): void | P
  * The frozen execution order for every chat-shaped wire (contract §1.3).
  * Steps 1-4 deliberately precede orchestrator.process — and therefore
  * precede capture: a parse-400 or a gate-403 never produces capture events
- * on either leg (today's behavior, two-leg invariant).
+ * on either side (today's behavior, two-sided invariant).
  *
  *   parse → 400 → gate → process → headers → afterResult → terminal send
  *
@@ -147,7 +147,7 @@ export async function runChatSurface(
         modelAccess: t.access.policy,
         // Response shape actually written (client ask OR `client.mode: always`):
         // the orchestrator stamps it on the trace so the console can tag the
-        // inbound leg without re-deriving the posture.
+        // inbound side without re-deriving the posture.
         clientStream: wantsStream,
         // Capture keeps the client's protocol envelope; IR belongs to routing
         // and execution, never to the inbound wire archive.
@@ -155,7 +155,7 @@ export async function runChatSurface(
         // A client that disconnected mid-stream leaves the upstream draining into
         // a dead socket. This probe lets the snapshot plane record such a turn as
         // `aborted` rather than `completed` (ADR-0040). Transport-owned so a
-        // non-Fastify leg may omit it.
+        // non-Fastify transport may omit it.
         isClientGone: () => t.isClientGone(),
         // Sticky variant for the snapshot plane (ADR-0040): "the client left at
         // some point during this turn" — still true after the upstream drained.
@@ -168,7 +168,7 @@ export async function runChatSurface(
     if (streamed) {
       // The relayed turn still produced an accumulated result. Run the hook
       // now (before the closing frames) so the id in `response.created` is the
-      // same one the store persists — the buffered leg runs it at step 7c.
+      // same one the store persists — the buffered path runs it at step 7c.
       surface.afterResult?.(result, parsed.state);
       if (surface.streamEnd) {
         await writeSseFrames(t, surface.streamEnd(result, parsed.state, chunkCtx()));
@@ -197,13 +197,13 @@ export async function runChatSurface(
     // 8. Terminal send. `wantsStream` = the client's typed `stream` ask OR
     //    `client.mode: always`. The C-3 normalization still governs the ASK:
     //    a non-boolean truthy `stream` value takes the JSON path unless the
-    //    operator forced SSE, matching the MITM leg and the typed contract.
+    //    operator forced SSE, matching the MITM transport and the typed contract.
     if (wantsStream) {
       // Encode BEFORE beginSse: if encodeStream ever throws, the catch's
       // JSON error send still owns a clean (header-less) response. Sending
       // SSE headers first would DOUBLE-TERMINATE — a 200 event-stream
       // preamble followed by an error JSON body on the same wire (the
-      // pre-refactor leg shared this defect; ordering fixes it).
+      // pre-refactor path shared this defect; ordering fixes it).
       const chunks = surface.encodeStream(result, parsed.state);
       t.beginSse(headers);
       await writeSseFrames(t, chunks);

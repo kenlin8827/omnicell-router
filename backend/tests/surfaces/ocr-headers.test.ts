@@ -126,7 +126,7 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
     assert.equal(floored['X-OCR-Thinking-Actual'], 'low');
     assert.equal(floored['X-OCR-Thinking-Degraded'], 'false', 'an up-floor is not a degradation');
     assert.equal(floored['X-OCR-Thinking-Source'], 'directive');
-    // The streaming leg carries the same block in the completion summary.
+    // The streaming path carries the same block in the completion summary.
     const facts = buildChatOcrCompletionFacts(
       chatResult({ requestedEffort: 'none', actualEffort: 'low', effortSource: 'directive' })
     );

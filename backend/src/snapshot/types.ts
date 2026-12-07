@@ -5,7 +5,7 @@
  * records the trace (a user turn with a tool loop appends one record per
  * request, all stamped with the same turnIndex). The record is the model's
  * own view of that request: the canonical request as the
- * provider leg would have seen it (post admission-scrub, PRE-compression) and
+ * provider call would have seen it (post admission-scrub, PRE-compression) and
  * the canonical response. That is deliberately NOT the capture archive — the
  * archive is a byte-faithful DEBUG plane on a 7-day clock, while this plane is
  * incremental, semantic and meant to survive long enough to move a conversation
@@ -57,7 +57,7 @@ export type SnapshotTurnOutcome = 'completed' | 'aborted' | 'failed';
 /**
  * Why a record did not complete.
  * - `client-abort`     — the client disconnected mid-stream (user pressed stop).
- * - `upstream-error`   — the provider leg failed after bytes had already been
+ * - `upstream-error`   — the provider call failed after bytes had already been
  *                        forwarded, so retrying would duplicate output.
  * - `client-native-error` — the client rejected/failed the request itself.
  */
@@ -91,7 +91,7 @@ export interface SnapshotMediaEntry {
 /** Prefix of a `data` value that points at an offloaded payload. */
 export const SNAPSHOT_MEDIA_REF_PREFIX = 'ocr-snapshot-media:';
 
-/** The request half — what the provider leg was asked. */
+/** The request half — what the provider call was asked. */
 export interface SnapshotRequestView {
   model: string;
   /** System instructions carried outside the message list (Responses/Anthropic `system`). */

@@ -27,7 +27,7 @@ import {
   ruleTunnels,
   setBootRules,
   setLiveIngressProxy,
-  shouldRetryOriginLeg,
+  shouldRetryOriginAttempt,
   UPSTREAM_TIMEOUT_CODE,
   upstreamServernameOption,
 } from './egress.js';
@@ -128,9 +128,9 @@ const CLIENT_TLS_ERROR_DEDUPE_MS = 5_000;
  */
 const MITM_ABORT_FLUSH_MS = 1_000;
 /**
- * Framing-level refusals for the two HTTP/1 listener legs (RFC 9110 10.1.1: a
+ * Framing-level refusals for the two HTTP/1 listener transports (RFC 9110 10.1.1: a
  * request line or header block the parser cannot use gets a FINAL status, not a
- * silent close). Mapped from the parser code so the two legs cannot drift:
+ * silent close). Mapped from the parser code so the two transports cannot drift:
  *   - header block overran the parser limit -> 431 (RFC 9110 15.5.21, and what
  *     node's own default clientError path sends when no listener exists);
  *   - unsupported message version -> 505 (RFC 9110 15.5.19);
@@ -166,9 +166,9 @@ function answerClientError(
   socket: { destroyed: boolean; writable: boolean; end(chunk: string): void },
   err: unknown,
   log: (msg: string) => void,
-  leg: string
+  transport: string
 ): void {
-  log(`${leg} clientError ${describeClientError(err)}`);
+  log(`${transport} clientError ${describeClientError(err)}`);
   const packet = clientErrorResponse(err);
   setImmediate(() => {
     try {
@@ -293,7 +293,7 @@ export interface IngressProxyDeps {
    * Extra TLS options for an upstream TLS client we originate (the transparent
    * h2 forward and the Upgrade relay). Production leaves this unset — the
    * system trust store validates real upstream certificates; tests inject a
-   * local CA so those legs can be exercised against a real TLS server.
+   * local CA so those transports can be exercised against a real TLS server.
    */
   upstreamTls?: H2UpstreamTls;
   /**
@@ -325,8 +325,8 @@ export interface IngressProxyDeps {
    */
   halfCloseReapMs?: number;
   /**
-   * Wall-clock ceiling on one proxied response leg (tests shrink it so the
-   * abandoned-leg reclaim is observable); default INGRESS_PROXY_MAX_EXCHANGE_MS.
+   * Wall-clock ceiling on one proxied response relay (tests shrink it so the
+   * abandoned-relay reclaim is observable); default INGRESS_PROXY_MAX_EXCHANGE_MS.
    */
   maxExchangeMs?: number;
   /**
@@ -352,7 +352,7 @@ export interface IngressProxyHandle {
 
 /**
  * One decrypted exchange's upstream target. Exported because client-gateway
- * plugins relay their claimed hosts through the SAME leg (`forwardTo` /
+ * plugins relay their claimed hosts through the SAME transport (`forwardTo` /
  * `forwardH2`) — a plugin must never dial an origin itself, or the rule
  * table's egress and ADR-0019's upstream trust would be silently bypassed.
  */
@@ -370,7 +370,7 @@ export interface ForwardTarget {
    */
   preface?: { chunks: Buffer[]; ended: boolean };
   /**
-   * Wall-clock ceiling for this response leg (default
+   * Wall-clock ceiling for this response relay (default
    * INGRESS_PROXY_MAX_EXCHANGE_MS). Tests shrink it; a tunnel whose client died
    * mid-stream is otherwise undetectable — see `pipeUpResponse`.
    */
@@ -378,16 +378,16 @@ export interface ForwardTarget {
 }
 
 /**
- * Response legs currently streaming to a client. The descriptor leak this ADR
+ * Response relays currently streaming to a client. The descriptor leak this ADR
  * revision fixes was invisible from outside (the operator could see the sockets
  * but not who owned them), so the count is exported: the console status surface
  * and the teardown tests both read it.
  */
-const OPEN_ORIGIN_LEGS = new Set<http.IncomingMessage>();
+const OPEN_ORIGIN_CALLS = new Set<http.IncomingMessage>();
 
-/** How many proxied response legs are open right now (0 = nothing to reap). */
-export function openOriginLegCount(): number {
-  return OPEN_ORIGIN_LEGS.size;
+/** How many proxied response relays are open right now (0 = nothing to reap). */
+export function openOriginCallCount(): number {
+  return OPEN_ORIGIN_CALLS.size;
 }
 
 /** Split a `host[:port]` header value (bracketed IPv6 supported). */
@@ -482,7 +482,7 @@ function parseUpgradeHead(head: string, defaultPort: number): UpgradeHead | null
   if (!upgrade || !connection || !hostHeader) return null;
   const tokens = String(connection).toLowerCase().split(',').map((v) => v.trim());
   if (!tokens.includes('upgrade')) return null;
-  // Same port precedence as the request leg (ADR-0018 §3a): an explicit Host
+  // Same port precedence as the request path (ADR-0018 §3a): an explicit Host
   // port > the CONNECT authority's port > 443. A WebSocket client sends the
   // plain host name, so defaulting to 443 sent an upgrade for a non-443 target
   // to the wrong port.
@@ -573,7 +573,7 @@ function pipeUpResponse(
   maxExchangeMs: number = INGRESS_PROXY_MAX_EXCHANGE_MS
 ): void {
   if (tap) up.on('data', (d: Buffer) => tap.onResChunk(d));
-  // A client that goes away mid-response must take the origin leg with it.
+  // A client that goes away mid-response must take the origin connection with it.
   // Without this the upstream socket stays ESTABLISHED for the life of the
   // process: the peer is a loopback hop (or a keep-alive origin) that never
   // times out on its own. Measured on Windows/Bun 1.3.14: one dead loopback
@@ -589,7 +589,7 @@ function pipeUpResponse(
   // socket is not an abandoned one.
   const abortUpstream = (): void => {
     if (res.writableFinished) return;
-    // Destroying the UPSTREAM leg is always safe (it is this exchange's own
+    // Destroying the UPSTREAM connection is always safe (it is this exchange's own
     // socket, never the client's). Only the socket-STATE probe below has to skip
     // an h2 client, where `res.socket` is the multiplexed session shared by every
     // stream on it.
@@ -606,18 +606,18 @@ function pipeUpResponse(
     if (sock && (sock.destroyed === true || sock.readyState === 'closed')) abortUpstream();
   });
   // The bound that does not depend on any signal arriving. Measured on Bun
-  // 1.3.14: a killed client leaves the inner leg with `res.socket.destroyed ===
+  // 1.3.14: a killed client leaves the inner connection with `res.socket.destroyed ===
   // false, readyState: 'open'` and no event at all, while the origin keeps
   // producing — so both the event hooks above AND the state check are silent,
   // and the origin socket stays ESTABLISHED for the life of the process. Far
   // above any legitimate exchange (a long LLM stream is minutes); it only ever
-  // closes a leg that already outlived it.
-  OPEN_ORIGIN_LEGS.add(up);
+  // closes a connection that already outlived it.
+  OPEN_ORIGIN_CALLS.add(up);
   const exchangeCap = setTimeout(abortUpstream, maxExchangeMs);
   (exchangeCap as unknown as { unref?: () => void }).unref?.();
   const clearCap = (): void => {
     clearTimeout(exchangeCap);
-    OPEN_ORIGIN_LEGS.delete(up);
+    OPEN_ORIGIN_CALLS.delete(up);
   };
   up.once('end', clearCap);
   up.once('close', clearCap);
@@ -626,7 +626,7 @@ function pipeUpResponse(
 }
 
 /**
- * Relay one decrypted exchange upstream on the h1 leg (direct or through the
+ * Relay one decrypted exchange upstream on the h1 transport (direct or through the
  * outbound proxy), tapping both directions when a tap is given. Gateway
  * plugins call this through the host SDK so transport policy lives in core.
  */
@@ -652,7 +652,7 @@ export function forwardTo(
 
 /**
  * Arm the kernel probe on an upstream socket (see `INGRESS_PROXY_KEEPALIVE_MS`).
- * A relayed leg has no application-level idle timeout — an SSE stream that has
+ * A relayed response has no application-level idle timeout — an SSE stream that has
  * gone quiet is indistinguishable from one between tokens — so the peer that
  * disappeared without FIN/RST is reaped by TCP keepalive instead. Failure is
  * non-fatal: some injected test sockets are not real handles.
@@ -732,7 +732,7 @@ function forwardDirect(
 
 
 /**
- * The admission gate's refusal body, spelled ONCE (ADR-0018 §3): every leg
+ * The admission gate's refusal body, spelled ONCE (ADR-0018 §3): every transport
  * that answers 403 for a `reject` row — plain proxy, intercepted inner server,
  * client-gateway relay — says exactly this.
  */
@@ -754,8 +754,8 @@ export function proxyFail(res: http.ServerResponse, code: number, msg: string): 
     }
     res.end(msg);
     // An error envelope is terminal: close the client transport. On the MITM
-    // leg the only working handle is the terminator's abort hook (the inner
-    // server's `res.socket.end()` is inert on Bun); on the plain-proxy leg the
+    // transport the only working handle is the terminator's abort hook (the inner
+    // server's `res.socket.end()` is inert on Bun); on the plain-proxy transport the
     // socket is ours to end. Never touch the h2 session socket — it is
     // multiplexed, and the stream's own end is the answer; the h2 guard must
     // run BEFORE the abort hook, which end()s the whole session.
@@ -797,7 +797,7 @@ function forwardSecureViaProxy(
   // One relay attempt. `retry` re-enters this function with attempt + 1; the
   // returned promise settles exactly once, from whichever attempt finishes.
   const relayOnce = (): void => {
-    // The request stream is consumed ONLY once the origin leg is secure: a
+    // The request stream is consumed ONLY once the origin connection is secure: a
     // retry re-reads `req` from wherever it stands, and a chunk already handed
     // to a dying TLS socket cannot be rewound. Deferring the pump makes
     // "nothing reached the origin" and "nothing left the client" the same
@@ -807,7 +807,7 @@ function forwardSecureViaProxy(
     let originSecure = false;
     let pumping = false;
     let sentBytes = 0;
-    // Assigned once the request leg exists (below); the relay's connection
+    // Assigned once the request path exists (below); the relay's connection
     // handler reads it to start the pump when the origin answers the handshake.
     let startPump: () => void = () => {};
     const countingTap: AccessTap = {
@@ -823,7 +823,7 @@ function forwardSecureViaProxy(
       // (and, on the h2 preface path, still has live listeners attached to
       // it) — never replay that, even when no byte reached the origin.
       if (pumping) return false;
-      if (!shouldRetryOriginLeg(err, { headersSent: res.headersSent, sentBytes, attempts: attempt })) return false;
+      if (!shouldRetryOriginAttempt(err, { headersSent: res.headersSent, sentBytes, attempts: attempt })) return false;
       // Do NOT finish the tap here: `AccessTap.finish` appends one ledger row,
       // and the retry attempt completes the SAME tap (nothing was tapped yet —
       // the pump never started). Finishing here would leave a ghost failed row
@@ -835,13 +835,13 @@ function forwardSecureViaProxy(
       .then((pipeSock) => {
         const relay = net.createServer((c) => {
           // A retry tears the tunnel down mid-handshake; an unhandled error on
-          // the loopback leg would crash the process instead of failing the
+          // the loopback connection would crash the process instead of failing the
           // attempt.
           c.on('error', () => c.destroy());
           c.pipe(pipeSock);
           pipeSock.pipe(c);
           // A TLS server speaks first (ServerHello), so the first byte back
-          // through the tunnel proves the origin leg is live. This is the only
+          // through the tunnel proves the origin connection is live. This is the only
           // liveness signal Bun offers — see the pump comment below.
           pipeSock.once('data', (_d: Buffer) => {
             originSecure = true;
@@ -888,7 +888,7 @@ function forwardSecureViaProxy(
               });
             }
           );
-          // Nothing is read from `req` until the origin TLS leg is LIVE, so a
+          // Nothing is read from `req` until the origin TLS connection is LIVE, so a
           // retry sees the request untouched. Bun cannot prove liveness from
           // the socket: it hands `https.request` a plain net.Socket that reports
           // `connecting === false` on a brand-new connection and never emits
@@ -897,7 +897,7 @@ function forwardSecureViaProxy(
           // that never completed the handshake — the exact mis-replay the retry
           // exists to prevent. The loopback relay sees the tunnel's raw bytes
           // instead: a TLS server always speaks first (ServerHello), so the
-          // first byte back through `pipeSock` proves the leg is live.
+          // first byte back through `pipeSock` proves the connection is live.
           // `req` has no listener until then; an inbound abort in that window
           // must not surface as an unhandled 'error'.
           req.on('error', () => {
@@ -980,7 +980,7 @@ function forwardPlainViaProxy(
   return new Promise((resolve) => {
     const p = parseProxy(proxyUrl);
     if (!p) {
-      // The egress resolved to `proxy` (an endpoint was configured) but this leg
+      // The egress resolved to `proxy` (an endpoint was configured) but this transport
       // cannot parse it. Falling back to a direct dial would put the client's
       // real address on traffic the operator asked to proxy — the same silent
       // leak the host axle refuses everywhere else. Answer 502 instead.
@@ -1033,7 +1033,7 @@ function forwardPlainViaProxy(
 export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<IngressProxyHandle> {
   const log = deps.log ?? (() => {});
   // The surface registry seam is optional only so tests can boot the proxy
-  // without it; a production boot without it would silently lose the MITM-leg
+  // without it; a production boot without it would silently lose the MITM transport
   // early 413/415, so say so once at startup rather than let it go quiet.
   if (!deps.detectSurface) log('inner 100-continue guard: no surface registry injected — header-decidable refusals fall through to the body gate');
   setLiveIngressProxy(deps.liveIngressProxy);
@@ -1045,12 +1045,12 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   const inner = http.createServer((req, res) => {
     void handleInnerRequest(req, res, false);
   });
-  // Same liveness bounds as the native leg (utils/server-liveness): an intercepted
+  // Same liveness bounds as the native transport (utils/server-liveness): an intercepted
   // client is the same kind of client, and "no bound armed" was Bun's default —
   // which is how a stalled request could hold a MITM socket open forever.
   applyInboundLiveness(inner);
   /**
-   * `Expect: 100-continue` admission on the MITM legs (RFC 9110 10.1.1): a body whose
+   * `Expect: 100-continue` admission on the MITM transports (RFC 9110 10.1.1): a body whose
    * declared length already exceeds the gateway cap is refused from the HEADERS, so
    * the client never pays for an upload we would discard. Only a target the surface
    * registry recognizes is judged -- a forward to a third-party host is not ours to
@@ -1060,8 +1060,8 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
    * controlled restart picks the new value up without a rebuild.
    *
    * Installing these listeners suppresses the server's own delivery (verified on Bun
-   * 1.3.14 and Node 24), so each leg re-dispatches when the guard says continue. The
-   * h2 inner leg needs no guard: RFC 9113 8.2.2 forbids `Expect` in HTTP/2.
+   * 1.3.14 and Node 24), so each transport re-dispatches when the guard says continue. The
+   * h2 inner transport needs no guard: RFC 9113 8.2.2 forbids `Expect` in HTTP/2.
    */
   function mitmContinuationRoute(
     url: string,
@@ -1073,7 +1073,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     return {
       capBytes: bodyLimitFor('gateway'),
       errorBody: (err) => surface.errorBody(err.statusCode, err.message, err.code),
-      leg: 'mitm',
+      transport: 'mitm',
       // `res.end()` alone leaves the terminated TLS socket open on Bun, so the client
       // would sit waiting for the rest of a body nobody is reading: the refusal must
       // retire the terminator's own connection to be real.
@@ -1089,10 +1089,10 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     answerClientError(socket, err, log, 'inner');
   });
   // ── h2 loopback inner (prior-knowledge h2c): the transport-complete half of
-  //  the MITM leg. EVERY host may reach it (see the ALPN offer below) — h2 is
+  //  the MITM transport. EVERY host may reach it (see the ALPN offer below) — h2 is
   //  not a vendor feature but the base transport of gRPC/Connect clients, and
   //  a proxy that terminates TLS must re-originate the protocol it accepted.
-  //  Both legs dispatch through the same intercept chain, and the http2
+  //  Both transports dispatch through the same intercept chain, and the http2
   //  compatibility API mirrors the node-http req/res shape the gateway
   //  contract consumes.
   const h2Inner = http2.createServer();
@@ -1100,7 +1100,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   // may legitimately sit open between streams, so `keepAliveTimeout`/
   // `headersTimeout` have no meaning on this listener. What DOES bound it: every
   // gateway-dispatched body is read through `readRequestBody`, which arms
-  // `REQUEST_BODY_IDLE_TIMEOUT_MS` per chunk on both inner legs, and the session is
+  // `REQUEST_BODY_IDLE_TIMEOUT_MS` per chunk on both inner transports, and the session is
   // reaped by the CONNECT lifetime (`INGRESS_PROXY_KEEPALIVE_MS`). If a
   // session-level bound is ever wanted it is `sessionTimeout` on this factory —
   // do not reach for the HTTP/1 knobs.
@@ -1118,7 +1118,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   async function handleInnerRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    h2Leg: boolean
+    isH2: boolean
   ): Promise<void> {
     try {
       // The CONNECT authority's per-connection entry (host/port + the abort
@@ -1145,7 +1145,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       // host spelling per negotiated protocol and has to re-parse it. Same
       // rule as the upstream rebuild (`h2-forward.ts` `authorityOf`): 443 is
       // implicit, every other port is kept.
-      if (h2Leg && host && typeof req.headers[':authority'] === 'string') {
+      if (isH2 && host && typeof req.headers[':authority'] === 'string') {
         req.headers[':authority'] = authoritySpelling(host, port);
       }
       if (await deps.intercept(req, res)) return;
@@ -1158,10 +1158,10 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
         port,
         method: req.method,
         path: req.url || '/',
-        wire: h2Leg ? 'h2' : String(req.headers.upgrade ?? '').toLowerCase().includes('websocket') ? 'ws' : 'h1',
+        wire: isH2 ? 'h2' : String(req.headers.upgrade ?? '').toLowerCase().includes('websocket') ? 'ws' : 'h1',
         // h2 pseudo-headers are transport framing, not wire headers — the row
         // already carries host/method/path from them.
-        requestHeaders: h2Leg
+        requestHeaders: isH2
           ? (Object.fromEntries(
               Object.entries(req.headers).filter(([k]) => !k.startsWith(':'))
             ) as http.IncomingHttpHeaders)
@@ -1175,7 +1175,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
         tap,
         maxExchangeMs: deps.maxExchangeMs,
       };
-      // Rule admission on the MITM leg: the inner Host can differ from the
+      // Rule admission on the MITM transport: the inner Host can differ from the
       // CONNECT target, so the same gate runs here (403 lands in the ledger).
       if (isRuleRejected(host)) {
         tap?.finish(403, undefined, 'rejected by rule');
@@ -1187,7 +1187,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       // upstream is not h2 — nothing has reached the client at that point, so
       // the h1 forwarder takes over (ADR-0017 §3).
       const upstreamTls = resolveUpstreamTls(deps.upstreamTls);
-      if (h2Leg) {
+      if (isH2) {
         const relay = await forwardH2(req, res, target, upstreamTls);
         if (relay.owned) return;
         target.preface = relay.preface;
@@ -1639,7 +1639,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   }
 
   /**
-   * WebSocket / generic `Upgrade:` relay on the MITM leg.
+   * WebSocket / generic `Upgrade:` relay on the MITM transport.
    *
    * Bun's node:http 'upgrade' event is NOT usable (verified on 1.3.14: the
    * socket handed to the handler swallows every write and the parser keeps
@@ -1651,7 +1651,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
    * client's own handshake headers are exactly what the origin must see, and
    * any upgrade protocol rides this path, not just WebSocket.
    *
-   * Non-TLS `ws://` through the plain proxy port is NOT covered: that leg
+   * Non-TLS `ws://` through the plain proxy port is NOT covered: that transport
    * never decrypts, and the same runtime gap blocks its 'upgrade' event.
    */
   async function relayUpgrade(tlsSock: tls.TLSSocket, head: Buffer, parsed: UpgradeHead): Promise<void> {
@@ -1716,8 +1716,8 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     /**
      * The same answer, built from a classified origin failure (ADR-0019): status,
      * client-facing sentence and ledger note all come from
-     * `describeUpstreamFailure`, so an upgrade leg reports a TLS trust failure
-     * exactly like the h1 and h2 legs do.
+     * `describeUpstreamFailure`, so an upgrade relay reports a TLS trust failure
+     * exactly like the h1 and h2 transports do.
      */
     const failWith = (failure: { status: number; message: string; note: string }): void => {
       finish(failure.note);
@@ -1796,7 +1796,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
 
     const egress = resolveDialEgress(host);
     if (egress.via === 'blocked') {
-      // The same sentence every other leg answers: the body names the fix, the
+      // The same sentence every other transport answers: the body names the fix, the
       // ledger note names the cause.
       finish('egress unavailable, no outbound proxy');
       try {
@@ -1881,7 +1881,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     // proxy is refused BEFORE the 200 — after it, a status line would be read as
     // tunnel bytes by the client. The MITM half is deliberately NOT gated here:
     // its request may never dial at all (a gateway interceptor answers it), so
-    // the same refusal lives in the terminator's own forward legs.
+    // the same refusal lives in the terminator's own forward transports.
     const tunnels = ruleTunnels(rawHost);
     if (tunnels && resolveDialEgress(rawHost).via === 'blocked') {
       log(`refuse CONNECT ${rawHost}:${port} (egress unavailable, no outbound proxy)`);
@@ -1995,13 +1995,13 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   const proxy = http.createServer((req, res) => {
     void handlePlainProxyRequest(req, res);
   });
-  // The outer leg terminates client TCP too, so it gets the same bounds. The blind
+  // The outer transport terminates client TCP too, so it gets the same bounds. The blind
   // TUNNEL behind it is deliberately NOT timed by an HTTP idle clock — a tunneled
   // protocol may sit idle on purpose (IMAP IDLE), which is what
   // INGRESS_PROXY_KEEPALIVE_MS exists to reap instead.
   applyInboundLiveness(proxy);
   proxy.on('checkContinue', (req, res) => {
-    // Absolute-form target on this leg (`http://gw.test:8443/v1/chat/completions`);
+    // Absolute-form target on this transport (`http://gw.test:8443/v1/chat/completions`);
     // `detectSurface` matches on the trailing path, so the spelling needs no rewrite,
     // but a non-gateway target simply never matches and gets the continue.
     if (!settleContinuationExpectation(req, res, (url) => mitmContinuationRoute(url, res))) {
@@ -2207,7 +2207,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     // The abandoned case is bounded, not event-driven: when the client vanishes
     // mid-exchange NONE of res 'finish'/'close' or req 'close'/'aborted' arrives
     // (measured on a real Bun server), so the slot carries the same wall clock as
-    // its response leg.
+    // its response relay.
     let slotCap: ReturnType<typeof setTimeout> | undefined;
     const releaseAfterExchange = (): void => {
       if (slotCap) clearTimeout(slotCap);

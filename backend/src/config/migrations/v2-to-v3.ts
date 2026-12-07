@@ -5,7 +5,7 @@
  * conflated two independent questions. v3 splits them:
  *   `upstream.streaming.client.mode`   — the response SHAPE written to the
  *                                         caller: allow | deny | always;
- *   `upstream.streaming.upstream.mode` — the provider-leg transport:
+ *   `upstream.streaming.upstream.mode` — the provider-call transport:
  *                                         follow | stream | buffered.
  *
  * The step reads the retired flag and writes its exact behavioral equivalent,
@@ -43,7 +43,7 @@ export const migrationV2ToV3: Migration = {
   from: 2,
   to: 3,
   warn: [
-    'streaming.client.mode (allow | deny | always) is the response shape sent to the caller; streaming.upstream.mode (follow | stream | buffered) is how the provider leg is called — two independent axes now',
+    'streaming.client.mode (allow | deny | always) is the response shape sent to the caller; streaming.upstream.mode (follow | stream | buffered) is how the provider is called — two independent axes now',
     'the retired upstream.streaming.enabled:false was rewritten to streaming.upstream.mode: buffered (same behavior) and removed from the file',
   ],
   migrate: (raw) => {

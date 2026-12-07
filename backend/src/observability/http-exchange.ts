@@ -257,8 +257,8 @@ export interface ClientExchangeContext {
     /** Deterministic conversation key (content-addressed, see CaptureEvent.conversationKey). */
     conversationKey?: string;
     /** Client API-key identity resolved at request-emit time (undefined for
-     *  master-key / MITM legs) — reused by the gateway-response event so both
-     *  client-leg events carry the same attribution. */
+     *  master-key / MITM transports) — reused by the gateway-response event so both
+     *  client-side events carry the same attribution. */
     apiKey?: CaptureKeyIdentity;
     /** Request-side wire (lines + headers + body) — fully known at handler entry. */
     requestWire: RawWireCapture;
@@ -269,7 +269,7 @@ export interface ClientExchangeContext {
      * CLIENT_RESPONSE_BODY_CAP chars so a runaway stream can't exhaust
      * memory — the recorder truncates further down to maxBodyBytes.
      *
-     * Streaming legs push into `responseBodyParts` (O(1) per chunk); the
+     * Streaming paths push into `responseBodyParts` (O(1) per chunk); the
      * joined string is materialised once at finalize. Buffered `sendJson`
      * still writes `responseBody` directly.
      */
@@ -282,7 +282,7 @@ export interface ClientExchangeContext {
      * Epoch ms of the FIRST streamed response chunk — stamped by the SSE
      * transport on its first `writeSseChunk` (never by `sendJson`: a buffered
      * single-shot response has no separate first-token phase). Travels onto
-     * the gateway-response event so the turn derives the client-leg TTFT /
+     * the gateway-response event so the turn derives the client-side TTFT /
      * decode window. Undefined for buffered replies.
      */
     firstByteTs?: number;
@@ -394,11 +394,11 @@ export type CaptureClientRequest = {
   headers: Record<string, string | string[] | undefined>;
   /**
    * Origin scheme of the ORIGINAL client request. Only the MITM
-   * ingress-proxy leg sets it (`https` — that path exists solely for
+   * ingress-proxy transport sets it (`https` — that path exists solely for
    * TLS-decrypted traffic); when present, `emitClientRequest` renders the
    * client request line in ABSOLUTE form (`POST https://host/path HTTP/1.1`)
    * using the `host` header, so the archive shows which authority the
-   * client dialed. Fastify legs stay origin-form (`POST /path HTTP/1.1`).
+   * client dialed. Fastify transports stay origin-form (`POST /path HTTP/1.1`).
    */
   scheme?: 'http' | 'https';
 };
@@ -437,11 +437,11 @@ export function emitClientRequest(args: {
 }): ClientExchangeContext {
   const exchangeId = mintExchangeId();
   const apiKey = args.apiKey ?? captureKeyIdentity(args.req);
-  // MITM client legs render ABSOLUTE-FORM so the archive shows the authority
+  // MITM client transports render ABSOLUTE-FORM so the archive shows the authority
   // the client dialed: a plain-HTTP proxy request already arrives with an
-  // absolute-form url (kept verbatim); a TLS-decrypted leg carries an
+  // absolute-form url (kept verbatim); a TLS-decrypted request carries an
   // origin-form url plus the `scheme` marker set by the node-http transport,
-  // and the authority comes from the surviving `host` header. Fastify legs
+  // and the authority comes from the surviving `host` header. Fastify transports
   // (no scheme marker, origin-form url) stay origin-form.
   const rawUrl = args.req?.url ?? '';
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl);
@@ -592,7 +592,7 @@ export function emitUpstreamRequest(args: {
   /** Optional pre-minted exchangeId to share with the response event. */
   exchangeId?: string;
   proxy?: string;
-  /** Non-default call label (e.g. 'l2-decision') so UI/log can tell the leg apart. */
+  /** Non-default call label (e.g. 'l2-decision') so UI/log can tell the exchange apart. */
   purpose?: CaptureEvent['purpose'];
   /** Write-time turn identity of the owning request. */
   turn?: TurnIdentity;
@@ -627,7 +627,7 @@ export function emitUpstreamRequest(args: {
       responseBody: '',
     },
     // OUTBOUND request tag: the `stream` the gateway actually sent (or the
-    // vendor's streaming URL form). This is the provider leg's true transport
+    // vendor's streaming URL form). This is the provider call's true transport
     // ask — the tag a reader needs to answer "was this turn streamed upstream?".
     ...(outboundStream !== undefined ? { stream: outboundStream } : {}),
     ...(args.proxy ? { proxy: redactProxyUrl(args.proxy) } : {}),
@@ -664,7 +664,7 @@ export function emitUpstreamResponse(args: {
   exchangeId: string;
   routing?: CaptureEvent['routing'];
   error?: string;
-  /** Non-default call label (e.g. 'l2-decision') so UI/log can tell the leg apart. */
+  /** Non-default call label (e.g. 'l2-decision') so UI/log can tell the exchange apart. */
   purpose?: CaptureEvent['purpose'];
   /** Write-time turn identity of the owning request. */
   turn?: TurnIdentity;

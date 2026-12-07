@@ -17,7 +17,7 @@ import type { FastifyRequest } from 'fastify';
  *     key.
  *   - `exchangeId` — gateway-minted, one per HTTP exchange (request + its
  *     response share it). Pairs capture events; there are 2+ exchanges per
- *     request (client leg, upstream leg, each failover attempt).
+ *     request (client side, upstream side, each failover attempt).
  *
  * This module is a BOUNDARY adapter: it parses W3C Trace Context
  * (https://www.w3.org/TR/trace-context/) and the de-facto correlation

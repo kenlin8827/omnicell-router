@@ -100,7 +100,7 @@ describe('CaptureRecorder cross-midnight stitching', () => {
     assert.equal(result.totalRequests, 1);
     assert.equal(result.totalTurns, 1);
     assert.equal(result.requests.length, 1);
-    const clientExchange = result.requests[0].exchanges.find(e => e.leg === 'client');
+    const clientExchange = result.requests[0].exchanges.find(e => e.direction === 'client');
     assert.ok(clientExchange?.request && clientExchange.response);
     assert.equal(clientExchange.latencyMs, RESP.ts - REQ.ts);
     // Entering from EITHER date yields the identical stitched timeline.

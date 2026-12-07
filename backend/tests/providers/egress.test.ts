@@ -98,7 +98,7 @@ describe('ProviderRegistry.egressFor', () => {
     initProxyConfig(undefined);
   });
 
-  it('a demanded-but-endpointless proxy = UNKNOWN, never direct (the dial is refused, no leg taken)', () => {
+  it('a demanded-but-endpointless proxy = UNKNOWN, never direct (the dial is refused, no egress taken)', () => {
     // include names p, but proxy.enabled is off → resolveEgress returns
     // `no-endpoint`; proxiedFetch throws and nothing is dialed, so the trace
     // must stay UNKNOWN rather than claim a direct dial that never happened.
@@ -188,9 +188,9 @@ describe('DispatchingProvider.dialBaseFor', () => {
   /**
    * A plugin wire that DECLARES `dialsViaHostFetch` dials through the core's
    * `proxiedFetch`, so the split really does govern it and the trace may stamp
-   * the leg. The declaration is what separates it from a socket-owning plugin:
-   * guessing one from the other would either claim a leg the core never took or
-   * hide a leg it did take.
+   * the egress. The declaration is what separates it from a socket-owning plugin:
+   * guessing one from the other would either claim an egress the core never took or
+   * hide an egress it did take.
    */
   it('a plugin wire that declared dialsViaHostFetch answers its base (egress observable)', async () => {
     const id = 'egress-declaring-plugin';

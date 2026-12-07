@@ -16,7 +16,7 @@ import {
 } from '../../src/ingress-proxy/access-log.js';
 
 /**
- * Upstream TLS trust for the origin legs (ADR-0019).
+ * Upstream TLS trust for the origin calls (ADR-0019).
  *
  * The proxy validates the REAL target certificate, so an origin signed by a
  * private CA is unreachable until that CA is named. Three behaviours are pinned:

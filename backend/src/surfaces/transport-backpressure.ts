@@ -13,9 +13,9 @@ import { DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../config/defaults.js';
  * to suspend this promise forever, and with it the whole relay: the generator
  * stays parked at its `yield`, the upstream idle abort has nobody to interrupt,
  * and the capture finalize never runs (the console shows a turn pending
- * forever). The deadline is the same idle budget the upstream leg uses, so a
+ * forever). The deadline is the same idle budget the upstream transport uses, so a
  * client that takes bytes slower than an upstream may stay silent is already
- * outside the gateway's contract; on expiry the leg is declared gone and the
+ * outside the gateway's contract; on expiry the transport is declared gone and the
  * socket is destroyed so every later write fails loudly instead of queueing
  * behind another deadline.
  */
@@ -64,7 +64,7 @@ export function writeWithBackpressure(
     response.once('error', onError);
     timer = setTimeout(() => {
       cleanup();
-      logError(new Error(`Client leg did not drain within ${idleTimeoutMs}ms — declaring it gone`));
+      logError(new Error(`Client transport did not drain within ${idleTimeoutMs}ms — declaring it gone`));
       try {
         response.destroy();
       } catch {
@@ -73,23 +73,23 @@ export function writeWithBackpressure(
       resolve();
     }, idleTimeoutMs);
     // Deliberately ref'd. Under Bun an unref'd timer with no other ref handle
-    // neither fires nor lets the process exit, so a stalled client leg would
+    // neither fires nor lets the process exit, so a stalled client transport would
     // park the relay forever (and hang isolated test / shutdown processes).
     // The timer only exists while a write is pending and is cleared on all
     // four exit paths, so it never becomes a permanent keep-alive.
   });
 }
 
-/** Handle on one client leg's stall deadline (see `createClientLegWatchdog`). */
-export interface ClientLegWatchdog {
+/** Handle on one client transport's stall deadline (see `createClientStreamWatchdog`). */
+export interface ClientStreamWatchdog {
   /** A frame reached the wire: push the deadline out. */
   progress(): void;
-  /** The leg finished (or the socket closed): disarm. */
+  /** The transport finished (or the socket closed): disarm. */
   stop(): void;
 }
 
 /**
- * Stall deadline for ONE client leg, independent of the relay coroutine.
+ * Stall deadline for ONE client transport, independent of the relay coroutine.
  *
  * `writeWithBackpressure` can only bound a write it is actually awaiting. When
  * the exchange is parked somewhere else entirely (a yield inside the relay, a
@@ -103,10 +103,10 @@ export interface ClientLegWatchdog {
  * It fires only on total silence longer than the upstream idle budget, i.e.
  * strictly outside anything the gateway already accepts as a live stream.
  */
-export function createClientLegWatchdog(options: {
+export function createClientStreamWatchdog(options: {
   onStall: (idleTimeoutMs: number) => void;
   idleTimeoutMs?: number;
-}): ClientLegWatchdog {
+}): ClientStreamWatchdog {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -119,7 +119,7 @@ export function createClientLegWatchdog(options: {
     }, idleTimeoutMs);
     // Ref'd on purpose: this must still fire when it is the ONLY handle left
     // (graceful shutdown with a pending write, single-shot CLI / test process).
-    // `stop()` clears it, so it cannot hold the process open past a live leg.
+    // `stop()` clears it, so it cannot hold the process open past a live transport.
   };
   arm();
   return {

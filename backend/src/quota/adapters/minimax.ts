@@ -197,7 +197,7 @@ export const MINIMAX_ADAPTER: QuotaCodeAdapter = {
     const urls = urlsFor(ctx.providerId);
     // Seeded with no capture: a chain that never issues a request has nothing
     // to report. Every attempt below OVERWRITES this with its own `http`, so
-    // the console can say which leg failed and why (ADR-0009: a bare reason
+    // the console can say which probe failed and why (ADR-0009: a bare reason
     // code is not evidence).
     let lastFailure: QuotaProbeOutcome = { ok: false, reason: 'network' };
 
@@ -231,7 +231,7 @@ export const MINIMAX_ADAPTER: QuotaCodeAdapter = {
           // rides the capture exactly as it does on the auth path above.
           const raw = await res.text().catch(() => '');
           if (raw) http.body = raw.slice(0, LAST_BODY_MAX_CHARS);
-          // The capture rides the fallback too: the LAST leg that answered is
+          // The capture rides the fallback too: the LAST probe that answered is
           // the one whose status the badge has to explain.
           lastFailure = { ok: false, reason: 'status', http };
           if ((res.status === 404 || res.status === 405 || res.status >= 500) && canFallback) continue;
@@ -273,7 +273,7 @@ export const MINIMAX_ADAPTER: QuotaCodeAdapter = {
         return { ok: true, windows, plan: ctx.providerId.includes('coding-plan') ? 'Token Plan' : undefined, http };
       } catch (err) {
         // A transport throw (or the abort guard firing) has no body — the
-        // cause text is the entire evidence, so it goes into the capture. A leg
+        // cause text is the entire evidence, so it goes into the capture. A probe
         // that ran out of clock is `timeout`, never a credential verdict.
         const thrown = classifyThrownFailure(err);
         lastFailure = {

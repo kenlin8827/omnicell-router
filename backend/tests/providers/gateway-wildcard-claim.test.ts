@@ -83,7 +83,7 @@ describe('gateway claim ordering (ADR-0026)', () => {
     assert.equal(findGateway(request('cdn.example.com', '/assets/logo.png')), undefined);
   });
 
-  it('a throwing match() is a decline, never a broken proxy leg', () => {
+  it('a throwing match() is a decline, never a broken proxy route', () => {
     stageGateway('universal', {
       hosts: [WILDCARD_HOST_CLAIM],
       match: () => {

@@ -4,7 +4,7 @@
  * Two field facts this file pins:
  *
  *  1. `strata.exe` is a stdin worker that exits 2 on any unknown flag (`--port`
- *     included), so the leg is the vendor front-end (`serve/server.py`).
+ *     included), so the spawned process is the vendor front-end (`serve/server.py`).
  *  2. The front-end reads a run config whose contents ARE the engine command
  *     line. That config is GENERATED here. The front-end and the data
  *     directory live under the gateway home (`<ocrHome>/strata/runtime` and
@@ -215,7 +215,7 @@ describe('layout discovery', () => {
     fs.writeFileSync(settingsFile, JSON.stringify({ engineSetup: { strata: { workspace: pinWs } } }), 'utf8');
     try {
       const modelPath = path.join(getOcrHomeDir(), 'strata', 'data', 'models', 'abl-IQ2_XS', 'x.gguf');
-      const legs = await STRATA_RUNTIME.legs!(
+      const steps = await STRATA_RUNTIME.spawnPlan!(
         {
           runId: 'pin-1',
           modelPath,
@@ -231,10 +231,10 @@ describe('layout discovery', () => {
         } as never,
         { allocatePort: async () => 8001 } as never,
       );
-      expect(Array.isArray(legs)).toBe(true);
-      if (!Array.isArray(legs)) return;
-      expect(legs[0].cwd).toBe(pinWs);
-      expect(legs[0].cmd).toBe(python);
+      expect(Array.isArray(steps)).toBe(true);
+      if (!Array.isArray(steps)) return;
+      expect(steps[0].cwd).toBe(pinWs);
+      expect(steps[0].cmd).toBe(python);
     } finally {
       fs.rmSync(settingsFile, { force: true });
     }
@@ -731,25 +731,25 @@ describe('strata runtime', () => {
     fs.writeFileSync(path.join(path.dirname(ws.modelPath), 'tokenizer.json'), '');
     fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
     setStrataCatalogForTests(shapeCatalog({ tool: 'strata_tokenizer.py', via: 'hf', pre: 'qwen35' }) as never);
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'shape-1', modelPath: ws.modelPath, profile: { drafting: 'off' } });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
-    // ONE leg, and it is the tokenizer: a `.strata` anchor is already the launch
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'shape-1', modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
+    // ONE step, and it is the tokenizer: a `.strata` anchor is already the launch
     // input, so the packer must never run on it.
-    expect(legs.map((leg) => leg.name)).toEqual(['tokenizer']);
-    expect(legs[0].cmd).toBe(ws.python);
-    expect(legs[0].args.slice(0, 2)).toEqual(['-u', '-c']);
+    expect(steps.map((step) => step.name)).toEqual(['tokenizer']);
+    expect(steps[0].cmd).toBe(ws.python);
+    expect(steps[0].args.slice(0, 2)).toEqual(['-u', '-c']);
     // The CLI reads a GGUF only, so its `extract_hf` is called directly.
-    expect(legs[0].args[3]).toBe(path.join(ws.workspace, 'tools'));
-    expect(legs[0].args[4]).toBe('strata_tokenizer');
-    expect(legs[0].args[5]).toBe(path.dirname(ws.modelPath));
-    expect(legs[0].args[6]).toBe(strataPackTarget(ws.dataRoot, ws.modelPath));
-    expect(legs[0].args[7]).toBe('qwen35');
-    expect(legs[0].port).toBeUndefined();
-    expect(legs[0].skipIf?.()).toBe(false);
+    expect(steps[0].args[3]).toBe(path.join(ws.workspace, 'tools'));
+    expect(steps[0].args[4]).toBe('strata_tokenizer');
+    expect(steps[0].args[5]).toBe(path.dirname(ws.modelPath));
+    expect(steps[0].args[6]).toBe(strataPackTarget(ws.dataRoot, ws.modelPath));
+    expect(steps[0].args[7]).toBe('qwen35');
+    expect(steps[0].port).toBeUndefined();
+    expect(steps[0].skipIf?.()).toBe(false);
 
     plantPrepared(path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer'));
-    expect(legs[0].skipIf?.()).toBe(true);
+    expect(steps[0].skipIf?.()).toBe(true);
   });
 
   test('a converter with its own CLI is driven through that CLI', async () => {
@@ -757,12 +757,12 @@ describe('strata runtime', () => {
     fs.writeFileSync(path.join(path.dirname(ws.modelPath), 'tokenizer.json'), '');
     fs.writeFileSync(path.join(ws.workspace, 'tools', 'inkling_tokenizer.py'), '');
     setStrataCatalogForTests(shapeCatalog({ tool: 'inkling_tokenizer.py', via: 'manifest' }) as never);
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'shape-2', modelPath: ws.modelPath, profile: { drafting: 'off' } });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'shape-2', modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
     const prepared = path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer');
-    expect(legs.map((leg) => leg.name)).toEqual(['tokenizer']);
-    expect(legs[0].args).toEqual([
+    expect(steps.map((step) => step.name)).toEqual(['tokenizer']);
+    expect(steps[0].args).toEqual([
       path.join(ws.workspace, 'tools', 'inkling_tokenizer.py'),
       '--strata', ws.modelPath,
       '--hf-json', path.join(path.dirname(ws.modelPath), 'tokenizer.json'),
@@ -770,7 +770,7 @@ describe('strata runtime', () => {
     ]);
     // Already prepared is not re-prepared, and that is reported as such.
     plantPrepared(prepared);
-    expect(legs[0].skipIf?.()).toBe(true);
+    expect(steps[0].skipIf?.()).toBe(true);
     const again = await STRATA_RUNTIME.build!({ jobId: 'shape-3', modelPath: ws.modelPath, profile: { drafting: 'off' } });
     expect(Array.isArray(again)).toBe(false);
   });
@@ -954,9 +954,9 @@ describe('strata runtime', () => {
     expect(missing.reason).not.toContain('dense');
   });
 
-  test('one leg, no vision sidecar: server.py owns the encoder', async () => {
+  test('one process, no vision sidecar: server.py owns the encoder', async () => {
     const ws = workspace();
-    const legs = await STRATA_RUNTIME.legs!(
+    const steps = await STRATA_RUNTIME.spawnPlan!(
       {
         runId: 'run-1',
         modelPath: ws.modelPath,
@@ -972,20 +972,20 @@ describe('strata runtime', () => {
       } as never,
       { allocatePort: async () => 8001 } as never
     );
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
-    expect(legs).toHaveLength(1);
-    expect(legs[0].aux).toBe(false);
-    expect(legs[0].port).toBe(8000);
-    expect(legs[0].cmd).toBe(ws.python);
-    expect(legs[0].cwd).toBe(ws.workspace);
-    expect(legs[0].args[0]).toBe(ws.entry);
-    expect(legs[0].args.slice(1, 4)).toEqual(['--engine', 'strata', '--config']);
-    const configPath = legs[0].args[4];
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
+    expect(steps).toHaveLength(1);
+    expect(steps[0].aux).toBe(false);
+    expect(steps[0].port).toBe(8000);
+    expect(steps[0].cmd).toBe(ws.python);
+    expect(steps[0].cwd).toBe(ws.workspace);
+    expect(steps[0].args[0]).toBe(ws.entry);
+    expect(steps[0].args.slice(1, 4)).toEqual(['--engine', 'strata', '--config']);
+    const configPath = steps[0].args[4];
     expect(path.basename(configPath)).toBe('abl-iq2_xs-ctx4096.json');
     // The engine flags live in the generated config — the front-end never sees them.
-    expect(legs[0].args).not.toContain('--pack');
-    expect(legs[0].args).not.toContain('-ngl');
+    expect(steps[0].args).not.toContain('--pack');
+    expect(steps[0].args).not.toContain('-ngl');
 
     // ...and the file it points at is on disk with the engine argv inside.
     const written = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { args: string[]; cwd: string };
@@ -1077,23 +1077,23 @@ describe('pack building (ADR-0045 §9)', () => {
     expect(resolved.buildable).toBeUndefined();
   });
 
-  test('the build leg is the workspace packer writing the exact-match pack dir', async () => {
+  test('the build step is the workspace packer writing the exact-match pack dir', async () => {
     const ws = workspace({ withPack: false });
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-1', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
-    // One REQUIRED leg (the pack). A draft-layer chain follows only when the
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-1', modelPath: ws.modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
+    // One REQUIRED step (the pack). A draft-layer chain follows only when the
     // workspace ships those vendor tools — the fixture does not.
-    expect(legs).toHaveLength(1);
-    expect(legs[0].cmd).toBe(ws.python);
-    expect(legs[0].cwd).toBe(ws.workspace);
-    expect(legs[0].args).toEqual([
+    expect(steps).toHaveLength(1);
+    expect(steps[0].cmd).toBe(ws.python);
+    expect(steps[0].cwd).toBe(ws.workspace);
+    expect(steps[0].args).toEqual([
       path.join(ws.workspace, 'tools', 'iq_pack.py'),
       '--gguf', ws.modelPath,
       '--out', ws.pack,
     ]);
     // A build serves nothing: no port.
-    expect(legs[0].port).toBeUndefined();
+    expect(steps[0].port).toBeUndefined();
   });
 
   test('the draft layer rides AFTER the pack when its tools are present', async () => {
@@ -1102,13 +1102,13 @@ describe('pack building (ADR-0045 §9)', () => {
     for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
       fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
     }
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-1b', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-1b', modelPath: ws.modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
     // The pack is what the model needs; the draft layer only makes it faster,
     // so it never precedes (nor replaces) the required step.
-    expect(legs.map((leg) => leg.name)).toEqual(['pack', 'mtp-fetch', 'mtp-pack', 'mtp-rt']);
-    expect(legs.every((leg) => typeof leg.skipIf === 'function')).toBe(true);
+    expect(steps.map((step) => step.name)).toEqual(['pack', 'mtp-fetch', 'mtp-pack', 'mtp-rt']);
+    expect(steps.every((step) => typeof step.skipIf === 'function')).toBe(true);
   });
 
   test('an unresolvable workspace refuses the build by naming what is missing', async () => {
@@ -1116,10 +1116,10 @@ describe('pack building (ADR-0045 §9)', () => {
     extraRoots.push(orphan);
     const modelPath = path.join(orphan, 'loose-model.gguf');
     fs.writeFileSync(modelPath, '');
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-2', modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(false);
-    if (Array.isArray(legs)) return;
-    expect(legs.error).toContain('serve/server.py');
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-2', modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(false);
+    if (Array.isArray(steps)) return;
+    expect(steps.error).toContain('serve/server.py');
   });
 });
 
@@ -1291,17 +1291,17 @@ describe('a family read in place (no pack)', () => {
     const ws = workspace({ modelDir: 'qwen36-UD-Q4_K_XL', fileName: MODEL, withPack: false });
     fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
     setStrataCatalogForTests(catalog as never);
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-3', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
-    expect(legs).toHaveLength(1);
-    expect(legs[0].args).toEqual([
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-3', modelPath: ws.modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
+    expect(steps).toHaveLength(1);
+    expect(steps[0].args).toEqual([
       path.join(ws.workspace, 'tools', 'strata_tokenizer.py'),
       '--gguf', ws.modelPath,
       '--out', strataPackTarget(ws.dataRoot, ws.modelPath),
     ]);
-    expect(legs[0].name).toBe('tokenizer');
-    expect(legs[0].port).toBeUndefined();
+    expect(steps[0].name).toBe('tokenizer');
+    expect(steps[0].port).toBeUndefined();
   });
 
   test('a RENAMED file is still that family: the architecture decides', async () => {
@@ -1319,10 +1319,10 @@ describe('a family read in place (no pack)', () => {
     );
     fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
     setStrataCatalogForTests(catalog as never);
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-4', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
-    expect(path.basename(legs[0].args[0])).toBe('strata_tokenizer.py');
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-4', modelPath: ws.modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
+    expect(path.basename(steps[0].args[0])).toBe('strata_tokenizer.py');
   });
 
   test('an own-path family never fetches the Flash-Next draft layer', async () => {
@@ -1336,10 +1336,10 @@ describe('a family read in place (no pack)', () => {
     }
     fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
     setStrataCatalogForTests(catalog as never);
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-5', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
-    expect(legs.map((leg) => leg.name)).toEqual(['tokenizer']);
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-5', modelPath: ws.modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
+    expect(steps.map((step) => step.name)).toEqual(['tokenizer']);
 
     // And the verdict never advertises it as available work.
     const prepared = strataPackTarget(ws.dataRoot, ws.modelPath);
@@ -1534,27 +1534,27 @@ describe('a ready-made pack (the engine’s own format)', () => {
     expect(missingLayer.serves).toBe(true);
     expect(missingLayer.preparable).toBe(true);
 
-    const legs = await STRATA_RUNTIME.build!({ jobId: 'build-6', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(legs)).toBe(true);
-    if (!Array.isArray(legs)) return;
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-6', modelPath: ws.modelPath, profile: undefined });
+    expect(Array.isArray(steps)).toBe(true);
+    if (!Array.isArray(steps)) return;
     // No pack step for a ready-made pack: fetch → pack → rt, in that order.
-    expect(legs.map((leg) => leg.name)).toEqual(['mtp-fetch', 'mtp-pack', 'mtp-rt']);
+    expect(steps.map((step) => step.name)).toEqual(['mtp-fetch', 'mtp-pack', 'mtp-rt']);
     // Only the fetch dials the hub: it carries the market's egress env into the
     // child, while the two local tools must not (a proxy env on a packer that
     // only touches disk would be noise).
-    expect(legs[0].network).toBe(true);
-    expect(legs[1].network).toBeUndefined();
-    expect(legs[2].network).toBeUndefined();
-    expect(legs[0].args.slice(1, 4)).toEqual(['fetch', '--out', path.join(ws.dataRoot, 'mtp')]);
-    expect(legs[2].args[legs[2].args.indexOf('--out') + 1]).toBe(path.join(ws.dataRoot, 'mtp', 'rt'));
+    expect(steps[0].network).toBe(true);
+    expect(steps[1].network).toBeUndefined();
+    expect(steps[2].network).toBeUndefined();
+    expect(steps[0].args.slice(1, 4)).toEqual(['fetch', '--out', path.join(ws.dataRoot, 'mtp')]);
+    expect(steps[2].args[steps[2].args.indexOf('--out') + 1]).toBe(path.join(ws.dataRoot, 'mtp', 'rt'));
     // Every step is skippable by the engine's own completion test: a finished
     // layer costs no process and a restart resumes mid-chain.
-    expect(legs.every((leg) => typeof leg.skipIf === 'function')).toBe(true);
-    expect(legs[2].skipIf!()).toBe(false);
+    expect(steps.every((step) => typeof step.skipIf === 'function')).toBe(true);
+    expect(steps[2].skipIf!()).toBe(false);
 
     // A finished layer is not "work the engine can do" any more.
     touch(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'));
-    expect(legs[2].skipIf!()).toBe(true);
+    expect(steps[2].skipIf!()).toBe(true);
     const done = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta, profile: undefined });
     expect(done.serves).toBe(true);
     expect(done.preparable).toBeUndefined();

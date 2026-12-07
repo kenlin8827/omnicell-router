@@ -118,7 +118,7 @@ describe('capture writes only a real handle', () => {
     expect(SessionManager.explicitSessionId({ session_id: 'pi-conv-2' })).toBe('pi-conv-2');
     expect(SessionManager.explicitSessionId({ 'x-session-id': '  ', session_id: 'pi-conv-3' })).toBe('pi-conv-3');
 
-    // Per-request ids never name a conversation: pi's Codex websocket leg
+    // Per-request ids never name a conversation: pi's Codex websocket transport
     // stamps session-id with the request id, so that pairing is ignored.
     expect(SessionManager.explicitSessionId({ 'session-id': 'req-9', 'x-client-request-id': 'req-9' })).toBeUndefined();
     // A session-id that is NOT the request id stays a conversation header.

@@ -19,8 +19,8 @@ export class UpstreamEventContext {
   readonly recorder: CaptureRecorder;
   /**
    * Client API-key identity of the owning turn, forwarded onto every event
-   * emitted through this context so the upstream leg is attributable to the
-   * same application as the client leg. Undefined for key-less legs (MITM
+   * emitted through this context so the upstream side is attributable to the
+   * same application as the client side. Undefined for key-less transports (MITM
    * tunnel, master-key access) — events then simply omit the field.
    */
   readonly apiKey?: CaptureKeyIdentity;
@@ -31,7 +31,7 @@ export class UpstreamEventContext {
    */
   readonly conversationKey?: string;
   /**
-   * Non-default call label. The Layer 2 decision leg carries 'l2-decision'
+   * Non-default call label. The Layer 2 decision exchange carries 'l2-decision'
    * so the archive can tell it apart from candidate-execution events that
    * share this request.
    */

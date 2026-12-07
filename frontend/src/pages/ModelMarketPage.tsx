@@ -18,14 +18,14 @@
  * over an assumed memory bandwidth (VRAM 250 GB/s, split 110, RAM 50) — enough
  * to rank "smooth / runnable / struggling", labelled as an estimate.
  *
- * Downloads stream with live NDJSON progress (leg `model:<repo>/<filename>`);
+ * Downloads stream with live NDJSON progress (transfer key `model:<repo>/<filename>`);
  * a cancelled transfer keeps its staged bytes and the next click resumes.
  * The market reads the Hub through the gateway (`HF_ENDPOINT` picks a mirror —
- * hf-mirror.com where the hub is not directly reachable), and its LEG is the
+ * hf-mirror.com where the hub is not directly reachable), and its egress is the
  * operator's choice: `direct` or the outbound proxy (`local-settings.json`
  * `egress`), switchable here and on the engines and local-settings pages —
  * one stored setting, three painted switches (`useLocalModelEgress`). The two
- * compose — the mirror picks the host, the leg picks how the connection
+ * compose — the mirror picks the host, the egress picks how the connection
  * leaves the machine.
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -439,12 +439,12 @@ export const ModelMarketPage: React.FC = () => {
    *  comparison table, not a document. The detail lines stay one click away
    *  (`localModels.catalogDetails`) and always in the row tooltip. */
   const [showCatalogDetails, setShowCatalogDetails] = useState(false);
-  /** The market's leg (ADR-0022 / ADR-0044), shared with the engines and
+  /** The market's egress (ADR-0022 / ADR-0044), shared with the engines and
    *  settings pages: `direct` or the operator's outbound proxy. The backend
    *  owns the setting; this copy is painted from `/settings` on mount and from
    *  the PUT's answer. */
-  const leg = useLocalModelEgress();
-  const { egress, known: egressKnown, busy: egressBusy, proxyConfigured } = leg;
+  const egressState = useLocalModelEgress();
+  const { egress, known: egressKnown, busy: egressBusy, proxyConfigured } = egressState;
 
   // Live transfer view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels a download nor loses its progress bar.
@@ -453,31 +453,31 @@ export const ModelMarketPage: React.FC = () => {
    *  it away, and a NEWLY started download re-opens it so a fresh task is
    *  never hidden. */
   const [stripOpen, setStripOpen] = useState(true);
-  const prevStripLegs = useRef(0);
-  const stripLegCount = Object.keys(transfers).filter((leg) => leg.startsWith('model:')).length;
+  const prevStripCount = useRef(0);
+  const stripCount = Object.keys(transfers).filter((transferId) => transferId.startsWith('model:')).length;
   useEffect(() => {
-    if (stripLegCount > prevStripLegs.current) setStripOpen(true);
-    prevStripLegs.current = stripLegCount;
-  }, [stripLegCount]);
+    if (stripCount > prevStripCount.current) setStripOpen(true);
+    prevStripCount.current = stripCount;
+  }, [stripCount]);
 
-  /** The leg the rows currently on screen were read over. Rows outlive a
+  /** The egress the rows currently on screen were read over. Rows outlive a
    *  switch (a repo's file list does not depend on the route), so this is what
    *  lets the page say "this list is stale" — the industry-standard way to
    *  surface a setting that applies to the NEXT read instead of re-reading
    *  under the operator. `null` = nothing read yet. */
-  const [legAtRead, setLegAtRead] = useState<LocalEgress | null>(null);
+  const [egressAtRead, setEgressAtRead] = useState<LocalEgress | null>(null);
   const egressRef = useRef<LocalEgress>('direct');
   const knownRef = useRef(false);
   useEffect(() => {
     egressRef.current = egress;
     knownRef.current = egressKnown;
   }, [egress, egressKnown]);
-  /** Stamp the leg a finished read used. Skipped while the saved leg is still
-   *  unknown: the backend read the SAVED leg, which the page has not seen yet,
+  /** Stamp the egress a finished read used. Skipped while the saved egress is still
+   *  unknown: the backend read the SAVED egress, which the page has not seen yet,
    *  so stamping the local default would invent a stale warning on every load. */
   const markRead = useCallback(() => {
     if (!knownRef.current) return;
-    setLegAtRead(egressRef.current);
+    setEgressAtRead(egressRef.current);
   }, []);
 
   /** Fetch one repo's GGUF tree once; concurrent callers share the flight.
@@ -526,32 +526,32 @@ export const ModelMarketPage: React.FC = () => {
   }, [toast, markRead]);
 
   /**
-   * Flip the market's leg. This SAVES and repaints — nothing else.
+   * Flip the market's egress. This SAVES and repaints — nothing else.
    *
    * It deliberately does not re-issue the visible reads. Rows already on screen
    * are facts about a repo (which files exist), not about the route they came
    * over, so they stay valid across a switch; re-reading here would blank the
    * curated cards, collapse an open detail view and throw away the operator's
    * scroll position for data that did not change. It would also turn a switch
-   * into a burst of failures when the newly picked leg cannot dial.
+   * into a burst of failures when the newly picked egress cannot dial.
    *
    * The next read — the refresh button, a new search, a new detail view — uses
-   * the new leg, because the backend drops its read-through cache on the PUT.
-   * A failed PUT paints the previous segment back (the hook rolls the leg
-   * back): the switch never claims a leg the backend did not accept.
+   * the new egress, because the backend drops its read-through cache on the PUT.
+   * A failed PUT paints the previous segment back (the hook rolls the egress
+   * back): the switch never claims an egress the backend did not accept.
    */
   const changeEgress = async (next: LocalEgress): Promise<void> => {
     const previous = egress;
     try {
-      await leg.change(next);
+      await egressState.change(next);
     } catch (err) {
       toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
     toast.success(t('localModels.egressSaved'));
     // Everything on screen was read before this moment, i.e. over the previous
-    // leg — that is exactly the "list is stale" state the notice reports.
-    setLegAtRead(previous);
+    // egress — that is exactly the "list is stale" state the notice reports.
+    setEgressAtRead(previous);
   };
 
   const runDetect = useCallback(async () => {
@@ -794,13 +794,13 @@ export const ModelMarketPage: React.FC = () => {
     return () => clearInterval(timer);
   }, [syncRowStates]);
 
-  /** Stream one GGUF file down (leg `model:<repo>/<filename>`). The loop runs
+  /** Stream one GGUF file down (transfer key `model:<repo>/<filename>`). The loop runs
    *  at module scope — route switches never touch it; only the Cancel button
    *  or closing the app stops it (staged bytes persist either way). */
   const downloadModel = (repo: string, file: LocalHfFileEntry) => {
-    const leg: `model:${string}` = `model:${repo}/${file.path}`;
+    const transferId: `model:${string}` = `model:${repo}/${file.path}`;
     const parts = file.parts && file.parts.length > 1 ? file.parts : null;
-    void startTransfer(leg, {
+    void startTransfer(transferId, {
       initial: { stage: 'download', asset: file.path, downloaded: 0, total: file.size, assetIndex: 1, assetTotal: parts?.length ?? 1 },
       request: (signal, onEvent) => parts
         ? api.downloadHfModelGroup(repo, parts, { signal, onEvent })
@@ -827,13 +827,13 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   /** Install one model from the engine's own catalog (its pinned files at its
-   *  pinned commit). Leg `model:<repo>/<shard 1>` — the same strip, the same
+   *  pinned commit). Transfer key `model:<repo>/<shard 1>` — the same strip, the same
    *  cancel path, the same resumable staged bytes as a Hub download. */
   const downloadCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel) => {
     if (!catalogEngine) return;
     const anchor = catalogAnchor(model);
-    const leg: `model:${string}` = `model:${model.repo}/${anchor.path}`;
-    void startTransfer(leg, {
+    const transferId: `model:${string}` = `model:${model.repo}/${anchor.path}`;
+    void startTransfer(transferId, {
       initial: { stage: 'download', asset: anchor.path, downloaded: 0, total: model.downloadBytes, assetIndex: 1, assetTotal: model.files.length },
       request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, { signal, onEvent }),
       onOk: (result: LocalModelDownloadResult) => {
@@ -863,13 +863,13 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   /** Download / progress column — shared by every row shape. */
-  /** The progress readout for a leg, or null when nothing is running. Split out
+  /** The progress readout for a transfer, or null when nothing is running. Split out
    *  because a row's ACTION column has to branch on "is a transfer live here"
    *  BEFORE its installed/preparing state: a re-download from an installed row
    *  must show its progress, and a state that swallows it makes the click look
    *  like it did nothing. */
-  const renderTransferProgress = (leg: `model:${string}`): React.ReactNode | null => {
-    const entry = transfers[leg];
+  const renderTransferProgress = (transferId: `model:${string}`): React.ReactNode | null => {
+    const entry = transfers[transferId];
     const run = entry?.phase === 'active' ? entry.run : undefined;
     if (!run) return null;
     const ratio = run.total > 0 ? (run.downloaded / run.total) * 100 : 0;
@@ -883,7 +883,7 @@ export const ModelMarketPage: React.FC = () => {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 150 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' }}>
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', minWidth: 34 }}>{pctLabel}</span>
-          <button className="btn btn-sm" onClick={() => cancelTransfer(leg)}>
+          <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>
             {t('common.cancel')}
           </button>
         </div>
@@ -897,7 +897,7 @@ export const ModelMarketPage: React.FC = () => {
     );
   };
 
-  const renderTransferCell = (leg: `model:${string}`, onStart: () => void) => renderTransferProgress(leg) ?? (
+  const renderTransferCell = (transferId: `model:${string}`, onStart: () => void) => renderTransferProgress(transferId) ?? (
     <button className="btn btn-sm btn-primary" style={ACTION_BTN_STYLE} onClick={onStart}>
       <Download size={13} />
       <span>{t('localModels.modelDownload')}</span>
@@ -928,14 +928,14 @@ export const ModelMarketPage: React.FC = () => {
   );
 
   const renderDownloadCell = (repo: string, file: LocalHfFileEntry) => {
-    const leg: `model:${string}` = `model:${repo}/${file.path}`;
+    const transferId: `model:${string}` = `model:${repo}/${file.path}`;
     const state = rowStates[`${repo}/${file.path}`];
-    return renderTransferProgress(leg) ?? (
+    return renderTransferProgress(transferId) ?? (
       state === 'preparing'
         ? renderPreparingCell()
         : state === 'installed'
           ? renderInstalledCell(() => downloadModel(repo, file))
-          : renderTransferCell(leg, () => downloadModel(repo, file))
+          : renderTransferCell(transferId, () => downloadModel(repo, file))
     );
   };
 
@@ -1151,7 +1151,7 @@ export const ModelMarketPage: React.FC = () => {
    */
   const renderCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel, first: boolean) => {
     const anchor = catalogAnchor(model);
-    const leg: `model:${string}` = `model:${model.repo}/${anchor.path}`;
+    const transferId: `model:${string}` = `model:${model.repo}/${anchor.path}`;
     // The gateway's answer, not this page's guess: a size the catalog declares
     // for another machine (`requires`) or another engine version stays visible
     // — the catalog is the engine's table of contents — but offers no install
@@ -1274,12 +1274,12 @@ export const ModelMarketPage: React.FC = () => {
                     </Link>
                   </span>
                 )}
-                {renderTransferProgress(leg) ?? (
+                {renderTransferProgress(transferId) ?? (
                   rowStates[`${model.repo}/${anchor.path}`] === 'preparing'
                     ? renderPreparingCell()
                     : rowStates[`${model.repo}/${anchor.path}`] === 'installed'
                       ? renderInstalledCell(() => downloadCatalogModel(family, model))
-                      : renderTransferCell(leg, () => downloadCatalogModel(family, model))
+                      : renderTransferCell(transferId, () => downloadCatalogModel(family, model))
                 )}
               </div>
             )}
@@ -1736,7 +1736,7 @@ export const ModelMarketPage: React.FC = () => {
    *  started in one repo's rows should not vanish when the operator drills
    *  into another. Entries self-clear shortly after they settle. */
   const renderTransferStrip = () => {
-    const rows = Object.entries(transfers).filter(([leg]) => leg.startsWith('model:'));
+    const rows = Object.entries(transfers).filter(([transferId]) => transferId.startsWith('model:'));
     if (rows.length === 0) return null;
     return (
       <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
@@ -1753,25 +1753,25 @@ export const ModelMarketPage: React.FC = () => {
             {rows.filter(([, entry]) => entry.phase === 'active').length}
           </span>
         </button>
-        {stripOpen && rows.map(([leg, entry]) => {
+        {stripOpen && rows.map(([transferId, entry]) => {
           const run = entry.phase === 'active' ? entry.run : undefined;
           const pct = run && run.total > 0 ? Math.min(100, Math.floor((run.downloaded / run.total) * 100)) : 0;
-          const name = leg.slice('model:'.length).split('/').pop() || leg;
+          const name = transferId.slice('model:'.length).split('/').pop() || transferId;
           const stateText = entry.phase === 'ok' ? t('localModels.modelDownloadDone')
             : entry.phase === 'cancelled' ? t('localModels.installCancelled')
               : entry.phase === 'error' ? entry.error || t('localModels.modelDownloadFailed')
                 : run && run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing');
           return (
-            <div key={leg} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div key={transferId} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', fontWeight: 500 }} title={leg}>
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', fontWeight: 500 }} title={transferId}>
                   {name}
                 </span>
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
                   {run && run.downloaded > 0 ? `${fmtBytes(run.downloaded)}${run.total > 0 ? ` / ${fmtSize(run.total)}` : ''}` : stateText}
                 </span>
                 {entry.phase === 'active' ? (
-                  <button className="btn btn-sm" onClick={() => cancelTransfer(leg)}>{t('common.cancel')}</button>
+                  <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>{t('common.cancel')}</button>
                 ) : (
                   <span style={{ fontSize: 'var(--text-xs)', color: entry.phase === 'ok' ? 'var(--accent-emerald)' : entry.phase === 'error' ? 'var(--accent-rose)' : 'var(--text-dim)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {stateText}
@@ -1811,7 +1811,7 @@ export const ModelMarketPage: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            {/* The market's leg. `md`: this is a persisted mode switch, not a
+            {/* The market's egress. `md`: this is a persisted mode switch, not a
                 dense in-row filter — the same setting the launcher and the
                 settings form paint, so all three keep one size. The saved
                 setting is the truth; until that read lands, show a placeholder
@@ -1846,10 +1846,10 @@ export const ModelMarketPage: React.FC = () => {
           </div>
         )}
 
-        {egressKnown && legAtRead && legAtRead !== egress && (
+        {egressKnown && egressAtRead && egressAtRead !== egress && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
             <RotateCw size={12} />
-            <span>{t('localModels.egressStaleList', { leg: t(legAtRead === 'direct' ? 'localModels.egressDirect' : 'localModels.egressProxy') })}</span>
+            <span>{t('localModels.egressStaleList', { egress: t(egressAtRead === 'direct' ? 'localModels.egressDirect' : 'localModels.egressProxy') })}</span>
           </div>
         )}
 

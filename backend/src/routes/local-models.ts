@@ -97,21 +97,21 @@ import {
 import { localProxyConfigured, localTransport } from '../local/transport.js';
 
 /**
- * Live installs keyed by leg (`engine:<id>`). A walked-away client fires no
+ * Live installs keyed by transfer id (`engine:<id>`). A walked-away client fires no
  * disconnect the hijacked NDJSON response can observe (same Bun behaviour the
  * mihomo installer documents), so the console's explicit cancel call is the
  * only reliable stop signal.
  */
 const liveTransfers = new Map<string, AbortController>();
 
-function startEngineTransfer(raw: ServerResponse, leg: string): {
+function startEngineTransfer(raw: ServerResponse, transferId: string): {
   signal: AbortSignal;
   send: (evt: Record<string, unknown>) => void;
   finish: () => void;
 } {
   let closed = false;
   const abort = new AbortController();
-  liveTransfers.set(leg, abort);
+  liveTransfers.set(transferId, abort);
   raw.on('close', () => {
     closed = true;
     if (!raw.writableEnded) abort.abort(new Error('client disconnected'));
@@ -127,7 +127,7 @@ function startEngineTransfer(raw: ServerResponse, leg: string): {
       }
     },
     finish: () => {
-      liveTransfers.delete(leg);
+      liveTransfers.delete(transferId);
       if (!raw.writableEnded) raw.end();
     },
   };
@@ -291,7 +291,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (availabilityCache && Date.now() - availabilityCache.at < 600_000) {
       return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: availabilityCache.rows };
     }
-    // No transport argument: the probe resolves the market's own leg inside its
+    // No transport argument: the probe resolves the market's own route inside its
     // try, so a proxy refusal lands in that row's `error` instead of a 500 here.
     const rows = await Promise.all(ENGINES.map((engine) => probeEngineAvailability(engine)));
     availabilityCache = { at: Date.now(), rows };
@@ -342,7 +342,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // Install one catalog model: the engine's pinned files, at the engine's
-  // commit, verified against the engine's own digests. Streaming NDJSON, one leg
+  // commit, verified against the engine's own digests. Streaming NDJSON, one stream
   // per repo anchor file, so two sizes download side by side and the market's
   // transfer strip can cancel either.
   app.post('/api/admin/local-models/engines/:id/catalog/download', async (req, reply) => {
@@ -403,8 +403,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
-    const leg = `model:${model.repo}/${anchor.path}`;
-    const t = startEngineTransfer(raw, leg);
+    const transferId = `model:${model.repo}/${anchor.path}`;
+    const t = startEngineTransfer(raw, transferId);
     let lastProgress = 0;
     try {
       const onEvent = (event: ModelDownloadEvent) => {
@@ -467,7 +467,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
   });
 
-  // Streaming install. One NDJSON leg per engine, so a llama.cpp download and
+  // Streaming install. One NDJSON stream per engine, so a llama.cpp download and
   // a Strata download can run side by side while two clicks on the SAME engine
   // serialise inside the installer's lock.
   app.post('/api/admin/local-models/engines/:id/install', async (req, reply) => {
@@ -511,10 +511,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
-    // The leg names the engine AND the build target: a CUDA install and a CPU
+    // The transfer id names the engine AND the build target: a CUDA install and a CPU
     // install of the same engine are independent transfers.
-    const leg = `engine:${engineId}:${target ?? 'auto'}`;
-    const t = startEngineTransfer(raw, leg);
+    const transferId = `engine:${engineId}:${target ?? 'auto'}`;
+    const t = startEngineTransfer(raw, transferId);
     let lastProgress = 0;
     try {
       const result = await installEngine({
@@ -562,10 +562,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // Cancel a transfer the operator walked away from (keepalive fetch on page
   // leave). The .part files stay staged; the next click resumes.
   app.post('/api/admin/local-models/engines/transfers/cancel', async (req) => {
-    const leg = typeof (req.body as { leg?: unknown } | null)?.leg === 'string'
-      ? (req.body as { leg: string }).leg
-      : '';
-    const controller = liveTransfers.get(leg);
+    const body = (req.body ?? {}) as { transferId?: unknown };
+    const transferId = typeof body.transferId === 'string' ? String(body.transferId) : '';
+    const controller = liveTransfers.get(transferId);
     if (!controller) return { status: 'ok', cancelled: false };
     controller.abort(new Error('cancelled by the console'));
     return { status: 'ok', cancelled: true };
@@ -599,7 +598,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // Install one part of the INSTALLATION (the Strata front-end runtime, a shape
-  // engine). Same NDJSON protocol as the engine install, on its own leg
+  // engine). Same NDJSON protocol as the engine install, on its own stream
   // (`asset:<engine>:<asset>`), so it cancels independently and its bytes never
   // mix with the engine's own progress.
   app.post('/api/admin/local-models/engines/:id/assets/install', async (req, reply) => {
@@ -636,8 +635,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
-    const leg = `asset:${engine.id}:${assetId}`;
-    const t = startEngineTransfer(raw, leg);
+    const transferId = `asset:${engine.id}:${assetId}`;
+    const t = startEngineTransfer(raw, transferId);
     let lastProgress = 0;
     try {
       const result = await engine.runtime.installAsset(assetId, {
@@ -755,13 +754,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     };
   });
 
-  // Streaming model download. One NDJSON leg per file (`model:<repo>/<file>`)
+  // Streaming model download. One NDJSON stream per file (`model:<repo>/<file>`)
   // so several quant downloads run side by side; cancel goes through the
   // shared transfers map (the /engines/transfers/cancel route above). The
   // caller passes the tree API's size + LFS sha256 so a finished download is
   // verified before it becomes a registry row (spliced resume is refused).
   // A split-weight model arrives as `files` (every shard, shard 1 first) and
-  // registers ONE row anchored at shard 1; the leg names that anchor.
+  // registers ONE row anchored at shard 1; the transfer id names that anchor.
   app.post('/api/admin/local-models/models/download', async (req, reply) => {
     const body = (req.body ?? {}) as { repo?: unknown; filename?: unknown; size?: unknown; sha256?: unknown; files?: unknown };
     const repo = typeof body.repo === 'string' ? body.repo : '';
@@ -788,8 +787,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
     const anchor = groupParts.length >= 2 ? groupParts[0].path : filename;
-    const leg = `model:${repo}/${anchor}`;
-    const t = startEngineTransfer(raw, leg);
+    const transferId = `model:${repo}/${anchor}`;
+    const t = startEngineTransfer(raw, transferId);
     let lastProgress = 0;
     try {
       const onEvent = (event: ModelDownloadEvent) => {
@@ -1061,7 +1060,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       modelsDir: dir.dir,
       modelsDirSource: dir.source,
       defaultModelsDir: defaultModelsDir(),
-      /** The market's leg (ADR-0022 / ADR-0044) and where it came from. */
+      /** The market's egress route (ADR-0022 / ADR-0044) and where it came from. */
       egress: egress.egress,
       egressSource: egress.source,
       /** `proxy` picked and an endpoint exists. False with `egress: 'proxy'`
@@ -1190,11 +1189,11 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.status(500).send({ status: 'error', message: err instanceof Error ? err.message : 'could not save settings' });
     }
-    // A leg change makes the Hub reads held in the short window the OLD leg's
+    // A route change makes the Hub reads held in the short window the OLD route's
     // answers; dropping them is what lets the console re-read over the new one
-    // instead of appearing to do nothing (the key carries the leg too, this is
+    // instead of appearing to do nothing (the key carries the route too, this is
     // the memory bound's half of the same contract). The release-availability
-    // cache is the same story — its rows were probed over one leg — so a flip
+    // cache is the same story — its rows were probed over one route — so a flip
     // re-probes on the next console read instead of standing on old bytes.
     if (resolveLocalEgress().egress !== egressBefore) {
       resetHfCache();
@@ -1237,7 +1236,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
     const started = Date.now();
     try {
-      // Probed over the market's OWN leg: a latency number measured on a
+      // Probed over the market's OWN route: a latency number measured on a
       // different path than the downloads take would be a lie the picker sorts by.
       const res = await localTransport()(raw, {
         method: 'HEAD',

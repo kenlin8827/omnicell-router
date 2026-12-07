@@ -10,7 +10,7 @@ import {
 import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import type { ApiKeyConfig } from '../config/types.js';
 import type { TransportContext } from './types.js';
-import { createClientLegWatchdog, writeWithBackpressure, type ClientLegWatchdog } from './transport-backpressure.js';
+import { createClientStreamWatchdog, writeWithBackpressure, type ClientStreamWatchdog } from './transport-backpressure.js';
 
 /**
  * Fastify transport (step-3c form): explicit capture inside the terminal
@@ -35,7 +35,7 @@ export function createFastifyTransport(
   // Fastify's request type has no declaration for it — typed view, not any.
   const keyConfig: ApiKeyConfig | undefined =
     (req as FastifyRequest & { authInfo?: { keyConfig?: ApiKeyConfig } }).authInfo?.keyConfig;
-  // The guard sends its own 403 envelope on denial (shared across all legs).
+  // The guard sends its own 403 envelope on denial (shared across all transports).
   const guard = makeModelAccessGuard(orchestrator.getRegistry());
 
   // Stashed at beginSse exactly where the old handler read it — the capture
@@ -55,11 +55,11 @@ export function createFastifyTransport(
    * even though the upstream finished.
    */
   let clientLeftMidStream = false;
-  // Stall deadline for the SSE leg, armed at beginSse (see
-  // `createClientLegWatchdog`): a peer that stops draining and never reports
+  // Stall deadline for the SSE transport, armed at beginSse (see
+  // `createClientStreamWatchdog`): a peer that stops draining and never reports
   // close would otherwise park the exchange — and its terminal capture event —
   // behind an awaited write that nothing can cancel.
-  let sseWatchdog: ClientLegWatchdog | undefined;
+  let sseWatchdog: ClientStreamWatchdog | undefined;
 
   // Client-abort capture — server.ts's onRequest hook, migrated verbatim:
   // when the socket closes before the response finishes, no terminal send
@@ -194,7 +194,7 @@ export function createFastifyTransport(
         logError(err, 'Fastify beginSse writeHead failed');
       }
       sseCtx = getClientExchangeContext(req);
-      sseWatchdog = createClientLegWatchdog({
+      sseWatchdog = createClientStreamWatchdog({
         onStall: (idleTimeoutMs) => {
           // No frame left the box for a whole idle budget: treat the peer as
           // gone (a later 200 would be a lie), close the socket so the parked
@@ -203,7 +203,7 @@ export function createFastifyTransport(
           // the thing that is suspended.
           logError(
             new Error(`No SSE frame reached the client for ${idleTimeoutMs}ms — closing the exchange`),
-            'Fastify SSE client leg stalled'
+            'Fastify SSE client transport stalled'
           );
           closed = true;
           try {
@@ -249,7 +249,7 @@ export function createFastifyTransport(
     },
 
     relayUpstream: (up) => {
-      // Verbatim origin relay (direct legs): bypass Fastify's serializer and
+      // Verbatim origin relay (direct transports): bypass Fastify's serializer and
       // pipe the origin bytes onto the raw reply — the capture stash sees the
       // same bytes the client receives (contract §1.5: one terminal send).
       try {

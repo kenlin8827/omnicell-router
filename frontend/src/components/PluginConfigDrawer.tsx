@@ -299,7 +299,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
     }
   };
 
-  /** The three states of the core outbound-leg switch, in the operator's words
+  /** The three states of the core outbound-egress switch, in the operator's words
    *  (ADR-0018 Revision 5). Core INJECTS that field, so its labels are console chrome
    *  and come from the translation tables — a package author's manifest never
    *  names its own override. */
@@ -311,7 +311,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
   const renderConfigField = (field: PluginConfigFieldInfo): React.ReactNode => {
     const coreEgress = isCoreEgressField(field);
     // The switch reaches two kinds of package (ADR-0022 amendment): a gateway
-    // owns the exit under its claimed hosts, a model-service owns the leg of its
+    // owns the exit under its claimed hosts, a model-service owns the egress of its
     // own dials. The machine values are shared; the sentence is not.
     const egressWire = coreEgress && coreEgressScope(plugin.types) === 'wire';
     const declared = coreEgress

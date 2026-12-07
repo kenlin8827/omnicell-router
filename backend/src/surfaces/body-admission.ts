@@ -5,23 +5,23 @@
  * WHY THIS MODULE EXISTS: before it, "what is the body limit" was written in
  * four places (the Fastify route option, the node-http read loop, the h2 preface
  * buffer, and a local `MiB` literal used to format the message) and "what does a
- * rejection look like" in two (the surface envelope on the native leg, a bare
- * string on the MITM leg). That is exactly how the original bug happened: the
- * native leg silently inherited Fastify's 1 MiB framework default while the MITM
- * leg admitted 32 MB, so the SAME request from the SAME client was 413 on one
+ * rejection look like" in two (the surface envelope on the native transport, a bare
+ * string on the MITM transport). That is exactly how the original bug happened: the
+ * native transport silently inherited Fastify's 1 MiB framework default while the MITM
+ * transport admitted 32 MB, so the SAME request from the SAME client was 413 on one
  * path and 200 on the other. Numbers, messages and envelopes now come from here.
  *
  * THE TIERS (values declared in config/defaults.ts, never re-declared here):
- *   - inference  GATEWAY_MAX_BODY_BYTES — both inference legs;
+ *   - inference  GATEWAY_MAX_BODY_BYTES — both inference transports;
  *   - admin      ADMIN_MAX_BODY_BYTES  — the Fastify instance default, so no
  *                console/API route can silently inherit 1 MiB;
  *   - upload     IMPORT_BODY_LIMIT_BYTES / PLUGIN_PACKAGE_MAX_BYTES — declared
  *                per route, because those bodies are archives, not prompts.
  *
  * COMPRESSION: a client may send the body gzipped/deflate/br. Two things follow,
- * both handled here so both legs behave identically:
+ * both handled here so both transports behave identically:
  *   1. the cap bounds the DECOMPRESSED body (Fastify measures the stream a
- *      `preParsing` hook returns; the MITM leg passes `maxOutputLength` to zlib),
+ *      `preParsing` hook returns; the MITM transport passes `maxOutputLength` to zlib),
  *      so a compressed bomb cannot inflate past the limit;
  *   2. an encoding we cannot decode is an explicit 415, never a silent
  *      pass-through that surfaces as a misleading "Invalid JSON body" 400.
@@ -52,20 +52,20 @@ export type BodyAdmissionCode =
   | 'unsupported_media_type'
   | 'invalid_json_body'
   // Not a size or shape verdict: the client STOPPED. Kept in this union because it
-  // is answered by the same gate, on the same legs, with the same envelope.
+  // is answered by the same gate, on the same transports, with the same envelope.
   | 'request_body_timeout'
   | 'invalid_content_length';
 
 /**
  * A body that will not be admitted. It carries its own HTTP status and surface
- * `code` so BOTH legs answer identically: the Fastify route `errorHandler` reads
+ * `code` so BOTH transports answer identically: the Fastify route `errorHandler` reads
  * `statusCode`/`code` off the error, the node-http adapter passes the same pair
- * to `sendPreDispatchError`. Neither leg keeps a private message template.
+ * to `sendPreDispatchError`. Neither transport keeps a private message template.
  *
  * `headers` carries the negotiation headers RFC 9110 tells a rejecting server it
  * MAY/CAN send (see ACCEPT_ENCODING_ADVERTISEMENT / ACCEPT_MEDIA_ADVERTISEMENT):
  * they ride on the error, not on the senders, so an admission refusal answers them
- * on both legs and no other 4xx accidentally grows them.
+ * on both transports and no other 4xx accidentally grows them.
  */
 export class BodyAdmissionError extends Error {
   readonly statusCode: number;
@@ -94,7 +94,7 @@ export function formatByteLimit(bytes: number): string {
   return `${bytes} bytes`;
 }
 
-/** The 413 sentence, shared by the native leg, the MITM leg and the h2 preface
+/** The 413 sentence, shared by the native transport, the MITM transport and the h2 preface
  *  guard. Names the author (the gateway), the number, and the fix.
  *
  *  No `Retry-After` is sent on purpose: RFC 9110 15.5.14 defines that header for
@@ -121,7 +121,7 @@ export function bodyTooLargeMessage(capBytes: number): string {
  * controlled restart (ADR-0007), which is also the only moment the h2 preface and
  * MITM drain guards are re-sized. Reading the caps through these two accessors —
  * instead of importing the constants at each site — is what keeps the six admission
- * legs on ONE number, which is the whole point of this module.
+ * transports on ONE number, which is the whole point of this module.
  */
 let effectiveGatewayCap = GATEWAY_MAX_BODY_BYTES;
 let effectiveAdminCap = ADMIN_MAX_BODY_BYTES;
@@ -163,7 +163,7 @@ export function requestBodyTimeout(idleMs: number = REQUEST_BODY_IDLE_TIMEOUT_MS
   );
 }
 
-/** A body that arrived as text but is not JSON. Lives here so both legs use the
+/** A body that arrived as text but is not JSON. Lives here so both transports use the
  *  same words as Fastify's own parser-failure path. */
 export function invalidJsonBody(): BodyAdmissionError {
   return new BodyAdmissionError(400, 'invalid_json_body', 'Invalid JSON body');
@@ -260,8 +260,8 @@ export function declaredBodyBytes(headers: http.IncomingHttpHeaders): number | u
  * request afterwards -- so a listener that only calls `writeContinue()` hangs the
  * client until timeout, which is worse than the 413 we are trying to avoid.
  * Returning false therefore means "continue, and YOU dispatch it": the caller must
- * hand `req`/`res` to its own request flow (the native leg re-emits `request` on
- * the underlying server; the MITM legs call their inner handler).
+ * hand `req`/`res` to its own request flow (the native transport re-emits `request` on
+ * the underlying server; the MITM transports call their inner handler).
  *
  * The same guard answers a header-known 415 (`unsupported_media_type`,
  * `unsupported_content_encoding`) through `preflightBodyAdmission`: the format
@@ -291,13 +291,13 @@ export function declaredBodyBytes(headers: http.IncomingHttpHeaders): number | u
 export interface ContinueAdmissionRoute {
   capBytes: number;
   errorBody: (err: BodyAdmissionError) => unknown;
-  /** Which transport refused it (AGENTS.md: leg vocabulary is discipline-bearing). */
-  leg?: 'native' | 'mitm';
+  /** Which transport refused it (AGENTS.md: transport vocabulary is discipline-bearing). */
+  transport?: 'native' | 'mitm';
   log?: { warn: (obj: unknown, msg: string) => void };
   /**
-   * Close the transport after the refusal. On the MITM leg `res.end()` alone leaves
+   * Close the transport after the refusal. On the MITM transport `res.end()` alone leaves
    * the terminated TLS socket open (Bun), so the ingress proxy passes the terminator
-   * abort hook here; the native leg needs nothing extra (`connection: close`).
+   * abort hook here; the native transport needs nothing extra (`connection: close`).
    */
   refuse?: () => void;
 }
@@ -332,7 +332,7 @@ export function settleContinuationExpectation(
   }
   logBodyRejection(
     {
-      leg: route.leg ?? 'native',
+      transport: route.transport ?? 'native',
       path: target,
       err,
       capBytes: route.capBytes,
@@ -393,11 +393,11 @@ function unsupportedEncoding(encoding: string): BodyAdmissionError {
  * agents do mis-declare and the body is unambiguous once you look at it.
  *
  * Anything else — form-urlencoded (what bare `curl -d` sends), multipart, XML, a
- * binary type — and a MISSING header are refused with 415 on BOTH legs, before the
+ * binary type — and a MISSING header are refused with 415 on BOTH transports, before the
  * body is buffered. Two reasons: an inference gateway has no business accepting a
- * 30 MB upload it will never parse, and the native leg cannot be lenient here (that
+ * 30 MB upload it will never parse, and the native transport cannot be lenient here (that
  * is Fastify's own content-type gate, which answers 415 for an undeclared type), so
- * the stricter rule is the one that keeps the legs identical — the asymmetry is the
+ * the stricter rule is the one that keeps the transports identical — the asymmetry is the
  * bug family this whole pass is about. The refusal names the fix, so a hand-rolled
  * request learns `Content-Type: application/json` instead of a mystery 400.
  */
@@ -425,7 +425,7 @@ function unsupportedMediaType(received: string | undefined): BodyAdmissionError 
 
 /** True when this request's declared media type is one whose body we will parse.
  *  An absent header is NOT acceptable — it is the one case where leniency on one
- *  leg and a framework gate on the other would disagree silently. */
+ *  transport and a framework gate on the other would disagree silently. */
 export function mediaTypeAcceptable(headers: http.IncomingHttpHeaders): boolean {
   const ct = requestMediaType(headers);
   if (ct === undefined) return false;
@@ -433,7 +433,7 @@ export function mediaTypeAcceptable(headers: http.IncomingHttpHeaders): boolean 
 }
 
 /**
- * The MITM leg's media-type gate, thrown (not replied) so answering and logging
+ * The MITM transport's media-type gate, thrown (not replied) so answering and logging
  * stay on the single admission path in `model-gateway.ts`. Called BEFORE the body
  * is read, which is the point: reject the type, not the size.
  */
@@ -451,7 +451,7 @@ export function assertJsonMediaType(headers: http.IncomingHttpHeaders): void {
  * header-only half of `settleContinuationExpectation`, which is why it returns
  * the error instead of throwing it.
  *
- * Returns the rejection, or undefined when the request may proceed. The MITM legs
+ * Returns the rejection, or undefined when the request may proceed. The MITM transports
  * call it BEFORE the body is drained, so a request we intend to refuse never pays
  * for its own upload (the counterpart of the `Expect: 100-continue` guard, which
  * cannot help a chunked body or a client that ignores the expectation).
@@ -501,8 +501,8 @@ export function invalidContentLength(): BodyAdmissionError {
  * A `text/plain` (or any tolerated-but-not-json) declaration makes Fastify's own
  * parser deliver a raw STRING, and passing that to the pipeline produced the
  * misleading `"messages" array is required` 400 for a perfectly valid body. Parse
- * it here so the native leg agrees with the MITM leg, and reject a top-level
- * non-object the same way the MITM leg does.
+ * it here so the native transport agrees with the MITM transport, and reject a top-level
+ * non-object the same way the MITM transport does.
  */
 export function normalizeNativeBody(body: unknown): unknown {
   const parsed = typeof body === 'string' ? parseJsonBody(body) : body;
@@ -511,7 +511,7 @@ export function normalizeNativeBody(body: unknown): unknown {
 }
 
 /**
- * Streaming decoder for the native leg, returned from a Fastify `preParsing`
+ * Streaming decoder for the native transport, returned from a Fastify `preParsing`
  * hook. Returning a stream (instead of buffering) keeps the request on Fastify's
  * normal parse path.
  *
@@ -555,10 +555,10 @@ export function createBodyDecompressor(headers: http.IncomingHttpHeaders, payloa
   return decoder;
 }
 
-/** Buffer decoder for the MITM leg, which already holds the whole body.
+/** Buffer decoder for the MITM transport, which already holds the whole body.
  *  `maxOutputLength` is the bomb guard: zlib aborts with ERR_BUFFER_TOO_LARGE
  *  rather than inflating past the cap, and that is reported as the SAME 413 the
- *  native leg produces. */
+ *  native transport produces. */
 export function decompressBody(
   raw: Buffer,
   headers: http.IncomingHttpHeaders,
@@ -611,11 +611,11 @@ export function parseJsonBody(body: Buffer | string): unknown {
  * processing) and Fastify request logging is disabled, so an operator debugging
  * "my agent fails on long sessions" has no server-side evidence at all.
  * `log` is the request logger when available; the fallback keeps the line in the
- * process log for the legs that have no pino child.
+ * process log for the transports that have no pino child.
  */
 export function logBodyRejection(
   info: {
-    leg: 'native' | 'mitm';
+    transport: 'native' | 'mitm';
     path: string;
     err: BodyAdmissionError;
     capBytes: number;
@@ -626,7 +626,7 @@ export function logBodyRejection(
 ): void {
   const record = {
     type: 'body_rejected',
-    leg: info.leg,
+    transport: info.transport,
     path: info.path,
     status: info.err.statusCode,
     code: info.err.code,
@@ -634,11 +634,11 @@ export function logBodyRejection(
     receivedBytes: info.receivedBytes,
     contentEncoding: info.encoding ?? 'identity',
   };
-  if (log) log.warn(record, `body rejected (${info.err.code}) on ${info.leg} leg ${info.path}`);
-  else console.warn(`[body-admission] body rejected (${info.err.code}) on ${info.leg} leg ${info.path}`, record);
+  if (log) log.warn(record, `body rejected (${info.err.code}) on ${info.transport} transport ${info.path}`);
+  else console.warn(`[body-admission] body rejected (${info.err.code}) on ${info.transport} transport ${info.path}`, record);
 }
 
-/** Narrowing helper for the answering layers on both legs. */
+/** Narrowing helper for the answering layers on both transports. */
 export function isBodyAdmissionError(err: unknown): err is BodyAdmissionError {
   return err instanceof BodyAdmissionError;
 }
@@ -652,7 +652,7 @@ const REFUSAL_DRAIN_BEFORE_ANSWER_MS = 2000;
  *  client that stopped (or never started) is answered promptly — a client with
  *  `Expect: 100-continue` declares a length and then waits for US. */
 const REFUSAL_DRAIN_IDLE_MS = 250;
-/** How long a refusal already on the wire keeps reading (the raw leg, where the
+/** How long a refusal already on the wire keeps reading (the raw transport, where the
  *  answer is flushed first and only the close is deferred). */
 const REFUSAL_DRAIN_AFTER_ANSWER_MS = 2000;
 
@@ -725,7 +725,7 @@ function startRefusalDrain(
 /**
  * Read what the client still has in flight BEFORE writing the answer, so the
  * refusal lands in a readable state on a socket the framework will close as soon
- * as the reply finishes. Used by the Fastify (native) legs and the pre-dispatch
+ * as the reply finishes. Used by the Fastify (native) transports and the pre-dispatch
  * gate — every place that still has to WRITE an answer.
  *
  * The budget is TWICE the plane's cap: a body just over the limit (the common
@@ -778,14 +778,14 @@ export function drainRefusedBody(
 
 /**
  * Write ONE refusal, then deal with the socket. WHICH order is used depends on
- * the leg, and both orders exist for the same reason — the answer must reach a
+ * the transport, and both orders exist for the same reason — the answer must reach a
  * client that is still uploading:
  *
- * - the RAW leg calls this writer only (answer first, then drain). Answering
+ * - the RAW transport calls this writer only (answer first, then drain). Answering
  *   before reading is what lets a client that ignores the limit still see the
  *   413; the bounded drain only prevents the OS from turning the close into a
  *   reset the client never reads past.
- * - the FASTIFY legs drain first (`settleRefusedBody`) and then call this with
+ * - the FASTIFY transports drain first (`settleRefusedBody`) and then call this with
  *   `drainBody: false`: the framework closes the socket with the reply, so an
  *   answer written while the sender is still writing is the reset, and a drain
  *   that ran AFTER the answer would only add a second budget on a socket that
@@ -810,8 +810,8 @@ export function writeRefusalAnswer(
     headers?: Record<string, string>;
     /** The plane's cap, so a post-answer drain knows how much it may read. */
     capBytes?: number;
-    /** Drain the refused body after the answer. The raw leg wants it; the
-     *  Fastify legs already settled the body BEFORE calling this. */
+    /** Drain the refused body after the answer. The raw transport wants it; the
+     *  Fastify transports already settled the body BEFORE calling this. */
     drainBody?: boolean;
   } = {}
 ): void {
@@ -869,10 +869,10 @@ export function writeRefusalAnswer(
  */
 const FRAMEWORK_BODY_CODES = new Set(['FST_ERR_CTP_BODY_TOO_LARGE']);
 const FRAMEWORK_JSON_CODES = new Set(['FST_ERR_CTP_INVALID_JSON_BODY', 'FST_ERR_CTP_EMPTY_JSON_BODY']);
-// Two producers, one meaning: Fastify's content-type gate on the native leg, and
-// Node's own media-type abort on the raw/MITM leg (node/lib/_http_server.js).
+// Two producers, one meaning: Fastify's content-type gate on the native transport, and
+// Node's own media-type abort on the raw/MITM transport (node/lib/_http_server.js).
 const FRAMEWORK_MEDIA_CODES = new Set(['FST_ERR_CTP_INVALID_MEDIA_TYPE', 'ERR_HTTP_INVALID_MEDIA_TYPE']);
-// Framing errors on the raw legs: the LLM client cannot act on "your lengths
+// Framing errors on the raw transports: the LLM client cannot act on "your lengths
 // disagree", but it can reframe -- and silence (Node aborts with no response) is
 // worse than a 400 that says so.
 const FRAMEWORK_LENGTH_CODES = new Set([
@@ -890,7 +890,7 @@ interface EnvelopeOwner {
 }
 
 /**
- * Route options that give the NATIVE leg the same admission policy the MITM leg
+ * Route options that give the NATIVE transport the same admission policy the MITM transport
  * applies by hand: decode `Content-Encoding` on the way in, cap the DECOMPRESSED
  * body at the configured inference cap (`bodyLimitFor('gateway')`), and answer every
  * rejection in the surface's own envelope with a machine-readable `code`.
@@ -923,7 +923,7 @@ export function surfaceBodyAdmissionOptions(surface: EnvelopeOwner): RouteShorth
       if (!admission) throw err; // not ours: delegate to the parent handler
       logBodyRejection(
         {
-          leg: 'native',
+          transport: 'native',
           path: request.url,
           err: admission,
           capBytes,
@@ -973,7 +973,7 @@ export async function adminBodyErrorHandler(err: FastifyError, request: FastifyR
   if (!admission) throw err;
   logBodyRejection(
     {
-      leg: 'native',
+      transport: 'native',
       path: request.url,
       err: admission,
       capBytes,

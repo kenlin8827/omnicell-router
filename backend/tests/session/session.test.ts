@@ -128,7 +128,7 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
       messages: [{ role: 'user', content: 'Anything' }],
     };
 
-    // pi's chat leg names the conversation with x-session-affinity; the
+    // pi's chat side names the conversation with x-session-affinity; the
     // openai-format id arrives as underscore session_id. Both are layer 1, not
     // the vendor rename — a bare/affinity spelling must never read as header_fallback.
     const affinity = resolveIR(sessionManager, req, {
@@ -156,7 +156,7 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
       messages: [{ role: 'user', content: 'Anything' }],
     };
 
-    // pi's Codex Responses websocket leg stamps session-id AND
+    // pi's Codex Responses websocket transport stamps session-id AND
     // x-client-request-id with the SAME per-request value. Taking it would
     // fragment every turn into its own session, so the pair falls through.
     const perRequest = resolveIR(sessionManager, req, {

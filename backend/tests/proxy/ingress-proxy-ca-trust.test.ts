@@ -288,7 +288,7 @@ dCursor?.('Cursor setup advisories', () => {
 
 /**
  * Qoder's launcher only disables TLS verification for the Node/grpc SDK; its
- * Chromium legs still read the OS store. The hook must therefore carry the
+ * Chromium paths still read the OS store. The hook must therefore carry the
  * same advisories as Cursor instead of silently pretending it is ready.
  */
 dQoder?.('Qoder setup advisories', () => {

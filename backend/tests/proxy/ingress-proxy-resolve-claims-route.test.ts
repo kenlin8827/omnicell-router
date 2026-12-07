@@ -77,7 +77,7 @@ describe('POST /api/admin/proxy/ingress/rules/resolve — claim outcomes', () =>
     ]);
     const [a, b] = source(body).outcomes;
     // The row decrypts THIS host (its ingress is read verbatim), and the
-    // claim's leg is what the relay dials — the row's `egress` routes nothing.
+    // claim's egress is what the relay dials — the row's `egress` routes nothing.
     assert.deepEqual(
       [a.host, a.action, a.tunnel, a.reason, a.ruleIndex, a.egressClaim],
       [HOST_A, 'proxy', false, 'rule', 0, 'manifest'],
@@ -99,7 +99,7 @@ describe('POST /api/admin/proxy/ingress/rules/resolve — claim outcomes', () =>
     // flag as the reason the exit answer must not be trusted alone.
     assert.equal(blinded.tunnel, true);
     assert.equal(blinded.reason, 'rule');
-    assert.equal(blinded.action, 'proxy', 'the claim still owns the leg the relay dials');
+    assert.equal(blinded.action, 'proxy', 'the claim still owns the egress the relay dials');
   });
 
   it('reads the ladder top-down: the operator switch outranks code and manifest', async () => {

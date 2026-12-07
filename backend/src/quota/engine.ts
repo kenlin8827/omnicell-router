@@ -345,7 +345,7 @@ function oneLine(text: string): string {
  * 401/403 for `auth`: a gateway that hung (or an auth shim that answered 504)
  * then read as "key rejected", which sends the operator to re-auth a working
  * credential. An HTTP ANSWER keeps its own class (`status`) — 504 says
- * "upstream refused · HTTP 504", which is honest; this rule is for legs that
+ * "upstream refused · HTTP 504", which is honest; this rule is for probes that
  * never got an answer at all.
  */
 export function classifyThrownFailure(err: unknown): 'timeout' | 'network' {
@@ -456,7 +456,7 @@ export function probeFailureDetail(
  * or adapter). A NEGATIVE cap is a vendor sentinel meaning 'no stated ceiling',
  * never a credit count: passed through it rendered as `0 / -1`, a row that reads
  * as an empty pool the account does not have. The wire type carries no remaining
- * leg, so an absent ceiling cannot be rebuilt — say so with `unlimited` and drop
+ * probe, so an absent ceiling cannot be rebuilt — say so with `unlimited` and drop
  * the percent that was computed against it.
  */
 function sanitizeWindows(windows: QuotaWindow[]): QuotaWindow[] {

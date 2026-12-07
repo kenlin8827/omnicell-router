@@ -7,7 +7,7 @@ import type { ProtocolSurface, TransportContext } from './types.js';
  * Table-driven entry into a surface's execution pipeline, discriminated on
  * `exec` (contract §6: pure protocol functions, no opaque handler objects).
  * Both transports (Fastify shim, node-http interceptor) call this, so
- * protocol semantics run identically on every leg.
+ * protocol semantics run identically on every transport.
  *
  * Capture policy stays SURFACE-owned (protocol-level, not transport-owned):
  * the chat pipeline spreads `t.captureProcessContext()`, and the decision

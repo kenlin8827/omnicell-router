@@ -32,13 +32,13 @@ use — recreate from the notes below if you need them again).
 2. **`destroyed` is not a liveness signal on Bun.** It flips to `true` only when
    *we* call `destroy()`. A socket whose client process was killed reads
    `destroyed: false, readyState: 'open'` minutes later.
-3. **A MITM inner leg delivers nothing when the client dies** — no `req`
+3. **A MITM inner transport delivers nothing when the client dies** — no `req`
    `'aborted'`, no `res` `'close'`, no socket `'close'`, no write error. Only in
-   `pipeUpResponse` was this observable: `OPEN_ORIGIN_LEGS` stayed populated and
+   `pipeUpResponse` was this observable: `OPEN_ORIGIN_CALLS` stayed populated and
    the origin kept streaming into a socket nobody read. (Probe result:
    `req:aborted, sock:close, req:error:ECONNRESET, req:close` are visible *at the
    server* while `res.on('close')` never fires.)
-4. **The plain (absolute-form) leg is the big one.** Its socket is a Bun HTTP
+4. **The plain (absolute-form) side is the big one.** Its socket is a Bun HTTP
    keep-alive wrapper with **no probeable handle at all**: `_handle === null`,
    `destroyed` stays `false`, and NOTHING fires when the client process dies
    (verified with a child process + `taskkill /F`). Live install measured **279
@@ -55,13 +55,13 @@ Constants — `backend/src/config/defaults.ts`:
 - `INGRESS_PROXY_ADMISSION_SWEEP_MS = 10_000` (:461)
 - `INGRESS_PROXY_STALE_TUNNEL_MS = 120_000` (:466) — stale-eviction window + half-close reap window
 - `INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000` (:473) — a tunnel that moves zero bytes
-- `INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000` (:487) — wall-clock ceiling of ONE response leg
+- `INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000` (:487) — wall-clock ceiling of ONE response side
 
 `backend/src/ingress-proxy/server.ts`:
 
-- `OPEN_ORIGIN_LEGS` (:386) + `export function openOriginLegCount()` (:389) — observable origin legs.
+- `OPEN_ORIGIN_CALLS` (:386) + `export function openOriginCallCount()` (:389) — observable origin calls.
 - `pipeUpResponse(up, res, req, tap?, maxExchangeMs = INGRESS_PROXY_MAX_EXCHANGE_MS)` (:568) — aborts the
-  **upstream leg only** on `req` `'aborted'` / `res` `'close'` / a non-h2 `res.socket` that went dead /
+  **upstream side only** on `req` `'aborted'` / `res` `'close'` / a non-h2 `res.socket` that went dead /
   the wall-clock cap. Never touches the client socket; h2 client sessions are skipped in the socket probe
   (`const h2Client = Boolean((res as any).stream)`).
 - Admission ledger: `interface AdmittedSocket { socket; admittedAt; lastActivityAt }` (:2049),
@@ -70,7 +70,7 @@ Constants — `backend/src/config/defaults.ts`:
   `admit()` (:2128) which prunes → evicts → refuses (deduped log) → inserts (:2153).
   Liveness = `socket.destroyed || socket.readyState === 'closed'` — the sweep only reclaims what the runtime
   admits is dead; the real safety net is the pressure path plus the wall clock.
-- **The plain leg releases its slot per EXCHANGE** (:2205–2219): `releaseAfterExchange` on `res`
+- **The plain exchange releases its slot per EXCHANGE** (:2205–2219): `releaseAfterExchange` on `res`
   `'finish'`/`'close'`, plus `slotCap = setTimeout(releaseAfterExchange, deps.maxExchangeMs ?? 60 min)`
   so an abandoned exchange cannot hold a slot forever. CONNECT tunnels still hold a slot for the life of
   the connection, because there the connection *is* the exchange.
@@ -86,7 +86,7 @@ Constants — `backend/src/config/defaults.ts`:
   (feeds `touchAdmitted`).
 
 Observability — `backend/src/ingress-proxy/status.ts` (`setIngressProxyLiveCounters`, read live on every
-`GET /api/admin/status` → `ingressProxy.connections / originLegs / maxConnections`), wired in
+`GET /api/admin/status` → `ingressProxy.connections / originCalls / maxConnections`), wired in
 `backend/src/ingress-proxy/index.ts:132`. **This is the number to compare against `netstat -ano | findstr :4555`.**
 There is no dedicated status route on purpose (one concept, one spelling).
 
@@ -99,7 +99,7 @@ plain-exchange rule + the measured numbers), and `docs/adr/0020-transport-fideli
 - `backend/tests/proxy/ingress-proxy-admission-cap.test.ts` (5 cases) — release on client close, refuse at
   cap without consuming a slot, zero-byte tunnel reaped on both halves, spoken tunnel never reaped,
   silent entry evicted under pressure instead of refusing a live client.
-- `backend/tests/proxy/ingress-proxy-teardown.test.ts` (4 cases) — origin leg reclaimed after an abandoned
+- `backend/tests/proxy/ingress-proxy-teardown.test.ts` (4 cases) — origin call reclaimed after an abandoned
   stream, clean teardown after half-close, the status counters, and **the plain-exchange case** (in-flight
   holds a slot → abandoned mid-exchange gives it back → a completed keep-alive exchange releases the slot
   while the connection stays open).
@@ -150,13 +150,13 @@ should be ≤ the number of `netstat` ESTABLISHED sockets on the proxy port.
    disappeared and that folder appeared at 00:28:52 with `legacy-ca*.pem` + `7ADABCC…cer`. No code references
    `ca-cleanup`; ask the operator whether they reset the CA by hand. Side effect: the access log
    (`ingress-proxy/access-log/`) is currently not being written, so log-based counting is unavailable.
-3. **Watch the plain-leg ceiling in practice.** An abandoned plain exchange occupies a slot up to
+3. **Watch the plain-exchange ceiling in practice.** An abandoned plain exchange occupies a slot up to
    `INGRESS_PROXY_MAX_EXCHANGE_MS` (60 min). If `slots` ever sits above `netstat` by more than a handful,
    the sweep/pressure path is not firing — check the `admission ledger:` log lines first. Those lines are
    `admission ledger: pruned N closed socket(s) (cap C, X held)` and
    `admission ledger: X/C slots held — reclaiming before the cap refuses traffic`; the refusal itself
    logs one line per dedupe window. The live numbers are on `/api/admin/status`
-   (`connections` / `originLegs` / `maxConnections`), so the `netstat` comparison needs no code change.
+   (`connections` / `originCalls` / `maxConnections`), so the `netstat` comparison needs no code change.
 4. **Qoder latency itself is untouched.** Real knobs: turn off `routing.classifier.layer2` (~700 ms/turn,
    and its 402s), move tiers off the depleted `qoder-cli-cn/dfmodel` account, and consider whether
    `interceptChat` is worth the 0.4–1.9 MB re-send. Measure per-turn wall clock afterwards, not the proxy.

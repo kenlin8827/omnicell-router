@@ -15,7 +15,7 @@ import { peekClientHello } from '../../src/ingress-proxy/sni.js';
  * intercepted request is forwarded to.
  *
  * Two silent-wrong-answer classes are pinned here:
- *  1. the CONNECT authority's port used to be dropped on the MITM leg — the
+ *  1. the CONNECT authority's port used to be dropped on the MITM transport — the
  *     inner request re-derived the target from its `Host` header with a
  *     hardcoded 443 default, so `CONNECT host:8443` + `Host: host` (what every
  *     HTTPS client sends) was forwarded to 443;

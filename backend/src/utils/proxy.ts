@@ -14,7 +14,7 @@ import { nodeProxiedFetch } from './proxy-node.js';
  *      empty (or absent) list proxies NOTHING — no rule configured means no
  *      outbound proxy (ADR-0022 amendment 2026-12).
  *   4. direct — and the verdict says WHY (`EgressDirectReason`), so a caller can
- *      report an honest leg instead of guessing from an absence. Bun fetch still
+ *      report an honest egress instead of guessing from an absence. Bun fetch still
  *      honors HTTP_PROXY/HTTPS_PROXY/NO_PROXY on a direct dial.
  *
  * List patterns match BOTH the composite `provider/modelId` and the bare model id,
@@ -132,9 +132,9 @@ function globalProxyEndpoint(): { url: string; origin: string } | undefined {
  * The outbound proxy endpoint with NO provider/model gating — `proxy.enabled` +
  * the effective endpoint, nothing else.
  *
- * `resolveEgress` answers "which leg for THIS provider/model" (includes /
+ * `resolveEgress` answers "which egress for THIS provider/model" (includes /
  * excludes). Callers that already decided the egress themselves — the
- * ingress-proxy transit legs after the egress table (ADR-0018) — must not be
+ * ingress-proxy transit routes after the egress table (ADR-0018) — must not be
  * re-gated by a list that was never about hosts.
  *
  * Named `egress` (not `outbound`): "outbound" is the HOST SDK's axis
@@ -171,7 +171,7 @@ export function egressEndpointUrl(): string | undefined {
  *   direct dial would put the operator's real address on traffic they
  *   explicitly asked to proxy — the silent leak the host axle already refuses.
  *   Remove the include (or fix the endpoint) to go direct deliberately.
- * - `plugin`      — no list decided this leg; the plugin-level switch or the
+ * - `plugin`      — no list decided this egress; the plugin-level switch or the
  *   package's own request did (ADR-0022 amendment). "My split did not apply" and
  *   "the plugin asked for direct" are different operator fixes, so they are not
  *   the same value.
@@ -189,12 +189,12 @@ export type EgressDirectReason =
   | 'plugin';
 
 /**
- * A plugin's own answer about the outbound leg, passed through `host.fetch` and
+ * A plugin's own answer about the outbound egress, passed through `host.fetch` and
  * `host.egressProxyFor` (ADR-0022 amendment).
  *
  * Named `Egress` rather than `Proxy` on purpose: `ProxyMode` / `proxy.mode` is
  * already taken in this repo for "manual URL or mihomo core" (the ENDPOINT
- * choice, `config/types.ts`), while this is the LEG choice — through the
+ * choice, `config/types.ts`), while this is the EGRESS choice — through the
  * outbound proxy, around it, or whatever the provider/model split says.
  *
  * `'inherit'` — the default, and what an omitted argument means — states the
@@ -220,9 +220,9 @@ export type PluginEgressMode = 'inherit' | 'proxy' | 'direct';
  * `no-endpoint` means "this caller was demanded to use the proxy and there is
  * nothing to dial". The dialing helper refuses it, but a caller that only REPORTS
  * must not render that as a direct dial — nothing was dialed. Read `mode` for the
- * leg, `wantsProxy` for what the operator asked for.
+ * egress, `wantsProxy` for what the operator asked for.
  *
- * `reason: 'plugin'` says the plugin-level answer decided this leg rather than
+ * `reason: 'plugin'` says the plugin-level answer decided this egress rather than
  * the provider/model split.
  */
 export type EgressVerdict =
@@ -280,7 +280,7 @@ export function resolveEgress(
   }
   if (!cfg.includes?.length) return { mode: 'direct', reason: 'unlisted' };
   if (!match) return { mode: 'direct', reason: 'no-target' };
-  // No list, or a list that does not cover this caller: same leg, same operator
+  // No list, or a list that does not cover this caller: same egress, same operator
   // fix (add a matching include), so ONE reason covers both.
   if (!included) return { mode: 'direct', reason: 'unlisted' };
   const endpoint = globalProxyEndpoint();
@@ -380,7 +380,7 @@ export async function proxiedFetch(
 /**
  * fetch through an EXPLICIT proxy endpoint, bypassing the `proxy.enabled` /
  * include-exclude policy. Callers that already decided the egress themselves
- * (the geo download legs, ADR-0022) name the endpoint they mean. Bun honors
+ * (the geo download routes, ADR-0022) name the endpoint they mean. Bun honors
  * the `proxy` option; Node's fetch cannot, so the request opens the proxy.
  */
 export async function fetchViaProxy(url: string, init: RequestInit, proxy: string): Promise<Response> {

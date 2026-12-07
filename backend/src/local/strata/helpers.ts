@@ -18,7 +18,7 @@ import type {
   EngineCatalogFamily,
   EngineCatalogLayout,
   EngineCatalogModel,
-  EngineLeg,
+  EngineSpawnSpec,
 } from '../engine-runtime.js';
 import { STRATA_INDEX } from '../strata-index.js';
 import { STRATA_FRONT_ENTRY } from '../strata-shapes.js';
@@ -669,13 +669,13 @@ export function draftToolsPresent(workspace: string): boolean {
  * The mirror and token the gateway already holds are passed through, so a
  * machine that can download the model can also fetch its draft layer.
  */
-export function draftLayerLegs(
+export function draftLayerSteps(
   jobId: string,
   workspace: string,
   python: string,
   dataRoot: string,
   drafting: 'auto' | 'mtp' | 'dflash2' | 'off',
-): EngineLeg[] {
+): EngineSpawnSpec[] {
   if (drafting === 'off' || drafting === 'dflash2') return [];
   const mtpDir = path.join(dataRoot, 'mtp');
   const packed = path.join(mtpDir, 'mtp-q2_0.gguf');
@@ -703,7 +703,7 @@ export function draftLayerLegs(
       name: 'mtp-fetch',
       env,
       // This is the one build step that DIALS the hub: it inherits the market's
-      // egress (a proxy market must fetch the draft layer over the same leg the
+      // egress (a proxy market must fetch the draft layer over the same path the
       // weights came through), not the ambient process environment.
       network: true,
       // The packed GGUF is the last thing the fetch leaves behind, and `rt`

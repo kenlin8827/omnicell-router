@@ -177,9 +177,9 @@ export function resolvePluginStatePath(id: string, raw: unknown): string[] | und
 }
 
 /**
- * The plugin-level outbound-leg switch (ADR-0018 Revision 5), keyed and valued by
+ * The plugin-level outbound-egress switch (ADR-0018 Revision 5), keyed and valued by
  * CORE. Once a package owns traffic — a claimed host, or a wire whose dial only
- * the package can make — the leg under it is the package's business. The
+ * the package can make — the egress under it is the package's business. The
  * operator keeps the last word over the code they installed, and that word is
  * spoken ONCE per plugin, not once per host or per wire: one switch that reaches
  * every dial this package makes.
@@ -222,7 +222,7 @@ export function gatewayClaimedHosts(manifest: PluginManifest): string[] {
 }
 
 /**
- * Whether the console should offer the operator the plugin-level leg switch.
+ * Whether the console should offer the operator the plugin-level egress switch.
  *
  * A gateway qualifies with at least one CONCRETE claimed host: a wildcard
  * gateway claims no host, so a switch over it would be a switch over traffic it
@@ -230,9 +230,9 @@ export function gatewayClaimedHosts(manifest: PluginManifest): string[] {
  * `'*'`).
  *
  * A model-service qualifies with at least one WIRE, whether or not it dials
- * itself: its traffic leaves this machine on the leg the operator pays for, and
+ * itself: its traffic leaves this machine on the egress the operator pays for, and
  * a package that spawns a vendor daemon (qoder-cli) has NO other way to be told
- * (ADR-0022 amendment). The switch names a leg, never an address, so it grants a
+ * (ADR-0022 amendment). The switch names an egress, never an address, so it grants a
  * package no reach it did not already have.
  */
 export function hasOwnableClaim(manifest: PluginManifest): boolean {
@@ -263,7 +263,7 @@ export function pluginEgressField(): PluginConfigField {
 }
 
 /**
- * The operator's EXPLICIT leg choice out of a merged plugin config. `inherit` —
+ * The operator's EXPLICIT egress choice out of a merged plugin config. `inherit` —
  * the untouched default — is deliberately NOT a choice: it means "let the claim
  * answer", so it must not outrank the plugin's own `egressFor()` / `fetch`
  * argument the way a picked value does.
@@ -341,7 +341,7 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
       fail(`${label} must be a non-empty-string array`);
     }
   };
-  // The claim's outbound-leg declaration (ADR-0018 step 3). Refused on a
+  // The claim's outbound-egress declaration (ADR-0018 step 3). Refused on a
   // wildcard claim: `'*'` is not a host, and a declaration that reached every
   // host would let one installed package pin the egress of the whole machine —
   // the exact blast radius Revision 4 was written to keep out of a claim.
@@ -424,18 +424,18 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
   if (m.configSections !== undefined && m.configSchema === undefined) {
     fail('configSections without configSchema groups nothing');
   }
-  // The leg switch is core-owned vocabulary (`PLUGIN_EGRESS_CONFIG_KEY`), and
+  // The egress switch is core-owned vocabulary (`PLUGIN_EGRESS_CONFIG_KEY`), and
   // core INJECTS it into a package's schema. A package that declares the key
   // itself is refused here rather than silently shadowed: two rows named
   // `egress` in one drawer means the merged read can no longer say which one
-  // the operator touched, and the operator's word on the leg is the whole
+  // the operator touched, and the operator's word on the egress is the whole
   // contract of that field. Refused for EVERY package type that could grow the
   // switch — model-service packages gain it too (ADR-0022 amendment).
   if (
     Array.isArray(m.configSchema) &&
     (m.configSchema as Array<Record<string, unknown>>).some((f) => f?.key === PLUGIN_EGRESS_CONFIG_KEY)
   ) {
-    fail(`configSchema may not declare '${PLUGIN_EGRESS_CONFIG_KEY}' — the outbound-leg switch belongs to core`);
+    fail(`configSchema may not declare '${PLUGIN_EGRESS_CONFIG_KEY}' — the outbound-egress switch belongs to core`);
   }
   if (m.logo !== undefined && typeof m.logo !== 'string') fail('logo must be a string');
   // `state` paths are resolved against the OCR home and deleted on uninstall,

@@ -5,12 +5,12 @@
  *  - a tunnel whose client died left the proxy→terminator hop ESTABLISHED
  *    forever, because Bun delivers `end` (not `close`) on the CONNECT socket and
  *    `splice` only destroyed the peer from a `close` handler;
- *  - an in-flight response leg left the origin socket ESTABLISHED forever,
- *    because on the MITM inner leg NOTHING is delivered when the client dies:
+ *  - an in-flight response left the origin socket ESTABLISHED forever,
+ *    because on the MITM inner transport NOTHING is delivered when the client dies:
  *    no `req` 'aborted', no `res` 'close', no socket 'close', no write error —
  *    `res.socket` still reads `destroyed: false, readyState: 'open'` minutes
  *    later while the origin keeps producing. Only the wall-clock exchange cap
- *    can bound that leg, which is what `maxExchangeMs` is.
+ *    can bound that exchange, which is what `maxExchangeMs` is.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,7 +21,7 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { describe, it } from 'node:test';
 import { CertMinter } from '../../src/ingress-proxy/ca.js';
-import { createIngressProxyServer, openOriginLegCount } from '../../src/ingress-proxy/server.js';
+import { createIngressProxyServer, openOriginCallCount } from '../../src/ingress-proxy/server.js';
 import { ensureTestCa } from '../helpers/test-ca.js';
 
 const CRLF = String.fromCharCode(13, 10);
@@ -98,7 +98,7 @@ async function waitFor(predicate: () => boolean, ms: number, what: string): Prom
 }
 
 describe('ingress-proxy: teardown of an abandoned exchange', () => {
-  it('reclaims the origin leg of a stream whose client vanished (wall-clock cap)', async () => {
+  it('reclaims the origin call of a stream whose client vanished (wall-clock cap)', async () => {
     const caDir = tmpCaDir();
     const caPem = ensureTestCa(caDir).caCertPem;
     const origin = await streamingOrigin(caDir, 'cap.test');
@@ -122,7 +122,7 @@ describe('ingress-proxy: teardown of an abandoned exchange', () => {
     tunnel.destroy();
     // Assert on the PROXY's own bookkeeping: whether the peer observes its own
     // close is exactly the signal this runtime withholds (see the file header).
-    await waitFor(() => openOriginLegCount() === 0, 3000, 'the origin leg to be released');
+    await waitFor(() => openOriginCallCount() === 0, 3000, 'the origin call to be released');
 
     await origin.close();
     await handle.close();
@@ -152,7 +152,7 @@ describe('ingress-proxy: teardown of an abandoned exchange', () => {
     tunnel.end();
     // Assert on the PROXY's own bookkeeping: whether the peer observes its own
     // close is exactly the signal this runtime withholds (see the file header).
-    await waitFor(() => openOriginLegCount() === 0, 3000, 'the origin leg to be released');
+    await waitFor(() => openOriginCallCount() === 0, 3000, 'the origin call to be released');
     await waitFor(() => handle.activeConnections() === 0, 3000, 'no admission slot survives the teardown');
 
     await origin.close();
@@ -173,9 +173,9 @@ test('the console status reports the counters the leak was invisible through', a
   // the number an operator compares against `netstat` while a leak is suspected.
   setIngressProxyStatus({ running: true, port: 4555 });
   let connections = 7;
-  setIngressProxyLiveCounters(() => ({ connections, originLegs: 3, maxConnections: 512 }));
+  setIngressProxyLiveCounters(() => ({ connections, originCalls: 3, maxConnections: 512 }));
   assert.equal(getIngressProxyStatus().connections, 7);
-  assert.equal(getIngressProxyStatus().originLegs, 3);
+  assert.equal(getIngressProxyStatus().originCalls, 3);
   assert.equal(getIngressProxyStatus().maxConnections, 512);
   connections = 0;
   assert.equal(getIngressProxyStatus().connections, 0, 'a second read must reflect the current occupancy');
@@ -204,7 +204,7 @@ test('a plain exchange holds its slot only while it is in flight', async () => {
     caDir: tmpCaDir(),
     intercept: async () => false,
     maxConnections: 8,
-    // the abandoned-exchange bound is the response leg's wall clock; shrink it so
+    // the abandoned-exchange bound is the response exchange's wall clock; shrink it so
     // the test does not wait an hour for the ceiling
     maxExchangeMs: 1200,
     rules: [{ match: '*', ingress: 'passthrough', egress: 'direct' }],

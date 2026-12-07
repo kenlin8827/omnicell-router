@@ -691,11 +691,11 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
 });
 // ---------------------------------------------------------------------------
 // L2-DECISION-CALL CAPTURE: when a routed chat turn cascades into the
-// Layer 2 decision layer, the decision-model HTTP leg is recorded as an upstream-
+// Layer 2 decision layer, the decision-model HTTP exchange is recorded as an upstream-
 // direction http-exchange PAIR attached to the OUTER request's trace/session,
 // labeled purpose 'l2-decision'. Gate: the single requestCapture.enabled
 // master, checked inside the decision layer — when off, EVERYTHING stays
-// silent (the exact pre-feature call shape): the decision leg, the turn's own
+// silent (the exact pre-feature call shape): the decision pair, the turn's own
 // client and candidate-execution events alike. Both upstream classes
 // are covered: the CONVERTED path (registry.execute plumbing) and the NATIVE
 // Conversion path (registry.execute, fetch wrapped directly).
@@ -840,7 +840,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
     expect(req.wire.requestBody).toContain(marker);
     expect(req.wire.requestHeaders.authorization).toBe('[REDACTED]');
     expect(resp.wire.status).toBe(200);
-    // The candidate-execution leg exists as a SEPARATE purpose-less pair —
+    // The candidate-execution exchange exists as a SEPARATE purpose-less pair —
     // the purpose marker is what tells them apart.
     const exec = events.filter((e) => e.direction === 'upstream' && e.phase === 'request' && e.purpose === undefined);
     expect(exec.length).toBeGreaterThanOrEqual(1);

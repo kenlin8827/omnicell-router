@@ -4,7 +4,7 @@
  * A BUILD produces the launch input an engine derives — today that is Strata's
  * pack, written by the workspace's own tooling (`tools/iq_pack.py`). A build is
  * NOT a run: no port, no health probe, no adoption, no restart budget. It
- * spawns the engine's legs in order, streams their output into a per-job log
+ * spawns the engine's build steps in order, streams their output into a per-job log
  * ring, and finishes. Interruption safety comes from the packer's own
  * contract — the completion marker is published last and `looksLikePack`
  * requires it — so a gateway restart mid-build needs no bookkeeping here: the
@@ -15,7 +15,7 @@
  */
 import { spawn } from 'node:child_process';
 import { EventRing, MIHOMO_LOG_RING_CAPACITY, nextRingEventId } from '../utils/event-ring.js';
-import type { EngineLeg } from './engine-runtime.js';
+import type { EngineSpawnSpec } from './engine-runtime.js';
 import { engineById, readInstalledEngines } from './engines.js';
 import { profileFor, readInstalledModels, rescanModelMeta } from './model-store.js';
 import { readGgufMeta } from './gguf.js';
@@ -38,7 +38,7 @@ export interface BuildJob {
   startedAt: number;
   finishedAt?: number;
   error?: string;
-  /** Machine-readable error class for `error` (`build-leg-exited`), so the
+  /** Machine-readable error class for `error` (`build-step-exited`), so the
    *  console localizes instead of showing the backend sentence raw — the same
    *  `code` + `error` pair `LocalRun.lastErrorCode` carries (ADR-0046). */
   errorCode?: string;
@@ -105,7 +105,7 @@ export function getBuildJob(id: string): BuildJob | null {
 export type StartBuildResult = { ok: true; job: BuildJob } | { ok: false; code: string; error: string };
 
 /**
- * Start one build for one (model, engine). The legs come from the engine's
+ * Start one build for one (model, engine). The steps come from the engine's
  * runtime; a refusal (incomplete workspace, missing tool) surfaces as the
  * error rather than spawning something half-formed.
  */
@@ -131,7 +131,7 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
     status: 'building',
     startedAt: Date.now(),
   };
-  // Register BEFORE asking the engine for its legs: `build()` is async, so two
+  // Register BEFORE asking the engine for its spawn plan: `build()` is async, so two
   // near-simultaneous requests (two tabs, a double click, a retry) both passed
   // the active-build guard above and both spawned a packer into the same output
   // directory — exactly the interleaving the guard exists to prevent. A refusal
@@ -145,9 +145,9 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
   // The installed binary is only a discovery fallback (a workspace that ships
   // its tooling beside the engine); the model path anchors everything else.
   const install = Object.values(readInstalledEngines()).find((row) => row.engine === engine.id);
-  let legs: Awaited<ReturnType<typeof build>>;
+  let plan: Awaited<ReturnType<typeof build>>;
   try {
-    legs = await build({
+    plan = await build({
       jobId: job.id,
       modelPath: model.filePath,
       profile: profileFor(model, engine.id),
@@ -157,30 +157,30 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
     abandon();
     return { ok: false, code: 'build-refused', error: err instanceof Error ? err.message : `${engine.name} could not plan this build` };
   }
-  if (!Array.isArray(legs)) {
+  if (!Array.isArray(plan)) {
     abandon();
-    return { ok: false, code: legs.code ?? 'build-refused', error: legs.error };
+    return { ok: false, code: plan.code ?? 'build-refused', error: plan.error };
   }
 
   appendBuildLog(job.id, 'gateway', `building the ${engine.name} launch input for ${model.filePath}`);
-  void executeLegs(job, legs);
+  void executeBuildSteps(job, plan);
   return { ok: true, job };
 }
 
-async function executeLegs(job: BuildJob, legs: EngineLeg[]): Promise<void> {
-  for (const leg of legs) {
+async function executeBuildSteps(job: BuildJob, plan: EngineSpawnSpec[]): Promise<void> {
+  for (const step of plan) {
     // A step already satisfied needs no process: the engine declares the test
     // (`skipIf`), so a restart mid-chain resumes where it stopped instead of
     // repacking finished work.
-    if (leg.skipIf?.()) {
-      appendBuildLog(job.id, 'gateway', `${leg.name ?? 'step'} already present, skipped`);
+    if (step.skipIf?.()) {
+      appendBuildLog(job.id, 'gateway', `${step.name ?? 'step'} already present, skipped`);
       continue;
     }
-    const code = await spawnLeg(job, leg);
+    const code = await spawnBuildStep(job, step);
     if (code !== 0) {
       job.status = 'failed';
-      job.errorCode = 'build-leg-exited';
-      job.error = `${leg.name ?? 'build'} exited (code ${code ?? 'null'})`;
+      job.errorCode = 'build-step-exited';
+      job.error = `${step.name ?? 'build'} exited (code ${code ?? 'null'})`;
       job.finishedAt = Date.now();
       appendBuildLog(job.id, 'gateway', job.error);
       trimFinishedJobs();
@@ -242,14 +242,14 @@ export async function prepareAfterDownload(
     : { status: 'refused', code: started.code, error: started.error };
 }
 
-/** Spawn one leg and resolve with its exit code (-1 when the spawn failed). */
-function spawnLeg(job: BuildJob, leg: EngineLeg): Promise<number | null> {
+/** Spawn one build step and resolve with its exit code (-1 when the spawn failed). */
+function spawnBuildStep(job: BuildJob, step: EngineSpawnSpec): Promise<number | null> {
   const spawnImpl = testSpawn ?? ((cmd: string, args: string[], o: Record<string, unknown>) => spawn(cmd, args, o as never));
   return new Promise((resolve) => {
     let child: LocalRunChildLike;
     try {
-      child = spawnImpl(leg.cmd, leg.args, {
-        cwd: leg.cwd,
+      child = spawnImpl(step.cmd, step.args, {
+        cwd: step.cwd,
         detached: false,
         // Piped so the build log drawer can show the tool's own words; both
         // pipes are drained, so a chatty build never blocks on a full buffer.
@@ -258,11 +258,11 @@ function spawnLeg(job: BuildJob, leg: EngineLeg): Promise<number | null> {
         shell: false,
         // A tool that reads a mirror or a token from the environment gets the
         // gateway's own (the same values a model download uses), so a machine
-        // that can fetch the model can also prepare it. A leg that DIALS the
+        // that can fetch the model can also prepare it. A step that DIALS the
         // hub also gets the market's egress env: a draft layer fetched over a
         // direct dial while the weights came through the proxy is the same
         // leak the market switch exists to prevent.
-        ...(leg.env || leg.network ? { env: { ...process.env, ...(leg.network ? localProxyEnv() : {}), ...leg.env } } : {}),
+        ...(step.env || step.network ? { env: { ...process.env, ...(step.network ? localProxyEnv() : {}), ...step.env } } : {}),
       });
     } catch (err) {
       appendBuildLog(job.id, 'gateway', `spawn failed: ${err instanceof Error ? err.message : String(err)}`);

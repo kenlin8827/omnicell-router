@@ -236,7 +236,7 @@ function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePlugin
    * The plugin-level egress mode handed to the resolver.
    *
    * The SDK does NOT read this package's config: the switch is the package's
-   * business — a daemon-backed plugin has to hand the leg to the process it
+   * business — a daemon-backed plugin has to hand the egress to the process it
    * spawns, which the core never sees — and omitting the argument keeps the
    * historical behaviour, FOLLOW (the provider/model split alone decides).
    */
@@ -252,7 +252,7 @@ function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePlugin
     },
     // A plugin wire enforces this as a per-STEP wall clock with no progress
     // renewal, so it must clear the largest legitimate step. Reuse the streamed
-    // leg's cap (60 min), NOT the smaller buffered one (30 min) — 30 min kills a
+    // path's cap (60 min), NOT the smaller buffered one (30 min) — 30 min kills a
     // healthy long tool loop, and its 504 cools the whole tier (ADR-0005 §5).
     constants: { providerTimeoutMs: DEFAULT_STREAM_TIMEOUT_MS },
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
@@ -352,7 +352,7 @@ export async function buildClientAdapterHostSdk(
     },
     // Same egress seam a model-service wire gets (ADR-0022): a hook's artifact
     // download is a real outbound request, so the operator's split and this
-    // package's leg switch must govern it. Without this a filtered network
+    // package's egress switch must govern it. Without this a filtered network
     // makes setup fail with no console-visible reason.
     fetch: (url, init, match, egress) => proxiedFetch(url, init, match, egress ?? 'inherit'),
     // Same snapshot the gateway half sees: an adapter materializing model
@@ -393,14 +393,14 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
       // by the SAME forwarders the transparent relay uses. A plugin that dials
       // an origin itself would silently bypass both.
       //
-      // The ADMISSION gate runs first (ADR-0018: every proxy leg consults it
+      // The ADMISSION gate runs first (ADR-0018: every proxy transport consults it
       // before opening a tunnel or minting a certificate). The egress lookup
       // cannot stand in for it — a `reject` row has no egress to honour, so the
       // forwarder would dial the host DIRECT.
       if (isRuleRejected(opts.host)) {
         opts.tap?.finish(403, undefined, 'rejected by rule');
         // The ingress proxy's own refusal envelope (`proxyFail`), so a gateway
-        // route and the transparent leg answer identically — the core keeps
+        // route and the transparent transport answer identically — the core keeps
         // ownership of its error surface.
         proxyFail(res, 403, RULE_REJECTED_MESSAGE);
         return { wire: opts.h2 ? 'h2' : 'h1', rejected: true };
@@ -422,7 +422,7 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
         const relay = await forwardH2(req, res, target, upstreamTls);
         if (relay.owned) return { wire: 'h2' };
         // The h2 attempt consumed the body head synchronously; hand it to the
-        // h1 leg so the fallback never truncates the request.
+        // h1 transport so the fallback never truncates the request.
         target.preface = relay.preface;
       }
       await forwardTo(req, res, target, upstreamTls);
@@ -481,7 +481,7 @@ function asEntryResult(raw: unknown): PluginEntryResult {
 function readManifest(dir: string): PluginManifest {
   const raw = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')) as unknown;
   validatePluginManifest(raw, 'invalid plugin.json');
-  // The operator's outbound-leg switch is injected HERE, at the single point a
+  // The operator's outbound-egress switch is injected HERE, at the single point a
   // manifest becomes runtime data: the validator above has already refused a
   // package that declares the key itself, and every reader downstream — the
   // console drawer, the config merge, and a plugin's own `config()` closure —
@@ -702,7 +702,7 @@ async function importPlugin(
   // gateway before it would leave a package that failed to load still owning
   // its hosts — "broken row, traffic still intercepted", the worst of both.
   if (loaded.clientAdapter) registerPluginClientAdapter(manifest.id, loaded.clientAdapter, manifest.clientRank);
-  // The claim's outbound-leg tiers (ADR-0018 Revision 5) travel with the registration,
+  // The claim's outbound-egress tiers (ADR-0018 Revision 5) travel with the registration,
   // not with the module object: `plugin.json` is the manifest truth, the stored
   // config is the operator's word, and the gateway's own `egressFor()` is the
   // third voice the registry asks between them. An untouched switch merges back
@@ -2462,7 +2462,7 @@ export async function applyPluginConfig(
   if (!manifest) throw new Error('unknown or unloaded plugin');
   if (!manifest.configSchema?.length) throw new Error('plugin declares no configurable fields');
   // A gateway that must go through the outbound proxy, while none is
-  // configured, is a contradictory config: the leg would be REFUSED at dial
+  // configured, is a contradictory config: the egress would be REFUSED at dial
   // time (502), so SETTING it is rejected here with the same sentence instead
   // of letting the operator discover it from a broken host. Refused BEFORE any
   // write, so a rejected save changes nothing.
@@ -2482,11 +2482,11 @@ export async function applyPluginConfig(
     }
   }
   const result = writePluginConfig(id, manifest.configSchema, values);
-  // The leg switch is the one config value CORE consumes rather than forwards:
+  // The egress switch is the one config value CORE consumes rather than forwards:
   // replacing the registry tier makes the operator's pick authoritative from the
   // NEXT request to a claimed host, with no restart and no package rebuild for a
   // value that lives in a JSON file. It runs before `onConfigChange` so a plugin
-  // that warms its transports in that hook does so under the leg the operator
+  // that warms its transports in that hook does so under the egress the operator
   // just chose.
   const gateway = getGatewayById(id);
   if (gateway) setGatewayOperatorEgress(id, operatorEgressChoice(result.values));

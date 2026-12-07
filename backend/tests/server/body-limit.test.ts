@@ -8,12 +8,12 @@ import { GATEWAY_MAX_BODY_BYTES } from '../../src/config/defaults.js';
 import { bodyLimitFor, configureBodyLimits } from '../../src/surfaces/body-admission.js';
 
 /**
- * Inference body admission on the NATIVE (Fastify) leg.
+ * Inference body admission on the NATIVE (Fastify) transport.
  *
  * WHY THIS EXISTS: Fastify's default `bodyLimit` is 1 MiB and the surface
  * routes used to inherit it, so a real agent context (Claude Code / opencode
  * post several MB as a matter of course) was rejected with
- * `413 FST_ERR_CTP_BODY_TOO_LARGE` — while the MITM leg of the SAME gateway
+ * `413 FST_ERR_CTP_BODY_TOO_LARGE` — while the MITM transport of the SAME gateway
  * admitted 32 MB, and the capture plane is sized for 16 MB bodies untruncated.
  * A silent 1 MiB ceiling is invisible until a user hits it, so the ceiling is
  * now one constant (config/defaults.ts) asserted here on both sides: bodies
@@ -30,7 +30,7 @@ import { bodyLimitFor, configureBodyLimits } from '../../src/surfaces/body-admis
  */
 const TEST_KEY = 'sk-ocr-bodylimit-test';
 
-describe('native-leg request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
+describe('native-transport request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
   const config = loadConfig();
   config.host = '127.0.0.1';
   config.webAuth = { enabled: false };
@@ -101,7 +101,7 @@ describe('native-leg request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
         const status = Number((head.split('\r\n')[0] ?? '').split(' ')[1] ?? NaN) || 0;
         const body = split === -1 ? '' : text.slice(split + 4);
         // The chunked frame may wrap the JSON; parse from the first brace to
-        // the last one (same recovery the MITM-leg helper uses).
+        // the last one (same recovery the MITM transport helper uses).
         const start = body.indexOf('{');
         const end = body.lastIndexOf('}');
         let json: any = null;

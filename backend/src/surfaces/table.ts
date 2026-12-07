@@ -40,7 +40,7 @@ export const INFERENCE_ROUTE_PATHS: ReadonlySet<string> = new Set(SURFACES.map((
 
 /**
  * Suffix match against the table. Lowercased, query stripped. detectSuffix
- * is intentionally WIDER than routePath on the decision leg —
+ * is intentionally WIDER than routePath on the decision transport —
  * callers pass path+query from raw transports where the prefix is not
  * guaranteed to be the gateway mount.
  */

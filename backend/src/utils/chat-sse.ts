@@ -4,7 +4,7 @@ import { ChatCompletionChunk } from '../types/openai.js';
 /**
  * Forward one upstream chunk on the client wire, or drop it.
  *
- * The gateway is a transparent proxy on the streaming leg: every field the
+ * The gateway is a transparent proxy on the streaming path: every field the
  * upstream put in the frame rides through untouched — including
  * `reasoning_content`, which the buffered re-chunker now emits the same way.
  * `model` is the one rewrite: the upstream names its own deployment, the client

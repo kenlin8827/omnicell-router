@@ -79,7 +79,7 @@ export function localRunErrorMessage(
 }
 /** `BuildJob.errorCode` → i18n key. */
 const BUILD_ERROR_KEYS: Record<string, string> = {
-  'build-leg-exited': 'localModels.buildErrLegExited',
+  'build-step-exited': 'localModels.buildErrStepExited',
 };
 
 /**
@@ -98,8 +98,8 @@ export function localBuildErrorMessage(
   // `... exited (code 2)` — the code the backend recorded.
   const code = /code (-?\d+|null)/.exec(raw);
   if (code) vars.exit = code[1];
-  // The leg name rides the raw sentence; copy names it as {leg}.
-  const leg = /^([^\s]+) exited/.exec(raw);
-  if (leg) vars.leg = leg[1];
+  // The step name rides the raw sentence; copy names it as {step}.
+  const step = /^([^\s]+) exited/.exec(raw);
+  if (step) vars.step = step[1];
   return t(key, vars);
 }

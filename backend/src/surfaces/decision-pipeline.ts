@@ -19,11 +19,11 @@ import type { TransportContext } from './types.js';
 /**
  * The decision pipeline — semantically verbatim move of the retired
  * routes/systemone.ts handler (contract §1.3), rewired onto TransportContext
- * so the Fastify /v1/systemone route and the MITM leg run the SAME protocol
+ * so the Fastify /v1/systemone route and the MITM transport run the SAME protocol
  * logic. The executor (runSystemoneDecision) is untouched.
  *
- * CAPTURE: opt-in CLIENT-leg emission, gated AFTER every 400/403/
- * 404/503 return and BEFORE execution — mirroring the chat leg, where
+ * CAPTURE: opt-in client-side emission, gated AFTER every 400/403/
+ * 404/503 return and BEFORE execution — mirroring the chat path, where
  * orchestrator.process emits only past its own gates. `recorder.isEnabled()`
  * is the config gate (the single requestCapture.enabled master — default
  * OFF, the privacy opt-in); when it is
@@ -33,7 +33,7 @@ import type { TransportContext } from './types.js';
  * so the OFF path still produces zero events, byte-identical to the
  * structural capture exemption.
  * The FULL CHAIN is emitted: the client exchange AND — through the ctx passed
- * to the executor — the upstream leg, whichever limb serves it (native
+ * to the executor — the upstream call, whichever limb serves it (native
  * vendor passthrough or the synthesized conversion call). FinOps
  * rows and trace records stay excluded.
  */
@@ -163,18 +163,18 @@ export async function runDecisionSurface(
   }
 
   // Capture — strictly after ALL gates above (400/403/404/503 returns emit
-  // nothing, like the chat leg) and before execution. Skipped whole when the
+  // nothing, like the chat path) and before execution. Skipped whole when the
   // gate is off: zero events, byte-identical to the pre-capture path. The
-  // client leg covers the gateway's OWN inbound exchange; the SAME identity
+  // client-side covers the gateway's OWN inbound exchange; the SAME identity
   // (requestId/sessionId) also seeds an UpstreamEventContext passed to the
-  // executor, so the provider leg (the native vendor call or the synthesized
+  // executor, so the provider call (the native vendor call or the synthesized
   // conversion chat call, per the model's wire)
   // emits its request/response pair too — the full chain is visible
   // on one turn. No `purpose`: within this surface's own turn the upstream
-  // events are unambiguous (unlike the L2 decision leg inside a CHAT turn).
+  // events are unambiguous (unlike the L2 decision exchange inside a CHAT turn).
   // The gateway-response event is finalized by the transport's terminal send
   // once the client ctx is registered — the same lazy-ctx mechanism the chat
-  // leg uses on both transports.
+  // path uses on both transports.
   const recorder = orchestrator.getCaptureRecorder();
   let upstreamEventContext: UpstreamEventContext | undefined;
   if (recorder.isEnabled()) {
@@ -217,8 +217,8 @@ export async function runDecisionSurface(
     } else if (pctx.onClientExchange) {
       pctx.onClientExchange(clientExchangeCtx);
     }
-    // Upstream leg shares the client-leg identity. Set only AFTER the client
-    // event durably landed — a client-side failure keeps both legs silent
+    // Upstream half shares the client-side identity. Set only AFTER the client
+    // event durably landed — a client-side failure keeps both sides silent
     // (consistent pairing, no orphan upstream events).
     upstreamEventContext = new UpstreamEventContext({
       recorder,
@@ -232,14 +232,14 @@ export async function runDecisionSurface(
     });
     } catch (captureErr) {
       // Non-fatal: decision proceeds unrecorded on any capture failure.
-      t.logError(captureErr, 'systemone client-leg capture failed (non-fatal)');
+      t.logError(captureErr, 'systemone client-side capture failed (non-fatal)');
     }
   }
 
   // Outbound rate-limit accounting for this pool-free wire. The decision
   // executor bypasses executeCandidatePool (and the breaker) by contract, so
   // the limiter hooks live HERE — at the SURFACE, never in decide.ts (that
-  // executor is shared with the L2 decision layer, and internal legs stay unmetered
+  // executor is shared with the L2 decision layer, and internal calls stay unmetered
   // by policy). Serving identity: the default credential is the credential
   // registry.execute serves with when no selector is passed (registry
   // invariant), so no chain = nothing addressable = pure no-op degeneracy.

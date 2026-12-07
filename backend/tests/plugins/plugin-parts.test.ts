@@ -107,7 +107,7 @@ describe('plugin parts: per-part field rules', () => {
 });
 
 /**
- * The claim's outbound-leg declaration (ADR-0018 step 3). The value is a LEG
+ * The claim's outbound-egress declaration (ADR-0018 step 3). The value is an EGRESS
  * name, not an address, so the vocabulary is closed; the refusals are what keep
  * its reach equal to the claim.
  */
@@ -119,7 +119,7 @@ describe('plugin parts: the claimed-host egress declaration', () => {
     }
   });
 
-  it('refuses anything else — an address is not a leg', () => {
+  it('refuses anything else — an address is not an egress', () => {
     assert.throws(
       () => check({ parts: [{ type: 'client-gateway', hosts: ['api.example.com'], egress: 'http://127.0.0.1:7890' }] }),
       /must be 'inherit', 'proxy' or 'direct'/

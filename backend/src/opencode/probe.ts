@@ -210,7 +210,7 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
   // and fall through to the wire-specific HTTP logic.
   const plugin = getModelServicePlugin(kind);
   // A plugin probe runs ITS OWN transport: the core never touches the socket,
-  // so the core cannot stamp the leg. The PLUGIN must report it, from
+  // so the core cannot stamp the egress. The PLUGIN must report it, from
   // `host.egressProxyFor` — the same resolver its `host.fetch` dial uses — and
   // an in-process wire always can. A plugin whose child process owns the socket
   // leaves both fields unset (UNKNOWN), never a guessed `direct`.
@@ -285,7 +285,7 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
   const egress: 'direct' | 'proxy' = verdict.mode;
   const egressProxy = verdict.mode === 'proxy' ? verdict.origin : undefined;
   // A demanded proxy that cannot be dialed is a REFUSAL, not a direct dial: the
-  // verdict says `direct` because no leg was taken, so the intent flag is the
+  // verdict says `direct` because no egress was taken, so the intent flag is the
   // only honest thing to report alongside it.
   const wantsProxy = verdict.mode === 'direct' && verdict.wantsProxy === true;
   try {
@@ -370,9 +370,9 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
       transportUrl: url,
       transportCause: cause ? String(cause) : undefined,
       timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      // A refused dial took NO leg. Reporting `direct` here would be a lie the
+      // A refused dial took NO egress. Reporting `direct` here would be a lie the
       // console renders as "this provider goes direct" — the exact defect the
-      // intent flag exists to prevent, so the leg stays UNKNOWN on a refusal.
+      // intent flag exists to prevent, so the egress stays UNKNOWN on a refusal.
       ...(egressRefused ? {} : { egress }),
       ...(egressProxy ? { egressProxy } : {}),
       ...(wantsProxy ? { wantsProxy: true } : {}),

@@ -35,8 +35,8 @@ corrected matrix as a contract.
   ledger. They are also the ONLY legal downgrade source.
 - **Schema-assertion lite-lead cascade** — 5A/5B: lite first, assert, escalate to
   `fallback.escalateTier` on failure. Arms only for the auto family; both directions are tier
-  moves (lite-lead serves BELOW a forced plus; the escalation leg serves ABOVE a forced lite).
-  Cascade eligibility skips the pre-execution auto draw, so each served leg draws exactly
+  moves (lite-lead serves BELOW a forced plus; the escalation call serves ABOVE a forced lite).
+  Cascade eligibility skips the pre-execution auto draw, so each served stage draws exactly
   once, never for a model the request discards. A session pin does not suppress the cascade.
   Under a `cost` mode pin the escalation target is clamped DOWN to
   `COST_MODE_TIER_CEILING` (`plus`, ADR-0001 §2), and `routing.costEscalation: 'never'`

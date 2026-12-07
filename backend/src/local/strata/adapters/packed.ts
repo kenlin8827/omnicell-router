@@ -9,7 +9,7 @@
 import path from 'node:path';
 import { controlsFor, profileFields } from '../fields.js';
 import {
-  draftLayerLegs,
+  draftLayerSteps,
   draftToolsPresent,
   draftingOf,
   findLibDirs,
@@ -105,7 +105,7 @@ export const PACKED_ADAPTER: StrataLayoutAdapter = {
     ctxFlag: '--max-context',
     kv: true,
   }),
-  weightsLeg: (ctx, jobId, prepared): StrataBuildStep | null => {
+  weightsStep: (ctx, jobId, prepared): StrataBuildStep | null => {
     const out = strataPackTarget(ctx.dataRoot, ctx.modelPath);
     const toolPath = path.join(ctx.workspace, 'tools', 'iq_pack.py');
     if (!isFile(toolPath)) return { error: `cannot prepare this model — the tool is missing: ${toolPath}` };
@@ -121,7 +121,7 @@ export const PACKED_ADAPTER: StrataLayoutAdapter = {
     };
   },
   prepared: (ctx) => looksLikePack(strataPackTarget(ctx.dataRoot, ctx.modelPath)),
-  tokenizerLeg: () => null,
+  tokenizerStep: () => null,
   drafts: {
     buildable: (ctx) => {
       if (findMtp(ctx.dataRoot, ctx.profile)) return false;
@@ -129,7 +129,7 @@ export const PACKED_ADAPTER: StrataLayoutAdapter = {
       if (drafting === 'off' || drafting === 'dflash2') return false;
       return draftToolsPresent(ctx.workspace);
     },
-    legs: (ctx, jobId) => draftLayerLegs(jobId, ctx.workspace, ctx.python, ctx.dataRoot, draftingOf(ctx.profile)),
+    steps: (ctx, jobId) => draftLayerSteps(jobId, ctx.workspace, ctx.python, ctx.dataRoot, draftingOf(ctx.profile)),
   },
   controls: () => controlsFor({ kv: true, spec: true, vision: true }),
   fields: () => profileFields({ drafting: ['mtp', 'dflash2', 'off'], kv: true, vision: true }),

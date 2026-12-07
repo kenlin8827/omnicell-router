@@ -167,7 +167,7 @@ describe('client-side chunk forwarding', () => {
     expect(chatSurface.encodeChunk!(event, { model: 'p/m', includeUsage: true })).toContain('"usage"');
   });
 
-  it('a client that opted into usage gets the terminal frame on the relayed leg', async () => {
+  it('a client that opted into usage gets the terminal frame on the relayed path', async () => {
     // The gateway plugin path depends on this: it sends
     // `stream_options.include_usage` and reads the terminal usage chunk off the
     // relay to fill the client's compaction budget. If the opt-in stopped
@@ -329,7 +329,7 @@ describe('chat pipeline relay ordering', () => {
     expect(sawRelay).toBe(false);
   });
 
-  it('offers no relay on the non-streaming leg (C-3 normalization included)', async () => {
+  it('offers no relay on the non-streaming path (C-3 normalization included)', async () => {
     for (const body of [streamRequest({ stream: false }), streamRequest({ stream: 'true' as any })]) {
       const { t } = makeTransport();
       let sawRelay = true;
@@ -352,7 +352,7 @@ describe('chat pipeline relay ordering', () => {
   });
 });
 
-describe('provider streaming leg (capture + error class)', () => {
+describe('provider streaming path (capture + error class)', () => {
   const modelReg = (): ModelRegistration =>
     ({
       id: 'test-provider/test-model',
@@ -439,7 +439,7 @@ describe('provider streaming leg (capture + error class)', () => {
     expect(events[1].error).toContain('Upstream 429');
   });
 
-  // The idle deadline bounds EVERY wait on the provider leg, not just the body
+  // The idle deadline bounds EVERY wait on the provider call, not just the body
   // reads. A head that never arrives had no deadline at all before this (only
   // the 60-minute total timeout), which is exactly the shape of a request that
   // hangs until the gateway is restarted.
@@ -515,7 +515,7 @@ describe('provider streaming leg (capture + error class)', () => {
     expect(seen).toEqual(['hi']);
     expect((caught as Error).message).toContain('stream idle for 120ms');
     // The stalled exchange must still close in the archive: an unanswered
-    // upstream leg is what leaves the console showing a turn pending forever.
+    // upstream side is what leaves the console showing a turn pending forever.
     expect(events.map((e) => `${e.direction}/${e.phase}`)).toEqual(['upstream/request', 'upstream/response']);
     expect(events[1].error).toContain('stream idle for 120ms');
     expect(events[1].wire.responseBody).toContain('hi');

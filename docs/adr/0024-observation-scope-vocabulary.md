@@ -46,8 +46,8 @@ deriving it, and every twin name is renamed in the same movement.
 | :--- | :--- | :--- | :--- | :--- |
 | `session` | Largest write-time container: the gateway-owned conversation entity | `sessionId` | write time | `gen_ai.conversation.id`, `anthropic.session.id` |
 | `turn` | ONE user prompt plus every request it drove; a tool-loop continuation does NOT open a new turn | `turnIndex` per `sessionId` — an ATTRIBUTE, not an id | write time (admission gate) | conversational turn (the "one turn, many requests" branch) |
-| `request` | ONE inbound client request plus every HTTP leg it caused | `requestId` | write time | server span + its descendant client spans |
-| `exchange` | ONE HTTP request and its response on ONE leg | `exchangeId` + `attempt` | write time | one HTTP message exchange (RFC 9110) |
+| `request` | ONE inbound client request plus every HTTP exchange it caused | `requestId` | write time | server span + its descendant client spans |
+| `exchange` | ONE HTTP request and its response in ONE direction | `exchangeId` + `attempt` | write time | one HTTP message exchange (RFC 9110) |
 | `event` | ONE phase record (`request` or `response`) of one exchange | `id` (`evt_…`), `phase` | write time | a phase/span event |
 
 Short form: `session ⊃ turn ⊃ request ⊃ exchange ⊃ event`.
@@ -59,12 +59,12 @@ Two honesty rules ship with the ladder. First, `session`, `request`,
 pair, never a container: `client ↔ gateway` and `gateway ↔ upstream` are two
 different HTTP requests and therefore two different exchanges. A request owns
 2–N exchanges: the client pair, every upstream failover attempt, and the
-Layer-2 decision pair (`purpose: 'l2-decision'`, routed as an upstream leg).
+Layer-2 decision pair (`purpose: 'l2-decision'`, routed in the upstream direction).
 
 ### 2. The id column is the authority
 
 `exchangeId` connects exactly one request event to its response event on the
-same leg. `requestId` connects ALL legs of one inbound call: the client pair,
+same side. `requestId` connects ALL exchanges of one inbound call: the client pair,
 the upstream pair, every failover attempt and the Layer-2 decision pair. This
 is the same shape as the OpenTelemetry HTTP retry convention, where one
 inbound SERVER span owns a CLIENT span per send attempt. `requestId` is not a
@@ -105,7 +105,7 @@ boundary: an image- or attachment-only user prompt IS a new turn.
 - A client resending the same prompt after a timeout is a NEW turn. The gateway
   does not guess intent; idempotency is the client's option, not a heuristic.
 - No user message at all: `no_prompt`, `turnIndex: null`.
-- Failover hops, internal retries, re-entries and the Layer-2 decision leg are
+- Failover hops, internal retries, re-entries and the Layer-2 decision call are
   the SAME request and never allocate.
 
 ### 5. One writer, observation only
@@ -138,10 +138,10 @@ collision requires BOTH to be lost for the same session.
   them. There is no `derived` fallback and no prompt-text heuristic anywhere
   in the read path.
 - The six fixed summary slots are replaced by `exchanges[]` on
-  `CaptureRequestSummary`, bucketed by `(leg, attempt)`. A failover's every
+  `CaptureRequestSummary`, bucketed by `(direction, attempt)`. A failover's every
   hop and the decision pair stay visible; the console drawer renders one tab
   per exchange phase (`<exchangeId>:<phase>`), labelling `attempt > 1`.
-- `attempt` is 1-based within `(requestId, leg)`; the client exchange is always
+- `attempt` is 1-based within `(requestId, direction)`; the client exchange is always
   1, every upstream failover hop / in-place retry increments it. Written at
   emit time, never inferred at read time.
 - Timing contract: an event's `ts` is when THAT phase fired; a streamed
@@ -172,10 +172,10 @@ collision requires BOTH to be lost for the same session.
   layer.
 - The standalone decision surface mints its own `requestId` with no user
   prompt, so it belongs to no turn (`turnIndex: null`).
-- The gateway has NO third leg. `direction` is exactly `client | upstream` and
-  names the LEG, not a vector: a response event carries the same `direction` as
+- The gateway has NO third direction. `direction` is exactly `client | upstream` and
+  names the SIDE, not a vector: a response event carries the same `direction` as
   its request. The response the client receives is `clientResponse` — named by
-  its leg, the same coordinate as `clientRequest`; the former
+  its side, the same coordinate as `clientRequest`; the former
   `gatewayResponse` spelling named the sender and is retired.
   `normalizedRequest` is an in-memory body shape with no socket, status or
   latency; `clientRequest → normalizedRequest → upstreamRequest` is a
@@ -198,7 +198,7 @@ collision requires BOTH to be lost for the same session.
   admission gate uses (`classifyTurnBoundary`), replayed over the bodies the
   archive already recorded, in file order with the previous request's message
   count threaded per session; `attempt` is the ordinal of each distinct
-  exchange within `(requestId, leg)`; the retired vocabulary is dropped. The
+  exchange within `(requestId, direction)`; the retired vocabulary is dropped. The
   engine stamps `migratedFrom: 1` on every rewritten line, so a turn
   reconstructed during migration is never mistaken for an admission-gate
   stamp, and a line that never reached the target schema is still rejected by
@@ -235,12 +235,12 @@ collision requires BOTH to be lost for the same session.
 | `tun`, `tune` as a scope unit | `tun` was a typo; `tune/tuning/tunable` already mean configuration adjustment, and `tunnel` is owned by ADR-0018/0020 |
 | bare `turn` meaning an HTTP interaction or one inbound request | Use `request`; one `requestId` = one request |
 | `turn` meaning the admission/budget unit | ADR-0023's `admitRequest()`, budgets and re-entry count are per REQUEST |
-| `exchange` meaning a whole inference call or a container of pairs | An exchange is one request and its response on one leg |
+| `exchange` meaning a whole inference call or a container of pairs | An exchange is one request and its response in one direction |
 | `request` meaning an outbound HTTP message | An outbound message is an exchange; `request` is the inbound client request and everything it caused |
 | `gatewayRequest` | The gateway does not send itself a request; `GatewayRequestInfo` in `plugins/gateways.ts` is a plugin-match argument, not a request object |
-| `gatewayResponse` | Retired in favor of `clientResponse`: the response is named by its leg, like `clientRequest` |
+| `gatewayResponse` | Retired in favor of `clientResponse`: the response is named by its side, like `clientRequest` |
 | `traceId` / `spanId` in the domain model | Banned by ADR-0021; `clientRequestId` is correlation only |
-| `direction: 'gateway'` | Would fabricate HTTP events that have no network leg |
+| `direction: 'gateway'` | Would fabricate HTTP events that have no network side |
 | bare `event` outside the capture plane | The three observation ledgers (failure / rate-limit / quota) hold `ledger events`; an unqualified `event` means a capture phase record and only that |
 | new `round*` read-plane symbols | `roundNumber` / `totalRounds` / `CaptureRoundIndexEntry` are DELETED; a turn is keyed by write-time `turnIndex`. Do not reintroduce window-local renumbering |
 
@@ -271,7 +271,7 @@ collision requires BOTH to be lost for the same session.
 ## References
 
 - ADR-0008 §5 (capture model, schema-2 archives)
-- ADR-0021 (gateway-owned ids, no `traceId` / `spanId`, legs share `requestId`)
+- ADR-0021 (gateway-owned ids, no `traceId` / `spanId`, sides share `requestId`)
 - ADR-0023 (`admitRequest()` and the budgets are per request, not per prompt)
 - ADR-0002 §1 / Consequences (`conversationKey`); ADR-0018 / ADR-0020 (`tunnel`)
 - `docs/design/glossary.md` (lookup table; zh-CN mirror under `docs/design/zh-CN/`)

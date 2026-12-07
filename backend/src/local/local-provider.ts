@@ -216,8 +216,8 @@ export class LocalDialProvider implements LLMProvider {
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential
   ): Promise<AsyncIterable<StreamEvent>> {
-    // Both legs feed ONE accounting plane (ADR-0046 §2): the stream path
-    // observes the same usage carrier the buffered leg reads, as it passes
+    // Both paths feed ONE accounting plane (ADR-0046 §2): the stream path
+    // observes the same usage carrier the buffered path reads, as it passes
     // through. The wrapper is the accounting boundary — a consumer that stops
     // early still settles the gauges, because the inner iterator is closed in
     // `finally`.

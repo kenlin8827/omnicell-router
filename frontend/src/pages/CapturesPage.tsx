@@ -10,7 +10,7 @@ import {
   type CaptureSessionRow,
   type CaptureFragmentRow,
   type CaptureEvent,
-  type CaptureExchangeLeg,
+  type CaptureExchangeDirection,
   type CaptureRequestView,
   primaryExchange,
   type CaptureTurnIndexEntry,
@@ -60,14 +60,14 @@ const completionTokensFrom = (event?: CaptureEvent): number | null => {
 };
 
 /**
- * Per-request streaming timing per leg, capture domain — the SAME TTFT /
+ * Per-request streaming timing per side, capture domain — the SAME TTFT /
  * decode-TPS vocabulary the trace domain uses, measured at the wire: the
- * response event's firstByteTs splits the leg's cycle latency into
- * wait-for-first-token (TTFT) and decode phases. Null when the leg never
+ * response event's firstByteTs splits the side's cycle latency into
+ * wait-for-first-token (TTFT) and decode phases. Null when the side never
  * streamed (buffered exchange) or the events predate the stamp — the chip
  * then renders its latency only, never a synthesized rate.
  */
-const legTiming = (
+const sideTiming = (
   request: CaptureRequestView,
   side: 'upstream' | 'gateway'
 ): { ttftMs?: number; rate: number | null } | null => {
@@ -80,12 +80,12 @@ const legTiming = (
 };
 
 /**
- * Timing segments for one leg's chip: `· TTFT 3.0s · 52 tok/s`, each part
+ * Timing segments for one side's chip: `· TTFT 3.0s · 52 tok/s`, each part
  * optional. Labels use fmtLatency smart units (sub-second ms → s → m s); the
- * chip's tooltip carries the exact raw ms (legTimingTip) since labels turn.
+ * chip's tooltip carries the exact raw ms (sideTimingTip) since labels turn.
  */
-const legTimingText = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
-  const tr = legTiming(request, side);
+const sideTimingText = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
+  const tr = sideTiming(request, side);
   if (!tr) return '';
   const ttft = tr.ttftMs !== undefined ? ` · TTFT ${fmtLatency(tr.ttftMs)}` : '';
   const rate = tr.rate !== null ? ` · ${formatRate(tr.rate)} tok/s` : '';
@@ -93,17 +93,17 @@ const legTimingText = (request: CaptureRequestView, side: 'upstream' | 'gateway'
 };
 
 /** Raw-ms appendix for the timing chip's tooltip: `TTFT 3002 ms`; '' when the
- *  leg never streamed — the tooltip then stays the static timing gloss. */
-const legTimingTip = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
-  const tr = legTiming(request, side);
+ *  side never streamed — the tooltip then stays the static timing gloss. */
+const sideTimingTip = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
+  const tr = sideTiming(request, side);
   return tr?.ttftMs !== undefined ? `TTFT ${tr.ttftMs} ms` : '';
 };
 
 /** Compact inline timing for TIMELINE ROWS: decode rate only. TTFT and the
- *  raw-ms details move to the chip tooltip so a two-leg row stays narrow —
+ *  raw-ms details move to the chip tooltip so a two-side row stays narrow —
  *  the drawer header keeps the full inline text (width is uncontested there). */
-const legRateText = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
-  const tr = legTiming(request, side);
+const sideRateText = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
+  const tr = sideTiming(request, side);
   return tr?.rate != null ? ` · ${formatRate(tr.rate)} tok/s` : '';
 };
 
@@ -371,11 +371,11 @@ export function JsonBlock({ value }: { value: unknown }) {
 
 /**
  * One drawer tab = one PHASE of one EXCHANGE. The key is `exchangeId:phase`,
- * so every failover attempt / decision leg gets its own tab instead of
+ * so every failover attempt and the decision pair get their own tab instead of
  * overwriting a fixed six-slot view (ADR-0024 `exchanges[]`).
  */
 type DrawerTab = string;
-/** Which leg the drawer should land on when opened from a timeline badge. */
+/** Which tab the drawer should land on when opened from a timeline badge. */
 type DrawerTabPreset = 'decision';
 
 const TAB_LABEL_KEY: Record<string, string> = {
@@ -388,9 +388,9 @@ const TAB_LABEL_KEY: Record<string, string> = {
 };
 
 /**
- * Per-leg protocol tag (ADR-0008 §1): which transport the leg actually spoke.
+ * Per-side protocol tag (ADR-0008 §1): which transport the side actually spoke.
  * The chip TEXT stays the protocol literal — the tooltip carries the words —
- * and a leg whose exchange has no tag chip renders nothing (pre-tag archive).
+ * and a side whose exchange has no tag chip renders nothing (pre-tag archive).
  */
 const StreamChip: React.FC<{ stream: boolean; tip: string }> = ({ stream, tip }) => (
   <span
@@ -424,7 +424,7 @@ const CaptureDrawer: React.FC<{
   loading?: boolean;
   /** Request's bodies fall outside the read window (long archive, tail kept). */
   outOfWindow?: boolean;
-  /** Leg to land on when opened from a timeline badge (the decision layer's
+  /** Tab to land on when opened from a timeline badge (the decision layer's
    *  first exchange); defaults to the first tab = the inbound request. */
   initialTab?: DrawerTabPreset;
   onClose: () => void;
@@ -444,23 +444,26 @@ const CaptureDrawer: React.FC<{
   }, [onClose]);
 
   // One tab per phase of EVERY exchange, in wire order. `attempt > 1`
-  // labels failover / retry hops so no leg is ever last-write-wins.
+  // labels failover / retry hops so no hop is ever last-write-wins.
   const tabs = useMemo(() => {
     const out: {
       key: DrawerTab;
       label: string;
       ev?: CaptureEvent;
-      leg: string;
+      direction: CaptureExchangeDirection;
+      purpose?: 'l2-decision';
       phase: 'request' | 'response';
     }[] = [];
     for (const ex of request.exchanges ?? []) {
       for (const phase of ['request', 'response'] as const) {
-        const base = t(`captures.${TAB_LABEL_KEY[`${ex.leg}:${phase}`] ?? 'tabClientRequest'}`);
+        const kind = ex.purpose === 'l2-decision' ? 'decision' : ex.direction;
+        const base = t(`captures.${TAB_LABEL_KEY[`${kind}:${phase}`] ?? 'tabClientRequest'}`);
         out.push({
           key: `${ex.exchangeId}:${phase}`,
           label: ex.attempt > 1 ? `${base} #${ex.attempt}` : base,
           ev: ex[phase],
-          leg: ex.leg,
+          direction: ex.direction,
+          purpose: ex.purpose,
           phase,
         });
       }
@@ -470,7 +473,7 @@ const CaptureDrawer: React.FC<{
 
   useEffect(() => {
     const wanted = initialTab === 'decision'
-      ? tabs.find(x => x.leg === 'decision' && x.phase === 'request')?.key
+      ? tabs.find(x => x.purpose === 'l2-decision' && x.phase === 'request')?.key
       : undefined;
     setTab(wanted ?? tabs[0]?.key ?? '');
     // Keyed by the gateway request id: one request = one drawer, independent
@@ -494,21 +497,21 @@ const CaptureDrawer: React.FC<{
     request.clientResponse?.apiKey ??
     request.upstreamRequest?.apiKey ??
     request.upstreamResponse?.apiKey;
-  // Protocol tag of one leg, read off that leg's serving exchange. The CLIENT
-  // leg prefers the RESPONSE shape when it disagrees with the ask: a caller
+  // Protocol tag of one exchange, read off its serving exchange. The CLIENT
+  // direction prefers the RESPONSE shape when it disagrees with the ask: a caller
   // forced to SSE (`client.mode: always`) asked JSON but the reader saw the
-  // streamed body. Upstream legs have no response tag — their transport IS
+  // streamed body. Upstream exchanges have no response tag — their transport IS
   // the request tag. Undefined = pre-tag archive / no signal → no chip.
-  const legStream = (leg: CaptureExchangeLeg): boolean | undefined => {
-    const ex = primaryExchange(request, leg);
+  const streamTag = (direction: CaptureExchangeDirection, purpose?: 'l2-decision'): boolean | undefined => {
+    const ex = primaryExchange(request, direction, purpose);
     if (!ex) return undefined;
-    return leg === 'client' && ex.responseStream !== undefined && ex.responseStream !== ex.requestStream
+    return direction === 'client' && ex.responseStream !== undefined && ex.responseStream !== ex.requestStream
       ? ex.responseStream
       : ex.requestStream;
   };
-  const clientStream = legStream('client');
-  const upstreamStream = legStream('upstream');
-  const decisionStream = legStream('decision');
+  const clientStream = streamTag('client');
+  const upstreamStream = streamTag('upstream');
+  const decisionStream = streamTag('upstream', 'l2-decision');
 
   return createPortal(
     <div
@@ -664,12 +667,12 @@ const CaptureDrawer: React.FC<{
               style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
             >
               <ArrowDownRight size={12} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.gatewayLatencyMs)}
-              <span title={[t('captures.timingTip'), legTimingTip(request, 'gateway')].filter(Boolean).join(' · ')}>
-                {legTimingText(request, 'gateway')}
+              <span title={[t('captures.timingTip'), sideTimingTip(request, 'gateway')].filter(Boolean).join(' · ')}>
+                {sideTimingText(request, 'gateway')}
               </span>
             </span>
           )}
-          {/* Client-leg protocol tag, beside the gateway cycle it belongs to. */}
+          {/* Client-side protocol tag, beside the gateway cycle it belongs to. */}
           {clientStream !== undefined && <StreamChip stream={clientStream} tip={t('sessions.inboundStreamTip')} />}
           {request.upstreamLatencyMs !== undefined && (
             <span
@@ -677,14 +680,14 @@ const CaptureDrawer: React.FC<{
               style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
             >
               <ArrowUpRight size={12} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}
-              <span title={[t('captures.timingTip'), legTimingTip(request, 'upstream')].filter(Boolean).join(' · ')}>
-                {legTimingText(request, 'upstream')}
+              <span title={[t('captures.timingTip'), sideTimingTip(request, 'upstream')].filter(Boolean).join(' · ')}>
+                {sideTimingText(request, 'upstream')}
               </span>
             </span>
           )}
-          {/* Upstream-leg protocol tag: what the gateway actually sent. */}
+          {/* Upstream-side protocol tag: what the gateway actually sent. */}
           {upstreamStream !== undefined && <StreamChip stream={upstreamStream} tip={t('sessions.outboundStreamTip')} />}
-          {/* L2 decision layer leg badge: latency chip + the decision layer model, so the two
+          {/* L2 decision layer badge: latency chip + the decision layer model, so the two
               upstream calls of one request are distinguishable at a glance. */}
           {request.decisionRequest && (
             <span
@@ -703,7 +706,7 @@ const CaptureDrawer: React.FC<{
               {request.decisionRequest.model !== request.model && ` · ${request.decisionRequest.model}`}
             </span>
           )}
-          {/* Decision-leg protocol tag, beside the decision latency badge. */}
+          {/* Decision-pair protocol tag, beside the decision latency badge. */}
           {decisionStream !== undefined && <StreamChip stream={decisionStream} tip={t('sessions.outboundStreamTip')} />}
           <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label={t('common.close')}>
             <X size={14} />
@@ -864,8 +867,8 @@ const WireBlock: React.FC<{ event: CaptureEvent }> = ({ event }) => {
   const statusLine = isResponse
     ? event.wire.responseLine || `HTTP/1.1 ${event.wire.status} ${event.wire.status === 0 ? 'NETWORK_ERROR' : ''}`.trim()
     : event.wire.requestLine;
-  // One-click replay command for the request side (client leg replays
-  // against this gateway, upstream leg against the provider); null when the
+  // One-click replay command for the request side (client side replays
+  // against this gateway, upstream side against the provider); null when the
   // wire cannot be reconstructed (response side, hex body).
   const curl = isResponse ? null : buildCurl(event);
   const copyCurl = async () => {
@@ -3054,34 +3057,34 @@ export const CapturesPage: React.FC = () => {
                                     size={12}
                                   />
                                 )}
-                                {/* Compact leg chips: latency + decode rate inline; TTFT,
+                                {/* Compact side chips: latency + decode rate inline; TTFT,
                                     raw ms and the timing gloss move to the tooltip so a
-                                    two-leg row stays narrow. */}
+                                    two-side row stays narrow. */}
                                 {request.gatewayLatencyMs !== undefined && (
                                   <span
                                     title={[
                                       `${t('captures.gatewayLatency')} · ${request.gatewayLatencyMs} ms`,
-                                      legTimingTip(request, 'gateway'),
+                                      sideTimingTip(request, 'gateway'),
                                       t('captures.timingTip'),
                                     ].filter(Boolean).join('\n')}
                                     style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0 }}
                                   >
-                                    <ArrowDownRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.gatewayLatencyMs)}{legRateText(request, 'gateway')}
+                                    <ArrowDownRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.gatewayLatencyMs)}{sideRateText(request, 'gateway')}
                                   </span>
                                 )}
                                 {request.upstreamLatencyMs !== undefined && (
                                   <span
                                     title={[
                                       `${t('captures.upstreamLatency')} · ${request.upstreamLatencyMs} ms`,
-                                      legTimingTip(request, 'upstream'),
+                                      sideTimingTip(request, 'upstream'),
                                       t('captures.timingTip'),
                                     ].filter(Boolean).join('\n')}
                                     style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0 }}
                                   >
-                                    <ArrowUpRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}{legRateText(request, 'upstream')}
+                                    <ArrowUpRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}{sideRateText(request, 'upstream')}
                                   </span>
                                 )}
-                                {/* L2 decision layer leg: one compact badge — latency inline,
+                                {/* L2 decision layer: one compact badge — latency inline,
                                     model + explanation in the tooltip. Click opens
                                     the drawer's decision tabs (full wire). */}
                                 {request.decisionRequest && (

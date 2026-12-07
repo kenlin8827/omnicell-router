@@ -1999,7 +1999,7 @@ export function createServer(
 
   // 4. Table-registered protocol surfaces (backend/src/surfaces/). ALL FOUR
   //    wires — chat / anthropic / responses / systemone — live in SURFACES:
-  //    this loop registers the Fastify leg and the MITM interceptor detects
+  //    this loop registers the Fastify transport and the MITM interceptor detects
   //    + dispatches through the same table. Capture finalization is owned by
   //    the two transport adapters under the terminal-send discipline (the
   //    former server-level capture hooks are deleted). `return reply` mirrors
@@ -2007,13 +2007,13 @@ export function createServer(
   //    sent via reply / reply.raw.
   //
   //    bodyLimit is NOT decoration: Fastify's instance default is 1 MiB, so an
-  //    unset value makes the native leg answer 413 "Payload Too Large" on any
+  //    unset value makes the native transport answer 413 "Payload Too Large" on any
   //    ordinary agent context (Claude Code / opencode routinely post several
-  //    MB) while the MITM leg of the SAME request admits 32 MB. One constant,
-  //    both legs — see config/defaults.ts and surfaces/body-admission.ts.
+  //    MB) while the MITM transport of the SAME request admits 32 MB. One constant,
+  //    both transports — see config/defaults.ts and surfaces/body-admission.ts.
   //
   //    surfaceBodyAdmissionOptions carries the whole admission policy for this
-  //    leg: Content-Encoding decode (gzip/deflate/br, 415 for anything else),
+  //    transport: Content-Encoding decode (gzip/deflate/br, 415 for anything else),
   //    the cap on the DECOMPRESSED body, and rejection answers shaped with the
   //    surface's own error envelope (ADR-0008: 400/413 precede process, so no
   //    transport and no capture event exists to shape them later). Left to

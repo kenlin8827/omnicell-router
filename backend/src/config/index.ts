@@ -169,7 +169,7 @@ const DEFAULT_CONFIG: RouterConfig = {
     // client-gateway plugin claims + explicit `ingress: intercept` rows).
     intercept: DEFAULT_INGRESS_PROXY_INTERCEPT,
     accessLog: { enabled: true, persist: true, persistDays: DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS },
-    // Upstream TLS trust for the origin legs (ADR-0019): system trust store
+    // Upstream TLS trust for the origin connections (ADR-0019): system trust store
     // unless the operator names a private CA or disables verification.
     upstreamTls: { insecure: false },
   },
@@ -276,7 +276,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   // by the sync module — unlike bodyLimits, no restart required.
   autoResyncFollowCatalogs: DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
   // Two axes (ADR-0008 §1): `allow` streams only when the caller asks;
-  // `stream` keeps the provider leg on the upstream SSE reader even for JSON
+  // `stream` keeps the provider call on the upstream SSE reader even for JSON
   // callers — TTFT/stall measurement on by default, client timing unchanged.
   streaming: { client: { mode: 'allow' }, upstream: { mode: 'stream' } },
   apiKeys: [],

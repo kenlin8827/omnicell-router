@@ -181,7 +181,7 @@ export function startDrafterFetch(): StartDrafterResult {
   const dir = dataDir();
   const next: DrafterJob = { status: 'fetching', startedAt: Date.now() };
   // The drafter is fetched by a CHILD process, so it cannot ride
-  // `localTransport`: the leg reaches it through the environment instead
+  // `localTransport`: the egress reaches it through the environment instead
   // (`https_proxy` is what huggingface_hub reads). A `proxy` market with no
   // endpoint REFUSES, exactly like an in-process read would.
   let proxyEnv: Record<string, string>;

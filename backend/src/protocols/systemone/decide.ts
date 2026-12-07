@@ -274,7 +274,7 @@ export interface SystemoneDecisionOptions {
    * has already checked the requestCapture.enabled master and passes the
    * OUTER request's identity with purpose 'l2-decision' — or
    * undefined, which keeps both paths silent exactly as before. The
-   * /v1/systemone HTTP surface never passes it (its client leg is gated by
+   * /v1/systemone HTTP surface never passes it (its client side is gated by
    * the same master in the surface pipeline).
    */
   upstreamEventContext?: UpstreamEventContext;

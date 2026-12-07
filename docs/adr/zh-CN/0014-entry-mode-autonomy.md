@@ -30,8 +30,8 @@
   `directive.effort_down`（ADR-0011）：只对 auto 家族适用（`sessionMode === 'ratchet'`）；显式
   客户端选择优先于指令，并在台账中留痕。它们也是唯一合法的降档来源。
 - **schema 断言 lite 抢跑级联**——5A/5B：lite 先行、断言、失败升入 `fallback.escalateTier`。
-  仅 auto 家族武装；两个方向都是梯队移动（lite 抢跑会服务到强制 plus 之下；升级腿会服务到
-  强制 lite 之上）。可级联的轮次会**跳过**执行前的 auto 抽取：级联按实际服务的每条腿各抽
+  仅 auto 家族武装；两个方向都是梯队移动（lite 抢跑会服务到强制 plus 之下；升级调用会服务到
+  强制 lite 之上）。可级联的轮次会**跳过**执行前的 auto 抽取：级联按实际服务的每个阶段各抽
   一次，绝不为请求最终丢弃的模型抽签。会话 pin 不会压制级联。在 `cost` 模式钉下，升档目标被
   向下夹紧到 `COST_MODE_TIER_CEILING`（`plus`，ADR-0001 §2）；`routing.costEscalation: 'never'`
   则直接拒绝 lite 抢跑。

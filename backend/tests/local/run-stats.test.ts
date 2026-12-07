@@ -5,7 +5,7 @@
  * WHICH run answers and what the request cost. These tests drive the decorator
  * itself — not the stats module in isolation — because the contract that
  * matters is "a request through the gateway lands as exactly one counted
- * request on the right run, on BOTH the buffered and the streamed leg".
+ * request on the right run, on BOTH the buffered and the streamed path".
  */
 import '../helpers/sandbox-home.js';
 import { describe, expect, test, beforeEach } from 'bun:test';
@@ -76,7 +76,7 @@ describe('run-stats counters', () => {
   });
 
   test('a stream that settles inside its wrapper is not counted twice', async () => {
-    // The streamed leg settles in the wrapper AND the caller rethrows into a
+    // The streamed path settles in the wrapper AND the caller rethrows into a
     // second settle; only the first may count, or every streaming failure
     // inflates the monitor's error total.
     const mark = beginRequest(RUN_ID);
@@ -96,7 +96,7 @@ describe('run-stats counters', () => {
     expect(row.requests).toBe(2);
   });
 
-  test('a buffered leg flags itself instead of passing its TTFT off as a first-token wait', () => {
+  test('a buffered path flags itself instead of passing its TTFT off as a first-token wait', () => {
     completeRequest(RUN_ID, beginRequest(RUN_ID), { outputTokens: 5 }, { streamed: false });
     const row = statsFor(RUN_ID)!;
     expect(row.bufferedOnly).toBe(true);
@@ -105,7 +105,7 @@ describe('run-stats counters', () => {
     expect(row.decodeTps).toBeNull();
   });
 
-  test('a streamed leg that relayed no generated delta folds no TTFT at all', () => {
+  test('a streamed path that relayed no generated delta folds no TTFT at all', () => {
     // An answer truncated during prefill streams nothing, and its whole duration
     // is not a time-to-first-token. Folding it made an 18-second empty stream
     // read as an 18-second TTFT.
@@ -155,7 +155,7 @@ describe('run-stats counters', () => {
 describe('the decorator is the accounting seam', () => {
   beforeEach(() => resetStatsForTests());
 
-  test('both legs report to the same counters (one accounting plane)', async () => {
+  test('both paths report to the same counters (one accounting plane)', async () => {
     const provider = new LocalDialProvider();
     const inner = {
       createCompletion: async (): Promise<CanonicalResponse> =>
@@ -181,7 +181,7 @@ describe('the decorator is the accounting seam', () => {
       // drain
     }
 
-    // Both legs landed on the SAME run id's counters.
+    // Both paths landed on the SAME run id's counters.
     const rows = [...allStats().values()];
     expect(rows).toHaveLength(1);
     const row = rows[0]!;

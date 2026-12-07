@@ -242,7 +242,7 @@ costs:
 - a **private** repository needs no extra work: the token on the SOURCE that
   found it also authenticates the `git clone` (the market never puts it on the
   command line), and `egress: 'proxy'` sends the clone and the dependency
-  install down the same leg the card was read on. A token that GitHub REFUSES is
+  install down the same side the card was read on. A token that GitHub REFUSES is
   retried anonymously, so a stale token cannot break a public repository's
   install — it only ever fails a genuinely private one.
 

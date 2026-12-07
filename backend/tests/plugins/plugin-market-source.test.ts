@@ -159,7 +159,7 @@ describe('source build', () => {
     expect('error' in built).toBe(true);
     if (!('error' in built)) return;
     expect(built.error).toContain('never reached GitHub');
-    // … and it names the leg it was told to use, so a dead proxy is visible.
+    // … and it names the egress it was told to use, so a dead proxy is visible.
     expect(built.error).toContain('http://127.0.0.1:4555');
     expect(built.error).not.toContain('is not a branch or tag');
   });
@@ -262,7 +262,7 @@ describe('source build', () => {
       }
 
       const clone = log.find((call) => call.command === 'git')!;
-      // git goes through the MARKET's leg, stated as its own config …
+      // git goes through the MARKET's egress, stated as its own config …
       const keys = Array.from({ length: Number(clone.env.GIT_CONFIG_COUNT) }, (_, i) => clone.env[`GIT_CONFIG_KEY_${i}`]);
       expect(keys).toContain('http.proxy');
       expect(clone.env[`GIT_CONFIG_VALUE_${keys.indexOf('http.proxy')}`]).toBe('http://127.0.0.1:7890');
@@ -271,7 +271,7 @@ describe('source build', () => {
       // back through the gateway that started it.
       expect(clone.env.https_proxy).toBe('http://127.0.0.1:7890');
       const install = log.find((call) => call.command === 'bun')!;
-      // The dependency install rides the same leg …
+      // The dependency install rides the same egress …
       expect(install.env.https_proxy).toBe('http://127.0.0.1:7890');
       // … but a GitHub PAT has no business in an npm resolver, and `GIT_CONFIG_*`
       // would also leak it into any `git` a prepare script spawns.

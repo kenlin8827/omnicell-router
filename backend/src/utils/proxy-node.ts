@@ -167,7 +167,7 @@ function encodeRequest(method: string, path: string, headers: Record<string, str
 
 /**
  * Write one HTTP/1.1 request on an already-connected socket and stream the
- * response. Used for the post-CONNECT TLS leg, where `http.request` cannot
+ * response. Used for the post-CONNECT TLS connection, where `http.request` cannot
  * reliably adopt a socket whose `connect` event has already fired.
  */
 export function readHttpResponse(

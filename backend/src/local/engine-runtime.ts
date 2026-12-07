@@ -12,7 +12,7 @@
  *
  *   serves()      can you load THIS file?              (gating + badges)
  *   placement     who owns ctx/ngl, the planner or you?
- *   legs()        what exactly do we spawn?
+ *   spawnPlan() what exactly do we spawn?
  *   profile       what must the operator supply, and how is it validated?
  *
  * Nothing here imports the runner, the routes or the model store — the
@@ -102,8 +102,9 @@ export interface EngineRefusalPart {
   name: string;
 }
 
-/** One spawnable process of a run. The engine leg is first, aux legs follow. */
-export interface EngineLeg {
+/** One spawnable process of a run. The engine's own process is first, its
+ *  auxiliary sidecars follow. */
+export interface EngineSpawnSpec {
   /** `children` map key: the run id for the engine, `<runId>#<name>` for aux. */
   key: string;
   cmd: string;
@@ -114,12 +115,12 @@ export interface EngineLeg {
   aux: boolean;
   /** Short name for logs and status rows (`vision`); defaults to the key tail. */
   name?: string;
-  /** The port this leg listens on, when it has one (shown, and stop-relevant). */
+  /** The port this process listens on, when it has one (shown, and stop-relevant). */
   port?: number;
-  /** Extra environment for this leg only (a build tool that reads a mirror or
+  /** Extra environment for this process only (a build tool that reads a mirror or
    *  a token from the environment). Merged over the inherited environment. */
   env?: Record<string, string>;
-  /** This leg DIALS the internet (a model-host fetch from a spawned tool), so
+  /** This process DIALS the internet (a model-host fetch from a spawned tool), so
    *  the model market's egress env is merged into its environment — a build
    *  that fetched its weights through the proxy must fetch its draft layer the
    *  same way. Absent = local-only tooling, no proxy env is added. */
@@ -145,13 +146,13 @@ export interface EngineRunOptions {
    *  an engine that maps it (Strata: pool workers / VRAM reserve / RAM
    *  keep-free) reads it; the rest simply do not. */
   headroom: boolean;
-  /** Raw argv from the launch-parameter drawer, applied verbatim to the engine leg. */
+  /** Raw argv from the launch-parameter drawer, applied verbatim to the engine process. */
   extraArgs: string[];
 }
 
 /** Facts one launch hands to a runtime — already resolved, never re-derived. */
 export interface EngineRunFacts {
-  /** Run id: the engine leg's key, and the prefix of every aux key. */
+  /** Run id: the engine process's key, and the prefix of every aux key. */
   runId: string;
   /** Registry weights path. */
   modelPath: string;
@@ -183,8 +184,8 @@ export interface EngineRunFacts {
   draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> };
 }
 
-/** Port allocation for auxiliary legs (never a fixed port — ADR-0043 §5). */
-export interface EngineLegServices {
+/** Port allocation for auxiliary sidecars (never a fixed port — ADR-0043 §5). */
+export interface EnginePortAllocator {
   allocatePort(): Promise<number>;
 }
 
@@ -203,7 +204,7 @@ export interface EngineBuildRefusal {
  * never runs `iq_pack.py` by hand.
  */
 export interface EngineBuildInput {
-  /** Job id: the build leg's key and the log ring's. */
+  /** Job id: the build step's key and the log ring's. */
   jobId: string;
   /** Registry weights path (shard 1 for a split file). */
   modelPath: string;
@@ -568,7 +569,7 @@ export interface EngineRunControls {
   /** Speculative-decoding draft control. The engine's profile select labeled
    *  `localModels.runSpec` lists the choices; the console renders that list. */
   spec: boolean;
-  /** Vision-leg control (auto/off) — same ownership rule as `spec`. */
+  /** Vision-sidecar control (auto/off) — same ownership rule as `spec`. */
   vision: boolean;
   /** The console's resource switch reaches this engine's launch input as real
    *  numbers (`resources.ts`). An engine-owned placement normally hides the
@@ -703,14 +704,15 @@ export interface EngineRuntime {
   serves(input: EngineServeInput): EngineServeVerdict;
   /** Context for an engine-owned placement, and for the plan preview. */
   resolveCtx?(input: { requested: number; profile: unknown; meta: GgufMeta | null }): number;
-  /** argv legs for one launch: engine first, auxiliary legs after. */
-  legs(facts: EngineRunFacts, services: EngineLegServices): Promise<EngineLeg[] | { error: string }>;
-  /** Build the launch input this engine derives (Strata: the pack), as legs
-   *  for the build supervisor. Absent = the engine has nothing to build, and
+  /** The spawn plan for one launch: the engine's process first, auxiliary
+   *  sidecars after. */
+  spawnPlan(facts: EngineRunFacts, services: EnginePortAllocator): Promise<EngineSpawnSpec[] | { error: string }>;
+  /** Build the launch input this engine derives (Strata: the pack), as spawn
+   *  specs for the build supervisor. Absent = the engine has nothing to build, and
    *  its verdicts never carry `buildable`. A refusal may carry `code`, so the
    *  caller can tell "nothing left to do" (`nothing-to-do`) from a real failure
    *  (`build-refused`) instead of promising a preparation that will not happen. */
-  build?(input: EngineBuildInput): Promise<EngineLeg[] | EngineBuildRefusal>;
+  build?(input: EngineBuildInput): Promise<EngineSpawnSpec[] | EngineBuildRefusal>;
   profile?: EngineProfileSpec;
   /** Installation-level settings (ADR-0045 §10); absent = nothing to set up. */
   setup?: EngineSetupSpec;

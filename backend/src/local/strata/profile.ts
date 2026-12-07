@@ -198,7 +198,7 @@ export const STRATA_PROFILE: EngineProfileSpec = {
 };
 
 /** The kind a stored model launches through, for callers that already resolved
- *  the family (the runtime's `legs`). */
+ *  the family (the runtime's `spawnPlan`). */
 export function layoutKindForModel(modelPath: string, arch?: string): StrataLayoutKind {
   return layoutKindFor(catalogFamilyFor(modelPath, arch));
 }

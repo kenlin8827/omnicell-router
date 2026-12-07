@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented — 2026-10-21 (Layer 1 micro-classifier and the learning flywheel removed; facts-side corpus rewrite). Scope: how an auto request picks a tier, how the expensive leg is made cheap, how the decision layer's decisions are sampled. Request-`model` name resolution = ADR-0003; conversation policy = ADR-0002; the decision layer's protocol surface = ADR-0008.
+Implemented — 2026-10-21 (Layer 1 micro-classifier and the learning flywheel removed; facts-side corpus rewrite). Scope: how an auto request picks a tier, how the expensive side is made cheap, how the decision layer's decisions are sampled. Request-`model` name resolution = ADR-0003; conversation policy = ADR-0002; the decision layer's protocol surface = ADR-0008.
 
 ## Context
 
@@ -41,10 +41,10 @@ The retired Layer 1 (a local micro-tensor classifier trained by the learning fly
 - Calibration honesty: native decision upstreams → `l2.system_one`; chat-model conversion → `l2.system_one_uncalibrated` with an explicit "(uncalibrated)" caveat in the reason.
 - Explicit-model honesty: naming a registered model (full id / variant / bare name) never renders as a tier decision — the resolver's injected `force_tier` is rewritten to `explicit.model` ("routed to the named model, no tier judgment"), so the console never badges a tier inferred from the registration table.
 - The decision layer NEVER sees the routing mode or tier pricing. `routingModeForceTier` resolves `cost` → lite and `quality` → pro BEFORE Layer 2 is consulted, so only `smart` reaches it; the request payload is `{ model, state, questions: { tier: { type: 'choice', … }, effort?: { … } } }` — no mode field, no price facts. Tier-level min/max pricing does not exist either (prices are per registration), and injecting prices would invalidate the `sha256(state)` decision-cache key — so cost/quality stay pre-L2 policy and L2 stays a pure quality judgment.
-- The decision layer is a below-request internal leg: never routed through the candidate pool, breakers, or rate-limit rejection — its own HTTP leg can join the OUTER trace (`purpose:'l2-decision'`, ADR-0008).
+- The decision layer is a below-request internal call: never routed through the candidate pool, breakers, or rate-limit rejection — its own HTTP exchange can join the OUTER trace (`purpose:'l2-decision'`, ADR-0008).
 - Decision cache (decisions, never responses): key `systemone::<modelId>::sha256(state)`, state = last 4 turns' `role: content` joined, sliced to 4000 chars; in-memory LRU+TTL, defaults 500 entries / 1800s / enabled (`decision-cache.ts`, config `classifier.layer2.decisionCache.*`). Only successful decisions stored; race-winner writes. Hit marker: reason prefix `"[Decision Cache] "` + `reasonParams.cached=true` — no separate reasonCode, no header.
 
-### 5. L2 decision dataset sampler (the surviving capture leg)
+### 5. L2 decision dataset sampler (the surviving capture side)
 
 - (`classifier.layer2.collectEnabled`, single key, default OFF because state carries user conversation content): (state, tier, confidence, latency, model, native/converted) → fixed `data/layer2-decisions.jsonl` under the ACTIVE env root, 64 MB cap then pause + one warn per process, delete/rotate to resume, hot-applied (`capture/decision-capture.ts`).
 - Guard rail: `collectEnabled` (dataset sampling) ≠ the requestCapture HTTP-exchange audit log (ADR-0008) — one namespace for logs, one for training data; retired keys (`capture:`, `decisionCapture`, `flywheel:`, `classifier.localModel`, the `requestCapture.systemone` two-gate subtree, vendor `provider/baseUrl/apiKey` decision layer keys) are load-stripped and never rewritten on save.

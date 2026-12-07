@@ -13,10 +13,10 @@
 import type {
   EngineCatalogFamily,
   EngineFieldSpec,
-  EngineLeg,
   EngineRefusalCode,
   EngineRefusalPart,
   EngineRunControls,
+  EngineSpawnSpec,
 } from '../engine-runtime.js';
 
 /** `--kv` values this engine accepts (`strata --help`, plan v0.3 P7 + PR #21). */
@@ -181,17 +181,17 @@ export interface StrataArgPlan {
 
 /**
  * The drafter half of one layout. `buildable` answers whether the gateway can
- * produce the layer with the workspace's tools; `legs` is that build. A shape
+ * produce the layer with the workspace's tools; `steps` is that build. A shape
  * family drafts from a pinned sidecar file (nothing to build), and an own-path
  * family drafts from the block inside its own GGUF, so both answer false/none.
  */
 export interface StrataDraftPlan {
   buildable(ctx: StrataLayoutContext): boolean;
-  legs(ctx: StrataLayoutContext, jobId: string): EngineLeg[];
+  steps(ctx: StrataLayoutContext, jobId: string): EngineSpawnSpec[];
 }
 
-/** One build leg, or the failure that stops the build before it spawns. */
-export type StrataBuildStep = EngineLeg | { error: string };
+/** One build step, or the failure that stops the build before it spawns. */
+export type StrataBuildStep = EngineSpawnSpec | { error: string };
 
 /**
  * One load mechanism. The table in `adapters.ts` is the ONLY place a
@@ -210,15 +210,15 @@ export interface StrataLayoutAdapter {
   /** The weights' launch input, when this kind DERIVES one (else null). The
    *  caller's `prepared` ORs "the layout resolves" with the download-side
    *  check, so a build that only wants the draft layer never repacks. */
-  weightsLeg(ctx: StrataLayoutContext, jobId: string, prepared: () => boolean): StrataBuildStep | null;
+  weightsStep(ctx: StrataLayoutContext, jobId: string, prepared: () => boolean): StrataBuildStep | null;
   /**
-   * The disk half of `weightsLeg`'s skip test. The build caller ORs it with
+   * The disk half of `weightsStep`'s skip test. The build caller ORs it with
    * "the layout resolves" (a pack matched under any name counts as prepared),
    * so a build that only wants the draft layer never repacks.
    */
   prepared(ctx: StrataLayoutContext): boolean;
   /** A tokenizer the kind's files do not carry, when the kind builds one. */
-  tokenizerLeg(ctx: StrataLayoutContext, jobId: string): StrataBuildStep | null;
+  tokenizerStep(ctx: StrataLayoutContext, jobId: string): StrataBuildStep | null;
   drafts: StrataDraftPlan;
   /** The run controls that MEAN something for this kind's launch. */
   controls(family: EngineCatalogFamily | undefined): EngineRunControls;

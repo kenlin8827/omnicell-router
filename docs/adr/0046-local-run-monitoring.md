@@ -26,7 +26,7 @@ answer anywhere in the console:
   how many tokens it produced. The global `FinOpsTracker` aggregates per TIER,
   not per model, and a local model joins no tier (`tier: undefined` by design,
   ADR-0044 §6) — so it contributed to no tier bucket at all.
-- **No auxiliary-leg health.** `LocalRun.aux[]` (a vision leg, a helper server)
+- **No auxiliary-side health.** `LocalRun.aux[]` (a vision sidecar, a helper server)
   was visible only inside the selected model's own panel.
 
 The tempting fix was to scrape the engine: llama.cpp exposes `/metrics`, and a
@@ -75,8 +75,8 @@ The decorator reports to a run-stats module (`backend/src/local/run-stats.ts`):
   billable facts.
 - **On the streaming path** — the decorator wraps the returned iterable, so the
   terminal usage event is observed as it passes through. This is the same
-  discipline the cache-integrity gate demands ("streaming and buffered legs are
-  ONE accounting plane"): a field counted on only one leg is a bug, and Claude
+  discipline the cache-integrity gate demands ("streaming and buffered paths are
+  ONE accounting plane"): a field counted on only one side is a bug, and Claude
   Code — the heaviest local-model user — only ever streams.
 - **On exit, success or failure** — `endRequest(runId, outcome)`: flushes the
   in-flight gauge in a `finally`, and on failure increments the error count.
@@ -95,8 +95,8 @@ self-report:
 
 | Metric | Basis | Why this window |
 | --- | --- | --- |
-| TTFT (ms) | request start → first GENERATED delta of any kind (`response.reasoning.delta`, `response.reasoning_summary.delta`, `response.refusal.delta`, `response.function_call.arguments.delta` or `response.output_text.delta`) — or, on a buffered leg, the response's completion time | The operator's perceived wait. A thinking model emits reasoning first and may emit no answer text at all; opening the window at answer text alone reported the whole stream as its TTFT. A buffered leg has no first-chunk instant, so its TTFT is "the whole thing" and is flagged as such — never silently omitted. A streamed leg that relayed NO generated delta folds nothing: an empty answer's duration is not a first-token wait. |
-| Decode (tok/s) | output tokens ÷ (first generated delta → stream end), only when at least TWO generated deltas were relayed | The same boundary `decodeRate()` in `frontend/src/lib/format.ts` already uses for the capture chips, so a local model's number is comparable to a cloud model's on the same page family. Reasoning tokens are counted in `outputTokens`, so the window must span reasoning too — otherwise a thinking model's rate reads several times too high. A single delta (or a response the upstream coalesced into one chunk) has no interval to divide by, and reporting the relay latency as a decode window yields a figure no engine can reach; such a leg contributes no rate sample rather than a fabricated one. |
+| TTFT (ms) | request start → first GENERATED delta of any kind (`response.reasoning.delta`, `response.reasoning_summary.delta`, `response.refusal.delta`, `response.function_call.arguments.delta` or `response.output_text.delta`) — or, on a buffered path, the response's completion time | The operator's perceived wait. A thinking model emits reasoning first and may emit no answer text at all; opening the window at answer text alone reported the whole stream as its TTFT. A buffered path has no first-chunk instant, so its TTFT is "the whole thing" and is flagged as such — never silently omitted. A streamed path that relayed NO generated delta folds nothing: an empty answer's duration is not a first-token wait. |
+| Decode (tok/s) | output tokens ÷ (first generated delta → stream end), only when at least TWO generated deltas were relayed | The same boundary `decodeRate()` in `frontend/src/lib/format.ts` already uses for the capture chips, so a local model's number is comparable to a cloud model's on the same page family. Reasoning tokens are counted in `outputTokens`, so the window must span reasoning too — otherwise a thinking model's rate reads several times too high. A single delta (or a response the upstream coalesced into one chunk) has no interval to divide by, and reporting the relay latency as a decode window yields a figure no engine can reach; such a side contributes no rate sample rather than a fabricated one. |
 
 Both are kept as a rolling aggregate plus a most-recent sample: an average over
 the run's lifetime answers "is this model slow in general", the latest sample

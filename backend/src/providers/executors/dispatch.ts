@@ -53,7 +53,7 @@ export class DispatchingProvider implements LLMProvider {
           this.execs.set(wire, createPluginProvider(plugin, wireConfig));
           // The plugin dials through `host.fetch`, so the SAME egress resolver
           // that gates a built-in transport gates this wire: the trace may
-          // stamp the leg instead of leaving it UNKNOWN (ADR-0022). A plugin
+          // stamp the egress instead of leaving it UNKNOWN (ADR-0022). A plugin
           // that owns its socket does not declare this and stays UNKNOWN — it
           // is still eligible for the OPERATOR's switch, which is what the
           // trace stamp below reads.

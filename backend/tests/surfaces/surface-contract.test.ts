@@ -47,7 +47,7 @@ interface WireSpec {
   passthroughStatuses: [number, number];
   /** Message the floor envelope carries when the thrown error has none. */
   fallbackMessage: string;
-  /** The frame that must be LAST on this wire's streamed leg. */
+  /** The frame that must be LAST on this wire's streamed path. */
   isTerminalFrame(frame: string): boolean;
 }
 
@@ -410,7 +410,7 @@ describe('pipeline terminal send — per wire', () => {
 
   it('parse mints the continuation id; afterResult keeps it and the encoder echoes it', async () => {
     __resetResponsesSurfaceForTests();
-    // The relayed leg flushes `response.created` at the FIRST upstream chunk,
+    // The relayed path flushes `response.created` at the FIRST upstream chunk,
     // so the id CANNOT be minted by afterResult (which needs the turn result).
     // parse owns it now; afterResult only persists the RespStore node.
     const responses = SURFACES.find((s) => s.wire === 'openai-responses')! as ChatSurface;
@@ -427,9 +427,9 @@ describe('pipeline terminal send — per wire', () => {
   });
 });
 
-// ---- 5. the relayed (chunk-by-chunk) leg ------------------------------------
+// ---- 5. the relayed (chunk-by-chunk) path ------------------------------------
 
-describe('relay leg — chunk-shaped wires', () => {
+describe('relay path — chunk-shaped wires', () => {
   it('chat-wire encodeChunk returns string|null, rewrites model, and gates usage frames', () => {
     // Model rewriting / usage gating is a CHAT-WIRE obligation. The responses
     // wire has its own event-shaped delta contract (responses-relay.test.ts),
@@ -474,9 +474,9 @@ describe('relay leg — chunk-shaped wires', () => {
 
     const opsList = ops();
     assert.equal(opsList.filter((op) => op === 'beginSse').length, 1, 'relay opens the stream once, at the first byte');
-    assert.ok(!opsList.includes('sendJson'), 'relay leg must never also send a JSON body');
+    assert.ok(!opsList.includes('sendJson'), 'relay path must never also send a JSON body');
     const written = calls.filter((c) => c.op === 'writeSseChunk').map((c) => c.args[0] as string);
-    for (const f of written) assertWellFormedFrame(f, 'relay summary leg');
+    for (const f of written) assertWellFormedFrame(f, 'relay summary path');
     assert.equal(written[written.length - 1], 'data: [DONE]\n\n', 'stream must close on [DONE]');
     const summaryIndex = written.findIndex((f) => f.startsWith(': ocr-summary '));
     assert.ok(summaryIndex >= 0, 'a streamed turn must carry the completion-time summary frame');
@@ -526,7 +526,7 @@ describe('parse path context', () => {
  * Per-row invariants the dispatch machinery depends on. detectSurface
  * lowercases the request path before matching, so an uppercase detectSuffix
  * would never match: Fastify would serve the route while the gateway's own
- * MITM leg blind-tunnels that traffic past every gate, meter and policy.
+ * MITM transport blind-tunnels that traffic past every gate, meter and policy.
  */
 function assertRowShape(row: { wire: string; routePath: string; detectSuffix: string }): void {
   assert.ok(row.routePath.startsWith('/'), `${row.wire}.routePath must be absolute`);
@@ -534,7 +534,7 @@ function assertRowShape(row: { wire: string; routePath: string; detectSuffix: st
   assert.equal(row.detectSuffix, row.detectSuffix.toLowerCase(), `${row.wire}.detectSuffix can never match if it is not lowercase`);
   assert.ok(
     row.routePath.endsWith(row.detectSuffix),
-    `${row.wire}: routePath must end with detectSuffix, else the gateway serves a path its own MITM leg would not claim`
+    `${row.wire}: routePath must end with detectSuffix, else the gateway serves a path its own MITM transport would not claim`
   );
 }
 
@@ -555,7 +555,7 @@ function assertSuffixesDisjoint(rows: readonly { wire: string; detectSuffix: str
   }
 }
 
-/** The streamed-leg frame contract every wire owes its client. */
+/** The streamed-path frame contract every wire owes its client. */
 function assertFramesContract(frames: string[], wire: string, spec: WireSpec): void {
   assert.ok(frames.length > 0, `${wire}: a streaming turn must write at least one frame`);
   for (const f of frames) assertWellFormedFrame(f, `${wire} frame`);
@@ -616,7 +616,7 @@ describe('the suite rejects a half-registered wire (what a new protocol will hit
     );
   });
 
-  it('a streamed leg that never ends its stream is caught', () => {
+  it('a streamed path that never ends its stream is caught', () => {
     assert.throws(
       () => assertFramesContract(['data: {"id":"a"}\n\n'], 'gemini', WIRE_SPEC['openai-chat']),
       /terminator/

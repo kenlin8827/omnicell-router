@@ -322,7 +322,7 @@ export class ErrorClassifier {
     // because someone mistyped `proxy.url`; retrying in place is pointless too
     // (the verdict is resolved from config, not from the exchange). Failover to
     // another candidate stays allowed: the include is provider/model-scoped, so a
-    // sibling may legitimately go direct or use a different leg.
+    // sibling may legitimately go direct or use a different route.
     //
     // Recognized by CLASS, not by wording: `OutboundEgressRefusedError` is
     // constructed by the provider axle itself, so a message edit can never turn

@@ -13,8 +13,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `session` | 最大的写时容器，网关会话实体 | `sessionId` | 写时 | `gen_ai.conversation.id` |
 | `turn` | 一次用户提示及它驱动的全部 request | 每 session 一个 `turnIndex`（写时**属性**，无 id） | 写时（准入闸口） | conversational turn |
-| `request` | 一次入站客户端请求及它引发的全部 HTTP 腿 | `requestId` | 写时 | server span + 其下的 client span |
-| `exchange` | 一条腿上的一次 HTTP 请求及其响应 | `exchangeId` + `attempt` | 写时 | HTTP message exchange（RFC 9110 §3.4） |
+| `request` | 一次入站客户端请求及它引发的全部 HTTP 交换 | `requestId` | 写时 | server span + 其下的 client span |
+| `exchange` | 一个方向上的一次 HTTP 请求及其响应 | `exchangeId` + `attempt` | 写时 | HTTP message exchange（RFC 9110 §3.4） |
 | `event` | 一次 exchange 的单个阶段记录 | `id`（`evt_…`）+ `phase` | 写时 | 阶段 / span 事件 |
 
 `session ⊃ turn ⊃ request ⊃ exchange ⊃ event`。
@@ -60,7 +60,7 @@
 
 ### request
 
-- 定义：**一次入站客户端请求**及它引发的全部 HTTP 腿（客户端对、上游对、failover
+- 定义：**一次入站客户端请求**及它引发的全部 HTTP 交换（客户端对、上游对、failover
   各跳、Layer-2 决策对）。
 - 身份：`requestId`——网关铸造、唯一、不可变，是 trace 记录主键、控制台行身份、
   捕获 join 键、`X-OCR-Request-ID`。
@@ -74,17 +74,17 @@
 
 ### exchange
 
-- 定义：**一条腿上的一次 HTTP 请求及其响应**。RFC 9110 允许信息性响应加一个最终
+- 定义：**一条路径上的一次 HTTP 请求及其响应**。RFC 9110 允许信息性响应加一个最终
   响应，但永远围绕**一次**请求。
-- 身份：`exchangeId`——配对请求事件与响应事件；`attempt` 是 `(requestId, leg)` 内
+- 身份：`exchangeId`——配对请求事件与响应事件；`attempt` 是 `(requestId, direction)` 内
   1 起的序号（客户端恒为 1，上游 failover 每跳 +1）。时序：`latencyMs` 是两条事件
   的 `ts` 差；流式响应另带 `firstByteTs`，让 `ttftMs` 与 `genMs` 各只有一个含义。
 - 子级：两条事件（`phase: 'request'` 与 `phase: 'response'`）。
 - 代码：`observability/http-exchange.ts emitClientRequest` / `emitClientResponse`
-  （客户端腿）、`emitUpstreamRequest` / `emitUpstreamResponse`（上游腿）、
+  （客户端方向）、`emitUpstreamRequest` / `emitUpstreamResponse`（上游方向）、
   `mintExchangeId()`。
 - 基数：每 request 2–N 个——客户端、上游、failover 每跳、Layer-2 决策调用。
-  每一跳都保持可见：读平面按 `(leg, attempt)` 分桶 `exchanges[]`，绝无
+  每一跳都保持可见：读平面按 `(direction, attempt)` 分桶 `exchanges[]`，绝无
   last-write-wins。
 - 不得称为：整个推理调用、配对容器、单条事件。
 
@@ -104,7 +104,7 @@
 | id | 归属 | 范围 | 可否重复 |
 | :--- | :--- | :--- | :--- |
 | `sessionId` | 网关 | 会话实体 | 否 |
-| `requestId` | 网关 | 一个 request 及其全部腿 | 否 |
+| `requestId` | 网关 | 一个 request 及其全部交换 | 否 |
 | `exchangeId` | 网关 | 一对请求/响应 | 否 |
 | `turnIndex` | 网关 | 一个 session 内的一个 turn | session 内不可 |
 | `clientRequestId` | 调用方 | 仅关联，**绝不作键** | 可，跨行跨 turn |
@@ -118,15 +118,15 @@
 
 | 轴 | 取值 | 含义 |
 | :--- | :--- | :--- |
-| `direction` | `client` / `upstream` | 从网关视角看是哪条**腿**；命名腿而非向量——响应与其请求取值相同 |
+| `direction` | `client` / `upstream` | 从网关视角看是哪条**方向**；命名方向而非向量——响应与其请求取值相同 |
 | `phase` | `request` / `response` | exchange 的哪一侧 |
 | `purpose` | `l2-decision`（唯一值，`ExchangePurpose`） | 网关发起的决策调用，挂上游方向 |
-| `attempt` | `(requestId, leg)` 内 1..N | failover / 重试序号；客户端腿恒为 1 |
+| `attempt` | `(requestId, direction)` 内 1..N | failover / 重试序号；客户端方向恒为 1 |
 
-`direction: 'gateway'` 被禁。网关没有第三条腿：`normalizedRequest` 是无 socket、
+`direction: 'gateway'` 被禁。网关没有第三个方向：`normalizedRequest` 是无 socket、
 无状态码、无时延的**内存报文形状**；`clientRequest → normalizedRequest →
 upstreamRequest` 是报文形状链（字段/调试视图），不是一组事件。客户端收到的响应是
-`clientResponse`——按**腿**命名，与 `clientRequest` 同一坐标系；已退役的
+`clientResponse`——按**方向**命名，与 `clientRequest` 同一坐标系；已退役的
 `gatewayResponse` 拼写按发送者命名。
 
 ## 5. 禁用拼写
@@ -139,10 +139,10 @@ upstreamRequest` 是报文形状链（字段/调试视图），不是一组事�
 | `exchange` 指容器 | `request` | exchange 是一对 |
 | `request` 指出站 HTTP 报文 | `exchange` | `request` 是入站客户端请求及它引发的一切 |
 | 新增 `round*` 符号 | `turnIndex` | `roundNumber`、`totalRounds`、`CaptureRoundIndexEntry` 已**删除**；turn 由写时 `turnIndex` 作键，绝不做窗口内重编号 |
-| `gatewayResponse` | `clientResponse` | 已退役：响应按腿命名，与 `clientRequest` 一致 |
+| `gatewayResponse` | `clientResponse` | 已退役：响应按方向命名，与 `clientRequest` 一致 |
 | `gatewayRequest` | `request` | 网关不会给自己发请求 |
 | `traceId`、`spanId` | `requestId`、`clientRequestId` | ADR-0021 |
-| `direction: 'gateway'` | `purpose: 'l2-decision'` | 不存在该网络腿 |
+| `direction: 'gateway'` | `purpose: 'l2-decision'` | 不存在该网络方向 |
 | 捕获平面之外的裸 `event` | `ledger event` | 三本观测账本存 ledger events |
 
 ## 6. 已知例外

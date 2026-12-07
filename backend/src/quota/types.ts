@@ -89,7 +89,7 @@ export interface QuotaSnapshot {
 }
 
 /**
- * Closed failure vocabulary of the probe plane. `timeout` is a leg that never
+ * Closed failure vocabulary of the probe plane. `timeout` is a probe that never
  * got an answer because the clock ran out; `network` is every other transport
  * fault; `status` is an HTTP ANSWER that failed (including 504 — the upstream
  * did speak); `shape` is an answer the probe could not read; `auth` is a

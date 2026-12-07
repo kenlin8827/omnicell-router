@@ -157,6 +157,10 @@ describe('plugin-traffic routes', () => {
 describe('live-scope clear (traffic-live-clear)', () => {
   const day = (): string => new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const tsOf = (iso: string): number => Date.parse(iso);
+  // Tombstones expire on the FEED row's `ts` (30-day retention), so a fixed
+  // fixture date rots once the calendar passes it. Anchor the rows to "a minute
+  // ago" instead — the day-file name still comes from `day()`.
+  const recent = (offsetMs = 0): string => new Date(Date.now() - 60_000 + offsetMs).toISOString();
   const liveRows = async (): Promise<Record<string, unknown>[]> => {
     const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/ingress/log?scope=live' });
     return (res.json() as { rows: { source: string; ex: Record<string, unknown> }[] }).rows
@@ -174,15 +178,17 @@ describe('live-scope clear (traffic-live-clear)', () => {
     const d = day();
     writeBody(`${d}/cx-keep-req.bin`, Buffer.from('keep'));
     writeBody(`${d}/cx-drop-req.bin`, Buffer.from('drop'));
+    const tKeep = recent();
+    const tDrop = recent(1000);
     writeFeed([
-      { id: 'cx-keep', ts: '2026-11-06T00:00:00.000Z', path: '/keep', reqBodyFile: `${d}/cx-keep-req.bin` },
-      { id: 'cx-drop', ts: '2026-11-06T00:00:01.000Z', path: '/drop', reqBodyFile: `${d}/cx-drop-req.bin` },
+      { id: 'cx-keep', ts: tKeep, path: '/keep', reqBodyFile: `${d}/cx-keep-req.bin` },
+      { id: 'cx-drop', ts: tDrop, path: '/drop', reqBodyFile: `${d}/cx-drop-req.bin` },
     ]);
 
     const res = await app.inject({
       method: 'POST',
       url: '/api/admin/traffic-live-clear',
-      payload: { plugins: { [DECODER]: [{ key: 'cx-drop', ts: tsOf('2026-11-06T00:00:01.000Z') }] } },
+      payload: { plugins: { [DECODER]: [{ key: 'cx-drop', ts: tsOf(tDrop) }] } },
     });
     expect(res.statusCode).toBe(200);
     expect((res.json() as { hidden: { plugins: Record<string, number> } }).hidden.plugins[DECODER]).toBe(1);
@@ -195,11 +201,12 @@ describe('live-scope clear (traffic-live-clear)', () => {
   });
 
   it('falls back to `ts` for rows written before ids existed', async () => {
-    writeFeed([{ ts: '2026-11-06T00:00:02.000Z', path: '/legacy-row' }]);
+    const t = recent(2000);
+    writeFeed([{ ts: t, path: '/legacy-row' }]);
     const res = await app.inject({
       method: 'POST',
       url: '/api/admin/traffic-live-clear',
-      payload: { plugins: { [DECODER]: [{ key: '2026-11-06T00:00:02.000Z', ts: tsOf('2026-11-06T00:00:02.000Z') }] } },
+      payload: { plugins: { [DECODER]: [{ key: t, ts: tsOf(t) }] } },
     });
     expect((res.json() as { hidden: { plugins: Record<string, number> } }).hidden.plugins[DECODER]).toBe(1);
     expect(await liveRows()).toHaveLength(0);

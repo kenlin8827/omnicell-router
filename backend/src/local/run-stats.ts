@@ -10,7 +10,7 @@
  *
  * The seam is the `local` provider decorator (`local-provider.ts`), which
  * already resolves WHICH run answers. `createCompletion` and `createStream`
- * both feed this module, so the streamed and buffered legs are ONE accounting
+ * both feed this module, so the streamed and buffered paths are ONE accounting
  * plane — the same discipline the cache-integrity gate demands.
  *
  * Counters are PROCESS-LOCAL and live beside `runs.json`, never inside it: the
@@ -43,12 +43,12 @@ export interface LocalRunStats {
   outputTokens: number;
   cachedInputTokens: number;
   /** Request start → first GENERATED delta of any kind (reasoning, refusal,
-   *  tool arguments or answer text). Absent until one leg reports it. */
+   *  tool arguments or answer text). Absent until one path reports it. */
   ttftMs: RateSample | null;
   /** Output tokens ÷ decode window (first delta → end). Absent until a streamed
-   *  leg relayed enough deltas to bound a window (see `markGeneratedDelta`). */
+   *  path relayed enough deltas to bound a window (see `markGeneratedDelta`). */
   decodeTps: RateSample | null;
-  /** True when every observation came from a buffered (non-streamed) leg, so
+  /** True when every observation came from a buffered (non-streamed) path, so
    *  the TTFT figure is "the whole response" rather than a first-token wait. */
   bufferedOnly: boolean;
   /** Wall-clock of the last completed request (0 = none yet). */
@@ -178,7 +178,7 @@ export function skipRequest(runId: string, mark: PendingMark): void {
 /**
  * Record a completed request. `usage` is the canonical usage the provider
  * returned (or the terminal event of a streamed call) — the single source of
- * token facts, so a leg that forgets to expose usage is visibly a zero here
+ * token facts, so a path that forgets to expose usage is visibly a zero here
  * rather than a plausible-looking estimate.
  */
 export function completeRequest(
@@ -199,7 +199,7 @@ export function completeRequest(
   row.outputTokens += Math.max(0, usage.outputTokens ?? 0);
   row.cachedInputTokens += Math.max(0, usage.cachedInputTokens ?? 0);
 
-  // A buffered leg has no first-chunk instant, so its "TTFT" is the whole
+  // A buffered path has no first-chunk instant, so its "TTFT" is the whole
   // response. That is a different measurement; keep it in the average but tell
   // the page, so the figure is never read as a first-token wait.
   if (!options.streamed) {
@@ -208,7 +208,7 @@ export function completeRequest(
   } else if (mark.firstDeltaAt !== null) {
     row.ttftMs = fold(row.ttftMs, mark.firstDeltaAt - mark.startedAt);
   }
-  // A streamed leg that relayed NO generated delta has no first token at all
+  // A streamed path that relayed NO generated delta has no first token at all
   // (an answer the upstream truncated during prefill, an empty completion). Its
   // total duration is not a time-to-first-token, so nothing is folded — folding
   // it made an 18-second empty stream look like an 18-second TTFT.
@@ -229,7 +229,7 @@ export function completeRequest(
 /** Record a request that threw. The gauge is still released — a leaked slot
  *  would make the in-flight number climb forever and the page lie. */
 export function failRequest(runId: string, mark: PendingMark, error?: unknown): void {
-  // One mark is one request. A streamed leg settles inside its wrapper AND may
+  // One mark is one request. A streamed path settles inside its wrapper AND may
   // rethrow into a second settle at the caller; `release` is idempotent, but
   // `errors` is not, so a released mark must not count a second failure —
   // otherwise every streaming failure inflates the monitor's error total.

@@ -17,7 +17,7 @@ import { Activity, CheckCircle2, XCircle, Copy, ArrowDown, ArrowUp, ArrowUpDown,
 import { InfoTip } from '../../components/InfoTip';
 import { BrandIcon } from '../../components/BrandIcons';
 import { ProviderLogo } from '../../components/ProviderLogo';
-import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoGeoLeg, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../../lib/api';
+import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoGeoRoute, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../../lib/api';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS, MIHOMO_LOG_RING_CAPACITY } from '../../lib/defaults';
 import { fmtDur, formatTimestamp } from '../../lib/format';
 import { delayColor, delayRank, pruneReadings, UNTESTED_DELAY, type DelayReading } from '../../lib/delay';
@@ -35,13 +35,13 @@ import { Dialog } from '../../components/Dialog';
 type ProxyMode = 'manual' | 'mihomo';
 type Tab = 'general' | 'subscriptions' | 'nodes' | 'rules' | 'test' | 'logs';
 
-/** Which leg an endpoint probe runs on: through the Clash node, or the
+/** Which route an endpoint probe takes: through the Clash node, or the
  *  machine's own egress (the OS system proxy when set, direct otherwise). */
-type ProbeLeg = 'tunnel' | 'machine';
+type ProbeRoute = 'tunnel' | 'machine';
 
-/** One connectivity-check outcome, keyed by `<leg>|<url>` in `urlProbes` so
- *  switching legs never erases the other leg's answer. `via`/`proxy` say how
- *  the machine leg left this box: directly, or through the OS system proxy. */
+/** One connectivity-check outcome, keyed by `<route>|<url>` in `urlProbes` so
+ *  switching routes never erases the other route's answer. `via`/`proxy` say how
+ *  the machine route left this box: directly, or through the OS system proxy. */
 type UrlProbe = { state: 'testing' | 'ok' | 'fail'; ms?: number; node?: string; via?: 'direct' | 'system-proxy'; proxy?: string; error?: string };
 
 /** The Mihomo scope's sections, rendered as a vertical menu (a section switch
@@ -209,12 +209,12 @@ const ENDPOINT_LOGO_PX = 48;
 /** The answer to a reachability probe, spelled once. Every place that asks the
  *  question — a preset card or the custom endpoint row — must render the same
  *  outcome line, or the operator reads two different vocabularies for one
- *  measurement. `leg` picks the wording: `ms` is a round trip through the
+ *  measurement. `route` picks the wording: `ms` is a round trip through the
  *  tunnel, or the machine's own egress. */
-const ProbeStatus: React.FC<{ probe?: UrlProbe; leg: ProbeLeg }> = ({ probe, leg }) => {
+const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({ probe, route }) => {
   const { t } = useI18n();
-  const okKey = leg === 'machine' ? 'proxy.connMachineOk' : 'proxy.connOk';
-  const failKey = leg === 'machine' ? 'proxy.connMachineFail' : 'proxy.connFail';
+  const okKey = route === 'machine' ? 'proxy.connMachineOk' : 'proxy.connOk';
+  const failKey = route === 'machine' ? 'proxy.connMachineFail' : 'proxy.connFail';
   return (
     <div style={{ minHeight: 18, fontSize: 'var(--text-xs)', display: 'flex', alignItems: 'center', gap: 6 }} title={probe?.error}>
       {probe?.state === 'testing' && <><Loader2 size={12} style={SPIN} /><span style={{ color: 'var(--text-dim)' }}>{t('proxy.testUrlRunning')}</span></>}
@@ -224,7 +224,7 @@ const ProbeStatus: React.FC<{ probe?: UrlProbe; leg: ProbeLeg }> = ({ probe, leg
           <span style={{ color: delayColor({ state: 'measured', ms: probe.ms, at: 0 }), fontVariantNumeric: 'tabular-nums' }}>
             {t(okKey, { ms: probe.ms ?? 0 })}
           </span>
-          {leg === 'machine' && probe.proxy && (
+          {route === 'machine' && probe.proxy && (
             <span style={{ color: 'var(--text-dim)' }}>{t('proxy.connMachineViaProxy', { proxy: probe.proxy })}</span>
           )}
         </>
@@ -233,7 +233,7 @@ const ProbeStatus: React.FC<{ probe?: UrlProbe; leg: ProbeLeg }> = ({ probe, leg
         <>
           <XCircle size={13} style={{ color: 'var(--accent-rose)' }} />
           <span style={{ color: 'var(--accent-rose)' }}>{t(failKey, { error: probe.error ?? 'error' })}</span>
-          {leg === 'machine' && probe.proxy && (
+          {route === 'machine' && probe.proxy && (
             <span style={{ color: 'var(--text-dim)' }}>{t('proxy.connMachineViaProxy', { proxy: probe.proxy })}</span>
           )}
         </>
@@ -596,13 +596,13 @@ export const ClashPage: React.FC = () => {
   /** Last unsaved-node probe result; cleared on every field edit so a stale
    *  "reachable" never describes a different server. */
   const [nodeTest, setNodeTest] = useState<{ state: 'idle' | 'running' | 'ok' | 'fail'; ms?: number; error?: string }>({ state: 'idle' });
-  /** Connectivity-check results keyed by `<leg>|<url>`: each leg keeps its own
+  /** Connectivity-check results keyed by `<route>|<url>`: each route keeps its own
    *  answer, so switching between the tunnel and direct baselines never
    *  overwrites the other side of the comparison. */
   const [urlProbes, setUrlProbes] = useState<Record<string, UrlProbe>>({});
-  /** Which leg the probes run on. Default `tunnel` keeps the historical
+  /** Which route the probes take. Default `tunnel` keeps the historical
    *  behavior; `direct` is the comparison baseline (no core required). */
-  const [probeLeg, setProbeLeg] = useState<ProbeLeg>('tunnel');
+  const [probeRoute, setProbeRoute] = useState<ProbeRoute>('tunnel');
   const [urlBatch, setUrlBatch] = useState<{ running: boolean; done: number; total: number }>({ running: false, done: 0, total: 0 });
   /** Ad-hoc endpoint typed on the connectivity section. It is a probe target,
    *  not a second copy of the config field: only "use as test URL" writes. */
@@ -701,7 +701,7 @@ export const ClashPage: React.FC = () => {
    *  tab: the header pill renders the ownership on every tab, and a stale
    *  pointer (core gone, OS still aimed at it) is a machine-wide outage that
    *  must read live wherever the operator is — the test tab renders its
-   *  "machine leg shares the node path" note from this same state. */
+   *  "machine route shares the node path" note from this same state. */
   const [sys, setSys] = useState<SystemProxyStatus | null>(null);
   const refreshSys = useCallback(async () => {
     try {
@@ -737,13 +737,13 @@ export const ClashPage: React.FC = () => {
    *  live in the module-scope transfer registry (`lib/transferStore`): leaving
    *  the page neither cancels them nor loses their progress readout, because a
    *  route change is not "the app is closing". The gateway still gets told
-   *  first-class on a real cancel (each leg carries its `cancelMihomoTransfer`
+   *  first-class on a real cancel (each transfer carries its `cancelMihomoTransfer`
    *  key), the partial file stays on disk, and the next click resumes where it
    *  stopped (ADR-0022). */
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
-  /** Active run view of one mihomo leg, or undefined when idle/finished. */
-  const mihomoRun = (leg: string) => {
-    const entry = transfers[leg];
+  /** Active run view of one mihomo transfer, or undefined when idle/finished. */
+  const mihomoRun = (transferId: string) => {
+    const entry = transfers[transferId];
     return entry?.phase === 'active' ? entry.run : undefined;
   };
   const coreRun = mihomoRun('mihomo:core');
@@ -995,8 +995,8 @@ export const ClashPage: React.FC = () => {
    *  an explicit operator action: the core itself never downloads them, and a
    *  missing pair makes both the rule save and the core start refuse. */
   const [geo, setGeo] = useState<MihomoGeoReport | null>(null);
-  const [geoLeg, setGeoLeg] = useState<MihomoGeoLeg>('machine');
-  const geoSyncRun = mihomoRun(`mihomo:geo:${geoLeg}`);
+  const [geoRoute, setGeoRoute] = useState<MihomoGeoRoute>('machine');
+  const geoSyncRun = mihomoRun(`mihomo:geo:${geoRoute}`);
   const geoBusy = geoSyncRun !== undefined;
   /** The rules section has TWO views that never render together: the editable
    *  draft and the read-only table of what the core actually loaded. Mixing them
@@ -1141,17 +1141,17 @@ export const ClashPage: React.FC = () => {
   };
 
   /**
-   * Refresh the geo databases on the selected leg (ADR-0022). `refresh` makes
+   * Refresh the geo databases over the selected route (ADR-0022). `refresh` makes
    * "sync" mean what the button says — existing (possibly stale) copies are
    * replaced — while a failed download keeps the old files: new bytes land in
    * a temp file first.
    */
   const syncGeo = () => {
-    const leg = `mihomo:geo:${geoLeg}`;
-    void startTransfer<Awaited<ReturnType<typeof api.downloadMihomoGeo>>>(leg, {
+    const transferId = `mihomo:geo:${geoRoute}`;
+    void startTransfer<Awaited<ReturnType<typeof api.downloadMihomoGeo>>>(transferId, {
       initial: { stage: 'download', asset: 'geoip', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
-      cancelRemote: () => api.cancelMihomoTransfer(`geo:${geoLeg}`),
-      request: (signal, onEvent) => api.downloadMihomoGeo(geoLeg, {
+      cancelRemote: () => api.cancelMihomoTransfer(`geo:${geoRoute}`),
+      request: (signal, onEvent) => api.downloadMihomoGeo(geoRoute, {
         refresh: true,
         onProgress: (file, downloaded, total) => onEvent({ stage: 'download', asset: file, downloaded, total }),
         signal,
@@ -1642,17 +1642,17 @@ export const ClashPage: React.FC = () => {
     }
   };
 
-  /** Probe one endpoint on the CURRENT leg. Results stay keyed by `<leg>|<url>`
+  /** Probe one endpoint on the CURRENT route. Results stay keyed by `<route>|<url>`
    *  so a batch over several candidates does not overwrite the previous answer
-   *  and switching legs keeps both sides of the comparison;
+   *  and switching routes keeps both sides of the comparison;
    *  failures stay on the row (no toast per URL) — a batch would otherwise
    *  stack one popup per dead endpoint. */
   const probeUrl = async (url: string) => {
-    const leg = probeLeg;
-    const key = `${leg}|${url}`;
+    const route = probeRoute;
+    const key = `${route}|${url}`;
     setUrlProbes(prev => ({ ...prev, [key]: { state: 'testing' } }));
     try {
-      const result = await api.testMihomoUrl(url, leg === 'tunnel' ? group || undefined : undefined, leg);
+      const result = await api.testMihomoUrl(url, route === 'tunnel' ? group || undefined : undefined, route);
       setUrlProbes(prev => ({
         ...prev,
         [key]: result.reachable
@@ -1674,19 +1674,19 @@ export const ClashPage: React.FC = () => {
     }
   };
 
-  /** Current-leg answer for one URL (the other leg's answer stays in state). */
-  const probeOf = (url: string): UrlProbe | undefined => urlProbes[`${probeLeg}|${url}`];
+  /** Current-route answer for one URL (the other route's answer stays in state). */
+  const probeOf = (url: string): UrlProbe | undefined => urlProbes[`${probeRoute}|${url}`];
 
   /** "Is this test URL usable here?" is a question about several candidate
    *  endpoints, not one: the presets are real service hosts, and one may be
-   *  blocked by the node while another answers. Probes run on the current leg
+   *  blocked by the node while another answers. Probes take the current route
    *  and never write the config — choosing a winner stays an
    *  explicit field edit (the card sets it), so a probe cannot silently change
    *  what the core health-checks. */
   const probeEveryUrl = async () => {
-    // Only the tunnel leg needs the core; the machine leg answers with a
+    // Only the tunnel route needs the core; the machine route answers with a
     // stopped core — that is exactly when the comparison matters.
-    if (probeLeg === 'tunnel' && !requireCore()) return;
+    if (probeRoute === 'tunnel' && !requireCore()) return;
     const targets = Array.from(new Set([...TEST_URL_PRESETS.map(preset => preset.url), activeTestUrl]));
     setUrlBatch({ running: true, done: 0, total: targets.length });
     let done = 0;
@@ -1921,7 +1921,7 @@ export const ClashPage: React.FC = () => {
   }, [mihomo.subscriptions, subs]);
 
   /** Choices for a subscription's own download path. The vocabulary mirrors the
-   *  Geo sync card's legs — this machine's direct route, or through a node —
+   *  Geo sync card's routes — this machine's direct route, or through a node —
    *  plus the generated group, because an empty value (follow the rules) is a
    *  real state and the default. Live provider nodes only exist once the core
    *  fetched them, so manual nodes are listed from the config first. */
@@ -2307,7 +2307,7 @@ export const ClashPage: React.FC = () => {
                     work dir. The core never updates them on its own — a failed
                     self-download kills it — and both the rule save and the core
                     start refuse a geo-rule config without them. Syncing is the
-                    operator's explicit action on one of two legs, mirroring the
+                    operator's explicit action on one of two routes, mirroring the
                     endpoint probe: the machine's own network (OS system proxy,
                     bypass list honoured) or the Clash node. */}
                 <div id="mihomo-geo-card" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -2319,17 +2319,17 @@ export const ClashPage: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <SegGroup
                         size="sm"
-                        value={geoLeg}
-                        onChange={v => setGeoLeg(v as MihomoGeoLeg)}
+                        value={geoRoute}
+                        onChange={v => setGeoRoute(v as MihomoGeoRoute)}
                         options={[
-                          { value: 'machine', label: t('proxy.geoSyncLegMachine') },
-                          { value: 'node', label: t('proxy.geoSyncLegNode'), title: coreReady ? undefined : t('proxy.geoSyncNodeNeedsCore') },
+                          { value: 'machine', label: t('proxy.geoSyncRouteMachine') },
+                          { value: 'node', label: t('proxy.geoSyncRouteNode'), title: coreReady ? undefined : t('proxy.geoSyncNodeNeedsCore') },
                         ]}
                       />
                       <button
                         className="btn btn-sm"
-                        disabled={geoBusy || (geoLeg === 'node' && !coreReady)}
-                        title={geoLeg === 'node' && !coreReady ? t('proxy.geoSyncNodeNeedsCore') : undefined}
+                        disabled={geoBusy || (geoRoute === 'node' && !coreReady)}
+                        title={geoRoute === 'node' && !coreReady ? t('proxy.geoSyncNodeNeedsCore') : undefined}
                         onClick={() => void syncGeo()}
                       >
                         {geoBusy ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
@@ -2348,9 +2348,9 @@ export const ClashPage: React.FC = () => {
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                     <div>{t('proxy.geoSyncHint')}</div>
                     <div style={{ marginTop: 2 }}>
-                      {geoLeg === 'node' && !coreReady
+                      {geoRoute === 'node' && !coreReady
                         ? <span style={{ color: 'var(--accent-amber)' }}>{t('proxy.geoSyncNodeNeedsCore')}</span>
-                        : t('proxy.geoSyncLegHint')}
+                        : t('proxy.geoSyncRouteHint')}
                     </div>
                   </div>
                   {geoBusy && geoSyncRun && (
@@ -2419,18 +2419,18 @@ export const ClashPage: React.FC = () => {
                       <div className="card-header" style={{ marginBottom: 0 }}>
                         <div className="card-title"><span>{t('proxy.tabTest')}</span></div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          {/* The leg switch is the diagnostic axis: `tunnel`
+                          {/* The route switch is the diagnostic axis: `tunnel`
                               proves node + URL together, `machine` shows what
                               this machine's own egress (OS system proxy when
                               set) makes of the same URL. Answers are kept per
-                              leg, so switching back is free. */}
+                              route, so switching back is free. */}
                           <SegGroup
                             size="sm"
-                            value={probeLeg}
-                            onChange={v => setProbeLeg(v as ProbeLeg)}
+                            value={probeRoute}
+                            onChange={v => setProbeRoute(v as ProbeRoute)}
                             options={[
-                              { value: 'tunnel', label: t('proxy.testLegTunnel') },
-                              { value: 'machine', label: t('proxy.testLegMachine') },
+                              { value: 'tunnel', label: t('proxy.testRouteTunnel') },
+                              { value: 'machine', label: t('proxy.testRouteMachine') },
                             ]}
                           />
                           {/* ONE axis per header: this tab answers "can this
@@ -2438,7 +2438,7 @@ export const ClashPage: React.FC = () => {
                               over the endpoints. Node delay is the nodes tab's own
                               button — a second verb on this row read as a peer
                               action while it was really a page jump. */}
-                          <button className="btn btn-sm" disabled={(probeLeg === 'tunnel' && !coreReady) || urlBatch.running} onClick={() => void probeEveryUrl()}>
+                          <button className="btn btn-sm" disabled={(probeRoute === 'tunnel' && !coreReady) || urlBatch.running} onClick={() => void probeEveryUrl()}>
                             {urlBatch.running ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
                             <span>
                               {urlBatch.running
@@ -2449,7 +2449,7 @@ export const ClashPage: React.FC = () => {
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                        {probeLeg === 'tunnel' && (
+                        {probeRoute === 'tunnel' && (
                           <span>
                             {t('proxy.testCurrentNode')}{' '}
                             <strong style={{ color: 'var(--text)' }}>{currentNode?.name ?? '—'}</strong>
@@ -2465,14 +2465,14 @@ export const ClashPage: React.FC = () => {
                           <span>{t('proxy.testChangeUrl')}</span>
                         </button>
                       </div>
-                      {probeLeg === 'tunnel' && !coreReady && (
+                      {probeRoute === 'tunnel' && !coreReady && (
                         <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('proxy.notRunning')}</div>
                       )}
-                      {probeLeg === 'machine' && (
-                        <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('proxy.testLegMachineHint')}</div>
+                      {probeRoute === 'machine' && (
+                        <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('proxy.testRouteMachineHint')}</div>
                       )}
-                      {probeLeg === 'machine' && sysOwnedByClash && (
-                        <div style={{ color: 'var(--accent-amber)', fontSize: 'var(--text-sm)' }}>{t('proxy.testLegMachineOnClash')}</div>
+                      {probeRoute === 'machine' && sysOwnedByClash && (
+                        <div style={{ color: 'var(--accent-amber)', fontSize: 'var(--text-sm)' }}>{t('proxy.testRouteMachineOnClash')}</div>
                       )}
                     </div>
                     {/* One card per site: brand mark, host, its own last outcome,
@@ -2495,11 +2495,11 @@ export const ClashPage: React.FC = () => {
                               </div>
                               {inUse && <span className="badge badge-success">{t('proxy.testInUse')}</span>}
                             </div>
-                            <ProbeStatus probe={probe} leg={probeLeg} />
+                            <ProbeStatus probe={probe} route={probeRoute} />
                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                               <button
                                 className="btn btn-sm"
-                                disabled={(probeLeg === 'tunnel' && !coreReady) || probe?.state === 'testing'}
+                                disabled={(probeRoute === 'tunnel' && !coreReady) || probe?.state === 'testing'}
                                 onClick={() => void probeUrl(preset.url)}
                               >
                                 {probe?.state === 'testing' ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
@@ -2532,7 +2532,7 @@ export const ClashPage: React.FC = () => {
                       />
                       <button
                         className="btn btn-sm"
-                        disabled={(probeLeg === 'tunnel' && !coreReady) || !customTestUrl.trim() || probeOf(customTestUrl.trim())?.state === 'testing'}
+                        disabled={(probeRoute === 'tunnel' && !coreReady) || !customTestUrl.trim() || probeOf(customTestUrl.trim())?.state === 'testing'}
                         onClick={() => void probeUrl(customTestUrl.trim())}
                       >
                         {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
@@ -2549,7 +2549,7 @@ export const ClashPage: React.FC = () => {
                     {/* A typed address is not one of the cards, so without this
                         line its probe has nowhere to land — a button that answers
                         nothing reads as a dead control. */}
-                    {customTestUrl.trim() !== '' && <ProbeStatus probe={probeOf(customTestUrl.trim())} leg={probeLeg} />}
+                    {customTestUrl.trim() !== '' && <ProbeStatus probe={probeOf(customTestUrl.trim())} route={probeRoute} />}
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.testCustomHint')}</div>
                   </div>
                 </div>

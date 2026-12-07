@@ -56,7 +56,7 @@ restarting the gateway is the fresh-start contract.
 Engine install state is keyed by `engineInstallKey(engineId, target)` and the
 install dir is `engines/<id>/<version>-<target>`, so the CPU and Vulkan builds
 of llama.cpp coexist and are uninstalled independently (DELETE carries a
-mandatory `?target=`). A transfer leg is `engine:<id>:<target|auto>` — `auto`
+mandatory `?target=`). A transfer side is `engine:<id>:<target|auto>` — `auto`
 only while the resolver has not picked a concrete target yet. A legacy
 single-target record normalizes on READ (its target is inferred from the
 layout); no write path emits the old shape again.
@@ -64,12 +64,12 @@ layout); no write path emits the old shape again.
 The run page's engine picker lists one row per installed `(engine, target)`
 pair — runtime engine selection is the pair, never the bare engine id.
 
-Concurrency is scoped by LEG and by DESTINATION, never by page. `liveTransfers`
-(the gateway's cancel registry) is keyed by leg and `withAssetLock` by the final
+Concurrency is scoped by TRANSFER KEY and by DESTINATION, never by page. `liveTransfers`
+(the gateway's cancel registry) is keyed by side and `withAssetLock` by the final
 file or install directory, so two engine builds, two model files of one repo,
 and a front-end beside a shape engine all transfer side by side — each with its
 own progress, cancel and `.part`. The console may therefore grey only the
-control that OWNS a live leg (the card whose `engine:<id>:*` / `asset:<id>:*`
+control that OWNS a live side (the card whose `engine:<id>:*` / `asset:<id>:*`
 row is active); a global "one transfer at a time" switch on the engines page was
 drift, not a contract, and it made the operator wait through serialised
 gigabytes for no reason the gateway had.
@@ -358,30 +358,30 @@ plugin market uses — `proxy.url` in manual mode, the Clash mixed port in mihom
 `proxy` with no usable endpoint REFUSES with a named fix instead of falling back to
 direct: a silent direct dial is exactly the leak the switch exists to prevent.
 
-The leg and the mirror are orthogonal and compose: `hfEndpoint` picks WHICH host is
+The side and the mirror are orthogonal and compose: `hfEndpoint` picks WHICH host is
 asked, `egress` picks HOW the connection leaves the machine. The switch therefore does
 not replace the mirror presets. The console paints ONE stored setting on THREE
 surfaces — the model market header, the engines page header, and the local-settings
-form row (`useLocalModelEgress` on the front end) — because a leg-dependent failure is
+form row (`useLocalModelEgress` on the front end) — because a side-dependent failure is
 first SEEN where the download is clicked: a release probe that died over a dead
 direct dial must not send the operator hunting for a switch on another page.
 
-Every download-plane leg goes through the transport, because "the list used the proxy
+Every download-plane path goes through the transport, because "the list used the proxy
 while the download dialed direct" is the same leak with a nicer UI: Hub metadata reads,
 model-file downloads, engine release lookups and asset downloads, the mirror latency
 probe, and the DFlash2 drafter fetch (a CHILD process, so it receives the endpoint as
 `https_proxy`/`HTTP_PROXY` in its environment instead of through the transport).
 
-The HuggingFace read-through window keys by `(leg, url)` and the settings PUT drops it
-on a leg change, so the NEXT read over the new leg cannot be answered from the old
-leg's cached bytes. The release-availability cache (`availabilityCache` in
-`routes/local-models.ts`) is the same story: its rows were probed over one leg, so a
+The HuggingFace read-through window keys by `(side, url)` and the settings PUT drops it
+on a side change, so the NEXT read over the new path cannot be answered from the old
+side's cached bytes. The release-availability cache (`availabilityCache` in
+`routes/local-models.ts`) is the same story: its rows were probed over one side, so a
 flip drops it too and the next console read re-probes over the new one. Flipping the
 switch itself re-reads nothing: rows already on screen
 describe which files a repo has, not which route carried them, so an automatic re-read
 would blank the cards and lose the browsing position for data that did not change — and
-would turn a switch into a burst of failures when the newly picked leg cannot dial. The
-console's refresh control is what re-issues the active tab's read over the new leg
+would turn a switch into a burst of failures when the newly picked side cannot dial. The
+console's refresh control is what re-issues the active tab's read over the new path
 (the engines page re-runs its availability probe on a flip, so a chip that read
 "unavailable" over a dead direct dial flips to the truth over the proxy).
 
@@ -395,11 +395,11 @@ convention rather than inventing one, and two behaviours there are deliberate:
 - `direct` means "do not use the gateway's outbound proxy", not "guarantee this
   machine's own address". It renders `{}` and changes nothing, so a system-wide proxy
   the operator already has keeps carrying the traffic — the same as any other console
-  read. `proxy` is the only leg that overrides the system; that override is the entire
+  read. `proxy` is the only side that overrides the system; that override is the entire
   point of the switch, so `direct` is the honest default rather than a bypass promise.
 
 Pinned by `backend/tests/local/egress.test.ts` (direct-by-absence, refusal without an
-endpoint, the endpoint wire-up, and the leg-scoped cache key).
+endpoint, the endpoint wire-up, and the side-scoped cache key).
 
 ## Amendment — 2026-12-04: Hub metadata reads have a deadline
 
@@ -411,7 +411,7 @@ error to render, indistinguishable from a freeze.
 
 ONE deadline now bounds each Hub metadata request (`HF_READ_TIMEOUT_MS` = 15 s in
 `local/hf.ts`), combined with — never replacing — a caller-supplied abort so a cancelled
-download leg still cancels immediately. A deadline breach rejects with a message naming
+download step still cancels immediately. A deadline breach rejects with a message naming
 the endpoint and the proxy setting; the existing per-read error paths surface it (an
 error row on a curated card, a `message` on the search answer), which is the point:
 the read must LAND or FAIL, never hang. The deadline is per HTTP request, not per page or
@@ -461,7 +461,7 @@ to the budget. The built-in presets are not stored: they are the product's own l
 only the operator's additions round-trip.
 
 Custom rows get the same affordances as the built-ins — the latency probe endpoint
-already accepts any URL and rides the market's `egress` leg, so a saved row is probed
+already accepts any URL and rides the market's `egress` side, so a saved row is probed
 over the route its download would take.
 
 Pinned by `backend/tests/local/settings-route.test.ts` (add/remove round-trip, invalid

@@ -66,7 +66,7 @@ v0 = 所有 ADR-0016 之前的文件（扁平、无 `schemaVersion`）。该步�
 
 ## 修订——入站代理段改名为 `ingressProxy`（2026-12）
 
-原来磁盘上的 `client.forwardProxy`（运行时键 `forwardProxy`）现在叫 `client.ingressProxy`（运行时 `ingressProxy`）。值没有任何变化；新名字说明这条监听朝哪个方向，并与出站腿的词汇（`egressProxyFor`，ADR-0022）配对，而两者都不越界（平面划分见 ADR-0027）。
+原来磁盘上的 `client.forwardProxy`（运行时键 `forwardProxy`）现在叫 `client.ingressProxy`（运行时 `ingressProxy`）。值没有任何变化；新名字说明这条监听朝哪个方向，并与出站 egress 的词汇（`egressProxyFor`，ADR-0022）配对，而两者都不越界（平面划分见 ADR-0027）。
 
 迁移链如何吸收它，以及为什么没有插入新步骤：
 

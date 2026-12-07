@@ -14,7 +14,7 @@
  * rows in the settings page's preset picker. It is never a fallback — the
  * effective mirror stays `hfEndpoint` above, picked explicitly by the operator.
  *
- * `egress` is the market's LEG choice (console-only, no env spelling): `direct`
+ * `egress` is the market's outbound choice (console-only, no env spelling): `direct`
  * dials the runtime's own fetch, `proxy` dials the operator's outbound endpoint.
  * It is a separate axis from `hfEndpoint`: the mirror decides WHICH HOST is
  * asked, the egress decides HOW the connection leaves this machine, and the two
@@ -39,7 +39,7 @@ export interface LocalModelSettings {
   hfToken?: string;
   /** GGUF storage directory override. Absent = `<ocrHome>/models`. */
   modelsDir?: string;
-  /** The leg the market's reads and downloads take (ADR-0022 / ADR-0044).
+  /** The egress the market's reads and downloads take (ADR-0022 / ADR-0044).
    *  Absent = `direct`. */
   egress?: LocalEgress;
   /** Engine-level setup values, per engine id (ADR-0045 §10) — optional pins
@@ -49,8 +49,8 @@ export interface LocalModelSettings {
   engineSetup?: Record<string, Record<string, string>>;
 }
 
-/** The market's leg: `direct` uses the runtime's own fetch, `proxy` the
- *  operator's outbound endpoint — never a third "guess" leg. */
+/** The market's egress: `direct` uses the runtime's own fetch, `proxy` the
+ *  operator's outbound endpoint — never a third "guess" egress. */
 export type LocalEgress = 'direct' | 'proxy';
 
 /** One operator-added mirror: the base URL plus the short label the settings
@@ -197,7 +197,7 @@ export function resolveModelsDir(): { dir: string; source: 'setting' | 'default'
   return { dir: defaultModelsDir(), source: 'default' };
 }
 
-/** Effective market leg. No environment spelling on purpose: the console switch
+/** Effective market egress. No environment spelling on purpose: the console switch
  *  IS the operator's decision, and a launch-time export silently overriding a
  *  saved `direct` would be the same leak the switch exists to prevent. */
 export function resolveLocalEgress(): { egress: LocalEgress; source: 'setting' | 'default' } {

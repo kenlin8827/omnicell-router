@@ -5,7 +5,7 @@ Status: Accepted (revised six times — see the Revision sections)
 Governs: `backend/src/ingress-proxy/rules.ts` (the resolver),
 `backend/src/ingress-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`),
-`backend/src/ingress-proxy/server.ts` and `h2-forward.ts` (every transit leg),
+`backend/src/ingress-proxy/server.ts` and `h2-forward.ts` (every transit connection),
 `backend/src/config/index.ts` (`resolveIngressProxyConfig`),
 `backend/src/routes/console.ts` (lint + dry-run + tighten endpoints),
 `backend/src/plugins/gateways.ts` (`listGatewayHosts` — the claim set, ADR-0017),
@@ -22,7 +22,7 @@ questions in overlapping vocabularies.
 2. `ingressProxy.bypassHosts[].viaProxy` — a per-entry flag, but reachable only
    for hosts that were ALSO excluded from interception. An intercepted (MITM'd)
    host could not be given its own egress at all: `transitProxyFor(host, port,
-   force)` received `force === undefined` on every MITM leg and followed the
+   force)` received `force === undefined` on every MITM transport and followed the
    global flag. (That helper is gone; today's equivalent is `resolveDialEgress`.)
 3. `proxy.includes` / `proxy.excludes` — provider/model-scoped lists that the
    ingress proxy reached into with `{ model: host }`, i.e. a hostname smuggled
@@ -96,7 +96,7 @@ Two consequences are accepted on purpose, both bounded by the cap being full:
 
 The admission slot was only the FIRST leak. A proxied exchange owns a chain of
 descriptors — outer CONNECT socket → MITM hop → terminator → inner request →
-origin leg — and every hop needs its own owner-side bound, because the death of
+origin call — and every hop needs its own owner-side bound, because the death of
 the hop above it is not always observable:
 
 - **A half-close that never completes is a dead pair.** Bun delivers `end` (not
@@ -105,17 +105,17 @@ the hop above it is not always observable:
   arms a reap when either side half-closes (`INGRESS_PROXY_STALE_TUNNEL_MS`) and
   also tears the pair down on the first chunk written into a socket the runtime
   already reports closed.
-- **An in-flight response leg gets a wall-clock ceiling**
-  (`INGRESS_PROXY_MAX_EXCHANGE_MS`, 60 min). On the MITM inner leg a killed
+- **An in-flight response exchange gets a wall-clock ceiling**
+  (`INGRESS_PROXY_MAX_EXCHANGE_MS`, 60 min). On the MITM inner transport a killed
   client delivers NOTHING — no `req` 'aborted', no `res` 'close', no socket
   event, no write error, and `res.socket` still reads `destroyed: false,
   readyState: 'open'` minutes later while the origin keeps producing — so no
   event hook and no state check can find it. It is a ceiling on one exchange,
   not an idle policy (ADR-0020 §2 keeps the idle question with the kernel probe).
-  `openOriginLegCount()` exposes the live count, which is what made the leak
+  `openOriginCallCount()` exposes the live count, which is what made the leak
   invisible to the operator in the first place.
 - **The console can ask.** `getIngressProxyStatus()` (behind `/api/admin/status`)
-  now carries `connections` / `originLegs` / `maxConnections`, read LIVE from the
+  now carries `connections` / `originCalls` / `maxConnections`, read LIVE from the
   running handle on every call (`setIngressProxyLiveCounters`) rather than
   snapshotted at boot — the operator compares them against `netstat` while a leak
   is suspected, which is exactly the comparison this revision's investigation had
@@ -135,7 +135,7 @@ there 12 s later and after the proxy handle was closed).
   proxy port, growing ~70/min. The slot now goes back when the exchange ends
   (`res` 'finish'/'close'), and an exchange the client abandons mid-flight —
   where none of `res` 'finish'/'close' or `req` 'close'/'aborted' is delivered —
-  is bounded by the same wall clock as its response leg
+  is bounded by the same wall clock as its response exchange
   (`INGRESS_PROXY_MAX_EXCHANGE_MS`). A CONNECT tunnel still holds its slot for
   the life of the connection, because there the connection IS the exchange.
 
@@ -162,7 +162,7 @@ proxy only by coincidence — an operator who set the catch-all to `direct` for
 unrelated reasons silently moved every installed gateway off the proxy.
 
 So the same inversion applies to the other axis: **once a package claims a host,
-the outbound leg under that host is the package's business.** The operator keeps
+the outbound path under that host is the package's business.** The operator keeps
 the last word over the code they installed, but that word is spoken ONCE per
 plugin — one switch covering every host it claims — not once per host.
 
@@ -182,20 +182,20 @@ The exit over a CONCRETELY claimed host comes from the claim's ladder, in order:
 
 Deliberately OUTSIDE the ladder:
 
-- **`reject` is an admission verdict, not a leg.** Permission to read a host is
+- **`reject` is an admission verdict, not an egress.** Permission to read a host is
   never permission to reach it, so no claim opinion un-blocks a reject row.
 - **loopback** stays `direct` + blind tunnel (cycle safety).
 - **`proxy.enabled` is the operator's last gate, and the ladder cannot open it.**
-  A ladder answer of `proxy` names a leg, not an exit: it resolves through the
+  A ladder answer of `proxy` names a side, not an exit: it resolves through the
   SAME outbound endpoint as a table row (`egressEndpointUrl()`), so a machine with
   no outbound proxy configured has nowhere to send it. That case is a REFUSAL,
   never a fallback (amended 2026-11-30):
 
   - `resolveDialEgress(host)` is the ONE place that compares "the route says proxy"
     against "an endpoint exists", and it answers `blocked` when they disagree.
-    Every dialing leg (h1 direct/proxied, h2 sessions, blind tunnels, the
+    Every dialing path (h1 direct/proxied, h2 sessions, blind tunnels, the
     client-gateway relay) refuses with `EGRESS_UNAVAILABLE_MESSAGE` — 502,
-    naming the fix. Before this, each leg asked the two questions separately and
+    naming the fix. Before this, each path asked the two questions separately and
     silently answered DIRECT, which sent a host the operator had declared
     must-be-proxied out over the machine's own address with no log, no ledger
     row and no console warning.
@@ -211,13 +211,13 @@ Deliberately OUTSIDE the ladder:
     time, because refusing to start would cost the whole gateway for one bad
     field.
 - **`ingress` never follows the ladder.** A specific row's `ingress` is still
-  read verbatim — the claim owns the LEG, never the operator's right to blind a
+  read verbatim — the claim owns the connection, never the operator's right to blind a
   host — and the console prints the per-host `tunnel` so a `passthrough` row
   that blinds a claiming gateway is visible instead of implied.
 
 What keeps the ladder from becoming a second configuration plane:
 
-- **It names a LEG, never an address.** `proxy` resolves through
+- **It names an EGRESS, never an address.** `proxy` resolves through
   `egressEndpointUrl()` exactly like any `proxy` row (§4) — the operator's
   `proxy.enabled` + `proxy.url` / mihomo endpoint. A package cannot point the
   machine's traffic anywhere it chose.
@@ -231,10 +231,10 @@ What keeps the ladder from becoming a second configuration plane:
 - **The table keeps the ingress axis and every unclaimed host.** Over a claimed
   host a row's `egress` is inert, so `lintRules` reports `claim-owns-egress` on
   every explicit-`egress` row whose value the claim overrides (`reject` rows and
-  the catch-all are exempt — there is no leg to shadow, and `*` still routes
+  the catch-all are exempt — there is no path to shadow, and `*` still routes
   every host nothing claims).
 - **The same switch reaches model-service packages (amended 2026-12).** A
-  package that owns no host still owns the leg its own wire dials, and a plugin
+  package that owns no host still owns the side its own wire dials, and a plugin
   that spawns a vendor daemon cannot be steered by `proxy.includes` at all — the
   child holds the socket. Core therefore injects the identical
   `egress: inherit | proxy | direct` row into every package with an ownable
@@ -252,10 +252,10 @@ Two consequences are load-bearing for the one-truth property of the resolver:
   plugin's code running for THIS request. The console's dry-run preview injects
   the same callback (`/api/admin/proxy/ingress/rules/resolve`), and
   `RuleDecision.egressClaim: 'operator' | 'code' | 'manifest'` records which
-  tier decided — including when the row happens to name the same leg, because
+  tier decided — including when the row happens to name the same side, because
   "the claim owns this exit" is the truth either way.
 - `isProxyRouted` keeps "an empty table means the historical `direct`" ONLY
-  where the table is what decided. A claim's leg is not a table row, so an empty
+  where the table is what decided. A claim's egress is not a table row, so an empty
   table must not swallow it — otherwise the relay goes direct while every
   preview of the same host reads `proxy`, the same preview/reality split from
   the other side.
@@ -267,7 +267,7 @@ no control that writes rule rows: a row meaning "the claim owns it" would be a
 second truth, and an uninstalled plugin would leave residue behind it.
 
 `docs/adr/0017-client-gateway-plugins.md` §1 owns the claim contract itself; the
-leg is the one transport fact that contract now carries. Everything else about
+side is the one transport fact that contract now carries. Everything else about
 transport remains core's (ADR-0017: `relayUpstream` is the only dial path).
 
 ## Revision 4 — interception is DECIDED (the claims posture)
@@ -322,7 +322,7 @@ Consequences of that order, stated plainly because each one is a decision:
   read, never permission to reach. Write a specific row above it for the
   exception.
 - **`egress` is untouched by the POSTURE.** The posture touches exactly one
-  axis; a `proxy` row is still `proxy`, and every transit leg keeps calling the
+  axis; a `proxy` row is still `proxy`, and every transit connection keeps calling the
   same resolver. (Revision 5 moves a CLAIMED host's exit from the row to the
   claim's ladder; the table still decides every host nothing claims.)
 - **`reason` gains `claim`.** The ledger and the console probe can now say "this
@@ -401,7 +401,7 @@ A `reject` row must carry `egress: direct`; `reject` + `egress: proxy` is the
 ONE invalid combination — linted (`invalid-rule`, position-preserving), never
 silently remapped. `ForwardProxyRule` carries both fields; the runtime
 `RuleDecision` is UNCHANGED (`{ action: 'direct'|'proxy'|'reject', tunnel,
-… }`, derived from `ingress`/`egress`), so every transit leg is untouched.
+… }`, derived from `ingress`/`egress`), so every transit connection is untouched.
 This revision was itself shipped WITH a translation of the two earlier
 spellings; **Revision 3 removes it** — see below. Wherever the prose in this ADR
 names a `-passthrough` word, read `ingress: passthrough` + the matching `egress`.
@@ -456,7 +456,7 @@ opt-out, and the plain forms stay the default posture — so an existing row
 without the suffix keeps its exact original meaning. `ForwardProxyRule` loses
 the `tunnel` field; the runtime `RuleDecision` keeps the derived
 `{ action: 'direct'|'proxy'|'reject', tunnel: boolean }` shape (exit +
-intercepted) so every transit leg is unchanged. (The `{ action, tunnel }`
+intercepted) so every transit connection is unchanged. (The `{ action, tunnel }`
 translation this revision shipped was itself removed by Revision 3 — a row in
 that spelling is now an invalid row, reported and never reinterpreted.)
 Wherever the prose below says `tunnel: true`, read the `-passthrough`
@@ -529,7 +529,7 @@ spelling: `egressRules` / `decryptRules` are dropped on load.
 ### 3. `reject` is an ADMISSION gate, checked before interception
 
 A rejected host is answered 403 **before** any tunnel is opened and before a
-certificate is minted, on all three legs: CONNECT (raw socket 403, no `200
+certificate is minted, on all three transports: CONNECT (raw socket 403, no `200
 Connection Established`), plain-HTTP absolute-URI, and the MITM inner server (the
 inner `Host` can differ from the CONNECT target). The decision lands in the
 access-log ledger (`connect (rejected by rule)` / `rejected by rule`), so a
@@ -572,13 +572,13 @@ and letting a provider-scoped list downgrade a host-scoped decision to direct is
 exactly the silent lie this table exists to remove.
 
 `proxy` while `proxy.enabled !== true` is a REFUSAL, not a fallback (amended
-2026-11-30): `resolveDialEgress` answers `blocked` and every dialing leg answers
+2026-11-30): `resolveDialEgress` answers `blocked` and every dialing path answers
 502 with `EGRESS_UNAVAILABLE_MESSAGE`. Because the table would otherwise display
 a lie, that combination is surfaced twice: a boot warning and a console banner.
 
 ### 5. Scope: traffic this gateway handles for a client
 
-Every transit leg consults the table: `forwardTo` (plain-proxy + intercepted h1),
+Every transit connection consults the table: `forwardTo` (plain-proxy + intercepted h1),
 `tunnel` (blind tunnels), the `Upgrade:` relay, `forwardH2` (intercepted h2
 upstream), and the client-gateway relay (`relayUpstream`, ADR-0017 §3 — the
 same admission gate and egress, because a gateway that dialed an origin itself
@@ -612,7 +612,7 @@ observation chain has to say so or the operator debugs the wrong thing
   config, so a retry cannot change it) and keeps `isRetriable: true` — an include
   is provider/model-scoped, so failover to a sibling is legitimate.
 - **The probe reports the REFUSAL, not a dead host.** `ProbeResult.egress` is the
-  leg that was dialed, and a refusal dialed nothing: `no-endpoint` resolves to
+  side that was dialed, and a refusal dialed nothing: `no-endpoint` resolves to
   `direct` in the verdict, so reading `egress` alone would claim a direct dial
   that never happened. `egressRefused: true` rides beside it and the hint code is
   `egressRefused` — a configuration sentence ("outbound proxy not configured")
@@ -669,11 +669,11 @@ An ordered table is only readable if you can ask it a question, so
   backend owns the rule;
 - `decision` — `{ action, tunnel, reason, ruleIndex, match }` for a probe host
   (`action` is the EXIT — direct / proxy / reject — and `tunnel` says whether it
-  is blind), produced by the SAME `resolveHost` the proxy legs call. Since
+  is blind), produced by the SAME `resolveHost` the proxy routes call. Since
   Revision 4 the response also carries `intercept` (the live posture or the
   UNSAVED one from the request body), `claimed` (the live claim set) and
   `claimSources` (the same set grouped per plugin — the console's "who decrypts
-  this host" answer, each entry carrying the legs its claims ask for (Revision 5)
+  this host" answer, each entry carrying the sides its claims ask for (Revision 5)
   plus the per-host `outcomes` the dialog prints, each with the `egressClaim`
   tier that decided), because those now decide `tunnel` for
   every host no specific row names — a preview that omitted them would answer a
@@ -733,7 +733,7 @@ bypass list even when its egress was "via proxy".
 
 - Two concepts replace four mechanisms: per host, "where do the bytes go" and "is
   this connection intercepted", answered by one row in one ordered list.
-- The MITM-leg egress hole is closed: an intercepted host can be direct, proxied,
+- The MITM-side egress hole is closed: an intercepted host can be direct, proxied,
   or rejected independently of every other host.
 - Refusal becomes expressible, and observable in the ledger.
 - `h2-forward` and the h1 forwarder can no longer disagree about egress (both

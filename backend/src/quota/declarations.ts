@@ -169,7 +169,7 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
     providerId: 'kimi-code-plan-cn',
     // GET https://api.kimi.com/coding/v1/usages — same origin as the catalog
     // inference base https://api.kimi.com/coding/v1. The usage endpoint takes
-    // the key in `x-api-key` (disclosed above; the chat leg sends the
+    // the key in `x-api-key` (disclosed above; the chat path sends the
     // combined form).
     //
     // Response carries TWO windows: the weekly quota in the top-level `usage`

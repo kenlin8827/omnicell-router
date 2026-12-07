@@ -165,7 +165,7 @@ re-annotate endpoint.
 The section that was `client.forwardProxy` on disk (runtime key `forwardProxy`)
 is now `client.ingressProxy` (runtime `ingressProxy`). Nothing about its values
 changed; the name now says which direction the listener faces and pairs with
-the outbound leg vocabulary (`egressProxyFor`, ADR-0022) without either name
+the outbound path vocabulary (`egressProxyFor`, ADR-0022) without either name
 claiming the other's plane (ADR-0027 owns the plane breakdown).
 
 How the chain absorbed it, and why no step was inserted:

@@ -71,8 +71,8 @@ describe('clash system-proxy bypass', () => {
 });
 
 /**
- * The machine leg of the endpoint check asks "would the OS send this host
- * through its proxy?" — mis-answer it either way and the leg measures the
+ * The machine route of the endpoint check asks "would the OS send this host
+ * through its proxy?" — mis-answer it either way and the route measures the
  * wrong path. Loopback is always direct; every syntax the three platforms
  * actually store must be understood.
  */

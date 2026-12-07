@@ -4,8 +4,8 @@
 状态：已接受
 治理对象：`backend/src/ingress-proxy/upstream-tls.ts`（解析器）、
 `backend/src/ingress-proxy/egress.ts`（`describeUpstreamFailure`）、
-`backend/src/ingress-proxy/server.ts`（源站各腿与 terminator 生命周期）、
-`backend/src/ingress-proxy/h2-forward.ts`（h2 腿 + 会话池）、
+`backend/src/ingress-proxy/server.ts`（源站各连接与 terminator 生命周期）、
+`backend/src/ingress-proxy/h2-forward.ts`（h2 传输 + 会话池）、
 `backend/src/config/index.ts`（`normalizeUpstreamTlsConfig`）、
 `backend/src/config/types.ts`（`IngressProxyConfig.upstreamTls`）。
 
@@ -14,7 +14,7 @@
 前向代理是 MITM：它终结客户端的 TLS，再自己向源站发起 TLS。由此产生两个此前
 未处理的问题。
 
-1. **源站腿是代理自己的信任决策。** MITM 必须校验源站真实证书（否则它干脆
+1. **源站连接是代理自己的信任决策。** MITM 必须校验源站真实证书（否则它干脆
    关掉校验即可）。但此前只能用系统信任库，于是私有 CA 签发的源站——企业
    TLS 检查链、内部服务、测试机——经由代理完全不可达，既不能指定 CA，也没有
    「我知道，接受它」的开关。
@@ -39,12 +39,12 @@ ingressProxy:
   持续性风险不能只活在 YAML 注释里。
 - `caFile` 缺失或不可读只按路径告警一次并回退到系统信任库，**绝不**静默关闭
   校验：失败即失败，且要吵。
-- 热生效。每次源站腿都从实时配置解析，证书包按短 TTL 重新 stat，因此轮换文件
+- 热生效。每次源站连接都从实时配置解析，证书包按短 TTL 重新 stat，因此轮换文件
   会被发现。h2 会话池的 key 含信任签名，旧策略下的会话不会被复用。
 
 ### 2. 失败要分类，不要合并
 
-`describeUpstreamFailure(err, { proxied, timedOut })` 是每条源站腿（h1 直连、
+`describeUpstreamFailure(err, { proxied, timedOut })` 是每条源站连接（h1 直连、
 h1 经上游代理、h2 中继、Upgrade 中继）唯一的分类器，返回
 `{ status, message, note }`：
 

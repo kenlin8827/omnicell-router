@@ -32,14 +32,14 @@ import { filterHeaders } from '../../src/ingress-proxy/egress.js';
 
 /**
  * Request-body admission policy — ONE implementation shared by the native
- * (Fastify) and MITM (raw node:http) legs, plus the admin plane.
+ * (Fastify) and MITM (raw node:http) transports, plus the admin plane.
  *
  * WHY THIS EXISTS: a production gateway is judged by what it does at the edges
  * of its limits, and every one of these behaviours used to be either missing or
- * leg-specific: `Content-Encoding` was never decoded (so a gzipped context paid
+ * transport-specific: `Content-Encoding` was never decoded (so a gzipped context paid
  * compressed bytes against the cap and then died in JSON.parse as a misleading
  * 400), an encoding we cannot decode was silently mis-reported as a malformed
- * body, the cap had two different messages depending on the leg, an admin POST
+ * body, the cap had two different messages depending on the transport, an admin POST
  * over the limit answered with Fastify's default `{error: "Payload Too Large"}`
  * string envelope, and a rejection left no trace in the log.
  *
@@ -252,7 +252,7 @@ describe('body-admission policy', () => {
       socket.setTimeout(15000, () => socket.destroy());
     });
 
-  describe('native leg — Content-Encoding', () => {
+  describe('native transport — Content-Encoding', () => {
     it('refuses a gzip body whose INFLATED size is over the cap', async () => {
       // ~34 MiB of JSON compresses to a few KB, so the wire size is far under
       // the cap while the decompressed size is over it. This is the
@@ -316,7 +316,7 @@ describe('body-admission policy', () => {
     });
   });
 
-  describe('media type — one policy for both legs', () => {
+  describe('media type — one policy for both transports', () => {
     it('refuses a declared non-JSON type with 415 in the surface envelope', async () => {
       const { status, json } = await rawRequest(
         '/v1/chat/completions',
@@ -339,7 +339,7 @@ describe('body-admission policy', () => {
       assert.equal(json?.error?.code, 'unsupported_media_type');
     });
 
-    it('accepts a valid body declared text/plain, like the MITM leg does', async () => {
+    it('accepts a valid body declared text/plain, like the MITM transport does', async () => {
       const { status, json } = await rawRequest(
         '/v1/chat/completions',
         { 'content-type': 'text/plain' },
@@ -415,7 +415,7 @@ describe('body-admission policy', () => {
       assert.match(String(json.message), /8 MiB/);
     });
 
-    it('answers a NATIVE-leg upload the sender is still writing, with the 413 (not a 200)', async () => {
+    it('answers a NATIVE-transport upload the sender is still writing, with the 413 (not a 200)', async () => {
       // The gap this pins: the answer used to be drained-for first and written
       // second, so a client that had already started uploading waited out the
       // drain budget and then received a BARE `200 OK` with an empty body — a
@@ -463,7 +463,7 @@ describe('body-admission policy', () => {
     });
   });
 
-  describe('shared helpers (the MITM leg calls these directly)', () => {
+  describe('shared helpers (the MITM transport calls these directly)', () => {
     it('formats byte limits as MiB', () => {
       assert.equal(formatByteLimit(GATEWAY_MAX_BODY_BYTES), '32 MiB');
       assert.equal(formatByteLimit(ADMIN_MAX_BODY_BYTES), '8 MiB');
@@ -544,16 +544,16 @@ describe('body-admission policy', () => {
       );
     });
 
-    // The continuation guard is exercised over a real socket on the native leg, but
-    // the MITM leg installs the SAME function against a route table it builds itself,
+    // The continuation guard is exercised over a real socket on the native transport, but
+    // the MITM transport installs the SAME function against a route table it builds itself,
     // and standing up a CA + TLS + CONNECT harness to prove that would test the
     // transport rather than the policy. So the guard is pinned here against stubs,
-    // with the shape the MITM caller passes: `leg: 'mitm'` and a surface envelope.
-    it('settles a header-decidable refusal for the MITM leg without a continue', () => {
+    // with the shape the MITM caller passes: `transport: 'mitm'` and a surface envelope.
+    it('settles a header-decidable refusal for the MITM transport without a continue', () => {
       const logged: Array<Record<string, unknown>> = [];
       const route: ContinueAdmissionRoute = {
         capBytes: 4096,
-        leg: 'mitm',
+        transport: 'mitm',
         errorBody: (err) => ({ error: { message: err.message, code: err.code } }),
         log: { warn: (obj) => logged.push(obj as Record<string, unknown>) },
       };
@@ -594,10 +594,10 @@ describe('body-admission policy', () => {
       assert.equal(events[0].headers?.['accept-encoding'], 'gzip, deflate, br');
       assert.equal(events[0].headers?.connection, 'close');
       assert.match(String(events.find((e) => e.type === 'end')?.body), /unsupported_content_encoding/);
-      // The leg is discipline-bearing vocabulary: a MITM refusal logged as `native`
+      // The transport is discipline-bearing vocabulary: a MITM refusal logged as `native`
       // would send an operator to the wrong listener.
       assert.equal(logged.length, 1, JSON.stringify(logged));
-      assert.equal(logged[0].leg, 'mitm');
+      assert.equal(logged[0].transport, 'mitm');
       assert.equal(logged[0].path, '/v1/chat/completions');
       assert.equal(logged[0].contentEncoding, 'zstd');
     });
@@ -814,13 +814,13 @@ async function collect(stream: NodeJS.ReadableStream): Promise<Buffer> {
 
 /**
  * The two P0 findings from the RFC-alignment review, pinned at the socket level.
- * Both bugs were "the client got a reset instead of an answer": the MITM leg
+ * Both bugs were "the client got a reset instead of an answer": the MITM transport
  * tore its own socket down while trying to refuse an oversized body, and the
- * proxy legs' framing-level reply was (a) lost under bun, which drops a
+ * proxy transports' framing-level reply was (a) lost under bun, which drops a
  * synchronous write from inside a `clientError` listener, and (b) hardcoded 400
  * for a header overflow, which RFC 9110 15.5.21 answers with 431.
  */
-describe('MITM-leg mid-stream overflow', () => {
+describe('MITM transport mid-stream overflow', () => {
   const CAP = 8 * 1024;
   let srv: http.Server | undefined;
   let port = 0;
@@ -943,7 +943,7 @@ describe('MITM-leg mid-stream overflow', () => {
 
 describe('pre-dispatch envelope across transports', () => {
   /**
-   * Minimal stand-in for the two res shapes the MITM leg actually hands us.
+   * Minimal stand-in for the two res shapes the MITM transport actually hands us.
    *
    * FAITHFUL ON PURPOSE: `destroySoon` lives on the SOCKET, not on the response
    * — verified on Node 24 and Bun 1.4.5, `res.destroySoon` is `undefined` on
@@ -994,11 +994,11 @@ describe('pre-dispatch envelope across transports', () => {
     assert.ok(!res.destroyCalled, 'a hard destroy would truncate the answer');
   });
 
-  it('omits connection-specific fields on the http2 compatibility leg', () => {
+  it('omits connection-specific fields on the http2 compatibility transport', () => {
     const res = stubRes(true);
     sendPreDispatchError(res as unknown as http.ServerResponse, chatSurface, 413, 'too large', 'payload_too_large');
     // h2 forbids `connection` (node throws ERR_HTTP2_INVALID_CONNECTION_HEADERS
-    // at writeHead, which used to swallow the whole envelope on that leg).
+    // at writeHead, which used to swallow the whole envelope on that transport).
     assert.equal(res.calls[0]?.headers.connection, undefined);
     assert.equal(res.calls[0]?.headers['connection'], undefined);
     assert.ok(res.ended);

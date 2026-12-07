@@ -462,7 +462,7 @@ describe('quota probe execution', () => {
   });
 
   it('a probe that TIMES OUT is a transport verdict, never an auth failure', async () => {
-    // The real incident: the gateway hung, the leg's own `AbortSignal.timeout`
+    // The real incident: the gateway hung, the probe's own `AbortSignal.timeout`
     // fired, and Node reports it with `err.name === 'AbortError'` — the name the
     // credential-rejection branch also matches. A slow gateway must not read as
     // "key rejected": a false `auth` verdict makes the operator re-auth a
@@ -642,7 +642,7 @@ describe('minimax quota adapter', () => {
     assert.ok(global[0].includes('minimax.io'), `global host must be minimax.io, got ${global[0]}`);
   });
 
-  it('a transport throw keeps its cause AND the leg it happened on', async () => {
+  it('a transport throw keeps its cause AND the probe it happened on', async () => {
     const urls: string[] = [];
     const r = await MINIMAX_ADAPTER.probe({
       providerId: 'minimax',
@@ -657,14 +657,14 @@ describe('minimax quota adapter', () => {
     assert.equal(r.ok, false);
     if (r.ok) return;
     assert.equal(r.reason, 'network');
-    assert.ok(r.http, 'a failed leg records an exchange — the last-probe dialog must not be empty');
+    assert.ok(r.http, 'a failed probe records an exchange — the last-probe dialog must not be empty');
     assert.equal(r.http?.error, 'network');
     assert.match(r.http?.detail ?? '', /TypeError: fetch failed: ENOTFOUND/, 'the capture names what broke');
-    assert.match(r.http?.url ?? '', /coding_plan/, 'the leg reported is the LAST one attempted');
+    assert.match(r.http?.url ?? '', /coding_plan/, 'the probe reported is the LAST one attempted');
     assert.equal(urls.length, 2, 'a network throw is endpoint-shaped, so the fallback chain continues');
   });
 
-  it('a fallback chain reports the leg that answered, not a bare reason code', async () => {
+  it('a fallback chain reports the probe that answered, not a bare reason code', async () => {
     const r = await MINIMAX_ADAPTER.probe({
       providerId: 'minimax',
       key: 'k',

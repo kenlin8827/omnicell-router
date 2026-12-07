@@ -34,7 +34,7 @@ import { recordRateLimitEvent } from '../ratelimit/event-log.js';
  *
  * Capture: gateway-driven completions have no client request object, so
  * `captureProcessContext()` returns only the bound key identity — the chat
- * pipeline records the turn with key attribution but no synthetic HTTP leg.
+ * pipeline records the turn with key attribution but no synthetic HTTP exchange.
  */
 
 export interface GatewayChatRunOptions {

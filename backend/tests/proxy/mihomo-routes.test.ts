@@ -24,7 +24,7 @@ describe('mihomo admin routes', () => {
   const app = Fastify();
 
   beforeAll(async () => {
-    // The machine leg reads the OS system proxy; a real CI/dev box's own
+    // The machine route reads the OS system proxy; a real CI/dev box's own
     // settings are not the fixture. Tests that exercise the proxied path
     // override this reader for their duration.
     setUrlProbeOsProxyReaderForTests(async () => undefined);
@@ -581,9 +581,9 @@ describe('mihomo admin routes', () => {
   // disconnect event reaches a hijacked reply on this runtime) and reasonless
   // when it did arrive, so the engine kept downloading to nobody behind the next
   // click, and the operator saw a failure toast with engine text instead of a
-  // paused transfer. Stopping is now an explicit, per-leg call, and the staged
+  // paused transfer. Stopping is now an explicit, per-transfer call, and the staged
   // bytes survive it (ADR-0022).
-  test('install: cancelling the leg stops the engine with a reason, reports an outcome, keeps the partial file', async () => {
+  test('install: cancelling the transfer stops the engine with a reason, reports an outcome, keeps the partial file', async () => {
     const asset = mihomoAssetName(process.platform, process.arch, 'v1.2.3');
     expect(asset).not.toBeNull();
     let transferSignal: AbortSignal | undefined;
@@ -657,11 +657,11 @@ describe('mihomo admin routes', () => {
       }
       return null;
     }
-    const cancel = async (leg: string): Promise<boolean> => {
+    const cancel = async (transferId: string): Promise<boolean> => {
       const r = await fetch(`${base}/transfers/cancel`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ leg }),
+        body: JSON.stringify({ transferId }),
       });
       return ((await r.json()) as { cancelled: boolean }).cancelled;
     };
@@ -676,7 +676,7 @@ describe('mihomo admin routes', () => {
     const reader = res.body!.getReader();
     expect(await readFrames(reader, (f) => f.type === 'progress')).toBeTruthy();
 
-    // One leg only: the geo key matches nothing while a core install runs.
+    // One transfer only: the geo key matches nothing while a core install runs.
     expect(await cancel('geo:node')).toBe(false);
     expect(transferSignal?.aborted).toBe(false);
 
@@ -686,7 +686,7 @@ describe('mihomo admin routes', () => {
     // rather than an install failure.
     expect(String(transferSignal?.reason)).toContain('cancelled by the console');
     expect(result?.code).toBe('download-aborted');
-    // And the leg is released once the handler finishes, so a later cancel (the
+    // And the transfer is released once the handler finishes, so a later cancel (the
     // next click's cleanup, an unmount) has nothing left to stop.
     let stillLive = await cancel('core');
     for (let i = 0; i < 100 && stillLive; i++) {
@@ -880,10 +880,10 @@ describe('mihomo admin routes', () => {
     ]);
   });
 
-  test('the geo download leg is validated and the node leg wants a live core', async () => {
+  test('the geo download route is validated and the node route wants a live core', async () => {
     const parseEvents = (raw: string) => raw.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 
-    const bad = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/geo', payload: { leg: 'socks' } });
+    const bad = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/geo', payload: { route: 'socks' } });
     expect(bad.statusCode).toBe(400);
 
     const dir = mihomoWorkDir();
@@ -891,9 +891,9 @@ describe('mihomo admin routes', () => {
     await fs.writeFile(path.join(dir, 'geoip.metadb'), 'stub');
     await fs.writeFile(path.join(dir, 'GeoSite.dat'), 'stub');
     try {
-      // Installed files mean nothing is fetched: the node leg answers ok
+      // Installed files mean nothing is fetched: the node route answers ok
       // without a core and without touching the network.
-      const ok = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/geo', payload: { leg: 'node' } });
+      const ok = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/geo', payload: { route: 'node' } });
       expect(parseEvents(ok.body).at(-1)).toMatchObject({ type: 'result', ok: true, present: true });
 
       // Files gone + no live controller: the same call refuses up front
@@ -903,7 +903,7 @@ describe('mihomo admin routes', () => {
       const before = loadConfig();
       saveConfig({ proxy: { mihomo: { ...before.proxy?.mihomo, controllerSecret: '' } } });
       try {
-        const refused = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/geo', payload: { leg: 'node' } });
+        const refused = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/geo', payload: { route: 'node' } });
         expect(parseEvents(refused.body).at(-1)).toMatchObject({ type: 'result', ok: false, code: 'not-running', present: false });
       } finally {
         saveConfig({ proxy: { ...before.proxy } });
@@ -1047,7 +1047,7 @@ describe('mihomo admin routes', () => {
     expect(bad.statusCode).toBe(400);
   });
 
-  test('the URL check has a machine leg that bypasses the controller', async () => {
+  test('the URL check has a machine route that bypasses the controller', async () => {
     const target = http.createServer((_req, res) => {
       res.writeHead(204);
       res.end();
@@ -1060,7 +1060,7 @@ describe('mihomo admin routes', () => {
         url: '/api/admin/proxy/mihomo/test-url',
         payload: { url: `http://127.0.0.1:${port}/generate_204`, mode: 'machine' },
       });
-      // The machine leg is a raw socket from the gateway process: no node
+      // The machine route is a raw socket from the gateway process: no node
       // attribution, no controller round trip — its `ms` is this machine's own
       // egress, and with no OS proxy configured that egress is direct.
       expect(machine.json()).toMatchObject({
@@ -1070,7 +1070,7 @@ describe('mihomo admin routes', () => {
       expect(machine.json().node).toBeUndefined();
       expect(machine.json().proxy).toBeUndefined();
 
-      // The tunnel leg keeps its shape and names its mode. (An earlier test
+      // The tunnel route keeps its shape and names its mode. (An earlier test
       // left the selector on the timeout node; pin the healthy one.)
       await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/proxies/select', payload: { name: 'node-a' } });
       const tunnel = await app.inject({
@@ -1080,7 +1080,7 @@ describe('mihomo admin routes', () => {
       });
       expect(tunnel.json()).toMatchObject({ status: 'ok', mode: 'tunnel', reachable: true, node: 'node-a' });
 
-      // An unknown mode is a 400 — never a silent fallback to the tunnel leg.
+      // An unknown mode is a 400 — never a silent fallback to the tunnel route.
       const badMode = await app.inject({
         method: 'POST',
         url: '/api/admin/proxy/mihomo/test-url',
@@ -1092,7 +1092,7 @@ describe('mihomo admin routes', () => {
     }
   });
 
-  test('the machine leg follows the OS system proxy, and its bypass list', async () => {
+  test('the machine route follows the OS system proxy, and its bypass list', async () => {
     const lan = Object.values(os.networkInterfaces())
       .flat()
       .find((iface) => iface && iface.family === 'IPv4' && !iface.internal)?.address;
@@ -1160,9 +1160,9 @@ describe('mihomo admin routes', () => {
     }
   });
 
-  test('the machine leg ignores HTTP_PROXY/HTTPS_PROXY from the environment', async () => {
+  test('the machine route ignores HTTP_PROXY/HTTPS_PROXY from the environment', async () => {
     // On this runtime `fetch` AND node:http/node:https honor the env proxies
-    // (a dead one fails them all), so the leg follows only the OS setting —
+    // (a dead one fails them all), so the route follows only the OS setting —
     // and here there is none. The target must be a NON-loopback address: the
     // runtime auto-bypasses env proxies for loopback, so a 127.0.0.1 target
     // would pass through either implementation and prove nothing.
@@ -1197,7 +1197,7 @@ describe('mihomo admin routes', () => {
       await new Promise<void>((done) => target.close(() => done()));
     }
   });
-  test('the URL check answers the machine leg with no core configured', async () => {
+  test('the URL check answers the machine route with no core configured', async () => {
     const target = http.createServer((_req, res) => {
       res.writeHead(204);
       res.end();
@@ -1206,7 +1206,7 @@ describe('mihomo admin routes', () => {
     const port = (target.address() as AddressInfo).port;
     const saved = loadConfig().proxy;
     try {
-      // No controllerSecret/port ⇒ no client. The machine leg must still
+      // No controllerSecret/port ⇒ no client. The machine route must still
       // answer: the whole point is diagnosing a suspect tunnel.
       saveConfig({ proxy: { mihomo: { controllerSecret: '', controllerPort: undefined } } });
       const machine = await app.inject({

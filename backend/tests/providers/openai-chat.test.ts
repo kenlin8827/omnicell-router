@@ -18,7 +18,7 @@ function makeModel(): ModelRegistration {
 }
 
 /**
- * Regression: `createCompletion` is the BUFFERED leg (a wire with no streaming
+ * Regression: `createCompletion` is the BUFFERED path (a wire with no streaming
  * executor, the schema-assertion cascade, mock mode, or a client that did not
  * ask for a stream), so a client-sent `stream_options` must be stripped — strict
  * upstreams (e.g. Alibaba) reject stream_options without stream:true with a 400.

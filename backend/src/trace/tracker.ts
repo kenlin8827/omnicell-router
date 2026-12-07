@@ -166,7 +166,7 @@ export interface ExecutionTrace {
      */
     genMs?: number;
     /**
-     * OUTBOUND stream tag: the provider leg of the served attempt
+     * OUTBOUND stream tag: the provider call of the served attempt
      * (`'sse'` = the upstream SSE reader ran, `'buffered'` = one buffered
      * call). `'sse'` with `clientStream: false` is accumulate mode
      * (`streaming.upstream.mode: stream` on a JSON client). Absent on traces

@@ -308,7 +308,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
   });
 
 
-  it('MITM leg records the ORIGINAL request line/headers into the capture exchange', async () => {
+  it('MITM transport records the ORIGINAL request line/headers into the capture exchange', async () => {
     const calls: any[] = [];
     const finalized: any[] = [];
     const stub = {
@@ -381,7 +381,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
   });
 
   it('chat-intercept disk capture REDACTS authorization + bare-key headers end-to-end', async () => {
-    // F1 (security P2-1/P2-3): the MITM leg's ORIGINAL request headers reach
+    // F1 (security P2-1/P2-3): the MITM transport's ORIGINAL request headers reach
     // the capture through the REAL orchestrator's sanitizer — header NAMES
     // survive, credential-shaped VALUES must persist as [REDACTED] on disk.
     // `key:` (no hyphen, no prefix) pins the DENY_HEADER_SUBSTRINGS
@@ -465,7 +465,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
     assert.ok(Array.isArray(capturedBody.messages), 'MITM capture keeps the Chat protocol envelope');
     assert.equal(capturedBody.input, undefined, 'MITM capture is not rewritten to IR');
     assert.deepEqual(capturedBody.client_extension, { keep: true });
-    assert.ok(!requestEvent.wire.requestBody.includes('@ocr-'), 'directives stay scrubbed on the MITM leg');
+    assert.ok(!requestEvent.wire.requestBody.includes('@ocr-'), 'directives stay scrubbed on the MITM transport');
     // Raw secrets must be nowhere in the archive (any event, any file).
     const all = readAllEvents().map((ev) => JSON.stringify(ev)).join('\n');
     assert.ok(!all.includes('sk-real-upstream-secret'), 'upstream secret never persists');
@@ -476,7 +476,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('MITM leg synthesizes a 499 capture when the socket died before the response', async () => {
+  it('MITM transport synthesizes a 499 capture when the socket died before the response', async () => {
     // NOTE on fidelity: a real client abort AFTER the body was fully received
     // is UNDETECTABLE on Bun — no req 'aborted' / socket 'close' fires and
     // socket.destroyed stays false (verified with a minimal repro). The 499
@@ -546,7 +546,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
   });
 
   // ===== step-3c ADDITIVE cells (the four cases above are frozen) =====
-  // The MITM leg now dispatches through the SAME surfaces pipeline as the
+  // The MITM transport now dispatches through the SAME surfaces pipeline as the
   // Fastify routes, which brings the approved convergences (contract §4 C-1
   // / C-2) and the per-wire encodings that only land via dispatchSurface.
 
@@ -626,7 +626,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
     assert.equal(j1.object, 'response');
     assert.equal(j1.output[0].content[0].text, 'ok');
 
-    // The RespStore append ran on the MITM leg (surface.afterResult) — the
+    // The RespStore append ran on the MITM transport (surface.afterResult) — the
     // continuation resolves instead of the old "Invalid request: input is
     // required"-style rejection the pre-pipeline interceptor produced.
     const t2 = await fetch(`http://127.0.0.1:${h.port}/v1/responses`, {
@@ -986,7 +986,7 @@ describe('ingress-proxy: framing-level refusals (clientError)', () => {
 
   it('answers unparseable request syntax with 400', async () => {
     // A header field with a space in its name is a hard parser error
-    // (HPE_INVALID_HEADER_TOKEN), which is what the clientError leg must answer.
+    // (HPE_INVALID_HEADER_TOKEN), which is what the clientError path must answer.
     const reply = await sendRaw(handle!.port, 'GET http://example.test/ HTTP/1.1\r\nbad header: x\r\n\r\n');
     assert.ok(reply.startsWith('HTTP/1.1 400 '), `got: ${JSON.stringify(reply.slice(0, 60))}`);
   });

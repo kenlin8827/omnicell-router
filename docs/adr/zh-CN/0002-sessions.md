@@ -14,7 +14,7 @@
 
 优先级序（先中先得），`resolveSessionId`：
 
-1. 显式 Header `x-session-id` / `x-conversation-id` / `x-session-affinity` / `session_id` / `session-id` / `conversation-id`，或 `router_options.session_id`。若裸 `session-id` 与本请求的 `x-client-request-id` 相等则忽略——pi 的 Codex websocket 腿把两者都盖成每请求 id，那是关联标识，不是会话标识。
+1. 显式 Header `x-session-id` / `x-conversation-id` / `x-session-affinity` / `session_id` / `session-id` / `conversation-id`，或 `router_options.session_id`。若裸 `session-id` 与本请求的 `x-client-request-id` 相等则忽略——pi 的 Codex websocket 传输把两者都盖成每请求 id，那是关联标识，不是会话标识。
 2. 客户端内嵌会话 UUID——Claude Code `metadata.user_id` 的两种形态：旧版字符串 `user_{hex}_account_{uuid}_session_{uuid}` 与 2.x JSON 载荷 `{"device_id":...,"account_uuid":...,"session_id":"<uuid>"}`；两者的内层 id 同属一个对话 uuid 命名空间，统一映射到共享的 `cc_` 前缀。仅全形匹配：宽松的 `_session_` 后缀会把普通用户 id 提升为会话级；JSON 探测要求 JSON 对象且 `session_id` 为非空字符串（与控制台的 `formatSessionId` 同一语义）。
 3. **已移除（2026-11-16）。** 裸 `request.user` 不再是身份来源。它是 OpenAI 的 *end-user* 字段——用户粒度，不是会话粒度——而客户端常发送常量（JetBrains Junie 发 `user: "primary"`，即它的 agent 角色），导致该客户端的所有对话、所有轮次塌进一个名为 `primary` 的会话。用户标识绝不能命名会话：两者是两个正交的轴。仍然被采用的唯一 user 字段值是第 2 层的内层会话 UUID——那是承载在 `user_id` 里的**会话**标识，不是用户标识。第 2 轮起的连续性由内容锚点（4/5）、会话键（6）与客户端引用（7）负责；未命中的第 1 轮冷启动。`request_user` 作为**只读**值保留在 `SessionLookupType` 与 `CLIENT_NAMED_LOOKUP_TYPES` 中，使移除前写入的轨迹仍能反序列化并显示其原始 `idSource`；新的解析永不产生该值。
 4. 链锚——历史头部截至每个 assistant 轮的前缀哈希（探针有界；命中分叉/重生成后仍共头的历史）。按**规范形**序列化（见下）：登记的 assistant 回音保留其 `tool_calls`，故 agent 工具循环能扛住客户端回传时的字节漂移重新锚定。

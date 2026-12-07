@@ -110,8 +110,8 @@ data; the algorithm does not grow with the number of clients.
 Profiles are resolved the same way on both planes:
 
 - **Live**: `fastifyRequest.headers ?? clientRequest.headers ?? headers` — the
-  same precedence the trace identity already uses, so the native leg, the MITM
-  leg and in-process callers all resolve correctly.
+  same precedence the trace identity already uses, so the native transport, the MITM
+  side and in-process callers all resolve correctly.
 - **Archived**: the UA and the declared prompt are read back off the archive's
   own `requestHeaders`, so a replay of a stored session resolves exactly what
   its live turn saw. The read plane never consults the live request.

@@ -1,7 +1,7 @@
 /**
  * Orders what a decrypted client stream produced ahead of an asynchronous hop.
  *
- * The MITM leg reads the client's plaintext (a `tls.Socket`) and forwards it to
+ * The MITM transport reads the client's plaintext (a `tls.Socket`) and forwards it to
  * a loopback socket that feeds the inner HTTP server. Those two halves do not
  * become ready at the same moment: `net.connect()` returns a socket immediately
  * but connects on a later tick, while decrypted chunks keep arriving. Writing a

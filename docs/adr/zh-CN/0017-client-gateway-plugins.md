@@ -1,4 +1,4 @@
-# ADR-0017：client-gateway 插件 — MITM 腿之后的入站原生协议接管
+# ADR-0017：client-gateway 插件 — MITM 传输之后的入站原生协议接管
 
 ## 状态
 
@@ -19,8 +19,8 @@
 
 client-gateway 插件声明接管入站 ingress proxy 上的整台 SNI 主机，并拥有这些主机解密流量的处置权。模块导出 `createPlugin(host: ClientGatewayHost): ClientGatewayPlugin`：
 
-- `hosts: readonly string[]` —— 接管的主机。声明只携带一条传输事实：这些主机的出站腿（ADR-0018 修订 5）——它指定的是某条**腿**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然决定 `ingress`。
-- `match(info)` / `handle(req, res)` —— 每请求准入与完整生命周期。网关在 h1 腿看到 node-http req/res，在 h2 腿看到 http2 兼容层（同形 API）。
+- `hosts: readonly string[]` —— 接管的主机。声明只携带一条传输事实：这些主机的出站 egress（ADR-0018 修订 5）——它指定的是某个 **egress**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然决定 `ingress`。
+- `match(info)` / `handle(req, res)` —— 每请求准入与完整生命周期。网关在 h1 传输看到 node-http req/res，在 h2 传输看到 http2 兼容层（同形 API）。
 - `ClientGatewayHost` SDK（自包含，与 model-service host SDK 同规则 —— 打包插件永不按路径 import backend 模块）：`chat(body, sink, signal)` 让一次规范 OpenAI 形态的补全走与 `/v1/chat/completions` 完全相同的 `dispatchSurface` 管线（模型解析、tier、熔断、捕获全部生效）；`catalog()` 暴露路由面供模型目录类应答构造；`ocrHome()` 供工件状态使用。`resolveModel(modelId)` 用与 `chat` **完全相同**的寻址阶梯描述一个 id 指向什么 —— 只读取注册表，不抽选、不推进 tier/combo 轮询游标。显式引用（registered id / variant 兄弟 id / 裸上游名）指向**一个**物理模型；虚拟引用（tier 别名 / combo / auto）逐请求解析成员，因此不携带家族声明。需要在首次补全**之前**陈述模型家族元数据的网关从这里读取；没有物理模型就是真实答案，绝不猜。每个答案都回显 `rawModelId`；显式引用还会给出 `factModelId` 与 `factModelName` —— 后者是按 `factModelId` 从 provider def 反查的目录展示名（`models.dev` `name`），也是注册 id 为不透明部署别名时、provider 之前的家族信号。目录未声明的名字保持缺省，绝不猜。
 
   **`catalog()` 携带能力，而不只是 id。** id 只回答"有哪些模型"；而厂商客户端还会从同一个应答里取它的**上下文预算**和**思考级别控件**，所以纯 id 的 catalog 逼得每个网关自己编造这两项 —— 编造的 200K 窗口让客户端过早压缩一个 1M 上下文的模型，编造的"支持思考"标志又没有级别表，运营者根本无从选择。宿主因此把路由面本就掌握的事实投影成一张以网关可见 id 为键的 `capabilities` 表：`contextWindow` / `maxOutputTokens`（catalog 的真实 `limit`）、`vision`（声明的图像输入）、`supportedEfforts`（该注册项**自己**解析出的级别阶梯，已按 ADR-0035 剔除 `none`）。投影与读平面其余部分一样分层（ADR-0009 立场）：具体 id 报告它的注册项实际会服务什么；虚拟 id（`auto` / tier 别名 / combo）对**限额**报告成员集包络（最小上下文、视觉能力取交集），对**思考级别**报告宽松全阶梯，因为网关逐请求钳制并通过 `X-OCR-Thinking-*` 报告实际服务的级别 —— 这正是 `/v1/models` 早已对虚拟引用发布的声明。事实未知的 id **缺席**这张表，绝不填默认值；渲染客户端 picker 的网关回落到自己的历史常量，而**从未声明过的事实**（视觉）一律不予声称，而不是猜测。该接缝保持同步（它在请求路径上）：注册表漂移时后台刷新投影，开机后的第一次调用只答 id —— 即修订前的契约。
@@ -39,21 +39,21 @@ client-gateway 插件声明接管入站 ingress proxy 上的整台 SNI 主机，
 
 ### 2. 网关路由永不进入 ADR-0008 的 surface 表
 
-SURFACES 表对直连 `/v1` 面保持封闭。网关路由是主机作用域的，只存在于 MITM 腿之后 —— 主机接管以插件安装为选择加入（安装即授权，信任模型不变）；被接管主机上的未知路径要么由网关自行中继，要么回落到透明转发。这就是厂商原生 wire 的合法归宿：不是表里额外的一行。
+SURFACES 表对直连 `/v1` 面保持封闭。网关路由是主机作用域的，只存在于 MITM 传输之后 —— 主机接管以插件安装为选择加入（安装即授权，信任模型不变）；被接管主机上的未知路径要么由网关自行中继，要么回落到透明转发。这就是厂商原生 wire 的合法归宿：不是表里额外的一行。
 
-### 3. ingress-proxy 的 h2 腿 —— 传输层完备，不由插件门控
+### 3. ingress-proxy 的 h2 传输 —— 传输层完备，不由插件门控
 
-厂商的流式端点可能强制 HTTP/2（h1 客户端会被直接拒绝，464）；ingress proxy 的按主机 TLS terminator 此前只有 h1（Bun 无服务端 SNICallback，故沿用现有按主机 terminator 模式）。h2 同时是 gRPC/Connect 流量的通用底层传输，因此这条腿不是 vendor 特性：它属于代理本身，插件只拥有它接管主机上的 vendor **语义**。
+厂商的流式端点可能强制 HTTP/2（h1 客户端会被直接拒绝，464）；ingress proxy 的按主机 TLS terminator 此前只有 h1（Bun 无服务端 SNICallback，故沿用现有按主机 terminator 模式）。h2 同时是 gRPC/Connect 流量的通用底层传输，因此这层传输不是 vendor 特性：它属于代理本身，插件只拥有它接管主机上的 vendor **语义**。
 
 - 每台主机都同时通告两种协议，差别在**顺序**。Bun 尊重**服务端**偏好（已验证：服务端 `['http/1.1','h2']` + 客户端 `['h2','http/1.1']` 协商出 `http/1.1`），所以未接管主机通告 `['http/1.1','h2']` —— 双栈客户端（curl、浏览器、多数 SDK）继续走 surfaces 管线熟悉的 h1 路径，**零回归**；而只给 h2 的客户端拿到 h2，不再被降级弄坏。被接管主机通告 `['h2','http/1.1']`，因为插件连双栈客户端也要走 vendor 的 h2 线。terminator 缓存按 主机+端口+模式 键控，运行时安装插件后下一个 CONNECT 即翻转通告。缓存里没有调用方 key（2026-12 修订）：入站准入不携带任何身份，两条连接不可能靠凭据区分。
 - 到内环的路由在第一个解密块上判定：协商出的 ALPN 只是提示（Bun 在回调时刻不能可靠暴露服务端 `alpnProtocol`）；h2 连接 preface（`PRI * HTTP/2.0`）才是权威。h2 字节接先验 h2c 内环（`http2.createServer`，compat `request` API），h1 字节走既有内环。两个内环跑同一条 intercept 链，且 h2 回落同时接受 `:authority`（h1 用 `host`）。
-- 透明转发会**重新发起它刚接受的协议**：h2 腿向上游也用 h2 中继（`ingress-proxy/h2-forward.ts` —— 会话池、`:authority` 按拨号目标重建、剥离逐跳头但**保留 `te: trailers`**（gRPC 要求端到端）、响应 trailer 经 `addTrailers` 转发、双向 body 带背压、客户端断开即取消）。上游若不会说 h2，则在任何字节到达客户端**之前**把这次交换交回 h1 转发器 —— 包括已经捕获的 body 字节，由 h1 腿先写出（Bun 的 h2 兼容 IncomingMessage 会丢弃无人监听时发出的块，所以 body 头部必须同步捕获）。
+- 透明转发会**重新发起它刚接受的协议**：h2 传输向上游也用 h2 中继（`ingress-proxy/h2-forward.ts` —— 会话池、`:authority` 按拨号目标重建、剥离逐跳头但**保留 `te: trailers`**（gRPC 要求端到端）、响应 trailer 经 `addTrailers` 转发、双向 body 带背压、客户端断开即取消）。上游若不会说 h2，则在任何字节到达客户端**之前**把这次交换交回 h1 转发器 —— 包括已经捕获的 body 字节，由 h1 传输先写出（Bun 的 h2 兼容 IncomingMessage 会丢弃无人监听时发出的块，所以 body 头部必须同步捕获）。
 - 后果：**不装任何插件**时，gRPC/Connect 客户端被完整透明代理 —— 完整 HTTP/2 语义、完整 access-log 捕获 —— 而不是被降级成 464。vendor 语义（厂商的 RPC 路由、模型目录）仍然需要插件；属于核心的只是传输。
-- 网关中继走同一条腿：client gateway 通过 host SDK 的 `relayUpstream` 中继其认领主机，该调用跑的正是这些转发器，带 ADR-0018 **准入**门（`reject` → 任何拨号之前先 403，返回 `{ rejected: true }`）、**实时**规则表 egress、ADR-0019 上游信任与 h2/h1 回落。上游 scheme 由调用方声明 —— `opts.secure`（缺省 `true` = TLS；`false` = 明文源站）—— 声明明文源站**不**绕过其他任何东西：准入门与实时规则表 egress 与 TLS 腿完全一致（明文腿本来就没有证书可信任），且 h2 腿仅支持 TLS，所以明文源站由 h1 腿服务。插件永不自己拨号上游 —— 裸 `http2.connect`/`https.request` 会静默绕过全部。
+- 网关中继走同一条路径：client gateway 通过 host SDK 的 `relayUpstream` 中继其认领主机，该调用跑的正是这些转发器，带 ADR-0018 **准入**门（`reject` → 任何拨号之前先 403，返回 `{ rejected: true }`）、**实时**规则表 egress、ADR-0019 上游信任与 h2/h1 回落。上游 scheme 由调用方声明 —— `opts.secure`（缺省 `true` = TLS；`false` = 明文源站）—— 声明明文源站**不**绕过其他任何东西：准入门与实时规则表 egress 与 TLS 连接完全一致（明文路径本来就没有证书可信任），且 h2 传输仅支持 TLS，所以明文源站由 h1 传输服务。插件永不自己拨号上游 —— 裸 `http2.connect`/`https.request` 会静默绕过全部。
 
 ### 4. 参考实现、进程内 key seam 与环路护栏
 
-若干参考 client-gateway 插件是这套契约的验收证据 —— 一条 h2 上的二进制 RPC 线，一条 gRPC 加 HTTP SSE 腿。它们各自是独立仓库，克隆在 `plugins/<id>/`（此处不跟踪）、经控制台安装，**不**随本仓库发行；因此它们的厂商知识（RPC 集与帧编解码、目录合并、抓取写路径与保留期、operator 设置、测试开关）记录在**它们各自的仓库**里，在那里变更无需修订本记录。本 ADR 只写宿主侧：网关被交付的 seam（§1）、不能认领什么（§2）、它骑的传输（§3）、它接入的观测切分（§5）与控制台面（§6、§7）。
+若干参考 client-gateway 插件是这套契约的验收证据 —— 一条 h2 上的二进制 RPC 线，一条 gRPC 加 HTTP SSE 路径。它们各自是独立仓库，克隆在 `plugins/<id>/`（此处不跟踪）、经控制台安装，**不**随本仓库发行；因此它们的厂商知识（RPC 集与帧编解码、目录合并、抓取写路径与保留期、operator 设置、测试开关）记录在**它们各自的仓库**里，在那里变更无需修订本记录。本 ADR 只写宿主侧：网关被交付的 seam（§1）、不能认领什么（§2）、它骑的传输（§3）、它接入的观测切分（§5）与控制台面（§6、§7）。
 
 - **环路护栏。** OCR 自己面向该厂商的 provider 拨的是同一批上游主机。provider 出站必须保持直连（或经外部代理）：把 `proxy.url` 或后端进程的 `https_proxy` / `grpc_proxy` 指到 OCR 自己的入站代理，网关就会截获 OCR 自己的出站拨号并递归 —— 准入门无法区分两者。
 
@@ -63,7 +63,7 @@ SURFACES 表对直连 `/v1` 面保持封闭。网关路由是主机作用域的�
 
 想让自己的流量可见的网关注册的是**解析器**（dissector），而不是一个视图。Wireshark 模型，按阶段拆开：
 
-- **抓取（插件，写路径）** —— 插件把每个解密块直接流式写入旁挂文件 `<ocrHome>/plugins/traffic/<id>/bodies/<YYYYMMDD>/<exchangeId>-<side>.bin`，并往当天的 JSONL 追加**一行**元数据（头、字节数、状态、腿、文件引用）。内存里不缓冲任何东西：一次长流式 RPC 的代价是 O(chunk)，不是 O(body)。body **绝不为存储而截断** —— 唯一的天花板是插件自己声明的失控保护（具体数字随插件文档），它停下写入并打上诚实的 `truncated` 标记。按天目录的保留同样由插件自己的写路径清理。
+- **抓取（插件，写路径）** —— 插件把每个解密块直接流式写入旁挂文件 `<ocrHome>/plugins/traffic/<id>/bodies/<YYYYMMDD>/<exchangeId>-<side>.bin`，并往当天的 JSONL 追加**一行**元数据（头、字节数、状态、`via`、文件引用）。内存里不缓冲任何东西：一次长流式 RPC 的代价是 O(chunk)，不是 O(body)。body **绝不为存储而截断** —— 唯一的天花板是插件自己声明的失控保护（具体数字随插件文档），它停下写入并打上诚实的 `truncated` 标记。按天目录的保留同样由插件自己的写路径清理。
 - **解码（插件，读路径）** —— 后端在**读取时**用抓到的字节调用插件的 `dissect(exchange)`，返回具名的协议层。协议知识因此留在拥有那条线的插件里；控制台渲染它从未听说过的层。
 - **展示（核心路由，读路径）** —— 路由每侧只读一个固定**窗口**（解析器 256 KiB，内联首帧 hex 预览 1 KiB），只下发字节数与文件引用，永不下发 payload；读取只按 body 实际拥有的字节分配，所以窗口是上限而不是每行的固定成本。抽屉从 token 指向的 body 里最多渲染 1 MiB —— 在打开时加载，从不随行下发 —— 因此即便尾部有 500 行，单行 payload 仍只是一个字节数。`/api/admin/traffic-body/:token` 流式返回完整抓取以供下载 —— 与 proxy 日志用的是**同一个**中立端点，所以控制台永不知道是哪个子系统存的字节；全保真一键可得，而浏览器的 DOM 永不会收到几兆的 body。
 - **一条时间线，一套筛选** —— 被解析的行并入既有的 proxy access-log 表（不新开 tab，不新开视图）。各列分类的是传输，不是厂商：type（`http` / `connect`）、protocol（`h1` / `h2` / `ws` / connect-rpc）、host、method、path、status、duration、↑/↓ body 字节数。
@@ -76,7 +76,7 @@ SURFACES 表对直连 `/v1` 面保持封闭。网关路由是主机作用域的�
 
 **修订 2026-11-22：** 下段成文于客户端 id 迁移之前。控制台/CLI 词表不再是封闭的 `SupportedClient` 联合——该类型已删除，客户端 id 是由各自包在运行时声明的字符串，适配器住在所属包里，不在核心。下文的 launcher vs config 词表分流仍然成立，但 launcher 卡片的各客户端文案取自包 manifest 的 `clientText`（`warningLabels` 机制），永不取自核心 i18n。
 
-`/admin/clients` 为 launcher 型厂商应用新增代理接入客户端。setup 无法写厂商配置文件 —— 它 (a) 要求 `ingressProxy.enabled`，(b) 写应用启动器（该应用的 CLI 存在时再写 CLI 启动器），对 Chromium 腿设 `--proxy-server`，对 Node/gRPC 腿设小写 `http(s)_proxy`/`grpc_proxy` + `NODE_EXTRA_CA_CERTS` + `NO_PROXY`。控制台卡片的模型面属于插件：没有已加载的网关插件时，启动器只产出透明代理，不公布任何 OCR 目录。按应用启动器是刻意的：不接管系统代理（那会和 Clash/v2ray 抢同一组注册表键），也不上内核重定向器。CA 信任保持 ingress-proxy CA 原样（不新增信任材料）；安装仍是 operator 显式动作。状态探测按平台取证 —— Windows 查 Root 存储（`certutil`）、macOS 用 `security verify-cert` 走 SSL 信任策略、Linux 查锚点目录 + 合并 bundle + Chromium/Electron 实际读取的 NSS 数据库 —— 探测无法执行时返回 `unknown`，绝不猜。代理注入只在进程启动时生效：Dock / 开始菜单 / `.desktop` 启动会绕过启动器，已运行的单实例会吞掉后来的启动器调用。macOS 的 `.command` 以脱离方式启动应用（`nohup … &`），所以关掉双击它的那个终端窗口不会带走应用；Linux 的 `.sh` 保留 `exec`，因为它本身就是那个终端会话。teardown 只删除该适配器拥有的启动器，永不触碰 CA，永不触碰客户端自身文件；CLI 已不在时 setup 会清掉过期的 CLI 启动器。状态回显同时发布**两条**启动器路径（`configPath` 加 `artifacts` 里的 CLI 启动器 —— 仅当 CLI 已安装或此前 setup 留下的启动器文件仍在时才发布，否则 `artifacts` 缺省不存在），控制台卡片据此列出 setup 拥有的每一个启动器，而不是只显示 IDE 那一个。每个客户端的 `ocr <client>` 启动动词都是直通的：直接执行托管启动器（转发 stdio 与**启动器**的退出码，被信号终止时为 `128+signum`），不再另行推导 env —— 命令行与双击共用同一份契约。Windows/macOS 的 IDE 启动器是刻意脱离的（`start`/`nohup`），因此那里的退出码属于启动器，`--help`/`--version` 的输出属于它启动的应用而非 `ocr …` —— CLI 会明说这一点，而不是静默退出 0；Linux 的 `.sh` 与两个 agent 启动器保持挂接，转发真实退出码。
+`/admin/clients` 为 launcher 型厂商应用新增代理接入客户端。setup 无法写厂商配置文件 —— 它 (a) 要求 `ingressProxy.enabled`，(b) 写应用启动器（该应用的 CLI 存在时再写 CLI 启动器），对 Chromium 进程设 `--proxy-server`，对 Node/gRPC 进程设小写 `http(s)_proxy`/`grpc_proxy` + `NODE_EXTRA_CA_CERTS` + `NO_PROXY`。控制台卡片的模型面属于插件：没有已加载的网关插件时，启动器只产出透明代理，不公布任何 OCR 目录。按应用启动器是刻意的：不接管系统代理（那会和 Clash/v2ray 抢同一组注册表键），也不上内核重定向器。CA 信任保持 ingress-proxy CA 原样（不新增信任材料）；安装仍是 operator 显式动作。状态探测按平台取证 —— Windows 查 Root 存储（`certutil`）、macOS 用 `security verify-cert` 走 SSL 信任策略、Linux 查锚点目录 + 合并 bundle + Chromium/Electron 实际读取的 NSS 数据库 —— 探测无法执行时返回 `unknown`，绝不猜。代理注入只在进程启动时生效：Dock / 开始菜单 / `.desktop` 启动会绕过启动器，已运行的单实例会吞掉后来的启动器调用。macOS 的 `.command` 以脱离方式启动应用（`nohup … &`），所以关掉双击它的那个终端窗口不会带走应用；Linux 的 `.sh` 保留 `exec`，因为它本身就是那个终端会话。teardown 只删除该适配器拥有的启动器，永不触碰 CA，永不触碰客户端自身文件；CLI 已不在时 setup 会清掉过期的 CLI 启动器。状态回显同时发布**两条**启动器路径（`configPath` 加 `artifacts` 里的 CLI 启动器 —— 仅当 CLI 已安装或此前 setup 留下的启动器文件仍在时才发布，否则 `artifacts` 缺省不存在），控制台卡片据此列出 setup 拥有的每一个启动器，而不是只显示 IDE 那一个。每个客户端的 `ocr <client>` 启动动词都是直通的：直接执行托管启动器（转发 stdio 与**启动器**的退出码，被信号终止时为 `128+signum`），不再另行推导 env —— 命令行与双击共用同一份契约。Windows/macOS 的 IDE 启动器是刻意脱离的（`start`/`nohup`），因此那里的退出码属于启动器，`--help`/`--version` 的输出属于它启动的应用而非 `ocr …` —— CLI 会明说这一点，而不是静默退出 0；Linux 的 `.sh` 与两个 agent 启动器保持挂接，转发真实退出码。
 
 **家族适配器命名的是「产品集合」，绝不命名单个厂商产品。** 家族适配器覆盖同一平台家族的全部产品，因为每个产品的接线是**同一套可逆手术**：它自己的代理设置文件、它自己的信任库、它自己的用户 vmoptions、它自己按 config 名区分的 agent 目录。适配器因此发布 `getStatus().products[]`（逐产品版本、config 根、接管状态），`setup`/`teardown` 接收可选的 `product` id —— 缺省即所有检测到的产品。控制台只渲染**一张**家族卡片，内部每个产品一行，各自操作自己的 config 根；为每个厂商产品再开一张卡（或再开一个 adapter id）被**否决**，理由正是：同样的步骤会被复制 N 份，而操作者被迫在视觉上无从区分的卡片之间做选择。真正**逐产品**的是**状态** —— 一个 IDE 被接管时兄弟产品可以完全未动；真正**全家族唯一**、绝不能复制的是 agent 的全局模型列表与 OCR_HOME 下的信任库副本。探测同样逐产品：config 根、版本模式、安装布局各自只回答自己的产品，而安装目录自带的 `product-info.json`（`dataDirectoryName`）决定它实际写哪个 config 根。
 
@@ -143,7 +143,7 @@ advisory code，就在本包 manifest 的 `warningLabels` 里声明文案（沿�
 
 - 厂商入站协议可插拔，core 不再增长；proto 语料与其漂移工具随需要它们的插件走（安装即授权）。**传输**是另一半，而且它不动：h2 重发属于核心（§3），并通过 `relayUpstream`（ADR-0018 准入门 + 实时规则表 egress + ADR-0019 上游信任 + h2/h1 回落）暴露给网关，所以插件作者只需要写语义或观测——什么都不装的运维方同样得到可用且完整落日志的 h2/gRPC 透传。
 - 网关中继永不静默绕过 ingress-proxy 策略：`relayUpstream` 是唯一拨号路径，应用 ADR-0018 准入门、实时规则表 egress 与 ADR-0019 信任。插件自己拨号上游是缺陷，不是优化。
-- TransportContext 多了第三个实现（回调 sink 的网关 seam）—— 终端发送纪律由三个实现共同背书，插件补全对路由/熔断/捕获而言与原生腿补全无法区分。
+- TransportContext 多了第三个实现（回调 sink 的网关 seam）—— 终端发送纪律由三个实现共同背书，插件补全对路由/熔断/捕获而言与原生传输补全无法区分。
 - Bun http2 服务端的怪癖（terminator 回调时刻 `alpnProtocol` 不可靠）已固化为 preface 嗅探规则 —— 不要"简化"回纯 ALPN 路由。同一族的怪癖、同一条规矩：ALPN **顺序**是服务端偏好决策（实测，不靠假定），且 h2 兼容 IncomingMessage 会丢弃无人监听时发出的块 —— 所以 h2 请求体头部必须在第一个 await 之前同步捕获。
 - 边界：离开被接管推理路径的客户端功能 —— Tab 补全、代码库索引、登录流量 —— 不被拦截（未接管主机/中继路径，客户端对这些继续打真实后端）；网关不承担厂商校验义务（它是服务端不是客户端）；个人使用，自己的机器，自己的账号。
 - 不新增 config.yaml 节：网关生命周期状态随插件工件存放（disabled.json / registrations.json 先例，ADR-0016 姿态不动）；operator 设置的插件值存在 `<pluginsRoot()>/config/<id>.json`，永不进入 schema。

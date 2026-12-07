@@ -105,7 +105,7 @@ export interface EngineDef {
   binaryNames: string[];
   /**
    * Files every build of this engine ships BESIDE its server binary that a
-   * DECLARED FEATURE needs (`strata-vision` runs Strata's vision leg). A
+   * DECLARED FEATURE needs (`strata-vision` runs Strata's vision sidecar). A
    * missing one must never refuse a launch — it costs the feature, not the run —
    * which is exactly why it has to be reported: without this a deleted file
    * turned into a silent text-only launch. Names are extension-less; the check
@@ -917,7 +917,7 @@ export interface EngineAvailability {
  * actually ships — a target chip whose asset is missing is rendered disabled
  * instead of failing the install click after the operator committed to it.
  *
- * The default leg is the market's own (`localTransport`), so a proxy-only setup
+ * The default egress is the market's own (`localTransport`), so a proxy-only setup
  * probes over the proxy instead of leaking a direct GitHub dial. Both the
  * transport refusal and the release deadline come back as this row's `error`,
  * which the engine card renders — a probe that cannot run must SAY why.

@@ -10,9 +10,9 @@
 Two questions were open at once, and they were the same question:
 
 1. `ingressProxy.unresolvedModel` (ADR-0003 §7a) was a **second model-addressing policy living in transport config**. Its three verbs each duplicated a mechanism that already had an owner — `fail` reproduced the `#variant` 404 contract, `direct` reproduced the proxy's own byte-verbatim passthrough, and a modelRef reproduced combos and tier aliases. Its per-host override table was the only part with no twin, and its only real use case ("this host's catalog is not mirrored here") is a fact about a VENDOR, not a global policy.
-2. The MITM leg **understood model traffic itself**: the interceptor detected canonical surfaces and dispatched them into the pipeline, so "who handles this request" was answered in two places — the plugin registry (host claims) and the interceptor (path table).
+2. The MITM transport **understood model traffic itself**: the interceptor detected canonical surfaces and dispatched them into the pipeline, so "who handles this request" was answered in two places — the plugin registry (host claims) and the interceptor (path table).
 
-The observed cost of (1) was a dedicated console page, a nav item, eight locale namespaces, a config key with three YAML comment entries, one test file, a `DirectForwardPlan` result shape, a `direct`-only transport executor, and an orchestrator branch that had to ask "am I on the MITM leg?". The observed cost of (2) was that a gateway plugin could claim a host but could never *own the canonical wires*, because the interceptor had already taken them.
+The observed cost of (1) was a dedicated console page, a nav item, eight locale namespaces, a config key with three YAML comment entries, one test file, a `DirectForwardPlan` result shape, a `direct`-only transport executor, and an orchestrator branch that had to ask "am I on the MITM transport?". The observed cost of (2) was that a gateway plugin could claim a host but could never *own the canonical wires*, because the interceptor had already taken them.
 
 ## Decision
 
@@ -20,7 +20,7 @@ The observed cost of (1) was a dedicated console page, a nav item, eight locale 
 
 `ingressProxy.unresolvedModel`, `pipeline/unresolved-model.ts`, the `UnresolvedModelConfig` type, the `DirectForwardPlan` result, `surfaces/direct-forward.ts`, the `directMiss` orchestrator path, the console page, its route, its nav entry and its locale namespace **do not exist**. Nothing is accepted, translated or warned about.
 
-A model name that survives every resolution stage reaches the classifier — on **every** leg, MITM included. That is the entire behavior. There is no "MITM is special" posture left anywhere in the pipeline, and the orchestrator no longer asks which leg it is on.
+A model name that survives every resolution stage reaches the classifier — on **every** side, MITM included. That is the entire behavior. There is no "MITM is special" posture left anywhere in the pipeline, and the orchestrator no longer asks which side it is on.
 
 The reason this is a deletion rather than a smaller key: each verb was a duplicate of an existing decision point, and a duplicate that disagrees is worse than a missing feature. A vendor whose model names the gateway does not mirror is handled by *not claiming that vendor's host* (the request then forwards transparently, byte-verbatim, which is what `direct` was imitating) or by a gateway plugin that maps names explicitly (which is what a modelRef was imitating, but with the mapping owned by the thing that knows the vendor).
 
@@ -67,7 +67,7 @@ What an operator can do today without any of that: install a wildcard package th
 
 - **Deletions.** One console page + route + nav item, eight locale entries, one config key (with three YAML comment entries in each of en/zh), one 223-line test file, one test block in `forward-proxy.test.ts`, one assertion in `config-migration.test.ts`, `pipeline/unresolved-model.ts`, `surfaces/direct-forward.ts`, `DirectForwardPlan`, `directForward`, `directMiss`, `ProcessContext.unresolvedModel`, `TransportContext.relayUpstream`'s only caller.
 - **The `ingressProxy` section is now purely transport.** Rules, admission, TLS trust, access log, port/host/caDir. Nothing in it decides what a model name means.
-- **The interceptor has no dispatch branch.** `ingress-proxy/interceptor.ts` is `findGateway` → `handle` → otherwise `return false`. It cannot answer "what does this request mean", only "who owns it" — so no future surface can be added to the MITM leg without going through a gateway row.
+- **The interceptor has no dispatch branch.** `ingress-proxy/interceptor.ts` is `findGateway` → `handle` → otherwise `return false`. It cannot answer "what does this request mean", only "who owns it" — so no future surface can be added to the MITM transport without going through a gateway row.
 - **A proxied client's unknown model name is no longer a 404 and no longer a passthrough.** It routes like any other unregistered name: the classifier decides. An operator who wants a hard failure registers the name, or uses a plugin that maps it.
 - **`listGatewayHosts()` returns the wildcard verbatim.** It is the claim vocabulary, not a resolved host list; consumers that need concrete hosts filter `'*'` themselves. The rule table's `claimed` reason stays exact-match, so a wildcard gateway does not silently flip every host to `intercept` — MITM decisions remain the table's.
 - **The vendored `dist/` artifacts carry the retired strings** until the next build; they are generated, never read by anything at runtime, and are not a compatibility promise.

@@ -75,6 +75,11 @@ jobs:
       - name: Guard — version fields match root package.json
         run: bun scripts/version-sync.ts --check
 
+      - name: Guard — retired vocabulary and frozen wire keys
+        run: |
+          bun scripts/verify-retired-vocabulary.ts
+          bun scripts/verify-frozen-wire-keys.ts
+
       - name: Build backend + frontend dist
         run: bun run build
 

@@ -395,7 +395,7 @@ export async function readOsProxyEndpoint(): Promise<OsProxyEndpoint | undefined
 
 /** WinINET's per-scheme form (`http=host:port;https=host:port`) reduces to
  *  one endpoint; an `http://` prefix is stripped but `user:pass@` is kept.
- *  A SOCKS-only config (`socks=host:port`) yields nothing: the machine leg
+ *  A SOCKS-only config (`socks=host:port`) yields nothing: the machine route
  *  speaks the HTTP proxy protocol, and reporting a direct run is honester
  *  than dialing `socks=...` as a hostname. */
 function pickWinServer(raw: string): string | undefined {

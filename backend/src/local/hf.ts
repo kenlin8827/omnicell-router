@@ -81,7 +81,7 @@ export const HF_READ_TIMEOUT_MS = 15_000;
  *  {@link hfJson}, which applies the cache/in-flight window first. */
 export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutMs = HF_READ_TIMEOUT_MS): Promise<T> {
   // The deadline is combined with a caller-supplied abort rather than replacing
-  // it: a cancelled download leg must still cancel immediately.
+  // it: a cancelled download must still cancel immediately.
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -94,7 +94,7 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
     else signal.addEventListener('abort', onCallerAbort, { once: true });
   }
   try {
-    // The market's leg, resolved at call time: `direct` or the operator's
+    // The market's egress, resolved at call time: `direct` or the operator's
     // outbound proxy (a proxy-only setup must never leak a direct Hub read).
     const res = await localTransport()(url, { headers: hfHeaders(), signal: controller.signal });
     if (!res.ok) {
@@ -146,9 +146,9 @@ export function resetHfCache(): void {
 
 function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T> {
   // A caller-supplied abort must not cancel a shareable read, so an aborted
-  // leg stays a direct, uncached fetch.
+  // egress stays a direct, uncached fetch.
   if (signal) return fetchHfJson<T>(url, signal);
-  // The LEG is part of the key: the same URL read over the proxy and over a
+  // The EGRESS is part of the key: the same URL read over the proxy and over a
   // direct dial are not interchangeable answers once the operator flips the
   // switch, and a shared entry would make the switch look like it did nothing.
   const key = `${resolveLocalEgress().egress}|${url}`;

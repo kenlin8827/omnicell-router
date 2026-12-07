@@ -226,7 +226,7 @@ export async function postProviderStream(options: {
    * One I/O wait, bounded by the idle budget. The deadline is a RACE, not just
    * an `abort()`: abort settles a pending body read (verified on the Bun
    * runtime) but it interrupts I/O, not a suspended caller — and it cannot be
-   * armed before the response head exists. Racing gives the provider leg one
+   * armed before the response head exists. Racing gives the provider call one
    * mechanism for "no bytes for an idle budget", covering the head wait (which
    * otherwise had no deadline until the total timeout), the SSE body loop and
    * the buffered-body loop.

@@ -38,8 +38,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `session` | 最大写时容器：网关自持的会话实体 | `sessionId` | 写时 | `gen_ai.conversation.id`、`anthropic.session.id` |
 | `turn` | **一次用户提示**及它驱动的全部 request；工具循环续接**不**新开 turn | 每个 `sessionId` 内的 `turnIndex`——是**属性**，不是 id | 写时（准入闸口） | conversational turn（「one turn, many requests」那一支） |
-| `request` | **一次入站客户端请求**及它引发的全部 HTTP 腿 | `requestId` | 写时 | server span + 其下的 client span |
-| `exchange` | **一条腿上的一次 HTTP 请求及其响应** | `exchangeId` + `attempt` | 写时 | 一次 HTTP message exchange（RFC 9110） |
+| `request` | **一次入站客户端请求**及它引发的全部 HTTP 交换 | `requestId` | 写时 | server span + 其下的 client span |
+| `exchange` | **一个方向上的一次 HTTP 请求及其响应** | `exchangeId` + `attempt` | 写时 | 一次 HTTP message exchange（RFC 9110） |
 | `event` | 一次 exchange 的**单个阶段记录**（`request` 或 `response`） | `id`（`evt_…`）、`phase` | 写时 | 阶段 / span 事件 |
 
 简写：`session ⊃ turn ⊃ request ⊃ exchange ⊃ event`。
@@ -49,12 +49,12 @@
 没有 turn 表、没有 turn 归档记录。第二，`exchange` 是一对，绝不是容器：
 `client ↔ gateway` 与 `gateway ↔ upstream` 是两个不同的 HTTP 请求，因此是两个不同的
 exchange。一个 request 拥有 2–N 个 exchange：客户端一对、上游 failover 的每一跳、
-以及 Layer-2 决策对（`purpose: 'l2-decision'`，按上游腿路由）。
+以及 Layer-2 决策对（`purpose: 'l2-decision'`，按上游方向路由）。
 
 ### 2. id 列即权威
 
-`exchangeId` 把一条腿上的请求事件与它的响应事件精确配对。`requestId` 连接一次入站
-调用的**全部**腿：客户端对、上游对、每个 failover 尝试与 Layer-2 决策对。这与
+`exchangeId` 把一条路径上的请求事件与它的响应事件精确配对。`requestId` 连接一次入站
+调用的**全部**交换：客户端对、上游对、每个 failover 尝试与 Layer-2 决策对。这与
 OpenTelemetry HTTP 重试约定同形：一个入站 SERVER span 拥有每次发送尝试的 CLIENT
 span。`requestId` 不是 trace：调用方的 `traceparent` 可能覆盖整段对话，因此 trace 是
 由多个请求组成的 DAG，绝不是一个请求（ADR-0021）。
@@ -89,7 +89,7 @@ span。`requestId` 不是 trace：调用方的 `traceparent` 可能覆盖整段�
 - 超时后重发同一提示的客户端请求是**新** turn。网关不猜意图；幂等是客户端的选项，
   不是启发式。
 - 完全没有用户消息：`no_prompt`、`turnIndex: null`。
-- failover 各跳、内部重试、重入与 Layer-2 决策腿是**同一个** request，永不分配。
+- failover 各跳、内部重试、重入与 Layer-2 决策调用是**同一个** request，永不分配。
 
 ### 5. 唯一写入者，仅观测
 
@@ -115,9 +115,9 @@ trace 二者存其一，`max+1` 种子就能恢复高水位；要发生键碰撞
   `turnIndex` / `isPromptStart` / `turnDecision`，读取方只是复制。读路径中没有任何
   `derived` 回退，也没有任何提示词文本启发式。
 - 六个固定摘要槽位被 `CaptureRequestSummary` 上的 `exchanges[]` 取代，按
-  `(leg, attempt)` 分桶。failover 的每一跳与决策对都保持可见；控制台抽屉按
+  `(direction, attempt)` 分桶。failover 的每一跳与决策对都保持可见；控制台抽屉按
   `<exchangeId>:<phase>` 为每个 exchange 阶段渲染一个标签页，`attempt > 1` 带标号。
-- `attempt` 在 `(requestId, leg)` 内 1 起编号；客户端 exchange 恒为 1，上游 failover
+- `attempt` 在 `(requestId, direction)` 内 1 起编号；客户端 exchange 恒为 1，上游 failover
   每跳/原地重试各 +1。写时盖章，绝不在读取时推断。
 - 时序契约：一条事件的 `ts` 是该阶段发生的时刻；流式响应事件另带 `firstByteTs`
   （首个 body 分片）。于是 `latencyMs = response.ts - request.ts`、
@@ -141,9 +141,9 @@ trace 二者存其一，`max+1` 种子就能恢复高水位；要发生键碰撞
   **写时**实体，不是最大的可能分组。它是索引键，不是第六层。
 - 独立决策面自铸 `requestId` 且无用户提示，因此不属于任何 turn
   （`turnIndex: null`）。
-- 网关**没有**第三条腿。`direction` 恰为 `client | upstream`，且命名的是**腿**而非
+- 网关**没有**第三个方向。`direction` 恰为 `client | upstream`，且命名的是**方向**而非
   向量：响应事件与其请求事件携带相同的 `direction`。客户端收到的响应是
-  `clientResponse`——按腿命名，与 `clientRequest` 同一坐标系；旧的
+  `clientResponse`——按方向命名，与 `clientRequest` 同一坐标系；旧的
   `gatewayResponse` 拼写按发送者命名，已退役。`normalizedRequest` 是无 socket、
   无状态码、无时延的**内存报文形状**；`clientRequest → normalizedRequest →
   upstreamRequest` 是报文形状链，不是一组事件。
@@ -160,7 +160,7 @@ trace 二者存其一，`max+1` 种子就能恢复高水位；要发生键碰撞
   `(sessionId, spanId, ts)` 确定性铸造（重跑铸出同一 id）。两种形态的 turn 身份
   都来自准入闸口所用的同一套结构化规则（`classifyTurnBoundary`），对归档已记录的
   原 body 按文件顺序重放、按会话串接上一请求的消息数；`attempt` 为同一
-  `(requestId, leg)` 内每个不同 exchange 的序号；退役词汇被丢弃。引擎对每条重写行
+  `(requestId, direction)` 内每个不同 exchange 的序号；退役词汇被丢弃。引擎对每条重写行
   盖 `migratedFrom: 1`，因此迁移期重建的 turn 绝不会被误认为准入闸口印章；而始终
   没到达目标 schema 的行仍被归档行校验器**拒绝**，绝不静默归一化。无法干净收口的
   旧 span 序列由该 step 自己**修进**目标 schema（落在任何 client 请求之外的 upstream
@@ -187,12 +187,12 @@ trace 二者存其一，`max+1` 种子就能恢复高水位；要发生键碰撞
 | `tun`、`tune` 作作用域单位 | `tun` 是笔误；`tune/tuning/tunable` 已表示配置调整，`tunnel` 归 ADR-0018/0020 所有 |
 | 裸 `turn` 指 HTTP 交互或一次入站请求 | 用 `request`；一个 `requestId` = 一个请求 |
 | `turn` 指准入/预算单位 | ADR-0023 的 `admitRequest()`、预算与重入计数按 REQUEST |
-| `exchange` 指整个推理调用或配对容器 | exchange 是一条腿上的一次请求及其响应 |
+| `exchange` 指整个推理调用或配对容器 | exchange 是一条路径上的一次请求及其响应 |
 | `request` 指出站 HTTP 报文 | 出站报文是 exchange；`request` 是入站客户端请求及它引发的一切 |
 | `gatewayRequest` | 网关不会给自己发请求；`plugins/gateways.ts` 的 `GatewayRequestInfo` 是插件匹配参数，不是请求对象 |
-| `gatewayResponse` | 已退役，改用 `clientResponse`：响应按腿命名，与 `clientRequest` 一致 |
+| `gatewayResponse` | 已退役，改用 `clientResponse`：响应按方向命名，与 `clientRequest` 一致 |
 | 领域模型中的 `traceId` / `spanId` | ADR-0021 禁用；`clientRequestId` 仅作关联 |
-| `direction: 'gateway'` | 会捏造没有网络腿的 HTTP 事件 |
+| `direction: 'gateway'` | 会捏造没有网络方向的 HTTP 事件 |
 | 捕获平面之外的裸 `event` | 三本观测账本（失败/限流/配额）存 `ledger events`；无限定词的 `event` 只指捕获阶段记录 |
 | 新增 `round*` 读平面符号 | `roundNumber` / `totalRounds` / `CaptureRoundIndexEntry` 已**删除**；turn 由写时 `turnIndex` 作键。不得重新引入窗口内重编号 |
 
@@ -219,7 +219,7 @@ trace 二者存其一，`max+1` 种子就能恢复高水位；要发生键碰撞
 ## 参考
 
 - ADR-0008 §5（捕获模型、schema-2 归档）
-- ADR-0021（网关自持 id、无 `traceId` / `spanId`、同请求各腿共享 `requestId`）
+- ADR-0021（网关自持 id、无 `traceId` / `spanId`、同请求各交换共享 `requestId`）
 - ADR-0023（`admitRequest()` 与预算按请求而非按提示）
 - ADR-0002 §1 / 后果节（`conversationKey`）；ADR-0018 / ADR-0020（`tunnel`）
 - `docs/design/glossary.md`（查表；中文镜像在 `docs/design/zh-CN/`）

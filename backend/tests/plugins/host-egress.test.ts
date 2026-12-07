@@ -15,11 +15,11 @@ import type { ProxyConfig } from '../../src/config/types.js';
  *
  *   - `host.fetch(url, init, { provider, model })` — the dial, split-aware;
  *   - `host.egressProxyFor(url, { provider, model })` — the SAME decision as
- *     facts (the leg, why it holds, and where the proxy is), so a plugin that
+ *     facts (the egress, why it holds, and where the proxy is), so a plugin that
  *     must dial a vendor daemon itself can do so without re-implementing the
  *     lists. It hands out an endpoint, never a rule table.
  *
- * The proxy leg is asserted through `egressProxyFor` (a real proxied dial needs a
+ * The proxy egress is asserted through `egressProxyFor` (a real proxied dial needs a
  * reachable non-loopback upstream, impossible in a unit test) — and both
  * primitives run the SAME resolver, so a passing `egressProxyFor` is what makes
  * the `host.fetch` dial split-aware.
@@ -74,7 +74,7 @@ describe('plugin host egress seam', () => {
   });
 
   it('names `unlisted` for both shapes of "the allowlist does not cover me"', () => {
-    // No list at all, then a list that covers someone else: same leg, same
+    // No list at all, then a list that covers someone else: same egress, same
     // operator fix (add a matching include), so one reason — asserted for both
     // so a future split of the union cannot happen silently.
     initProxyConfig({ enabled: true, url: 'http://proxy.invalid:8080' } as ProxyConfig);
@@ -139,15 +139,15 @@ describe('plugin host egress seam', () => {
 
   /**
    * A plugin that SPAWNS a vendor daemon cannot use `fetch` — the child dials itself —
-   * so it reads the leg through `egressProxyFor` (ADR-0022: "for a caller the core
-   * cannot dial for (a vendor daemon the plugin spawns), the leg as FACTS so the plugin
+   * so it reads the egress through `egressProxyFor` (ADR-0022: "for a caller the core
+   * cannot dial for (a vendor daemon the plugin spawns), the egress as FACTS so the plugin
    * can point it at the operator's proxy itself").
    *
    * That is the WHOLE contract: the verdict's `url` goes straight into the daemon
    * option, and `direct` becomes `undefined`. There is no second method — a daemon
    * flavour of this seam would be a drift twin of the same resolver.
    */
-  it('a spawned daemon takes its leg straight from egressProxyFor', () => {
+  it('a spawned daemon takes its egress straight from egressProxyFor', () => {
     initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7891', includes: ['qoder-cli/*'] } as ProxyConfig);
     const verdict = host().egressProxyFor('https://api2.qoder.sh', { provider: 'qoder-cli' });
     // The plugin's one-line mapping: `mode === 'proxy' ? url : undefined`.
@@ -156,7 +156,7 @@ describe('plugin host egress seam', () => {
   });
 
   it('the plugin mode argument overrules the split, and omitting it follows the split', () => {
-    // ADR-0022 amendment: a package may name its own leg. `'proxy'` reaches the
+    // ADR-0022 amendment: a package may name its own egress. `'proxy'` reaches the
     // operator's endpoint even when no include names this caller; `'direct'`
     // goes direct; `'inherit'` (the default every existing call gets) leaves the
     // provider/model split in charge exactly as before.
@@ -202,7 +202,7 @@ describe('plugin host egress seam', () => {
   });
 
   it('host.fetch takes the same mode argument as egressProxyFor', async () => {
-    // The dial and the reported leg must never disagree: `fetch` is the same
+    // The dial and the reported egress must never disagree: `fetch` is the same
     // resolver with the same folded argument. A forced proxy dial against an
     // unreachable endpoint fails fast — proof the mode reached the dial.
     initProxyConfig({ enabled: true, url: 'http://127.0.0.1:9/', includes: [] } as ProxyConfig);
@@ -215,7 +215,7 @@ describe('plugin host egress seam', () => {
     ).rejects.toMatchObject({ code: 'outbound_egress_refused' });
   });
 
-  it('every direct leg maps to no daemon option at all', () => {
+  it('every direct egress maps to no daemon option at all', () => {
     // `undefined` is what `startDaemon` reads as "no proxy", so the same one-line
     // mapping covers "proxy off", "my rule excludes me" and "no endpoint".
     const mapped = () => {

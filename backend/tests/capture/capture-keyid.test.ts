@@ -137,7 +137,7 @@ describe('capture-keyid (API-key attribution on request logs)', () => {
 
     await waitUntil(() => eventsFor(marker).length >= 2);
     for (const ev of eventsFor(marker)) {
-      assert.equal(ev.apiKey, undefined, 'master-key leg stays unattributed (no client key entry)');
+      assert.equal(ev.apiKey, undefined, 'master-key path stays unattributed (no client key entry)');
     }
   });
 

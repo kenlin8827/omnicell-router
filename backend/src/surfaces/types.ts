@@ -18,7 +18,7 @@ import type { ExecutionResult } from '../types/router.js';
  *               makeModelAccessGuard(registry)(req, reply, model); a denial
  *               has ALREADY been written as a 403 by the guard, callers only
  *               check the boolean and must NOT send another response.
- * - 'exempt'  — POLICY EXEMPTION (MITM ingress-proxy leg): the tunnel peer is
+ * - 'exempt'  — POLICY EXEMPTION (MITM ingress-proxy transport): the tunnel peer is
  *               authenticated by the CONNECT/TLS layer, not an API key, so
  *               every model passes and the capture's inbound request headers
  *               carry no key identity. `keyName`/`policy` pin the empty view
@@ -114,7 +114,7 @@ export interface TransportContext {
  * to both transports (TransportContext.url), which is why the SECOND argument
  * carries it instead of widening the parse contract of every surface.
  *
- * On the MITM leg the request target may be absolute-form
+ * On the MITM transport the request target may be absolute-form
  * (`http://host/v1/...`), exactly like detectSurface already tolerates; a
  * URL-addressed wire normalizes that itself.
  */
@@ -174,7 +174,7 @@ export interface ChatSurface {
   encodeJson(result: ExecutionResult, state: unknown): unknown;
   encodeStream(result: ExecutionResult, state: unknown): string[];
   /**
-   * Pass-through frame encoder for the streamed leg: ONE upstream chunk → one
+   * Pass-through frame encoder for the streamed transport: ONE upstream chunk → one
    * SSE frame, or `null` to drop it. Present on a wire whose client protocol is
    * chunk-shaped end to end (`chat` and, since the relay lifecycle hooks,
    * `responses`); a surface without it keeps the buffered `encodeStream` path
@@ -182,7 +182,7 @@ export interface ChatSurface {
    * relay when the surface can encode chunks.
    */
   encodeChunk?(event: StreamEvent, ctx: ChatChunkContext): string | null;
-  /** Runs BEFORE the first response byte on the buffered leg (responses: RespStore.append). */
+  /** Runs BEFORE the first response byte on the buffered transport (responses: RespStore.append). */
   afterResult?(result: ExecutionResult, state: unknown): void;
   /**
    * Relay lifecycle for a wire that is NOT chat-chunk shaped but can still
@@ -217,7 +217,7 @@ export interface ChatSurface {
  * `requestCapture.enabled` (the single master, default OFF — the privacy
  * opt-in) is true, and emission lives after
  * every gate. A captured surface request is FULL-CHAIN: client exchange
- * plus the upstream leg (the native vendor passthrough or the synthesized
+ * plus the upstream transport (the native vendor passthrough or the synthesized
  * conversion call, per the model's resolved wire — ADR-0008 §7;
  * no purpose tag — unambiguous within its own turn). FinOps/trace stay
  * excluded; the default-off path is

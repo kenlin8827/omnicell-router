@@ -105,7 +105,7 @@ export const LocalSettingsPage: React.FC = () => {
   const [latencies, setLatencies] = useState<Record<string, number | 'fail'>>({});
   const [pinging, setPinging] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const leg = useLocalModelEgress();
+  const egressState = useLocalModelEgress();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -377,30 +377,30 @@ export const LocalSettingsPage: React.FC = () => {
                   })}
                 </div>
               </div>
-              {/* The market's leg, editable here as on the market and engines
+              {/* The market's egress, editable here as on the market and engines
                   pages — one stored setting, three painted switches. The page
                   keeps the full hint text because this is the form where the
                   operator reads before picking; the probe rows below ride the
-                  chosen leg, so a `proxy` pick that cannot dial is warned
+                  chosen egress, so a `proxy` pick that cannot dial is warned
                   before the probes run and fail for a reason nobody sees. */}
               {settings && (
-                <Field label={t('localModels.egressLabel')} hint={t(leg.egress === 'proxy' ? 'localModels.egressProxyHint' : 'localModels.egressDirectHint')}>
-                  {leg.known ? (
+                <Field label={t('localModels.egressLabel')} hint={t(egressState.egress === 'proxy' ? 'localModels.egressProxyHint' : 'localModels.egressDirectHint')}>
+                  {egressState.known ? (
                     <>
                       <SegGroup
                         size="md"
-                        value={leg.egress}
+                        value={egressState.egress}
                         onChange={(v) => {
-                          void leg.change(v as LocalEgress)
+                          void egressState.change(v as LocalEgress)
                             .then(() => toast.success(t('localModels.egressSaved')))
                             .catch((err) => toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`));
                         }}
                         options={[
-                          { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: leg.busy },
-                          { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: leg.busy },
+                          { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: egressState.busy },
+                          { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: egressState.busy },
                         ]}
                       />
-                      {leg.egress === 'proxy' && !leg.proxyConfigured && (
+                      {egressState.egress === 'proxy' && !egressState.proxyConfigured && (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                           <AlertTriangle size={12} />
                           {t('localModels.egressNoEndpoint')}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { OrderedRelay } from '../../src/ingress-proxy/ordered-relay.js';
 
 /**
- * The MITM leg holds the client's plaintext until its loopback hop is
+ * The MITM transport holds the client's plaintext until its loopback hop is
  * connected. This is the contract that keeps the request head ahead of the
  * body: without it, chunks written to the not-yet-connected socket queue ahead
  * of the flushed head and the inner parser answers 400 to a request it never

@@ -9,7 +9,7 @@ import type { ClientGatewayPlugin, PluginDeclaredEgress } from './types.js';
  * hosts itself, speaking the vendor's native wire (Connect/protobuf for
  * Cursor). Claims are host-scoped and opt-in by plugin installation — the
  * ADR-0008 inference-surface table stays CLOSED; gateway routes never become
- * rows there because they only exist behind the MITM leg, never as direct
+ * rows there because they only exist behind the MITM transport, never as direct
  * `/v1` endpoints.
  *
  * TWO claim shapes (ADR-0026):
@@ -48,7 +48,7 @@ export const WILDCARD_HOST_CLAIM = '*';
 const gateways = new Map<string, ClientGatewayPlugin>();
 
 /**
- * The outbound-leg opinions each live gateway holds for its claimed hosts,
+ * The outbound-egress opinions each live gateway holds for its claimed hosts,
  * keyed by plugin id. It rides the SAME staging/commit/prune cycle as
  * `gateways`, so it can never outlive a claim: an uninstalled or disabled
  * plugin stops declaring on the same swap that stops it intercepting. A
@@ -73,7 +73,7 @@ export const CLAIM_EGRESS_SOURCES = ['operator', 'code', 'manifest'] as const;
  *  are different things an operator is entitled to tell apart. */
 export type ClaimEgressSource = (typeof CLAIM_EGRESS_SOURCES)[number];
 
-/** Decrypted-request shape both proxy legs can provide (h1 native, h2 compat layer). */
+/** Decrypted-request shape both proxy transports can provide (h1 native, h2 compat layer). */
 export interface GatewayRequestInfo {
   method?: string;
   /** Request target (`:path` on the h2 compat layer), never lowercased. */
@@ -87,7 +87,7 @@ const nextClaimEgress = new Map<string, ClaimEgressSources>();
 
 /** Register one gateway under its plugin id (staging side of the swap).
  *  `egress` holds what the two NON-CODE tiers said about this gateway's hosts:
- *  the manifest's default leg and the operator's plugin-level switch. An
+ *  the manifest's default egress and the operator's plugin-level switch. An
  *  `inherit` or absent tier stores nothing, so a host with no opinion from that
  *  tier is simply not represented rather than present with a no-op value. */
 export function stageGateway(
@@ -165,15 +165,15 @@ export function listGatewayHosts(): Set<string> {
 }
 
 /**
- * Who decides the outbound leg of a host a client gateway claims, and in what
- * order (ADR-0018 Revision 5). Once a package claims a host, the leg under that host
+ * Who decides the outbound egress of a host a client gateway claims, and in what
+ * order (ADR-0018 Revision 5). Once a package claims a host, the egress under that host
  * is the package's business:
  *
  *   1. the OPERATOR's plugin-level switch (`plugins/config/<id>.json`), when it
- *      explicitly picked a leg — the operator outranks the code they installed;
+ *      explicitly picked an egress — the operator outranks the code they installed;
  *   2. the gateway's own CODE (`egressFor`), which may answer host by host and
  *      change its mind per request;
- *   3. the MANIFEST's declared default leg.
+ *   3. the MANIFEST's declared default egress.
  *
  * `undefined` means the claim has no opinion, which is the only way the rule
  * table's `egress` reaches a claimed host.
@@ -226,7 +226,7 @@ function codeEgress(gw: ClientGatewayPlugin, host: string): PluginDeclaredEgress
 }
 
 /**
- * Every concretely claimed host whose claim currently speaks about the leg.
+ * Every concretely claimed host whose claim currently speaks about the egress.
  * A snapshot, so the table LINT can ask "is this row's `egress` reachable?"
  * without treating plugin code as a lint input; routing itself asks
  * `claimEgressFor()` per request.
@@ -257,7 +257,7 @@ export function listGateways(): Map<string, ClientGatewayPlugin> {
 }
 
 /** Ask one gateway whether it takes THIS request. The accept hook is
- *  `match()` — a throwing one is a decline, never a broken proxy leg. */
+ *  `match()` — a throwing one is a decline, never a broken proxy transport. */
 function accepts(gw: ClientGatewayPlugin, info: GatewayRequestInfo): boolean {
   try {
     return gw.match(info);

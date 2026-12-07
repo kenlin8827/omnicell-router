@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom';
  *   2. it is GONE once the finding is gone — no permanently greyed button
  *      sitting under a table that has nothing left to tighten.
  *
- * The finding itself is the backend's (the resolver the live proxy legs call);
+ * The finding itself is the backend's (the resolver the live proxy routes call);
  * the page only decides whether to draw the action, which is why the mock here
  * feeds `warnings` straight through.
  */

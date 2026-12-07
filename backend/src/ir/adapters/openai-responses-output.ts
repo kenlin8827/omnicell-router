@@ -116,7 +116,7 @@ function extensionPayloadOf(item: OutputItem): Record<string, unknown> {
  * its cached value, so an item never changes name between `output_item.added`, the terminal
  * response, and a later replay, on ANY item type. A mint inside a branch below is therefore
  * a fallback of last resort, not a second namespace. An EMPTY id counts as absent on every
- * branch — the stream leg treats it the same way, and the two legs must not disagree.
+ * branch — the stream path treats it the same way, and the two paths must not disagree.
  */
 function outputItemToWire(item: OutputItem, anchor?: string): Record<string, unknown> {
   if (item.type === 'message') {
@@ -167,9 +167,9 @@ function outputItemToWire(item: OutputItem, anchor?: string): Record<string, unk
   // A same-protocol built-in item passes through with its own shape, but as a COPY: the
   // canonical item is the very object capture and the session store read, and stamping a
   // minted name into the payload would edit the operator's record of the upstream response.
-  // Its name still has to be present on BOTH legs: the stream mints an `item_` anchor for a
-  // payload with none, so the buffered leg mints the same shape instead of omitting the field
-  // (AGENTS.md: a field present on only one leg is a bug).
+  // Its name still has to be present on BOTH paths: the stream mints an `item_` anchor for a
+  // payload with none, so the buffered path mints the same shape instead of omitting the field
+  // (AGENTS.md: a field present on only one path is a bug).
   const payload = extensionPayloadOf(item);
   const payloadId = typeof payload.id === 'string' && payload.id ? payload.id : undefined;
   return { ...payload, id: payloadId ?? anchor ?? shortId('item_') };
@@ -387,7 +387,7 @@ export class OpenAIResponsesEventEncoder {
     const sourceId = 'id' in item && typeof item.id === 'string' && item.id ? item.id : undefined;
     // An extension item keeps its name INSIDE the payload (`web_search_call` arrives as
     // `{ id: 'ws_…', … }`), and `'id' in item` is false for the wrapper — so reading only the
-    // wrapper made the stream mint a name the buffered leg never shows. The payload is
+    // wrapper made the stream mint a name the buffered path never shows. The payload is
     // validated HERE, before the anchor is cached: checking it only at render time left a
     // cached name behind for an item that then failed mid-stream, so a retry of the same
     // output index could inherit an id from a request that never completed.

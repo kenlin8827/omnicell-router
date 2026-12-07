@@ -19,7 +19,7 @@ import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../e
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
 import { installMihomoBinary } from '../egress-proxy/mihomo-binary.js';
 import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
-import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchForLeg, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
+import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchFor, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
 import { clearMihomoCoreLogs, mihomoCoreLogsSince } from '../egress-proxy/mihomo-logs.js';
 import { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
 import { fetchSubscriptionYaml, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
@@ -36,36 +36,36 @@ import { DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_UR
 import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
- * Asset transfers the gateway is running right now, keyed by leg (`core`,
+ * Asset transfers the gateway is running right now, keyed by transfer id (`core`,
  * `geo:machine`, `geo:node`). The console needs an explicit stop because a
  * walk-away is INVISIBLE here: measured on Bun 1.3.14, a client that abandons a
  * hijacked NDJSON response fires no `close` on the request, the response or the
  * socket until the response ends, and a queued write callback never runs. So
  * the only reliable stop signal is the console saying so (ADR-0022), and it has
- * to reach the transfer it belongs to — never the other leg.
+ * to reach the transfer it belongs to — never another one.
  */
 const liveTransfers = new Map<string, AbortController>();
 
-/** NDJSON legs: one core install, one geo sync per egress leg. */
-const CORE_LEG = 'core';
-const geoTransferLeg = (leg: 'machine' | 'node'): string => `geo:${leg}`;
+/** NDJSON streams: one core install, one geo sync per egress route. */
+const CORE_TRANSFER = 'core';
+const geoTransferId = (route: 'machine' | 'node'): string => `geo:${route}`;
 
 /**
  * One resumable asset transfer wired to one NDJSON response: the signal the
  * engine downloads under, a `send` that stops writing once the socket is gone,
- * and `finish` to end the response and unregister the leg. The `close` listener
+ * and `finish` to end the response and unregister the transfer. The `close` listener
  * stays as a safety net for runtimes that do report a disconnect; it must skip a
  * normal end (`writableEnded`) and abort WITH a reason, so a stop surfaces as a
  * cancelled outcome instead of the engine's reasonless AbortError.
  */
-function startAssetTransfer(raw: ServerResponse, leg: string): {
+function startAssetTransfer(raw: ServerResponse, transferId: string): {
   signal: AbortSignal;
   send: (evt: Record<string, unknown>) => void;
   finish: () => void;
 } {
   let closed = false;
   const abort = new AbortController();
-  liveTransfers.set(leg, abort);
+  liveTransfers.set(transferId, abort);
   raw.on('close', () => {
     closed = true;
     if (!raw.writableEnded) abort.abort(new Error('client disconnected'));
@@ -81,7 +81,7 @@ function startAssetTransfer(raw: ServerResponse, leg: string): {
       }
     },
     finish: () => {
-      liveTransfers.delete(leg);
+      liveTransfers.delete(transferId);
       if (!raw.writableEnded) raw.end();
     },
   };
@@ -315,7 +315,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
-    const t = startAssetTransfer(raw, CORE_LEG);
+    const t = startAssetTransfer(raw, CORE_TRANSFER);
     let lastSent = 0;
     try {
       const result = await installMihomoBinary({
@@ -349,10 +349,9 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // a reason so the engine reports `download-aborted`, and the `.part` plus its
   // sidecar stay on disk: the next click resumes from the bytes it has.
   app.post('/api/admin/proxy/mihomo/transfers/cancel', async (req) => {
-    const leg = typeof (req.body as { leg?: unknown } | null)?.leg === 'string'
-      ? (req.body as { leg: string }).leg
-      : '';
-    const controller = liveTransfers.get(leg);
+    const body = (req.body ?? {}) as { transferId?: unknown };
+    const transferId = typeof body.transferId === 'string' ? String(body.transferId) : '';
+    const controller = liveTransfers.get(transferId);
     if (!controller) return { status: 'ok', cancelled: false };
     controller.abort(new Error('cancelled by the console'));
     return { status: 'ok', cancelled: true };
@@ -393,28 +392,29 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // indistinguishable from a hang. `progress` events carry the asset key and
   // byte counts, then exactly one `result`.
   //
-  // `leg` names the egress (ADR-0022): `machine` (the default) is the
+  // `route` names the egress (ADR-0022): `machine` (the default) is the
   // machine's own network — OS system proxy when one is enabled, bypass list
   // honoured, direct otherwise — and `node` goes through the core's mixed
-  // port, i.e. the selected node. The node leg refuses while the core is down;
-  // the machine leg never needs the core.
+  // port, i.e. the selected node. The node route refuses while the core is down;
+  // the machine route never needs the core.
   app.post('/api/admin/proxy/mihomo/geo', async (req, reply) => {
-    const body = (req.body ?? {}) as { leg?: unknown; refresh?: unknown };
-    const leg = body.leg === undefined ? 'machine' : body.leg === 'machine' || body.leg === 'node' ? body.leg : null;
-    if (leg === null) {
-      return reply.status(400).send({ status: 'error', message: 'leg must be machine or node' });
+    const body = (req.body ?? {}) as { route?: unknown; refresh?: unknown };
+    const requested = body.route;
+    const route = requested === undefined ? 'machine' : requested === 'machine' || requested === 'node' ? requested : null;
+    if (route === null) {
+      return reply.status(400).send({ status: 'error', message: 'route must be machine or node' });
     }
     const refresh = body.refresh === true;
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
-    const t = startAssetTransfer(raw, geoTransferLeg(leg));
+    const t = startAssetTransfer(raw, geoTransferId(route));
     let lastSent = 0;
     try {
       const dir = mihomoWorkDir();
       let fetchImpl: typeof fetch | undefined;
-      if (leg === 'node' && (refresh || !geoAssetsPresent(dir))) {
-        // The node leg is the core's own exit; a configured controller is not
+      if (route === 'node' && (refresh || !geoAssetsPresent(dir))) {
+        // The node route is the core's own exit; a configured controller is not
         // proof the mixed port is listening, so ask the live status.
         const status = await getMihomoStatus();
         if (!status.running) {
@@ -422,9 +422,9 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
           t.finish();
           return;
         }
-        fetchImpl = await geoFetchForLeg('node', { mixedPort: currentProxy().mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT });
-      } else if (leg === 'machine') {
-        fetchImpl = await geoFetchForLeg('machine', { osProxyReader });
+        fetchImpl = await geoFetchFor('node', { mixedPort: currentProxy().mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT });
+      } else if (route === 'machine') {
+        fetchImpl = await geoFetchFor('machine', { osProxyReader });
       }
       const result = await downloadMihomoGeoAssets(dir, {
         fetchImpl,
@@ -981,13 +981,13 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   });
 
   // Reachability is not latency. This endpoint answers "can the configured URL
-  // be fetched" over ONE of two legs, chosen by `mode` (default `tunnel`):
+  // be fetched" over ONE of two routes, chosen by `mode` (default `tunnel`):
   //  - `tunnel` — mihomo's delay test on the group's currently selected node;
   //  - `machine` — the machine's own egress: what any other application on
   //    this box would do. Goes through the OS system proxy when one is enabled
   //    (respecting its bypass list) and connects directly otherwise. It needs
   //    no running core and never uses `proxiedFetch` (whose `proxy.enabled`
-  //    policy would silently re-route the leg). The shell's HTTP_PROXY /
+  //    policy would silently re-route the probe). The shell's HTTP_PROXY /
   //    HTTPS_PROXY are IGNORED: they describe how this gateway was launched,
   //    not what the machine is configured to use. See `probeUrlMachine` for
   //    why it cannot use an HTTP client stack at all.
@@ -1041,7 +1041,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
 }
 
 /**
- * The machine leg's egress resolver. Defaults to the OS system-proxy reader;
+ * The machine route's egress resolver. Defaults to the OS system-proxy reader;
  * tests redirect it because a CI box's own OS settings are not the fixture.
  */
 let osProxyReader: () => Promise<OsProxyEndpoint | undefined> = readOsProxyEndpoint;
@@ -1056,7 +1056,7 @@ export function setUrlProbeOsProxyReaderForTests(
 type MachineVia = 'direct' | 'system-proxy';
 
 /**
- * The `machine` leg of the endpoint check: one request sent the way the
+ * The `machine` route of the endpoint check: one request sent the way the
  * machine's other applications send theirs — through the OS system proxy when
  * one is enabled, straight out when none is.
  *
@@ -1065,7 +1065,7 @@ type MachineVia = 'direct' | 'system-proxy';
  * `HTTP_PROXY`/`HTTPS_PROXY` from the environment (verified: a dead env proxy
  * fails them all, even `fetch(url, { proxy: '' })`), and those variables
  * describe how the gateway process was launched — not the machine. A raw
- * socket lets this leg follow the OS setting and nothing else.
+ * socket lets this route follow the OS setting and nothing else.
  *
  * Resolves on the response head (reachability, not latency grading) and never
  * throws — the route reports `{ ms }` or `{ error }`.
@@ -1114,7 +1114,7 @@ function probeUrlMachine(
     const absoluteRequest =
       `GET ${parsed.protocol}//${parsed.host}${path} HTTP/1.1\r\nHost: ${parsed.host}\r\n${proxyAuth}${headers}\r\n`;
 
-    /** The final leg on the wire: TLS once secure, plain otherwise. */
+    /** The final hop on the wire: TLS once secure, plain otherwise. */
     const sendOverTls = (transport: net.Socket): void => {
       const tlsSocket = tls.connect({ socket: transport, servername });
       socket = tlsSocket;

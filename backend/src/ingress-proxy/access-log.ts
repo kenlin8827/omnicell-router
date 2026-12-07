@@ -47,7 +47,7 @@ export interface ProxyAccessEvent {
   host: string;
   port: number;
   method?: string;
-  /** Origin-form path for MITM legs, absolute URL for plain-proxy legs. */
+  /** Origin-form path for MITM transports, absolute URL for plain-proxy transports. */
   path?: string;
   status?: number;
   durationMs?: number;
@@ -69,7 +69,7 @@ export interface ProxyAccessEvent {
   resBodyFormat?: 'hex';
   /** true when either side hit the body cap and bytes were dropped. */
   truncated?: boolean;
-  /** Wire protocol of the serving leg ('h1' | 'h2' | 'ws') — console protocol column. */
+  /** Wire protocol of the serving transport ('h1' | 'h2' | 'ws') — console protocol column. */
   wire?: string;
   /** CONNECT routing note (free-form, e.g. 'connect (blind tunnel)'). */
   note?: string;
@@ -822,7 +822,7 @@ export function createAccessTap(args: {
   method: string | undefined;
   path: string;
   requestHeaders: http.IncomingHttpHeaders;
-  /** Wire protocol of the serving leg ('h1' | 'h2' | 'ws') — surfaced in the
+  /** Wire protocol of the serving transport ('h1' | 'h2' | 'ws') — surfaced in the
    *  row so the console's protocol column can classify without re-sniffing. */
   wire?: string;
 }): AccessTap | undefined {

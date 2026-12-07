@@ -80,7 +80,7 @@ export const INPLACE_ADAPTER: StrataLayoutAdapter = {
     ctxFlag: '--max-context',
     kv: true,
   }),
-  weightsLeg: (ctx, jobId, prepared): StrataBuildStep | null => {
+  weightsStep: (ctx, jobId, prepared): StrataBuildStep | null => {
     const toolPath = path.join(ctx.workspace, 'tools', 'strata_tokenizer.py');
     if (!isFile(toolPath)) return { error: `cannot prepare this model — the tool is missing: ${toolPath}` };
     return {
@@ -94,13 +94,13 @@ export const INPLACE_ADAPTER: StrataLayoutAdapter = {
     };
   },
   prepared: (ctx) => tokenizerComplete(path.join(strataPackTarget(ctx.dataRoot, ctx.modelPath), 'tokenizer')),
-  tokenizerLeg: () => null,
+  tokenizerStep: () => null,
   drafts: {
     // An own-path family has no separate MTP draft layer: it drafts with the
     // block inside its own file, so fetching the Flash-Next drafter would spend
     // ~5 GB on weights the launch never reads (the vendor's own comment).
     buildable: () => false,
-    legs: () => [],
+    steps: () => [],
   },
   controls: () => controlsFor({ kv: true, spec: true, vision: true }),
   // Only `off` is this family's: the depth is the catalog's, and the drafter is

@@ -66,7 +66,7 @@ function wallOffset(): number {
  *
  * METERING COVERAGE (deliberate, not accidental):
  *  - inbound `requests` — counted at the Fastify auth gate for ALL four
- *    inference wires; the MITM ingress-proxy leg bypasses that preHandler and
+ *    inference wires; the MITM ingress-proxy transport bypasses that preHandler and
  *    is NOT inbound-metered. The same gate pre-reserves each admission's
  *    PROMPT-SIZE ESTIMATE (chars/4 of the body) against the tokens caps
  *    (tryDispatchWithEstimate) and reconciles it against actual usage when
@@ -84,7 +84,7 @@ function wallOffset(): number {
  *    but never locally refused: its frozen contract is "the named model
  *    answers or the upstream errors pass through" — no peek-admission there,
  *    and no breaker either (by the same contract).
- *  - internal legs (Layer-2 decision layer calls, breaker health probes) are unmetered
+ *  - internal calls (Layer-2 decision layer calls, breaker health probes) are unmetered
  *    by design — they share the decision EXECUTOR (decide.ts), and the hooks
  *    deliberately live at the HTTP surface, not in the executor.
  */

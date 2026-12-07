@@ -683,7 +683,7 @@ const mergeFacts = (base: TurnFacts, extra: TurnFacts): TurnFacts => {
 };
 
 /** Build the per-turn fact block from ANY keyed source (headers or summary
- *  frame) — identical vocabulary, so one reader serves both legs. */
+ *  frame) — identical vocabulary, so one reader serves both sides. */
 const readFacts = (get: (name: string) => string | undefined, status: number): TurnFacts => ({
   status,
   model: nonEmpty(get(HDR.model)),
@@ -2713,7 +2713,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       if (buffer.trim()) handleFrame(buffer);
       if (!isCurrent()) return null;
 
-      // Same rescue on the streaming leg: the fragments are assembled first, so
+      // Same rescue on the streaming path: the fragments are assembled first, so
       // a markup block split across frames is whole by the time we look at it.
       const streamed = toolStream.calls();
       const rescued = { content, calls: streamed };

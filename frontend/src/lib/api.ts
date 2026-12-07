@@ -623,7 +623,7 @@ export interface ProxyAccessEvent {
   reqBodyMime?: string;
   resBodyMime?: string;
   truncated?: boolean;
-  /** Wire protocol of the serving leg ('h1' | 'h2' | 'ws') — console protocol column. */
+  /** Wire protocol of the serving transport ('h1' | 'h2' | 'ws') — console protocol column. */
   wire?: string;
   note?: string;
 }
@@ -678,7 +678,9 @@ export interface PluginTrafficEvent {
   resContentType?: string;
   status?: number;
   durationMs?: number;
-  leg?: string;
+  /** Wire the plugin relayed this exchange over (its own vocabulary, e.g.
+   *  `h1-splice` / `h2`). */
+  via?: string;
   reqTruncated?: boolean;
   resTruncated?: boolean;
   /** Captured header maps (names lowercased, values capped by the plugin). */
@@ -883,7 +885,7 @@ export interface RuleWarning {
   detail?: string;
 }
 
-/** Which tier of a client-gateway claim owns the leg under its hosts (backend
+/** Which tier of a client-gateway claim owns the egress under its hosts (backend
  *  `ClaimEgressSource`): the operator's plugin-level switch, the plugin's own
  *  per-request code, or the manifest's declared default. */
 export type ClaimEgressSource = 'operator' | 'code' | 'manifest';
@@ -897,7 +899,7 @@ export interface HostDecision {
   /**
    * Set when a claiming gateway's own tier decided the EXIT: which tier spoke
    * (ADR-0018 Revision 5). The provenance the probe needs, because `reason` says why
-   * the host is decrypted and nothing about who chose the leg under it.
+   * the host is decrypted and nothing about who chose the egress under it.
    */
   egressClaim?: ClaimEgressSource;
   ruleIndex?: number;
@@ -925,19 +927,19 @@ export interface ClaimSource {
   pluginId: string;
   hosts: string[];
   /**
-   * The legs this plugin's claims currently ask for (ADR-0018 Revision 5) — normally
+   * The egresses this plugin's claims currently ask for (ADR-0018 Revision 5) — normally
    * one entry, empty when nothing speaks (the table decides) and two when the
    * hosts differ, which the plugin's own per-host answer can do legitimately.
-   * It is a leg name, never a proxy address.
+   * It is an egress name, never a proxy address.
    */
   egress: Array<'proxy' | 'direct'>;
   /**
-   * Each claimed host resolved through the SAME backend resolver the proxy legs
+   * Each claimed host resolved through the SAME backend resolver the proxy routes
    * call, so the dialog shows what the table plus the claim actually decide
    * today — not just what the manifest intends. `tunnel` is the field that
    * matters here: a `passthrough` row over a claimed host blinds the gateway
-   * that claims it (the claim owns the LEG, never the operator's right to
-   * decrypt).
+   * that claims it (the claim owns the connection, never the operator's right
+   * to decrypt).
    */
   outcomes: ClaimHostOutcome[];
 }
@@ -1230,7 +1232,7 @@ export interface CaptureEvent {
   turnIndex: number | null;
   isPromptStart: boolean;
   turnDecision: 'new_prompt' | 'continuation' | 'ambiguous_compaction' | 'no_prompt';
-  /** 1-based attempt ordinal within (requestId, leg). */
+  /** 1-based attempt ordinal within (requestId, direction). */
   attempt: number;
   /** One HTTP request/response pair shares one exchangeId. */
   exchangeId: string;
@@ -1267,8 +1269,8 @@ export interface CaptureEvent {
   purpose?: 'l2-decision';
   /**
    * SSE tag for THIS phase (mirrors the backend event). On a REQUEST event:
-   * the body asked for a streamed answer (client leg: the caller's `stream`
-   * flag; upstream leg: the `stream:true` the gateway actually sent). On a
+   * the body asked for a streamed answer (client side: the caller's `stream`
+   * flag; upstream side: the `stream:true` the gateway actually sent). On a
    * CLIENT RESPONSE event: the gateway wrote an SSE body. Absent when the
    * protocol carries no such signal (pre-tag archives) — never guessed from
    * a content-type string.
@@ -1292,19 +1294,20 @@ export interface CaptureEvent {
   promptSummary?: string;
 }
 
-/** One leg of a request: client ↔ gateway, gateway ↔ provider, decision. */
-export type CaptureExchangeLeg = 'client' | 'upstream' | 'decision';
+/** The two HTTP directions of one request: client ↔ gateway, gateway ↔ provider. */
+export type CaptureExchangeDirection = 'client' | 'upstream';
 
 /**
  * ONE HTTP exchange = one request event + its response event, paired by
  * `exchangeId`. A request owns 2-N of these (client, upstream, every failover
  * attempt, the Layer-2 decision pair). `attempt` is 1-based within
- * `(requestId, leg)`; no hop is ever overwritten.
+ * `(requestId, direction, purpose)`; no hop is ever overwritten.
  */
 export interface CaptureExchange {
-  leg: CaptureExchangeLeg;
+  direction: CaptureExchangeDirection;
   attempt: number;
   exchangeId: string;
+  /** `l2-decision` marks the Layer-2 decision pair (an upstream-direction exchange). */
   purpose?: 'l2-decision';
   request?: CaptureEvent;
   response?: CaptureEvent;
@@ -1315,14 +1318,14 @@ export interface CaptureExchange {
   /** response.ts - firstByteTs (decode window). */
   genMs?: number;
   /**
-   * SSE tag of the REQUEST side: the client's ask (client leg) or the
-   * transport the gateway actually sent (upstream leg). Absent on archives
+   * SSE tag of the REQUEST side: the client's ask (client direction) or the
+   * transport the gateway actually sent (upstream direction). Absent on archives
    * written before the tag existed.
    */
   requestStream?: boolean;
   /**
-   * SSE tag of the RESPONSE side (client legs): true iff the gateway wrote an
-   * SSE body. Undefined for upstream legs (their transport is the request
+   * SSE tag of the RESPONSE side (client direction): true iff the gateway wrote
+   * an SSE body. Undefined for upstream direction (their transport is the request
    * tag) and for pre-tag archives.
    */
   responseStream?: boolean;
@@ -1347,29 +1350,36 @@ export interface CaptureRequest {
   error?: string;
 }
 
-/** The last exchange of a leg — the one that served the client. */
+/**
+ * The last exchange of one direction — the one that served the client. Omit
+ * `purpose` for the ordinary exchange; pass `'l2-decision'` for the decision pair.
+ */
 export function primaryExchange(
   request: CaptureRequest,
-  leg: CaptureExchangeLeg
+  direction: CaptureExchangeDirection,
+  purpose?: 'l2-decision'
 ): CaptureExchange | undefined {
   let found: CaptureExchange | undefined;
   for (const ex of request.exchanges ?? []) {
-    if (ex.leg === leg && (!found || ex.attempt >= found.attempt)) found = ex;
+    if (ex.direction !== direction) continue;
+    if (purpose === undefined ? ex.purpose !== undefined : ex.purpose !== purpose) continue;
+    if (!found || ex.attempt >= found.attempt) found = ex;
   }
   return found;
 }
 
 export function exchangeEvent(
   request: CaptureRequest,
-  leg: CaptureExchangeLeg,
-  phase: 'request' | 'response'
+  direction: CaptureExchangeDirection,
+  phase: 'request' | 'response',
+  purpose?: 'l2-decision'
 ): CaptureEvent | undefined {
-  return primaryExchange(request, leg)?.[phase];
+  return primaryExchange(request, direction, purpose)?.[phase];
 }
 
 /**
  * UI PROJECTION ONLY. The console's chips, transcript and timeline need the
- * SERVING leg of each exchange; `exchanges[]` above remains the complete,
+ * SERVING transport of each exchange; `exchanges[]` above remains the complete,
  * authoritative list and the drawer renders its tabs from it. This projection
  * never decides a turn boundary and never invents a failover hop.
  */
@@ -1400,12 +1410,12 @@ export function toCaptureRequestView(raw: CaptureRequest): CaptureRequestView {
     clientResponse: exchangeEvent(raw, 'client', 'response'),
     upstreamRequest: exchangeEvent(raw, 'upstream', 'request'),
     upstreamResponse: exchangeEvent(raw, 'upstream', 'response'),
-    decisionRequest: exchangeEvent(raw, 'decision', 'request'),
-    decisionResponse: exchangeEvent(raw, 'decision', 'response'),
+    decisionRequest: exchangeEvent(raw, 'upstream', 'request', 'l2-decision'),
+    decisionResponse: exchangeEvent(raw, 'upstream', 'response', 'l2-decision'),
   };
   const client = primaryExchange(raw, 'client');
   const upstream = primaryExchange(raw, 'upstream');
-  const decision = primaryExchange(raw, 'decision');
+  const decision = primaryExchange(raw, 'upstream', 'l2-decision');
   if (client) {
     view.gatewayLatencyMs = client.latencyMs;
     view.gatewayTtftMs = client.ttftMs;
@@ -2219,7 +2229,7 @@ export interface MihomoGeoFileInfo {
 
 /** Which egress the geo download takes: the machine's own network (OS system
  *  proxy when one is enabled, bypass list honoured) or the Clash node. */
-export type MihomoGeoLeg = 'machine' | 'node';
+export type MihomoGeoRoute = 'machine' | 'node';
 
 /** State of the geo databases GEOIP/GEOSITE rules are evaluated against. */
 export interface MihomoGeoReport {
@@ -2988,7 +2998,7 @@ export class SourceOutcomeError extends Error {
 }
 
 /**
- * Console-side deadline for metadata reads whose backend leg can block on a
+ * Console-side deadline for metadata reads whose backend call can block on a
  * third party (the Hub). A `fetch` to the gateway has no built-in timeout, so
  * without this a stalled upstream read holds the caller's spinner forever.
  * `DOMException`/`TimeoutError` is normalised into a message the toast and the
@@ -3521,7 +3531,7 @@ export interface LocalInstalledModelMeta {
   strataFamily?: boolean;
 }
 
-/** The auxiliary vision leg of a Strata run (`strata-vision.exe`). */
+/** The auxiliary vision sidecar of a Strata run (`strata-vision.exe`). */
 export interface LocalStrataVisionProfile {
   exe: string;
   mmproj?: string;
@@ -3661,7 +3671,7 @@ export interface LocalLibrarySource {
 /** Where an effective settings value came from (console setting → env → default). */
 export type LocalSettingSource = 'setting' | 'env' | 'default' | 'none';
 
-/** The market's leg: direct dial, or through the operator's outbound proxy. */
+/** The market's egress: direct dial, or through the operator's outbound proxy. */
 export type LocalEgress = 'direct' | 'proxy';
 
 /** One operator-added mirror row: the base URL and the ≤10-character chip
@@ -3687,7 +3697,7 @@ export interface LocalModelSettingsResponse {
   modelsDir: string;
   modelsDirSource: LocalSettingSource;
   defaultModelsDir: string;
-  /** The leg the market's reads and downloads take, and where it came from. */
+  /** The egress the market's reads and downloads take, and where it came from. */
   egress: LocalEgress;
   egressSource: 'setting' | 'default';
   /** `proxy` picked and a usable endpoint exists. False with `egress: 'proxy'`
@@ -3826,7 +3836,7 @@ export interface LocalRun {
    *  Absent on runs recorded before the field existed. */
   lastErrorCode?: string;
   restarts: number;
-  /** Auxiliary processes of this run (a vision leg, a helper server…). */
+  /** Auxiliary processes of this run (a vision sidecar, a helper server…). */
   aux?: Array<{ name: string; pid: number | null; port?: number }>;
   apiPath: string;
 }
@@ -3858,12 +3868,12 @@ export interface LocalRunStats {
   outputTokens: number;
   cachedInputTokens: number;
   /** Request start → first GENERATED delta of any kind (reasoning, refusal,
-   *  tool arguments or answer text); null until one leg reported it. */
+   *  tool arguments or answer text); null until one path reported it. */
   ttftMs: LocalRateSample | null;
   /** Output tokens ÷ decode window (first generated delta → stream end); null
-   *  until a streamed leg relayed enough deltas to bound a window. */
+   *  until a streamed path relayed enough deltas to bound a window. */
   decodeTps: LocalRateSample | null;
-  /** True when every observation came from a buffered leg, so `ttftMs` means
+  /** True when every observation came from a buffered path, so `ttftMs` means
    *  "the whole response", not a first-token wait. */
   bufferedOnly: boolean;
   lastRequestAt: number;
@@ -4202,7 +4212,7 @@ export const api = {
 
   /**
    * Lint + dry-run the ingress-proxy rule table (ADR-0018). The backend runs the
-   * SAME resolver the proxy legs use, so the preview can never disagree with the
+   * SAME resolver the proxy routes use, so the preview can never disagree with the
    * live decision. Pass `rules` to test UNSAVED edits.
    */
   async resolveIngressProxyRules(args: {
@@ -4433,19 +4443,19 @@ export const api = {
   /**
    * Download the geo databases GEOIP/GEOSITE rules need. NDJSON: `progress`
    * events carry the asset key and byte counts, then exactly one `result`
-   * (total 0 = unknown size). `leg` picks the egress: `machine` (default) is
+   * (total 0 = unknown size). `route` picks the egress: `machine` (default) is
    * the machine's own network, `node` goes through the Clash core. `refresh`
    * replaces files that already exist; without it only missing files are
    * fetched.
    */
   async downloadMihomoGeo(
-    leg: MihomoGeoLeg,
+    route: MihomoGeoRoute,
     opts: { refresh?: boolean; onProgress?: (file: string, downloaded: number, total: number) => void; signal?: AbortSignal } = {},
   ): Promise<MihomoGeoDownloadResult> {
     const res = await fetch('/api/admin/proxy/mihomo/geo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ leg, refresh: opts.refresh === true }),
+      body: JSON.stringify({ route, refresh: opts.refresh === true }),
       signal: opts.signal,
     });
     const contentType = res.headers.get('content-type') || '';
@@ -4494,11 +4504,11 @@ export const api = {
    * resumes. `keepalive` lets it outlive the page during unmount, and a failure
    * to deliver it is best-effort: the transfer simply finishes as before.
    */
-  async cancelMihomoTransfer(leg: string): Promise<{ status: string; cancelled: boolean }> {
+  async cancelMihomoTransfer(transferId: string): Promise<{ status: string; cancelled: boolean }> {
     const res = await fetch('/api/admin/proxy/mihomo/transfers/cancel', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ leg }),
+      body: JSON.stringify({ transferId }),
       keepalive: true,
     }).catch(() => null);
     if (!res) return { status: 'ok', cancelled: false };
@@ -4642,14 +4652,14 @@ export const api = {
     return json;
   },
 
-  /** Connectivity check with TWO legs (`mode`): `tunnel` (default) fetches the
+  /** Connectivity check with TWO routes (`mode`): `tunnel` (default) fetches the
    *  URL THROUGH the current proxy node — it proves the tunnel + URL pair;
    *  `machine` sends the request the way the rest of this machine does — via
    *  the OS system proxy when one is enabled (`via: 'system-proxy'`), directly
    *  otherwise — the baseline that tells a node/subscription fault apart from
    *  a local-egress one. `group` names the RUNNING group shown in the console
-   *  (config may differ) and is ignored by the machine leg. Unlike
-   *  `testMihomoNode` (a direct TCP probe of a node's server), both legs
+   *  (config may differ) and is ignored by the machine route. Unlike
+   *  `testMihomoNode` (a direct TCP probe of a node's server), both routes
    *  request the URL itself. */
   async testMihomoUrl(url?: string, group?: string, mode: 'tunnel' | 'machine' = 'tunnel'): Promise<{ status: string; mode?: 'tunnel' | 'machine'; via?: 'direct' | 'system-proxy'; proxy?: string; reachable?: boolean; ms?: number; node?: string; url?: string; error?: string; message?: string }> {
     const body: Record<string, string> = { mode };
@@ -6892,7 +6902,7 @@ export const api = {
 
   /** Install (or repair) ONE installation asset — the engine's front-end
    *  runtime or a shape engine. Same NDJSON protocol as the engine install, on
-   *  its own leg, so its bytes never mix with engine/model progress. */
+   *  its own transfer, so its bytes never mix with engine/model progress. */
   async installLocalEngineAsset(
     id: LocalEngineId,
     asset: string,
@@ -7146,7 +7156,7 @@ export const api = {
   /**
    * Install one catalog model: the engine's pinned files at the engine's commit,
    * verified against the engine's digests. Same NDJSON contract as the Hub
-   * download; the leg is `model:<repo>/<shard 1>` so the strip can cancel it.
+   * download; the transfer key is `model:<repo>/<shard 1>` so the strip can cancel it.
    */
   async downloadLocalCatalogModel(
     engineId: LocalEngineId,
@@ -7166,12 +7176,12 @@ export const api = {
     return readModelDownloadStream(res, opts.onEvent);
   },
 
-  /** Stop a live model transfer (or any leg); staged bytes persist. */
-  async cancelLocalTransfer(leg: string): Promise<{ status: string; cancelled: boolean }> {
+  /** Stop a live model transfer; staged bytes persist. */
+  async cancelLocalTransfer(transferId: string): Promise<{ status: string; cancelled: boolean }> {
     const res = await fetch('/api/admin/local-models/engines/transfers/cancel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ leg }),
+      body: JSON.stringify({ transferId }),
       keepalive: true,
     }).catch(() => null);
     if (!res) return { status: 'ok', cancelled: false };
@@ -7734,7 +7744,7 @@ export interface PluginUpgradeResult {
 
 export interface PluginMarketSnapshot {
   status: string;
-  /** The leg this read (and any install following it) uses. */
+  /** The egress this read (and any install following it) uses. */
   egress: PluginMarketEgress;
   registry?: PluginMarketRegistrySource;
   problem?: PluginMarketProblem;
@@ -8131,7 +8141,7 @@ export interface TestProviderResult {
    * Egress the probe ACTUALLY took (ADR-0018 / ADR-0022 vocabulary): `direct`
    * = the operator's model-scoped split did not select the proxy, `proxy` =
    * through the outbound proxy whose redacted origin rides in `egressProxy`.
-   * Absent = UNKNOWN (nothing reported a leg — a plugin that owns its socket,
+   * Absent = UNKNOWN (nothing reported an egress — a plugin that owns its socket,
    * e.g. a spawned vendor daemon), never read as direct.
    *
    * `direct` is a statement about the SPLIT, not about the machine's address:
@@ -9120,7 +9130,7 @@ export const opencodeApi = {
     return ocJson(await fetch('/api/admin/plugins/market/sources'));
   },
 
-  /** The market's own setting: the leg, the sources (masked), and the official
+  /** The market's own setting: the egress, the sources (masked), and the official
    *  registry pull's state. */
   async getPluginMarketSettings(): Promise<PluginMarketSettings> {
     return ocJson(await fetch('/api/admin/plugins/market/settings'));

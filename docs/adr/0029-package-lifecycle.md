@@ -49,7 +49,7 @@ There is no aliasing layer, and that is deliberate. Aliasing would make an incom
 
 - The adapter part is registered BEFORE the gateway is staged. It is the half that can refuse a package (built-in / retired / duplicate client id), so refusing it must happen before any traffic ownership exists.
 - At the commit point the loader keeps staged gateways only for ids that produced a LOADED row. A gateway that intercepts with no row to disable is unreachable state — the operator's only remedy would be editing files by hand.
-- Plugin-contributed client hooks ride the same transaction: registration fills a staging map and the adapter set is swapped at this commit point, so a rebuild that throws keeps the PREVIOUS hooks live. The failure that must never happen is the half-state — an empty Client Hub while the proxy legs still intercept.
+- Plugin-contributed client hooks ride the same transaction: registration fills a staging map and the adapter set is swapped at this commit point, so a rebuild that throws keeps the PREVIOUS hooks live. The failure that must never happen is the half-state — an empty Client Hub while the proxy routes still intercept.
 - A failed row keeps the manifest's name, version and declared axes when the manifest was readable. "Which kind of plugin is this, and which version" is exactly what an operator needs to identify a broken package.
 
 ## Consequences

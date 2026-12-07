@@ -445,7 +445,7 @@ describe('true streaming through the candidate pool', () => {
       assert.equal(chatOf(result.response).choices[0].message.content, 'buffered');
       const trace = orchestrator.getTraceTracker().getRecentTraces().data[0];
       assert.ok(trace, 'the turn must be traced');
-      // The upstream leg ran through the relay (one synthetic chunk), so the
+      // The upstream path ran through the relay (one synthetic chunk), so the
       // TTFT pair IS stamped — the upstreamStream tag records it.
       assert.equal(trace.execution.upstreamStream, 'sse');
       assert.equal(typeof trace.execution.ttftMs, 'number');
@@ -461,9 +461,9 @@ describe('true streaming through the candidate pool', () => {
 /**
  * Schema-assertion cascade × streaming. The lite lead must stay buffered (its
  * output can be discarded wholesale on assertion failure — no byte may commit),
- * but the escalation leg's response IS the final answer (no re-assertion), so
+ * but the escalation call's response IS the final answer (no re-assertion), so
  * it streams under the direct path's commit-point contract and stamps
- * ttftMs/genMs. Before the escalation leg carried the relay, these turns left
+ * ttftMs/genMs. Before the escalation call carried the relay, these turns left
  * the client in silence for the whole generation and showed '—' in the console.
  */
 describe('schema-assertion cascade streaming', () => {
@@ -489,7 +489,7 @@ describe('schema-assertion cascade streaming', () => {
             { headers: { 'Content-Type': 'application/json' } }
           );
         }
-        // Escalation leg: SSE only when the upstream was ASKED to stream —
+        // Escalation call: SSE only when the upstream was ASKED to stream —
         // with streaming.enabled=false the rollback path calls createCompletion
         // (stream stripped), so the fake must answer a buffered JSON body.
         plusHits.push(body.model);
@@ -580,7 +580,7 @@ describe('schema-assertion cascade streaming', () => {
     return { relay, frames: sink.frames, staged };
   }
 
-  it('escalation leg streams the final answer and stamps ttftMs/genMs', async () => {
+  it('escalation call streams the final answer and stamps ttftMs/genMs', async () => {
     const { server, plusHits, liteHits, ready } = cascadeServer();
     await ready;
     const base = `http://localhost:${server.port}/v1`;
@@ -662,7 +662,7 @@ describe('schema-assertion cascade streaming', () => {
     }
   });
 
-  it('upstream.mode: buffered rolls the escalation leg back to a buffered call', async () => {
+  it('upstream.mode: buffered rolls the escalation call back to a buffered call', async () => {
     const { server, plusHits, ready } = cascadeServer();
     await ready;
     const base = `http://localhost:${server.port}/v1`;
@@ -674,7 +674,7 @@ describe('schema-assertion cascade streaming', () => {
       assert.equal(result.fallbackOccurred, true);
       assert.equal(result.tierUsed, 'plus');
       assert.equal(chatOf(result.response).choices[0].message.content, '{"ok":"yes"}');
-      assert.equal(frames.length, 0, 'the rollback switch must keep the escalation leg buffered too');
+      assert.equal(frames.length, 0, 'the rollback switch must keep the escalation call buffered too');
       assert.equal(plusHits.length, 1);
       assert.equal(result.upstreamStream, 'buffered');
       const trace = orchestrator.getTraceTracker().getRecentTraces().data[0];
@@ -687,7 +687,7 @@ describe('schema-assertion cascade streaming', () => {
     }
   });
 
-  it('escalation leg that breaks after committed bytes is not re-issued', async () => {
+  it('escalation call that breaks after committed bytes is not re-issued', async () => {
     const plusHits: string[] = [];
     let liteHits = 0;
     const server = serve({
@@ -708,7 +708,7 @@ describe('schema-assertion cascade streaming', () => {
             { headers: { 'Content-Type': 'application/json' } }
           );
         }
-        // Escalation leg: one committed frame, then the body dies.
+        // Escalation call: one committed frame, then the body dies.
         plusHits.push(body.model);
         let pulled = 0;
         const stream = new ReadableStream({
@@ -793,7 +793,7 @@ describe('upstream transport axis (streaming.upstream.mode — ADR-0008 §1)', (
     });
   }
 
-  it('stream: a JSON client is served the upstream SSE reader, accumulated, and tagged on both legs', async () => {
+  it('stream: a JSON client is served the upstream SSE reader, accumulated, and tagged on both sides', async () => {
     const sent: boolean[] = [];
     const server = sseServer(sent);
     await waitListening(server.port);
@@ -804,11 +804,11 @@ describe('upstream transport axis (streaming.upstream.mode — ADR-0008 §1)', (
       // No relay: this is the shape a stream:false client turns into.
       const result = await processIR(orchestrator, askRequest('stub/one', false), {});
 
-      assert.deepEqual(sent, [true], 'the provider leg must be asked for SSE');
+      assert.deepEqual(sent, [true], 'the provider call must be asked for SSE');
       assert.equal(chatOf(result.response).choices[0]!.message.content, 'acc-answer', 'chunks accumulated into one response');
       assert.equal(chatOf(result.response).usage?.completion_tokens, 2, 'the usage frame survives accumulation');
       assert.equal(result.clientStream, false, 'inbound tag: the client got JSON');
-      assert.equal(result.upstreamStream, 'sse', 'outbound tag: the provider leg streamed');
+      assert.equal(result.upstreamStream, 'sse', 'outbound tag: the provider path streamed');
       assert.ok(typeof result.ttftMs === 'number', 'ttft is measured in accumulate mode');
       const trace = orchestrator.getTraceTracker().getRecentTraces().data[0]!;
       assert.equal(trace.execution.upstreamStream, 'sse');
@@ -830,7 +830,7 @@ describe('upstream transport axis (streaming.upstream.mode — ADR-0008 §1)', (
       const result = await processIR(orchestrator, askRequest('stub/one', false), {});
       assert.deepEqual(sent, [false], 'no relay on a JSON client → a non-streaming provider call');
       assert.equal(result.upstreamStream, 'buffered');
-      assert.equal(result.ttftMs, undefined, 'buffered legs keep no TTFT split');
+      assert.equal(result.ttftMs, undefined, 'buffered paths keep no TTFT split');
     } finally {
       resetStreamingPostureForTests();
       server.stop(true);

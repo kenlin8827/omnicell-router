@@ -426,8 +426,8 @@ export function recoverToolMarkupInResponse(response: CanonicalResponse, request
   if (response.status === 'failed') return finishResponse(response, 0);
   // An EMPTY response id is an ABSENT one (`??` would keep "" and then every id-less response
   // would mint the same `call__dsml_0_1`, so two turns of such a server would collide on one
-  // correlation id in a replayed history). The stream leg already treats it as absent and
-  // seeds a uuid — both legs must, or they mint different id families for one upstream.
+  // correlation id in a replayed history). The stream path already treats it as absent and
+  // seeds a uuid — both paths must, or they mint different id families for one upstream.
   const responseId = response.id || randomUUID();
   const echoed = inputTextEchoSet(request);
   let recovered = 0;
@@ -469,7 +469,7 @@ export function recoverToolMarkupInResponse(response: CanonicalResponse, request
     // Some accumulators mirror the primary output in a candidate. Convert that shared
     // reference ONCE, whatever index it carries: matching on `index === 0` too would mint two
     // ids for one recovered call (`_dsml_0_1` for the primary, `_dsml_1_1` for the mirror),
-    // double-count the call, and hand the chat leg an id the session/capture plane never saw.
+    // double-count the call, and hand the chat path an id the session/capture plane never saw.
     output: candidate.output === response.output
       ? output
       : convert(candidate.output, candidate.index),

@@ -214,7 +214,7 @@ async function candidatesFor(
     const alreadyOff = running.drafting === 'off';
     const offersOff = drafting?.options?.some((option) => option.value === 'off') === true;
     // The candidate is only worth a full model load if the launch will HONOUR
-    // it. `legs` reads the profile through the engine's own normalizer, so a
+    // it. `spawnPlan` reads the profile through the engine's own normalizer, so a
     // profile spec whose form offers `off` but whose `normalize` drops the key
     // would measure the SAME configuration twice and label the second one
     // "drafting off" — a wrong answer the operator cannot see through. A
@@ -429,7 +429,7 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
   // The landing launch must be the winning CANDIDATE, not "whatever the saved
   // profile says". The save is skipped when the profile cannot keep ctx / the
   // resource mode, and a storable axis must survive that skip; `merged` is
-  // exactly the candidate's shape, so legs read the same value whether or not
+  // exactly the candidate's shape, so the launch reads the same value whether or not
   // the write above happened.
   const relaunch = await startLocalRun({
     modelId: job.modelId,

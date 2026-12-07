@@ -1806,7 +1806,7 @@ export function registerConsoleRoutes(
     const rules = normalizeRules(rawRules);
     // ADR-0018 Revision 4: the posture and the claim set are part of the answer,
     // because they decide `tunnel` for every host no specific row names. The
-    // preview reads the SAME registry the proxy legs do (`listGatewayHosts()`)
+    // preview reads the SAME registry the proxy transports do (`listGatewayHosts()`)
     // and takes an unsaved toggle from the body, so it can never disagree with
     // the live decision.
     const intercept = body.intercept === 'all' || body.intercept === 'claims'
@@ -1817,8 +1817,8 @@ export function registerConsoleRoutes(
     // the wildcard's own attribution stays visible through `claimSources`.
     const claimed = [...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM).sort();
     // Per-plugin attribution for the console's "decrypted without a rule" list:
-    // the SAME live registry the proxy legs read, so the two can never disagree —
-    // one is the host set, the other says who claimed it and what leg that claim
+    // the SAME live registry the proxy transports read, so the two can never disagree —
+    // one is the host set, the other says who claimed it and what egress that claim
     // owns (ADR-0018 Revision 5). The preview asks `claimEgressFor` — the very callback
     // the relay injects into `resolveHost` — because the tier that answers can be
     // the plugin's code, and a preview of a snapshot would be a second opinion.
@@ -1838,7 +1838,7 @@ export function registerConsoleRoutes(
     const claimSources = [...listGateways().entries()]
       .map(([pluginId, gw]) => {
         const hosts = [...new Set(gw.hosts.filter((h) => h !== WILDCARD_HOST_CLAIM))].sort();
-        // The DISTINCT legs this plugin's claims ask for. One package normally
+        // The DISTINCT egress choices this plugin's claims ask for. One package normally
         // answers once — but a per-host hook may split, and a host two gateways
         // answer oppositely drops out entirely (no winner), which the dialog has
         // to be able to show rather than invent.
@@ -1858,8 +1858,8 @@ export function registerConsoleRoutes(
       intercept,
       claimed,
       claimSources,
-      // The resolver is the SAME function the proxy legs call, so the preview
-      // can never disagree with the live decision — which is why the claim legs
+      // The resolver is the SAME function the proxy transports call, so the preview
+      // can never disagree with the live decision — which is why the claim egress choices
       // ride in here too: omitting them would make an unsaved table preview as
       // `direct` while the relay already goes `proxy`.
       decision: host
@@ -1893,7 +1893,7 @@ export function registerConsoleRoutes(
     const saved = saveConfig({ ingressProxy: { ...current, rules, intercept: DEFAULT_INGRESS_PROXY_INTERCEPT } });
     if (!saved.success) return reply.status(400).send(saved);
     // Hot-apply: saveConfig's auth-view sync replaces `live.ingressProxy` and
-    // every proxy leg re-reads it per request, so no restart is involved.
+    // every proxy transport re-reads it per request, so no restart is involved.
     return {
       status: 'ok',
       rules,
@@ -5873,7 +5873,7 @@ export function registerConsoleRoutes(
     });
 
     // The market's own setting (`<ocrHome>/plugins/market.json`, ADR-0037): the
-    // leg a market read and install take. Deliberately NOT `config.yaml` — the
+    // egress a market read and install take. Deliberately NOT `config.yaml` — the
     // config schema is versioned and frozen (ADR-0016) and this is one enum
     // owned entirely by the market, so a schema migration would be pure cost.
     //

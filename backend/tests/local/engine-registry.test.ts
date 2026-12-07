@@ -62,7 +62,7 @@ function registerStub(): void {
         return { serves: true, family: true };
       },
       resolveCtx: () => 4096,
-      legs: async (facts) => [
+      spawnPlan: async (facts) => [
         {
           key: facts.runId,
           cmd: facts.binary,

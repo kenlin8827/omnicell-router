@@ -37,8 +37,8 @@ export type ModelResolution =
 
 export interface ModelResolutionOptions {
   /**
-   * ORIGINAL host the client dialed on the MITM leg (after TLS termination).
-   * Only breaks ties for a bare upstream name; the native /v1 leg passes
+   * ORIGINAL host the client dialed on the MITM transport (after TLS termination).
+   * Only breaks ties for a bare upstream name; the native /v1 path passes
    * nothing because its `Host` header is client-controlled.
    */
   upstreamHost?: string;

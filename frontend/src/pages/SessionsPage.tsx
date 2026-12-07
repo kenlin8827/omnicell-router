@@ -291,9 +291,9 @@ const DETAIL_TD_CENTER: React.CSSProperties = {
  *  only fact the row needs is the mapping — two same-looking protocol chips made
  *  the reader compare them to find out whether the gateway converted anything.
  *
- *  The arrow is a MAPPING between the two legs (observation vocabulary is
- *  `client | upstream`, never a vector, ADR-0024): left is the client leg, right
- *  is the provider leg. `JSON→JSON` = forwarded verbatim, `JSON→SSE` = the
+ *  The arrow is a MAPPING between the two sides (observation vocabulary is
+ *  `client | upstream`, never a vector, ADR-0024): left is the client side, right
+ *  is the provider side. `JSON→JSON` = forwarded verbatim, `JSON→SSE` = the
  *  gateway streamed a client that asked for one shot. A missing side (pre-tag
  *  archive, partial record) renders an em dash rather than inventing a shape.
  *
@@ -715,7 +715,7 @@ const commonProviderOf = (models: ReadonlyArray<string | null | undefined>): str
  *
  * The L2 decision layer's model id never renders inline (it reads like the tier was
  * inferred FROM the model — it is not; the decision layer is a dedicated decision
- * leg): it rides back as `model` for a tooltip suffix line instead.
+ * pair): it rides back as `model` for a tooltip suffix line instead.
  */
 const TIER_SENTINEL = '\u0000';
 const tieredDetailOf = (
@@ -1678,7 +1678,7 @@ export const SessionsPage: React.FC = () => {
         <td style={DETAIL_TD_CENTER} title={`${tr.execution.latencyMs} ms`}>{fmtLatency(tr.execution.latencyMs)}</td>
         <td style={DETAIL_TD_CENTER}>
           {/* Transport map of THIS turn (ADR-0008 §1): client shape → the
-              shape the provider leg actually ran on. Renders nothing when the
+              shape the provider path actually ran on. Renders nothing when the
               trace carries neither tag (legacy rows), so the cell stays blank
               instead of claiming a shape it does not know. */}
           {(tr.request?.clientStream !== undefined || tr.execution.upstreamStream !== undefined) && (

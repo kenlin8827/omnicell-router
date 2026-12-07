@@ -532,7 +532,7 @@ const PluginAccessDetail: React.FC<{ ev: PluginTrafficEvent; decoder: string }> 
         </span>
       </div>
       <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-        {ev.status ?? '—'} · {ev.durationMs ?? '—'}ms · {ev.leg ?? '—'} · {ev.reqContentType ?? '—'} → {ev.resContentType ?? '—'}
+        {ev.status ?? '—'} · {ev.durationMs ?? '—'}ms · {ev.reqContentType ?? '—'} → {ev.resContentType ?? '—'}
         <br />
         {t('proxyLog.capturedBy', { decoder })}
       </div>
@@ -629,7 +629,7 @@ const kindOf = (r: UnifiedLogRow): string => {
   return 'http';
 };
 const protoOf = (r: UnifiedLogRow): string =>
-  r.isProxy ? (r.ev.wire === 'h2' ? 'h2' : 'h1') : String(r.ev.leg ?? '').startsWith('h2') ? 'h2' : 'h1';
+  r.isProxy ? (r.ev.wire === 'h2' ? 'h2' : 'h1') : 'h1';
 
 /**
  * Application protocol above HTTP, with the payload encoding it carries.

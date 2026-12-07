@@ -177,9 +177,9 @@ describe('ingress-proxy: inbound socket cap (maxConnections)', () => {
       host: '127.0.0.1',
       caDir: tmpCaDir(),
       // The cap is admission, not interception: keep the sockets on the MITM
-      // leg so a CONNECT stays open without an upstream to dial (a blind tunnel
+      // route so a CONNECT stays open without an upstream to dial (a blind tunnel
       // would dial `h0.test` and drop the admitted socket on DNS failure —
-      // ADR-0018 Revision 4 changed which leg an unclaimed host takes).
+      // ADR-0018 Revision 4 changed which route an unclaimed host takes).
       interceptPosture: 'all',
       intercept: async () => false,
       maxConnections: 2,

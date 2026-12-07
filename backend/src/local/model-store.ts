@@ -751,7 +751,7 @@ async function downloadRepoFile(
       result = await downloadAssetToFile({
         url: hfFileUrl(repo, filename, opts.revision),
         partPath,
-        // The market's leg, not a bare `fetch`: a download that dialed direct
+        // The market's egress, not a bare `fetch`: a download that dialed direct
         // while the list went through the proxy would be the same leak with a
         // nicer UI. Resolved per attempt, so a console flip applies to the
         // next file without a restart.

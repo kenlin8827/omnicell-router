@@ -77,7 +77,7 @@ beforeAll(() => {
           : { serves: false, reason: 'stub only' }
       ),
       resolveCtx: ({ requested }) => (requested > 0 ? requested : 4096),
-      legs: async (facts) => [{
+      spawnPlan: async (facts) => [{
         key: facts.runId,
         cmd: facts.binary,
         args: ['--listen', String(facts.port)],

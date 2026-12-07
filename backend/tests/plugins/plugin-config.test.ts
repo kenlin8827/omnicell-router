@@ -140,7 +140,7 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       const { loadInstalledPlugins, applyPluginConfig, getPluginConfig } = await import('../../src/plugins/host.js');
       await loadInstalledPlugins();
       await assert.rejects(() => applyPluginConfig('no-such-plugin', {}), /unknown or unloaded/);
-      // A package that owns traffic always gets the outbound-leg switch from
+      // A package that owns traffic always gets the outbound-egress switch from
       // core (ADR-0022 amendment), whether or not it declares settings of its
       // own. `workbuddy-models` declares two fields, so this case now covers the
       // MIXED shape too: the injected `egress` row lands alongside the package's
@@ -177,7 +177,7 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       assert.equal(fs.readFileSync(pluginConfigPath('cursor-gateway'), 'utf8'), before);
     });
 
-    it('accepts egress "direct" with the outbound proxy off (the leg needs no proxy)', async () => {
+    it('accepts egress "direct" with the outbound proxy off (the egress needs no proxy)', async () => {
       const { loadInstalledPlugins, applyPluginConfig } = await import('../../src/plugins/host.js');
       const { initProxyConfig } = await import('../../src/utils/proxy.js');
       await loadInstalledPlugins();
@@ -193,7 +193,7 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
     it('still saves unrelated fields when a stored config already says "proxy"', async () => {
       // The guard refuses a TRANSITION, not a state: otherwise an install whose
       // egress was saved while the proxy was on could not edit anything after
-      // the operator turned it off. The leg still refuses at dial time — that
+      // the operator turned it off. The egress still refuses at dial time — that
       // is `resolveDialEgress`'s job, not the save path's.
       const { loadInstalledPlugins, applyPluginConfig } = await import('../../src/plugins/host.js');
       const { initProxyConfig } = await import('../../src/utils/proxy.js');

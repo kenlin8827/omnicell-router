@@ -74,9 +74,9 @@ export class AnthropicMessagesStreamDecoder {
         );
         if (part.text) events.push({ type: 'response.output_text.delta', index: itemIndex, partIndex: 0, text: part.text });
       } else if (block.type === 'tool_use') {
-        // The streaming leg names an unnamed call exactly the way the buffered leg does
+        // The streaming path names an unnamed call exactly the way the buffered path does
         // (`anthropicResponseToIR`), so a call the client must answer always carries something
-        // to answer with on both legs. An empty id here would survive to the outbound gate and
+        // to answer with on both paths. An empty id here would survive to the outbound gate and
         // the client's tool result could not name the call it belongs to.
         const id = upstreamToolCallId(typeof block.id === 'string' ? block.id : undefined);
         const item: OutputItem = { type: 'tool_call', id, callId: id, name: String(block.name ?? ''), arguments: '' };

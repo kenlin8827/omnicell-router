@@ -11,7 +11,7 @@ ADR-0044 把 Strata 变成了第二个运行目标。它用的是"加第二个 c
 | 层 | 它长出的 Strata 分支 |
 | --- | --- |
 | `gguf.ts` | `engineSupportFor` 对任何 GGUF 硬编码 `['llamacpp']`，当私有架构集合命中**且** `opts.strataProfile` 为真时再追加 `'strata'` |
-| `runner.ts` | `const isStrata = engine.id === 'strata'`、profile 预检、分层绕过、`launchLegs` 返回 Strata argv、预留 `visionPort`、`servedNameFor` 读 `model.strata.modelName` |
+| `runner.ts` | `const isStrata = engine.id === 'strata'`、profile 预检、分层绕过、`buildSpawnPlan` 返回 Strata argv、预留 `visionPort`、`servedNameFor` 读 `model.strata.modelName` |
 | `routes/local-models.ts` | `/plan` 有 `if (engineId === 'strata')` 分支，`strata:` 载荷按该引擎的旗标塑形 |
 | `model-store.ts` | `InstalledModel.strata`、`setStrataProfile` |
 | 控制台 | 15 个硬编码输入框的 `StrataLaunchFields`、五处 `choice.engine === 'strata'`、一个按 `strataFamily` 判定的徽标 |
@@ -32,12 +32,12 @@ interface EngineRuntime {
   accepts: { ngl; threads; flashAttn; kv; reasoning };  // 哪些共享控件适用
   serves(input): EngineServeVerdict;     // 能否加载这个文件，不能则说明原因
   resolveCtx?(input): number;            // 仅引擎自持分层时使用
-  legs(facts, services): Promise<EngineLeg[] | { error }>;  // 到底起什么进程
+  spawnPlan(facts, services): Promise<EngineSpawnSpec[] | { error }>;  // 到底起什么进程
   profile?: EngineProfileSpec;           // 运维必须提供什么
 }
 ```
 
-`EngineLeg` 形如 `{ key, cmd, args, cwd, aux, name?, port? }`。引擎腿是 `aux: false`；旁路进程是 `aux: true`，通过 `services.allocatePort()` 拿到自己的端口，其退出只被记录、不致命。这套机制是通用的，但它不是"随手发明一条旁路"的许可：图像走 stdin 工作进程的引擎根本没有端口可分配（§7）。运行记录因此保存 `aux: Array<{ name, pid, port? }>`，不再是 `visionPid`/`visionPort`。
+`EngineSpawnSpec` 形如 `{ key, cmd, args, cwd, aux, name?, port? }`。引擎进程是 `aux: false`；旁路进程是 `aux: true`，通过 `services.allocatePort()` 拿到自己的端口，其退出只被记录、不致命。这套机制是通用的，但它不是"随手发明一条旁路"的许可：图像走 stdin 工作进程的引擎根本没有端口可分配（§7）。运行记录因此保存 `aux: Array<{ name, pid, port? }>`，不再是 `visionPid`/`visionPort`。
 
 `EngineProfileSpec` 承载：控制台渲染用的 schema（`groups` → `fields`，含 i18n key、类型、上下界、`required`）、路由调用的校验器、runner 预检的路径表、计划面板打印的 `describe()` 摘要，以及可选的 `servedName()`。
 
@@ -46,7 +46,7 @@ interface EngineRuntime {
 ### 2. 网关只发问，不点名字
 
 - `engineSupportFor(file, meta, profiles)` 把 `runtime.serves()` 折过整个注册表，自身不含任何引擎名。返回值携带逐引擎裁决（`serves`、`family`、`needsSetup`、`reason`），于是控制台用引擎自己的话解释被阻挡的原因，而不是靠翻译猜。
-- `startLocalRun` 按裁决放行，预检 `profile.paths()`，经 `placement` 解析 ctx/ngl（gateway → `plan.ts`；engine → `resolveCtx`），再拉起 `legs()`。`launchLegs` 是异步的，因为运行时可能要分配端口。
+- `startLocalRun` 按裁决放行，预检 `profile.paths()`，经 `placement` 解析 ctx/ngl（gateway → `plan.ts`；engine → `resolveCtx`），再拉起 `spawnPlan()`。`buildSpawnPlan` 是异步的，因为运行时可能要分配端口。
 - `/plan` 对引擎自持分层返回 `mode: 'declared'` 与通用的 `declaration: { argv, features }`——引擎自己的摘要，于是没有路由需要知道 `--pack` 是什么。声明还可以携带引擎自己的估算（`estTokPerSec`、`firstLoadBytes`——Strata 的加载模型：dense 半驻留显存按 VRAM 带宽，每 token 流过 `expertsUsed / experts` 的专家质量）：控制台把它们显示在和规划器相同的估算卡片上，且 `firstLoadBytes` 是事实（急切加载的字节数）而不是显示数字——首载时间的换算率由控制台自己掌握。
 - `/engines` 每行返回 `runtime: { placement, accepts, profile }`。运行页从这一块渲染控件与整张 profile 表单：`accepts.ngl: false` 隐藏层数选择，`profile: null` 隐藏抽屉里的 profile 段。
 - 目标推荐搬到 `EngineDef.recommendTarget(detectSummary)`，`detect.ts` 只报告机器事实，推荐表按实际存在的引擎生成。
@@ -69,7 +69,7 @@ interface EngineRuntime {
 | 版本标签 | `resolveRelease`（单通道）或 `listTags`（标签流） | 一个路由，无 id 判断 |
 | 下载与解包 | `matchAssets` + `binaryNames` | `install.ts` 走定义 |
 | 启动门控 | `runtime.serves()` | `engineSupportFor` 折注册表 |
-| argv 与旁路进程 | `runtime.legs()` | `startLocalRun` 拿到什么起什么 |
+| argv 与旁路进程 | `runtime.spawnPlan()` | `startLocalRun` 拿到什么起什么 |
 | 运维表单 | `runtime.profile`（`groups`/`fields`/`normalize`/`paths`/`describe`） | 控制台渲染它 |
 
 控制台是同一类适配器：它也不点引擎名。运行表单遍历 `runtime.accepts` 渲染共享控件、遍历 `runtime.profile.groups` 渲染引擎自有输入；卡片文案来自 `descriptionKey`，被阻挡原因来自 verdict。`EngineFieldSpec.kind` 因此覆盖 profile 可能的线上形状——`text`、`number`、`select`（选项值为字面量）、`boolean`、`list`（`string[]`）——需要枚举、开关或 argv 列表的引擎，把表单当数据发出来即可。
@@ -100,7 +100,7 @@ interface EngineRuntime {
 - `strata.exe` 自己解析 argv，且把**任何**未知参数当作致命错误（`unknown argument: --port` → `usage()`，退出码 2）。它是一个常驻的 **stdin** 工作进程：`--serve` 让它读 `GEN <max_new> <ids>` / `GENI …` 行、流式写回 `T <id>`。它里面没有 socket。
 - OpenAI/HTTP 面是 `serve/server.py`：`--port`/`--host` 归它，`strata … --serve` 由它拉起，配置里有 `vision` 段时 `strata-vision` 编码器也由它拉起。`strata-vision.exe` 同样不是服务：它从 stdin 读 `ENC <image> <out>` 行。
 
-由此得到通用规则：**`legs()` 拉起的是"暴露网关要访问的那个端点"的进程，而它可能是一个启动器，不是模型进程。** 对 Strata 来说就是厂商前端，而它的 `strata-*.json` 运行配置（pack、native 分片、PLE 表、专家二进制、MTP 头、ctx、kv、pool workers、CUDA DLL 目录）就是引擎命令行。把这些重新打成网关字段，等于复制厂商的文件，还把 `--port` 与 `--prefill` 弄错了；所以 profile 只承载配置里没有的东西——而 §8 连这一点也去掉了：配置由网关生成。
+由此得到通用规则：**`spawnPlan()` 拉起的是"暴露网关要访问的那个端点"的进程，而它可能是一个启动器，不是模型进程。** 对 Strata 来说就是厂商前端，而它的 `strata-*.json` 运行配置（pack、native 分片、PLE 表、专家二进制、MTP 头、ctx、kv、pool workers、CUDA DLL 目录）就是引擎命令行。把这些重新打成网关字段，等于复制厂商的文件，还把 `--port` 与 `--prefill` 弄错了；所以 profile 只承载配置里没有的东西——而 §8 连这一点也去掉了：配置由网关生成。
 
 控制台上看得见的后果，都是"不留无效控件"：
 
@@ -140,8 +140,8 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
 
 §8 拿掉了配置表单，但还剩一个拒绝理由——「这个模型没有构建好的 pack」。这个问法错得和 §8 一样：打包器是工作区自带的工具（`tools/iq_pack.py`），工作区本来就是网关解析出来的，pack 的输出名也是厂商自己的约定（模型文件夹名小写——正是 `matchPack` 第一个尝试的精确匹配）。运维永远不该手跑打包器。
 
-- **`EngineRuntime.build?` 就是这个能力**，和这里的一切一样是注册制的：它和 `legs()` 一样返回腿，只是没有端口——构建不提供服务。Strata 的构建是**一条腿**：`python tools/iq_pack.py --gguf <分片 1> --out packs/<模型文件夹小写>`。
-- **构建不是 run**（`local/build-jobs.ts`）：没有端口、没有健康探测、没有收养、没有重启预算。腿按顺序 spawn，输出流进每个任务自己的日志环，任务以 `done` / `failed` 收场。同一（模型，引擎）只允许一个进行中的构建——两个打包器写同一个 pack 目录会把两批写交错进同一份权重。构建日志与运行日志共用 runner 的行清洗和管道排空，两个抽屉读起来一致。
+- **`EngineRuntime.build?` 就是这个能力**，和这里的一切一样是注册制的：它和 `spawnPlan()` 一样返回步骤，只是没有端口——构建不提供服务。Strata 的构建是**一个步骤**：`python tools/iq_pack.py --gguf <分片 1> --out packs/<模型文件夹小写>`。
+- **构建不是 run**（`local/build-jobs.ts`）：没有端口、没有健康探测、没有收养、没有重启预算。步骤按顺序 spawn，输出流进每个任务自己的日志环，任务以 `done` / `failed` 收场。同一（模型，引擎）只允许一个进行中的构建——两个打包器写同一个 pack 目录会把两批写交错进同一份权重。构建日志与运行日志共用 runner 的行清洗和管道排空，两个抽屉读起来一致。
 - **中断安全用的是打包器自己的契约，由我们这边强制执行。** `iq_pack.py` 最后才发布 `native_experts.txt`（「没有它的 pack 不算完成」），而 `looksLikePack` 现在**要求**它在场：一个只构建了一半的 pack——被中断构建的残骸——永远匹配不上，也就永远不可能被拿去服务。
 - **判定本身携带这个提议。** 当唯一缺失的产物就是 pack（工作区、解释器、打包器都解析成功）时，`EngineServeVerdict.buildable` 置位。pack 平局仍是运维的决定，绝不触发构建：构建会发布在精确匹配的名字下，等于悄悄选了胜者。控制台凭这个标志渲染构建动作——模型行的「构建 Pack」按钮（导入 → 构建 → 运行）、运行页的「构建并运行」——不点名任何引擎。
 - **完成即翻闸门。** 构建完成会重扫模型的 meta（`rescanModelMeta`）——判定是磁盘的函数，而 pack 是新的磁盘状态——于是控制台下一次轮询就把这个引擎变成可启动，不需要重启、不需要 profile。
@@ -196,7 +196,7 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
 ## 修订 — 2026-11-26：能力开关与下拉式参数字段
 
 - `EngineRunControls` 新增 `spec` 与 `vision`。它们命名的是能力（预测草稿头、
-  视觉腿），不是机制：运行页为每个能力渲染「自动/关闭」开关，"off" 如何表达由
+  视觉 sidecar），不是机制：运行页为每个能力渲染「自动/关闭」开关，"off" 如何表达由
   引擎自己的 profile 决定。Strata 的表达是 `mtp` / `mmproj` 键上的 `'off'`
   哨兵——跳过自动发现，本次启动不跑草稿或只跑文本，声明 chips 随之变化。控制台
   写入哨兵时仍然不点名任何引擎：它只写字段描述符声明的键。
@@ -242,8 +242,8 @@ pack 参数是让这件事变成 ADR 修订而不是纯 UI 改动的原因。§9
 
 第一版目录留下的三处缺口，全部在**接缝**上补齐（而不是写进 Strata），因为每一条都是关于「引擎」的通用事实：
 
-- **build 是带逐步完成判定的序列**。`EngineLeg` 新增 `skipIf?: () => boolean`（在 spawn 前一刻求值）与 `env?: Record<string, string>`；`executeLegs` 按序执行，已满足的步骤只记一行 `already present, skipped`。「已经准备好的不再做一遍」由引擎逐步声明，而不是网关靠文件名猜——这正是「只想补一个可选产物时跳过 60 GB 重打包」和「重启后从链中间续跑」的依据。
-- **「能跑，但还不完整」是一等结论**。`EngineServeVerdict` 新增 `preparable`：模型能跑，而引擎还能派生让它更好的东西（Strata：MTP 投机解码层，约 2× 解码，~5 GB，来自原版 checkpoint，经 `mtp_fetch.py` → `mtp_pack.py` → `mtp_rt.py`）。`prepareAfterDownload` 在 `buildable` 或 `preparable` 时都会启动构建，所以目录安装会把刚放好的模型做完，而不是留下一个看不见的速度差；已安装行的 Pack 动作读同一个标志。可选产物绝不阻塞必需产物：工作区没有那几个工具时，干脆不产生 draft legs。这一层只属于 Flash-Next 系列——直读系列（`qwen36`）用的是文件自带的 MTP 块，所以根本不为它提供这条链（否则会为启动时读不到的 drafter 花掉 ~5 GB）。当每一步都已经满足时，build 以 `code: 'nothing-to-do'` 拒绝，调用方据此视为「无事可做」而不是失败，因此不会弹出承诺准备的提示。
+- **build 是带逐步完成判定的序列**。`EngineSpawnSpec` 新增 `skipIf?: () => boolean`（在 spawn 前一刻求值）与 `env?: Record<string, string>`；`executeBuildSteps` 按序执行，已满足的步骤只记一行 `already present, skipped`。「已经准备好的不再做一遍」由引擎逐步声明，而不是网关靠文件名猜——这正是「只想补一个可选产物时跳过 60 GB 重打包」和「重启后从链中间续跑」的依据。
+- **「能跑，但还不完整」是一等结论**。`EngineServeVerdict` 新增 `preparable`：模型能跑，而引擎还能派生让它更好的东西（Strata：MTP 投机解码层，约 2× 解码，~5 GB，来自原版 checkpoint，经 `mtp_fetch.py` → `mtp_pack.py` → `mtp_rt.py`）。`prepareAfterDownload` 在 `buildable` 或 `preparable` 时都会启动构建，所以目录安装会把刚放好的模型做完，而不是留下一个看不见的速度差；已安装行的 Pack 动作读同一个标志。可选产物绝不阻塞必需产物：工作区没有那几个工具时，干脆不产生 draft 步骤。这一层只属于 Flash-Next 系列——直读系列（`qwen36`）用的是文件自带的 MTP 块，所以根本不为它提供这条链（否则会为启动时读不到的 drafter 花掉 ~5 GB）。当每一步都已经满足时，build 以 `code: 'nothing-to-do'` 拒绝，调用方据此视为「无事可做」而不是失败，因此不会弹出承诺准备的提示。
 - **目录条目声明它需要什么，由网关判断**。模型新增 `requires?: string[]`（与目标推荐同一套机器词汇：`nvidia`），`minEngine` 本来就有；`catalogModelGate()` 用本机事实与**已安装**引擎版本解析两者，目录读取会给受限的行写上 `gates`，下载路由对**机器事实**以 `409 catalog-not-installable` 拒绝（见 2026-12-07 修订：缺组成部分是说明，不是拒绝）。无法识别的 requirement 词**失败关闭**——这个字段存在就是因为缺了它模型会坏。挡住的正是那种「129 GB 下完、启动时才被 AMD 拒绝」的浪费。
 - **锚点只解析一次**。`EngineCatalogModel.anchor` 由目录读取器算出（成品 pack 用 dense 半，其余用 shard 1），安装路由与控制台注册、展示同一次传输，而不是各自推导（§11 警告的 drift twin）。
 - **共享字节做硬链接，不重复下载**。引擎目录经常把同一个文件钉进多个模型（Strata 的两个 NVFP4 仓库共用 51 GB 的 n-gram 表和 1.3 GB 的 embedding，厂商用硬链接复用）。网关维护内容索引（`<modelsRoot>/catalog-files.json`，只在**摘要校验通过后**写入），第二次落位用 `linkSync`，文件系统拒绝时回退为正常下载。两个模型仍可各自独立删除（inode 在任一侧 unlink 后存活），索引里的文件消失时回退网络。索引命中还要求该文件仍带自己的 `.sha256` 校验标记：索引是便利记录，标记才是「这个路径被校验过」的断言，缺了它（手工拷入、备份还原）的文件绝不作为「已校验字节」硬链接给别的模型。
@@ -299,7 +299,7 @@ llama.cpp 空的 `specType` 不再表示「关闭」，而是**自动**，与 St
 这张表把 feed 掩盖掉的三件事说清楚了：
 
 - **每个归档按自己的 tag 寻址**（`strataPackageUrl(row)`），绝不用最新的 app tag。引擎 0.1.73 在 v0.2.25，而前端 0.1.75.2 在 v0.2.28。
-- **摘要属于行本身。** `ResolvedRelease.digests` 为每个资产带上厂商公布的 sha256，引擎、伴随包和 shape 三条腿都把它交给 `downloadAssetToFile`，所以下载在解包前先校验。（feed 也带摘要，但旧的解析器把它丢了，装进来的是未校验的字节。）
+- **摘要属于行本身。** `ResolvedRelease.digests` 为每个资产带上厂商公布的 sha256，引擎、伴随包和 shape 三个产物都把它交给 `downloadAssetToFile`，所以下载在解包前先校验。（feed 也带摘要，但旧的解析器把它丢了，装进来的是未校验的字节。）
 - **控制台显示的 tag 是最新的前端发布**（`strataReleaseTag()`），而引擎版本从匹配到的资产名解析。两者本来就独立；有了表，这是一个性质，而不是「先到的那份包清单碰巧如此」。
 
 `probeEngineAvailability` 通过同一个 `resolveRelease` 读这张表，所以 Strata 的可用性行完全不需要网络读取。`strata-shapes.ts` 按归一化后的 shape 名（`q4-lite` ≡ `q4_lite`）+ platform + variant 匹配 `kind === 'shape'` 的行，归档拼写与目录组件 id 不需要手写别名就一致。llama.cpp 不受影响：它的 `resolveRelease` 仍在 `ENGINE_RELEASE_TIMEOUT_MS`（25 秒）下遍历发布列表，那个预算本来就是给它用的。
@@ -341,7 +341,7 @@ shape 家族（Qwen4-35B-A3B、Hy4-Flash、Inkling-2-Mini、Ling-3.2-Air）不�
 
 `managed: false` 表示操作员自己的目录（`engineSetup.strata` 的固定值）。网关既不重装也不删除它：安装直接回 `{ok: true, fetched: false}` 且不发请求（再解包一棵启动器根本不读的树等于白下 60 MB），删除回 `pinned-workspace`。只有 `managed` 的树才有安装 / 更新 / 删除按钮。
 
-HTTP 面与引擎安装同形：`assets` 与 `installs`、`launchTargets` 并列出现在 `GET /engines` 上；安装是 `POST /engines/:id/assets/install`，走**自己的** NDJSON leg（`asset:<engine>:<asset>`），字节永远不和引擎自己的进度混在一起，且资产 id 必须是引擎声明过的（未知 id 是过期页面 → 404，绝不透传）；删除是 `DELETE /engines/:id/assets/:asset`。该引擎有运行中的 run 时两者都被拒绝（`engineRunsLive` → 409 `asset-in-use`）：前端是**启动器**而不是 `run.binary`，按目录检查看不见它；在运行中删掉这棵树会当场弄坏这次运行，而安装器解包前会**清空**目标目录，所以重装同样具有破坏性。安装或删除成功后重新推导每个模型的判定（`rescanInstalledModels`），理由与引擎安装相同。
+HTTP 面与引擎安装同形：`assets` 与 `installs`、`launchTargets` 并列出现在 `GET /engines` 上；安装是 `POST /engines/:id/assets/install`，走**自己的** NDJSON 传输（`asset:<engine>:<asset>`），字节永远不和引擎自己的进度混在一起，且资产 id 必须是引擎声明过的（未知 id 是过期页面 → 404，绝不透传）；删除是 `DELETE /engines/:id/assets/:asset`。该引擎有运行中的 run 时两者都被拒绝（`engineRunsLive` → 409 `asset-in-use`）：前端是**启动器**而不是 `run.binary`，按目录检查看不见它；在运行中删掉这棵树会当场弄坏这次运行，而安装器解包前会**清空**目标目录，所以重装同样具有破坏性。安装或删除成功后重新推导每个模型的判定（`rescanInstalledModels`），理由与引擎安装相同。
 
 每个组件一行，而不是每个构建目录一行：操作员管理的是「hy4 这个引擎」，装了多个 target 的组件报告首选的那个。钉死表已不再携带的已装组件同样给一行——否则只能手工删。
 
@@ -351,7 +351,7 @@ HTTP 面与引擎安装同形：`assets` 与 `installs`、`launchTargets` 并列
 
 ## 修订 — 2026-12-07：依赖只在一个地方安装；点模型只下载权重
 
-卡片已经能安装每个组成部分，但目录下载**仍然**把前端和 shape 组件当作自己的前两段 leg。这带来两个后果，操作员把两个都点了出来：点一个 23 GB 的模型，会悄悄变成 23 GB + 61 MB + 445 MB 的操作，而模型行从未声明过；同一个组成部分又同时能从两个不同按钮到达，带两套不同的进度面。缺失的依赖也无法保持「缺失」，于是「这台机器能不能启动」的判定从来没有一个稳定答案可显示。
+卡片已经能安装每个组成部分，但目录下载**仍然**把前端和 shape 组件当作自己的前两个步骤。这带来两个后果，操作员把两个都点了出来：点一个 23 GB 的模型，会悄悄变成 23 GB + 61 MB + 445 MB 的操作，而模型行从未声明过；同一个组成部分又同时能从两个不同按钮到达，带两套不同的进度面。缺失的依赖也无法保持「缺失」，于是「这台机器能不能启动」的判定从来没有一个稳定答案可显示。
 
 规则现在是显而易见的那一条：**引擎的组成部分只在引擎卡片上安装，绝不在别处。** `/catalog/download` 只下载**权重**，门则随目录一起返回，让控制台在点击之前就能给某一尺寸加注解。
 
@@ -364,7 +364,7 @@ HTTP 面与引擎安装同形：`assets` 与 `installs`、`launchTargets` 并列
 
 `front-end-required` 现在对声明了前端运行时的引擎能够安装的**每一种** layout 生效，而不只是 shape pack。通用的 Strata 家族也要经过同一棵 Python 树，只问 shape 分支的门会让通用行把权重下载到一台根本起不来的机器上。这个状态来自引擎自己的声明（`assets()` 中 `kind: 'front-end'` 的那一行），所以这条路由里没有 Strata 形状的路径判断；声明了没有前端资产的引擎回答 `undefined`，门就不问。
 
-自动 leg 消失后，下载的 `prepare` 事件与传输存储单开的**前置件槽位**也一并删除：已经没有前置归档需要单独计数。下载结果上的 `prepare` 现在只表示下载后的打包构建，那本来就是另一件事。
+自动步骤消失后，下载的 `prepare` 事件与传输存储单开的**前置件槽位**也一并删除：已经没有前置归档需要单独计数。下载结果上的 `prepare` 现在只表示下载后的打包构建，那本来就是另一件事。
 
 回归面：`backend/tests/local/engines.test.ts`（通用家族同样会报 `front-end-required`；`catalog gate download classification` 钉住哪些 code 会拒绝传输）、`backend/tests/server/model-removal-guard.test.ts`（机器事实拒绝下载并带上门 code、什么都不装；缺失的组成部分只作为目录读取里的说明出现，在卡片上装好后同一行说明随之消失）。
 
@@ -417,11 +417,11 @@ shape pack 的 Section 0 带着 chat template，但**没有**词表；厂商把�
 
 缺 tokenizer 是一次带 `buildable` 的拒绝——只在 `build()` 真正需要的两个输入都在盘上时才带（权重旁的伴随文件、运行时的转换器），这样下载后的自动准备（`prepareAfterDownload`）与控制台的 Prepare 按钮都能无需表单直接动手。而当该尺寸的文件里**没有**任何伴随文件时，拒绝会直说，而不是许诺一次重装：有些社区 GGUF 行的来源仓库根本没有 tokenizer，一个不可能生效的修法比一句实话更糟（手工把 `tokenizer.json` 放到权重旁，该行仍会变成可构建）。
 
-`build()` 因此多了一条腿，也去掉了一条本不该有的：`shape-pack` 的构建是**纯 tokenizer** 任务——打包器绝不能在 `.strata` 锚点上运行，而原先 `kind !== 'ready-pack'` 的守卫会这么做。`skipIf` 仍是同一个目录完整性判断，于是已完成的构建不花进程，失败的构建保持 `buildable`（就是上面的重试路径）。`hf` 腿的驱动脚本在输出目录不完整时以非零退出，所以一次静默的空转无法把任务标成完成。
+`build()` 因此多了一个步骤，也去掉了一条本不该有的：`shape-pack` 的构建是**纯 tokenizer** 任务——打包器绝不能在 `.strata` 锚点上运行，而原先 `kind !== 'ready-pack'` 的守卫会这么做。`skipIf` 仍是同一个目录完整性判断，于是已完成的构建不花进程，失败的构建保持 `buildable`（就是上面的重试路径）。`hf` 步骤的驱动脚本在输出目录不完整时以非零退出，所以一次静默的空转无法把任务标成完成。
 
 判定是缓存的，所以 `META_SCAN_VERSION` 升到 9——第 8 代的缓存行对一个启动即退 2 的模型仍写着 `serves: true`，而 `strataDiskStale` 从不重解析一个可服务的行。
 
-回归面：`backend/tests/local/strata-runtime.test.ts`（两个输入都在盘上时才给构建；没有伴随文件的尺寸直说；构建就是一条 tokenizer 腿，按声明走 CLI 或走模块；目录完整即 `nothing-to-do`；运行配置写明已备好的目录）、`backend/tests/local/strata-index.test.ts`（伴随文件被钉死，角色是家族布局声明过的）。
+回归面：`backend/tests/local/strata-runtime.test.ts`（两个输入都在盘上时才给构建；没有伴随文件的尺寸直说；构建就是一条 tokenizer 步骤，按声明走 CLI 或走模块；目录完整即 `nothing-to-do`；运行配置写明已备好的目录）、`backend/tests/local/strata-index.test.ts`（伴随文件被钉死，角色是家族布局声明过的）。
 
 ## 修订 — 2026-12-07：家族的草稿旁挂文件是**目录表里的文件**
 
@@ -439,7 +439,7 @@ shape 家族 Section 0 里缺的不只是词表。Qwen4 的草稿层是一个独
 
 Strata 永远是一个引擎 id：`installed.json` 的键、`runs.json` 的行、provider 注册和引擎卡片都以 `strata` 为准；把它拆成 `strata-gguf` / `strata-strata` 会为下一层的事实把这四处全部分叉。家族之间真正不同的不是**运行哪个程序**（一直是 `serve/server.py`），也不是**读哪份权重**（一直是模型文件），而是**启动输入怎么产生**、以及引擎为它**接受哪些参数**。这是四种机制，`EngineCatalogLayout.kind` 早就命名了它们：由本网关构建的 pack（`gguf-pack`）、按原位由引擎自有路径读取的 GGUF（`gguf-inplace`）、本来就是引擎内部格式的现成包（`ready-pack`）、以及需要专属编译组件的厂商 `.strata` 包（`shape-pack`）。
 
-这套判别以前在同一个 2 000 行模块的六处重复判定（`resolveStrataLayout`、`strataEngineArgs`、`serves`、`build`、`canBuildDraftLayer`、`mtpChain`、`legs`），答案随之漂移：运行表单渲染的是一张全局能力表，于是不接受 `--kv` 的 shape 家族仍然给出这个开关，没有 drafter 的家族仍然提供 MTP / DFlash2。一个改了也没效果的控件，正是 ADR-0043「预览 ≠ 启动」要杜绝的缺陷。
+这套判别以前在同一个 2 000 行模块的六处重复判定（`resolveStrataLayout`、`strataEngineArgs`、`serves`、`build`、`canBuildDraftLayer`、`mtpChain`、`spawnPlan`），答案随之漂移：运行表单渲染的是一张全局能力表，于是不接受 `--kv` 的 shape 家族仍然给出这个开关，没有 drafter 的家族仍然提供 MTP / DFlash2。一个改了也没效果的控件，正是 ADR-0043「预览 ≠ 启动」要杜绝的缺陷。
 
 `backend/src/local/strata/` 现在按职责拆分——`helpers`（磁盘与目录表事实）、`registry`（适配器表）、`adapters/*`（一种机制一个）、`config`（生成运行配置）、`profile`（表单与声明摘要）、`assets`、`runtime`——对外只暴露 `strata/index.ts`，调用方与测试一律以 `strata/index.js` 导入（原来的单文件 `strata.ts` 已删除，不保留旧的拼写）。`layout.kind` **只在** `registry.ts` 中被判定；一个适配器回答一种 kind：
 
@@ -448,10 +448,10 @@ interface StrataLayoutAdapter {
   kind: StrataLayoutKind;
   resolve(ctx): StrataLayoutResult;
   args(layout, family, opts): StrataArgPlan;      // argv + ctxFlag + kv
-  weightsLeg(ctx, jobId, prepared): StrataBuildStep | null;
+  weightsStep(ctx, jobId, prepared): StrataBuildStep | null;
   prepared(ctx): boolean;
-  tokenizerLeg(ctx, jobId): StrataBuildStep | null;
-  drafts: { buildable(ctx): boolean; legs(ctx, jobId): EngineLeg[] };
+  tokenizerStep(ctx, jobId): StrataBuildStep | null;
+  drafts: { buildable(ctx): boolean; steps(ctx, jobId): EngineSpawnSpec[] };
   controls(family): EngineRunControls;
   fields(family): EngineFieldSpec[];
   configExtras(family, drafting): Record<string, unknown>;
@@ -523,7 +523,7 @@ Strata 的能力真值现在由适配器给出：
 
 **调优。** `TuneAxes` 用来开启额外的「单变量」搜索。`drafting` 在基线 ctx/模式下**再加一次**关掉 drafter 的候选，这样比较出来的就是 drafter 真正买到的速度；只有当引擎自己的 `fieldsFor` 声明了带 `off` 选项的 `drafting` 字段时才提供（drafter 强制的家族没有可测的东西）。`parallel` 刻意**不是**轴：它的收益在并发，而单请求基准两种设置报出的数字几乎一样——看不见自己轴的「搜索」比没有更糟。候选的轴补丁是**临时**的：`startLocalRun` 接受 `profileOverride`（从不写进运行记录，所以接管与崩溃重启都回落到已存 profile），注册表只为**赢家**写入。它的读数像测速一样落到 `benchmarks`。候选上限从 4 提到 6，给轴留出位置。
 
-轴候选必须是启动**真会照做**的那一个。`legs` 经引擎自己的 `normalize` 读 profile，所以一个表单给出 `off`、normalizer 却丢掉该键的 profile spec，会把**同一个配置测两遍**并把第二次标成「drafting off」——操作者看不穿的错误答案。因此 `candidatesFor` 先把补丁过一遍同一个 normalizer，只有值能存活时才提供候选；这样漂移的注册引擎会拿到一行日志，而不是一次静默的空操作。「已经是 off」同样经 normalizer 读取——旧的 `mtp: 'off'` 会折成 `drafting: 'off'`，直接读原始 blob 会白白多花一次整模型加载去重复测同一配置。
+轴候选必须是启动**真会照做**的那一个。`spawnPlan` 经引擎自己的 `normalize` 读 profile，所以一个表单给出 `off`、normalizer 却丢掉该键的 profile spec，会把**同一个配置测两遍**并把第二次标成「drafting off」——操作者看不穿的错误答案。因此 `candidatesFor` 先把补丁过一遍同一个 normalizer，只有值能存活时才提供候选；这样漂移的注册引擎会拿到一行日志，而不是一次静默的空操作。「已经是 off」同样经 normalizer 读取——旧的 `mtp: 'off'` 会折成 `drafting: 'off'`，直接读原始 blob 会白白多花一次整模型加载去重复测同一配置。
 
 保存赢家是**全有或全无**，而且说法必须与写入一致：只有 normalizer 同时保住 ctx 与资源模式时 `persisted` 才为真；否则什么都不写（只带其中一项的 profile 会声称一个 Tune 从未验证过的形状），`launchDefaults` 仍记住这一对数字，日志说明哪一项没保存。轴不需要这项检查——上面的提供闸门已经证明 normalizer 会保住它。
 
@@ -553,9 +553,9 @@ capabilities?: string[];   // 开放词表；目前只有 `vision`
 
 ### 编码器是**构建**的伴生文件，而且现在看得见
 
-标签只有在这个承诺真能启动时才诚实。通用 `strata` 程序的视觉腿需要服务器二进制旁边的 `strata-vision`：前端在生成的配置含 `vision` 段时才把它作为子进程拉起，而 `buildStrataConfig` 只在文件存在时才写这一段。于是被删掉（或从未解出）的编码器会**静默**损失功能：没有报错，也没有被拒绝的启动——正是本 ADR 一直在关闭的那类静默事故。以几何命名的 shape 引擎不属于这种情况：它自己读投影仪（`--vision <file>`），构建里根本没有编码器可丢。
+标签只有在这个承诺真能启动时才诚实。通用 `strata` 程序的视觉 sidecar需要服务器二进制旁边的 `strata-vision`：前端在生成的配置含 `vision` 段时才把它作为子进程拉起，而 `buildStrataConfig` 只在文件存在时才写这一段。于是被删掉（或从未解出）的编码器会**静默**损失功能：没有报错，也没有被拒绝的启动——正是本 ADR 一直在关闭的那类静默事故。以几何命名的 shape 引擎不属于这种情况：它自己读投影仪（`--vision <file>`），构建里根本没有编码器可丢。
 
-`EngineDef.companionBinaries` 声明它（Strata 为 `['strata-vision']`；llama.cpp 没有编码器腿，不声明），`missingCompanionBinaries` 在**读取时**于服务器二进制旁边 stat——与适配器解析附属文件用同一个目录——所以控制台的答案跟随磁盘，而不是过期的安装记录。三个值得点名的后果：
+`EngineDef.companionBinaries` 声明它（Strata 为 `['strata-vision']`；llama.cpp 没有编码器步骤，不声明），`missingCompanionBinaries` 在**读取时**于服务器二进制旁边 stat——与适配器解析附属文件用同一个目录——所以控制台的答案跟随磁盘，而不是过期的安装记录。三个值得点名的后果：
 
 - 通用构建在自己的构建行上报告（`installedEnginesFor` 附加一个派生 `missing`，永不写回）；shape 构建在 shape 资产行上报告，并且只对目录表里声明了 `vision` 角色、**且**实际安装程序是通用 `strata` 的组件报告。只有那种构建才拉起编码器；以几何命名的引擎没有编码器可缺，标它只会是一行操作者永远清不掉的琥珀色告警。
 - 修复入口就是该行自己的重装：重装会清空并重新解包归档，伴生文件一并恢复。不为单个文件另开安装路径。

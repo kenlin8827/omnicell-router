@@ -14,7 +14,7 @@ import type {
 } from './types.js';
 
 /** Request = southbound payload; response = northbound encoder. Same matrix,
- *  but a few carriers accept a field on one leg only (Responses signatures). */
+ *  but a few carriers accept a field on one path only (Responses signatures). */
 export type ValidationDirection = 'request' | 'response';
 
 export interface RequestValidationOptions {

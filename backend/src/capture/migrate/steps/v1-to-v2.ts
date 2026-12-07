@@ -30,8 +30,8 @@ interface DraftRequest {
   sessionId: string;
   /** Span of the client request that opened it; unset for an orphan. */
   clientSpan?: string;
-  /** Exchange ordinals per leg — `attempt` is read out of these. */
-  legs: Map<string, Map<string, number>>;
+  /** Exchange ordinals per direction — `attempt` is read out of these. */
+  attemptsByDirection: Map<string, Map<string, number>>;
   /** The inbound chat body, when the archive still carries it. */
   body?: readonly ChatMessage[];
   /** Parsed inbound JSON body for non-Chat surfaces (Responses / Anthropic) when no recorded pair exists. */
@@ -54,7 +54,7 @@ interface DraftRequest {
  *
  * 1. LINES THAT CARRY THE GATEWAY IDS (`requestId` + `exchangeId`, ADR-0021
  *    onwards). Taken as-is; `attempt` is the ordinal of the exchange within
- *    `(requestId, leg)` in file order.
+ *    `(requestId, direction)` in file order.
  * 2. LINES THAT PREDATE THEM (schema 1 proper: `traceId` + `spanId` only).
  *    Here `traceId` is a CONNECTION-scope correlation — one trace can hold
  *    several sequential client requests — while `spanId` is the exchange
@@ -82,7 +82,7 @@ interface DraftRequest {
  * - a file that ends mid-request keeps the request; only its response half is
  *   missing;
  * - a line whose `direction`/`phase` is outside the vocabulary is carried as
- *   the neutral upstream/request leg — the reader accepts nothing else, and
+ *   the neutral upstream/request direction — the reader accepts nothing else, and
  *   unreadable is worse than approximate;
  * - a line missing `id`/`ts`/`sessionId` gets a deterministic value, so the
  *   row still validates at the archive boundary.
@@ -168,7 +168,7 @@ export class V1ToV2Migrate extends CaptureArchiveMigrator {
     const open = (requestId: string, line: Record<string, unknown>, clientSpan?: string): DraftRequest => {
       let req = requests.get(requestId);
       if (!req) {
-        req = { requestId, sessionId: sessionOf(line), legs: new Map(), hasPrompt: false };
+        req = { requestId, sessionId: sessionOf(line), attemptsByDirection: new Map(), hasPrompt: false };
         requests.set(requestId, req);
         order.push(requestId);
       }
@@ -215,11 +215,11 @@ export class V1ToV2Migrate extends CaptureArchiveMigrator {
           open(requestId, line);
           clientSpanOwner.set(span, requestId);
         }
-        // The client round-trip is over either way; the next upstream leg
+        // The client round-trip is over either way; the next upstream exchange
         // must not be attributed to the request that just answered.
         openId = null;
       } else {
-        // An upstream leg belongs to the request that is open. With none open
+        // An upstream exchange belongs to the request that is open. With none open
         // it becomes an orphan request — a line naming its own request id
         // wins over both.
         requestId = ownRequestId ?? openId ?? legacyRequestId(line, span);
@@ -322,17 +322,17 @@ function stampOf(line: Record<string, unknown>): number {
   return typeof line.ts === 'number' ? line.ts : 0;
 }
 
-/** Ordinal of one exchange inside its leg of the request. */
+/** Ordinal of one exchange inside its direction of the request. */
 function nextAttempt(req: DraftRequest, direction: string, exchangeId: string): number {
-  let leg = req.legs.get(direction);
-  if (!leg) {
-    leg = new Map();
-    req.legs.set(direction, leg);
+  let attempts = req.attemptsByDirection.get(direction);
+  if (!attempts) {
+    attempts = new Map();
+    req.attemptsByDirection.set(direction, attempts);
   }
-  let attempt = leg.get(exchangeId);
+  let attempt = attempts.get(exchangeId);
   if (attempt === undefined) {
-    attempt = leg.size + 1;
-    leg.set(exchangeId, attempt);
+    attempt = attempts.size + 1;
+    attempts.set(exchangeId, attempt);
   }
   return attempt;
 }
@@ -353,9 +353,9 @@ function legacyRequestId(line: Record<string, unknown>, span: string): string {
 /**
  * Deterministic exchange id for a rebuilt exchange. The span identifies the
  * exchange in every pre-request-layer archive we hold — its request and
- * response share it — but the input also carries the LEG, so an archive
+ * response share it — but the input also carries the DIRECTION, so an archive
  * where a client span were reused on an upstream hop still gets two distinct
- * exchanges instead of one id spanning both legs. No timestamp: the two
+ * exchanges instead of one id spanning both directions. No timestamp: the two
  * halves of one exchange must resolve to the same id.
  */
 function rebuiltExchangeId(

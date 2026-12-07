@@ -1,6 +1,6 @@
 /**
- * Module-level registry of live local-model transfers (GGUF downloads, leg
- * `model:<repo>/<path>`; engine installs, leg `engine:<id>:<target>`).
+ * Module-level registry of live local-model transfers (GGUF downloads, key
+ * `model:<repo>/<path>`; engine installs, key `engine:<id>:<target>`).
  *
  * This deliberately lives OUTSIDE React. The previous wiring kept the download
  * loop and its AbortController inside the page component, and the unmount
@@ -14,11 +14,11 @@
  * - Route navigation (component unmount): the transfer keeps running at module
  *   scope; the page re-subscribes on mount and the progress bar reappears with
  *   live numbers.
- * - Closing the app (`pagehide`): every live leg is aborted and the gateway
+ * - Closing the app (`pagehide`): every live transfer is aborted and the gateway
  *   cancel endpoint is posted with `keepalive` — a dead window must not leave
  *   the engine streaming bytes to nobody while holding the per-asset lock
  *   (the original ADR-0022 failure this all exists to prevent).
- * - The operator's Cancel button: `cancelTransfer(leg)`, same as before.
+ * - The operator's Cancel button: `cancelTransfer(transferId)`, same as before.
  *
  * View state is exposed as a plain snapshot for `useSyncExternalStore`; final
  * entries self-clear after a short delay so the Download button comes back.
@@ -40,7 +40,7 @@ export function isAbortError(err: unknown): boolean {
 
 export type TransferStage = NonNullable<LocalInstallProgress['stage']>;
 
-/** Live progress readout for one leg (same fields the NDJSON stream reports). */
+/** Live progress readout for one transfer (same fields the NDJSON stream reports). */
 export interface TransferView {
   stage: TransferStage;
   asset: string;
@@ -81,8 +81,8 @@ function abortReason(key: string, cause: 'superseded' | 'cancelled' | 'close'): 
 }
 
 const entries = new Map<string, TransferEntry>();
-/** Live runs, with the remote-cancel channel each leg was started with —
- *  local-model legs post `cancelLocalTransfer`, mihomo legs their own
+/** Live runs, with the remote-cancel channel each transfer was started with —
+ *  local-model transfers post `cancelLocalTransfer`, mihomo transfers their own
  *  endpoint; pagehide and the Cancel button must use the right one. */
 const live = new Map<string, { controller: AbortController; settled: Promise<void>; cancelRemote: () => Promise<unknown> }>();
 let snapshot: Record<string, TransferEntry> = {};
@@ -94,11 +94,11 @@ function commit(): void {
 }
 
 /** Clear a finished entry so the page's action button comes back. */
-function scheduleClear(leg: string): void {
+function scheduleClear(transferId: string): void {
   setTimeout(() => {
-    const entry = entries.get(leg);
+    const entry = entries.get(transferId);
     if (entry && entry.phase !== 'active') {
-      entries.delete(leg);
+      entries.delete(transferId);
       commit();
     }
   }, FINAL_LINGER_MS);
@@ -113,14 +113,14 @@ export function getTransferSnapshot(): Record<string, TransferEntry> {
   return snapshot;
 }
 
-/** Abort one leg because the operator asked; the gateway is told first-class
+/** Abort one transfer because the operator asked; the gateway is told first-class
  *  (aborting only the fetch does not stop its download — see the hook doc).
  *  The `live` entry is NOT removed here: the run's own settle needs it to
- *  recognise itself as the leg's current owner (see `settleIfCurrent`), and its
+ *  recognise itself as the transfer's current owner (see `settleIfCurrent`), and its
  *  `finally` removes it. A second click just aborts an already-aborted signal. */
-export function cancelTransfer(leg: string): void {
+export function cancelTransfer(transferId: string): void {
   for (const [key, run] of [...live]) {
-    if (key !== leg && !key.startsWith(`${leg}:`)) continue;
+    if (key !== transferId && !key.startsWith(`${transferId}:`)) continue;
     run.controller.abort(abortReason(key, 'cancelled'));
     run.settled = Promise.resolve(run.cancelRemote()).then(() => undefined, () => undefined);
   }
@@ -133,44 +133,44 @@ export function cancelTransfer(leg: string): void {
  * alive because the toast provider sits at the app root).
  */
 export async function startTransfer<T>(
-  leg: string,
+  transferId: string,
   opts: {
     initial?: TransferView;
     request: (signal: AbortSignal, onEvent: (event: LocalInstallProgress) => void) => Promise<T>;
-    /** Gateway cancel endpoint for this leg; defaults to `cancelLocalTransfer`. */
+    /** Gateway cancel endpoint for this transfer; defaults to `cancelLocalTransfer`. */
     cancelRemote?: () => Promise<unknown>;
     onOk?: (result: T) => void;
     onCancelled?: () => void;
     onError?: (message: string) => void;
   },
 ): Promise<void> {
-  const cancelRemote = opts.cancelRemote ?? (() => api.cancelLocalTransfer(leg));
+  const cancelRemote = opts.cancelRemote ?? (() => api.cancelLocalTransfer(transferId));
   const controller = new AbortController();
   const settled = new Promise<void>((resolve) => {
     if (controller.signal.aborted) resolve();
     else controller.signal.addEventListener('abort', () => resolve(), { once: true });
   });
-  // Supersede a live run of the same leg: abort, tell the gateway, and hand the
+  // Supersede a live run of the same transfer: abort, tell the gateway, and hand the
   // new signal over only once the old asset lock is released (bounded — a lost
   // ack costs a short overlap, never a dead button).
   //
-  // The leg is claimed by THIS controller BEFORE the wait: the old run settles
+  // The transfer is claimed by THIS controller BEFORE the wait: the old run settles
   // asynchronously, and while `live` held no owner it would write its own
   // `cancelled` over the new run's `active` — the progress bar would disappear
   // while the replacement streamed on.
-  const old = live.get(leg);
-  live.set(leg, { controller, settled, cancelRemote });
+  const old = live.get(transferId);
+  live.set(transferId, { controller, settled, cancelRemote });
   if (old) {
-    old.controller.abort(abortReason(leg, 'superseded'));
+    old.controller.abort(abortReason(transferId, 'superseded'));
     old.settled = Promise.resolve(old.cancelRemote()).then(() => undefined, () => undefined);
     await Promise.race([old.settled, sleep(ACK_WAIT_MS)]);
   }
 
-  entries.set(leg, { phase: 'active', ...(opts.initial ? { run: opts.initial } : {}) });
+  entries.set(transferId, { phase: 'active', ...(opts.initial ? { run: opts.initial } : {}) });
   commit();
 
   const patch = (event: LocalInstallProgress): void => {
-    const entry = entries.get(leg);
+    const entry = entries.get(transferId);
     if (!entry || entry.phase !== 'active') return;
     const prev = entry.run;
     entry.run = {
@@ -186,7 +186,7 @@ export async function startTransfer<T>(
 
   /**
    * Write this run's terminal phase, but never over a REPLACEMENT for the same
-   * leg. A superseded transfer settles after the new one has already written
+   * transferId. A superseded transfer settles after the new one has already written
    * `active`; an unguarded write there turned a live download into `cancelled`,
    * and `patch()` ignores a non-active entry — the progress bar vanished while
    * gigabytes kept streaming (the invisible-download failure this module exists
@@ -194,9 +194,9 @@ export async function startTransfer<T>(
    * check, so its own settle still lands.
    */
   const settleIfCurrent = (phase: Exclude<TransferPhase, 'active'>, error?: string): void => {
-    const owner = live.get(leg);
+    const owner = live.get(transferId);
     if (owner && owner.controller !== controller) return;
-    entries.set(leg, { phase, ...(error ? { error } : {}), run: entries.get(leg)?.run });
+    entries.set(transferId, { phase, ...(error ? { error } : {}), run: entries.get(transferId)?.run });
     commit();
   };
 
@@ -215,9 +215,9 @@ export async function startTransfer<T>(
     }
   } finally {
     // Identity check: a superseded run's settle must not drop the live one.
-    const run = live.get(leg);
-    if (run && run.controller === controller) live.delete(leg);
-    scheduleClear(leg);
+    const run = live.get(transferId);
+    if (run && run.controller === controller) live.delete(transferId);
+    scheduleClear(transferId);
   }
 }
 

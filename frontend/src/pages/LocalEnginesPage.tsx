@@ -187,11 +187,11 @@ const INSTALL_ERROR_KEYS: Record<string, string> = {
   'unsupported-platform': 'localModels.errUnsupportedPlatform',
 };
 
-/** Full transfer-store leg for one engine:target install. */
-const engineLeg = (engineId: string, target: string): string => `engine:${engineId}:${target}`;
+/** Full transfer-store id for one engine:target install. */
+const engineTransferId = (engineId: string, target: string): string => `engine:${engineId}:${target}`;
 
-/** Full transfer-store leg for one installation asset (front-end / shape). */
-const assetLeg = (engineId: string, assetId: string): string => `asset:${engineId}:${assetId}`;
+/** Full transfer-store id for one installation asset (front-end / shape). */
+const assetTransferId = (engineId: string, assetId: string): string => `asset:${engineId}:${assetId}`;
 
 /**
  * Picked build target per engine, kept OUTSIDE the component: live install
@@ -224,7 +224,7 @@ export const LocalEnginesPage: React.FC = () => {
       return next;
     });
   };
-  /** Installer error message per leg; cleared when that install restarts. */
+  /** Installer error message per transfer; cleared when that install restarts. */
   const [errors, setErrors] = useState<Record<string, string>>({});
   /** Per-engine fold override; absent = the derived default (an engine with
    *  nothing on disk opens, because that card IS the install form; one already
@@ -242,11 +242,11 @@ export const LocalEnginesPage: React.FC = () => {
   /** The setup field the path picker is open for, if any. */
   const [setupPicker, setSetupPicker] = useState<{ engineId: string; fieldKey: string; mode: 'dir' | 'file' } | null>(null);
 
-  // The market's leg (ADR-0022 / ADR-0043) — engine release lookups and asset
+  // The market's egress (ADR-0022 / ADR-0043) — engine release lookups and asset
   // downloads dial through the same transport, so the switch lives here too.
-  // A probe answer describes the leg it ran over; a flip re-runs the probe so
+  // A probe answer describes the egress it ran over; a flip re-runs the probe so
   // "no release" from an unreachable host is not left standing as a fact.
-  const leg = useLocalModelEgress();
+  const egressState = useLocalModelEgress();
   const [probing, setProbing] = useState(false);
   const runProbe = useCallback(async () => {
     setProbing(true);
@@ -262,7 +262,7 @@ export const LocalEnginesPage: React.FC = () => {
 
   // Live install view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels an install nor loses its progress readout.
-  // Each card reads its OWN legs (`engine:<id>:*`, `asset:<id>:*`): a build on
+  // Each card reads its OWN transfers (`engine:<id>:*`, `asset:<id>:*`): a build on
   // one card is that card's business, never a reason to grey out another
   // engine's buttons. The gateway serialises per destination, not globally.
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
@@ -353,22 +353,22 @@ export const LocalEnginesPage: React.FC = () => {
       .catch(() => undefined);
   }, [runProbe]);
 
-  // A leg change makes the on-screen probe answers stale (they ran over the
+  // An egress change makes the on-screen probe answers stale (they ran over the
   // previous route): re-run once the save settles, so a chip that read
   // "unavailable" over a dead direct dial flips to the truth over the proxy.
   // The FIRST known read is the baseline, not a flip — a saved `proxy` must
   // not double-probe on every page load.
-  const legRef = useRef<LocalEgress | null>(null);
+  const egressRef = useRef<LocalEgress | null>(null);
   useEffect(() => {
-    if (!leg.known) return;
-    if (legRef.current === null) {
-      legRef.current = leg.egress;
+    if (!egressState.known) return;
+    if (egressRef.current === null) {
+      egressRef.current = egressState.egress;
       return;
     }
-    if (legRef.current === leg.egress) return;
-    legRef.current = leg.egress;
+    if (egressRef.current === egressState.egress) return;
+    egressRef.current = egressState.egress;
     void runProbe();
-  }, [leg.known, leg.egress, runProbe]);
+  }, [egressState.known, egressState.egress, runProbe]);
 
   /** The edited setup values of one engine (draft over stored). */
   const setupDraft = (engineId: string): Record<string, string> => setupDrafts[engineId] ?? setupStored[engineId] ?? {};
@@ -491,14 +491,14 @@ export const LocalEnginesPage: React.FC = () => {
   const install = (engine: LocalEngineCatalogRow, explicitTarget?: string, upgrade = false) => {
     const target = explicitTarget ?? targetFor(engine);
     if (!target) return;
-    const leg = engineLeg(engine.id, target);
+    const transferId = engineTransferId(engine.id, target);
     setSelected((prev) => ({ ...prev, [engine.id]: target }));
     // Pin the card open across the install: `installs` growing 0→1 flips the
     // fold DEFAULT to collapsed, which would close the card at the exact
     // moment the operator wants to read where the build landed.
     setOpenOverrides((prev) => ({ ...prev, [engine.id]: true }));
-    setErrors((prev) => ({ ...prev, [leg]: '' }));
-    void startTransfer<LocalInstallResult>(leg, {
+    setErrors((prev) => ({ ...prev, [transferId]: '' }));
+    void startTransfer<LocalInstallResult>(transferId, {
       initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
       request: (signal, onEvent) => api.installLocalEngine(engine.id, { target, onEvent, signal }),
       onOk: (result) => {
@@ -506,23 +506,23 @@ export const LocalEnginesPage: React.FC = () => {
           toast.success(t(upgrade ? 'localModels.updateDone' : 'localModels.installDone'));
         } else if (result.code === 'download-aborted') {
           toast.info(t('localModels.installCancelled'));
-          setErrors((prev) => ({ ...prev, [leg]: t('localModels.installCancelled') }));
+          setErrors((prev) => ({ ...prev, [transferId]: t('localModels.installCancelled') }));
         } else {
           const key = result.code ? INSTALL_ERROR_KEYS[result.code] : undefined;
           const message = (key ? t(key) : '') || result.error || t('localModels.installFailed');
           toast.error(message);
-          setErrors((prev) => ({ ...prev, [leg]: message }));
+          setErrors((prev) => ({ ...prev, [transferId]: message }));
         }
         void refresh();
       },
       onCancelled: () => {
         toast.info(t('localModels.installCancelled'));
-        setErrors((prev) => ({ ...prev, [leg]: t('localModels.installCancelled') }));
+        setErrors((prev) => ({ ...prev, [transferId]: t('localModels.installCancelled') }));
         void refresh();
       },
       onError: (message) => {
         toast.error(message);
-        setErrors((prev) => ({ ...prev, [leg]: message }));
+        setErrors((prev) => ({ ...prev, [transferId]: message }));
         void refresh();
       },
     });
@@ -545,13 +545,13 @@ export const LocalEnginesPage: React.FC = () => {
   };
 
   /** Install / repair one part of the INSTALLATION (a front-end runtime, a
-   *  shape engine). It rides its own transfer leg, so its bytes and its cancel
+   *  shape engine). It rides its own transfer, so its bytes and its cancel
    *  are independent of any engine or model transfer. */
   const installAsset = (engine: LocalEngineCatalogRow, asset: LocalEngineAsset) => {
-    const leg = assetLeg(engine.id, asset.id);
+    const transferId = assetTransferId(engine.id, asset.id);
     setOpenOverrides((prev) => ({ ...prev, [engine.id]: true }));
-    setErrors((prev) => ({ ...prev, [leg]: '' }));
-    void startTransfer<LocalInstallResult>(leg, {
+    setErrors((prev) => ({ ...prev, [transferId]: '' }));
+    void startTransfer<LocalInstallResult>(transferId, {
       initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
       request: (signal, onEvent) => api.installLocalEngineAsset(engine.id, asset.id, { onEvent, signal }),
       onOk: (result) => {
@@ -612,15 +612,15 @@ export const LocalEnginesPage: React.FC = () => {
     const picked = targetFor(engine);
     // The live install may be on a target the fresh mount cannot derive yet
     // (the detect probe that feeds targetFor is still in flight), so locate
-    // the active leg by engine prefix first — the card must keep showing its
+    // the active transfer by engine prefix first — the card must keep showing its
     // progress across a remount, never just a row of grey buttons.
-    const leg = Object.entries(transfers).find(
+    const transferId = Object.entries(transfers).find(
       ([key, entry]) => entry.phase === 'active' && key.startsWith(`engine:${engine.id}:`),
-    )?.[0] ?? engineLeg(engine.id, picked);
-    const entry: TransferEntry | undefined = transfers[leg];
+    )?.[0] ?? engineTransferId(engine.id, picked);
+    const entry: TransferEntry | undefined = transfers[transferId];
     const run: TransferView | undefined = entry?.phase === 'active' ? entry.run : undefined;
     const busyHere = entry?.phase === 'active';
-    const error = errors[leg] || '';
+    const error = errors[transferId] || '';
     const recommended = detect?.recommended[engine.id] ?? null;
     const availability = avail[engine.id] ?? null;
     const availabilityOf = (targetId: string) => availability?.targets?.[targetId] ?? null;
@@ -897,7 +897,7 @@ export const LocalEnginesPage: React.FC = () => {
           {/* Install / cancel / uninstall — per picked target. The install
               button doubles as the progress readout while a transfer is live;
               the label is stage-aware: a percentage only makes sense while
-              bytes are moving — the extract leg reports archive-read progress
+              bytes are moving — the extract step reports archive-read progress
               (downloaded/total become archive bytes), while finalize stays
               pinned at 100% and must say so instead of reading as a stuck
               "downloading 100%". */}
@@ -924,7 +924,7 @@ export const LocalEnginesPage: React.FC = () => {
                   className="btn btn-sm"
                   disabled={!run || run.stage === 'extract' || run.stage === 'finalize'}
                   title={!run || run.stage === 'extract' || run.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
-                  onClick={() => cancelTransfer(leg)}
+                  onClick={() => cancelTransfer(transferId)}
                 >
                   {t('common.cancel')}
                 </button>
@@ -1005,8 +1005,8 @@ export const LocalEnginesPage: React.FC = () => {
                 {t('localModels.assetHint')}
               </div>
               {engine.assets.map((asset, index) => {
-                const assetLegKey = assetLeg(engine.id, asset.id);
-                const assetEntry = transfers[assetLegKey];
+                const assetTransferKey = assetTransferId(engine.id, asset.id);
+                const assetEntry = transfers[assetTransferKey];
                 const assetRun = assetEntry?.phase === 'active' ? assetEntry.run : undefined;
                 const assetBusy = assetEntry?.phase === 'active';
                 const installed = asset.installed;
@@ -1098,7 +1098,7 @@ export const LocalEnginesPage: React.FC = () => {
                           style={{ alignSelf: 'flex-start' }}
                           disabled={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize'}
                           title={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
-                          onClick={() => cancelTransfer(assetLegKey)}
+                          onClick={() => cancelTransfer(assetTransferKey)}
                         >
                           {t('common.cancel')}
                         </button>
@@ -1232,25 +1232,25 @@ export const LocalEnginesPage: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {/* The leg, switchable here too (the market header carries the
+            {/* The egress, switchable here too (the market header carries the
                 same control; both paint one stored setting). Unresolved while
                 the settings read has not landed — a loader, never a segment. */}
-            {leg.known ? (
+            {egressState.known ? (
               <>
                 <SegGroup
                   size="md"
-                  value={leg.egress}
+                  value={egressState.egress}
                   onChange={(v) => {
-                    void leg.change(v as LocalEgress)
+                    void egressState.change(v as LocalEgress)
                       .then(() => toast.success(t('localModels.egressSaved')))
                       .catch((err) => toast.error(`${t('localModels.egressSaveFail')}: ${err instanceof Error ? err.message : String(err)}`));
                   }}
                   options={[
-                    { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: leg.busy },
-                    { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: leg.busy },
+                    { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: egressState.busy },
+                    { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: egressState.busy },
                   ]}
                 />
-                {leg.egress === 'proxy' && !leg.proxyConfigured && (
+                {egressState.egress === 'proxy' && !egressState.proxyConfigured && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }} title={t('localModels.egressNoEndpoint')}>
                     <AlertTriangle size={12} />
                   </span>

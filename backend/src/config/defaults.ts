@@ -53,10 +53,10 @@ export const DEFAULT_DEV_CONSOLE_PORT = 5173;
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
 
 /**
- * STREAMED provider leg (`createStream`) wall-clock cap when
+ * STREAMED provider call (`createStream`) wall-clock cap when
  * `provider.streamTimeoutMs` is unset — 60 MINUTES.
  *
- * Deliberately larger than the buffered cap: the streamed leg carries a
+ * Deliberately larger than the buffered cap: the streamed path carries a
  * progress signal, so liveness is enforced by `DEFAULT_STREAM_IDLE_TIMEOUT_MS`
  * (silence), and the only thing this cap must clear is the largest legitimate
  * single answer — about 128 k output tokens at a slow 50 tok/s ≈ 43 min. A
@@ -65,7 +65,7 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_STREAM_TIMEOUT_MS = 60 * 60 * 1000;
 
 /**
- * SSE idle watchdog for the streamed provider leg: abort after this long
+ * SSE idle watchdog for the streamed provider call: abort after this long
  * WITHOUT A SINGLE BYTE (keep-alive comments and `ping` frames count as
  * progress). Five minutes of total silence means a dead connection, while a
  * long thinking phase that streams deltas never trips it — which is what lets
@@ -402,7 +402,7 @@ export const DEFAULT_MAX_BODY_BYTES = 16_777_216;
  * `responsesCallId`); an id outside either is replaced by a `sha256` digest that fits —
  * `call_` + 59 hex, so 236 bits and the shape consumers key on survives. Truncating
  * the ORIGINAL is deliberately not the fallback: ids sharing a prefix would merge
- * two tool results onto one call with no error on any leg. That is also why this
+ * two tool results onto one call with no error on either path. That is also why this
  * number is a hard bound rather than something to raise: it is the strictest
  * outbound Responses shape OCR has evidence for, not an inconvenience to widen.
  */
@@ -421,8 +421,8 @@ export const RESPONSES_CALL_ID_MAX_LEN = 64;
 export const RESPONSES_TOOL_ITEM_ID_MAX_LEN = 48;
 
 /**
- * Request-body admission cap for inference traffic, ONE value for BOTH legs:
- * the native Fastify routes (route `bodyLimit`) and the MITM/node-http leg
+ * Request-body admission cap for inference traffic, ONE value for BOTH transports:
+ * the native Fastify routes (route `bodyLimit`) and the MITM/node-http transport
  * (`surfaces/transport-node-http.ts` reads it, `ingress-proxy/h2-forward.ts`
  * bounds its h2 preface buffer with it). 32 MiB — the value ADR-0008 documents
  * for the proxy, and the ceiling a 2M-token context plus base64 attachments
@@ -524,18 +524,18 @@ export const INGRESS_PROXY_STALE_TUNNEL_MS = 120_000;
  * client abort would otherwise leave ESTABLISHED for the life of the process. */
 export const INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000;
 
-/** Wall-clock ceiling on ONE proxied response leg (headers received → stream end).
+/** Wall-clock ceiling on ONE proxied response relay (headers received → stream end).
  *
  * It exists because a client that dies mid-response is UNDETECTABLE on this
  * runtime: measured on Bun 1.3.14, when the client process is killed the MITM
- * inner leg receives no `req` 'aborted', no `res` 'close', no socket 'close' and
+ * inner connection receives no `req` 'aborted', no `res` 'close', no socket 'close' and
  * no write error — `res.socket` still reads `destroyed: false, readyState:
  * 'open'` minutes later, while the origin keeps streaming into a socket nobody
  * reads. The origin side therefore stays ESTABLISHED for the life of the
  * process (measured: one dead loopback pair per killed client, one pair per
  * tunnel overall). A cap is the only bound the transport can offer here, so it
  * is set far above any legitimate exchange (a long LLM stream is minutes) and
- * only ever closes a leg that has already outlived it. */
+ * only ever closes a connection that has already outlived it. */
 export const INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000;
 
 /** Layer-2 decision layer timeout when `classifier.layer2.timeoutMs` is unset. */

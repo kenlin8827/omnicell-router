@@ -1262,7 +1262,7 @@ export class ProviderRegistry {
     if (!base) return undefined;
     const verdict = resolveEgress(base, { provider: model.provider, model: model.id });
     if (verdict.mode === 'proxy') return { mode: 'proxy', origin: verdict.origin };
-    // A refused dial (no-endpoint) took NO leg — stamp UNKNOWN, not direct.
+    // A refused dial (no-endpoint) took NO egress — stamp UNKNOWN, not direct.
     if (verdict.reason === 'no-endpoint') return undefined;
     return { mode: 'direct', reason: verdict.reason };
   }

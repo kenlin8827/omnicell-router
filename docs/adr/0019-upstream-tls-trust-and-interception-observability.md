@@ -4,8 +4,8 @@ Date: 2026-12
 Status: Accepted
 Governs: `backend/src/ingress-proxy/upstream-tls.ts` (the resolver),
 `backend/src/ingress-proxy/egress.ts` (`describeUpstreamFailure`),
-`backend/src/ingress-proxy/server.ts` (the origin legs and the terminator
-lifecycle), `backend/src/ingress-proxy/h2-forward.ts` (the h2 leg + session
+`backend/src/ingress-proxy/server.ts` (the origin calls and the terminator
+lifecycle), `backend/src/ingress-proxy/h2-forward.ts` (the h2 transport + session
 pool), `backend/src/config/index.ts` (`normalizeUpstreamTlsConfig`),
 `backend/src/config/types.ts` (`IngressProxyConfig.upstreamTls`).
 
@@ -14,7 +14,7 @@ pool), `backend/src/config/index.ts` (`normalizeUpstreamTlsConfig`),
 The ingress proxy is a MITM: it terminates the client's TLS and then originates
 its OWN TLS to the origin. Two consequences were unhandled.
 
-1. **The origin leg is the proxy's own trust decision.** A MITM must validate
+1. **The origin call is the proxy's own trust decision.** A MITM must validate
    the real target certificate (that is the entire reason it does not simply
    strip verification). But the only trust store available was the system one,
    so an origin signed by a PRIVATE CA — a corporate TLS-inspection chain, an
@@ -45,7 +45,7 @@ ingressProxy:
   only in a YAML comment.
 - A missing/unreadable `caFile` warns once per path and falls back to the system
   store. It never silently turns verification off: fail closed, loudly.
-- Hot-applied. The options are resolved per origin leg off the live config ref,
+- Hot-applied. The options are resolved per origin call off the live config ref,
   and the bundle is re-stat'ed on a short TTL so a rotated file is picked up.
   The h2 session pool key includes the trust signature, so a session opened
   under the old policy is never reused.
@@ -53,7 +53,7 @@ ingressProxy:
 ### 2. Failures are classified, not collapsed
 
 `describeUpstreamFailure(err, { proxied, timedOut })` is the single classifier
-for every origin leg (h1 direct, h1 through the outbound proxy, the h2 relay and
+for every origin call (h1 direct, h1 through the outbound proxy, the h2 relay and
 the Upgrade relay). It returns `{ status, message, note }`:
 
 - TLS trust codes (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `CERT_HAS_EXPIRED`,

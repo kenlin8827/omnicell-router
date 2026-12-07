@@ -1,8 +1,8 @@
 /**
  * Build a replayable POSIX cURL command from a captured request event's wire
  * dump (request line + headers + body). Used by the capture wire drawer —
- * both the client-request leg (replayed against this gateway) and the
- * upstream-request leg (replayed against the provider) share the same shape:
+ * both the client-request path (replayed against this gateway) and the
+ * upstream-request path (replayed against the provider) share the same shape:
  * `METHOD target HTTP/1.1` + header block + body.
  */
 import type { CaptureEvent, ReplaySpec } from './api';
@@ -19,9 +19,9 @@ const parseRequestLine = (requestLine: string): { method: string; target: string
  * hex-encoded body — binary bodies are not replayable as text).
  *
  * Target resolution:
- *  - client-request leg: the captured target is origin-form against THIS
+ *  - client-request path: the captured target is origin-form against THIS
  *    gateway → prefix the console's own origin so the command replays here.
- *  - upstream-request leg: the captured target is already absolute-form
+ *  - upstream-request path: the captured target is already absolute-form
  *    (scheme + provider host visible) → used verbatim.
  */
 export function buildCurl(event: CaptureEvent): string | null {

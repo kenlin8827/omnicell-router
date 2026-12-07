@@ -619,7 +619,7 @@ export const IngressPage: React.FC = () => {
   }, []);
 
   // Lint + probe — one debounced call to the backend resolver (the same
-  // function the proxy legs call, so the preview cannot disagree with reality).
+  // function the proxy routes call, so the preview cannot disagree with reality).
   useEffect(() => {
     const host = probeHost.trim();
     const timer = setTimeout(() => {
@@ -774,7 +774,7 @@ export const IngressPage: React.FC = () => {
       case 'invalid-rule': return t('ingressProxy.ruleInvalid');
       case 'unreachable-rule': return t('ingressProxy.ruleUnreachable');
       // Row-level: the row's `egress` is never consulted on these hosts because
-      // their gateway claim owns the leg — the operator must be told, not left
+      // their gateway claim owns the egress — the operator must be told, not left
       // to debug a rule that looks correct.
       case 'claim-owns-egress': return t('ingressProxy.ruleClaimOwnsEgress');
       // Banner-level, like the two below: the finding belongs to the CONDITION,
@@ -1529,7 +1529,7 @@ export const IngressPage: React.FC = () => {
             </button>
             {/* Probe — an ordered table is only readable if you can ask it a
                 question, and the answer must come from the SAME resolver the
-                proxy legs call (the backend), never a local re-implementation. */}
+                proxy routes call (the backend), never a local re-implementation. */}
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '14px', flexWrap: 'wrap' }}>
               <input
                 type="text"
@@ -1806,7 +1806,7 @@ export const IngressPage: React.FC = () => {
             )}
           </ScrollTable>
           {/* There is deliberately NO egress control in this dialog. Over a
-              claimed host the claim owns the leg (ADR-0018 Revision 5), so the
+              claimed host the claim owns the egress (ADR-0018 Revision 5), so the
               operator's switch lives with the plugin it speaks for — the
               settings drawer — and this table is the read-only answer to "what
               does that mean for each of my hosts?" The plugin picker above only

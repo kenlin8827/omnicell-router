@@ -186,9 +186,9 @@ export const SHAPE_ADAPTER: StrataLayoutAdapter = {
     };
   },
   // The pack role IS the launch input; only the tokenizer below is derived.
-  weightsLeg: () => null,
+  weightsStep: () => null,
   prepared: () => false,
-  tokenizerLeg: (ctx, jobId): StrataBuildStep | null => {
+  tokenizerStep: (ctx, jobId): StrataBuildStep | null => {
     const family = ctx.family;
     const shape = shapeLayout(family);
     if (!shape?.tokenizer) return null;
@@ -235,7 +235,7 @@ export const SHAPE_ADAPTER: StrataLayoutAdapter = {
     // engine's `mtp/rt` build: fetching that layer would spend ~5 GB on weights
     // this engine does not read.
     buildable: () => false,
-    legs: () => [],
+    steps: () => [],
   },
   controls: (family) => {
     const shape = shapeLayout(family);

@@ -5,7 +5,7 @@
 治理对象：`backend/src/ingress-proxy/rules.ts`（解析器）、
 `backend/src/ingress-proxy/egress.ts`（`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`）、
-`backend/src/ingress-proxy/server.ts` 与 `h2-forward.ts`（每条转发腿）、
+`backend/src/ingress-proxy/server.ts` 与 `h2-forward.ts`（每条转发路径）、
 `backend/src/config/index.ts`（`resolveIngressProxyConfig`）、
 `backend/src/routes/console.ts`（lint + 试算 + 收紧端点）、
 `backend/src/plugins/gateways.ts`（`listGatewayHosts`——声明集合，ADR-0017）、
@@ -17,7 +17,7 @@
 
 **问题 A——这个主机的字节往哪走？**
 1. `ingressProxy.viaOutboundProxy`——一个全局布尔，管所有非例外主机。
-2. `ingressProxy.bypassHosts[].viaProxy`——逐条目的旗标，但只对「同时被排除接管」的主机可达。被接管（MITM）的主机根本没法单独指定出口：`transitProxyFor(host, port, force)` 在所有 MITM 腿上拿到的都是 `force === undefined`，只能跟随全局开关。（该 helper 已移除；今天的等价物是 `resolveDialEgress`。）
+2. `ingressProxy.bypassHosts[].viaProxy`——逐条目的旗标，但只对「同时被排除接管」的主机可达。被接管（MITM）的主机根本没法单独指定出口：`transitProxyFor(host, port, force)` 在所有 MITM 传输上拿到的都是 `force === undefined`，只能跟随全局开关。（该 helper 已移除；今天的等价物是 `resolveDialEgress`。）
 3. `proxy.includes` / `proxy.excludes`——provider/model 级列表，前向代理却用 `{ model: host }` 伸手进去，等于把主机名塞进 provider-model 匹配器。因此任何一次 `includes` 求值都会把转发流量静默改成直连——直到修订 4 用按主机生效的规则行整体取代了这套机制。
 
 **问题 B——这条连接到底要不要被接管？**
@@ -40,15 +40,15 @@
 - 对一条明文 HTTP 代理请求，条目的 `lastActivityAt` 由**准入**打一次，对隧道则由每个中继的块打一次。因此一条明文响应若能连续超过 `INGRESS_PROXY_STALE_TUNNEL_MS` 而没有该 socket 上的后续请求，它看起来就是静默的，可能就是被顶替的那一个。另一个选择——拒绝每一个新交换，包括那个真正活着的客户端——严格更糟，而 CONNECT 隧道（每个 HTTPS 客户端都用它）永远按块打时间戳。
 - 一波把表填满、条目都在最近 `INGRESS_PROXY_STALE_TUNNEL_MS` 内准入且随后无事件地死掉的突发流量，暂时没有「够旧」的条目可退休，所以拒绝可能持续到该窗口的尽头。它被一个常数界定、在下一次准入时自清，并且每次回收都留日志。
 
-准入名额只是**第一处**泄漏。一次代理交换拥有一整条描述符链——外层 CONNECT socket → MITM 跳 → 终结者 → 内层请求 → 源站腿——每一跳都需要它自己的属主侧边界，因为上一跳的死亡并不总是可观测的：
+准入名额只是**第一处**泄漏。一次代理交换拥有一整条描述符链——外层 CONNECT socket → MITM 跳 → 终结者 → 内层请求 → 源站连接——每一跳都需要它自己的属主侧边界，因为上一跳的死亡并不总是可观测的：
 
 - **一个永不完成的半关闭就是一对死连接。** 对客户端已经消失的 CONNECT socket，Bun 投的是 `end`（不是 `close`），而 `splice` 只在 `close` 处理器里 destroy 对端，于是这一跳一直保持 ESTABLISHED。现在 `splice` 在任一侧半关闭时武装一次回收（`INGRESS_PROXY_STALE_TUNNEL_MS`），并且在第一次往运行时已报关闭的 socket 写入时就拆掉这对连接。
-- **在途响应腿有一个墙钟上限**（`INGRESS_PROXY_MAX_EXCHANGE_MS`，60 分钟）。在 MITM 内层腿上，一个被杀掉的客户端**什么都不投递**——没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，而几分钟后 `res.socket` 仍读作 `destroyed: false, readyState: 'open'`，源站继续生产——所以没有任何事件钩子、也没有任何状态检查能找出它。它是一条交换的上限，不是空闲策略（ADR-0020 §2 把空闲这个问题留给内核探测）。`openOriginLegCount()` 暴露在途计数，而这正是泄漏当初对运营者不可见的原因。
-- **控制台可以问。** `getIngressProxyStatus()`（在 `/api/admin/status` 之后）现在带着 `connections` / `originLegs` / `maxConnections`，每次调用都从运行中的 handle 实时读取（`setIngressProxyLiveCounters`），而不是在启动时快照——运营者怀疑泄漏时会拿它们和 `netstat` 对比，而这正是本次修订的调查当初不得不手工做的对比。
+- **在途响应交换有一个墙钟上限**（`INGRESS_PROXY_MAX_EXCHANGE_MS`，60 分钟）。在 MITM 内层路径上，一个被杀掉的客户端**什么都不投递**——没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，而几分钟后 `res.socket` 仍读作 `destroyed: false, readyState: 'open'`，源站继续生产——所以没有任何事件钩子、也没有任何状态检查能找出它。它是一次交换的上限，不是空闲策略（ADR-0020 §2 把空闲这个问题留给内核探测）。`openOriginCallCount()` 暴露在途计数，而这正是泄漏当初对运营者不可见的原因。
+- **控制台可以问。** `getIngressProxyStatus()`（在 `/api/admin/status` 之后）现在带着 `connections` / `originCalls` / `maxConnections`，每次调用都从运行中的 handle 实时读取（`setIngressProxyLiveCounters`），而不是在启动时快照——运营者怀疑泄漏时会拿它们和 `netstat` 对比，而这正是本次修订的调查当初不得不手工做的对比。
 
 三道边界之后的实测结果：在流中途被杀的客户端不再留下任何描述符（此前：每次交换留下一对 ESTABLISHED 的 loopback 连接，12 秒之后、乃至代理 handle 关闭之后仍在）。
 
-- **明文交换的单位是交换，不是连接。** 绝对 URI 请求到达的 socket 由 HTTP 服务器拥有，而在 Bun 1.3.14 上那是个 keep-alive 包装，**根本没有可探测的 handle**（`_handle === null`、`destroyed` 一直 `false`，客户端进程被杀时 close/end/error/timeout 一个都不发），所以「socket 关闭时归还名额」会按每条被遗弃的 keep-alive 连接漏一个——在一台真实装机上实测：代理端口上对着 **13 条真实 socket 占着 279 个名额**，以约 70/分钟增长。名额现在在交换结束时（`res` 的 'finish'/'close'）归还，而客户端在途中遗弃的交换——此时 `res` 的 'finish'/'close' 与 `req` 的 'close'/'aborted' 一个都不投递——由与它响应腿相同的墙钟界定（`INGRESS_PROXY_MAX_EXCHANGE_MS`）。CONNECT 隧道仍然在连接的生命周期内占用名额，因为那里连接**就是**交换。
+- **明文交换的单位是交换，不是连接。** 绝对 URI 请求到达的 socket 由 HTTP 服务器拥有，而在 Bun 1.3.14 上那是个 keep-alive 包装，**根本没有可探测的 handle**（`_handle === null`、`destroyed` 一直 `false`，客户端进程被杀时 close/end/error/timeout 一个都不发），所以「socket 关闭时归还名额」会按每条被遗弃的 keep-alive 连接漏一个——在一台真实装机上实测：代理端口上对着 **13 条真实 socket 占着 279 个名额**，以约 70/分钟增长。名额现在在交换结束时（`res` 的 'finish'/'close'）归还，而客户端在途中遗弃的交换——此时 `res` 的 'finish'/'close' 与 `req` 的 'close'/'aborted' 一个都不投递——由与它响应交换相同的墙钟界定（`INGRESS_PROXY_MAX_EXCHANGE_MS`）。CONNECT 隧道仍然在连接的生命周期内占用名额，因为那里连接**就是**交换。
 
 一条占用一个名额的隧道还拥有**第二个**描述符（MITM 跳的 loopback 对端或源站拨号），所以这对连接也需要属主侧边界：`splice()` 会关掉两个方向**一个字节都没中继过**、且已持续 `INGRESS_PROXY_ABANDONED_TUNNEL_MS`（默认 30 秒）的隧道两端。工作中的隧道绝不会被误判——TLS ClientHello 或 HTTP 请求随第一个飞行包就到了——而已经说过话的隧道只保留原有边界（内核 keepalive 探测，`INGRESS_PROXY_KEEPALIVE_MS`）。
 
@@ -58,7 +58,7 @@
 
 修订 4 之所以把解密轴交给声明，是因为「这台主机值不值得读」是厂商知识。同一台主机上的出口是同一类事实再往下走一级：**这个厂商的端点在多数环境里直连就是不通。** 把这件事留给兜底行，等于让网关走不走出站代理纯属巧合——运营者因为别的原因把兜底行改成 `direct`，就把所有装好的网关静默挪出了代理。
 
-所以另一根轴也做同样的反转：**一旦一个包声明了某台主机，这台主机下的出站腿就是这个包的事。** 运营者对自己装的代码保留最终话语权，但这句话一个插件只说**一次**——一个开关覆盖它声明的全部主机——而不是每台主机一次。
+所以另一根轴也做同样的反转：**一旦一个包声明了某台主机，这台主机下的出站 egress 就是这个包的事。** 运营者对自己装的代码保留最终话语权，但这句话一个插件只说**一次**——一个开关覆盖它声明的全部主机——而不是每台主机一次。
 
 对一台**具体被声明**的主机，出口按声明的阶梯决定，顺序如下：
 
@@ -69,30 +69,30 @@
 
 刻意放在阶梯**之外**的：
 
-- **`reject` 是准入判定，不是一条腿。** 「可以读」的许可永远不是「可以到达」的许可，所以任何声明意见都解不开 reject 行。
+- **`reject` 是准入判定，不是一条 egress。** 「可以读」的许可永远不是「可以到达」的许可，所以任何声明意见都解不开 reject 行。
 - **loopback** 保持 `direct` + 盲隧道（环路安全）。
-- **`proxy.enabled` 是运营者的最后一道闸，阶梯打不开它。** 阶梯答出的 `proxy` 命名的是**腿**，不是出口：它和任何 `proxy` 行一样经同一个出站端点解析（`egressEndpointUrl()`），所以一台没有配置出站代理的机器没地方可发。这种情况是**拒绝**，不是回退（2026-11-30 修订）：
+- **`proxy.enabled` 是运营者的最后一道闸，阶梯打不开它。** 阶梯答出的 `proxy` 命名的是 **egress**，不是出口：它和任何 `proxy` 行一样经同一个出站端点解析（`egressEndpointUrl()`），所以一台没有配置出站代理的机器没地方可发。这种情况是**拒绝**，不是回退（2026-11-30 修订）：
 
-  - `resolveDialEgress(host)` 是**唯一**把「路由说 proxy」与「端点存在」对照起来的地方，两者不一致时返回 `blocked`。每一条拨号腿（h1 直连/经代理、h2 会话、盲隧道、client-gateway 中继）都以 `EGRESS_UNAVAILABLE_MESSAGE` 拒绝——502，并在正文里写出修法。在这之前，每条腿分别问这两个问题，并在第二个问题落空时静默走直连：运营者声明「必须经代理」的主机就这样以本机地址发出去，没有日志、没有审计行、控制台也没有任何提示。
+  - `resolveDialEgress(host)` 是**唯一**把「路由说 proxy」与「端点存在」对照起来的地方，两者不一致时返回 `blocked`。每一条拨号路径（h1 直连/经代理、h2 会话、盲隧道、client-gateway 中继）都以 `EGRESS_UNAVAILABLE_MESSAGE` 拒绝——502，并在正文里写出修法。在这之前，每条路径分别问这两个问题，并在第二个问题落空时静默走直连：运营者声明「必须经代理」的主机就这样以本机地址发出去，没有日志、没有审计行、控制台也没有任何提示。
   - `claim-proxy-without-proxy` 在源头报出这个状况（规则 lint → 控制台横幅 + 启动告警），因为声明不是规则表行，行级的 `proxy-rule-without-proxy` 永远看不到它。
   - 在未配置出站代理时把插件的开关**设为** `proxy`，控制台路由会**拒绝**，在任何写入之前。开关是运营者自己的声明，所以自相矛盾的保存正是应该告知他的时刻——而不是等到第一个坏掉的请求。只有**变更**会被拒绝：已经落在磁盘上的配置（手改、旧安装、保存时代理还开着）仍然可编辑，也仍然在拨号时拒绝——为一条坏字段让整个网关起不来，代价远大于收益。
-- **`ingress` 从不跟随阶梯。** specific 行的 `ingress` 仍然原样生效——声明拥有的是**腿**，永远不是运营者把一台主机变盲的权利——控制台逐主机打印 `tunnel`，所以一条 `passthrough` 行把声明它的网关弄瞎时，这件事是可见的，而不是靠推断。
+- **`ingress` 从不跟随阶梯。** specific 行的 `ingress` 仍然原样生效——声明拥有的是 **egress**，永远不是运营者把一台主机变盲的权利——控制台逐主机打印 `tunnel`，所以一条 `passthrough` 行把声明它的网关弄瞎时，这件事是可见的，而不是靠推断。
 
 使它不至于变成第二套配置面的几条：
 
-- **它指定的是某条腿，永远不是地址。** `proxy` 和任何 `proxy` 行一样经 `egressEndpointUrl()` 解析（§4）——用的是运营者的 `proxy.enabled` 加 `proxy.url` / mihomo 端点。一个包无法把本机流量指向它自己选的地方。
+- **它指定的是某个 egress，永远不是地址。** `proxy` 和任何 `proxy` 行一样经 `egressEndpointUrl()` 解析（§4）——用的是运营者的 `proxy.enabled` 加 `proxy.url` / mihomo 端点。一个包无法把本机流量指向它自己选的地方。
 - **它的作用域恰好等于声明集合。** 查表是小写主机精确匹配，不是 glob。**通配声明（`'*'`，ADR-0026）根本不允许携带声明**——manifest 校验直接拒绝这个组合，因为 `'*'` 不是一个主机，那样的声明会把本机可达的每一个主机的出口都钉住。通配网关不投票；两个网关对同一主机给出**相反**意见时结果是沉默，而不是选一个赢家：哪个包先加载不是运营者的决定。
-- **表保留 `ingress` 轴和所有未被声明的主机。** 在被声明的主机上，行的 `egress` 是惰性的，所以 `lintRules` 对每一条「显式写了 `egress`、但值被声明覆盖」的行报 `claim-owns-egress`（`reject` 行和兜底行豁免——前者没有腿可被遮蔽，`*` 仍然路由每台没被声明的主机）。
-- **同一个开关也覆盖模型服务插件（2026-12 修订）。** 一个包就算不认领主机，也拥有它自己 wire 拨出的那条腿；而 spawn 厂商 daemon 的插件根本不受 `proxy.includes` 支配——子进程自己持有 socket。因此 core 把完全相同的 `egress: inherit | proxy | direct` 行注入到每个「拥有可声明出口」的包（有具体认领主机，或是有至少一条 wire 的模型服务），插件再通过唯一的出口 seam（`host.fetch` / `host.egressProxyFor` 的可选 `egress`）把值交回；解析阶梯由 ADR-0022 定义。阶梯的优先级与含义都不变：`inherit` 是「没有意见」，`proxy` 指定运营者的端点，`direct` 表示不需要，回环在任何状态下都保持直连。
+- **表保留 `ingress` 轴和所有未被声明的主机。** 在被声明的主机上，行的 `egress` 是惰性的，所以 `lintRules` 对每一条「显式写了 `egress`、但值被声明覆盖」的行报 `claim-owns-egress`（`reject` 行和兜底行豁免——前者没有 egress 可被遮蔽，`*` 仍然路由每台没被声明的主机）。
+- **同一个开关也覆盖模型服务插件（2026-12 修订）。** 一个包就算不认领主机，也拥有它自己 wire 拨出的那条 egress；而 spawn 厂商 daemon 的插件根本不受 `proxy.includes` 支配——子进程自己持有 socket。因此 core 把完全相同的 `egress: inherit | proxy | direct` 行注入到每个「拥有可声明出口」的包（有具体认领主机，或是有至少一条 wire 的模型服务），插件再通过唯一的出口 seam（`host.fetch` / `host.egressProxyFor` 的可选 `egress`）把值交回；解析阶梯由 ADR-0022 定义。阶梯的优先级与含义都不变：`inherit` 是「没有意见」，`proxy` 指定运营者的端点，`direct` 表示不需要，回环在任何状态下都保持直连。
 
 有两个后果是解析器「唯一真相」性质的承重墙：
 
-- `resolveHost` 保持纯函数：调用方注入 `ResolveOptions.claimEgress`，它是**回调**而不是快照，因为回答的层级可能是**本次请求**正在运行的插件代码。控制台的 dry-run 预览注入同一个回调（`/api/admin/proxy/ingress/rules/resolve`），`RuleDecision.egressClaim: 'operator' | 'code' | 'manifest'` 记录是哪一级决定的——即使行恰好写了同一条腿，也会这样标，因为「声明拥有这个出口」两种情况下都是事实。
-- `isProxyRouted` 保留「空表 = 历史上直连」这条逃生通道，但**只在表本身就是决定者的地方保留**。声明的腿不是一行表，所以空表不得吞掉它——否则中继走直连、而同一主机的每个预览都写着 `proxy`，那是同一个预览/现实分裂的另一面。
+- `resolveHost` 保持纯函数：调用方注入 `ResolveOptions.claimEgress`，它是**回调**而不是快照，因为回答的层级可能是**本次请求**正在运行的插件代码。控制台的 dry-run 预览注入同一个回调（`/api/admin/proxy/ingress/rules/resolve`），`RuleDecision.egressClaim: 'operator' | 'code' | 'manifest'` 记录是哪一级决定的——即使行恰好写了同一条 egress，也会这样标，因为「声明拥有这个出口」两种情况下都是事实。
+- `isProxyRouted` 保留「空表 = 历史上直连」这条逃生通道，但**只在表本身就是决定者的地方保留**。声明的 egress 不是一行表，所以空表不得吞掉它——否则中继走直连、而同一主机的每个预览都写着 `proxy`，那是同一个预览/现实分裂的另一面。
 
 控制台的声明对话框因此是**只读**的：每台被声明主机的出口来自同一次解析调用（`claimSources[].outcomes`），运营者的否决入口在插件的设置抽屉里。这里刻意没有「写规则行」的控件：一行「意思是声明拥有它」的规则会是第二份真相，而且卸载一个插件会在它身后留下残余。
 
-声明这个契约本身归 `docs/adr/zh-CN/0017-client-gateway-plugins.md` §1；出口（腿）是它现在携带的唯一一条传输事实。其余传输仍然归核心（ADR-0017：`relayUpstream` 是唯一的拨号路径）。
+声明这个契约本身归 `docs/adr/zh-CN/0017-client-gateway-plugins.md` §1；出口（egress）是它现在携带的唯一一条传输事实。其余传输仍然归核心（ADR-0017：`relayUpstream` 是唯一的拨号路径）。
 
 ## 修订 4——接管是被「声明」的（claims 姿态）
 
@@ -123,7 +123,7 @@ ingressProxy:
 
 - **兜底行的 `ingress` 是「默认姿态」，不是「通杀指令」。** 在 `claims` 下，`{ match: '*', ingress: intercept }` 并不会解密任何插件没声明的主机——这一行读起来比它实际做的强，所以 `lintRules` 报 `catch-all-intercepts`（仅在姿态为 `claims` 时）。新装种子是 `{ match: '*', ingress: passthrough, egress: proxy }`。
 - **`reject` 语义不变。** 兜底的 `reject` 依然是它覆盖的每一台主机的准入门，任何声明都解不开它——声明是「可以读」的许可，永远不是「可以到达」的许可。要例外，就在它上面写一条具体行。
-- **`egress` 不随姿态改变。** 姿态只碰一根轴；`proxy` 行依然是 `proxy`，每条转发腿仍然调同一个解析器。（修订 5 把**被声明主机**的出口从行移到声明的阶梯上；没有被声明的主机仍然由表决定。）
+- **`egress` 不随姿态改变。** 姿态只碰一根轴；`proxy` 行依然是 `proxy`，每条转发路径仍然调同一个解析器。（修订 5 把**被声明主机**的出口从行移到声明的阶梯上；没有被声明的主机仍然由表决定。）
 - **`reason` 增加 `claim`。** 账本与控制台探针现在能说清「这台主机被解密是因为插件声明了它」，而不是让人以为是运营者写了行。
 
 ### 为什么声明集合不是第二张表
@@ -158,7 +158,7 @@ ingressProxy:
 - `ingress: intercept | passthrough | reject`——进站怎么处理：接管并解密（默认姿态）、纯隧道透传、或准入即 403；
 - `egress: direct | proxy`——被放行的字节从哪出：直接本机出网，或走「代理」页配置的上游代理。
 
-`reject` 行必须带 `egress: direct`；`reject` + `egress: proxy` 是**唯一**的非法组合，lint 报出（`invalid-rule`，保持行位），不做静默重映射。`ForwardProxyRule` 携带两个字段；运行时 `RuleDecision` **不变**（由 `ingress`/`egress` 派生出 `{ action: 'direct'|'proxy'|'reject', tunnel, … }`），每条转发腿零改动。这一版当初随附了两种旧拼法的翻译——**修订 3 已把它们彻底删除**（见下）。下文凡出现 `-passthrough` 词形，一律读作 `ingress: passthrough` + 对应的 `egress`。
+`reject` 行必须带 `egress: direct`；`reject` + `egress: proxy` 是**唯一**的非法组合，lint 报出（`invalid-rule`，保持行位），不做静默重映射。`ForwardProxyRule` 携带两个字段；运行时 `RuleDecision` **不变**（由 `ingress`/`egress` 派生出 `{ action: 'direct'|'proxy'|'reject', tunnel, … }`），每条转发路径零改动。这一版当初随附了两种旧拼法的翻译——**修订 3 已把它们彻底删除**（见下）。下文凡出现 `-passthrough` 词形，一律读作 `ingress: passthrough` + 对应的 `egress`。
 
 ## 修订 3——只有一种拼法，不做翻译
 
@@ -192,7 +192,7 @@ ingressProxy:
 | `proxy-passthrough` | 出站代理 | 不接管——纯隧道 |
 | `reject` | 无——准入即 403 | — |
 
-基础词是**出口**，`-passthrough` 后缀是「不接管」的显式选择，不带后缀的普通形式仍是默认姿态——所以那一版里不带后缀的行含义不变。`ForwardProxyRule` 删掉 `tunnel` 字段；运行时 `RuleDecision` 保留派生出的 `{ action: 'direct'|'proxy'|'reject', tunnel: boolean }`（出口 + 是否接管），每条转发腿零改动。（这一版随附的 `{ action, tunnel }` 翻译已被修订 3 删除——那种写法的行现在就是无效行，报出、绝不重新解释。）下文凡写 `tunnel: true` 之处，一律按 `-passthrough` 拼法读。
+基础词是**出口**，`-passthrough` 后缀是「不接管」的显式选择，不带后缀的普通形式仍是默认姿态——所以那一版里不带后缀的行含义不变。`ForwardProxyRule` 删掉 `tunnel` 字段；运行时 `RuleDecision` 保留派生出的 `{ action: 'direct'|'proxy'|'reject', tunnel: boolean }`（出口 + 是否接管），每条转发路径零改动。（这一版随附的 `{ action, tunnel }` 翻译已被修订 3 删除——那种写法的行现在就是无效行，报出、绝不重新解释。）下文凡写 `tunnel: true` 之处，一律按 `-passthrough` 拼法读。
 
 ## 决策
 
@@ -231,7 +231,7 @@ ingressProxy:
 
 ### 3. `reject` 是准入闸，先于接管判定
 
-被拒绝的主机在任何隧道打开之前、任何证书签发之前回 403，三条腿都如此：CONNECT（裸 socket 403，不发 `200 Connection Established`）、明文 absolute-URI、MITM 内层服务（内层 `Host` 可能与 CONNECT 目标不同）。决策写进访问日志账本（`connect (rejected by rule)` / `rejected by rule`），所以「拒绝」是可观测的，不是莫名卡死。
+被拒绝的主机在任何隧道打开之前、任何证书签发之前回 403，三条路径都如此：CONNECT（裸 socket 403，不发 `200 Connection Established`）、明文 absolute-URI、MITM 内层服务（内层 `Host` 可能与 CONNECT 目标不同）。决策写进访问日志账本（`connect (rejected by rule)` / `rejected by rule`），所以「拒绝」是可观测的，不是莫名卡死。
 
 #### 3b. 连接上限会自愈，绝不只靠事件
 
@@ -241,18 +241,18 @@ ingressProxy:
 
 `action` 通过 `egressEndpointUrl()` 解析代理 URL——只看 `proxy.enabled` 加上实际出站端点（ADR-0022）：`manual` 模式是 `proxy.url`，`proxy.mode` 为 `mihomo` 时是 `http://127.0.0.1:<mixedPort>`。它刻意**不看** `proxy.includes` / `proxy.excludes`：那两张表回答的是「哪个 provider/model」，让 provider 级列表把主机级决策降级成直连，正是这张表要消除的静默谎言。
 
-`proxy.enabled !== true` 时 `proxy` 是**拒绝**而非回退（2026-11-30 修订）：`resolveDialEgress` 返回 `blocked`，每条拨号腿都以 502 + `EGRESS_UNAVAILABLE_MESSAGE` 作答。因为规则表否则会显示一个谎言，这个组合被双重暴露：启动告警 + 控制台横幅。
+`proxy.enabled !== true` 时 `proxy` 是**拒绝**而非回退（2026-11-30 修订）：`resolveDialEgress` 返回 `blocked`，每条拨号路径都以 502 + `EGRESS_UNAVAILABLE_MESSAGE` 作答。因为规则表否则会显示一个谎言，这个组合被双重暴露：启动告警 + 控制台横幅。
 
 ### 5. 作用域：网关替客户端处理的流量
 
-每条转发腿都查表：`forwardTo`（明文代理 + 接管后的 h1）、`tunnel`（盲隧道）、`Upgrade:` 中继、`forwardH2`（接管后的 h2 上游），以及 client-gateway 中继（`relayUpstream`，ADR-0017 §3 —— 同一道准入门与同一套 egress：插件自己拨号上游就会静默绕过两者）。网关自身的上游调用保留 provider/model 级的 `proxy:` 策略（`providers/*`、`systemone/native`、catalog 同步走 `proxiedFetch`）——`reject` 规则永远不可能把推理打断，两套词表也不会相撞。
+每条转发路径都查表：`forwardTo`（明文代理 + 接管后的 h1）、`tunnel`（盲隧道）、`Upgrade:` 中继、`forwardH2`（接管后的 h2 上游），以及 client-gateway 中继（`relayUpstream`，ADR-0017 §3 —— 同一道准入门与同一套 egress：插件自己拨号上游就会静默绕过两者）。网关自身的上游调用保留 provider/model 级的 `proxy:` 策略（`providers/*`、`systemone/native`、catalog 同步走 `proxiedFetch`）——`reject` 规则永远不可能把推理打断，两套词表也不会相撞。
 
 **两条轴现在用同一种方式强制执行「要求了代理」（2026-12 修订）。** 主机轴一直如此：规则行要求代理却没有可用端点时答 `blocked` → 502/拒绝。provider 轴曾把同一情形（`no-endpoint`）折叠成一次普通的直连 `fetch` —— 在操作者显式列入的流量上静默泄露其真实地址。现在 `proxiedFetch` 对 `no-endpoint` 抛 `OUTBOUND_REFUSED_MESSAGE`（502），包括 `proxy.enabled` 已关但 include 仍点名该调用方的情形；没有任何 include 命中的 `disabled` 仍是诚实的直连。`forwardPlainViaProxy` 在端点无法解析时也回 502 而不是直连。两条轴一句话概括：**对代理的要求永不退化为直连** —— 失败是响亮的，操作者的地址永不暴露。
 
 一次拒绝是**网关配置**的判定，不是上游事实；整条观测链都必须照此表述，否则操作者会去查错东西（2026-12 修订）：
 
 - **它绝不给健康的模型降温。** `OutboundEgressRefusedError` 带 `status: 502`，若没有独立分支，`ErrorClassifier` 会把它当成「计入的网关故障」，于是一个写错的 `proxy.url` 就会把本身没问题的 provider 熔断。该错误**按类识别**（`code === 'outbound_egress_refused'`，绝不按文案），返回 `shouldTripBreaker: false` / `isInPlaceRetriable: false`（判定来自配置，重试不可能改变它），并保留 `isRetriable: true` —— include 是 provider/model 级的，因此故障转移到兄弟候选是合理的。
-- **探活上报「拒绝」，而不是「主机不可达」。** `ProbeResult.egress` 表示**实际拨出**的腿，而一次拒绝什么都没拨：`no-endpoint` 在判定里解析为 `direct`，所以只读 `egress` 会宣称一次根本没发生的直连。`egressRefused: true` 随之携带，hint 码为 `egressRefused` —— 一句配置层的话（「未配置出站代理」），而不是 `unreachable`（那会把操作者赶去查 DNS 与防火墙，而修法其实在代理页）。
+- **探活上报「拒绝」，而不是「主机不可达」。** `ProbeResult.egress` 表示**实际拨出**的 egress，而一次拒绝什么都没拨：`no-endpoint` 在判定里解析为 `direct`，所以只读 `egress` 会宣称一次根本没发生的直连。`egressRefused: true` 随之携带，hint 码为 `egressRefused` —— 一句配置层的话（「未配置出站代理」），而不是 `unreachable`（那会把操作者赶去查 DNS 与防火墙，而修法其实在代理页）。
 
 放置位置带来的后果：规则表挂在 `ingressProxy.` 下，因此治理前向代理/中继流量。网关自身基础设施调用的主机级出站明确不在范围内；要覆盖它们，需要把规则表提升到顶层 `egress:` 并同步退役 `proxy.includes/excludes`。
 
@@ -277,7 +277,7 @@ ingressProxy:
 有序表只有在能被提问时才可读，所以 `POST /api/admin/proxy/ingress/rules/resolve` 针对**未保存**的表返回：
 
 - `warnings`——lint 码（`invalid-rule`、`unreachable-rule`、`no-catch-all`、`catch-all-intercepts`、`proxy-rule-without-proxy`），带操作者所写那一行的下标；措辞由控制台通过 i18n 渲染，规则归后端所有；
-- `decision`——探针主机的 `{ action, tunnel, reason, ruleIndex, match }`，由代理腿调用的**同一个** `resolveHost` 产出。自修订 4 起，响应还带上 `intercept`、`claimed`（live 声明集合，或请求体里未保存的姿态）与 `claimSources`（同一集合按插件归组，控制台用它回答「哪台主机是谁声明的」；每个条目还带上它的声明集合要的腿（修订 5）和对话框逐主机打印的 `outcomes`（各自带 `egressClaim` 归因）），因为这两者现在决定了「没有任何具体行命中的主机」的 `tunnel`——预览若省略它们，回答的就不是代理真正在回答的那个问题。
+- `decision`——探针主机的 `{ action, tunnel, reason, ruleIndex, match }`，由代理路径调用的**同一个** `resolveHost` 产出。自修订 4 起，响应还带上 `intercept`、`claimed`（live 声明集合，或请求体里未保存的姿态）与 `claimSources`（同一集合按插件归组，控制台用它回答「哪台主机是谁声明的」；每个条目还带上它的声明集合要的 egress（修订 5）和对话框逐主机打印的 `outcomes`（各自带 `egressClaim` 归因）），因为这两者现在决定了「没有任何具体行命中的主机」的 `tunnel`——预览若省略它们，回答的就不是代理真正在回答的那个问题。
 
 控制台只说这一行**自己的两个字段**：一个下拉是 `ingress`（接管 / 透传 / 拒绝），一个开关是 `egress`（直连 / 代理），探针的回答也用同样的两个词——所以「UI 词表」不是另一套词表，它就是 schema 本身。这份镜像由 `ingress-proxy-console-vocabulary-parity.test.ts` 对着后端运行时的取值表（`RULE_INGRESSES`、`RULE_EGRESSES`、`RULE_WARNING_CODES`）做一致性校验；控制台没有对应句子可渲染的 lint 码会导致类型检查失败，而不是悄悄落到一句错的话上。
 
@@ -290,7 +290,7 @@ ingressProxy:
 ## 后果
 
 - 两个概念取代四套机制：逐主机「字节往哪走」与「这条连接要不要被接管」，由一张有序表的一行回答。
-- MITM 腿的出站漏洞被补上：被接管的主机可以独立于其他主机选择直连、经代理或拒绝。
+- MITM 传输的出站漏洞被补上：被接管的主机可以独立于其他主机选择直连、经代理或拒绝。
 - 「拒绝」变得可表达，并且在账本里可观测。
 - `h2-forward` 与 h1 转发器不可能再对出站有分歧（两者都调 `resolveDialEgress`）。
 - 页面上三段式的出站 UI（全局开关 + 逐行勾选 + 一个经主机名伸手进去的 provider 级列表）与单独的 MITM 白名单，收敛成一张规则卡。

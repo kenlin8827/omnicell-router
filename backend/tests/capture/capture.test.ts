@@ -61,7 +61,7 @@ const writeRequest = (rec: CaptureRecorder, over: Partial<EventInput> & { sessio
 function viewOf(r: CaptureRequestSummary) {
   const client = primaryExchange(r, 'client');
   const upstream = primaryExchange(r, 'upstream');
-  const decision = primaryExchange(r, 'decision');
+  const decision = primaryExchange(r, 'upstream', 'l2-decision');
   return {
     clientRequest: client?.request,
     clientResponse: client?.response,
@@ -316,8 +316,8 @@ describe('CaptureRecorder', () => {
     try {
       // SINGLE-MASTER PIN (the retired requestCapture.systemone.{enabled,
       // l2DecisionEnabled} two-gate subtree is load-stripped): the capture
-      // master alone gates every leg — the /v1/systemone client pair, its
-      // upstream pair and the L2 decision-call leg. Absent = default OFF
+      // master alone gates every exchange — the /v1/systemone client pair, its
+      // upstream pair and the L2 decision-call pair. Absent = default OFF
       // (the privacy opt-in); there is no per-surface override anymore.
       assert.equal(mk(undefined).isEnabled(), false);
       assert.equal(mk(false).isEnabled(), false);
@@ -821,10 +821,10 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
     assert.ok(requests.every(t => t.clientRequestId === clientRequestId), 'correlation value carried over');
   });
 
-  it('keeps the l2-decision leg in separate slots (not overwritten by the serving leg)', () => {
-    // One routed turn with an L2 decision leg: decision req/resp fire FIRST, then
+  it('keeps the l2-decision pair in separate slots (not overwritten by the serving exchange)', () => {
+    // One routed turn with an L2 decision pair: decision req/resp fire FIRST, then
     // the serving upstream pair. The decision pair must survive in its own
-    // decisionRequest/decisionResponse slots — the serving leg's last-write-wins
+    // decisionRequest/decisionResponse slots — the serving exchange's last-write-wins
     // merge must never erase it, and neither pair may pollute the other.
     const requestId = 'trace_grp_decision';
     const events = [
@@ -840,14 +840,14 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
     const t = CaptureRecorder.groupEventsIntoRequests(events)[0];
     assert.equal(viewOf(t).decisionRequest?.id, 'j1');
     assert.equal(viewOf(t).decisionResponse?.id, 'j2');
-    // Serving slots keep the serving leg, not the L2 decision leg.
+    // Serving slots keep the serving exchange, not the L2 decision pair.
     assert.equal(viewOf(t).upstreamRequest?.id, 'b');
     assert.equal(viewOf(t).upstreamResponse?.id, 'c');
     assert.equal(viewOf(t).decisionLatencyMs, 1300 - 1005);
     assert.equal(viewOf(t).decisionTtftMs, 1200 - 1005);
     assert.equal(viewOf(t).decisionGenMs, 1300 - 1200);
     assert.equal(viewOf(t).upstreamLatencyMs, 1500 - 1310);
-    // Still ONE logical turn — the L2 decision leg must not inflate turn counts.
+    // Still ONE logical turn — the L2 decision pair must not inflate turn counts.
     assert.equal(CaptureRecorder.groupEventsIntoRequests(events).length, 1);
   });
 
@@ -964,7 +964,7 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
     assert.equal(p1.totalPages, 3);
     assert.equal(p1.hasOlder, true);
     assert.equal(p1.hasNewer, false);
-    // A page carries ALL FOUR legs of its turn — never a sliced turn.
+    // A page carries ALL FOUR exchanges of its turn — never a sliced turn.
     assert.equal(p1.events.length, 4);
 
     const p2 = await recorder.readEvents(dateDir, file, 1, 'none', 2);
@@ -1124,7 +1124,7 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
     ] as unknown as CaptureEvent[];
     const r = CaptureRecorder.groupEventsIntoRequests(events)[0];
     assert.equal(r.exchanges.length, 3, 'client + two upstream hops');
-    assert.deepEqual(r.exchanges.filter(e => e.leg === 'upstream').map(e => e.attempt), [1, 2]);
+    assert.deepEqual(r.exchanges.filter(e => e.direction === 'upstream').map(e => e.attempt), [1, 2]);
     assert.equal(primaryExchange(r, 'upstream')?.response?.id, 'u2r', 'last hop serves the client');
     assert.equal(r.turnIndex, 1);
     assert.equal(r.isPromptStart, true);

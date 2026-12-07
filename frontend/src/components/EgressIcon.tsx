@@ -15,7 +15,7 @@ import { useI18n } from '../i18n/I18nContext';
  *   DIRECT  → MoveRight, a straight line out of the machine. Kept quiet on
  *             purpose: it is the default path, and a loud glyph would make
  *             every ordinary row shout.
- *   unknown → em dash. A legacy row, or a transport that reports no leg at all
+ *   unknown → em dash. A legacy row, or a transport that reports no egress at all
  *             (a plugin that owns its socket, e.g. a spawned vendor daemon).
  *             NEVER rendered as direct — absence of a report is not evidence of
  *             a path (see api.ts `egress`).

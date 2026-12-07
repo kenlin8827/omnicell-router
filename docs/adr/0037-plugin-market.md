@@ -192,7 +192,7 @@ The stopping point is a rule, not a shortcut: a capability is added when a
 caller needs it, and the options object stays small enough to read in one screen.
 `keepPreviousData` is the named next step if a paged read appears.
 
-### 3a. The leg is the operator's choice, and it is NOT the provider split
+### 3a. The side is the operator's choice, and it is NOT the provider split
 
 A market read is console traffic, not model traffic. It must not borrow
 `proxy.includes/excludes` (that list is scoped to providers) and it must not
@@ -207,7 +207,7 @@ and one enum owned entirely by this feature does not earn a migration. Default
 `proxy` resolves through the ONE endpoint resolver every other proxied call
 uses (`egressEndpointUrl()`: `proxy.url` in manual mode, the Clash mixed port in
 mihomo mode) and dials it through `fetchViaProxy`, which is exported for exactly
-this "the caller already decided the leg" case. With no usable endpoint the read
+this "the caller already decided the side" case. With no usable endpoint the read
 REFUSES (`egress-unavailable`) rather than falling back to direct — the operator
 asked to keep this traffic off their real address, and a silent direct dial is
 the leak that choice prevented.
@@ -414,8 +414,8 @@ in an npm resolver, and `GIT_CONFIG_*` would hand it to any `git` a prepare
 script spawns. An authentication refusal is worded as one (naming the scope that
 failed), because "no such branch" and "your token cannot read this" ask the
 operator for opposite fixes. A TLS/DNS failure is the THIRD answer and gets its
-own sentence naming the leg it used — the field report that started this was
-`SSL_ERROR_SYSCALL` presented as "ref 'main' is not a branch or tag". The leg is
+own sentence naming the side it used — the field report that started this was
+`SSL_ERROR_SYSCALL` presented as "ref 'main' is not a branch or tag". The side is
 `http.proxy` in that same env channel rather than `https_proxy`, and the ambient
 `https_proxy`/`HTTPS_PROXY` are dropped from the child: this gateway commonly
 runs with them pointed at its own ingress proxy, and an inherited value would

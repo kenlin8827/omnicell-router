@@ -26,14 +26,14 @@
  *   - `placement: 'engine'` — the engine's `--expert-cache` owns the split.
  *   - `acceptsFor()` answers the run controls for THIS model's layout; the
  *     static `accepts` is the engine-card default.
- *   - NO vision LEG: a shape engine takes its projector as its own `--vision
+ *   - NO vision SIDECAR: a shape engine takes its projector as its own `--vision
  *     <file>`; the general `strata` program starts `strata-vision` from the
  *     config's `vision` block. Either way `server.py` owns the process.
  */
 import os from 'node:os';
 import path from 'node:path';
 import { resourcePlan } from '../resources.js';
-import type { EngineAsset, EngineCatalogFamily, EngineLeg, EngineRuntime } from '../engine-runtime.js';
+import type { EngineAsset, EngineCatalogFamily, EngineSpawnSpec, EngineRuntime } from '../engine-runtime.js';
 import { missingCompanionBinaries } from '../engines.js';
 import {
   asProfile,
@@ -233,7 +233,7 @@ export const STRATA_RUNTIME: EngineRuntime = {
     return ceiling ? Math.min(chosen, ceiling) : chosen;
   },
 
-  legs: async (facts) => {
+  spawnPlan: async (facts) => {
     const profile = asProfile(facts.profile) ?? {};
     const resolved = resolveStrataLayout({ modelPath: facts.modelPath, profile, binary: facts.binary });
     if (!resolved.ok) return { error: resolved.reason };
@@ -270,11 +270,11 @@ export const STRATA_RUNTIME: EngineRuntime = {
     const args = [layout.entry, '--engine', 'strata', '--config', config.path, '--port', String(facts.port)];
     if (facts.host && facts.host !== '127.0.0.1') args.push('--host', facts.host);
 
-    // ONE leg. The vision encoder is `server.py`'s child (its config's `vision`
+    // ONE process. The vision encoder is `server.py`'s child (its config's `vision`
     // block), not the gateway's: `strata-vision.exe` reads `ENC` lines from
     // stdin, so a second process listening on a port would never be reachable.
-    const leg: EngineLeg = { cmd: layout.python, args, cwd: layout.workspace, key: facts.runId, aux: false, port: facts.port, name: 'engine' };
-    return [leg];
+    const spec: EngineSpawnSpec = { cmd: layout.python, args, cwd: layout.workspace, key: facts.runId, aux: false, port: facts.port, name: 'engine' };
+    return [spec];
   },
 
   /**
@@ -290,7 +290,7 @@ export const STRATA_RUNTIME: EngineRuntime = {
    * own rule ("nothing already prepared is done again") applied per step, so a
    * finished layer costs no process and a restart resumes mid-chain.
    *
-   * No leg has a port: a build serves nothing.
+   * No build step has a port: a build serves nothing.
    */
   build: async (input) => {
     const parts = resolveWorkspaceParts();
@@ -309,12 +309,12 @@ export const STRATA_RUNTIME: EngineRuntime = {
       modelPath: input.modelPath,
       ...(input.binary ? { binary: input.binary } : {}),
     };
-    const legs: EngineLeg[] = [];
+    const steps: EngineSpawnSpec[] = [];
 
-    const tokenizer = adapter.tokenizerLeg(ctx, input.jobId);
+    const tokenizer = adapter.tokenizerStep(ctx, input.jobId);
     if (tokenizer) {
       if ('error' in tokenizer) return tokenizer;
-      legs.push(tokenizer);
+      steps.push(tokenizer);
     }
 
     // Already prepared is not re-prepared: the model's layout resolving at all
@@ -327,21 +327,21 @@ export const STRATA_RUNTIME: EngineRuntime = {
         profile: input.profile,
         ...(input.binary ? { binary: input.binary } : {}),
       }).ok || adapter.prepared(ctx);
-    const weights = adapter.weightsLeg(ctx, input.jobId, prepared);
+    const weights = adapter.weightsStep(ctx, input.jobId, prepared);
     if (weights) {
       if ('error' in weights) return weights;
-      legs.push(weights);
+      steps.push(weights);
     }
 
     // The draft layer is optional: it never blocks the weights' step.
-    legs.push(...adapter.drafts.legs(ctx, input.jobId));
+    steps.push(...adapter.drafts.steps(ctx, input.jobId));
 
     // Nothing missing means nothing to do — and saying so is better than a job
     // that finishes instantly with no explanation.
-    if (legs.every((leg) => leg.skipIf?.() === true)) {
+    if (steps.every((step) => step.skipIf?.() === true)) {
       return { error: 'nothing to prepare: this model is already complete for this engine', code: 'nothing-to-do' };
     }
-    return legs;
+    return steps;
   },
 
   profile: STRATA_PROFILE,

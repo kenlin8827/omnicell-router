@@ -6,7 +6,7 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
  * Single sink for the X-OCR response headers on every protocol surface.
  *
  * Before this existed, each surface hand-built its own header block: the
- * Fastify chat/anthropic legs staged ~15 headers, the responses leg only 6,
+ * Fastify chat/anthropic paths staged ~15 headers, the responses path only 6,
  * and the MITM interceptor 5 — a drift that let the observability contract
  * silently diverge per wire. These two builders are the one authority; the
  * header SET is uniform, transports decide only how a record reaches the
@@ -42,7 +42,7 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
  * - X-OCR-Thinking-Source (ADR-0012): alongside the Thinking-* block when
  *   the ask's author is known — 'client' or a gateway decision.
  * - X-OCR-Upstream-Stream: always present (`sse` | `buffered`) — the provider
- *   leg's transport, the OUTBOUND stream tag. The inbound tag is the response
+ *   path's transport, the OUTBOUND stream tag. The inbound tag is the response
  *   shape itself (SSE vs JSON); the console reads both from the trace/capture
  *   planes.
  * - X-OCR-Variant: only when a sibling / `#variant` id was resolved.
@@ -69,7 +69,7 @@ export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: stri
     'X-OCR-Session-Lookup': result.sessionLookupType || '',
     'X-OCR-Request-ID': result.requestId || '',
     'X-OCR-Latency-MS': (result.latencyMs ?? 0).toString(),
-    // Stream tags (ADR-0008 §1). OUTBOUND: which transport the provider leg
+    // Stream tags (ADR-0008 §1). OUTBOUND: which transport the provider call
     // actually used. 'sse' next to a JSON body IS the answer to "why is a
     // non-streaming request slow?" — the gateway drained a stream and the
     // client's latency is the whole generation either way.

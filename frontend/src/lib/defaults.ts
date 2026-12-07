@@ -167,7 +167,7 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
  *  (backend/src/config/defaults.ts). Update both in the same commit. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
-/** The core-injected outbound-leg switch — mirrors backend
+/** The core-injected outbound-egress switch — mirrors backend
  *  `PLUGIN_EGRESS_CONFIG_KEY` / `PLUGIN_EGRESS_VALUES`
  *  (backend/src/plugins/manifest.ts). Its wording is CONSOLE chrome, not package
  *  content, so the drawer translates it from the i18n tables and therefore has

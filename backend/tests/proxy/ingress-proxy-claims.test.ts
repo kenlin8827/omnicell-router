@@ -243,7 +243,7 @@ describe('ingress-proxy e2e: a claimed host is decrypted under a passthrough cat
     });
     let tlsSock: tls.TLSSocket | undefined;
     try {
-      // The live decision path (the one every proxy leg uses) agrees with the
+      // The live decision path (the one every proxy route uses) agrees with the
       // registry: claimed → decrypt, everything else → tunnel.
       assert.equal(ruleDecision(CLAIMED_HOST).tunnel, false);
       assert.equal(ruleDecision(CLAIMED_HOST).reason, 'claim');
@@ -285,20 +285,20 @@ describe('ingress-proxy e2e: a claimed host is decrypted under a passthrough cat
 });
 
 /**
- * The claim's outbound-leg declaration (ADR-0018 step 3). A claim has always
+ * The claim's outbound-egress declaration (ADR-0018 step 3). A claim has always
  * said who may PARSE a host; the declaration adds where that package's bytes
  * leave the machine, which is vendor knowledge the operator cannot guess ("this
  * endpoint is not reachable direct from here"). Three properties make it safe
  * rather than a second config plane:
  *
- *   - it names a LEG, never an address — `proxy` is still the operator's
+ *   - it names an EGRESS, never an address — `proxy` is still the operator's
  *     `config.proxy`, resolved by `egressEndpointUrl()`;
  *   - a specific row still outranks it, in both directions;
  *   - its reach is exactly the claim set, enforced by the lookup being exact
  *     (no glob) and by a wildcard claim never entering the map.
  */
 /**
- * The claim's outbound-leg ladder (ADR-0018 Revision 5). A claim has always
+ * The claim's outbound-egress ladder (ADR-0018 Revision 5). A claim has always
  * said who may PARSE a host; the ladder says where that package's bytes leave
  * the machine, because "this endpoint is not reachable direct from here" is
  * vendor knowledge the operator cannot guess.
@@ -309,11 +309,11 @@ describe('ingress-proxy e2e: a claimed host is decrypted under a passthrough cat
  * lets the table decide. Three properties keep that from becoming a second
  * configuration plane:
  *
- *   - it names a LEG, never an address — `proxy` is still the operator's
+ *   - it names an EGRESS, never an address — `proxy` is still the operator's
  *     `config.proxy`, resolved by `egressEndpointUrl()`;
  *   - its reach is exactly the claim set (exact host match, never a glob);
  *   - `reject` and loopback are outside the ladder (an admission verdict and
- *     cycle safety, not legs).
+ *     cycle safety, not egresses).
  */
 describe('resolveHost — the claim egress ladder', () => {
   const CATCH_ALL_DIRECT = [{ match: '*', ingress: 'passthrough' as const, egress: 'direct' as const }];
@@ -321,7 +321,7 @@ describe('resolveHost — the claim egress ladder', () => {
   const claims = (host: string, action: 'proxy' | 'direct', source: 'operator' | 'code' | 'manifest' = 'manifest') =>
     (h: string) => (h === host ? { action, source } : undefined);
 
-  it("a claim's leg outranks the catch-all it sits under", () => {
+  it("a claim's egress outranks the catch-all it sits under", () => {
     assert.deepEqual(resolveHost('claim.test', CATCH_ALL_DIRECT, opts({ claimEgress: claims('claim.test', 'proxy') })), {
       action: 'proxy',
       tunnel: false,
@@ -346,7 +346,7 @@ describe('resolveHost — the claim egress ladder', () => {
     );
   });
 
-  it('credits the claim even when the row happens to name the same leg', () => {
+  it('credits the claim even when the row happens to name the same egress', () => {
     // The row's `egress` is inert over a claimed host; saying "a rule decided"
     // would teach the operator that their row applies when removing it changes
     // nothing.
@@ -380,7 +380,7 @@ describe('resolveHost — the claim egress ladder', () => {
   });
 
   it('reaches only the host it names', () => {
-    // A leg for one host must not leak onto a sibling the same plugin claims,
+    // An egress for one host must not leak onto a sibling the same plugin claims,
     // nor onto a host nobody claims.
     const onlyClaimTest = claims('claim.test', 'proxy');
     assert.equal(resolveHost('other.example', CATCH_ALL_DIRECT, opts({ claimEgress: onlyClaimTest })).action, 'direct');
@@ -396,7 +396,7 @@ describe('resolveHost — the claim egress ladder', () => {
     assert.equal(resolveHost('CLAIM.test', CATCH_ALL_DIRECT, opts({ claimEgress: claims('claim.test', 'proxy') })).action, 'proxy');
   });
 
-  it('leaves the decrypt axis to the claim: a leg never turns a tunnel into a decrypt', () => {
+  it('leaves the decrypt axis to the claim: an egress never turns a tunnel into a decrypt', () => {
     assert.equal(
       resolveHost('any.example', CATCH_ALL_DIRECT, opts({ claimed: new Set(), claimEgress: claims('any.example', 'proxy') })).tunnel,
       true,
@@ -491,7 +491,7 @@ describe('lintRules — claim-owns-egress', () => {
         { match: '*', ingress: 'passthrough', egress: 'direct' },
       ]),
       [],
-      'a reject row has no leg to shadow',
+      'a reject row has no egress to shadow',
     );
     assert.deepEqual(
       codes([{ match: '*', ingress: 'passthrough', egress: 'direct' }]),
@@ -509,7 +509,7 @@ describe('lintRules — claim-owns-egress', () => {
 
 /**
  * The parity bug this file exists to keep dead: `isProxyRouted` treats an
- * empty table as "no table installed → the historical direct". A claim's leg is
+ * empty table as "no table installed → the historical direct". A claim's egress is
  * not a table row, so that escape must not swallow it — otherwise the relay
  * goes direct while every preview of the same host reads `proxy`.
  */

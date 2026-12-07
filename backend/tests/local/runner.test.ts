@@ -305,7 +305,7 @@ describe('startLocalRun', () => {
 
   test('strata launches with NO operator profile: workspace resolved, config generated', async () => {
     // `strata.exe` is a stdin worker that exits 2 on any unknown flag (`--port`
-    // included), so the leg is `serve/server.py`, and the run config it reads —
+    // included), so the spawn plan is `serve/server.py`, and the run config it reads —
     // pack, shard, PLE, expert profile, draft, ctx, kv — is written here from
     // the model's own workspace (ADR-0045 §8).
     const moe = seedStrataModel();

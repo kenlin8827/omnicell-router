@@ -24,7 +24,7 @@ import type {
 export interface EffectiveStreamingPosture {
   /** Response shape written to the caller. */
   client: StreamingClientMode;
-  /** Provider-leg transport. */
+  /** Provider call transport. */
   upstream: StreamingUpstreamMode;
 }
 

@@ -276,11 +276,11 @@ export function isCanonicalResponsesCallId(id: string): boolean {
  * `CanonicalResponse.output[].callId`, the session store a `store: true` Responses
  * chain replays, and the capture rows — keeps the ORIGINAL id, because projecting
  * there would break the other carriers (Anthropic `tool_use.id` has its own length
- * rule). If the outbound RESPONSE leg projected too, a client would hold digests
+ * rule). If the outbound RESPONSE path projected too, a client would hold digests
  * while the chain replays originals, and the two would meet as one history: an
  * unpaired orphan, `repairToolCallPairing` synthesising
  * "Tool call was cancelled before returning a result." over the client's real
- * result, and no error anywhere. One projector on one leg keeps every plane in one
+ * result, and no error anywhere. One projector on one path keeps every plane in one
  * naming system: a client replays the original it was handed, and this function
  * turns it into the same digest on every turn.
  *
@@ -333,7 +333,7 @@ export function responsesCallId(callId: string | undefined, fallback?: string): 
 }
 
 /**
- * Passthrough is not exemption on the leg we control. A built-in Responses item
+ * Passthrough is not exemption on the path we control. A built-in Responses item
  * (`web_search_call`, `mcp_call`, `image_generation_call`, a `computer_call` a
  * plugin parsed as an extension) carries `call_id` too, and an over-budget one
  * answers 400 for exactly the reason a tool item does — so an outbound extension

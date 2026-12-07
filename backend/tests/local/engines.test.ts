@@ -152,7 +152,7 @@ describe('strata matchAssets (release v0.2.22 shape)', () => {
 /**
  * Strata resolves from the generated archive table (no network at read time):
  * each archive stays pinned to the release that built it, the row carries the
- * vendor's published digest, and the install leg verifies it.
+ * vendor's published digest, and the install step verifies it.
  */
 describe('probeEngineAvailability', () => {
   const covered = process.platform === 'win32'
@@ -492,7 +492,7 @@ describe('build companions', () => {
       expect(missingCompanionBinaries('strata', binary)).toEqual([]);
 
       // An engine that declares no companions never reports (llama.cpp has no
-      // encoder leg), and a record with no binary has nothing to read beside.
+      // encoder side), and a record with no binary has nothing to read beside.
       expect(missingCompanionBinaries('llamacpp', binary)).toEqual([]);
       expect(missingCompanionBinaries('strata', undefined)).toEqual([]);
     } finally {

@@ -18,10 +18,10 @@ import {
 import { processIR } from '../helpers/ir.js';
 
 /**
- * The lite-lead schema cascade draws EXACTLY ONCE per leg it serves.
+ * The lite-lead schema cascade draws EXACTLY ONCE per tier it serves.
  *
  * A JSON-contract request routed to a tier (here via an experience-table hit)
- * arms the cascade: a lite leg runs first, and on an assertion failure the
+ * arms the cascade: a lite lead runs first, and on an assertion failure the
  * request escalates to `fallback.escalateTier`. Before the hoisted predicate,
  * the pre-execution auto leader was drawn BEFORE the cascade was chosen, so
  * every cascade-eligible request advanced the tier cursor twice and discarded
@@ -177,7 +177,7 @@ async function runAuto(
   } as any);
 }
 
-describe('lite-lead cascade — one draw per served leg', () => {
+describe('lite-lead cascade — one draw per served tier', () => {
   it('a plus entry that escalates serves the plus rotation once per request', async () => {
     const prompt = 'cascade plus escalation probe';
     seedEntry(prompt, 'plus');
@@ -190,7 +190,7 @@ describe('lite-lead cascade — one draw per served leg', () => {
       served.push(r.modelUsed!);
     }
     // Before the skip-draw fix the pre-execution auto draw burned every second
-    // plus pick, so the escalation leg served plus-2 on every turn.
+    // plus pick, so the escalation call served plus-2 on every turn.
     assert.deepEqual(served, ['plus-1', 'plus-2', 'plus-1', 'plus-2']);
   });
 
@@ -200,12 +200,12 @@ describe('lite-lead cascade — one draw per served leg', () => {
     const { orchestrator } = makeOrchestrator();
     const served: string[] = [];
     for (let i = 0; i < 4; i++) {
-      // Valid JSON output passes the assertion, so the lite leg is the answer.
+      // Valid JSON output passes the assertion, so the lite lead is the answer.
       const r = await runAuto(orchestrator, prompt, { sessionId: 'cascade-lite', json: true });
       assert.equal(r.tierUsed, 'lite', `turn ${i} tier`);
       served.push(r.modelUsed!);
     }
-    // Same skip-draw contract on the lite leg: without it the pre-draw and the
+    // Same skip-draw contract on the lite lead: without it the pre-draw and the
     // cascade draw paired up and lite-2 served every turn (lite-1 never did).
     assert.deepEqual(served, ['lite-1', 'lite-2', 'lite-1', 'lite-2']);
   });
@@ -230,7 +230,7 @@ describe('routing.mode pin — server policy through the real orchestrator', () 
     assert.equal(r.tierUsed, 'plus', 'the lite lead failed its assertion and escalated');
   });
 
-  it('cost mode serves the lite leg when the JSON contract passes', async () => {
+  it('cost mode serves the lite lead when the JSON contract passes', async () => {
     const { orchestrator } = makeOrchestrator(undefined, 'cost');
     const r = await runAuto(orchestrator, 'cost mode pass probe', {
       sessionId: 'mode-cost-pass',

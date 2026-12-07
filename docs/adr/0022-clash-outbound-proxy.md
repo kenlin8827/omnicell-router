@@ -243,7 +243,7 @@ set — that shape predates `mode` and still asks for the core.
   bypass all apply to plugin traffic exactly as they do to the four built-in
   wires. `egressProxyFor(target, match, egress)` is the no-dial twin a plugin's `probe()`
   reads to stamp the direction it took — and, for a caller the core cannot dial
-  for (a vendor daemon the plugin spawns), the leg as FACTS so the plugin can
+  for (a vendor daemon the plugin spawns), the egress as FACTS so the plugin can
   point it at the operator's proxy itself. Both run the SAME resolver
   (`resolveEgress`), so the stamp can never disagree with the dial, and the
   answer is never "unknown": every direct path names its cause
@@ -256,14 +256,14 @@ set — that shape predates `mode` and still asks for the core.
   second entry point over one resolver is the drift twin AGENTS.md bans). Two
   consequences follow from the child owning its socket, and both live on the
   plugin side because only the plugin knows its transport:
-  - the leg is part of the daemon's cache identity, so a changed split starts a
-    daemon on the new leg instead of reusing one that dials the old one (a child
+  - the egress is part of the daemon's cache identity, so a changed split starts a
+    daemon on the new egress instead of reusing one that dials the old one (a child
     cannot be redirected after it starts);
-  - a live session opened under another leg is released the moment the split
+  - a live session opened under another egress is released the moment the split
     moves — the same treatment an account change already gets, and for the same
     reason. The persisted session id survives, because a transcript is not bound
     to an egress.
-  A login restart keeps the leg: that is about the credential, never the egress.
+  A login restart keeps the egress: that is about the credential, never the egress.
   The seam itself stays ADVISORY (see below), so nothing here is a gate.
   The gap this closes was a capability hole, not a policy: a plugin that
   called the global `fetch` went direct whatever the operator configured, and
@@ -289,7 +289,7 @@ set — that shape predates `mode` and still asks for the core.
   reason }`. Three boundaries are part of the contract, not implementation
   notes:
 
-  1. **Facts, not rules.** The plugin receives a decided leg and its cause, never
+  1. **Facts, not rules.** The plugin receives a decided egress and its cause, never
      `proxy.includes`/`proxy.excludes`, so no plugin re-implements the matching
      (a second evaluator is the drift twin AGENTS.md bans, and it would make the
      console's preview and the access log stop describing reality). The `reason`
@@ -311,7 +311,7 @@ set — that shape predates `mode` and still asks for the core.
      still wins over an include, because it is its own explicit direct demand.
   2. **`url` is dialable, `origin` is displayable.** Proxy URLs may embed
      `user:pass@`; `origin` (`redactProxyUrl`) exists so a plugin can report or
-     render its leg without holding the credential, and `url` must never be
+     render its egress without holding the credential, and `url` must never be
      persisted, logged or put in an export (the same rule `redactProxyUrl` exists
      to enforce on every other observation surface). Handing the *in-process* plugin
      the full URL crosses no boundary the vendor credential in
@@ -324,7 +324,7 @@ set — that shape predates `mode` and still asks for the core.
      (`manual` on `127.0.0.1`, and mihomo's loopback mixed port) are unaffected,
      which is the normal case.
 
-> **Amendment — a plugin wire can REPORT its leg, and a direct verdict is not the machine's address.**
+> **Amendment — a plugin wire can REPORT its egress, and a direct verdict is not the machine's address.**
 > One gap, silently on both sides of the console: the operator could not see which
 > way a plugin wire left the machine, so "my split did not apply" and "my split
 > applied and the vendor still refused" looked identical.
@@ -343,15 +343,15 @@ set — that shape predates `mode` and still asks for the core.
 > **The probe answers the same question from the same resolver.** An in-process
 > plugin's `probe()` reads `host.egressProxyFor(target, { provider, model })`
 > before it dials (a fact, not a gate) and returns `egress` / `egressProxy` on its
-> result, so the console's Test button states the leg instead of leaving `—`. qoder
+> result, so the console's Test button states the egress instead of leaving `—`. qoder
 > rotates infer origins inside ONE probe, so the stamp is taken per origin and the
-> leg reported is the one that answered. A daemon-backed plugin still reports
+> egress reported is the one that answered. A daemon-backed plugin still reports
 > nothing on a probe: it has no in-process dial to describe.
 >
-> **The plugin-level leg switch reaches model-service packages too.**
+> **The plugin-level egress switch reaches model-service packages too.**
 > Revision 5 of ADR-0018 gave a client-gateway's claimed hosts a switch in its
 > own settings drawer. A model-service package has the same problem one axis
-> over — its traffic leaves on a leg the operator pays for, and a package that
+> over — its traffic leaves on an egress the operator pays for, and a package that
 > spawns a vendor daemon (`qoder-cli-models`) is not reachable through any
 > `proxy.includes` the operator writes, because the child owns its socket.
 >
@@ -361,7 +361,7 @@ set — that shape predates `mode` and still asks for the core.
 > through `host.config().egress`. The package hands it back on the one egress
 > seam — `host.fetch(url, init, match, egress)` and
 > `host.egressProxyFor(target, match, egress)` both take a `PluginEgressMode`,
-> named for the LEG (`egress`), never `proxyMode`: `proxy.mode` / `ProxyMode`
+> named for the EGRESS (`egress`), never `proxyMode`: `proxy.mode` / `ProxyMode`
 > already means "manual URL or mihomo core" in this repo, i.e. the ENDPOINT
 > choice. `resolveEgress` applies the mode as a single decision before the split:
 >
@@ -380,12 +380,12 @@ set — that shape predates `mode` and still asks for the core.
 >
 > Loopback stays `direct` in every mode: cycle safety is not a setting, and a
 > package may not talk the resolver into proxying the operator's own machine.
-> The switch names a LEG, never an address, so it grants a package no reach it
+> The switch names an EGRESS, never an address, so it grants a package no reach it
 > did not already have.
 >
 > The core does NOT pre-read this for a package: the switch is the package's own
 > setting, and only the code that knows its transport can apply it (a daemon
-> child must be started on the leg, which `host.fetch` never sees). Omitting the
+> child must be started on the egress, which `host.fetch` never sees). Omitting the
 > argument is therefore the documented default, not an oversight.
 >
 > **The egress STAMP is a separate question, and it stays UNKNOWN for a
@@ -393,7 +393,7 @@ set — that shape predates `mode` and still asks for the core.
 > wants; it does not let the core claim a direction for a dial it did not make.
 > A daemon-backed wire still leaves the trace's `egress` unset — the same rule
 > `dialsViaHostFetch` already encodes, and the reason a probe of such a plugin
-> reports the leg IT resolved rather than one the core guessed.
+> reports the egress IT resolved rather than one the core guessed.
 >
 > **`egress: 'direct'` states the SPLIT's verdict, not the socket's address.**
 > `proxiedFetch` leaves the runtime's own `fetch` in charge on a direct verdict,
@@ -404,7 +404,7 @@ set — that shape predates `mode` and still asks for the core.
 > repo's own runtime, not a theory — while the console still (correctly) reports
 > that `proxy.includes` did not select the proxy. Scrubbing the variables at this
 > seam would move bytes the operator never asked this gateway to move, so the seam
-> does NOT: a "the machine's own IP, guaranteed" leg needs an explicit
+> does NOT: a "the machine's own IP, guaranteed" egress needs an explicit
 > `fetchViaProxy` call or a scrubbed child process, never a direct verdict.
 >
 > **What is still not reachable, and is not a bug.** A host-scoped
@@ -417,14 +417,14 @@ set — that shape predates `mode` and still asks for the core.
 > close. The client-adapter host's `ingressProxy()` stays the only consumer of
 > that endpoint.
 >
-> **Addendum — the leg switch has to be READ, and a client-adapter needs a seam
+> **Addendum — the egress switch has to be READ, and a client-adapter needs a seam
 > too (2026-12-01).** Two gaps survived the amendment above, both of them silent:
 >
 > - **An injected switch nobody reads is not a switch.** Core injects the
 >   `egress` row into every package that owns traffic, but only
 >   `qoder-cli-models` read it. `qoder-models` and `workbuddy-models` never
 >   passed an `egress` argument on any dial, so `proxy` / `direct` were stored,
->   rendered in the drawer, and ignored — the operator's word on the leg changed
+>   rendered in the drawer, and ignored — the operator's word on the egress changed
 >   the direction of nothing. Both now read the switch through ONE accessor per
 >   package and thread it into every dial site (auth exchange / refresh / poll /
 >   OpenAPI, catalog pull, region discovery, inference, the quota credit read,
@@ -461,7 +461,7 @@ set — that shape predates `mode` and still asks for the core.
   (`apiVersion: SUPPORTED_PLUGIN_API`, never a literal) are ADR-0036 Amendment 2.
 
   > **Renamed `outboundProxy` → `egressProxyFor` (2026-12).** The method takes a
-  > discriminant (`target` + `match` + `egress`) that decides which leg comes
+  > discriminant (`target` + `match` + `egress`) that decides which egress comes
   > back, so it follows the host SDK's `XFor(y)` convention — the no-argument
   > getters beside it (`ocrHome`, `pluginDir`, `config`, `ingressProxy`) name the
   > value itself. The suffix also keeps the METHOD distinct from the
@@ -553,7 +553,7 @@ set — that shape predates `mode` and still asks for the core.
   Each row also names the proxy its own download uses (`proxy`): follow the
   rules (into the `MATCH` group), this machine directly (`DIRECT` — the core's
   own dial, which does not read the OS proxy, unlike the Geo sync's machine
-  leg), the group, or a node. The picker lists manual nodes from the config
+  route), the group, or a node. The picker lists manual nodes from the config
   plus the live provider nodes, and keeps a stored name the live list cannot
   offer as an explicit row instead of rendering it as empty. A blocked
   subscription host is fixed by naming a reachable node.
@@ -874,13 +874,13 @@ set — that shape predates `mode` and still asks for the core.
 >   fresh-config seed reads. A console-side copy would be a drift twin of the
 >   seeded rows.
 
-> **Amendment — the connectivity check runs on TWO legs, not one.** The delay
+> **Amendment — the connectivity check runs on TWO routes, not one.** The delay
 > endpoint answers "can the current node carry this URL"; it cannot answer "is
 > this URL reachable from this machine at all", so a failure leaves the
 > operator unable to tell a node/subscription fault from a local-network one.
 > `POST /api/admin/proxy/mihomo/test-url` therefore takes `mode: 'tunnel' |
 > 'machine'` (default `tunnel`, the historical behavior; any other value is a
-> 400, never a silent fallback). The machine leg answers "what would this
+> 400, never a silent fallback). The machine route answers "what would this
 > machine's own egress do with this URL": it follows the OS system proxy when
 > one is enabled (`readOsProxyEndpoint` — WinINET `ProxyEnable`+`ProxyServer`,
 > the active macOS service, or GNOME manual mode), honouring that proxy's
@@ -899,10 +899,10 @@ set — that shape predates `mode` and still asks for the core.
 > response carries `via: 'direct' | 'system-proxy'` and, when proxied, the
 > `host:port` used. The console puts a two-state switch (via Clash node /
 > machine network) at the top of the connectivity tab, keys answers by (URL,
-> leg), and so switching never erases the other leg's result. There is
+> route), and so switching never erases the other route's result. There is
 > deliberately no third "through Clash's DIRECT" mode, and no operator gate:
-> the machine leg answers a question that is meaningful in every state. When
-> Clash itself holds the OS system proxy, the machine leg necessarily shares
+> the machine route answers a question that is meaningful in every state. When
+> Clash itself holds the OS system proxy, the machine route necessarily shares
 > the node path — the tab says so in an amber note, so the pair reads as a
 > full-machine-path cross-check rather than a node-independent baseline.
 
@@ -945,31 +945,31 @@ set — that shape predates `mode` and still asks for the core.
 > each linking to the System Proxy page
 > (`/proxy/system?target=forward|clash`) for enable and switch.
 
-> **Amendment — geo data syncs on the operator's word, over a leg the operator
+> **Amendment — geo data syncs on the operator's word, over an egress the operator
 > chooses.** The install is explicit, so updates are too: nothing refetches the
 > databases on its own (`geo-auto-update` stays off), and an installed pair older
 > than `MIHOMO_GEO_STALE_DAYS` (30 days) reports `stale` from
 > `GET /api/admin/proxy/mihomo/geo` and carries a "sync suggested" badge in the
 > console — an advisory only, never a start-block; a core with old data still
 > starts. Basic settings now carries a Geo card (file, size, updated time, stale
-> badge, one sync button, a machine/node leg switch), so the download is no longer
+> badge, one sync button, a machine/node route switch), so the download is no longer
 > reachable only as a side effect of the CN preset.
 >
-> `POST /api/admin/proxy/mihomo/geo` takes `leg: 'machine' | 'node'` (default
+> `POST /api/admin/proxy/mihomo/geo` takes `route: 'machine' | 'node'` (default
 > `machine`; any other value is a 400, never a silent fallback) and
-> `refresh: boolean`. The machine leg is the default because it is the leg that
+> `refresh: boolean`. The machine route is the default because it is the route that
 > can always answer: it dials the OS system proxy when one is enabled (the same
-> `readOsProxyEndpoint` + `osProxyBypasses` pair as the connectivity machine leg,
+> `readOsProxyEndpoint` + `osProxyBypasses` pair as the connectivity machine route,
 > judged per URL so a redirect to `objects.githubusercontent.com` is decided on
 > its own host) and goes direct otherwise — it works with the core stopped. The
-> node leg dials the mixed port and therefore requires a LIVE core
+> node route dials the mixed port and therefore requires a LIVE core
 > (`getMihomoStatus`, not merely a configured controller) whenever a fetch will
 > actually happen; with it down the route answers `not-running` before any
 > download request is attempted.
 > One tradeoff is stated rather than hidden: a direct machine fetch on this
 > runtime still honours `HTTP_PROXY` / `HTTPS_PROXY` from the environment, exactly
 > like every other `fetch` in the process. The OS proxy is the definition of the
-> leg; the env is launch residue.
+> route; the env is launch residue.
 >
 > Sync means REPLACE: `refresh: true` re-downloads both files even when copies
 > exist, each written to a temporary file and renamed over the old one, and a
@@ -1006,7 +1006,7 @@ set — that shape predates `mode` and still asks for the core.
 > same response body. The mihomo release API already answers the asset list to
 > resolve the tag, and each asset carries a `digest`, so checking the binary
 > costs no extra request; the meta-rules-dat release publishes
-> `geoip.metadb.sha256sum` beside each database and the geo leg fetches that
+> `geoip.metadb.sha256sum` beside each database and the geo route fetches that
 > sibling best-effort. A digest the host will not give degrades to the entity
 > validators and never blocks the download; a digest that mismatches destroys
 > the part and answers `checksum-failed` — retrying cannot help, so the console
@@ -1031,15 +1031,15 @@ set — that shape predates `mode` and still asks for the core.
 > runs. A tab that is only hidden (no `visibilitychange`, so no page-side abort
 > either) therefore leaves a live download running to nobody, and the next
 > click cannot take its place. The routes keep the in-flight controllers in a
-> per-leg registry (`liveTransfers`, keyed `core`, `geo:machine`, `geo:node`,
+> per-transfer registry (`liveTransfers`, keyed `core`, `geo:machine`, `geo:node`,
 > registered when the transfer starts and released when the handler ends) and
-> expose `POST /api/admin/proxy/mihomo/transfers/cancel { leg }`, which aborts
-> exactly that leg and answers `cancelled: false` for a leg that is not
+> expose `POST /api/admin/proxy/mihomo/transfers/cancel { transferId }`, which aborts
+> that transfer and answers `cancelled: false` for a transfer that is not
 > running — a stale or wrong key is a no-op, never an error. ProxyClashPage calls
 > it when the operator presses Cancel and on unmount, the unmount call with
 > `keepalive: true`, because a frozen background tab can stall the stream
 > reader the page is awaiting and its own promise is then not a leave signal
-> either. Starting a second transfer on the same leg waits for that cancel to be
+> either. Starting a second transfer on the same transfer waits for that cancel to be
 > acknowledged before the new one is handed a signal — bounded, so an ack that
 > hangs costs a short overlap on one asset lock instead of a frozen button — and
 > an unmount fires it fire-and-forget, because the component is already gone.
@@ -1047,10 +1047,10 @@ set — that shape predates `mode` and still asks for the core.
 > a disconnect: it must skip a normal end (`writableEnded`, which also fires on
 > a clean `raw.end()`) and abort WITH a reason.
 >
-> A cancel is an OUTCOME, never a failure, and it belongs to ONE leg. Every
+> A cancel is an OUTCOME, never a failure, and it belongs to ONE transfer. Every
 > `abort()` carries a reason: the route aborts with `client disconnected`, the
-> page names its own (`<leg> download cancelled by the operator`, `page closed
-> during the <leg> download`), and each leg runs in its own module-scope
+> page names its own (`<transferId> download cancelled by the operator`, `page closed
+> during the <transferId> download`), and each transfer runs in its own module-scope
 > registry entry (`lib/transferStore`), so starting a geo sync can no longer
 > abort a running core install. A reasonless `abort()` is what reached the
 > console as the engine string "signal is aborted without reason" behind a
@@ -1067,7 +1067,7 @@ set — that shape predates `mode` and still asks for the core.
 > nothing keeps no sidecar — an orphan validator would make a restart from zero
 > look like a resume.
 > Codes ride the existing result shape: `download-incomplete`,
-> `download-aborted`, `checksum-failed` (the same code for both legs — the bytes
+> `download-aborted`, `checksum-failed` (the same code for both routes — the bytes
 > failed the same test), and the install result adds `resumedFrom` / `verified`.
 >
 > **The keep is conditional on a RETRY, so a part must not outlive the reason it
@@ -1093,7 +1093,7 @@ set — that shape predates `mode` and still asks for the core.
 > never read as installed ones.
 >
 > `.download` is retired as the TRANSFER staging name: nothing is fetched into it
-> any more, and the geo leg installs by renaming its verified `.part` directly, so
+> any more, and the geo route installs by renaming its verified `.part` directly, so
 > the databases are no longer read back through memory. It survives with a
 > different meaning in one place — the install path writes the UNPACKED executable
 > there before the final rename, because those bytes are a different artifact from

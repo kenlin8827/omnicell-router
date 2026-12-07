@@ -110,7 +110,7 @@ canonical "on" spelling.
 ### 4. Strata is a real run target; its launch inputs are GENERATED, not typed
 
 *The first version of this section made a hand-filled profile the launch gate
-("pack / mtp / pleGguf / expertProfile are mandatory", with a `vision` aux leg
+("pack / mtp / pleGguf / expertProfile are mandatory", with a `vision` aux sidecar
 the gateway spawned). ADR-0045 §7–§8 reversed both: the workspace layout is
 discoverable from the model's own registry path, `writeStrataConfig` generates
 the run config under `<home>/strata/configs/`, the vision encoder is
@@ -131,8 +131,8 @@ verdict (`engines[id].family`). What survives here is the console contract:*
   engine belongs to the console's own API testing, not to a bypass listener. So
   the console shows the loopback endpoint as debug info only and points external
   callers at the gateway identity (`local/<name>`, §7). Nothing about local
-  models depends on `host` reaching `EngineLegFacts` with any other value.
-  Loopback stays direct in the egress policy (ADR-0018), so a local leg never
+  models depends on `host` reaching `EngineRunFacts` with any other value.
+  Loopback stays direct in the egress policy (ADR-0018), so a local side never
   crosses a proxy.
 - **One parameter drawer, nothing mirrored.** A knob that already exists as a
   run option is NOT repeated in a profile form, because two controls for one
@@ -259,6 +259,6 @@ client could not address. That split is the reason this rule is automatic:
 - ADR-0004 — health vocabulary and the `(model, credential)` breaker pair.
 - ADR-0009 — quota is credential-anchored; a keyless provider has no bucket.
 - ADR-0010 — provider-def ownership; `local` is core-owned, not a def.
-- ADR-0022 — outbound policy; loopback stays direct, so a local leg never
+- ADR-0022 — outbound policy; loopback stays direct, so a local side never
   traverses the outbound proxy.
 - ADR-0035 — cost is never fabricated; a declared zero is a fact, not a fallback.

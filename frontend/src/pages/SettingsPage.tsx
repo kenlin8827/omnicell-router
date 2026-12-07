@@ -205,7 +205,7 @@ export const SettingsPage: React.FC = () => {
 
   // The capture master (requestCapture.enabled) is the SINGLE gate: on =
   // full-chain capture everywhere, including /v1/systemone (client pair +
-  // the gateway's upstream pair, plus the L2 decision leg). Subordinate
+  // the gateway's upstream pair, plus the L2 decision pair). Subordinate
   // sections render ONLY while the master is on — the off state stays a
   // single compact row.
   const captureOn = config.requestCapture?.enabled ?? false;
@@ -660,8 +660,8 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           {/* Body admission caps (ADR-0008) — the two numbers a 413 names. The
-              inference cap is ONE ceiling for all four wires on both legs (native
-              listener + the agent-CLI leg through the ingress proxy), so it cannot
+              inference cap is ONE ceiling for all four wires on both transports (native
+              listener + the agent-CLI side through the ingress proxy), so it cannot
               be set per wire; the console cap covers /api/admin/* except the two
               upload routes, which declare larger caps of their own. MiB in the
               field, bytes on disk; clamped server-side to BODY_LIMIT_*. */}

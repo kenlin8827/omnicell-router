@@ -13,7 +13,7 @@ differently.
 | Layer | The Strata branch it grew |
 | --- | --- |
 | `gguf.ts` | `engineSupportFor` hardcoded `['llamacpp']` for any GGUF, then appended `'strata'` when a private arch set matched **and** `opts.strataProfile` was true |
-| `runner.ts` | `const isStrata = engine.id === 'strata'`, a profile preflight, a placement bypass, `launchLegs` returning a Strata argv, `visionPort` reserved up front, `servedNameFor` reading `model.strata.modelName` |
+| `runner.ts` | `const isStrata = engine.id === 'strata'`, a profile preflight, a placement bypass, `buildSpawnPlan` returning a Strata argv, `visionPort` reserved up front, `servedNameFor` reading `model.strata.modelName` |
 | `routes/local-models.ts` | `/plan` had an `if (engineId === 'strata')` branch with a `strata:` payload shaped by that engine's flags |
 | `model-store.ts` | `InstalledModel.strata`, `setStrataProfile` |
 | console | `StrataLaunchFields` with 15 hardcoded inputs, `choice.engine === 'strata'` in five places, a `strataFamily`-keyed badge |
@@ -42,13 +42,13 @@ interface EngineRuntime {
   accepts: { ngl; threads; flashAttn; kv; reasoning };  // which shared controls apply
   serves(input): EngineServeVerdict;     // can you load THIS file, and if not why
   resolveCtx?(input): number;            // engine-owned placement only
-  legs(facts, services): Promise<EngineLeg[] | { error }>;  // what we spawn
+  spawnPlan(facts, services): Promise<EngineSpawnSpec[] | { error }>;  // what we spawn
   profile?: EngineProfileSpec;           // what the operator must supply
 }
 ```
 
-`EngineLeg` is `{ key, cmd, args, cwd, aux, name?, port? }`. The engine leg is
-`aux: false`; a sidecar is `aux: true`, gets its own allocated port through
+`EngineSpawnSpec` is `{ key, cmd, args, cwd, aux, name?, port? }`. The engine's
+own process is `aux: false`; a sidecar is `aux: true`, gets its own allocated port through
 `services.allocatePort()`, and its death is reported rather than fatal. That
 mechanism is general, but it is not a licence to invent a sidecar: an engine
 whose images go through a stdin worker has no port to allocate (§7). The run
@@ -71,7 +71,7 @@ runtime is data in / data out and is unit-testable alone.
   blocked engine with the engine's own words instead of a translated guess.
 - `startLocalRun` gates on that verdict, preflights `profile.paths()`, resolves
   ctx/ngl through `placement` (gateway → `plan.ts`; engine → `resolveCtx`), and
-  spawns `legs()`. `launchLegs` is async because a runtime may allocate ports.
+  spawns `spawnPlan()`. `buildSpawnPlan` is async because a runtime may allocate ports.
 - `/plan` answers `mode: 'declared'` with a generic `declaration: { argv,
   features }` — the engine's own summary — so no route knows what `--pack` is.
   The declaration may also carry the engine's own ESTIMATES
@@ -117,7 +117,7 @@ that is where "flexible in theory, hardcoded in practice" hides:
 | Version tags | `resolveRelease` (one channel) or `listTags` (a stream) | one route, no id check |
 | Download + unpack | `matchAssets` + `binaryNames` | `install.ts` walks the def |
 | Launch gate | `runtime.serves()` | `engineSupportFor` folds the registry |
-| argv + sidecars | `runtime.legs()` | `startLocalRun` spawns what it gets |
+| argv + sidecars | `runtime.spawnPlan()` | `startLocalRun` spawns what it gets |
 | Operator form | `runtime.profile` (`groups`/`fields`/`normalize`/`paths`/`describe`) | the console renders it |
 
 The console is an adapter of the same kind: it names no engine either. Its run
@@ -178,7 +178,7 @@ launch could never have worked:
   its config has a `vision` block. `strata-vision.exe` is likewise not a server:
   it reads `ENC <image> <out>` lines from stdin.
 
-The general rule this yields: **`legs()` spawns whatever exposes the endpoint the
+The general rule this yields: **`spawnPlan()` spawns whatever exposes the endpoint the
 gateway will talk to — which may be a launcher, not the model process.** For
 Strata that is the vendor front-end, and its `strata-*.json` run config (pack,
 native shard, PLE table, expert binary, MTP head, ctx, kv, pool workers, the CUDA
@@ -253,11 +253,11 @@ model's folder, lowercased — the exact-name candidate `matchPack` tries
 first). The operator never runs the packer by hand.
 
 - **`EngineRuntime.build?` is the capability**, registry-native like
-  everything else here: it returns legs exactly as `legs()` does, minus ports
-  — a build serves nothing. Strata's build is ONE leg:
+  everything else here: it returns spawn specs exactly as `spawnPlan()` does, minus ports
+  — a build serves nothing. Strata's build is ONE step:
   `python tools/iq_pack.py --gguf <shard 1> --out packs/<model-folder-lower>`.
 - **A build is NOT a run** (`local/build-jobs.ts`): no port, no health probe,
-  no adoption, no restart budget. Legs spawn in order, output streams into a
+  no adoption, no restart budget. Build steps spawn in order, output streams into a
   per-job log ring, and the job ends `done` / `failed`. One active build per
   (model, engine) — two packers on one pack dir would interleave writes into a
   single weight set. Build and run logs share the runner's line sanitizer and
@@ -465,7 +465,7 @@ takes the release's control bundle.
 ## Amendment — 2026-11-26: capability switches and dropdown profile fields
 
 - `EngineRunControls` gains `spec` and `vision`. They name CAPABILITIES (a
-  speculative draft head, a vision leg), never mechanisms: the run console
+  speculative draft head, a vision sidecar), never mechanisms: the run console
   renders an auto/off switch for each, and the engine's profile owns how "off"
   is expressed. Strata's expression is the `'off'` sentinel on its `mtp` /
   `mmproj` profile keys — discovery is skipped, the launch runs text-only or
@@ -633,9 +633,9 @@ invented flags.
 Three gaps the first catalog release left, each closed at the SEAM rather than
 inside Strata, because each one is a fact about engines in general:
 
-- **A build is a sequence with per-step completion tests.** `EngineLeg` gained
+- **A build is a sequence with per-step completion tests.** `EngineSpawnSpec` gained
   `skipIf?: () => boolean` (evaluated immediately before the spawn) and
-  `env?: Record<string, string>`; `executeLegs` runs the chain in order and logs
+  `env?: Record<string, string>`; `executeBuildSteps` runs the chain in order and logs
   a satisfied step as `already present, skipped`. An engine declares "nothing
   that is already prepared is done again" per step instead of the gateway
   guessing from file names — which is what lets a build that only wants one
@@ -649,7 +649,7 @@ inside Strata, because each one is a fact about engines in general:
   `preparable`, so a catalog install finishes the model it placed instead of
   leaving a silent difference in speed; the installed row's Pack action reads the
   same flag. An optional artefact never blocks a required one: a workspace
-  without those tools yields no draft legs at all. The layer belongs to the
+  without those tools yields no draft steps at all. The layer belongs to the
   Flash-Next families only — an own-path family (`qwen36`) drafts from the MTP
   block inside its own file, so the chain is not offered for it at all (it would
   spend ~5 GB on a drafter the launch never reads). A build whose every step is
@@ -875,7 +875,7 @@ acceleration is not in that number — Measure is.
 The install resolvers used to read `releases/latest/download/strata-feed.json`.
 That read is one small JSON GET only in principle — GitHub answers it with a
 redirect to `release-assets.githubusercontent.com`, so the round trip is
-CONNECT + TLS + redirect + a second TLS leg + the body, and over the market's
+CONNECT + TLS + redirect + a second TLS connection + the body, and over the market's
 outbound proxy (`localTransport`, ADR-0022) it failed often enough that shapes
 were uninstallable on ordinary links. A read whose only job is to repeat three
 asset-name lists also gave the gateway a second source of truth next to the
@@ -903,7 +903,7 @@ Three facts the table makes explicit that the feed obscured:
   on the newest app tag. Engine 0.1.73 lives on v0.2.25 while the front-end
   0.1.75.2 lives on v0.2.28.
 - **The digest is part of the row.** `ResolvedRelease.digests` carries the
-  vendor's published sha256 per asset and the engine, companion and shape legs
+  vendor's published sha256 per asset and the engine, companion and shape downloads
   all pass it into `downloadAssetToFile`, so a download is verified before it is
   unpacked. (The feed carried digests too, but the old resolver dropped them and
   installed unverified bytes.)
@@ -1064,7 +1064,7 @@ launcher never reads would be a 60 MB download for nothing) and remove answers
 
 The HTTP surface keeps the same shape as the engine install: `assets` rides
 beside `installs` and `launchTargets` on `GET /engines`; install is `POST
-/engines/:id/assets/install` on its OWN NDJSON leg (`asset:<engine>:<asset>`) so
+/engines/:id/assets/install` on its OWN NDJSON stream (`asset:<engine>:<asset>`) so
 its bytes never mix with the engine's, and the asset's id must be one the engine
 declared (an unknown id is a stale page → 404, never passed through); remove is
 `DELETE /engines/:id/assets/:asset`. Both actions are refused while a run of that
@@ -1099,7 +1099,7 @@ reinstall and a removal, and the files survive).
 ## Amendment — 2026-12-07: parts are installed in ONE place; a model click downloads weights only
 
 The card could install every part, yet the catalog download STILL fetched the
-front-end and the shape component as its own first legs. Two consequences, and
+front-end and the shape component as its own first steps. Two consequences, and
 the operator named both: a 23 GB model click silently turned into a 23 GB + 61 MB
 + 445 MB operation the model row never announced, and the same part was then
 reachable from two different buttons with two different progress surfaces. A
@@ -1150,7 +1150,7 @@ state itself comes from the engine's declaration (`assets()` → the row with
 `kind: 'front-end'`), so this route holds no Strata-shaped path test; an engine
 that declares no front-end asset answers `undefined` and the gate does not ask.
 
-With the automatic legs gone, the `prepare` download event and the transfer
+With the automatic transfers gone, the `prepare` download event and the transfer
 store's separate prerequisite slot went with them: there is no prerequisite
 archive left to count separately. A `prepare` on a download result now means
 only the post-download pack build, which was always a different thing.
@@ -1316,11 +1316,11 @@ community GGUF rows are built from a repository that has no tokenizer at all,
 and a fix that cannot work is worse than a plain statement (a hand-placed
 `tokenizer.json` beside the weights still makes the row buildable).
 
-`build()` gained the leg this implies and lost one it never should have had: a
+`build()` gained the step this implies and lost one it never should have had: a
 `shape-pack` build is a TOKENIZER-ONLY job — the packer must never run on a
 `.strata` anchor, which the previous `kind !== 'ready-pack'` guard would have
 done. `skipIf` is the same complete-directory test, so a finished build costs no
-process and a failure stays `buildable` (the retry path above). The `hf` leg's
+process and a failure stays `buildable` (the retry path above). The `hf` step's
 driver script exits non-zero when the output directory is incomplete, so a silent
 no-op cannot mark the job done.
 
@@ -1330,7 +1330,7 @@ re-resolves a serving row.
 
 Regression surface: `backend/tests/local/strata-runtime.test.ts` (the refusal
 offers the build only with both inputs on disk; a size with no companion says
-so; the build is one tokenizer leg with the declared converter, driven through
+so; the build is one tokenizer step with the declared converter, driven through
 its CLI or its module; a complete directory is `nothing-to-do`; the config names
 the prepared directory), `backend/tests/local/strata-index.test.ts` (the
 companions are pinned, with roles the family's layout declares).
@@ -1383,7 +1383,7 @@ that needs its own compiled component (`shape-pack`).
 
 That discrimination used to be re-tested at six places in one 2 000-line module
 (`resolveStrataLayout`, `strataEngineArgs`, `serves`, `build`,
-`canBuildDraftLayer`, `mtpChain`, `legs`), and the answers drifted: the run form
+`canBuildDraftLayer`, `mtpChain`, `spawnPlan`), and the answers drifted: the run form
 rendered one global capability table, so a shape family that takes no `--kv`
 still offered the knob, and a family with no drafter still offered MTP /
 DFlash2. A control that changes nothing is the defect ADR-0043's "preview ≠
@@ -1402,10 +1402,10 @@ interface StrataLayoutAdapter {
   kind: StrataLayoutKind;
   resolve(ctx): StrataLayoutResult;
   args(layout, family, opts): StrataArgPlan;      // argv + ctxFlag + kv
-  weightsLeg(ctx, jobId, prepared): StrataBuildStep | null;
+  weightsStep(ctx, jobId, prepared): StrataBuildStep | null;
   prepared(ctx): boolean;
-  tokenizerLeg(ctx, jobId): StrataBuildStep | null;
-  drafts: { buildable(ctx): boolean; legs(ctx, jobId): EngineLeg[] };
+  tokenizerStep(ctx, jobId): StrataBuildStep | null;
+  drafts: { buildable(ctx): boolean; steps(ctx, jobId): EngineSpawnSpec[] };
   controls(family): EngineRunControls;
   fields(family): EngineFieldSpec[];
   configExtras(family, drafting): Record<string, unknown>;
@@ -1449,7 +1449,7 @@ The capability truth for Strata is now the adapter's:
 
 Regression surface: `backend/tests/local/strata-adapters.test.ts` (kind
 dispatch, the capability truth table above, per-family field rows),
-`backend/tests/local/strata-runtime.test.ts` (args / build legs / config per
+`backend/tests/local/strata-runtime.test.ts` (args / build steps / config per
 kind, unchanged), `backend/tests/local/strata-shapes.test.ts`.
 
 ### A layout component is not a model
@@ -1603,7 +1603,7 @@ and the registry is written only for the WINNER. Its reading lands in
 `benchmarks` like a Speed measurement. The candidate cap moves 4 → 6 to leave
 room for the axis.
 
-An axis candidate must be one the launch will HONOUR. `legs` reads the profile
+An axis candidate must be one the launch will HONOUR. `spawnPlan` reads the profile
 through the engine's own `normalize`, so a profile spec whose form offers `off`
 but whose normalizer drops the key would measure the SAME configuration twice
 and label the second one "drafting off" — a wrong answer the operator cannot
@@ -1697,7 +1697,7 @@ verdict declares `vision`; the `off` sentinel removes it).
 ### The encoder is a BUILD companion, and it is now visible
 
 A chip can only be honest if the thing it promises can actually launch. The
-general `strata` program's vision leg needs `strata-vision` beside the server
+general `strata` program's vision sidecar needs `strata-vision` beside the server
 binary: the front-end spawns it as a child when the generated config has a
 `vision` block, and `buildStrataConfig` writes that block only when the file is
 on disk. So a deleted — or never-extracted — encoder costs the feature with no
@@ -1706,7 +1706,7 @@ geometry-named shape engine is not this case: it reads the projector itself
 (`--vision <file>`), and its build ships no encoder to go missing.
 
 `EngineDef.companionBinaries` declares it (`['strata-vision']` for Strata, absent
-for llama.cpp, which has no encoder leg), and `missingCompanionBinaries` stats
+for llama.cpp, which has no encoder sidecar), and `missingCompanionBinaries` stats
 beside the server binary at READ time — the same directory the adapters resolve
 auxiliaries from — so the console's answer follows the disk rather than a stale
 install record. Three consequences worth naming:

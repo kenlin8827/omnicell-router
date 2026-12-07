@@ -25,7 +25,7 @@ import { isCoreClientId, RETIRED_CLIENT_IDS } from './reserved.js';
  * `commitPluginClientAdapterRebuild()` swaps it in. A rebuild that throws
  * before the commit therefore leaves the PREVIOUS adapter set live instead of
  * an empty one — a failed scan must not blind the Client Hub while the proxy
- * legs keep serving. Registration outside a rebuild (tests, callers without a
+ * transports keep serving. Registration outside a rebuild (tests, callers without a
  * host) writes to the live map.
  */
 interface Entry {

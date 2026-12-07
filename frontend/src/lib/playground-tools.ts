@@ -19,7 +19,7 @@
  * corrupt.
  *
  * Executors never throw. A failure is a STRING handed back to the model, the
- * same way a real tool reports `error: ...`, because the tool-error leg is one
+ * same way a real tool reports `error: ...`, because the tool-error path is one
  * of the paths worth testing.
  */
 

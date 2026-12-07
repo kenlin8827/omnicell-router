@@ -5,7 +5,7 @@
  * operator's effective outbound endpoint — resolved by the same resolver every
  * other proxied call uses (`utils/proxy.ts`: `proxy.url` in manual mode, the
  * Clash mixed port in mihomo mode) and dialed through `fetchViaProxy`. There is
- * no third "guess" leg: the model-scoped provider/model split is never
+ * no third "guess" egress: the model-scoped provider/model split is never
  * consulted, because a market read is console traffic, not a provider call.
  *
  * `proxy` with no usable endpoint REFUSES (`localEgressProxy` throws) rather
@@ -13,7 +13,7 @@
  * their real address, and a silent direct dial is the leak that choice was
  * meant to prevent.
  *
- * Every leg of this plane goes through here, because a market that reads over
+ * Every call of this plane goes through here, because a market that reads over
  * the proxy while its downloads dial direct is the same leak with a nicer UI:
  * Hub metadata reads (`hf.ts`), model-file downloads (`model-store.ts`), engine
  * release lookups and asset downloads (`install.ts`), the mirror latency probe
@@ -25,7 +25,7 @@ import { resolveLocalEgress } from './settings.js';
 export const LOCAL_EGRESS_REFUSED_MESSAGE =
   'the model market is set to use the outbound proxy, but no usable proxy endpoint is configured — enable `proxy.enabled` with a valid URL (or a mihomo core), or set the model market to direct';
 
-/** The endpoint a `proxy` market read dials; `undefined` when the leg is
+/** The endpoint a `proxy` market read dials; `undefined` when the egress is
  *  `direct`. Throws when the operator picked `proxy` and there is nothing to
  *  dial — a REFUSAL, never a silent direct fallback. */
 export function localEgressProxy(): string | undefined {
@@ -43,7 +43,7 @@ export function localProxyConfigured(): boolean {
 }
 
 /**
- * The same leg expressed as ENVIRONMENT for a child process — an engine's own
+ * The same egress expressed as ENVIRONMENT for a child process — an engine's own
  * tooling (`mtp_fetch.py`) and the DFlash2 drafter fetch dial the hub from a
  * spawned interpreter, so they cannot ride `localTransport`; they read
  * `https_proxy` / `HTTP_PROXY` instead.
@@ -78,7 +78,7 @@ export function localProxyEnv(): Record<string, string> {
   };
 }
 
-/** The market's fetch, bound to the current leg at call time (so a console
+/** The market's fetch, bound to the current egress at call time (so a console
  *  change applies to the next request without a gateway restart). */
 export function localTransport(): typeof fetch {
   const endpoint = localEgressProxy();

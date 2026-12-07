@@ -349,7 +349,7 @@ function compareNumeric(a: string, b: string): number {
 
 /**
  * A request a maintenance run must survive. GitHub and the Hub both drop
- * sockets on ordinary links (ECONNRESET, a truncated TLS leg), and a single
+ * sockets on ordinary links (ECONNRESET, a truncated TLS connection), and a single
  * flaky read used to abort the whole regeneration. Retryable answers are a
  * thrown error, a 5xx and a 429; any other status is the server's real answer
  * and is returned for the caller to judge.

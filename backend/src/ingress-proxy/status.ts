@@ -15,22 +15,22 @@ export interface IngressProxyRuntimeStatus {
   startedAt?: number;
   error?: string;
   /**
-   * Live occupancy of the admission ledger and of the response legs it owns
+   * Live occupancy of the admission ledger and of the response relays it owns
    * (ADR-0018 Revision 6). Read on demand, never cached: a descriptor leak used
    * to be visible only in netstat, never from the console.
    */
   connections?: number;
-  originLegs?: number;
+  originCalls?: number;
   maxConnections?: number;
 }
 
 let status: IngressProxyRuntimeStatus = { running: false };
 
 /** Set by index.ts once the listener exists: the counters of the live handle. */
-let liveCounters: (() => { connections: number; originLegs: number; maxConnections: number }) | null = null;
+let liveCounters: (() => { connections: number; originCalls: number; maxConnections: number }) | null = null;
 
 export function setIngressProxyLiveCounters(
-  read: (() => { connections: number; originLegs: number; maxConnections: number }) | null
+  read: (() => { connections: number; originCalls: number; maxConnections: number }) | null
 ): void {
   liveCounters = read;
 }

@@ -10,7 +10,7 @@ import {
   DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS,
 } from '../config/defaults.js';
 import { getRuntimeConfigRef, loadConfig } from '../config/index.js';
-import { createIngressProxyServer, openOriginLegCount, type IngressProxyHandle } from './server.js';
+import { createIngressProxyServer, openOriginCallCount, type IngressProxyHandle } from './server.js';
 import { createProxyInterceptor } from './interceptor.js';
 import { setIngressProxyLiveCounters } from './status.js';
 import { setGatewayChatServices, buildGatewayChatServices } from '../surfaces/gateway-chat.js';
@@ -73,7 +73,7 @@ export async function startIngressProxy(
   const intercept = createProxyInterceptor(orchestrator);
   // Gateway-plugin chat seam (ADR-0017): the services ride the same
   // orchestrator the interceptor uses, so plugins dispatch through the
-  // identical routing pipeline as the native legs.
+  // identical routing pipeline as the native transports.
   // Key binding: resolve the plugin's `accountKeyId` against the LIVE config
   // snapshot so console edits apply without a restart. This is the ONLY
   // identity a proxy-borne completion has — admission carries none.
@@ -92,7 +92,7 @@ export async function startIngressProxy(
       persistDays: fp?.accessLog?.persistDays ?? DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS,
     };
   });
-  // Upstream TLS trust (ADR-0019): resolved per origin leg off the live config,
+  // Upstream TLS trust (ADR-0019): resolved per origin connection off the live config,
   // so a console save hot-applies. A `caFile` is re-stat'ed on a short TTL, so a
   // rotated bundle is picked up too.
   setUpstreamTlsReader(() => getRuntimeConfigRef()?.ingressProxy?.upstreamTls);
@@ -131,7 +131,7 @@ export async function startIngressProxy(
   });
   setIngressProxyLiveCounters(() => ({
     connections: handle.activeConnections(),
-    originLegs: openOriginLegCount(),
+    originCalls: openOriginCallCount(),
     maxConnections: loadConfig().ingressProxy?.maxConnections ?? DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
   }));
   console.log(`[IngressProxy] ready on http://${host}:${handle.port} — MITM CA: ${path.join(caDir, CA_CERT_FILENAME)}`);

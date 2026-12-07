@@ -61,7 +61,7 @@ export interface RequestOutput {
 export interface TranscriptStep {
   /** Index into the page's newest-first `requests` array (drawer contract). */
   idx: number;
-  /** The canonical request + its serving-leg view slots. */
+  /** The canonical request + its serving-path view slots. */
   request: CaptureRequestView;
   ts?: number;
   /** Messages that entered the conversation with this request. */
@@ -808,7 +808,7 @@ export function buildTranscript(requests: CaptureRequestView[]): TranscriptStep[
       }
     }
 
-    // Prefer the client leg (what the client actually saw); fall back to the
+    // Prefer the client path (what the client actually saw); fall back to the
     // raw upstream body when the client response fell outside the read window.
     const respEvent: CaptureEvent | undefined = request.clientResponse ?? request.upstreamResponse;
     const rawResp = bodyToString(respEvent?.wire.responseBody);

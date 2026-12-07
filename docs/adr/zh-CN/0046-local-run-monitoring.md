@@ -21,7 +21,7 @@
 - **没有请求计数。** 没有任何东西统计某个 run 服务了多少请求、产出了多少 token。全局
   `FinOpsTracker` 按 **tier** 聚合而非按模型，而本地模型不加入任何 tier（设计如此，
   `tier: undefined`，ADR-0044 §6）—— 因此它根本不进入任何 tier 桶。
-- **没有辅助 leg 健康。** `LocalRun.aux[]`（视觉 leg、helper server）只在所选模型自己的面板里可见。
+- **没有辅助 sidecar 健康。** `LocalRun.aux[]`（视觉 sidecar、helper server）只在所选模型自己的面板里可见。
 
 诱人的修法是抓取引擎：llama.cpp 暴露 `/metrics`，一个轮询 sidecar 就能读到
 `llamacpp:tokens_predicted_total` 之类。这条路被否决了 —— 见 §1。
@@ -71,8 +71,8 @@
 
 | 指标 | 基准 | 为什么用这个窗口 |
 | --- | --- | --- |
-| TTFT (ms) | 请求开始 → 首个**生成**的 delta，任何种类皆算（`response.reasoning.delta`、`response.reasoning_summary.delta`、`response.refusal.delta`、`response.function_call.arguments.delta` 或 `response.output_text.delta`）；缓冲 leg 则取响应完成时刻 | 操作者感知的等待。思考型模型先输出 reasoning，甚至可能完全不输出正文；只把窗口开在正文上，会把整段流的时长报成 TTFT。缓冲 leg 没有首 chunk 时刻，所以它的 TTFT 是「整段响应」，并被**标记**为如此 —— 绝不静默省略。流式 leg 若一个生成的 delta 都没有，则不记录任何 TTFT：空回答的时长不是首字等待。 |
-| 解码 (tok/s) | 输出 token ÷（首个生成的 delta → 流结束），且仅当至少中继了**两个**生成的 delta | 与 `frontend/src/lib/format.ts` 中 `decodeRate()` 已用于 capture 芯片的边界相同，因此本地模型的数字与云模型在同一类页面上可比较。reasoning token 也计入 `outputTokens`，所以窗口必须覆盖 reasoning —— 否则思考型模型的速率会高出数倍。单个 delta（或上游把整段回答合并成一个 chunk）没有可除的区间，把中继延迟当作解码窗口会报出任何引擎都达不到的数字；这种 leg 不贡献速率采样，而不是编造一个。 |
+| TTFT (ms) | 请求开始 → 首个**生成**的 delta，任何种类皆算（`response.reasoning.delta`、`response.reasoning_summary.delta`、`response.refusal.delta`、`response.function_call.arguments.delta` 或 `response.output_text.delta`）；缓冲路径则取响应完成时刻 | 操作者感知的等待。思考型模型先输出 reasoning，甚至可能完全不输出正文；只把窗口开在正文上，会把整段流的时长报成 TTFT。缓冲路径没有首 chunk 时刻，所以它的 TTFT 是「整段响应」，并被**标记**为如此 —— 绝不静默省略。流式路径若一个生成的 delta 都没有，则不记录任何 TTFT：空回答的时长不是首字等待。 |
+| 解码 (tok/s) | 输出 token ÷（首个生成的 delta → 流结束），且仅当至少中继了**两个**生成的 delta | 与 `frontend/src/lib/format.ts` 中 `decodeRate()` 已用于 capture 芯片的边界相同，因此本地模型的数字与云模型在同一类页面上可比较。reasoning token 也计入 `outputTokens`，所以窗口必须覆盖 reasoning —— 否则思考型模型的速率会高出数倍。单个 delta（或上游把整段回答合并成一个 chunk）没有可除的区间，把中继延迟当作解码窗口会报出任何引擎都达不到的数字；这种路径不贡献速率采样，而不是编造一个。 |
 
 两者都保留「滚动聚合 + 最近一次采样」：run 生命周期内的平均值回答「这个模型总体上慢吗」，
 最近一次采样回答「它**此刻**慢吗」。单个数字无法同时回答两者，而混淆二者正是「两小时前的

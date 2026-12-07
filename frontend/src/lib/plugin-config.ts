@@ -32,7 +32,7 @@ export function pickLocaleText(text: string | Record<string, string> | undefined
 }
 
 /**
- * True for the outbound-leg switch CORE injects into a package's schema
+ * True for the outbound-egress switch CORE injects into a package's schema
  * (backend `withPluginEgressField`, ADR-0018 Revision 5 / ADR-0022 amendment).
  * It reaches every package that owns traffic — a gateway's claimed hosts and a
  * model-service's own dials alike. The field arrives through the same generic
@@ -56,7 +56,7 @@ export function isCoreEgressField(field: Pick<PluginConfigFieldInfo, 'key' | 'co
 /**
  * Which sentence the core switch speaks on THIS package (ADR-0018 Revision 5 /
  * ADR-0022 amendment). A client-gateway owns the EXIT under the hosts it claims;
- * a model-service owns the leg of its own wire's dials, and may claim no host at
+ * a model-service owns the egress of its own wire's dials, and may claim no host at
  * all — so one sentence cannot serve both. Keyed by the view's `types`, the same
  * axis the console labels a row from (ADR-0028).
  */

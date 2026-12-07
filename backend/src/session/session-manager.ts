@@ -86,7 +86,7 @@ export interface ClientConversationRef {
  * transport IP: on a local gateway every conversation shares `127.0.0.1`/`::1`
  * (the address adds no discrimination, and IPv4/IPv6 flapping actively broke
  * re-anchoring). The API-key identity (`sk-ocr-*` entry id) is the stable
- * per-application anchor; key-less legs (MITM tunnel, master key) pass no
+ * per-application anchor; key-less transports (MITM tunnel, master key) pass no
  * `keyId` and their conversation keys simply scope to '' (content-only).
  */
 export interface SessionIdentity {
@@ -97,7 +97,7 @@ export interface SessionIdentity {
    * (`SessionManager.clientRefOf`) and hands the SAME value to the resolver
    * and the trace; when omitted the resolver derives it from the request body
    * (`router_options.client_ref`) — the in-process plugin channel, never an
-   * HTTP header (the Cursor host leg has no request at all).
+   * HTTP header (the Cursor host path has no request at all).
    */
   clientRef?: ClientConversationRef;
 }
@@ -178,7 +178,7 @@ const PERSIST_SAVE_DEBOUNCE_MS = 2_000;
  *      cascading one conversation into dozens of session ids. The full
  *      history is in ADR-0002.
  *   7. Client conversation ref — `router_options.client_ref`, the in-process
- *      plugin channel (Cursor's agent-wire `conversation_id`; that leg has no
+ *      plugin channel (Cursor's agent-wire `conversation_id`; that path has no
  *      HTTP request, so a header is not an option) bound to a gateway session
  *      as an ALIAS, keyed by (kind, API-key identity, id) so two tenants'
  *      identical strings never merge. Consulted only after the byte-exact
@@ -453,7 +453,7 @@ export class SessionManager {
   /**
    * The ONE derivation of "which client conversation is this request":
    * `router_options.client_ref` — the in-process plugin channel (the Cursor
-   * host leg has no HTTP request at all). The orchestrator resolves it once and
+   * host path has no HTTP request at all). The orchestrator resolves it once and
    * hands the same value to the resolver and the trace, so the console's alias
    * and the session it names can never disagree.
    */
@@ -464,9 +464,9 @@ export class SessionManager {
    * console, billion-context proxy — proven 1:1 in the capture archive),
    * `x-conversation-id` (same explicit namespace, backward compatibility),
    * `x-session-affinity` (pi chat on a non-OpenRouter endpoint and the
-   * Anthropic leg — an affinity key only works per-conversation; the probe
+   * Anthropic path — an affinity key only works per-conversation; the probe
    * regex needs a trailing `-id`, so this spelling is never claimed twice),
-   * `session_id` (pi's openai-format id on the chat and Responses HTTP legs;
+   * `session_id` (pi's openai-format id on the chat and Responses HTTP paths;
    * underscore, so the hyphen-only probe can never match it), then the legacy
    * `session-id` / `conversation-id`.
    */
@@ -493,7 +493,7 @@ export class SessionManager {
    * A blank value falls through to the next name — a truthy-but-empty header
    * must never mask a real id later in the list. `session-id` is skipped when
    * it equals the request's `x-client-request-id`: pi's Codex Responses
-   * websocket leg stamps both with the PER-REQUEST id, so that pair is a
+   * websocket path stamps both with the PER-REQUEST id, so that pair is a
    * correlation id, not a conversation id (a legitimate client never names a
    * conversation after its own per-request id).
    */
@@ -1016,7 +1016,7 @@ export class SessionManager {
    * Allocate the request's write-time turn identity (ADR-0024 R2.1-R2.3).
    * Called ONCE at the inbound admission gate, after the final session
    * binding and before execution. Re-entries, failover hops, internal
-   * retries and the Layer-2 decision leg copy the returned value; they never
+   * retries and the Layer-2 decision exchange copy the returned value; they never
    * call this again.
    *
    * `seed` is `max(turnIndex)` over retained traces for this session, used

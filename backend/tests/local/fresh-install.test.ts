@@ -168,7 +168,7 @@ describe('a fresh machine installs an engine and its front-end from one release'
     // front-end. The installer must use each row's own URL, never
     // releases/download/<app tag>. The two tags MUST differ: matching tags
     // would make that bug invisible. The rows carry the digest of the bytes
-    // this test serves, so the verification leg is exercised too.
+    // this test serves, so the verification step is exercised too.
     const appVersion = '0.2.23';
     const engineTag = 'v0.2.22';
     const engineUrl = `https://github.com/Niko1221/Strata/releases/download/${engineTag}/${engineAsset}`;

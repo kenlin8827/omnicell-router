@@ -12,7 +12,7 @@ import {
   downloadMihomoGeoAssets,
   geoAssetsPresent,
   geoReport,
-  machineLegProxy,
+  machineRouteProxy,
   MIHOMO_GEO_ASSETS,
   rulesNeedGeo,
 } from '../../src/egress-proxy/mihomo-geo.js';
@@ -85,15 +85,15 @@ describe('mihomo geo databases', () => {
     expect(aged.exists).toBe(true);
   });
 
-  test('the machine leg dials the OS proxy unless the host is bypassed', () => {
+  test('the machine route dials the OS proxy unless the host is bypassed', () => {
     const endpoint = { server: '127.0.0.1:7897', bypass: ['*.internal', 'github.com'] };
-    expect(machineLegProxy(undefined, 'https://github.com/x')).toBeUndefined();
-    expect(machineLegProxy(endpoint, 'https://github.com/x')).toBeUndefined();
-    expect(machineLegProxy(endpoint, 'https://objects.githubusercontent.com/x')).toBe('http://127.0.0.1:7897');
-    expect(machineLegProxy({ server: 'http://proxy.lan:8080', bypass: [] }, 'https://github.com/x'))
+    expect(machineRouteProxy(undefined, 'https://github.com/x')).toBeUndefined();
+    expect(machineRouteProxy(endpoint, 'https://github.com/x')).toBeUndefined();
+    expect(machineRouteProxy(endpoint, 'https://objects.githubusercontent.com/x')).toBe('http://127.0.0.1:7897');
+    expect(machineRouteProxy({ server: 'http://proxy.lan:8080', bypass: [] }, 'https://github.com/x'))
       .toBe('http://proxy.lan:8080');
     // An unparseable target is a direct connection, never a proxy guess.
-    expect(machineLegProxy(endpoint, 'not a url')).toBeUndefined();
+    expect(machineRouteProxy(endpoint, 'not a url')).toBeUndefined();
   });
 
   test('downloads both assets, reports byte progress and skips existing files', async () => {

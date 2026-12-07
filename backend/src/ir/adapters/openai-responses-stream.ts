@@ -44,7 +44,7 @@ export class OpenAIResponsesStreamDecoder {
    * each frame is read on its own, so a plain read-time mint would give one item two canonical
    * ids. The accumulator replaces the added item with the done item (`ir/stream.ts`), so the
    * LAST name wins: without this memo the id a client was handed while streaming is not the
-   * one its tool result pairs against, and the buffered and streaming legs of one accounting
+   * one its tool result pairs against, and the buffered and streaming paths of one accounting
    * plane disagree. First name seen wins here, and it is reused for every later frame of the
    * same index; an id the upstream DID send is never touched.
    */

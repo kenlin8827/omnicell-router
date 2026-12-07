@@ -1019,7 +1019,7 @@ export const LocalRunPage: React.FC = () => {
   const visionOff = profileOfChoice?.mmproj === 'off';
 
   /**
-   * Persist one capability switch (speculative draft / vision leg) into the
+   * Persist one capability switch (speculative draft / vision sidecar) into the
    * picked engine's profile: the value merges over the stored record, `null`
    * deletes the key (back to auto-discovery). The engine's profile owns how
    * "off" is expressed — the console only writes the sentinel and never names
@@ -1621,7 +1621,7 @@ export const LocalRunPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Vision leg — same capability-driven rule as the draft. */}
+              {/* Vision sidecar — same capability-driven rule as the draft. */}
               {activeAccepts?.vision && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>

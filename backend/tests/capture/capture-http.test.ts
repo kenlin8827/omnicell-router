@@ -1,5 +1,5 @@
 /**
- * Capture event-stream shape for the Fastify leg (contract step 3c, R-1
+ * Capture event-stream shape for the Fastify transport (contract step 3c, R-1
  * machine spec — written and green BEFORE the transport flip, kept green
  * after it with zero edits).
  *
@@ -83,7 +83,7 @@ async function settle(marker: string): Promise<ClientEvent[]> {
   return eventsFor(marker);
 }
 
-describe('capture-http (Fastify leg event shape, inject)', () => {
+describe('capture-http (Fastify transport event shape, inject)', () => {
   before(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-capture-http-'));
     const config = loadConfig();

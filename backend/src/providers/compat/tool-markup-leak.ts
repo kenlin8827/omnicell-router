@@ -57,7 +57,7 @@ export function detectToolMarkupLeak(response: CanonicalResponse): ToolMarkupLea
 }
 
 /**
- * Incremental scanner for the streaming leg, where no full response exists at
+ * Incremental scanner for the streaming path, where no full response exists at
  * the time the bytes leave. Feed every text delta; ask afterwards. The tail
  * window is what lets a tag split across two deltas still match.
  */

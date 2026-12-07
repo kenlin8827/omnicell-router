@@ -70,7 +70,7 @@ Assistant text that is an exact echo of a user message or tool_result text is
 never recovered — a model that mirrors attacker-supplied DSML must not upgrade
 that prose into an executable `tool_call`.
 
-**3. Buffered and streaming legs share the same IR semantics.** The buffered path
+**3. Buffered and streaming paths share the same IR semantics.** The buffered path
 uses `recoverToolMarkupInResponse`; the native SSE path uses
 `createToolMarkupStreamRecovery`. Ordinary text deltas continue incrementally.
 Only text that can still become a tool tag, fenced block or inline-code span is
@@ -92,7 +92,7 @@ outside the charset (`resp.a` versus `resp_a`).
 A native same-name empty/`{}` placeholder receives the recovered arguments and
 keeps its native id instead of producing a duplicate. A candidate whose output IS the primary
 output is converted once, whatever index it carries (gating on index 0 as well minted a second
-id for the same recovered call, so the chat leg and the recorded/session plane disagreed).
+id for the same recovered call, so the chat exchange and the recorded/session plane disagreed).
 Non-length terminal reasons, including
 `content_filter`, are preserved.
 
@@ -111,7 +111,7 @@ After scoped recovery, `backend/src/providers/compat/tool-markup-leak.ts` remain
 detector for markup still present in text. On unscoped responses it observes the
 original leak. Residual markup stamps `X-OCR-Tool-Markup-Leak: <n>` where a
 buffered header is available and records one serving failure-ledger row on both
-legs (`errorClass: 'UNKNOWN'`; the message names provider and count). Streaming
+paths (`errorClass: 'UNKNOWN'`; the message names provider and count). Streaming
 uses the incremental scanner or the recovered response, never a late response
 header. No new breaker/error category is introduced for one diagnostic.
 

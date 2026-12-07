@@ -17,7 +17,7 @@
  *
  * Today the runner drives llama.cpp's `llama-server` and Strata's engine — and
  * any future engine — through ONE abstraction: each engine ships an
- * `EngineRuntime` (file gate, placement authority, argv legs, profile) and this
+ * `EngineRuntime` (file gate, placement authority, spawn plan, profile) and this
  * module asks it instead of branching on an engine name (ADR-0045). Layered
  * execution for gateway-placed engines IS llama.cpp's `-ngl N` (N layers in
  * VRAM, the rest on CPU/RAM, mmap streaming the remainder from disk); the
@@ -63,7 +63,7 @@ import {
   type EngineDef,
   type InstalledEngine,
 } from './engines.js';
-import type { EngineLaunchTarget, EngineLeg } from './engine-runtime.js';
+import type { EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
 import { profileFor, profilesOf, readInstalledModels, setLaunchDefaults, type InstalledModel } from './model-store.js';
@@ -154,16 +154,16 @@ export interface LocalRun {
    *  field existed, and for raw engine messages we never minted a code for. */
   lastErrorCode?: string;
   restarts: number;
-  /** Auxiliary processes of this run (a vision leg, a helper server…), each
+  /** Auxiliary processes of this run (a vision sidecar, a helper server…), each
    *  with its own port. Their failure is reported, never fatal (ADR-0045). */
   aux?: LocalRunAux[];
   /** OpenAI-compatible base URL path (`/v1`). */
   apiPath: string;
 }
 
-/** One sidecar process of a run (ADR-0045 — was Strata's vision leg only). */
+/** One sidecar process of a run (ADR-0045 — was Strata's vision sidecar only). */
 export interface LocalRunAux {
-  /** Short name from the leg (`vision`). */
+  /** Short name from the sidecar (`vision`). */
   name: string;
   pid: number | null;
   port?: number;
@@ -616,7 +616,7 @@ async function pidLooksLikeOurEngineAsync(pid: number): Promise<boolean | null> 
  * proves otherwise; `'unverifiable'` when the OS could not answer.
  *
  * ONE gate for every kill: stop, the load-timeout hang guard and adopted aux
- * legs all route through here, so no path can `taskkill /T` a recycled pid by
+ * sidecars all route through here, so no path can `taskkill /T` a recycled pid by
  * accident (AGENTS.md: a recorded pid is not an identity).
  */
 function pidVerdict(run: { id: string }, pid: number): 'ours' | 'stranger' | 'unverifiable' {
@@ -652,7 +652,7 @@ async function healthProbe(port: number): Promise<boolean> {
 /** First free port from the base, skipping ports live runs already hold.
  *  "Free" = we can bind it on the listen host right now. `reserved` covers a
  *  port this process is about to hand out but has not spawned onto yet — the
- *  vision leg allocates right after the engine, and two unbound allocations in
+ *  vision sidecar allocates right after the engine, and two unbound allocations in
  *  the same tick would otherwise collide. */
 async function allocatePort(reserved?: ReadonlySet<number>): Promise<number> {
   const held = new Set([...live.values()].filter((r) => r.status === 'starting' || r.status === 'ready').map((r) => r.port));
@@ -703,7 +703,7 @@ let runSeq = 0;
  *
  * Every engine-shaped question is answered by the engine's runtime
  * (ADR-0045): `serves()` gates the launch, `placement` says who resolves
- * ctx/ngl, `legs()` produces the argv. This function names no engine.
+ * ctx/ngl, `spawnPlan()` produces the argv. This function names no engine.
  */
 export async function startLocalRun(opts: {
   modelId: string;
@@ -869,21 +869,21 @@ export async function startLocalRun(opts: {
 }
 
 /**
- * The argv legs one launch spawns, as the engine's runtime builds them: the
- * engine first, its auxiliary legs after. Returns the refusal text when the
- * engine needs data it does not have rather than spawning something
- * half-formed (ADR-0045).
+ * The spawn plan one launch runs, as the engine's runtime builds it: the
+ * engine's process first, its auxiliary sidecars after. Returns the refusal
+ * text when the engine needs data it does not have rather than spawning
+ * something half-formed (ADR-0045).
  */
-export async function launchLegs(
+export async function buildSpawnPlan(
   run: LocalRun,
   modelPath: string,
   model: InstalledModel | null,
   profileOverride?: Record<string, unknown>,
-): Promise<EngineLeg[] | { error: string }> {
+): Promise<EngineSpawnSpec[] | { error: string }> {
   const engine = engineById(run.engine);
   if (!engine?.runtime) return { error: `unknown engine '${run.engine}'` };
   const vramMb = await machineVramMb();
-  return engine.runtime.legs(
+  return engine.runtime.spawnPlan(
     {
       runId: run.id,
       modelPath,
@@ -902,7 +902,7 @@ export async function launchLegs(
       target: run.target,
       binary: run.binary,
     },
-    // Auxiliary legs get their own port by the same allocator; reserving the
+    // Auxiliary sidecars get their own port by the same allocator; reserving the
     // engine's keeps two allocations in one tick from colliding.
     { allocatePort: () => allocatePort(new Set([run.port])) }
   );
@@ -938,9 +938,9 @@ function attachPipes(run: LocalRun, child: LocalRunChildLike, label?: string): v
 async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
   const spawnImpl = dep('spawnImpl') ?? ((cmd: string, args: string[], o: Record<string, unknown>) => spawn(cmd, args, o as never));
   const model = readInstalledModels()[run.modelId] ?? null;
-  const legs = await launchLegs(run, modelPath, model, profileOverride);
-  if (!Array.isArray(legs)) return { ok: false, error: legs.error };
-  const main = legs[0];
+  const plan = await buildSpawnPlan(run, modelPath, model, profileOverride);
+  if (!Array.isArray(plan)) return { ok: false, error: plan.error };
+  const main = plan[0];
 
   let child: LocalRunChildLike;
   try {
@@ -1021,7 +1021,7 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
           persist(record);
           releaseRun(record);
         };
-        // `legs()` is engine code and may throw. An unhandled rejection here is
+        // `spawnPlan()` is engine code and may throw. An unhandled rejection here is
         // fatal under Node's default policy, so the respawn always settles the
         // row instead of leaving it `starting` until the hang guard fires.
         void spawnFor(record, modelPathOf(record) ?? modelPath)
@@ -1041,45 +1041,45 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
   });
   if (child.pid) children.set(record.id, child);
 
-  // Auxiliary legs: spawned AFTER the engine, and their failure is reported
+  // Auxiliary sidecars: spawned AFTER the engine, and their failure is reported
   // rather than fatal (ADR-0044 §4) — the engine is what answers chat.
-  for (const leg of legs.slice(1)) {
-    spawnAuxLeg(run, leg, spawnImpl);
+  for (const spec of plan.slice(1)) {
+    spawnAuxSidecar(run, spec, spawnImpl);
   }
   return { ok: true };
 }
 
-function spawnAuxLeg(run: LocalRun, leg: EngineLeg, spawnImpl: LocalRunSpawnLike): void {
-  const label = leg.name ?? (leg.key.includes('#') ? leg.key.slice(leg.key.indexOf('#') + 1) : 'aux');
+function spawnAuxSidecar(run: LocalRun, spec: EngineSpawnSpec, spawnImpl: LocalRunSpawnLike): void {
+  const label = spec.name ?? (spec.key.includes('#') ? spec.key.slice(spec.key.indexOf('#') + 1) : 'aux');
   let child: LocalRunChildLike;
   try {
-    child = spawnImpl(leg.cmd, leg.args, {
-      cwd: leg.cwd,
+    child = spawnImpl(spec.cmd, spec.args, {
+      cwd: spec.cwd,
       detached: false,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false,
     });
   } catch (err) {
-    appendRunLog(run.id, 'gateway', `${label} leg failed to start: ${err instanceof Error ? err.message : 'spawn failed'}`);
+    appendRunLog(run.id, 'gateway', `${label} sidecar failed to start: ${err instanceof Error ? err.message : 'spawn failed'}`);
     return;
   }
-  const entry: LocalRunAux = { name: label, pid: child.pid ?? null, ...(leg.port !== undefined ? { port: leg.port } : {}) };
+  const entry: LocalRunAux = { name: label, pid: child.pid ?? null, ...(spec.port !== undefined ? { port: spec.port } : {}) };
   run.aux = [...(run.aux ?? []).filter((aux) => aux.name !== label), entry];
   persist(run);
-  appendRunLog(run.id, 'gateway', `${label} leg started (pid ${child.pid ?? '?'}, port ${leg.port ?? run.port})`);
+  appendRunLog(run.id, 'gateway', `${label} sidecar started (pid ${child.pid ?? '?'}, port ${spec.port ?? run.port})`);
   attachPipes(run, child, label);
   // Keyed by `${runId}#${label}`, the SAME key `stopLocalRun` looks up: the
   // handle is what proves a recorded aux pid is still ours, so both sides must
   // agree on where it lives.
   const childKey = `${run.id}#${label}`;
   child.on?.('error', (err: Error) => {
-    appendRunLog(run.id, 'gateway', `${label} leg error: ${err.message}`);
+    appendRunLog(run.id, 'gateway', `${label} sidecar error: ${err.message}`);
     children.delete(childKey);
   });
   child.on?.('exit', (code: number | null) => {
     children.delete(childKey);
-    appendRunLog(run.id, 'gateway', `${label} leg exited (code ${code ?? 'null'}) — the engine keeps serving`);
+    appendRunLog(run.id, 'gateway', `${label} sidecar exited (code ${code ?? 'null'}) — the engine keeps serving`);
     run.aux = (run.aux ?? []).map((aux) => (aux.name === label ? { ...aux, pid: null } : aux));
     persist(run);
   });
@@ -1104,12 +1104,12 @@ export function stopLocalRun(id: string): { ok: boolean; error?: string } {
   run.status = 'stopping';
   persist(run);
   appendRunLog(run.id, 'gateway', 'stop requested');
-  // Auxiliary legs are SEPARATE processes (each with its own pid), so killing
+  // Auxiliary sidecars are SEPARATE processes (each with its own pid), so killing
   // the engine's tree would leave them holding VRAM. Stop them first — if one
   // hangs, the engine stop still proceeds.
   for (const aux of run.aux ?? []) {
     if (aux.pid == null) continue;
-    // An adopted leg's pid may have been recycled by an unrelated process since
+    // An adopted run's pid may have been recycled by an unrelated process since
     // the previous boot: kill only what a live child handle or the command line
     // still proves is ours.
     if (pidAlive(aux.pid) && pidVerdict(run, aux.pid) === 'ours') killTree(aux.pid);
@@ -1392,7 +1392,7 @@ export async function restoreLocalRuns(): Promise<void> {
         record.lastError = undefined;
       }
       lastReadoptProbe.delete(record.id);
-      // Auxiliary legs have no children entry after a restart — trust the pid
+      // Auxiliary sidecars have no children entry after a restart — trust the pid
       // probe, never a recorded one: a dead pid is cleared so stop does not
       // chase a recycled pid.
       const aux = record.aux ?? [];

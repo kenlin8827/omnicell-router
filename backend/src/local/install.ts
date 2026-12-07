@@ -379,7 +379,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
             extractedOnce = true;
           }
           await extractAsset(asset, partPath, installDir, (read, total) => {
-            // Same event shape as the download leg: stage stays 'extract'
+            // Same event shape as the download stream: stage stays 'extract'
             // (stamped above), downloaded/total become archive-read bytes.
             emit({ type: 'progress', asset, downloaded: read, total });
           });
@@ -396,7 +396,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
       const companions = matched.companions ?? [];
       for (let i = 0; i < companions.length; i += 1) {
         const companion = companions[i];
-        // Companion legs extend the SAME position counter, so a strata install
+        // Companion assets extend the SAME position counter, so a strata install
         // reads "1/2, 2/2" instead of the front-end restarting the bar at 1/1.
         const position = {
           assetIndex: matched.assets.length + i + 1,

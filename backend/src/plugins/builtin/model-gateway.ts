@@ -41,7 +41,7 @@ export function createBuiltinModelGateway(orchestrator: PipelineOrchestrator): C
     match(info: { method?: string; url?: string; headers: http.IncomingHttpHeaders }): boolean {
       if ((info.method || '').toUpperCase() !== 'POST') return false;
       // h1 carries the target on `url`; the h2 compat layer exposes it as
-      // `:path`. Accept either so the row behaves identically on both legs.
+      // `:path`. Accept either so the row behaves identically on both transports.
       const target = info.url || String(info.headers[':path'] || '');
       return detectSurface(target) !== null;
     },
@@ -66,17 +66,17 @@ export function createBuiltinModelGateway(orchestrator: PipelineOrchestrator): C
         // Media type and request coding are checked BEFORE the body is read:
         // a form-urlencoded or XML upload must be refused rather than buffered and
         // then rejected as "invalid JSON", and a body claiming a coding the gateway
-        // cannot decode must not pay for its own upload. The native leg refuses the
+        // cannot decode must not pay for its own upload. The native transport refuses the
         // same types (Fastify's own media-type gate) and the same codings, so the two
-        // legs cannot disagree about serviceability.
+        // transports cannot disagree about serviceability.
         const preRefusal = preflightBodyAdmission(req.headers);
         if (preRefusal) throw preRefusal;
         const raw = await readRequestBody(req);
         receivedBytes = raw.length;
-        // Same admission policy as the native leg: decode Content-Encoding with
+        // Same admission policy as the native transport: decode Content-Encoding with
         // the cap re-checked on the INFLATED size (readRequestBody bounded the
         // wire size), then parse. Both throw BodyAdmissionError carrying status,
-        // code and the client-facing message, so the two legs cannot drift.
+        // code and the client-facing message, so the two transports cannot drift.
         body = parseJsonBody(decompressBody(raw, req.headers));
       } catch (err) {
         if (!isBodyAdmissionError(err)) {
@@ -87,7 +87,7 @@ export function createBuiltinModelGateway(orchestrator: PipelineOrchestrator): C
         }
         logBodyRejection(
           {
-            leg: 'mitm',
+            transport: 'mitm',
             path: req.url || '',
             err,
             capBytes: bodyLimitFor('gateway'),
@@ -101,7 +101,7 @@ export function createBuiltinModelGateway(orchestrator: PipelineOrchestrator): C
       }
       if (!body || typeof body !== 'object') {
         // Valid JSON, wrong shape (array/string/number/null). Same 400 and the
-        // same code and words as the native leg's shape check — the client's fix
+        // same code and words as the native transport's shape check — the client's fix
         // is identical to a parse failure's.
         sendPreDispatchError(res, surface, 400, invalidJsonBody().message, 'invalid_json_body');
         return;

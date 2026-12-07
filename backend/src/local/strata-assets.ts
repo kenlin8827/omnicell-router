@@ -6,7 +6,7 @@
  * `(kind, shape, platform, variant) → version, tag, asset, size, sha256`.
  * Resolution is a memory read, so an install never waits on a vendor feed: the
  * feed was one more release asset behind a `releases/latest/download/` redirect
- * (a second TLS leg to `release-assets.githubusercontent.com`) that failed on
+ * (a second TLS connection to `release-assets.githubusercontent.com`) that failed on
  * flaky links and left shape families uninstallable with no fallback.
  *
  * Why a table instead of the vendor's API at runtime: the vendor does not ship

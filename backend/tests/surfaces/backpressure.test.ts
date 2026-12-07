@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'bun:test';
 import { serve } from 'bun';
 import type http from 'node:http';
-import { createClientLegWatchdog, writeWithBackpressure } from '../../src/surfaces/transport-backpressure.js';
+import { createClientStreamWatchdog, writeWithBackpressure } from '../../src/surfaces/transport-backpressure.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
 import { chatSurface } from '../../src/surfaces/chat.js';
 import type { TransportContext } from '../../src/surfaces/types.js';
@@ -44,7 +44,7 @@ describe('stream backpressure and resource release', () => {
     await second;
   });
 
-  // The client leg has its own deadline: a peer that neither drains nor closes
+  // The client side has its own deadline: a peer that neither drains nor closes
   // (Bun keeps a dead socket writable and silent) used to park the relay — and
   // with it the terminal capture event — forever.
   it('abandons and destroys a write the peer never drains', async () => {
@@ -73,16 +73,16 @@ describe('stream backpressure and resource release', () => {
     expect(errors).toHaveLength(0);
   });
 
-  it('watchdog fires once on a silent leg, waits for nothing else', async () => {
+  it('watchdog fires once on a silent stream, waits for nothing else', async () => {
     const stalls: number[] = [];
-    createClientLegWatchdog({ idleTimeoutMs: 20, onStall: (ms) => stalls.push(ms) });
+    createClientStreamWatchdog({ idleTimeoutMs: 20, onStall: (ms) => stalls.push(ms) });
     await new Promise((r) => setTimeout(r, 70));
     expect(stalls).toEqual([20]);
   });
 
   it('watchdog stays quiet while frames move and disarms on stop', async () => {
     const stalls: number[] = [];
-    const watchdog = createClientLegWatchdog({ idleTimeoutMs: 20, onStall: () => stalls.push(1) });
+    const watchdog = createClientStreamWatchdog({ idleTimeoutMs: 20, onStall: () => stalls.push(1) });
     for (let i = 0; i < 6; i++) {
       await new Promise((r) => setTimeout(r, 10));
       watchdog.progress();

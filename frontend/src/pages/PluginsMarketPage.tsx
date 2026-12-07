@@ -353,7 +353,7 @@ export function PluginsMarketPage(): React.ReactElement {
   const [query, setQuery] = useState('');
   const [onlyInstalled, setOnlyInstalled] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  /** The market's leg. Held here as well as on the backend so the switch paints
+  /** The market's egress. Held here as well as on the backend so the switch paints
    *  immediately; the PUT is the truth and the response is painted back. */
   const [egress, setEgress] = useState<PluginMarketEgress>('direct');
   const [egressBusy, setEgressBusy] = useState(false);
@@ -506,7 +506,7 @@ export function PluginsMarketPage(): React.ReactElement {
     try {
       await opencodeApi.putPluginMarketSettings({ egress: next });
       toast.success(t('pluginMarket.egressSaved'));
-      // The rows that are shown were read over the OLD leg, so a change means
+      // The rows that are shown were read over the OLD egress, so a change means
       // "read again over the new one". Forced (`refresh: true`) because the
       // backend's 30-minute row cache would otherwise answer the same bytes and
       // the switch would appear to do nothing.

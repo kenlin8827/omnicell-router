@@ -84,7 +84,7 @@ user 消息里：git 署名提醒 `<system-reminder>`、`/clear` 命令记录
 两个平面用同一套方式解析 profile：
 
 - **实时**：`fastifyRequest.headers ?? clientRequest.headers ?? headers` —— 与 trace
-  身份既有的优先级一致，因此 native 腿、MITM 腿与进程内调用者都能正确解析。
+  身份既有的优先级一致，因此 native 传输、MITM 传输与进程内调用者都能正确解析。
 - **归档**：UA 与声明值从归档自己的 `requestHeaders` 读回，回放存量会话时解析结果与当初
   实时轮次完全一致。读平面绝不回查实时请求。
 

@@ -333,7 +333,7 @@ export interface ExecutionResult {
    */
   clientStream?: boolean;
   /**
-   * Outbound stream tag: the provider leg of the SERVED attempt.
+   * Outbound stream tag: the provider call of the SERVED attempt.
    * `'sse'` = the upstream SSE reader ran; `'buffered'` = one buffered
    * provider call. `'sse'` with `clientStream: false` is the accumulate mode
    * (`streaming.upstream.mode: stream` on a JSON client) — a stream the

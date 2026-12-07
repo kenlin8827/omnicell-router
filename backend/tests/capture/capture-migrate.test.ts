@@ -325,7 +325,7 @@ test('V1ToV2Migrate gives a prompt-less request NO_TURN and flags compaction', a
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('V1ToV2Migrate reconstructs attempt ordinals per (request, leg)', async () => {
+test('V1ToV2Migrate reconstructs attempt ordinals per (request, direction)', async () => {
   const root = tmpRoot();
   const user = { role: 'user', content: 'hi' };
   const file = copyInto(root, '2026-11-13', 's1.jsonl', [

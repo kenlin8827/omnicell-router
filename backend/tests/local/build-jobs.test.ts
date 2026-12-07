@@ -125,7 +125,7 @@ describe('build jobs', () => {
     const modelId = seedModel(ws);
     seedStrataInstall();
     // The fake packer publishes a FINISHED pack (marker included), exactly
-    // where the leg says it would.
+    // where the step says it would.
     resetSpawn(0, (args) => {
       const out = args[args.indexOf('--out') + 1];
       fs.mkdirSync(out, { recursive: true });
@@ -138,7 +138,7 @@ describe('build jobs', () => {
     if (!started.ok) return;
     await waitFor(() => getBuildJob(started.job.id)?.status === 'done');
 
-    // The argv is the packer's, resolved from the workspace — one leg, no port.
+    // The argv is the packer's, resolved from the workspace — one step, no port.
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0].cmd).toBe(ws.python);
     expect(spawnCalls[0].args).toEqual([
@@ -169,7 +169,7 @@ describe('build jobs', () => {
   });
 
   test('two SIMULTANEOUS starts cannot both spawn a packer', async () => {
-    // The guard used to be read, then the engine was ASKED for its legs (async),
+    // The guard used to be read, then the engine was ASKED for its spawn plan (async),
     // then the job was registered — so two requests that arrived together both
     // passed the check and both launched a packer into one pack directory.
     const ws = workspace('race-IQ2_XS');
@@ -196,14 +196,14 @@ describe('build jobs', () => {
     const refused = await startBuildJob({ modelId, engine: 'strata' });
     expect(refused.ok).toBe(false);
     // Nothing to poll: the placeholder job was removed, so no GET can find a
-    // 'building' row with no legs — and the model is not locked out of a later
+    // 'building' row with no steps — and the model is not locked out of a later
     // build once the tool is back.
     const { listBuildJobs } = await import('../../src/local/build-jobs.js');
     expect(listBuildJobs().some((job) => job.modelId === modelId)).toBe(false);
     expect(spawnCalls).toHaveLength(0);
   });
 
-  test('a failed leg marks the job failed with the exit code', async () => {
+  test('a failed step marks the job failed with the exit code', async () => {
     const ws = workspace('fail-IQ2_XS');
     const modelId = seedModel(ws);
     seedStrataInstall();
@@ -300,7 +300,7 @@ describe('build jobs', () => {
     await waitFor(() => getBuildJob(first.job.id)?.status === 'done');
     expect(scripts).toEqual(['iq_pack.py', 'mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']);
 
-    // Second pass: the pack is on disk and so is the draft layer, so every leg
+    // Second pass: the pack is on disk and so is the draft layer, so every step
     // must be satisfied — the build says so instead of repacking 60 GB, and the
     // code lets the caller tell that apart from a real failure.
     scripts.length = 0;
@@ -332,7 +332,7 @@ describe('prepare after download', () => {
     const prepare = await prepareAfterDownload({ id: modelId, filePath: ws.modelPath }, 'strata');
     expect(prepare?.status).toBe('started');
     if (prepare?.status !== 'started') return;
-    // The job the console polls, and its leg is the packer.
+    // The job the console polls, and its step is the packer.
     expect(getBuildJob(prepare.jobId)?.status).toBe('building');
     expect(spawnCalls).toHaveLength(1);
     expect(path.basename(spawnCalls[0].args[0])).toBe('iq_pack.py');
@@ -466,7 +466,7 @@ describe('prepare after download', () => {
     expect(path.basename(spawnCalls[0].args[0])).toBe('mtp_fetch.py');
   });
 
-  test('a proxy market hands its leg to the child that dials the hub', async () => {
+  test('a proxy market hands its egress to the child that dials the hub', async () => {
     const ws = workspace('draft-proxy');
     const modelId = seedModel(ws);
     seedStrataInstall();

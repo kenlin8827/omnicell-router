@@ -37,9 +37,9 @@ import type { EgressVerdict, PluginEgressMode } from '../utils/proxy.js';
 /** The three extension axes a plugin can occupy (ADR-0017 / ADR-0027). */
 export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter';
 
-/** The outbound leg a package declares for the traffic it owns (ADR-0018
+/** The outbound egress a package declares for the traffic it owns (ADR-0018
  *  precedence step 3). `inherit` — the spelling of "absent" — means the
- *  catch-all row / the provider-model split still decides, so declaring a leg
+ *  catch-all row / the provider-model split still decides, so declaring an egress
  *  changes no routing.
  *
  *  Same three-state choice the operator's settings switch and a model-service
@@ -48,7 +48,7 @@ export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter';
  *  moment either side grew a member (the rule `GatewayRelayTap` follows). The
  *  word "claim" is deliberately absent from this name: only a client-gateway
  *  claims hosts (ADR-0017), while every package that owns traffic declares a
- *  leg. */
+ *  egress. */
 export type PluginDeclaredEgress = PluginEgressMode;
 
 /**
@@ -100,7 +100,7 @@ export interface PluginManifest {
    *  metadata only — the runtime truth is the module's `hosts`). Single-part
    *  form of `parts[].hosts`. */
   hosts?: string[];
-  /** Outbound leg for the claimed hosts. Single-part form of `parts[].egress`. */
+  /** Outbound egress for the claimed hosts. Single-part form of `parts[].egress`. */
   egress?: PluginDeclaredEgress;
   /** Plain string, or a locale map ({"zh-CN": …, "en-US": …}) — the console
    *  picks by current UI locale and falls back to en-US / the raw value. */
@@ -540,8 +540,6 @@ export interface TrafficExchange {
   resContentType?: string;
   status?: number;
   durationMs?: number;
-  /** Which upstream leg relayed the exchange (h2 / h1 / h1-fallback). */
-  leg?: string;
   reqBody?: string;
   resBody?: string;
   reqTruncated?: boolean;
@@ -605,7 +603,7 @@ export interface ModelServicePluginHost {
   constants: {
     /** Per-STEP upstream wall-clock cap for plugin wires (config default). The
      *  plugin enforces it with no progress renewal, so it tracks the streamed
-     *  leg cap (60 min), never the smaller buffered one. */
+     *  path cap (60 min), never the smaller buffered one. */
     providerTimeoutMs: number;
   };
   /** Operator configuration, merged (defaults ← stored artifact, validated).
@@ -651,7 +649,7 @@ export interface ModelServicePluginHost {
    * with `reason: 'no-target'` (an allowlist needs a caller to test), which is
    * why every real call passes one.
    *
-   * `egress` is this package's own answer about the leg, applied BEFORE the
+   * `egress` is this package's own answer about the egress, applied BEFORE the
    * split is read (ADR-0022 amendment). Omit it (`inherit`) and the split
    * decides alone — that is the default, and what every call written before
    * this argument existed gets. `'proxy'` names the operator's outbound proxy
@@ -666,7 +664,7 @@ export interface ModelServicePluginHost {
     egress?: PluginEgressMode
   ) => Promise<Response>;
   /**
-   * The operator's outbound leg for ONE target, as FACTS: whether the split
+   * The operator's outbound egress for ONE target, as FACTS: whether the split
    * selects the proxy, why it did or did not, and where that proxy is. The
    * plugin decides how to dial — a vendor daemon the core cannot reach can be
    * pointed at `url` by the plugin that owns it, while an in-process wire keeps
@@ -674,7 +672,7 @@ export interface ModelServicePluginHost {
    *
    * The `For` suffix is the host SDK's convention for "compute X for y": this
    * method takes a discriminant (`target` + `match` + `egress`) that decides
-   * which leg comes back, while the no-argument getters beside it
+   * which egress comes back, while the no-argument getters beside it
    * (`ocrHome`, `pluginDir`, `config`, `ingressProxy`) name the value itself.
    * It also keeps the METHOD distinct from the `egressProxy: string` field a
    * `probe()` reports.
@@ -688,14 +686,14 @@ export interface ModelServicePluginHost {
    * describes ONE transit connection and is unrelated to either method.
    *
    * Never returns "unknown": `mode` is always decided, and `reason` names the
-   * single cause, so a `probe()` reports a true leg instead of inferring one
-   * from an absent field. `reason: 'plugin'` marks a leg the plugin-level
+   * single cause, so a `probe()` reports a true egress instead of inferring one
+   * from an absent field. `reason: 'plugin'` marks an egress the plugin-level
    * answer decided, which lets the console tell "the split named me" from "the
    * switch did".
    *
    * `egress` is the same optional answer `fetch` takes, with the same
    * precedence, and it defaults to FOLLOW — this method is the NO-DIAL twin, and
-   * a daemon-backed plugin has no other way to ask (ADR-0022: "the leg as FACTS
+   * a daemon-backed plugin has no other way to ask (ADR-0022: "the egress as FACTS
    * so the plugin can point it at the operator's proxy itself").
    *
    * `url` is the DIALABLE endpoint, userinfo included. It is never persisted,
@@ -731,8 +729,8 @@ export interface ModelServicePluginHost {
  *
  * A gateway claims whole SNI hosts on the inbound ingress proxy and handles
  * the DECRYPTED traffic of those hosts itself — native Connect/protobuf
- * wires (Cursor) etc. It sees node-http req/res on the h1 leg and the
- * http2 compatibility API (same shape) on the h2 leg; `handle` owns the
+ * wires (Cursor) etc. It sees node-http req/res on the h1 transport and the
+ * http2 compatibility API (same shape) on the h2 transport; `handle` owns the
  * full request lifecycle (body read, terminal write, error frames). A
  * gateway that cannot answer a path must relay it upstream itself — the
  * core falls back to h1 forwarding, which h2-only vendors reject.
@@ -774,7 +772,7 @@ export interface ClientGatewayPlugin {
    *  values arrive pre-validated (same object `host.config()` returns). */
   onConfigChange?(config: Record<string, unknown>): void | Promise<void>;
   /**
-   * The outbound leg this gateway claims for one of its hosts (ADR-0018 Revision 5).
+   * The outbound egress this gateway claims for one of its hosts (ADR-0018 Revision 5).
    * Evaluated PER REQUEST, so a gateway may change its mind as its own state
    * changes, and it may answer host by host — this is the half where vendor
    * knowledge lives, and it is the plugin's code speaking, never a rule row the
@@ -782,7 +780,7 @@ export interface ClientGatewayPlugin {
    * decision falls to what the operator set for this plugin, then to the
    * manifest declaration.
    *
-   * It is OVERRULED, not consulted, when the operator explicitly picked a leg
+   * It is OVERRULED, not consulted, when the operator explicitly picked an egress
    * for this plugin in the settings drawer: the plugin-level switch is the
    * operator's word on every host this package claims.
    *
@@ -965,23 +963,23 @@ export interface ClientGatewayHost {
    * (ADR-0019), re-originating h2 faithfully with an h1 fallback. The gateway
    * owns capture via `tap`; it must never dial an origin itself.
    *
-   * `h2: true` = the inbound leg is h2 (the request carries `:authority`), so
+   * `h2: true` = the inbound transport is h2 (the request carries `:authority`), so
    * the h2 relay is tried first. Returns the wire that actually served it.
    *
    * `secure` = the ORIGIN scheme the caller is claiming: default `true` (TLS),
    * `false` for a plaintext origin. It changes the dial scheme and nothing
    * else — the ADR-0018 admission gate and the rule-table egress apply exactly
-   * as on the TLS leg (a plaintext origin simply has no certificate to trust).
-   * The h2 leg is TLS-only, so a plaintext origin is served by the h1 leg.
+   * as on the TLS transport (a plaintext origin simply has no certificate to trust).
+   * The h2 transport is TLS-only, so a plaintext origin is served by the h1 transport.
    *
    * `preface` = request-body bytes the plugin already consumed while deciding
    * whether to relay (model routing). They are written upstream before the
-   * live stream, on both the h2 and h1 legs, so a peeked request loses nothing.
+   * live stream, on both the h2 and h1 transports, so a peeked request loses nothing.
    * `ended: true` means the captured bytes are the complete body.
    *
    * `rejected: true` = the rule table's admission gate answered 403 before any
    * dial: nothing was sent upstream, the tap carries the row and `res` already
-   * holds the refusal. `wire` is the leg the request arrived on.
+   * holds the refusal. `wire` is the transport the request arrived on.
    */
   relayUpstream(
     req: http.IncomingMessage,
@@ -1089,13 +1087,13 @@ export interface ClientAdapterHost {
    * client bundle) makes a REAL outbound request, and the global `fetch` it
    * would otherwise reach for ignores every part of the operator's egress
    * policy: `proxy.enabled`, the provider/model split, and this package's own
-   * leg switch. On a filtered network that is the difference between "setup
+   * egress switch. On a filtered network that is the difference between "setup
    * works" and an unexplainable timeout, and the console has no way to see the
    * hop the core never made.
    *
    * `match` carries the logical caller for the include/exclude lists (absent =
    * no provider-scoped rule matches, so only the switch can select the proxy);
-   * `egress` is this package's own answer about the leg, applied before the
+   * `egress` is this package's own answer about the egress, applied before the
    * split is read. Omitting both reproduces the historical behavior.
    *
    * OPTIONAL, so a hook written before this seam keeps working on any host:

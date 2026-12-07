@@ -47,14 +47,14 @@ export function currentInterceptPosture(): InterceptPosture {
 }
 
 /**
- * The full decision for one host. Every leg and the console preview call this
+ * The full decision for one host. Every path and the console preview call this
  * (directly or through the thin helpers below), so they cannot disagree.
  *
  * Claims are read from the LIVE plugin registry on every call (the host swaps it
  * atomically on install/uninstall/disable, ADR-0017), and the posture comes from
  * the live config ref — so neither a plugin install nor a console save needs a
  * restart. The egress callback is live for the same reason: the tier that owns a
- * claimed host's leg may be the plugin's own code answering for THIS request.
+ * claimed host's egress may be the plugin's own code answering for THIS request.
  */
 export function ruleDecision(host: string): RuleDecision {
   return resolveHost(host, currentRules(), {
@@ -65,7 +65,7 @@ export function ruleDecision(host: string): RuleDecision {
 }
 
 /**
- * Admission gate: true when a rule rejects this host. Every proxy leg consults
+ * Admission gate: true when a rule rejects this host. Every proxy transport consults
  * this BEFORE opening a tunnel or minting a certificate.
  */
 export function isRuleRejected(host: string): boolean {
@@ -81,14 +81,14 @@ export function ruleTunnels(host: string): boolean {
  * Does a rule or a claim WANT this host on the outbound proxy?
  *
  * The INTENT half, and only that: it reads the rule table plus the live claim
- * ladder and says which leg they name. It deliberately does not look at
+ * ladder and says which egress they name. It deliberately does not look at
  * `proxy.enabled` — "the operator declared this host must be proxied" and "this
  * machine has a proxy to send it through" are two facts, and answering them in
  * one place used to let the second silently overwrite the first. That comparison
  * lives in {@link resolveDialEgress}, which is what a dial actually calls.
  *
  * The empty-table escape survives for the same reason it always had: no table
- * installed means the historical DIRECT, but a claim's leg is not a table row,
+ * installed means the historical DIRECT, but a claim's egress is not a table row,
  * so the escape must not swallow it — relaying direct while every preview of the
  * same host reads `proxy` is the preview/reality split this module exists to
  * prevent.
@@ -104,7 +104,7 @@ export function isProxyRouted(host: string): boolean {
  * What a DIAL must do for one host, decided in ONE place.
  *
  * This is the only code that compares "the route says proxy" against "there is
- * an outbound proxy to dial through". Before it existed, every leg asked the
+ * an outbound proxy to dial through". Before it existed, every path asked the
  * two questions separately and quietly answered DIRECT when the second came
  * back empty — a host the operator had declared must be proxied went out over
  * this machine's own address with no log, no ledger row and no console warning
@@ -115,7 +115,7 @@ export function isProxyRouted(host: string): boolean {
  * call site never reaches "direct" by a value being absent (the trap ADR-0009
  * bans for the plugin seam, applied here for the same reason). `blocked` is a
  * REFUSAL, not a fallback — the operator's intent and the machine's
- * configuration disagree, so the leg is answered with
+ * configuration disagree, so the egress is answered with
  * {@link EGRESS_UNAVAILABLE_MESSAGE} instead of a silent direct dial.
  */
 export type DialEgress =
@@ -135,7 +135,7 @@ export function isEgressProxyEnabled(): boolean {
 }
 
 /**
- * The refusal every leg answers for `{ via: 'blocked' }`. Spelled once: the
+ * The refusal every transport answers for `{ via: 'blocked' }`. Spelled once: the
  * client sees the same sentence on h1, h2, blind tunnels and the client-gateway
  * relay, and it names the FIX rather than the symptom.
  */
@@ -279,7 +279,7 @@ export function upstreamServernameOption(host: string): { servername?: string } 
 }
 
 /**
- * ONE honest sentence for a failed origin leg, shared by every forwarder (h1
+ * ONE honest sentence for a failed origin connection, shared by every forwarder (h1
  * direct, h1 through the outbound proxy, the h2 relay and the Upgrade relay).
  *
  * Every failure used to collapse into "upstream connection failed", throwing
@@ -329,7 +329,7 @@ export const UPSTREAM_TIMEOUT_CODE = 'OCR_UPSTREAM_TIMEOUT';
 const DNS_CODES: Record<string, true> = { ENOTFOUND: true, EAI_AGAIN: true, EAI_FAIL: true, EAI_NONAME: true };
 
 /**
- * Origin-leg failures that provably delivered nothing. An exchange is replayed
+ * Origin-connection failures that provably delivered nothing. An exchange is replayed
  * ONLY when nothing was written toward the origin (`sentBytes === 0`) and no
  * response byte reached the client, so the retry can never double-execute a
  * request the origin already saw. The outbound proxy in between (mihomo/Clash)
@@ -352,7 +352,7 @@ const RETRYABLE_ORIGIN_CODES: Record<string, true> = {
   UNKNOWN_CERTIFICATE_VERIFICATION_ERROR: true,
 };
 
-/** Human label for a failed origin leg: the socket code when it has one. */
+/** Human label for a failed origin connection: the socket code when it has one. */
 export function failureLabel(err: unknown): string {
   if (err && typeof err === 'object') {
     if ('code' in err && typeof err.code === 'string' && err.code) return err.code;
@@ -361,7 +361,7 @@ export function failureLabel(err: unknown): string {
   return String(err);
 }
 
-export function shouldRetryOriginLeg(
+export function shouldRetryOriginAttempt(
   err: unknown,
   state: { headersSent: boolean; sentBytes: number; attempts: number }
 ): boolean {
@@ -372,7 +372,7 @@ export function shouldRetryOriginLeg(
 }
 
 /**
- * Classify an origin-leg error.
+ * Classify an origin-connection error.
  *
  * `timedOut` is passed by the callers that arm their own hang guard (the guard
  * destroys the request with a synthetic `upstream timeout` error, so the code

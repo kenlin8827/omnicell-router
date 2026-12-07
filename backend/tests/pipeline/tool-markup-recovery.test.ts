@@ -147,7 +147,7 @@ describe('tool markup recovery — scope and buffered conversion', () => {
 
   test('keeps a synthetic call id inside the Responses correlation budget', () => {
     // A recovered call's id is a correlation id on the wire, so it must fit the bound the
-    // outbound leg enforces: the old sanitize + tail-slice reached 78 characters and was
+    // outbound path enforces: the old sanitize + tail-slice reached 78 characters and was
     // then rewritten by our own gate. An over-long response id is digested, not sliced.
     const longId = `resp_${'x'.repeat(90)}`;
     const calls = recoverToolMarkupInResponse(responseWith(REAL_LEAK, longId), request())
@@ -169,8 +169,8 @@ describe('tool markup recovery — scope and buffered conversion', () => {
   test('mints distinct ids when the upstream response id is empty', () => {
     // An EMPTY id is an ABSENT one: keeping it would concatenate to the same
     // `call__dsml_0_1` on every turn, and two turns of such a server would collide on one
-    // correlation id inside one replayed history. The stream leg already seeds a uuid, so
-    // the buffered leg must too.
+    // correlation id inside one replayed history. The stream path already seeds a uuid, so
+    // the buffered path must too.
     const first = recoverToolMarkupInResponse(responseWith(REAL_LEAK, ''), request())
       .output.filter((item) => item.type === 'tool_call');
     const second = recoverToolMarkupInResponse(responseWith(REAL_LEAK, ''), request())

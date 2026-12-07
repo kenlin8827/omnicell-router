@@ -8,14 +8,14 @@ import type { DecisionSurface } from './types.js';
  * Stateless decision wire: the named model is the model served (tier aliases
  * resolve to the leading model of the access-filtered pool; bare 'auto'/omit falls
  * back to `systemone.defaultModel`). `capture: true` is the
- * protocol-level policy: the CLIENT leg may enter the
+ * protocol-level policy: the client side may enter the
  * http-exchange capture only when `requestCapture.enabled` (the single
  * master — default OFF, while capture is the privacy opt-in — the
  * decision payload is the client's internal state snapshot) is true,
  * and the pipeline emits only past every gate. A captured surface request
- * is FULL-CHAIN: the client exchange plus its upstream leg (the native
+ * is FULL-CHAIN: the client exchange plus its upstream call (the native
  * passthrough or the synthesized conversion call, per the resolved wire)
- * via the ctx handed to the executor; a decision model leg inside a routed chat turn is captured
+ * via the ctx handed to the executor; a decision model call inside a routed chat turn is captured
  * under the same master (purpose 'l2-decision').
  */
 export const systemoneSurface: DecisionSurface = {
@@ -26,10 +26,10 @@ export const systemoneSurface: DecisionSurface = {
 
   /**
    * Intentionally WIDER than routePath — by design. The MITM
-   * ingress-proxy leg must also claim System One-shaped decision traffic:
+   * ingress-proxy transport must also claim System One-shaped decision traffic:
    * TypeSafe Jev (api.typesafe.ai/v1/systemone) and the Alibaba Bailian
    * compatible-mode decision endpoint both terminate in `/systemone`, and
-   * the gateway serves them over the intercepted leg. Detection is the
+   * the gateway serves them over the intercepted transport. Detection is the
    * table-driven suffix match in table.ts, so this string is the ONLY place
    * the widening lives.
    */

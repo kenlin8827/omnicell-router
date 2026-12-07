@@ -13,7 +13,7 @@ import type { ProxyConfig } from '../../src/config/types.js';
  * perfectly healthy-looking test that silently went direct. The `egress` limb is
  * what turns "it works" into "it works VIA the split I configured".
  *
- * Loopback targets stay direct by rule, so the proxy leg is asserted through the
+ * Loopback targets stay direct by rule, so the proxy egress is asserted through the
  * resolver's own contract: a reachable non-loopback BaseURL is impossible in a
  * unit test, and `resolveProxyUrl` already proves the routing decision elsewhere
  * (`tests/proxy/proxy.test.ts`). What is asserted here is the STAMP: the probe

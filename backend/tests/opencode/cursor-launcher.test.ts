@@ -24,7 +24,7 @@ const d = src ? describe : null;
 /**
  * Cursor's per-app hook has TWO proxy surfaces: Chromium's `--proxy-server`
  * flag and the lowercase http(s)_proxy env vars read by Electron's Node/gRPC
- * legs. The launcher must carry both, trust the OCR CA on the Node side
+ * transports. The launcher must carry both, trust the OCR CA on the Node side
  * (bundled Mozilla roots, not the OS store) and keep loopback out of the hop.
  * These are pure script assertions — no Cursor install, no live proxy — plus
  * one behavioural setup case for the POSIX exec bit.

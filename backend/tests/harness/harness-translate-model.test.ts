@@ -189,7 +189,7 @@ describe('probeTranslationChain', () => {
     }
   });
 
-  it('reports every failing leg with its error when the whole chain fails', async () => {
+  it('reports every failing call with its error when the whole chain fails', async () => {
     writeDefaultsConfig('my-cheap-model');
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response('tier pool is empty', { status: 503 })) as unknown as typeof fetch;
@@ -404,7 +404,7 @@ describe('translateMarkdown full coverage', () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_url, init) => {
       calls += 1;
-      // First chunk attempt: both model legs die on the socket. The retry then answers.
+      // First chunk attempt: both model calls die on the socket. The retry then answers.
       if (calls <= 2) throw new Error('socket connection was closed unexpectedly');
       const body = JSON.parse(String(init?.body)) as { model: string };
       return new Response(
@@ -430,7 +430,7 @@ describe('translateMarkdown full coverage', () => {
     globalThis.fetch = (async (_url, init) => {
       calls += 1;
       const body = JSON.parse(String(init?.body)) as { model: string };
-      // First attempt (both legs): the translation quietly drops the link. The retry keeps it.
+      // First attempt (both calls): the translation quietly drops the link. The retry keeps it.
       const content = calls <= 2 ? '# 链接\n\n开始前请阅读指南。' : '# 链接\n\n开始前请阅读[指南](https://example.com/guide)。';
       return new Response(
         JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], model: body.model }),

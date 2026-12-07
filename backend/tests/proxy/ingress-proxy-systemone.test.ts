@@ -1,21 +1,21 @@
 /**
- * Step-4 MITM-leg suite for the System One decision surface.
+ * Step-4 MITM transport suite for the System One decision surface.
  *
  * Pins:
- *  a) the MITM leg serves /v1/systemone end-to-end — fake chat upstream on
+ *  a) the MITM transport serves /v1/systemone end-to-end — fake chat upstream on
  *     a real 127.0.0.1 listener, converted typed answers, exactly
  *     the 3 X-OCR decision keys on the wire;
  *  b) the CAPTURE MASTER-OFF GUARD — with requestCapture.enabled FALSE, one
- *     systemone request on EACH leg produces ZERO http-exchange events on
- *     disk (the machine guard for the byte-identical off path; both legs
+ *     systemone request on EACH transport produces ZERO http-exchange events on
+ *     disk (the machine guard for the byte-identical off path; both transports
  *     still ANSWER 200 — only the recording is off);
  *  c) the capture opt-in — with requestCapture.enabled true (hot-applied
- *     here), each leg emits the FULL CHAIN: one paired client
+ *     here), each transport emits the FULL CHAIN: one paired client
  *     request/response event AND one paired upstream request/response event
  *     (the converted decision call — absolute-form line with host, span-
  *     paired, same trace/session, provider credential sanitized; no purpose
  *     tag), while a gate-denied 400 still emits ZERO (gates precede emission);
- *  d) per-surface error mapping on the MITM leg — the systemone envelope for
+ *  d) per-surface error mapping on the MITM transport — the systemone envelope for
  *     invalid bodies, and the 'exempt' gate never 403s (a model a deny-mode
  *     key cannot use serves fine through the proxy).
  *
@@ -135,7 +135,7 @@ function chatProviderConfig(port: number): { providers: any[]; models: any[] } {
   };
 }
 
-/** Live MITM-leg server: the REAL interceptor dispatching to the REAL orchestrator. */
+/** Live MITM transport server: the REAL interceptor dispatching to the REAL orchestrator. */
 async function mitmServer(orchestrator: PipelineOrchestrator): Promise<{ port: number; close: () => void }> {
   const intercept = createProxyInterceptor(orchestrator);
   const srv = http.createServer((req, res) => {
@@ -160,7 +160,7 @@ function xOcrHeaderNames(res: Response): string[] {
 
 const SYSTEMONE_XOCR_KEYS = ['x-ocr-latency-ms', 'x-ocr-model', 'x-ocr-systemone-upstream'];
 
-describe('systemone over the MITM leg', () => {
+describe('systemone over the MITM transport', () => {
   test('converted decision serves typed answers with exactly the 3 X-OCR keys', async () => {
     const received: any[] = [];
     const upstream = startChatUpstream(received);
@@ -248,9 +248,9 @@ describe('systemone over the MITM leg', () => {
     try {
       const { providers, models } = chatProviderConfig(upstream.port);
       const config = makeConfig(providers, models);
-      // A deny-mode key that cannot use native-test/jev: the Fastify leg MUST
+      // A deny-mode key that cannot use native-test/jev: the Fastify transport MUST
       // 403 (proving the model really is denied for a 'key' gate), while the
-      // MITM leg — 'exempt' by construction — MUST serve 200.
+      // MITM transport — 'exempt' by construction — MUST serve 200.
       config.apiKeys = [
         { name: 'no-jev', key: 'sk-no-jev', modelAccess: { mode: 'deny', models: ['native-test/jev'] } },
       ] as any;
@@ -318,11 +318,11 @@ describe('systemone capture master-OFF guard (requestCapture.enabled: false keep
   // requestCapture.systemone two-gate subtree is load-stripped), so the
   // zero-event exemption is held by the capture master alone. This block
   // pins the OFF path: with requestCapture.enabled false, BOTH systemone
-  // legs still ANSWER 200 — only the recording is off, byte-identical to a
+  // transports still ANSWER 200 — only the recording is off, byte-identical to a
   // build without capture — and zero http-exchange events land on disk.
-  // The opt-in path gets its own suite below (client-leg pair,
+  // The opt-in path gets its own suite below (client pair,
   // sanitization, gate ordering).
-  test('requestCapture.enabled FALSE: zero http-exchange events on disk, both systemone legs still answer 200', async () => {
+  test('requestCapture.enabled FALSE: zero http-exchange events on disk, both systemone transports still answer 200', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-fp-sys-cap-'));
     const received: any[] = [];
     const upstream = startChatUpstream(received);
@@ -347,7 +347,7 @@ describe('systemone capture master-OFF guard (requestCapture.enabled: false keep
       const { app, orchestrator } = bootServer(config);
       const mitm = await mitmServer(orchestrator);
       try {
-        // 1. Fastify leg: /v1/systemone answers 200 with the marker inside state.
+        // 1. Fastify transport: /v1/systemone answers 200 with the marker inside state.
         const fastSys = await app.inject({
           method: 'POST',
           url: '/v1/systemone',
@@ -356,7 +356,7 @@ describe('systemone capture master-OFF guard (requestCapture.enabled: false keep
         expect(fastSys.statusCode).toBe(200);
         expect(fastSys.json().answers.department.choice).toBe('billing');
 
-        // 2. MITM leg: same decision wire through the interceptor.
+        // 2. MITM transport: same decision wire through the interceptor.
         const mitmSys = await fetch(`http://127.0.0.1:${mitm.port}/v1/systemone`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -449,8 +449,8 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
 
   // Full-chain capture: one paired client exchange AND one paired upstream
   // exchange (the native passthrough call), sharing the turn's trace/session.
-  // (The upstream-leg exclusion was lifted by the chain-completeness mandate
-  // — the capture contract now reads: client+upstream legs captured; FinOps/trace/
+  // (The upstream-side exclusion was lifted by the chain-completeness mandate
+  // — the capture contract now reads: client+upstream exchanges captured; FinOps/trace/
   // breaker-outcome/caching limbs still excluded.)
   function assertClientExchangePair(events: EventRow[], marker: string): { req: EventRow; resp: EventRow } {
     const exchange = events.filter((e) => e.eventType === 'http-exchange');
@@ -465,8 +465,8 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
     expect(resp.requestId).toBe(req.requestId);
     expect(req.sessionId).toBeTruthy();
     expect(resp.sessionId).toBe(req.sessionId);
-    // Request-line form per leg: the MITM client leg is ABSOLUTE-FORM (the
-    // authority the client dialed is visible); the Fastify leg stays
+    // Request-line form per transport: the MITM client side is ABSOLUTE-FORM (the
+    // authority the client dialed is visible); the Fastify transport stays
     // ORIGIN-FORM (`POST /v1/systemone` — no host, gateway-local target).
     expect(req.wire.requestLine).toMatch(
       /^POST (https?:\/\/127\.0\.0\.1:\d+)?\/v1\/systemone HTTP\/1\.1$/
@@ -476,10 +476,10 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
     expect(resp.wire.status).toBe(200);
     expect(resp.wire.responseLine).toContain('200');
 
-    // Upstream leg: the native passthrough POST {base}/systemone — absolute-
+    // Upstream side: the native passthrough POST {base}/systemone — absolute-
     // form request line (host visible), span-paired, same trace/session as
-    // the client leg, provider credential redacted. No 'l2-decision' purpose:
-    // within this surface's own turn the upstream leg is unambiguous.
+    // the client side, provider credential redacted. No 'l2-decision' purpose:
+    // within this surface's own turn the upstream side is unambiguous.
     const upReqs = exchange.filter((e) => e.direction === 'upstream' && e.phase === 'request' && (e.wire?.requestBody ?? '').includes(marker));
     const upResps = exchange.filter((e) => e.direction === 'upstream' && e.phase === 'response');
     expect(upReqs.length).toBe(1);
@@ -497,7 +497,7 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
     return { req, resp };
   }
 
-  test('MITM leg, capture master hot-applied ON: full chain — paired client + paired upstream events', async () => {
+  test('MITM transport, capture master hot-applied ON: full chain — paired client + paired upstream events', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-fp-sys-on-mitm-'));
     const received: any[] = [];
     const upstream = startChatUpstream(received);
@@ -539,7 +539,7 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
     }
   });
 
-  test('Fastify leg, capture master hot-applied ON: full chain — paired client + paired upstream events', async () => {
+  test('Fastify transport, capture master hot-applied ON: full chain — paired client + paired upstream events', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-fp-sys-on-fastify-'));
     const received: any[] = [];
     const upstream = startChatUpstream(received);

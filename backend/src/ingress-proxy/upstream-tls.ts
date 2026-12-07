@@ -3,9 +3,9 @@ import tls from 'node:tls';
 import type { IngressProxyConfig } from '../config/types.js';
 
 /**
- * Upstream TLS trust for the proxy's ORIGIN legs (ADR-0019).
+ * Upstream TLS trust for the proxy's ORIGIN connections (ADR-0019).
  *
- * The ingress proxy validates the REAL target certificate on every origin leg
+ * The ingress proxy validates the REAL target certificate on every origin connection
  * it originates (h1 direct, h1 through the outbound proxy, the h2 relay and the
  * Upgrade relay) — that is the whole point of not stripping verification. The
  * consequence is that an origin signed by a PRIVATE CA is unreachable: a
@@ -104,7 +104,7 @@ function loadCaBundle(caFile: string): string[] | undefined {
 }
 
 /**
- * The TLS options for one origin leg, from the LIVE config.
+ * The TLS options for one origin connection, from the LIVE config.
  *
  * `explicit` is the test seam (`IngressProxyDeps.upstreamTls`). It is MERGED
  * over the live options field by field, so a test can inject a `lookup` (the

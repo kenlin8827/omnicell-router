@@ -115,14 +115,14 @@ export interface ProcessContext {
    * Transport observation for non-Fastify entry points (the MITM
    * ingress-proxy interceptor): the ORIGINAL client request line + headers.
    * Ignored when `fastifyRequest` is present; recorded into the capture's
-   * inbound http-exchange exactly like the Fastify leg.
+   * inbound http-exchange exactly like the Fastify transport.
    */
   clientRequest?: CaptureClientRequest;
   /**
    * In-process key identity for entry points that authenticate OUTSIDE the
    * Fastify preHandler (gateway-driven completions bound to a console-picked
    * API key). Capture, trace and rate-limit attribution read it first;
-   * Fastify and MITM legs leave it undefined and resolve from the request.
+   * Fastify and MITM transports leave it undefined and resolve from the request.
    * `id` + `name` only — the token never reaches this context.
    */
   clientKey?: CaptureKeyIdentity;
@@ -138,7 +138,7 @@ export interface ProcessContext {
    * The response SHAPE the surface actually writes (client `stream === true`
    * after the C-3 normalization, or `streaming.client.mode: always`). The
    * surface owns that decision — the orchestrator only records it on the
-   * trace's request block, so the console can tag the inbound leg without
+   * trace's request block, so the console can tag the inbound side without
    * re-deriving the posture. Absent on non-chat entry points = not streamed.
    */
   clientStream?: boolean;
@@ -153,7 +153,7 @@ export interface ProcessContext {
    * committed), so a turn can COMPLETE upstream while nobody received it. This
    * probe lets the snapshot plane record such a turn as `aborted` instead of
    * `completed`, so a half-delivered answer is never presented as finished to a
-   * later reader or another client. Absent = the leg has no such signal
+   * later reader or another client. Absent = the transport has no such signal
    * (in-process/tests), which reads as "client still there".
    */
   isClientGone?: () => boolean;
@@ -346,7 +346,7 @@ function declaresLadderWithoutNone(supported: readonly ReasoningEffort[] | undef
  * ingress-proxy path this is the ORIGINAL destination (the API host the
  * client dialed — `clientRequest.headers.host` survives TLS termination),
  * which pins bare-name model resolution to the right provider. The native
- * /v1 leg is deliberately excluded from this call: there `headers.host` is
+ * /v1 path is deliberately excluded from this call: there `headers.host` is
  * whatever the client SENT, so a forged Host must not steer resolution.
  * Handles Fastify's `string | string[] | undefined` header surface and case
  * variants.
@@ -576,7 +576,7 @@ export class PipelineOrchestrator {
       this.registry,
       this.config.systemone?.defaultModel,
       // Archive label for the decision wire, present only while capture is on.
-      // The conversation id itself is `sessionId` above; the decision leg
+      // The conversation id itself is `sessionId` above; the decision exchange
       // copies it onto events and does not own the session.
       decisionCapture,
       // Failure attribution: decision layer wire failures land in the failure_events
@@ -641,8 +641,8 @@ export class PipelineOrchestrator {
     //   - `requestId` — the record key / console row id (ours);
     //   - `clientRequestId` — the caller's correlation value (optional, may
     //     repeat across requests; correlation only, never a key).
-    // Headers come from the transport that owns the leg: the Fastify leg
-    // reads its own request, the MITM leg the original clientRequest headers,
+    // Headers come from the transport that owns the transport: the Fastify transport
+    // reads its own request, the MITM transport the original clientRequest headers,
     // then plain `headers` (in-process/test callers).
     const admissionHeaders =
       context?.headers ?? context?.clientRequest?.headers ?? context?.fastifyRequest?.headers;
@@ -691,7 +691,7 @@ export class PipelineOrchestrator {
     });
     const admissionSessionId = preResolvedSession.sessionId;
     // ADR-0024: one turn boundary, after the session is bound, before any
-    // event. Retries, failover and the decision leg copy it.
+    // event. Retries, failover and the decision exchange copy it.
     turnIdentity.turn = this.allocateTurn(admissionSessionId, snapshotRequest.input);
 
     let upstreamEventContext: UpstreamEventContext | undefined;
@@ -705,7 +705,7 @@ export class PipelineOrchestrator {
       // response. Even if the upstream call hangs / times out / the handler
       // throws, the client request event is already on disk.
       // (GATEWAY RESPONSE event is emitted by the transport adapter that
-      // owns this leg: the Fastify transport finalizes at its terminal send
+      // owns this exchange: the Fastify transport finalizes at its terminal send
       // using the ctx attached back onto req; the MITM interceptor uses the
       // ctx handed to it via onClientExchange.)
       const clientExchangeCtx = emitClientRequest({
@@ -734,8 +734,8 @@ export class PipelineOrchestrator {
         clientRequestId: turnIdentity.clientRequestId,
         requestId: turnIdentity.requestId,
         model: request.model || 'auto',
-        // Key attribution: the Fastify leg carries authInfo (attached by the
-        // auth preHandler); MITM / master-key legs resolve to undefined and
+        // Key attribution: the Fastify transport carries authInfo (attached by the
+        // auth preHandler); MITM / master-key transports resolve to undefined and
         // their events simply omit the field — same as before this existed.
         apiKey: keyIdentity,
         conversationKey,
@@ -743,7 +743,7 @@ export class PipelineOrchestrator {
       });
     }
 
-    // Provider-leg transport (streaming.upstream.mode — ADR-0008 §1):
+    // Provider call transport (streaming.upstream.mode — ADR-0008 §1):
     //   buffered → never hand a relay to the executor pool (the historical
     //              `streaming.enabled: false` rollback);
     //   stream   → hand the wire a relay even when the CLIENT wants JSON, so
@@ -848,9 +848,9 @@ export class PipelineOrchestrator {
     let explicitModel: ModelRegistration | undefined;
     let variantUsed: string | undefined;
     const resolved = resolveModel(request.model, this.registry, {
-      // Provider pinning reads ONLY the MITM leg's clientRequest headers:
+      // Provider pinning reads ONLY the MITM transport's clientRequest headers:
       // after TLS termination its `host` is the ORIGINAL host the client
-      // dialed. The native /v1 leg passes nothing because its `Host` header
+      // dialed. The native /v1 path passes nothing because its `Host` header
       // is client-controlled.
       upstreamHost: pickHeaderHost(context?.clientRequest?.headers),
     });
@@ -940,7 +940,7 @@ export class PipelineOrchestrator {
       this.config.routing?.mode
     );
     // cost mode's failure policy: 'to_fallback_tier' (default) lets a failing
-    // lite leg escalate, but every escalation target is clamped to the shared
+    // LITE lead escalate, but every escalation target is clamped to the shared
     // COST_MODE_TIER_CEILING (plus); 'never' is a hard lite pin. Read per
     // request so the knob hot-applies like the rest of `routing`.
     const costEscalation =
@@ -1189,7 +1189,7 @@ export class PipelineOrchestrator {
 
     // Envelope resolution inputs (display only): the harness vocabulary scoped
     // from this request's User-Agent and any self-declared prompt. Headers come
-    // from whichever transport owns the leg — same precedence as the trace
+    // from whichever transport owns the exchange — same precedence as the trace
     // identity below (Fastify request, MITM client request, plain headers) —
     // and the result is resolved ONCE here for the title, the per-turn summary
     // and the route snippet.
@@ -1792,7 +1792,7 @@ export class PipelineOrchestrator {
     // to ttftMs/genMs below). Two relay-less turns remain: the cascade's lite
     // lead (its output may be discarded wholesale on assertion failure, so no
     // byte may commit) and lite-success cascade turns — their timing stays
-    // undefined and the console renders '—'. The escalation leg's response IS
+    // undefined and the console renders '—'. The escalation call's response IS
     // the final answer (no re-assertion follows), so it streams exactly like
     // the direct path and stamps timing the same way.
     let poolTiming: { firstChunkAt: number; streamEndAt: number; stalledMs?: number } | undefined = undefined;
@@ -1814,13 +1814,13 @@ export class PipelineOrchestrator {
     // server policy, not a client contract: cost mode (lite) still earns the
     // structured-output floor, while quality mode (pro) never takes a lite
     // lead. A session pin does NOT skip the cascade: the structured-output
-    // probe is a cost decision and each leg it serves draws its own leader.
+    // probe is a cost decision and each route it serves draws its own leader.
     // ADR-0014.)
     const retryConfig = this.config.retry;
     const failoverEnabled = retryConfig?.enabled !== false && retryConfig?.failover?.enabled !== false;
     const maxFailoverCandidates = failoverEnabled ? (retryConfig?.failover?.maxAttempts ?? 2) : 1;
     // `tierCrossPolicy` was resolved above (the effort pick needs it).
-    // Where a failing lite leg escalates to: the operator's configured target
+    // Where a failing LITE lead escalates to: the operator's configured target
     // in smart/quality, clamped to the shared ceiling in cost mode. ONE value
     // feeds the 5A lite-lead tail, the 5B escalation and the direct path's
     // cross-tier tail, so none of them invents its own 'plus' (S3 drift twin).
@@ -2110,7 +2110,7 @@ export class PipelineOrchestrator {
           modelAccess: context?.modelAccess,
           requestedEffort,
           sessionId,
-          // Streaming here and on the cascade's escalation leg (whose response
+          // Streaming here and on the cascade's escalation call (whose response
           // is final). The cascade's LITE lead stays relay-less: it must inspect
           // the full `message.content` before its verdict, and that verdict can
           // re-ask the whole turn on a bigger tier — relaying it would commit
@@ -2203,7 +2203,7 @@ export class PipelineOrchestrator {
       }
       // The pool owns the failover verdict: a leader that was attempted and
       // rejected shifts the served model, and the direct path must report that
-      // exactly like the cascade legs do (gate-skipped candidates are NOT
+      // exactly like the cascade leads do (gate-skipped candidates are NOT
       // failovers — they were never attempted).
       failoverOccurred = execResult.failoverOccurred;
       failoverAttempts = execResult.failoverAttempts;
@@ -2476,7 +2476,7 @@ export class PipelineOrchestrator {
         genMs,
         stalledMs,
         fallbackOccurred,
-        // Provider-leg transport of the served attempt — the OUTBOUND stream
+        // Provider call transport of the served attempt — the OUTBOUND stream
         // tag (ADR-0008 §1). 'sse' with clientStream:false is the accumulate
         // mode: the gateway read a stream and answered in JSON.
         upstreamStream,

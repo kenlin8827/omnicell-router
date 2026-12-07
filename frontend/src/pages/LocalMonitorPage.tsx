@@ -468,7 +468,7 @@ const RunCard: React.FC<{
   row: LocalMonitorRow;
   modelName: string | null;
   engineName: string;
-  /** VRAM this run (plus its aux legs) holds, from the host snapshot. 0 or
+  /** VRAM this run (plus its aux sidecars) holds, from the host snapshot. 0 or
    *  absent means the driver did not attribute it — render nothing, never 0. */
   vramBytes?: number;
   onStop: (run: LocalRun) => void;
@@ -558,7 +558,7 @@ const RunCard: React.FC<{
         </span>
       </div>
 
-      {/* Lifecycle line: uptime, restarts, aux legs, VRAM share. */}
+      {/* Lifecycle line: uptime, restarts, aux sidecars, VRAM share. */}
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
         <span>
           {live ? t('localMonitor.uptime') : t('localMonitor.ranFor')} {fmtLatency(uptime)}

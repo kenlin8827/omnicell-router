@@ -172,7 +172,7 @@ describe('canonical IR conformance', () => {
       const items = payload.input as { type: string; call_id?: string }[];
       const call = items.find((item) => item.type === 'function_call');
       const result = items.find((item) => item.type === 'function_call_output');
-      assert.ok(call && result, 'both legs of the pair must be emitted');
+      assert.ok(call && result, 'both sides of the pair must be emitted');
       assert.ok((call.call_id as string).length <= RESPONSES_CALL_ID_MAX_LEN);
       assert.equal(call.call_id, result.call_id, 'a rewritten id must still pair the call with its result');
       assert.equal(
@@ -181,8 +181,8 @@ describe('canonical IR conformance', () => {
       );
     }
 
-    // The outbound RESPONSE leg deliberately does not project `call_id`. The claim is
-    // FIELD-scoped: the same leg bounds item ids through `responsesToolItemId`, so saying
+    // The outbound RESPONSE path deliberately does not project `call_id`. The claim is
+    // FIELD-scoped: the same path bounds item ids through `responsesToolItemId`, so saying
     // it projects nothing would misdescribe the item id beside it. Canonical state
     // (`CanonicalResponse.output[].callId`) and the session store a `store: true`
     // chain replays keep the ORIGINAL id, because projecting there would break the
@@ -206,11 +206,11 @@ describe('canonical IR conformance', () => {
       ({ type: 'tool_result', callId, content: userText('REAL RESULT').content });
     assert.deepEqual(
       [repairToolCallPairing([call, resultFor(long)]).synthesized, repairToolCallPairing([call, resultFor(long)]).orphans],
-      [0, 0], 'originals on both legs stay paired',
+      [0, 0], 'originals on both sides stay paired',
     );
     assert.equal(
       repairToolCallPairing([call, resultFor(responsesCallId(long))]).orphans, 1,
-      'a split plane WOULD orphan the result — pinned so the response leg keeps the ORIGINAL `call_id`',
+      'a split plane WOULD orphan the result — pinned so the response path keeps the ORIGINAL `call_id`',
     );
 
     // A projection: a client replaying an id the gateway already rewrote must not
@@ -237,7 +237,7 @@ describe('canonical IR conformance', () => {
     assert.equal(responsesCallId('toolu_01ABC'), 'toolu_01ABC');
 
     // A built-in extension item carries `call_id` too, and passthrough is not
-    // exemption on the leg we control — but the caller's payload is COPIED, since
+    // exemption on the path we control — but the caller's payload is COPIED, since
     // that same object is what capture and the session store read.
     const extPayload = { type: 'web_search_call', call_id: long, status: 'completed' };
     const ext = canonicalToResponsesPayload({
@@ -265,7 +265,7 @@ describe('canonical IR conformance', () => {
     );
   });
 
-  it('names an id-less tool call on every leg so the client can answer it', () => {
+  it('names an id-less tool call on every path so the client can answer it', () => {
     // A lenient upstream returns `tool_calls[]` with no id (the chat adapter records `''`).
     // `responsesToolItemId('')` used to digest the EMPTY STRING, which is a constant: every
     // id-less call in one response collapsed onto one item id, and `call_id` went out empty
@@ -326,12 +326,12 @@ describe('canonical IR conformance', () => {
     assert.equal((replay.input as { call_id: string }[])[0].call_id, 'fc_anchor');
   });
 
-  it('keeps a passthrough built-in item id on both legs without writing through the payload', () => {
+  it('keeps a passthrough built-in item id on both paths without writing through the payload', () => {
     // A same-protocol built-in (`web_search_call`, `mcp_call`) carries its name INSIDE the
-    // payload. The stream leg used to read only the wrapper, so it minted an `fc_` name, and
-    // then ASSIGNED it onto the payload object: the buffered leg showed the vendor id, the
+    // payload. The stream path used to read only the wrapper, so it minted an `fc_` name, and
+    // then ASSIGNED it onto the payload object: the buffered path showed the vendor id, the
     // stream showed a mint, and the captured copy of the upstream response was edited in
-    // place. One id on both legs, and the canonical object stays untouched.
+    // place. One id on both paths, and the canonical object stays untouched.
     const payload = { type: 'web_search_call', id: 'ws_1', call_id: 'call_ws_1', status: 'completed' };
     const builtIn = response([{ type: 'extension', protocol: 'openai-responses', payload }]);
     const buffered = (canonicalToResponsesObject(builtIn, { respId: 'resp_1' }, 'served')
@@ -349,7 +349,7 @@ describe('canonical IR conformance', () => {
       'the payload object the session store holds is never written through');
 
     // With nothing to name it by, the mint is an `item_` anchor (not `fc_`, which would claim
-    // the item is a function call), and it is the same name on both legs.
+    // the item is a function call), and it is the same name on both paths.
     const nameless = response([{ type: 'extension', protocol: 'openai-responses', payload: { type: 'mystery_item' } }]);
     const namelessEncoder = new OpenAIResponsesEventEncoder('resp_2', 'msg_2', newResponseStreamSequence(), true, defaultResponsesEcho());
     const frames = canonicalResponseToEvents(nameless).flatMap((event) => namelessEncoder.encode(event, 'served', nameless));
@@ -358,12 +358,12 @@ describe('canonical IR conformance', () => {
     assert.equal((frames.at(-1)?.response as { output: { id: string }[] }).output[0].id, minted);
   });
 
-  it('renders a deep-frozen canonical response on both legs, so encoding never writes through', () => {
+  it('renders a deep-frozen canonical response on both paths, so encoding never writes through', () => {
     // The capture archive, the session store and the IR the pipeline hands the next stage are
     // THE SAME objects. Rendering is therefore required to be pure: today the encoder stamps
     // `id` onto an item wire shape and normalizes a `call_id` inside a payload, and both
     // write into a COPY. Freezing the whole response turns any write-through into a throw,
-    // on either leg, for both id levels and the shared sub-objects (part payloads, logprobs,
+    // on either path, for both id levels and the shared sub-objects (part payloads, logprobs,
     // annotations) — so a future "just set one more field here" fails a test instead of
     // silently editing the operator's record of what the upstream actually sent.
     const deepFreeze = (value: unknown): unknown => {
@@ -398,12 +398,12 @@ describe('canonical IR conformance', () => {
     assert.equal(added.length, 4);
     assert.equal(bufferedItems.length, 4);
     assert.deepEqual(final.map((item) => item.id), added.map((item) => item.id), 'both stream frames name each item alike');
-    // Cross-leg EQUALITY is not the claim here (an id-less item gets a fresh random anchor in
+    // Cross-path EQUALITY is not the claim here (an id-less item gets a fresh random anchor in
     // each rendering, which is what the dedicated anchor tests pin). What must hold is that
-    // neither leg THREW while rendering a frozen response, and that both produced a complete,
+    // neither path THREW while rendering a frozen response, and that both produced a complete,
     // legal name for every item and every correlation id.
     const callIdShape = new RegExp(`^[A-Za-z0-9_-]{1,${RESPONSES_CALL_ID_MAX_LEN}}$`);
-    // The REQUEST leg renders the same part shapes (the extension part copy lives in
+    // The REQUEST path renders the same part shapes (the extension part copy lives in
     // `responsesPartToWire`), so it gets the same purity requirement.
     canonicalToResponsesPayload(deepFreeze({
       model: 'auto', stream: false,

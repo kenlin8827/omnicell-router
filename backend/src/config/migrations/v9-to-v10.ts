@@ -31,7 +31,7 @@ import type { IngressProxyConfig } from '../types.js';
  *
  * `client.forwardProxy` becomes `client.ingressProxy` on disk (and the runtime
  * flat key `forwardProxy` becomes `ingressProxy`): the name now says which
- * direction the listener faces, and it pairs with the outbound leg vocabulary
+ * direction the listener faces, and it pairs with the outbound egress vocabulary
  * (`egressProxyFor` on the host SDK). The RENAME lives here, in the step that
  * ships it, because the chain only appends — v0→v1's table is frozen and still
  * describes a `client.forwardProxy` that `migrate()` below rewrites.

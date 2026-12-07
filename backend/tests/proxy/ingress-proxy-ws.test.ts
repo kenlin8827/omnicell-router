@@ -120,7 +120,7 @@ describe('ingress-proxy: WebSocket frame observer', () => {
   });
 });
 
-describe('ingress-proxy: WebSocket frame stats on the h1 upgrade leg', () => {
+describe('ingress-proxy: WebSocket frame stats on the h1 upgrade path', () => {
   it('records frame counts for a relayed upgrade without touching its bytes', async () => {
     setProxyAccessLogSettingsReader(() => ({ enabled: true, persist: false, persistDays: 1 }));
     clearProxyAccessLog();

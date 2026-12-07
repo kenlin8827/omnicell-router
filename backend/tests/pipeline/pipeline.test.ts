@@ -175,10 +175,10 @@ describe('Bare upstream-name resolution (explicit-model pass-through)', () => {
     assert.strictEqual(result.tierUsed, 'lite');
   });
 
-  // B2: bare-name host pinning reads ONLY the MITM leg's clientRequest
+  // B2: bare-name host pinning reads ONLY the MITM transport's clientRequest
   // headers (the original dialed host after TLS termination). These cases
   // therefore pass a clientRequest-shaped context — the pre-B2 shape
-  // (`headers: { host }`) is what a native-leg FORGER could control, so it
+  // (`headers: { host }`) is what a native-transport FORGER could control, so it
   // is no longer a pinning input (see the negative test below).
   const mitmCtx = (host: string) => ({
     clientRequest: { method: 'POST', headers: { host } },
@@ -218,7 +218,7 @@ describe('Bare upstream-name resolution (explicit-model pass-through)', () => {
     assert.strictEqual(result.modelUsed, 'beta/qwen-test-flash');
   });
 
-  it('does NOT pin from the native-leg headers.host — a forged Host cannot steer resolution', async () => {
+  it('does NOT pin from the native-transport headers.host — a forged Host cannot steer resolution', async () => {
     // B2 negative: the Fastify-shaped context carries client-controlled
     // `headers`. Claiming alpha (the pricier same-name sibling) there must
     // change nothing — resolution stays cheapest-hit-first (beta).

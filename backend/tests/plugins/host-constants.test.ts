@@ -7,7 +7,7 @@ import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_TIMEOUT_MS } from '../../sr
  * A model-service plugin wire enforces `host.constants.providerTimeoutMs` as a
  * per-STEP wall clock with NO progress renewal (qoder-cli-models runs one
  * `withTimeout(step, timeoutMs)` over a whole completion/stream). It must
- * therefore clear the largest legitimate step, and the buffered leg's 30 min
+ * therefore clear the largest legitimate step, and the buffered path's 30 min
  * does not: a healthy long tool loop trips it, and the resulting 504 cools the
  * whole tier ("Every model on tier 'plus' is cooling down").
  *

@@ -48,7 +48,7 @@ semantic model. The model must sit above all of them.
      sanitize or truncate the ORIGINAL: the same history must yield the same id on
      every turn, or the replayed prompt prefix turns over and the upstream prompt
      cache misses, and two ids that share a prefix must never merge onto one
-     correlation id. The projection exists on the OUTBOUND REQUEST LEG ONLY, on the
+     correlation id. The projection exists on the OUTBOUND REQUEST ONLY, on the
      `call_id` field —
      canonical state, the session store a `store: true` chain replays, and the recorded
      canonical response
@@ -63,17 +63,17 @@ semantic model. The model must sit above all of them.
      `tool_calls[]` without one) is given ONE minted anchor that fills both its item id and
      its `call_id`: never the digest of an empty string — that is a CONSTANT, so every
      unlabelled call in one response collapsed onto a single item id a client cannot tell
-     apart — and never an empty `call_id`, which no reply can name and which the request-leg
+     apart — and never an empty `call_id`, which no reply can name and which the request-side
      budget then refuses when the client replays it. The mint's prefix follows the item
      TYPE (`fc_` / `ctc_` for a tool call, `msg_` / `rs_` / `item_` for the rest), an
      `extension` item's name is read from its own payload before anything is minted so the
-     buffered and streamed legs cannot disagree, and the extension passthrough is a COPY —
+     buffered and streamed paths cannot disagree, and the extension passthrough is a COPY —
      writing a minted name into the payload would stamp it into the recorded upstream item;
      the anchor is minted in CANONICAL state by the reader, from ONE namespace shared by every
      adapter (`ir/tool-identity.ts`), because canonical state is what the session store records,
      what capture archives and what every carrier renders from — a name invented later, at
      wire-render time, would leave the stored turn unnamed and the next turn of a `store: true`
-     chain would be refused by this gateway's own gate. A stream leg reads one item MORE THAN
+     chain would be refused by this gateway's own gate. A stream path reads one item MORE THAN
      ONCE (`output_item.added`, then `output_item.done`, and the accumulator lets the later frame
      replace the earlier one), so an inbound stream decoder remembers the name it minted for that
      output index; without that memo the anchor handed to the client mid-stream is not the anchor

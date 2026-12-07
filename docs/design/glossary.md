@@ -14,8 +14,8 @@ first matching row below and do not invent a synonym.
 | :--- | :--- | :--- | :--- | :--- |
 | `session` | Largest write-time container, the gateway conversation entity | `sessionId` | write | `gen_ai.conversation.id` |
 | `turn` | One user prompt plus every request it drove | `turnIndex` per session (a write-time ATTRIBUTE, no id) | write (admission gate) | conversational turn |
-| `request` | One inbound client request plus all HTTP legs it caused | `requestId` | write | server span + its descendant client spans |
-| `exchange` | One HTTP request and its response on one leg | `exchangeId` + `attempt` | write | HTTP message exchange (RFC 9110 section 3.4) |
+| `request` | One inbound client request plus all HTTP exchanges it caused | `requestId` | write | server span + its descendant client spans |
+| `exchange` | One HTTP request and its response in one direction | `exchangeId` + `attempt` | write | HTTP message exchange (RFC 9110 section 3.4) |
 | `event` | One phase record of one exchange | `id` (`evt_…`) + `phase` | write | phase / span event |
 
 `session ⊃ turn ⊃ request ⊃ exchange ⊃ event`.
@@ -67,7 +67,7 @@ Two rules outrank any intuition about the words:
 
 ### request
 
-- Definition: ONE inbound client request and every HTTP leg it caused (client
+- Definition: ONE inbound client request and every HTTP exchange it caused (client
   pair, upstream pair, failover hops, Layer-2 decision pair).
 - Identity: `requestId` — gateway-minted, unique, immutable, the trace record
   primary key, console row identity, capture join key, `X-OCR-Request-ID`.
@@ -82,21 +82,53 @@ Two rules outrank any intuition about the words:
 
 ### exchange
 
-- Definition: ONE HTTP request and its response on ONE leg. RFC 9110 allows
+- Definition: ONE HTTP request and its response in ONE direction. RFC 9110 allows
   informational responses plus one final response, but always around ONE request.
 - Identity: `exchangeId` — pairs the request event with the response event;
-  `attempt` is the 1-based ordinal within `(requestId, leg)` (client always 1,
+  `attempt` is the 1-based ordinal within `(requestId, direction)` (client always 1,
   each upstream failover hop increments). Timing: `latencyMs` is the
   `ts` delta of the pair; a streamed response adds `firstByteTs`, giving
   `ttftMs` and `genMs` exactly one meaning each.
 - Children: two events (`phase: 'request'` and `phase: 'response'`).
 - Code: `observability/http-exchange.ts emitClientRequest` /
-  `emitClientResponse` (client leg), `emitUpstreamRequest` /
-  `emitUpstreamResponse` (upstream leg), `mintExchangeId()`.
+  `emitClientResponse` (client direction), `emitUpstreamRequest` /
+  `emitUpstreamResponse` (upstream direction), `mintExchangeId()`.
 - Cardinality: 2-N per request — client, upstream, each failover hop, the
   Layer-2 decision call. Every hop stays visible: the read plane buckets
-  `exchanges[]` by `(leg, attempt)`, never last-write-wins.
+  `exchanges[]` by `(direction, purpose, attempt)`, never last-write-wins.
 - Never call it: a whole inference call, a container of pairs, a single event.
+
+### direction
+
+- Definition: which SIDE of ONE HTTP exchange the gateway is on — `client`
+  (`client ↔ gateway`) or `upstream` (`gateway ↔ provider`). It names the side,
+  not a vector: a response carries its request's value.
+- The gateway has no third direction. The Layer-2 decision call is
+  `purpose: 'l2-decision'` riding the upstream direction, not a third side.
+- The listener an exchange arrived on is a separate axis: `transport`
+  (`native` / `mitm`, `h1` / `h2`). It is never folded into `direction`.
+- Never call it: a subprocess, a build step, a code path, one cascade try, a
+  transfer/install key, or an origin connection — those are `process`, `step`,
+  `branch`, `LITE lead` / `escalation call` / `failover hop`, `transferId`,
+  `hop` / `connection`.
+
+### The retired three-letter token (RETIRED)
+
+- There is no such axis. The three-letter token spelled `l`, `e`, `g` is
+  retired from code, comments, console strings and English docs: it is not RFC
+  vocabulary (RFC 3261 §6 retires the SIP term of that spelling) and it was
+  being stretched over six unrelated axes.
+- Use the precise word the thing needs: `direction` (client/upstream side),
+  `transport` (native/MITM, h1/h2 listener), `exchange` (one request/response
+  pair), `side` (drawer tab / chip framing), `hop` / `connection` (one dial),
+  `route` (machine vs node egress), `process` / `sidecar` (a spawned child),
+  `step` (a build or pipeline stage), `branch` / `lead` / `call` (a cascade
+  attempt), `transferId` (a download / install progress key).
+- The identifiers that carried it were renamed to `EngineSpawnSpec`,
+  `EnginePortAllocator`, `spawnPlan()`, `buildSpawnPlan`, `spawnAuxSidecar`,
+  `executeBuildSteps`, `spawnBuildStep`, `CaptureExchange.direction` +
+  `purpose`, `ClientStreamWatchdog`, `geoTransferId`, `MihomoGeoRoute`, and
+  `transport` for the native/MITM axis.
 
 ### event
 
@@ -115,7 +147,7 @@ Two rules outrank any intuition about the words:
 | Id | Owner | Scopes | May repeat |
 | :--- | :--- | :--- | :--- |
 | `sessionId` | gateway | conversation entity | no |
-| `requestId` | gateway | one request, all its legs | no |
+| `requestId` | gateway | one request, all its exchanges | no |
 | `exchangeId` | gateway | one request/response pair | no |
 | `turnIndex` | gateway | one turn within one session | no within a session |
 | `clientRequestId` | caller | correlation only, NEVER a key | yes, across rows and turns |
@@ -129,16 +161,16 @@ is parsed into `clientRequestId` and never echoed as a key.
 
 | Axis | Values | Meaning |
 | :--- | :--- | :--- |
-| `direction` | `client` / `upstream` | which LEG, from the gateway's point of view; it names the leg, NOT a vector — a response carries its request's value |
+| `direction` | `client` / `upstream` | which SIDE of the exchange, from the gateway's point of view; it names the side, NOT a vector — a response carries its request's value |
 | `phase` | `request` / `response` | which side of the exchange |
 | `purpose` | `l2-decision` (sole value, `ExchangePurpose`) | a gateway-initiated decision call riding the upstream direction |
-| `attempt` | 1..N within `(requestId, leg)` | failover / retry ordinal; client leg always 1 |
+| `attempt` | 1..N within `(requestId, direction)` | failover / retry ordinal; client side always 1 |
 
-`direction: 'gateway'` is banned. The gateway has no third leg:
+`direction: 'gateway'` is banned. The gateway has no third direction:
 `normalizedRequest` is an in-memory body shape with no socket, status or
 latency. `clientRequest → normalizedRequest → upstreamRequest` is a body-shape
 chain (field / debug view), not a set of events. The response the client
-receives is `clientResponse` — named by its LEG, the same coordinate as
+receives is `clientResponse` — named by its side, the same coordinate as
 `clientRequest`; the retired `gatewayResponse` spelling named the sender.
 
 ## 5. Banned spellings
@@ -151,12 +183,32 @@ receives is `clientResponse` — named by its LEG, the same coordinate as
 | `exchange` for a container | `request` | exchange is one pair |
 | `request` for an outbound HTTP message | `exchange` | `request` is the inbound client request and everything it caused |
 | new `round*` symbols | `turnIndex` | `roundNumber`, `totalRounds`, `CaptureRoundIndexEntry` are DELETED; a turn is keyed by the write-time `turnIndex`, never by window-local renumbering |
-| `gatewayResponse` | `clientResponse` | retired: the response is named by its leg, like `clientRequest` |
+| `gatewayResponse` | `clientResponse` | retired: the response is named by its side, like `clientRequest` |
 | `gatewayRequest` | `request` | the gateway does not send itself a request |
 | `traceId`, `spanId` | `requestId`, `clientRequestId` | ADR-0021 |
-| `direction: 'gateway'` | `purpose: 'l2-decision'` | no network leg exists |
+| `direction: 'gateway'` | `purpose: 'l2-decision'` | no third network direction exists |
+| the retired three-letter token (`l` + `e` + `g`, any use) | `direction` / `transport` / `exchange` / `side` / `hop` / `route` / `process` / `sidecar` / `step` / `branch` / `lead` / `call` / `transferId` | retired word: not RFC vocabulary (RFC 3261 §6 retires the SIP term of that spelling), and it was stretched over six unrelated axes. Pick the word the thing actually is. `attempt` stays the HTTP ordinal within `(requestId, direction)` |
 | bare `event` outside the capture plane | `ledger event` | the three observation ledgers hold ledger events |
 | `probe` in user-facing quota text | `sync` / `refresh` | `probe` is the console's health-check word (breaker half-open probes, model test, node latency); the quota mechanism keeps `QuotaProber` internally but renders "sync" (ADR-0009) |
+
+The ban on that token and its Chinese mirror (U+817F) is absolute and enforced
+by a guard, not by memory. Run both beside typecheck; the release workflow runs
+them too:
+
+```bash
+bun run verify:vocabulary  # scripts/verify-retired-vocabulary.ts
+bun run verify:frozen-keys # scripts/verify-frozen-wire-keys.ts
+```
+
+There are no survivors: the guard assembles both banned spellings from character
+fragments, so the repository contains zero occurrences of them — not even in
+this note or in the guard's own source. There is also no compatibility reader
+for a pre-rename payload field, because the console and the gateway ship as one
+build. Anything the guard finds fails the build.
+
+Literal wire values are frozen by `bun run verify:frozen-keys`, not by the guard:
+a rename changes identifiers, never the strings a console tab or an external
+script matches on.
 
 ## 6. Known exceptions
 

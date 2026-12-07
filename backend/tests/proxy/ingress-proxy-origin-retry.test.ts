@@ -7,14 +7,14 @@ import path from 'node:path';
 import tls from 'node:tls';
 import http from 'node:http';
 import { createIngressProxyServer } from '../../src/ingress-proxy/server.js';
-import { shouldRetryOriginLeg } from '../../src/ingress-proxy/egress.js';
+import { shouldRetryOriginAttempt } from '../../src/ingress-proxy/egress.js';
 import { CertMinter, type CaMaterial } from '../../src/ingress-proxy/ca.js';
 import { ensureTestCa } from '../helpers/test-ca.js';
 import { initProxyConfig } from '../../src/utils/proxy.js';
 import { setUpstreamTlsReader } from '../../src/ingress-proxy/upstream-tls.js';
 
 /**
- * Origin-leg retry. An outbound proxy (mihomo/Clash) closes freshly opened
+ * Origin-call retry. An outbound proxy (mihomo/Clash) closes freshly opened
  * tunnels; the relay must retry ONCE on a fresh tunnel, but only when nothing
  * was delivered to the origin — replaying a partially written request would
  * double-execute it.
@@ -30,11 +30,11 @@ function tmpDir(prefix: string): string {
 const toLoopback = ((_h: string, _o: unknown, cb: (e: null, a: { address: string; family: number }[]) => void) =>
   cb(null, [{ address: '127.0.0.1', family: 4 }])) as unknown as tls.ConnectionOptions['lookup'];
 
-describe('shouldRetryOriginLeg', () => {
-  it('retries a provably unsent leg exactly once', () => {
+describe('shouldRetryOriginAttempt', () => {
+  it('retries a provably unsent call exactly once', () => {
     const err = { code: 'ERR_SOCKET_CLOSED' };
-    assert.equal(shouldRetryOriginLeg(err, { headersSent: false, sentBytes: 0, attempts: 0 }), true);
-    assert.equal(shouldRetryOriginLeg({ code: 'ECONNRESET' }, { headersSent: false, sentBytes: 0, attempts: 0 }), true);
+    assert.equal(shouldRetryOriginAttempt(err, { headersSent: false, sentBytes: 0, attempts: 0 }), true);
+    assert.equal(shouldRetryOriginAttempt({ code: 'ECONNRESET' }, { headersSent: false, sentBytes: 0, attempts: 0 }), true);
   });
 
   it('retries the Bun tunnel-drop-mid-handshake code (misclassified as a cert error)', () => {
@@ -42,20 +42,20 @@ describe('shouldRetryOriginLeg', () => {
     // UNKNOWN_CERTIFICATE_VERIFICATION_ERROR even under rejectUnauthorized:false;
     // it is a transport failure and the replay-safe retry must still fire.
     assert.equal(
-      shouldRetryOriginLeg({ code: 'UNKNOWN_CERTIFICATE_VERIFICATION_ERROR' }, { headersSent: false, sentBytes: 0, attempts: 0 }),
+      shouldRetryOriginAttempt({ code: 'UNKNOWN_CERTIFICATE_VERIFICATION_ERROR' }, { headersSent: false, sentBytes: 0, attempts: 0 }),
       true
     );
   });
 
-  it('never replays a leg that carried bytes or a response', () => {
-    assert.equal(shouldRetryOriginLeg({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: false, sentBytes: 1, attempts: 0 }), false);
-    assert.equal(shouldRetryOriginLeg({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: true, sentBytes: 0, attempts: 0 }), false);
+  it('never replays a call that carried bytes or a response', () => {
+    assert.equal(shouldRetryOriginAttempt({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: false, sentBytes: 1, attempts: 0 }), false);
+    assert.equal(shouldRetryOriginAttempt({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: true, sentBytes: 0, attempts: 0 }), false);
   });
 
   it('gives up after one retry and ignores non-transport failures', () => {
-    assert.equal(shouldRetryOriginLeg({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: false, sentBytes: 0, attempts: 1 }), false);
-    assert.equal(shouldRetryOriginLeg({ code: 'CERT_HAS_EXPIRED' }, { headersSent: false, sentBytes: 0, attempts: 0 }), false);
-    assert.equal(shouldRetryOriginLeg('boom', { headersSent: false, sentBytes: 0, attempts: 0 }), false);
+    assert.equal(shouldRetryOriginAttempt({ code: 'ERR_SOCKET_CLOSED' }, { headersSent: false, sentBytes: 0, attempts: 1 }), false);
+    assert.equal(shouldRetryOriginAttempt({ code: 'CERT_HAS_EXPIRED' }, { headersSent: false, sentBytes: 0, attempts: 0 }), false);
+    assert.equal(shouldRetryOriginAttempt('boom', { headersSent: false, sentBytes: 0, attempts: 0 }), false);
   });
 });
 

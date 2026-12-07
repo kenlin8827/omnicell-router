@@ -13,7 +13,7 @@ import { stageGateway, commitGateways, removeGateway } from '../../src/plugins/g
 import type { ClientGatewayPlugin } from '../../src/plugins/types.js';
 
 /**
- * Client-gateway h2 leg (ADR-0018). Exercises the REAL sockets: CONNECT → SNI
+ * Client-gateway h2 transport (ADR-0018). Exercises the REAL sockets: CONNECT → SNI
  * peek → per-host TLS terminator → ALPN h2 → h2c inner loopback → the REAL
  * createProxyInterceptor chain (gateway dispatch lives there, not in the
  * server). The stub gateway speaks a minimal Connect envelope so the
@@ -94,8 +94,8 @@ function h2Request(
   });
 }
 
-describe('ingress-proxy: client-gateway h2 leg', () => {
-  it('gateway-claimed host: ALPN h2 negotiated, request dispatched to the gateway over the h2 inner leg', async () => {
+describe('ingress-proxy: client-gateway h2 transport', () => {
+  it('gateway-claimed host: ALPN h2 negotiated, request dispatched to the gateway over the h2 inner transport', async () => {
     const caDir = tmpCaDir();
     const payload = Buffer.from('hello-gateway', 'utf8');
     let seen: { url?: string; method?: string; host?: string; body?: Buffer } | undefined;
@@ -242,7 +242,7 @@ describe('ingress-proxy: client-gateway h2 leg', () => {
       assert.equal(tlsSock.alpnProtocol, 'h2', 'claimed host negotiates h2 even when a path is declined');
       // h2 POST on a path the gateway declines: the interceptor chain must
       // fall through to transparent forward (unroutable upstream → 502), NOT
-      // hang. Exercises the :authority fall-through on the h2 inner leg.
+      // hang. Exercises the :authority fall-through on the h2 inner transport.
       const resp = await withTimeout(
         h2Request(tlsSock, 'https://gw-miss.test', { ':path': '/nope', 'content-type': 'application/connect+proto' }, frame(Buffer.from('x')))
       );

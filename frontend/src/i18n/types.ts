@@ -94,7 +94,7 @@ export interface TranslationDict {
      *  `fetch` still honours HTTP_PROXY/HTTPS_PROXY from the environment. */
     direct: string;
     /** Unobserved egress — legacy row, or a transport that owns its own socket
-     *  (e.g. a plugin's spawned vendor daemon) and reports no leg. Never
+     *  (e.g. a plugin's spawned vendor daemon) and reports no egress. Never
      *  worded as "direct". */
     unknown: string;
   };
@@ -225,7 +225,7 @@ export interface TranslationDict {
     toolNotRun: string;
     /** Send blocked: last assistant turn still has tool calls with no results. */
     toolPendingBlock: string;
-    /** Tool card whose result is an `error: ...` string — the failed leg. */
+    /** Tool card whose result is an `error: ...` string — the failed path. */
     toolFailed: string;
     /** Turn-level bulk action for a long tool loop. */
     toolsExpandAll: string;
@@ -1497,7 +1497,7 @@ hiddenBadge: string;
     colThink: string;
     colPrompt: string;
     /** Transport-map column header + its tooltip: client shape → the shape the
-     *  provider leg actually ran on (`JSON→SSE`, `SSE→SSE`, em dash = unknown). */
+     *  provider path actually ran on (`JSON→SSE`, `SSE→SSE`, em dash = unknown). */
     colStream: string;
     colStreamTip: string;
     /** Protocol-map column header (inbound surface → outbound wireKind). */
@@ -1507,9 +1507,9 @@ hiddenBadge: string;
     /** Egress column tooltip: the three glyphs (see `egress.*`). */
     colEgressTip: string;
     promptFallbackTip: string;
-    /** Stream-tag tooltip (inbound / client leg): SSE vs buffered JSON. */
+    /** Stream-tag tooltip (inbound / client side): SSE vs buffered JSON. */
     inboundStreamTip: string;
-    /** Stream-tag tooltip (outbound / provider leg): SSE vs buffered call. */
+    /** Stream-tag tooltip (outbound / provider side): SSE vs buffered call. */
     outboundStreamTip: string;
     /** Protocol-map tooltip (inbound surface → outbound wireKind). */
     protocolTip: string;
@@ -3089,11 +3089,11 @@ hiddenBadge: string;
     /** Geo database card (basic settings): installed files and their sync. */
     geoSyncTitle: string;
     geoSyncHint: string;
-    geoSyncLegMachine: string;
-    geoSyncLegNode: string;
-    /** The node leg needs a running core; doubles as its tooltip and hint. */
+    geoSyncRouteMachine: string;
+    geoSyncRouteNode: string;
+    /** The node route needs a running core; doubles as its tooltip and hint. */
     geoSyncNodeNeedsCore: string;
-    geoSyncLegHint: string;
+    geoSyncRouteHint: string;
     geoSyncAction: string;
     /** `{file}` = geo asset key (geoip / geosite); the percentage is appended by the page. */
     geoSyncDownloading: string;
@@ -3283,25 +3283,25 @@ hiddenBadge: string;
     connOk: string;
     /** `testUrlBtn` outcome: the proxy did not carry the request. `{error}`. */
     connFail: string;
-    /** Machine-leg outcome: the machine's own egress reached the endpoint.
+    /** Machine-route outcome: the machine's own egress reached the endpoint.
      *  `{ms}` is the machine's round trip, never read as node latency. */
     connMachineOk: string;
-    /** Machine-leg outcome: the machine's own egress failed. `{error}`. */
+    /** Machine-route outcome: the machine's own egress failed. `{error}`. */
     connMachineFail: string;
-    /** Suffix on a machine-leg outcome when the request left through the OS
+    /** Suffix on a machine-route outcome when the request left through the OS
      *  system proxy: which endpoint carried it. `{proxy}`. */
     connMachineViaProxy: string;
-    /** Endpoint-check leg: through the Clash node (default). */
-    testLegTunnel: string;
-    /** Endpoint-check leg: the machine's own egress — through the OS system
+    /** Endpoint-check route: through the Clash node (default). */
+    testRouteTunnel: string;
+    /** Endpoint-check route: the machine's own egress — through the OS system
      *  proxy when one is enabled, directly otherwise. Needs no running core. */
-    testLegMachine: string;
-    /** Shown while the machine leg is active: how it leaves this machine and
+    testRouteMachine: string;
+    /** Shown while the machine route is active: how it leaves this machine and
      *  what its result compared with the tunnel answers. */
-    testLegMachineHint: string;
-    /** Shown while the machine leg is active AND the OS system proxy is held by
-     *  Clash: the leg follows that proxy, so it shares the node path. */
-    testLegMachineOnClash: string;
+    testRouteMachineHint: string;
+    /** Shown while the machine route is active AND the OS system proxy is held by
+     *  Clash: the route follows that proxy, so it shares the node path. */
+    testRouteMachineOnClash: string;
     testCurrentNode: string;
     testCurrentUrl: string;
     testChangeUrl: string;
@@ -3780,8 +3780,8 @@ hiddenBadge: string;
     configInvalid: string;
     configWarnings: string;
     configEmpty: string;
-    /** The core-injected outbound-leg switch (ADR-0018 Revision 5) on a
-     *  client-gateway: its host-leg sentence and the three state labels. */
+    /** The core-injected outbound-egress switch (ADR-0018 Revision 5) on a
+     *  client-gateway: its host-egress sentence and the three state labels. */
     egressTitle: string;
     egressDesc: string;
     /** The same switch on a MODEL-SERVICE package, where the traffic is the
@@ -3872,7 +3872,7 @@ hiddenBadge: string;
     registrySaveFail: string;
     stale: string;
     fetchedAt: string;
-    /** The market's leg switch: read GitHub directly or through the outbound proxy. */
+    /** The market's egress switch: read GitHub directly or through the outbound proxy. */
     egressDirect: string;
     egressDirectHint: string;
     egressProxy: string;
@@ -4579,9 +4579,9 @@ hiddenBadge: string;
     /** Country badge on a regional endpoint preset — the country NAME only,
      *  never "domestic/local": the row that wins is whichever is fastest here. */
     mirrorChina: string;
-    /** The leg-switch field label (local-settings form row). */
+    /** The egress-switch field label (local-settings form row). */
     egressLabel: string;
-    /** The market's leg switch: direct dial vs the outbound proxy. */
+    /** The market's egress switch: direct dial vs the outbound proxy. */
     egressDirect: string;
     egressProxy: string;
     egressDirectHint: string;
@@ -4672,7 +4672,7 @@ hiddenBadge: string;
     runDraftPaired: string;
     /** Reveal the hand-edit path field under the paired status. */
     runDraftEditPath: string;
-    /** Vision-leg switch (engines whose `accepts.vision` is true). */
+    /** Vision-sidecar switch (engines whose `accepts.vision` is true). */
     runVision: string;
     runVisionLabel: string;
     runVisionHint: string;
@@ -4854,8 +4854,8 @@ hiddenBadge: string;
     runStatusStopping: string;
     runStatusStopped: string;
     runStatusFailed: string;
-    /** Localized engine build-job error ({leg} / {exit} interpolated). */
-    buildErrLegExited: string;
+    /** Localized engine build-job error ({step} / {exit} interpolated). */
+    buildErrStepExited: string;
   };
   /** Local run monitor board (ADR-0046): live runs with gateway-side counters. */
   localMonitor: {

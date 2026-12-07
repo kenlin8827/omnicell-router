@@ -14,15 +14,15 @@ import type { UpstreamTlsOptions } from './upstream-tls.js';
 import type { AccessTap } from './access-log.js';
 
 /**
- * Transparent forward over HTTP/2 — the faithful half of the MITM leg.
+ * Transparent forward over HTTP/2 — the faithful half of the MITM transport.
  *
  * The ingress proxy terminates TLS and parses the decrypted stream with an
  * http.Server (h1) or an http2 compat server (h2). Whatever the client spoke
  * must be re-originated UPSTREAM, or the proxy silently becomes a protocol
- * downgrader: an h1-only upstream leg cannot carry what an h2 client sent
+ * downgrader: an h1-only upstream connection cannot carry what an h2 client sent
  * (gRPC/Connect framing, response trailers such as `grpc-status`, bidi
  * streams, multiplexing). That is why this module exists — the h1 forwarders
- * in server.ts remain the h1 leg's path, and the h2 leg relays here.
+ * in server.ts remain the h1 path, and the h2 transport relays here.
  *
  * Not vendor knowledge: this is plain HTTP/2 transport, so it belongs to the
  * core proxy rather than to a client-gateway plugin (ADR-0017 §3). Plugins
@@ -48,7 +48,7 @@ export interface H2ForwardTarget {
 
 /** Outcome of one h2 relay attempt. */
 export interface H2RelayResult {
-  /** true = this leg owns the exchange; false = the caller must run the h1 forwarder. */
+  /** true = this transport owns the exchange; false = the caller must run the h1 forwarder. */
   owned: boolean;
   /**
    * Body bytes already consumed from the inbound stream before the fallback
@@ -248,7 +248,7 @@ function acquireSession(
       clearTimeout(existing?.idle);
       const entry: PoolEntry = { session, streams: 0 };
       pool.set(key, entry);
-      // Same probe as the h1 legs (see relay.ts): a pooled h2 session that lost
+      // Same probe as the h1 transports (see relay.ts): a pooled h2 session that lost
       // its peer without FIN/RST would otherwise sit in the pool forever.
       try {
         session.socket.setKeepAlive(true, INGRESS_PROXY_KEEPALIVE_MS);
@@ -275,7 +275,7 @@ function acquireSession(
     }
 
     // Outbound-proxy egress: CONNECT tunnel, then TLS inside it — the session
-    // rides the tunnel through `createConnection`, exactly like the h1 leg's
+    // rides the tunnel through `createConnection`, exactly like the h1 transport's
     // relay does (server.ts forwardSecureViaProxy).
     openViaProxy(proxyUrl, t.host, t.port)
       .then((sock) => {
@@ -358,7 +358,7 @@ export async function forwardH2(
   upstreamTls: UpstreamTlsOptions
 ): Promise<H2RelayResult> {
   // Bun's h2 compatibility IncomingMessage DROPS chunks emitted while nobody is
-  // listening (verified — the h1 leg does not). The session handshake below is
+  // listening (verified — the h1 transport does not). The session handshake below is
   // async, so the body is captured SYNCHRONOUSLY here, before any await, and
   // replayed into the upstream stream once it exists.
   //
@@ -366,7 +366,7 @@ export async function forwardH2(
   // the h1 forwarder attaches only after its own TLS handshake, and `pause()`
   // is not a safe hold — Bun's compat layer drops the buffered tail when the
   // stream resumes through `pipe()` (a 512 KB body lost ~230 KB). Draining
-  // keeps the listeners attached and hands the h1 leg a complete preface.
+  // keeps the listeners attached and hands the h1 transport a complete preface.
   // Pending body bytes, in wire order: the captured preface first, then every
   // chunk that arrives before the upstream stream exists (or while it is
   // applying backpressure). Bun's h2 compat IncomingMessage drops chunks with
@@ -487,7 +487,7 @@ export async function forwardH2(
   const session = await acquireSession(t, upstreamTls, key, proxyUrl);
   if (!session) {
     // h1 upstreams cannot carry bidi: drain the bounded body, then hand a
-    // complete preface to the h1 leg. The timeout is the proxy's hang guard;
+    // complete preface to the h1 transport. The timeout is the proxy's hang guard;
     // the gateway body cap prevents buffering an unbounded upload.
     if (!heldEnd && !overflow) {
       let timer: NodeJS.Timeout | undefined;
@@ -502,9 +502,9 @@ export async function forwardH2(
     req.removeListener('data', onBody);
     req.removeListener('end', onBodyEnd);
     req.removeListener('close', resolveEnd);
-    // The h1 leg takes over and ends the row itself — but only when it really
+    // The h1 transport takes over and ends the row itself — but only when it really
     // does. The two refusals below answer here, so they must close the row or the
-    // refusal leaves an unfinished access-log entry (the h1 leg's 413/504 both
+    // refusal leaves an unfinished access-log entry (the h1 transport's 413/504 both
     // finish their tap).
     if (overflow) {
       t.tap?.finish(413, undefined, 'request body too large (h1 upstream)');
@@ -557,7 +557,7 @@ export async function forwardH2(
     } catch {
       // The session died between acquire and request. The inbound body is
       // already ours, so an honest 502 is the only safe answer (handing back
-      // to the h1 leg would replay a partially consumed stream).
+      // to the h1 transport would replay a partially consumed stream).
       req.removeListener('data', onBody);
       req.removeListener('end', onBodyEnd);
       finish(undefined, undefined, 'upstream h2 session lost');
@@ -598,7 +598,7 @@ export async function forwardH2(
     // Trailers are the whole point for gRPC (`grpc-status` rides here, not in
     // the headers). They arrive before 'end', so addTrailers still lands
     // ahead of the implicit end() from the pipe. Bun's h1 ServerResponse
-    // addTrailers is a wire no-op — trailers exist only on the h2 leg, which
+    // addTrailers is a wire no-op — trailers exist only on the h2 transport, which
     // is exactly where gRPC lives.
     stream.on('trailers', (trailers) => {
       try {

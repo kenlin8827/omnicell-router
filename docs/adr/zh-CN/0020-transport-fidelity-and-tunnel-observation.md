@@ -2,7 +2,7 @@
 
 日期：2026-12
 状态：已接受
-治理对象：`backend/src/ingress-proxy/server.ts`（MITM 各腿、隧道、`Upgrade:`
+治理对象：`backend/src/ingress-proxy/server.ts`（MITM 各传输、隧道、`Upgrade:`
 中继）、`backend/src/ingress-proxy/relay.ts`（`splice` 及其 tap）、
 `backend/src/ingress-proxy/ws-frames.ts`（帧观测器）、
 `backend/src/ingress-proxy/access-log.ts`（`recordProxyTunnel`）、
@@ -25,9 +25,9 @@
 
 ### 1. 保真：客户端说的协议，就在上游重新发起
 
-客户端说什么协议，源站腿就说同一协议。做不到时给明确错误——绝不静默降级。
+客户端说什么协议，源站连接就说同一协议。做不到时给明确错误——绝不静默降级。
 
-| 客户端腿 | 源站腿 | 说明 |
+| 客户端方向 | 源站连接 | 说明 |
 |---|---|---|
 | h1 请求 | h1（`forwardDirect` / `forwardSecureViaProxy`） | — |
 | h2 请求 | h2（`forwardH2`），h1 回退 | 回退只发生在任何字节到达客户端之前，并重放已捕获的 body 头部 |
@@ -54,7 +54,7 @@
   一颗等着第一个 IMAP 客户端引爆的回归。真正需要回收的是**没有 FIN/RST 就
   消失**的对端——那条永远占着两个描述符的半死 SSE。因此 `splice` 在两侧
   socket 上都开 TCP keepalive（`FORWARD_PROXY_KEEPALIVE_MS`，60 秒），h1/h2
-  源站腿同理；操作系统默认空闲是两小时，比这个泄漏活得还久。活着但安静的
+  源站连接同理；操作系统默认空闲是两小时，比这个泄漏活得还久。活着但安静的
   连接永远不会被碰：只有探针得不到应答时 keepalive 才会失败它。
 
 ### 3. WebSocket：字节级原样中继，帧级观测
@@ -72,7 +72,7 @@ note 里。
   而把已接受的 socket 通过 `emit('connection')` 交给 `http.Server` 同样不被支持，
   因此也没有「前置门」的绕法。经 CONNECT 的 `wss://`——也是终结 TLS 的代理唯一
   能拦截的形式——完整支持。
-- **h2 腿上的 RFC 8441（`CONNECT :protocol=websocket`）。** `'stream'` 监听器
+- **h2 传输上的 RFC 8441（`CONNECT :protocol=websocket`）。** `'stream'` 监听器
   返回时若尚未应答，Bun 会立刻回 405，而正确答案无法同步产生（必须中继源站的
   `sec-websocket-accept`）。合规客户端根本不会尝试：Bun 的 h2 服务端不会通告
   `SETTINGS_ENABLE_CONNECT_PROTOCOL`，而这正是 Chrome（以及所有合规客户端）使用
@@ -82,11 +82,11 @@ note 里。
 
 升级请求头里带的也是不带端口的 `Host`，因此遵循与 ADR-0018 §3a 相同的优先级：
 `Host` 显式端口 > CONNECT 端口 > 443。默认 443 会把非 443 源站的升级请求发到
-错误端口——和请求腿早已修掉的是同一类静默错误目标。
+错误端口——和请求方向早已修掉的是同一类静默错误目标。
 
 ## 后果
 
-- h1/h2/upgrade 三条腿在保真上不会再各说各话：要么重新发起客户端协议，要么
+- h1/h2/upgrade 三条路径在保真上不会再各说各话：要么重新发起客户端协议，要么
   给出有名有姓的错误。
 - 隧道变成可回答的问题（哪个主机、什么协议、传了多少、开了多久），且一个字节
   都不用解密——这是 mitmproxy 没有的能力，因为它要么拦截要么什么都看不到。
@@ -103,10 +103,10 @@ note 里。
   客户端，而两者都会引入一条带自己故障模式的第二传输路径。
 - **WebSocket 帧编辑**（改写负载、注入帧）。那是插件能力（ADR-0017）；核心只观测。
 - **h1 响应 trailer。** Bun 的 `res.addTrailers` 在线上是空操作（实测：chunked
-  终止段不含 trailer 部分），因此 h1 客户端收不到上游 trailer。h2 腿——gRPC
+  终止段不含 trailer 部分），因此 h1 客户端收不到上游 trailer。h2 传输——gRPC
   真正所在的地方——是携带的。
 - **应用层空闲超时**（「安静 N 分钟后关闭连接」）。不做逐面默认值就无法正确：
-  30 秒对 HTTP 腿合适、对 WebSocket 不合适、对 IMAP IDLE 是致命的，而逐面默认
+  30 秒对 HTTP 交换合适、对 WebSocket 不合适、对 IMAP IDLE 是致命的，而逐面默认
   值本身就是一层策略面。描述符上限由 `maxConnections` 承担；半死对端由
   keepalive 回收（§2）。
-- **一条响应腿上的墙钟上限不是空闲超时**，而 ADR-0018 修订 6 就加了这么一个（`INGRESS_PROXY_MAX_EXCHANGE_MS`）。这个区别是机械的，不是修辞的：空闲超时问「这条连接安静得够久了吗，够久就是死了」，上面 §2 用内核探测正确回答了它；上限问「这**一次**交换是否已经超出它的天花板」，而一个在响应中途消失的对端只给得出这一个可回答的问题——在 Bun 1.3.14 上实测，被杀的客户端对 MITM 内层腿什么都不投递（没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，`destroyed` 一直是 false），于是源站 socket 在整个进程生命周期里往一个已经不存在的读者写。上限放在 60 分钟——远高于任何合法流——而且它关的是**这条腿**，从不关连接，也不动隧道的策略姿态。
+- **一次响应交换上的墙钟上限不是空闲超时**，而 ADR-0018 修订 6 就加了这么一个（`INGRESS_PROXY_MAX_EXCHANGE_MS`）。这个区别是机械的，不是修辞的：空闲超时问「这条连接安静得够久了吗，够久就是死了」，上面 §2 用内核探测正确回答了它；上限问「这**一次**交换是否已经超出它的天花板」，而一个在响应中途消失的对端只给得出这一个可回答的问题——在 Bun 1.3.14 上实测，被杀的客户端对 MITM 内层路径什么都不投递（没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，`destroyed` 一直是 false），于是源站 socket 在整个进程生命周期里往一个已经不存在的读者写。上限放在 60 分钟——远高于任何合法流——而且它关的是**这次交换**，从不关连接，也不动隧道的策略姿态。

@@ -67,7 +67,7 @@ function stubEngine(
   id: string,
   name: string,
   profile: EngineProfileSpec,
-  onLegs?: (facts: { profile?: unknown }) => void,
+  onPlan?: (facts: { profile?: unknown }) => void,
 ): EngineDef {
   return {
     id,
@@ -93,8 +93,8 @@ function stubEngine(
         const kept = (profile ?? {}) as { maxContext?: unknown };
         return typeof kept.maxContext === 'number' ? kept.maxContext : 4096;
       },
-      legs: async (facts) => {
-        onLegs?.(facts);
+      spawnPlan: async (facts) => {
+        onPlan?.(facts);
         return [{
           key: facts.runId,
           cmd: facts.binary,
@@ -275,7 +275,7 @@ beforeEach(() => {
     if (url.endsWith('/v1/models')) {
       return new Response(JSON.stringify({ data: [{ id: 'tune-weights' }] }), { status: 200 });
     }
-    // The stub engine's `legs` hook recorded the profile this launch was
+    // The stub engine's `spawnPlan` hook recorded the profile this launch was
     // spawned with, so the fake can "measure" the configuration under test.
     const running = axedLaunchProfiles.at(-1);
     const tokens = fasterWhenDrafterOff && running?.drafting === 'off' ? 640 : 64;
@@ -436,8 +436,8 @@ describe('tune this model', () => {
   });
 
   test('an engine that offers the drafter switch but cannot keep it does not get the axis', async () => {
-    // The candidate is only worth a full model load if `legs` will honour it,
-    // and `legs` reads the profile through this same normalizer. Offering it
+    // The candidate is only worth a full model load if `spawnPlan` will honour it,
+    // and `spawnPlan` reads the profile through this same normalizer. Offering it
     // anyway would measure the SAME configuration twice and label the second
     // one "drafting off" — a wrong answer the operator cannot see through.
     axedLaunchProfiles.length = 0;

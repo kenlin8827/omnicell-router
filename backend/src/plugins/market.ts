@@ -1190,7 +1190,7 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  * `direct` dials the runtime's own fetch. `proxy` dials the operator's effective
  * outbound endpoint, resolved by the ONE resolver every other proxied call uses
  * (`utils/proxy.ts` — `proxy.url` in manual mode, the Clash mixed port in mihomo
- * mode) and dialed through `fetchViaProxy`. There is no third "guess" leg: the
+ * mode) and dialed through `fetchViaProxy`. There is no third "guess" egress: the
  * model-scoped provider/model split is never consulted, because a market read is
  * console traffic, not a provider call.
  *
@@ -1525,7 +1525,7 @@ export interface PluginMarketRow {
 }
 
 export interface PluginMarketSnapshot {
-  /** The leg this read (and any install that follows it) uses. */
+  /** The egress this read (and any install that follows it) uses. */
   egress: MarketEgress;
   registry?: RegistrySource;
   /** The OFFICIAL registry's read problem. Fatal only when `rows` is empty —
@@ -2326,7 +2326,7 @@ export async function prepareMarketPackage(
     // branch. The registry pin still decides which version the CARD describes.
     const buildRef = deps.ref ?? (deps.upgrade ? defaultBranch : row.ref);
     // The clone authenticates as the SAME scope that read the card, and leaves
-    // on the SAME leg. A private source's token is the only credential any of
+    // on the SAME egress. A private source's token is the only credential any of
     // its reads has (ADR-0037 §8), and a `git` child is a process the market
     // does not otherwise reach — without this it dials anonymously and direct.
     const token = rowAuthToken(row.key, settings);
@@ -2354,7 +2354,7 @@ export async function prepareMarketPackage(
     return { bytes: built.zip, version: built.version };
   }
   if (!row.package) return { error: row.packageError ?? 'this repository publishes no installable package' };
-  // The SAME leg the rows were read over: an install must not leave the machine
+  // The SAME egress the rows were read over: an install must not leave the machine
   // on a route the operator did not choose for this feature.
   let transport: typeof fetch;
   try {

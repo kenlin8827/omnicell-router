@@ -18,7 +18,7 @@ import type { PluginManifest } from '../../src/plugins/types.js';
  * gate refuses a `reject` host with 403 BEFORE any dial (the egress lookup
  * cannot stand in for it — a `reject` row has no egress to honour, so the
  * forwarder would dial the host direct), the refusal is the ingress proxy's own
- * envelope, and the returned `wire` names the leg the request ARRIVED on.
+ * envelope, and the returned `wire` names the transport the request ARRIVED on.
  *
  * Driven through real servers (an h1 front and an h2c front) — the same style
  * the ingress-proxy suites use for their forwarders — against a port nothing
@@ -155,7 +155,7 @@ describe('client-gateway relay: ADR-0018 admission gate', () => {
       // (ii) exactly one finish, carrying the gate's note.
       assert.equal(tap.finishes, 1, 'the tap must be finished exactly once');
       assert.deepEqual(tap.notes, ['rejected by rule']);
-      // (iv) the leg the request arrived on, plus the refusal flag.
+      // (iv) the transport the request arrived on, plus the refusal flag.
       assert.deepEqual(result, { wire: 'h1', rejected: true });
     } finally {
       await closeServer(front);
@@ -163,7 +163,7 @@ describe('client-gateway relay: ADR-0018 admission gate', () => {
     }
   });
 
-  it('a reject row answers 403 on the h2 leg too and reports wire: h2', async () => {
+  it('a reject row answers 403 on the h2 transport too and reports wire: h2', async () => {
     setBootRules(REJECT_RULES);
     const port = await closedPort();
     const tap = tapProbe();
@@ -191,7 +191,7 @@ describe('client-gateway relay: ADR-0018 admission gate', () => {
       assert.equal(tap.status, 403);
       assert.equal(tap.finishes, 1);
       assert.deepEqual(tap.notes, ['rejected by rule']);
-      // `wire` is the arrival leg, not a constant: an h2 arrival says so.
+      // `wire` is the arrival transport, not a constant: an h2 arrival says so.
       assert.deepEqual(result, { wire: 'h2', rejected: true });
     } finally {
       await closeServer(front);

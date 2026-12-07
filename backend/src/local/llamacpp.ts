@@ -3,13 +3,13 @@
  *
  * llama-server is the permissive engine: any GGUF, gateway-owned placement
  * (`-ngl N` is literally the plan made literal), and every shared run control
- * maps onto a flag. It therefore declares `placement: 'gateway'` and one leg.
+ * maps onto a flag. It therefore declares `placement: 'gateway'` and one spawn spec.
  * The only profile it keeps is the draft choice: `--spec-type` plus, for a
  * `draft-*` type, `--spec-draft-model`. The list is what build b12728's
  * `--help` prints. `draft-dspine` is not in that list.
  */
 import path from 'node:path';
-import type { EngineFieldOption, EngineLeg, EngineProfileSpec, EngineRuntime } from './engine-runtime.js';
+import type { EngineFieldOption, EngineSpawnSpec, EngineProfileSpec, EngineRuntime } from './engine-runtime.js';
 
 /** The run-option slice llama.cpp's argv reads. */
 export interface LlamaRunOptionsLike {
@@ -237,14 +237,14 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
       ? { serves: true, family: true }
       : { serves: false, reason: 'llama.cpp loads GGUF checkpoints; this file is not one, so this engine cannot serve it' }
   ),
-  legs: async (facts) => {
+  spawnPlan: async (facts) => {
     const normalized = normalizeLlamaProfile(facts.profile);
     if (!normalized.ok) return { error: normalized.error };
     // Auto resolves from the model's draftMatch (runner stamps it on facts).
     const resolved = resolveLlamaDraft(normalized.profile, facts.draftMatch);
     const draft = llamaDraftArgs(resolved);
     if (!draft.ok) return { error: draft.error };
-    const leg: EngineLeg = {
+    const spec: EngineSpawnSpec = {
       key: facts.runId,
       cmd: facts.binary,
       args: llamaServerArgs(
@@ -262,7 +262,7 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
       cwd: path.dirname(facts.binary),
       aux: false,
     };
-    return [leg];
+    return [spec];
   },
 };
 

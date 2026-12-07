@@ -133,7 +133,7 @@ export interface ModelTestOutcome {
    *  which rotates the enabled chain until one key works). */
   credential?: { id: string; label?: string };
   /** Egress the probe actually used (backend vocabulary, api.ts). Absent =
-   *  unknown: nothing reported a leg (a plugin that owns its socket, e.g. a
+   *  unknown: nothing reported an egress (a plugin that owns its socket, e.g. a
    *  spawned vendor daemon, cannot be observed by the core). */
   egress?: 'direct' | 'proxy';
   /** Redacted outbound-proxy origin; only with `egress: 'proxy'`. */

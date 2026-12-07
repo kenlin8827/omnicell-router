@@ -14,7 +14,7 @@
 2. 裸梯队别名 `lite|plus|pro|ultra` → `force_tier`（Layer 0，ADR-0001）。这些 id 是 RESERVED——模型与 combo 都不得注册（`RESERVED_IDS`，`member-match.ts`）。历史备注：这些别名最初带前缀（`auto-lite`…`auto-ultra`）；同一次清理中去掉了前缀，并退役了裸 `default` 别名（它是 `auto` 的同义词）——不存在遗留兼容层：旧 id 直接解析失败。
 3. 精确已注册 id → 透明直通：钉扎该模型并强制其梯队（`:364-373`）。
 4. 变体兄弟 `base-variant` / `base#variant` → 路由到 BASE，钉扎变体的 `reasoningEffort`、压过客户端所发思考级别（`ModelVariant = {id, reasoningEffort}`；`:375-387`）。真实注册 id 永远赢过兄弟名；combo 赢过变体引用；`#` 无匹配变体 → **响亮 404，绝不静默转 auto**（`:388-398`）。
-5. 裸上游名（无 provider 前缀——客户端按其自家目录点名模型的方式）：全部命中返回，按输入价、id 定序（`getModelsByUpstreamName`）；MITM 腿额外按被拦截 host 收窄（`upstreamHost` 取自客户端请求 host——原生腿刻意不信 Host，防伪冒；`:106-124,415-418`）。裸命中**绝不**抢占某个仍是活跃 combo id 的名字（`:425`）——该名字的网关自释义是它公布的 combo；同名物理模型仍可用带 provider 前缀的完整 id 直达。
+5. 裸上游名（无 provider 前缀——客户端按其自家目录点名模型的方式）：全部命中返回，按输入价、id 定序（`getModelsByUpstreamName`）；MITM 传输额外按被拦截 host 收窄（`upstreamHost` 取自客户端请求 host——原生传输刻意不信 Host，防伪冒；`:106-124,415-418`）。裸命中**绝不**抢占某个仍是活跃 combo id 的名字（`:425`）——该名字的网关自释义是它公布的 combo；同名物理模型仍可用带 provider 前缀的完整 id 直达。
 6. combo id（在精确 id 与变体兄弟分支之后、`auto` 之前检查——且优先于裸名命中）：成员表**就是**候选池，梯队池/会话棘轮/结构断言升档全部旁路；成员全未注册的 combo **快速报错**——绝不静默降级成 `auto`（不可见的计费/模型漂移）（`:439-467`）。管线执行前的占位模型解析（思考档位机制）对 combo 与点名显式模型**不得**咨询梯队池——"无任何梯队规则认领模型"的 pool-less 部署下两条路径必须保持可调用（`:584-591, 705-722`——会话 resolver 与占位模型两处）。
 7. 其余未注册名 → `auto`，由梯队池裁定。这就是智能路由本身（例如 Claude Code 内切模型后送来的原生 `claude-opus-*` 名落到 `auto` 池链）。
 
@@ -30,10 +30,10 @@
 - **归属梯队（派生视图）**：`m.tier` = 按梯队序 lite→plus→pro→ultra 的首次认领（`claimModel`），并把该认领的 priority/列表代表标志与 effortMap 存到注册对象上。它**只**为需要单一梯队值的消费方存在——钉扎模型的 force_tier、按梯队的上报（`tierUsed` 回落到它，否则上报实际服务池的梯队）、model-access 的梯队展开，以及裸 auto 拓宽池的邻近排序。**池成员资格绝不读它**。
 - `tier` 是**可选的**：`undefined` 是**第四态**，不是错误——没有任何梯队的成员表认领该模型，所以它不进任何候选池。它是一个普通的可选值，而不是被加宽的 `TierLevel` 联合，好让 `TIER_RANK` / failover 链 / 会话棘轮继续在严格四值词汇上运作；每个读取方自行声明「无归属梯队」对它意味着什么。
 - 链序 = 权重降序、再认领序号（`buildTierPoolEntries`）——权重排序对**每一种**策略的链都生效，权重相同才按该梯队的规则序号。`priority` 取该链首（failover 沿用同一顺序），永不读取轮转游标。`weighted_round_robin` 是链上的平滑加权轮询（权重 w 的成员每轮被服务 w 次且均匀交错）；`round_robin` 走同一轮转内核但所有成员权重按 1 计——等权轮转、权重被忽略。任何其他值（含已退役的 `weighted` 加权随机抽取旧拼写）在读写两侧都归一化为 `priority`：只有三种拼写会被持久化，已有 `weighted` 与 `round_robin`（两者都是旧加权机制：加权随机抽取 / 连续加权槽位）由 v6→v7 迁移在升级时统一改写为 `weighted_round_robin`；新的等权 `round_robin` 是升级后的显式选择。代表（`tierDefaults`、空池回退链）就是各梯队的池首，每次提交都重算。
-- **选主发生在哪里由会话模式决定，不由策略决定。** 有持久 pin 时（`session.enabled` + `monotonic`/`sticky`，默认值），策略选主只在 pin 诞生与重钉时发生一次；该会话后续每一轮都服务这个 pin（prompt-cache 亲和，ADR-0002），游标不再前进。强制梯队的轮次（ADR-0014）对同梯队的 pin 出于同一亲和理由照常跟随；pin 在强制梯队之外时既不跟随也不改写，该轮就在强制池里抽一次。`stateless` 或 `session.enabled: false` 下不存 pin，所以选主每请求发生一次，落在实际服务链的链首（auto 直连、lite 级联与升档腿都一样）。Combo 绕过会话、按请求轮转（见下 `ComboConfig`）。
-- **可级联轮次只抽将要服务的腿，不抽被丢弃的预选。** 当 lite 抢跑级联将决定路由时，orchestrator
+- **选主发生在哪里由会话模式决定，不由策略决定。** 有持久 pin 时（`session.enabled` + `monotonic`/`sticky`，默认值），策略选主只在 pin 诞生与重钉时发生一次；该会话后续每一轮都服务这个 pin（prompt-cache 亲和，ADR-0002），游标不再前进。强制梯队的轮次（ADR-0014）对同梯队的 pin 出于同一亲和理由照常跟随；pin 在强制梯队之外时既不跟随也不改写，该轮就在强制池里抽一次。`stateless` 或 `session.enabled: false` 下不存 pin，所以选主每请求发生一次，落在实际服务链的链首（auto 直连、lite 级联与升档调用都一样）。Combo 绕过会话、按请求轮转（见下 `ComboConfig`）。
+- **可级联轮次只抽将要服务的阶段，不抽被丢弃的预选。** 当 lite 抢跑级联将决定路由时，orchestrator
   **跳过**执行前的 auto 抽取（否则会为一个请求根本不服务的模型推进游标，占位也终被丢弃）；用于
-  effort 预览的占位取池首，永不抽取。级联随后按实际服务的每条腿各抽一次（lite 冲锋、再升档梯队）。
+  effort 预览的占位取池首，永不抽取。级联随后按实际服务的每个阶段各抽一次（lite 冲锋、再升档梯队）。
   已持久化的会话 pin 本就提供执行前模型，且不会压制级联。
 - **轮转游标以成员 id 与其声明权重为键。** 组成变化**或**权重变化（同 id、新份额）都会开启新的
   信用向量，池缩到单成员时同样重置，恢复后的池不会沿用变化前累积的信用。权重在每个边界都归一化到

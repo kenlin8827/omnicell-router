@@ -79,7 +79,7 @@ describe('ingress-proxy: no inbound credential', () => {
     try {
       const plain = await rawExchange(handle.port, 'GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n');
       // Never a 407: there is no credential to demand. The exchange reaches the
-      // forward leg (an unreachable fixture host answers 502 instead).
+      // forward route (an unreachable fixture host answers 502 instead).
       assert.doesNotMatch(plain, /407 Proxy Authentication Required/, plain);
     } finally {
       await handle.close();

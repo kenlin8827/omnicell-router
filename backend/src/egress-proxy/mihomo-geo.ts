@@ -10,7 +10,7 @@
  * missing, so the failure is a clear console message instead of a dead core.
  * Once installed the files are used offline; mihomo never re-fetches them
  * (the generated config leaves `geo-auto-update` off). Refreshing is an
- * operator action with two egress legs: the machine's own network (OS system
+ * operator action with two egress routes: the machine's own network (OS system
  * proxy when one is enabled, bypass list honoured) or the Clash node itself.
  * Each asset streams through the shared resumable downloader
  * (`proxy/asset-download.ts`), so an interrupted 8 MB database continues on the
@@ -97,20 +97,20 @@ export function geoAssetsPresent(dir: string): boolean {
 
 /** Which egress the download takes (ADR-0022): the machine's own network or
  *  the Clash core's selected node. */
-export type MihomoGeoLeg = 'machine' | 'node';
+export type MihomoGeoRoute = 'machine' | 'node';
 
-export interface GeoLegFetchOptions {
-  /** `node` leg only: the core's mixed port — the exit it already listens on. */
+export interface GeoFetchOptions {
+  /** `node` route only: the core's mixed port — the exit it already listens on. */
   mixedPort?: number;
   /** Test seam — a CI box's own OS settings are not the fixture. */
   osProxyReader?: () => Promise<OsProxyEndpoint | undefined>;
 }
 
 /**
- * The proxy URL the machine leg should dial for `url`: the OS system proxy
+ * The proxy URL the machine route should dial for `url`: the OS system proxy
  * unless the host sits on its bypass list. `undefined` means connect directly.
  */
-export function machineLegProxy(endpoint: OsProxyEndpoint | undefined, url: string): string | undefined {
+export function machineRouteProxy(endpoint: OsProxyEndpoint | undefined, url: string): string | undefined {
   if (!endpoint) return undefined;
   let host: string;
   try {
@@ -138,14 +138,14 @@ function inputUrl(input: Parameters<typeof fetch>[0]): string {
  *   none is. Needs no running core. The check runs per request, so the
  *   redirect to `objects.githubusercontent.com` is judged on its own host.
  * - `node` — through the core's mixed port, i.e. the operator's selected
- *   node. The caller must refuse this leg while the core is down; by the time
+ *   node. The caller must refuse this route while the core is down; by the time
  *   a request lands here the core is expected to be listening.
  */
-export async function geoFetchForLeg(leg: MihomoGeoLeg, opts: GeoLegFetchOptions = {}): Promise<typeof fetch> {
-  if (leg === 'node') {
+export async function geoFetchFor(route: MihomoGeoRoute, opts: GeoFetchOptions = {}): Promise<typeof fetch> {
+  if (route === 'node') {
     const port = opts.mixedPort;
     if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) {
-      throw new Error('mixed port unavailable for the node leg');
+      throw new Error('mixed port unavailable for the node route');
     }
     const proxy = `http://127.0.0.1:${port}`;
     return (input, init) => fetchViaProxy(inputUrl(input), init ?? {}, proxy);
@@ -153,7 +153,7 @@ export async function geoFetchForLeg(leg: MihomoGeoLeg, opts: GeoLegFetchOptions
   const endpoint = await (opts.osProxyReader ?? readOsProxyEndpoint)();
   return (input, init) => {
     const url = inputUrl(input);
-    const proxy = machineLegProxy(endpoint, url);
+    const proxy = machineRouteProxy(endpoint, url);
     return proxy ? fetchViaProxy(url, init ?? {}, proxy) : fetch(input, init);
   };
 }

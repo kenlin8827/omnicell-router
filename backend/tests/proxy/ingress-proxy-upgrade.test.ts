@@ -13,7 +13,7 @@ import { commitGateways, removeGateway, stageGateway } from '../../src/plugins/g
 import type { ClientGatewayPlugin } from '../../src/plugins/types.js';
 
 /**
- * WebSocket / generic `Upgrade:` relay on the MITM leg (`relayUpgrade`,
+ * WebSocket / generic `Upgrade:` relay on the MITM transport (`relayUpgrade`,
  * ADR-0008 §3).
  *
  * REAL sockets end-to-end: CONNECT → MITM terminator → decrypted head sniff →
@@ -281,7 +281,7 @@ describe('ingress-proxy: client-gateway upgrade hook', () => {
   });
 });
 
-describe('ingress-proxy: WebSocket / Upgrade relay on the MITM leg', () => {
+describe('ingress-proxy: WebSocket / Upgrade relay on the MITM transport', () => {
   it('relays the handshake byte-verbatim, keeps pipelined bytes, and stays bidirectional', async () => {
     const caDir = tmpCaDir();
     const ca = ensureTestCa(caDir);
@@ -384,7 +384,7 @@ describe('ingress-proxy: WebSocket / Upgrade relay on the MITM leg', () => {
       tlsSock.write(WS_HANDSHAKE.replace('{host}', `ws.test:${deadPort}`));
       await seen.waitFor('502 Bad Gateway');
       // The answer now carries the CLASSIFIED failure (ADR-0019): the origin
-      // leg's error code rides along instead of a generic "connection failed".
+      // call's error code rides along instead of a generic "connection failed".
       assert.match(seen.text(), /upstream connection failed/);
       assert.match(seen.text(), /ECONNREFUSED|upstream connection failed \(/);
     } finally {

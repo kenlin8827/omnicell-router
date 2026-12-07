@@ -67,9 +67,9 @@ interface CapturePromptHints {
  * and `sessionId` (the session layer). No reader reconstructs a boundary
  * from bodies, prompt text or message counts — all of those are written here.
  *
- * `direction` names the LEG, not a vector: `client` = client ↔ gateway,
+ * `direction` names the SIDE, not a vector: `client` = client ↔ gateway,
  * `upstream` = gateway ↔ provider. A response event carries the same
- * `direction` as its request. There is no `gateway` leg.
+ * `direction` as its request. There is no `gateway` direction.
  */
 export const CAPTURE_SCHEMA = 2;
 
@@ -105,7 +105,7 @@ export interface CaptureEvent {
   /** Structural provenance for the boundary decision (see turn-boundary.ts). */
   turnDecision: TurnDecision;
   /**
-   * 1-based attempt ordinal WITHIN (requestId, leg). One client exchange is
+   * 1-based attempt ordinal WITHIN (requestId, direction, purpose). One client exchange is
    * always 1; every upstream failover hop / in-place retry increments it.
    * Written at emit time, never inferred at read time.
    */
@@ -171,7 +171,7 @@ export interface CaptureEvent {
    * `name` are persisted — the token value is never stored, consistent with
    * the credential deny-list in `observability/http-exchange.ts` (the raw
    * Authorization / x-api-key header values stay `[REDACTED]`).
-   * Absent (`undefined`) when the leg has no key identity: keyless /v1 calls
+   * Absent (`undefined`) when the exchange has no key identity: keyless /v1 calls
    * or MITM ingress-proxy tunnels (CONNECT-authenticated), plus requests
    * archived before this field existed.
    */
@@ -186,9 +186,9 @@ export interface CaptureEvent {
   /** Error message if THIS phase errored (e.g. upstream request never got a response). */
   error?: string;
   /**
-   * SSE tag for THIS leg (ADR-0008 §1). On a REQUEST event: the body asked
-   * for a streamed answer (client leg: the caller's `stream` flag; upstream
-   * leg: the `stream:true` the gateway actually sent). On a CLIENT RESPONSE
+   * SSE tag for THIS exchange (ADR-0008 §1). On a REQUEST event: the body asked
+   * for a streamed answer (client direction: the caller's `stream` flag;
+   * upstream direction: the `stream:true` the gateway actually sent). On a CLIENT RESPONSE
    * event: the gateway wrote an SSE body (`beginSse` was used). Absent when
    * the protocol carries no such signal (binary/hex bodies, pre-tag archives)
    * — never guessed from a content-type string.
@@ -202,7 +202,7 @@ export interface CaptureEvent {
   proxy?: string;
   /**
    * Why this exchange happened when it is NOT the turn's ordinary client or
-   * candidate-execution traffic. `l2-decision` marks the HTTP leg the Layer 2
+   * candidate-execution traffic. `l2-decision` marks the HTTP exchange the Layer 2
    * decision layer fires inside a routed turn (upstream direction, attached to the
    * outer request's requestId/sessionId). Absent = ordinary traffic.
    */
@@ -243,19 +243,20 @@ export interface CaptureKeyIdentity {
   name: string;
 }
 
-/** A leg of one request. There is no `gateway` leg — ADR-0024 §5. */
-export type CaptureExchangeLeg = 'client' | 'upstream' | 'decision';
+/** The two HTTP directions of one request. There is no `gateway` direction — ADR-0024 §5. */
+export type CaptureExchangeDirection = 'client' | 'upstream';
 
 /**
  * ONE HTTP exchange = one request event + its response event, paired by
  * `exchangeId`. A request owns 2-N of these (client, upstream, every failover
  * attempt, the Layer-2 decision pair). `attempt` is 1-based within
- * `(requestId, leg)`; no hop is ever overwritten.
+ * `(requestId, direction, purpose)`; no hop is ever overwritten.
  */
 export interface CaptureExchange {
-  leg: CaptureExchangeLeg;
+  direction: CaptureExchangeDirection;
   attempt: number;
   exchangeId: string;
+  /** `l2-decision` marks the Layer-2 decision pair (an upstream-direction exchange). */
   purpose?: ExchangePurpose;
   request?: CaptureEvent;
   response?: CaptureEvent;
@@ -267,37 +268,44 @@ export interface CaptureExchange {
   genMs?: number;
   /**
    * SSE tag of the REQUEST side of this exchange: the client's ask (client
-   * leg) or the transport the gateway actually sent (upstream leg). Absent on
-   * archives written before the tag existed, and on bodies with no flag.
+   * direction) or the transport the gateway actually sent (upstream direction).
+   * Absent on archives written before the tag existed, and on bodies with no flag.
    */
   requestStream?: boolean;
   /**
-   * SSE tag of the RESPONSE side (client legs): true iff the gateway wrote an
-   * SSE body. Undefined for upstream legs (their transport is the request tag)
-   * and for pre-tag archives.
+   * SSE tag of the RESPONSE side (client direction): true iff the gateway wrote
+   * an SSE body. Undefined for upstream direction (their transport is the
+   * request tag) and for pre-tag archives.
    */
   responseStream?: boolean;
 }
 
-/** The last exchange of a leg — the one that served the client. */
+/**
+ * The last exchange of one direction — the one that served the client. Omit
+ * `purpose` for the ordinary exchange; pass `'l2-decision'` for the decision pair.
+ */
 export function primaryExchange(
   summary: CaptureRequestSummary,
-  leg: CaptureExchangeLeg
+  direction: CaptureExchangeDirection,
+  purpose?: ExchangePurpose
 ): CaptureExchange | undefined {
   let found: CaptureExchange | undefined;
   for (const ex of summary.exchanges) {
-    if (ex.leg === leg && (found === undefined || ex.attempt >= found.attempt)) found = ex;
+    if (ex.direction !== direction) continue;
+    if (purpose === undefined ? ex.purpose !== undefined : ex.purpose !== purpose) continue;
+    if (found === undefined || ex.attempt >= found.attempt) found = ex;
   }
   return found;
 }
 
-/** Convenience projection: one side of the primary exchange of a leg. */
+/** Convenience projection: one side of the primary exchange of a direction. */
 export function exchangeEvent(
   summary: CaptureRequestSummary,
-  leg: CaptureExchangeLeg,
-  phase: 'request' | 'response'
+  direction: CaptureExchangeDirection,
+  phase: 'request' | 'response',
+  purpose?: ExchangePurpose
 ): CaptureEvent | undefined {
-  return primaryExchange(summary, leg)?.[phase];
+  return primaryExchange(summary, direction, purpose)?.[phase];
 }
 
 /**
@@ -403,7 +411,7 @@ interface CaptureSessionRow {
    * normally a single entry (one archive, one application); more when the app
    * rotated keys mid-session. The FIRST element doubles as the display anchor
    * (no separate singular field — it would be derivable). Absent on legacy
-   * archives written before key attribution existed and on key-less legs
+   * archives written before key attribution existed and on key-less exchanges
    * (MITM, master-key access).
    */
   apiKeys?: CaptureKeyIdentity[];
@@ -931,7 +939,7 @@ export class CaptureRecorder {
         const st = fs.statSync(filePath);
         // Per-REQUEST outcome tally for the console badges. Every line is a
         // schema-2 http-exchange event; events are grouped by requestId so a
-        // failover with 6 legs still counts as one request and one outcome.
+        // failover spanning 6 hops still counts as one request and one outcome.
         let requests = 0;
         let failed = 0;
         let lastStatus: 'ok' | 'error' | undefined;
@@ -1673,7 +1681,7 @@ export class CaptureRecorder {
   /**
    * Group a flat list of capture events into REQUESTS by the gateway-owned
    * `requestId`. Each request owns an `exchanges[]` list bucketed by
-   * `(leg, attempt)`, so EVERY failover hop and the Layer-2 decision pair
+   * `(direction, purpose, attempt)`, so EVERY failover hop and the Layer-2 decision pair
    * survive — nothing is last-write-wins.
    *
    * No turn boundary, prompt, message count or ordinal is derived here:
@@ -1685,8 +1693,8 @@ export class CaptureRecorder {
     const byRequest = new Map<string, CaptureRequestSummary>();
     const exchangeByKey = new Map<string, CaptureExchange>();
 
-    const legOf = (ev: CaptureEvent): CaptureExchangeLeg =>
-      ev.purpose === 'l2-decision' ? 'decision' : ev.direction === 'client' ? 'client' : 'upstream';
+    const directionOf = (ev: CaptureEvent): CaptureExchangeDirection =>
+      ev.direction === 'client' ? 'client' : 'upstream';
 
     for (const ev of events) {
       let summary = byRequest.get(ev.requestId);
@@ -1714,12 +1722,12 @@ export class CaptureRecorder {
       }
       if (ev.error && !summary.error) summary.error = ev.error;
 
-      const leg = legOf(ev);
+      const direction = directionOf(ev);
       const key = `${ev.requestId}|${ev.exchangeId}`;
       let exchange = exchangeByKey.get(key);
       if (!exchange) {
         exchange = {
-          leg,
+          direction,
           attempt: ev.attempt ?? 1,
           exchangeId: ev.exchangeId,
           ...(ev.purpose ? { purpose: ev.purpose } : {}),
@@ -2356,7 +2364,7 @@ export class CaptureRecorder {
   public static protocolFromRequestLine(requestLine: unknown): CaptureSessionProtocol | undefined {
     if (typeof requestLine !== 'string') return undefined;
     // The path segment; tolerates ABSOLUTE-FORM lines (`POST https://host/p?q`
-    // — the MITM client leg) by skipping an optional scheme+authority prefix.
+    // — the MITM client side) by skipping an optional scheme+authority prefix.
     const m = /^\w+ (?:[a-z][a-z0-9+.-]*:\/\/[^/?\s]+)?([^?\s]+)(?:\?\S*)? HTTP\//.exec(requestLine);
     if (!m) return undefined;
     switch (m[1]) {

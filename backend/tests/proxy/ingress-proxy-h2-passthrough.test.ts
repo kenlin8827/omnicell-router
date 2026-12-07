@@ -17,7 +17,7 @@ import { initProxyConfig } from '../../src/utils/proxy.js';
 import { setBootRules } from '../../src/ingress-proxy/egress.js';
 
 /**
- * Transparent h2 forward (the faithful half of the MITM leg, ADR-0017 §3).
+ * Transparent h2 forward (the faithful half of the MITM transport, ADR-0017 §3).
  *
  * These are REAL sockets: a real upstream h2/TLS server, the real relay, a
  * real downstream client. What is asserted is exactly what a protocol-complete
@@ -25,10 +25,10 @@ import { setBootRules } from '../../src/ingress-proxy/egress.js';
  * bidirectional bodies, response trailers (`grpc-status`) and the access-log
  * tap — plus the h1 fallback signal and the ALPN matrix of the terminator.
  *
- * The downstream leg here is h2c, mirroring the proxy's own h2 inner loopback.
+ * The downstream transport here is h2c, mirroring the proxy's own h2 inner loopback.
  * Trailers are asserted on h2 ONLY because Bun's h1 `ServerResponse.addTrailers`
  * is a wire no-op (verified: the h1 client sees `{}`); gRPC clients are h2 by
- * definition, which is precisely why the h2 leg exists.
+ * definition, which is precisely why the h2 transport exists.
  */
 
 function tmpCaDir(): string {
@@ -303,7 +303,7 @@ describe('ingress-proxy: transparent h2 forward', () => {
         if (relay.owned) return;
         // The h2→h1 handoff must be fed a COMPLETE body: the drain keeps the
         // listeners attached until END, so the preface holds every byte and the
-        // h1 leg never depends on Bun's compatible-pause buffering.
+        // h1 transport never depends on Bun's compatible-pause buffering.
         const prefaceBytes = relay.preface?.chunks.reduce((n, c) => n + c.length, 0) ?? 0;
         assert.equal(relay.preface?.ended, true);
         assert.equal(prefaceBytes, body.length);
@@ -363,7 +363,7 @@ describe('ingress-proxy: transparent h2 forward', () => {
       const out = await driveH1(frontPort, { path: '/x', body: 'payload' });
       assert.equal(results.length, 1);
       assert.equal(results[0].owned, false, 'a non-h2 upstream must hand the exchange back to the h1 forwarder');
-      assert.equal(out.body, 'h1-fallback', 'the fallback owns the response — the h2 leg wrote nothing');
+      assert.equal(out.body, 'h1-fallback', 'the fallback owns the response — the h2 transport wrote nothing');
     } finally {
       closeH2Pool();
       await close(front);
@@ -510,7 +510,7 @@ function handshake(sock: net.Socket, caCertPem: string, servername: string, alpn
   });
 }
 
-describe('ingress-proxy: ALPN matrix on the MITM leg', () => {
+describe('ingress-proxy: ALPN matrix on the MITM transport', () => {
   it('unclaimed host + h2-only client negotiates h2 (gRPC/Connect clients are no longer broken)', async () => {
     const handle = await createIngressProxyServer({
       port: 0,

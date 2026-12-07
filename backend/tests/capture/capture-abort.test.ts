@@ -18,9 +18,9 @@
  *       Pre-flip produced ZERO response events (dangling request record);
  *       post-flip the terminal send still finalizes — the transport's
  *       isClientGone() is false because Bun hides the state, so the pairing
- *       record is the real 200. A 499 on this leg would be a FALSE POSITIVE
+ *       record is the real 200. A 499 on this transport would be a FALSE POSITIVE
  *       and is asserted away.
- *     • Bun >= 1.4: the destroy IS detected, so the leg captures the 499 —
+ *     • Bun >= 1.4: the destroy IS detected, so the transport captures the 499 —
  *       the same discipline the Node branch asserts (no blind 200).
  *   M2 server-destroy (socket.destroy() on the SERVER-side socket — the
  *   sanctioned simulation of "the state Node's runtime produces on abort",
@@ -29,7 +29,7 @@
  *     • Bun:  pre-flip ZERO events (close hook dead); post-flip exactly
  *       one 499 — `socket.destroyed` IS observable at send time, so the
  *       terminal gone-check synthesizes it (the flip's pairing fix for the
- *       Fastify leg).
+ *       Fastify transport).
  *
  * Zero-edit invariants pinned across both implementations: the client
  * REQUEST event is always exactly one; client RESPONSE events are AT MOST
@@ -201,7 +201,7 @@ async function abortCase(urlPath: string, bodyObj: Record<string, unknown>, mech
       assertAbortRecord(ev, urlPath);
     }
   } else {
-    // Bun < 1.4 hides the destroy (header matrix M1): the leg either emits
+    // Bun < 1.4 hides the destroy (header matrix M1): the transport either emits
     // nothing or blind-pairs the terminal send. A 499 here would be a false
     // positive from broken gone-detection.
     for (const ev of resEvents) {
@@ -211,7 +211,7 @@ async function abortCase(urlPath: string, bodyObj: Record<string, unknown>, mech
   sock.destroy();
 }
 
-describe('capture-abort (real listener, Fastify leg)', () => {
+describe('capture-abort (real listener, Fastify transport)', () => {
   before(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-capture-abort-'));
     const config = loadConfig();

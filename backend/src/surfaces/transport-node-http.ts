@@ -8,14 +8,14 @@ import {
 import type { TransportContext } from './types.js';
 import { bodyLimitFor, payloadTooLarge, requestBodyTimeout, writeRefusalAnswer } from './body-admission.js';
 import { REQUEST_BODY_IDLE_TIMEOUT_MS } from '../config/defaults.js';
-import { createClientLegWatchdog, writeWithBackpressure, type ClientLegWatchdog } from './transport-backpressure.js';
+import { createClientStreamWatchdog, writeWithBackpressure, type ClientStreamWatchdog } from './transport-backpressure.js';
 
 /**
- * Raw node:http transport (the MITM ingress-proxy leg) — the second
+ * Raw node:http transport (the MITM ingress-proxy transport) — the second
  * implementation of the frozen TransportContext terminal-send discipline
  * (contract §1.5). The interceptor reads the body, hands this transport to
  * dispatchSurface, and the SAME chat pipelines then run byte-comparable on
- * both legs.
+ * both transports.
  *
  * POLICY EXEMPTION (deliberate): intercepted traffic carries NO gateway key —
  * the upstream Authorization header belongs to the real upstream API, so
@@ -31,14 +31,14 @@ import { createClientLegWatchdog, writeWithBackpressure, type ClientLegWatchdog 
 /**
  * Read the request body with the gateway's hard cap (`bodyLimitFor('gateway')` —
  * the SAME number the native Fastify routes pass as bodyLimit, so one admission
- * ceiling covers both legs; `client.bodyLimits.maxBytes` moves it for both at the
+ * ceiling covers both transports; `client.bodyLimits.maxBytes` moves it for both at the
  * next boot). Oversized bodies reject with a BodyAdmissionError
  * that already carries the 413 status, the `payload_too_large` code and the
  * client-facing sentence; the caller only has to answer with it.
  *
- * The cap is measured on the WIRE here (this leg buffers before decoding), and
+ * The cap is measured on the WIRE here (this transport buffers before decoding), and
  * `model-gateway.ts` re-checks after `decompressBody`, so a compressed body
- * cannot slip past the ceiling that the native leg applies to its inflated
+ * cannot slip past the ceiling that the native transport applies to its inflated
  * stream.
  *
  * A STALLED body is refused too, with 408 (see `requestBodyTimeout`). The
@@ -116,7 +116,7 @@ export interface PreDispatchEnvelope {
 /**
  * Pre-dispatch error (413 oversized body / 400 invalid JSON): sent through
  * the surface's own error envelope BEFORE any orchestrator call, so no
- * capture events exist on this path on either leg (contract §4: 400/403
+ * capture events exist on this path on either transport (contract §4: 400/403
  * precede process). Adapters never throw — write failures are logged loud.
  */
 export function sendPreDispatchError(
@@ -126,9 +126,9 @@ export function sendPreDispatchError(
   message: string,
   code?: string,
   /** The rejection's negotiation headers (`Accept-Encoding` for a refused coding,
-   *  `Accept` for a refused media type). Carried through so the MITM leg advertises
-   *  exactly what the native leg does — a client that only reads the headers learns
-   *  the fix on neither leg if they are dropped here. */
+   *  `Accept` for a refused media type). Carried through so the MITM transport advertises
+   *  exactly what the native transport does — a client that only reads the headers learns
+   *  the fix on neither transport if they are dropped here. */
   headers?: Record<string, string>
 ): void {
   let serialized: string;
@@ -155,18 +155,18 @@ function logWriteError(err: unknown, message: string): void {
 }
 
 /**
- * Build the MITM-leg transport. `captureEnabled` is the SURFACE capture
+ * Build the MITM transport transport. `captureEnabled` is the SURFACE capture
  * policy threaded in by the caller: `true` wires the
  * captureProcessContext() trio — who actually emits is the pipeline's
  * decision (it consults the recorder master). `false` answers {} and so
- * structurally disables client events on that leg.
+ * structurally disables client events on that transport.
  */
 export function createNodeHttpTransport(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   captureEnabled: boolean
 ): TransportContext {
-  // Capture plumbing for the MITM leg: hand the ORIGINAL request line +
+  // Capture plumbing for the MITM transport: hand the ORIGINAL request line +
   // headers to the capture (they are otherwise empty on this path — no
   // Fastify request exists here). The response side is finalized
   // SYNCHRONOUSLY after res.end. Client-abort detection uses the REQUEST
@@ -178,9 +178,9 @@ export function createNodeHttpTransport(
   let clientCtx: ClientExchangeContext | undefined;
   let clientGone = false;
   // SSE stall deadline (shared implementation, same reasoning as the Fastify
-  // leg): a peer that never drains and never reports abort parks the relay, so
+  // transport): a peer that never drains and never reports abort parks the relay, so
   // the exchange — including its terminal 499 — is closed from a timer instead.
-  let sseWatchdog: ClientLegWatchdog | undefined;
+  let sseWatchdog: ClientStreamWatchdog | undefined;
   req.on('aborted', () => {
     clientGone = true;
     sseWatchdog?.stop();
@@ -205,7 +205,7 @@ export function createNodeHttpTransport(
     headers: req.headers as Record<string, string | string[] | undefined>,
     clientIp: req.socket.remoteAddress || undefined,
 
-    // Trusted-local-machine leg: see the POLICY EXEMPTION block above.
+    // Trusted-local-machine transport: see the POLICY EXEMPTION block above.
     access: {
       kind: 'exempt',
       keyName: '',
@@ -221,7 +221,7 @@ export function createNodeHttpTransport(
             url: req.url || '',
             headers: req.headers as Record<string, string | string[] | undefined>,
             // Scheme marker for the origin-form url case: an origin-form
-            // url on this transport is always a TLS-DECRYPTED MITM leg
+            // url on this transport is always a TLS-DECRYPTED MITM transport
             // (plain-HTTP proxy requests arrive absolute-form and never
             // consult the marker).
             scheme: 'https' as const,
@@ -233,7 +233,7 @@ export function createNodeHttpTransport(
         : {},
 
     relayUpstream: (up) => {
-      // Verbatim origin relay (direct legs): the pipe IS the response —
+      // Verbatim origin relay (direct transports): the pipe IS the response —
       // status/headers/body bytes pass through untouched; the capture stash
       // accumulates the same bytes the client receives.
       try {
@@ -296,8 +296,8 @@ export function createNodeHttpTransport(
 
     beginSse: (headers) => {
       // R-5 SECURITY posture: deliberately NO 'Connection: keep-alive' and
-      // NO 'Access-Control-Allow-Origin' here (the Fastify leg keeps both —
-      // that leg owns browser CORS itself). The MITM leg impersonates the
+      // NO 'Access-Control-Allow-Origin' here (the Fastify transport keeps both —
+      // that transport owns browser CORS itself). The MITM transport impersonates the
       // upstream origin (api.openai.com etc.); adding ACAO:* would teach
       // any page the browser visited through the proxy that this forged
       // origin is CORS-permeable, widening the blast radius of the MITM CA.
@@ -310,11 +310,11 @@ export function createNodeHttpTransport(
       } catch (err) {
         logWriteError(err, 'node-http beginSse writeHead failed');
       }
-      sseWatchdog = createClientLegWatchdog({
+      sseWatchdog = createClientStreamWatchdog({
         onStall: (idleTimeoutMs) => {
           logWriteError(
             new Error(`No SSE frame reached the client for ${idleTimeoutMs}ms — closing the exchange`),
-            'node-http SSE client leg stalled'
+            'node-http SSE client transport stalled'
           );
           clientGone = true;
           try {
@@ -328,7 +328,7 @@ export function createNodeHttpTransport(
     },
 
     writeSseChunk: (chunk) => {
-      // C-5: per-chunk write parity with the Fastify leg (byte streams stay
+      // C-5: per-chunk write parity with the Fastify transport (byte streams stay
       // identical; the capture stash accumulates the same frames).
       if (clientCtx) {
         markClientResponseStreamStart(clientCtx);

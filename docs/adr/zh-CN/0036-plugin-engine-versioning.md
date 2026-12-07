@@ -98,7 +98,7 @@
 
 **被破坏的是什么。** `ModelServicePluginHost.resolveProxy(url, match?) => string | undefined` 被**移除**，取代者是 `outboundProxy(target, match?) => EgressVerdict`（ADR-0022）。两件事同时变了，任一件单独都足够构成契约变更：
 
-- **名字**（`resolveProxy` → `outboundProxy`，直接标明它回答的是哪条轴——**出站**那条腿——并且不再与无关的 `ClientGatewayPlugin.egressFor({ host })` 撞名：后者是**另一个平面**上按主机的认领回答。一个问「我自己这次拨号走哪条腿」，另一个问「客户端连到我认领的这台主机，走哪条腿」）；
+- **名字**（`resolveProxy` → `outboundProxy`，直接标明它回答的是哪条轴——**出站**那条 egress——并且不再与无关的 `ClientGatewayPlugin.egressFor({ host })` 撞名：后者是**另一个平面**上按主机的认领回答。一个问「我自己这次拨号走哪个 egress」，另一个问「客户端连到我认领的这台主机，走哪个 egress」）；
 - **契约**：旧契约回答一个裸字符串，其中 `undefined` 表示直连——正是 ADR-0009 的词汇与 provider 轴都禁止的那种"用缺席表达事实"——而且它说不清调用方为什么是直连。新的判定是 `{ mode: 'direct', reason } | { mode: 'proxy', url, origin, reason }`。
 
 仍然调用 `host.resolveProxy(...)` 的包不会降级运行：它的 `probe()` 第一次执行就会抛 `TypeError: host.resolveProxy is not a function`。核心没有该旧方法的消费者（已核实：零个非 fixture 调用点），并且 `plugins/` 里的 8 个包在同一轮中一并重建——它们就是今天存在的全部包，所以这个集合之外没有任何东西需要动。
@@ -106,7 +106,7 @@
 > **它不是与 `ingressProxy()` 对称的一对。** 本文早先的草稿把这两个宿主方法称作一对（「入站半边 / 出站半边」）。不是，这里把措辞纠正掉，以免后来者再推一遍：三个名字活在**三个不同的平面**上。
 >
 > - `ClientAdapterHost.ingressProxy()` —— **入站监听器**的端点（`url` / `port` / `caPath`），交给 Client Hub 的 hook 去写客户端的 `HTTP_PROXY` 或启动脚本。它是「本网关开了哪个 socket」这一配置事实，完全不回答「字节从哪儿出去」，而且住在 client-adapter 宿主上——与拥有 `outboundProxy` 的不是同一个 SDK。
-> - `ModelServicePluginHost.egressProxyFor(target, match, egress)`（升版当时名为 `outboundProxy`）—— 单次上游拨号的**出站腿**，走 provider/model 轴（ADR-0022）。它回答「我这次调用走哪条腿」，服务对象是自己拨号的包。
+> - `ModelServicePluginHost.egressProxyFor(target, match, egress)`（升版当时名为 `outboundProxy`）—— 单次上游拨号的**出站 egress**，走 provider/model 轴（ADR-0022）。它回答「我这次调用走哪个 egress」，服务对象是自己拨号的包。
 > - `ClientGatewayPlugin.egressFor({ host })` —— 对**已认领**主机（ADR-0018 修订 5）按主机的出口回答。它与规则表同一轴，与「插件自己拨的号」不同轴。
 >
 > 一条连接真正的入站/出站词汇是前向代理规则行上的 `ingress` / `egress`（ADR-0018）——那一对是真的，而且说的是**同一条中转连接**，不是这几个宿主方法。`ingressProxy` 本身是「前向代理」这个行业的既有术语（对应反向代理），因此刻意**不**改名叫 `inboundProxy`。

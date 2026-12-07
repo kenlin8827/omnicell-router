@@ -208,7 +208,7 @@ EgressVerdict` (ADR-0022). Two things changed together, and either alone would
 have been enough:
 
 - the NAME (`resolveProxy` → `outboundProxy`, which names the axis it answers
-  — the OUTBOUND leg — and stops colliding with the unrelated
+  — the OUTBOUND side — and stops colliding with the unrelated
   `ClientGatewayPlugin.egressFor({ host })`, which is a per-host claim answer
   on a different plane: one asks "which way does MY dial leave", the other
   "which way does a client's connection to a host I claim leave");
@@ -236,7 +236,7 @@ set had to move.
 >   lives on the client-adapter host — a different SDK from the one that owns
 >   `outboundProxy`.
 > - `ModelServicePluginHost.egressProxyFor(target, match, egress)` (named `outboundProxy` when this bump landed) — the
->   OUTBOUND leg for one upstream dial, on the provider/model axis (ADR-0022).
+>   OUTBOUND side for one upstream dial, on the provider/model axis (ADR-0022).
 >   It answers "which way does my call leave", for a package that dials itself.
 > - `ClientGatewayPlugin.egressFor({ host })` — the per-host egress answer for a
 >   host a live gateway CLAIMS (ADR-0018 Revision 5). Same axis as the rule

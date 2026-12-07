@@ -72,7 +72,7 @@ export function ruleExit(egress: RuleEgress, ingress: RuleIngress): RuleExit {
   return egress;
 }
 
-/** True when the rule must NOT be intercepted (the blind-tunnel leg). */
+/** True when the rule must NOT be intercepted (the blind-tunnel row). */
 export function isPassthroughIngress(ingress: RuleIngress): boolean {
   return ingress === 'passthrough';
 }
@@ -124,7 +124,7 @@ export interface RuleDecision {
    *   table row (`isProxyRouted`);
    * - a specific row's `egress` is INERT over a host whose claim spoke — the
    *   console says so instead of letting the operator believe their row applies.
-   *   That holds even when the row names the same leg: "the claim owns this
+   *   That holds even when the row names the same egress: "the claim owns this
    *   exit" is the truth either way.
    */
   egressClaim?: ClaimEgressSource;
@@ -141,7 +141,7 @@ export interface ResolveOptions {
   /** Interception posture; absent = `DEFAULT_INGRESS_PROXY_INTERCEPT`. */
   intercept?: InterceptPosture;
   /**
-   * Ask the claim of a host what outbound leg it wants (`claimEgressFor()`).
+   * Ask the claim of a host what outbound egress it wants (`claimEgressFor()`).
    * Receives the host TRIMMED and LOWERCASED (the resolver normalizes before
    * asking), so an implementation's lookup is an exact match.
    *
@@ -151,8 +151,8 @@ export interface ResolveOptions {
    * without rebuilding any table.
    *
    * It outranks every `egress` in the table, because the claim is the unit of
-   * ownership for the leg (ADR-0018 Revision 5). It is outranked by the two things
-   * that are not opinions about a leg: `reject` (permission to read a host is
+   * ownership of the egress (ADR-0018 Revision 5). It is outranked by the two things
+   * that are not opinions about the egress: `reject` (permission to read a host is
    * not permission to reach it) and loopback (cycle safety).
    */
   claimEgress?: (host: string) => { action: RuleEgress; source: ClaimEgressSource } | undefined;
@@ -199,8 +199,8 @@ export function normalizeRules(raw: unknown): IngressProxyRule[] {
 }
 
 /**
- * Resolve one host. Every leg (CONNECT admission, the MITM inner leg, the plain
- * absolute-URI leg, the tunnels, h2-forward, the client-gateway relay) and the
+ * Resolve one host. Every path (CONNECT admission, the MITM inner transport, the plain
+ * absolute-URI path, the tunnels, h2-forward, the client-gateway relay) and the
  * console preview call this, so they can never disagree.
  *
  * Order (ADR-0018 Revision 4, with the exit half amended by Revision 5):
@@ -219,7 +219,7 @@ export function normalizeRules(raw: unknown): IngressProxyRule[] {
  *
  * The catch-all row's `ingress` is therefore only the default posture for hosts
  * nothing declares. A row's `egress` is a statement about the hosts the TABLE
- * owns; over a claimed host the claim owns the leg (Revision 5), which is why
+ * owns; over a claimed host the claim owns the egress (Revision 5), which is why
  * `lintRules` flags the inert half instead of letting the operator read a rule
  * that no longer routes anything.
  */
@@ -248,10 +248,10 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
         ruleIndex: i,
         match: rule.match,
       };
-      // `reject` is an admission verdict, not a leg: there is nothing to route.
+      // `reject` is an admission verdict, not an egress: there is nothing to route.
       if (rule.ingress === 'reject' || !claim) return row;
       // The claim OWNS the exit over this host, so the row's `egress` is inert —
-      // even when it happens to name the same leg. Crediting the row would teach
+      // even when it happens to name the same egress. Crediting the row would teach
       // the operator that their row applies when removing it changes nothing.
       return { ...row, action: claim.action, egressClaim: claim.source };
     }
@@ -292,9 +292,9 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
  * `catch-all-intercepts` warning.
  *
  * `claimedEgress` is the snapshot of hosts whose client-gateway claim speaks
- * about the leg (Revision 5). Over such a host the row's `egress` is not consulted, so
+ * about the egress (Revision 5). Over such a host the row's `egress` is not consulted, so
  * a row that EXPLICITLY declared a different one gets `claim-owns-egress`: the
- * operator typed a leg that routes nothing, and the only way to see that is to
+ * operator typed an egress that routes nothing, and the only way to see that is to
  * be told. Absent (boot, before any plugin loads) simply means no opinion is
  * knowable yet, which is why it is a parameter and not something the
  * function reads.
@@ -349,12 +349,12 @@ export function lintRules(
     if (egress === 'proxy' && !proxyEnabled) {
       warnings.push({ code: 'proxy-rule-without-proxy', ruleIndex, detail: match });
     }
-    // Revision 5 — over a host whose claim speaks about the leg, the ROW's `egress` is
+    // Revision 5 — over a host whose claim speaks about the egress, the ROW's `egress` is
     // never consulted. Only an explicitly typed one is worth reporting (an
     // inherited default claims the operator never made), and never the catch-all:
     // `*` still routes every host nothing claims, so flagging it would bury the
     // rows that are genuinely inert in `detail`. A `reject` row is exempt too:
-    // there is no leg to route, so its `egress` is not being shadowed.
+    // there is no egress to route, so its `egress` is not being shadowed.
     if (claimedEgress?.size && match !== '*' && rule.ingress !== 'reject' && raw.egress !== undefined) {
       const shadowed = [...claimedEgress].filter(([host, action]) => action !== egress && globMatch(match, host));
       if (shadowed.length > 0) {
@@ -377,7 +377,7 @@ export function lintRules(
   }
   // A CLAIM that routes through the outbound proxy while none is configured
   // used to be invisible: the row-level code above covers table rows only, and
-  // a claim is not a row, so the leg silently dialed direct. The dial now
+  // a claim is not a row, so the egress silently dialed direct. The dial now
   // REFUSES (502, `resolveDialEgress`) — this finding is what tells the operator
   // before the first request does.
   if (!proxyEnabled && claimedEgress) {
