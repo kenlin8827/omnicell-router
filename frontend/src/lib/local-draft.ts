@@ -7,14 +7,15 @@
  */
 import type { LocalInstalledModel } from './api';
 
-/** Same order as backend `LLAMA_AUTO_PRIORITY`. */
+/** Same order as backend `LLAMA_AUTO_PRIORITY`. `draft-simple` is absent on
+ *  purpose: the scan cannot tell a plain draft GGUF from another quant of the
+ *  target, so a plain draft model is a hand-picked choice, never an auto one. */
 export const LLAMA_AUTO_PRIORITY: readonly string[] = [
   'draft-dflash2',
   'draft-eagle3',
   'draft-dflash',
   'draft-dspark',
   'draft-lilicorr',
-  'draft-simple',
   'draft-mtp',
 ];
 
@@ -68,4 +69,17 @@ export function offeredDraftValues(
   out.add('off');
   if (current) out.add(current);
   return out;
+}
+
+/**
+ * Whether one draft-select row is offered. A `needsModel` type is ALWAYS
+ * offered: its GGUF is operator-supplied, so a scan that matched nothing must
+ * not hide the only path to picking one. `offered` then only narrows the
+ * types that need no file (MTP without `nextn`, the n-gram variants).
+ */
+export function draftOptionOffered(
+  option: { value: string; needsModel?: boolean },
+  offered: Set<string> | null,
+): boolean {
+  return offered == null || offered.has(option.value) || option.needsModel === true;
 }

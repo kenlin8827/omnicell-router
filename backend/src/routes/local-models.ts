@@ -36,6 +36,7 @@ import {
   downloadHfModelGroup,
   importLocalModels,
   refreshDraftMatches,
+  refreshDraftMatchFor,
   listInstalledModels,
   modelsDiskUsage,
   rescanInstalledModels,
@@ -69,6 +70,7 @@ import {
   pruneLocalRuns,
   restoreLocalRuns,
   runLogs,
+  previewLocalLaunch,
   startLocalRun,
   stopLocalRun,
   activeRunFor,
@@ -218,6 +220,34 @@ async function engineRunsLive(engineId: string): Promise<boolean> {
 
 function modelEventToPayload(event: ModelDownloadEvent): Record<string, unknown> {
   return event as unknown as Record<string, unknown>;
+}
+
+/**
+ * The launch form's run options, parsed the same way for the launch and its
+ * command preview — one reader, so the preview cannot describe an argv the
+ * launch would not build. Clamps mirror the console's own inputs.
+ */
+function parseRunOptions(body: Record<string, unknown>): Partial<LocalRunOptions> {
+  const num = (key: string, fallback: number, min: number, max: number): number => {
+    const v = Number(body[key]);
+    return Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback;
+  };
+  const bool = (key: string, fallback: boolean): boolean =>
+    typeof body[key] === 'boolean' ? (body[key] as boolean) : fallback;
+  const extraArgs = Array.isArray(body.extraArgs)
+    ? (body.extraArgs as unknown[]).filter((a): a is string => typeof a === 'string' && a.trim().length > 0).slice(0, 32)
+    : [];
+  return {
+    ctx: num('ctx', DEFAULT_RUN_OPTIONS.ctx, 0, 2_000_000),
+    ngl: num('ngl', DEFAULT_RUN_OPTIONS.ngl, -1, 10_000),
+    flashAttn: bool('flashAttn', DEFAULT_RUN_OPTIONS.flashAttn),
+    kvCacheQ8: bool('kvCacheQ8', DEFAULT_RUN_OPTIONS.kvCacheQ8),
+    reasoning: bool('reasoning', DEFAULT_RUN_OPTIONS.reasoning),
+    autoRestart: bool('autoRestart', DEFAULT_RUN_OPTIONS.autoRestart),
+    headroom: bool('headroom', DEFAULT_RUN_OPTIONS.headroom),
+    threads: num('threads', DEFAULT_RUN_OPTIONS.threads, 0, 512),
+    extraArgs,
+  };
 }
 
 export function registerLocalModelRoutes(app: FastifyInstance): void {
@@ -1354,10 +1384,18 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // model on this engine target would place where (and the ctx/ngl the runner
   // would resolve).
   app.get('/api/admin/local-models/plan', async (req, reply) => {
-    const q = req.query as { modelId?: unknown; engine?: unknown; target?: unknown; ctx?: unknown; kvq8?: unknown; ngl?: unknown; headroom?: unknown };
+    const q = req.query as {
+      modelId?: unknown; engine?: unknown; target?: unknown; ctx?: unknown; kvq8?: unknown; ngl?: unknown;
+      headroom?: unknown; flashAttn?: unknown; reasoning?: unknown; threads?: unknown; extraArgs?: unknown;
+    };
     const modelId = String(q.modelId ?? '');
-    const model = readInstalledModels()[modelId];
-    if (!model) return reply.status(404).send({ status: 'error', message: 'unknown model' });
+    const stored = readInstalledModels()[modelId];
+    if (!stored) return reply.status(404).send({ status: 'error', message: 'unknown model' });
+    // The console asks for a plan on every control change, so the drafter
+    // pairing is refreshed here too: a head file that arrived after the last
+    // import is paired by the time the panel draws it (the write happens only
+    // when the pairing changed, never on an unchanged refresh).
+    const model = refreshDraftMatchFor(stored.id) ?? stored;
     // No engine named: the first launchable one that can serve this model,
     // else the registry's first launch target. Never a hardcoded engine id —
     // that would silently break the day llama.cpp is not installed.
@@ -1415,6 +1453,39 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // pack has (no header to read, no declared load model), so the card shows
     // it instead of an empty estimate.
     const measured = benchmarkFor(model, engineId);
+    // The exact process(es) this launch would spawn. Built by the runner's own
+    // plan path (ADR-0045) with `preview`, so nothing is written or reserved;
+    // a model that cannot launch answers its refusal here instead of failing
+    // the whole plan panel.
+    const qBool = (v: unknown, fallback: boolean): boolean =>
+      v === undefined ? fallback : (String(v) !== '0' && String(v) !== 'false');
+    const threadRaw = Number(q.threads ?? 0);
+    const previewOptions: Partial<LocalRunOptions> = {
+      ctx: Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : 0,
+      ngl: (targetDef?.backend ?? 'cpu') === 'cpu' ? -1 : (Number(q.ngl ?? -1) >= 0 ? Math.floor(Number(q.ngl)) : -1),
+      flashAttn: qBool(q.flashAttn, DEFAULT_RUN_OPTIONS.flashAttn),
+      kvCacheQ8: kvq8,
+      reasoning: qBool(q.reasoning, DEFAULT_RUN_OPTIONS.reasoning),
+      headroom,
+      threads: Number.isFinite(threadRaw) ? Math.min(512, Math.max(0, Math.floor(threadRaw))) : 0,
+      extraArgs: typeof q.extraArgs === 'string' && q.extraArgs.trim()
+        ? q.extraArgs.trim().split(/\s+/).slice(0, 32)
+        : [],
+    };
+    const preview = await previewLocalLaunch({
+      modelId,
+      engine: engineId,
+      ...(target ? { target } : {}),
+      options: previewOptions,
+      detect: report,
+    }).catch((err: unknown): { ok: false; code: string; error: string } => ({
+      ok: false,
+      code: 'preview-failed',
+      error: err instanceof Error ? err.message : String(err),
+    }));
+    const command = preview.ok
+      ? { command: preview.command }
+      : { command: null, commandError: preview.error };
     // ADR-0044 §5 / ADR-0045: an engine that owns its own placement (Strata's
     // `--expert-cache`) has no `-ngl` to preview. Answering with layer bars
     // would be a preview of a decision the engine makes internally — the exact
@@ -1448,6 +1519,15 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         sizeBytes: model.size,
         headroom,
         ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
+        // The same two host readings the machine card shows: the declared
+        // summary's RAM verdict must be about the machine as it is NOW, not
+        // about one that has nothing else running.
+        ramBytes: machine.ramBytes,
+        ramAvailableBytes: machine.ramFreeBytes,
+        // The stored record the rows are for — an engine whose row set
+        // depends on a stored choice narrows here, not in the console.
+        profile,
+        ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
       };
       const modelAccepts = engine.runtime.acceptsFor
         ? engine.runtime.acceptsFor({ modelPath: model.filePath, meta: input.meta, profile })
@@ -1466,11 +1546,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         // The context ladder the console renders (backend-owned — the page
         // mirrors nothing). The engine's own ceiling still applies.
         ctxLadder: [...CTX_LADDER],
-        // The engine's own summary of what the launch will pass — the console
-        // renders argv + feature rows generically (ADR-0045).
+        // The engine's own summary of what the launch will pass. The console's
+        // command panel renders `command` below; `declaration.argv` stays part
+        // of this contract for the declared summary (ADR-0045).
         declaration: spec
           ? spec.describe(profile, ctx, kvq8, where)
           : { argv: [], features: [] },
+        ...command,
         // The controls THIS model's launch honours, and the override rows it
         // actually reads (absent = the engine's static groups are the form).
         accepts: modelAccepts,
@@ -1481,22 +1563,74 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         ...(measured ? { benchmark: measured } : {}),
       };
     }
-    const ctx = Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : autoCtx(input);
-    // ngl >= 0 pins the GPU layer count the operator typed on the console;
-    // absent, the planner derives the split from the VRAM budget.
     const requestedNgl = Number(q.ngl ?? -1);
     const gpuLayersOverride = Number.isFinite(requestedNgl) && requestedNgl >= 0 ? Math.floor(requestedNgl) : undefined;
-    const plan = planPlacement({ ...input, ctx, ...(gpuLayersOverride != null ? { gpuLayersOverride } : {}) });
+    // The stored record this launch reads, and the `where` every engine hook
+    // sees: the profile is part of it because an engine's FORM depends on it
+    // (llama.cpp's draft type decides which knob rows exist), exactly as its
+    // paths and attachment do.
+    const storedProfile = profileFor(model, engine.id) ?? {};
+    const where = {
+      modelPath: model.filePath,
+      meta: input.meta,
+      sizeBytes: model.size,
+      headroom,
+      ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
+      ramBytes: machine.ramBytes,
+      ramAvailableBytes: machine.ramFreeBytes,
+      profile: storedProfile,
+      ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
+    };
+    // Extra weights this launch loads beside the model (a drafter), resolved by
+    // the engine exactly as the spawn plan resolves them. Charged here so the
+    // GPU split the panel shows is the split the launch will use.
+    const attachment = engine.runtime?.profile?.attachment?.(storedProfile, model.filePath, where);
+    const draftInput = attachment
+      ? {
+          draft: {
+            sizeBytes: attachment.sizeBytes,
+            meta: attachment.meta,
+            ...(attachment.ngl !== undefined ? { ngl: attachment.ngl } : {}),
+            ...(attachment.kvElemBytes !== undefined ? { kvElemBytes: attachment.kvElemBytes } : {}),
+          },
+        }
+      : {};
+    const ctx = Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : autoCtx({ ...input, ...draftInput });
+    // ngl >= 0 pins the GPU layer count the operator typed on the console;
+    // absent, the planner derives the split from the VRAM budget.
+    const plan = planPlacement({ ...input, ...draftInput, ctx, ...(gpuLayersOverride != null ? { gpuLayersOverride } : {}) });
+    // The profile rows THIS launch reads — narrowed from the stored record (the
+    // picked draft type decides which knob groups exist), the same way the
+    // declared branch narrows a Strata family. One form for every placement
+    // mode; the console never matches a field key.
+    const modelFields = engine.runtime?.profile?.fieldsFor?.(where) ?? null;
     return {
       status: 'ok' as const,
       plan,
       ngl: nglForPlan(plan),
-      autoCtx: autoCtx(input),
+      autoCtx: autoCtx({ ...input, ...draftInput }),
       target,
       backend: targetDef?.backend ?? 'cpu',
       ...machine,
       ctxLadder: [...CTX_LADDER],
+      ...command,
       ...(measured ? { benchmark: measured } : {}),
+      ...(modelFields ? { fields: modelFields } : {}),
+      // The drafter as the launch will load it — path, cost, and the engine's
+      // own reason it would not load. `problem` is never a guess: absent means
+      // the gateway knows of none.
+      ...(attachment
+        ? {
+            draft: {
+              role: attachment.role,
+              name: path.basename(attachment.path),
+              path: attachment.path,
+              bytes: attachment.sizeBytes,
+              vramBytes: plan.draftVramBytes ?? 0,
+              ...(attachment.problem ? { problem: attachment.problem } : {}),
+            },
+          }
+        : {}),
     };
   });
 
@@ -1559,26 +1693,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const engine = typeof body.engine === 'string' && body.engine.trim() ? body.engine.trim() : (launchableEngines()[0]?.id ?? '');
     const target = typeof body.target === 'string' && body.target.trim() ? body.target.trim() : undefined;
     if (!modelId) return reply.status(400).send({ status: 'error', message: 'modelId is required' });
-    const num = (key: string, fallback: number, min: number, max: number): number => {
-      const v = Number(body[key]);
-      return Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback;
-    };
-    const bool = (key: string, fallback: boolean): boolean =>
-      typeof body[key] === 'boolean' ? (body[key] as boolean) : fallback;
-    const extraArgs = Array.isArray(body.extraArgs)
-      ? (body.extraArgs as unknown[]).filter((a): a is string => typeof a === 'string' && a.trim().length > 0).slice(0, 32)
-      : [];
-    const options: Partial<LocalRunOptions> = {
-      ctx: num('ctx', DEFAULT_RUN_OPTIONS.ctx, 0, 2_000_000),
-      ngl: num('ngl', DEFAULT_RUN_OPTIONS.ngl, -1, 10_000),
-      flashAttn: bool('flashAttn', DEFAULT_RUN_OPTIONS.flashAttn),
-      kvCacheQ8: bool('kvCacheQ8', DEFAULT_RUN_OPTIONS.kvCacheQ8),
-      reasoning: bool('reasoning', DEFAULT_RUN_OPTIONS.reasoning),
-      autoRestart: bool('autoRestart', DEFAULT_RUN_OPTIONS.autoRestart),
-      headroom: bool('headroom', DEFAULT_RUN_OPTIONS.headroom),
-      threads: num('threads', DEFAULT_RUN_OPTIONS.threads, 0, 512),
-      extraArgs,
-    };
+    const options = parseRunOptions(body);
     const result = await startLocalRun({ modelId, engine, ...(target ? { target } : {}), options });
     if (!result.ok) {
       return reply.status(400).send({ status: 'error', code: result.code, message: result.error });

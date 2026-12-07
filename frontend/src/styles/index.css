@@ -2551,7 +2551,9 @@ tbody tr.is-current,
 .harness-rail-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  /* One step under the sidebar's 10px: the rail's mark is an 18px optical (22px slot), so the same
+     optical gap is reached with less space between glyph and label. */
+  gap: 9px;
   width: 100%;
   /* 40px is the row's designed rhythm; the capped list above would otherwise let
      flex-shrink squeeze rows to fit the viewport instead of scrolling to them. */

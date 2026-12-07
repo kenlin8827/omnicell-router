@@ -1,28 +1,32 @@
 /**
  * Local Run console — the launch page for one local model.
  *
- * Left: a machine snapshot that collapses to one line and expands to the
- * free VRAM/RAM bars, then the auto-tiering plan. Free memory never rewrites
- * the plan.
- * The plan bars are the launch (`-ngl`, `-c`). Right: launch options (engine+target
- * pick among the installed builds, context ladder with the planner's auto
- * pick, thinking mode, acceleration toggles, LAN access) and the start/stop
- * button. Live runs sit in a strip above the picker: the name selects that
+ * Left: launch options — the engine+target pick among the installed builds,
+ * the context ladder with the planner's auto pick, speculative decoding, the
+ * switches the chosen engine actually accepts, and the advanced argument
+ * drawer.
+ * Right: this computer and the auto-tiering plan — the machine snapshot that
+ * collapses to one line and expands to the free VRAM/RAM bars, the plan bars
+ * (which ARE the launch: `-ngl`, `-c`), the exact command it will spawn, the
+ * speed / first-load estimates, then Tune and the start/stop control with the
+ * live run's counters. Free memory never rewrites the plan.
+ * Live runs sit in a strip above the picker: the name selects that
  * model and restores the launch form from that run's recorded options; Stop
  * ends the run. Once the selected run is ready, gateway usage
  * (model id, cURL, direct endpoint) opens from a one-line button into a
  * dialog so the launch card stays short.
  *
- * The page polls `/runs` while a launch is starting or serving and `/logs`
+ * The page polls `/runs` (fast while a launch is starting or serving, on a slow
+ * idle beat otherwise) so the picker's running badge stays honest, and `/logs`
  * while the log drawer is open. A model preselected on the Installed page
  * arrives as `?model=<id>`.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams, useOutletContext } from 'react-router-dom';
 import {
-  AlertTriangle, BrainCircuit, ChevronDown, ChevronRight, Copy, Cpu, FolderCog, FolderOpen, Gauge, Hammer, HardDrive,
+  AlertTriangle, BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Cpu, FolderCog, FolderOpen, Gauge, Hammer, HardDrive,
   MemoryStick, Microchip,
-  Image as ImageIcon, Loader2, Play, ScrollText, Square, Zap,
+  Image as ImageIcon, Loader2, Maximize2, Minimize2, Play, ScrollText, Square, Terminal, Zap,
 } from 'lucide-react';
 import {
   api,
@@ -37,15 +41,18 @@ import {
   type LocalRunLogLine,
   type LocalRunStats,
   type LocalRunsResponse,
+  type LocalTuneJob,
+  type LocalTuneResult,
 } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { fmtGiB, fmtLatency, formatSpeed } from '../lib/format';
 import { engineProfileOf, hasEngineProfile, launchDefaultsOf } from '../lib/local-profile';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
+import { liveLocalRunStates, localRunBadge } from '../lib/local-run-badge';
 import { localBuildErrorMessage, localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-error';
 import { engineRefusal } from '../lib/local-engine-verdict';
 import { LOCAL_CTX_LADDER } from '../lib/defaults';
-import { draftFileLabel, offeredDraftValues, pickLlamaAutoDraft } from '../lib/local-draft';
+import { draftFileLabel, draftOptionOffered, offeredDraftValues, pickLlamaAutoDraft } from '../lib/local-draft';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
@@ -58,9 +65,22 @@ import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
+/** Idle cadence for the run-list poll: nothing is live, so this only has to
+ *  notice a launch made elsewhere and keep the picker's running badge honest. */
+const LOCAL_RUNS_IDLE_POLL_MS = 10_000;
+
 const fmtCtxK = (ctx: number): string => (ctx >= 1024 ? `${Math.round(ctx / 1024)}K` : String(ctx));
 /** Directory half of a model path, for the "model files" readout. */
 const dirOf = (filePath: string): string => filePath.replace(/[\\/][^/\\]+$/, '');
+
+/** One argv word written the way a shell needs it (display only). */
+const shellWord = (word: string): string => (
+  /^[A-Za-z0-9_@%+=:,./\\-]+$/.test(word) ? word : `"${word.replace(/(["\\])/g, '\\$1')}"`
+);
+
+/** One process's full command line, binary first. */
+const commandLineOf = (cmd: string, args: readonly string[]): string =>
+  [cmd, ...args].map(shellWord).join(' ');
 
 /**
  * One selectable engine install: engine id + build target (llama.cpp · Vulkan).
@@ -119,6 +139,21 @@ const sectionTitle: React.CSSProperties = {
   fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)',
 };
 
+/** One group of launch controls, framed the way /local-engines frames its
+ *  forms (a hairline fieldset, legend on the border). The left column is a
+ *  FORM, so its groups are hairline frames; the plan column's blocks are filled
+ *  cards, because they are READOUTS. Same block rhythm, different weight —
+ *  filling these too would make the form shout as loud as its own result. */
+const runGroup: React.CSSProperties = {
+  border: '1px solid var(--divider)', borderRadius: 10,
+  padding: '12px 14px', margin: 0,
+  display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0,
+};
+
+/** The legend rides the group's border, so it carries the caption the inner
+ *  heading used to own; it takes the border's own padding to sit on the line. */
+const runLegend: React.CSSProperties = { ...sectionTitle, fontSize: 'var(--text-xs)', padding: '0 6px' };
+
 /** One residency bar of the plan panel (GPU / RAM / disk). */
 const PlanBar: React.FC<{
   label: string;
@@ -126,7 +161,8 @@ const PlanBar: React.FC<{
   detail?: string;
   ratio: number;
   tone: 'gpu' | 'ram' | 'disk';
-  /** Inside the machine card the sub-card chrome would double up. */
+  /** Inside a containing card (the machine card, the plan card) the sub-card
+   *  chrome would double up. */
   plain?: boolean;
 }> = ({ label, used, detail, ratio, tone, plain }) => {
   const color = tone === 'gpu' ? 'var(--accent)' : tone === 'ram' ? 'var(--accent-emerald)' : 'var(--text-dim)';
@@ -231,12 +267,31 @@ export const LocalRunPage: React.FC = () => {
   const [tuneJobId, setTuneJobId] = useState<string | null>(null);
   const [tuneStage, setTuneStage] = useState('');
   const [tuneNote, setTuneNote] = useState<string | null>(null);
+  /** Every candidate the last tune measured, so the operator sees the spread the
+   *  winner was chosen from instead of a single unexplained number. */
+  const [tuneRows, setTuneRows] = useState<LocalTuneResult[]>([]);
+  const [tuneBest, setTuneBest] = useState<LocalTuneResult | null>(null);
+  /** Shapes this machine refused to launch. Shown beside the measured rows so a
+   *  short candidate list never reads as a silent omission. */
+  const [tuneSkipped, setTuneSkipped] = useState<Array<{ ctx: number; headroom: boolean; reason: string }>>([]);
   /** Whether that reading reached a profile (false = measured only). */
   const [tunePersisted, setTunePersisted] = useState(true);
   /** Search the drafter axis too: measure the same (ctx, mode) with it off.
    *  Off by default — it adds a full model load for one comparison. */
   const [tuneDrafting, setTuneDrafting] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(true);
+  /** Closed by default: the engine derives its own launch inputs, so threads /
+   *  extra args / the engine profile are the exception path, and four open
+   *  control rows would stretch the form for a value most launches never set.
+   *  Shut is not hidden — the trigger line still reports the overrides the next
+   *  Start will reuse, and `needsSetup` opens it from the unlock row. */
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  /** The drafter block collapses to one line — the launch form is dense and a
+   *  launch that will not draft only needs it out of the way, not gone. */
+  const [showSpec, setShowSpec] = useState(true);
+  /** The launch command opens in a dialog (the panel stays one line): a long
+   *  argv needs width, not a scroll box. `commandFull` maximizes that dialog. */
+  const [showCommand, setShowCommand] = useState(false);
+  const [commandFull, setCommandFull] = useState(false);
   /** Machine card opens on the free bars; collapsing leaves icon chips. */
   const [showMachine, setShowMachine] = useState(true);
   const [showAccel, setShowAccel] = useState(false);
@@ -338,6 +393,9 @@ export const LocalRunPage: React.FC = () => {
     [runs, modelId],
   );
 
+  /** Live state per installed model — the picker's running chip. */
+  const liveStates = useMemo(() => liveLocalRunStates(runs), [runs]);
+
   /** The run the log drawer shows: the live one, else the model's latest run
    *  whatever its status — a FAILED launch keeps its engine log viewable.
    *  The ring is snapshotted to disk, so a gateway restart replays it; only
@@ -421,7 +479,14 @@ export const LocalRunPage: React.FC = () => {
     const runLogsLive = showLogs && drawerRun != null
       && (drawerRun.status === 'starting' || drawerRun.status === 'ready');
     const buildLogsLive = showBuildLogs && latestBuild?.status === 'building';
-    if (!anyLive && !runLogsLive && !buildLogsLive) return;
+    if (!anyLive && !runLogsLive && !buildLogsLive) {
+      // Idle: the picker's running badge still has to notice a launch made
+      // elsewhere (the Installed Models page, another console tab), so the RUN
+      // list alone keeps a slow beat. Builds, counters and log rings stay
+      // fetched only while something is live — polling those idle is noise.
+      const timer = setInterval(() => void refreshRuns(), LOCAL_RUNS_IDLE_POLL_MS);
+      return () => clearInterval(timer);
+    }
     const timer = setInterval(() => {
       void refreshRuns();
       void refreshBuilds();
@@ -491,6 +556,12 @@ export const LocalRunPage: React.FC = () => {
         ...(nglPick >= 0 && choice.backend !== 'cpu' ? { ngl: nglPick } : {}),
         kvq8: kvQ8,
         headroom,
+        // The launch options that change the engine argv, so the plan's
+        // command panel describes the launch the Start button would fire.
+        flashAttn,
+        reasoning: thinking,
+        threads,
+        extraArgs: extraArgs.trim() ? extraArgs.trim().split(/\s+/).slice(0, 32) : [],
       }).then((data) => {
         setPlan(data);
         setPlanError('');
@@ -502,7 +573,7 @@ export const LocalRunPage: React.FC = () => {
     return () => {
       if (planTimer.current) clearTimeout(planTimer.current);
     };
-  }, [modelId, choice, ctxPick, nglPick, kvQ8, headroom, planNonce]);
+  }, [modelId, choice, ctxPick, nglPick, kvQ8, headroom, flashAttn, thinking, threads, extraArgs, planNonce]);
 
   /** Write one run's recorded launch back into the form. `options.ctx === 0`
    *  and `options.ngl < 0` stay "auto" — those are what the operator submitted;
@@ -620,34 +691,33 @@ export const LocalRunPage: React.FC = () => {
     }
   };
 
+  /** The model the form currently shows, readable from a callback that started
+   *  earlier (the tune poll outlives the selection it was started from). */
+  const shownModelId = useRef(modelId);
+  useEffect(() => {
+    shownModelId.current = modelId;
+  }, [modelId]);
+
   /**
-   * "Tune this model": the gateway tries a few (context, resource mode) pairs,
-   * measures each with the same fixed prompt, keeps the fastest (and saves it
-   * when the engine's profile can hold it), leaves that launch running, and
-   * seeds the form with the winner so the next Start reuses it even when the
-   * engine keeps no launch profile. Each candidate is a full model load, so the
-   * progress line reports which one it is on.
+   * Drive ONE tune job to its end and apply the result to the form. Shared by
+   * the button and the reattach-on-load path, so a reload mid-tune resumes the
+   * same UI instead of orphaning a multi-minute GPU job whose only Stop button
+   * is on this page.
+   *
+   * The result is applied only while the job's model is still the one on
+   * screen: switching models mid-tune must not rewrite a different model's
+   * form with these numbers.
    */
-  const tuneModel = async () => {
-    if (!selectedModel || !choice || tuning) return;
+  const followTune = async (initial: LocalTuneJob) => {
     setTuning(true);
     setTuneStage('');
     setTuneNote(null);
-    setTuneJobId(null);
+    setTuneRows([]);
+    setTuneBest(null);
+    setTuneSkipped([]);
+    setTuneJobId(initial.id);
     try {
-      const started = await api.startLocalTune({
-        modelId: selectedModel.id,
-        engine: choice.engine,
-        headroom,
-        ...(tuneDrafting ? { axes: { drafting: true } } : {}),
-      });
-      if (started.status !== 'ok' || !started.job) {
-        toast.error(started.message || t('localModels.runFailed'));
-        return;
-      }
-      if (!pageAlive.current) return;
-      setTuneJobId(started.job.id);
-      let job = started.job;
+      let job = initial;
       // Poll until the job leaves `running`. A null answer means the job is
       // GONE (a gateway restart drops the in-memory registry) — that must end
       // the loop with an error, not leave `job.state === 'running'` true and
@@ -666,27 +736,51 @@ export const LocalRunPage: React.FC = () => {
         }
         job = next.job;
       }
-      if (!pageAlive.current) return;
-      if (!lost && job.state !== 'running') {
-        if (job.state === 'done' && job.best) {
+      if (!pageAlive.current || lost) return;
+      if (job.state === 'done' && job.best) {
+        const onScreen = shownModelId.current === job.modelId;
+        setTuneRows(job.results);
+        setTuneBest(job.best);
+        setTuneSkipped(job.skipped ?? []);
+        const spread = job.best.stddev;
+        setTuneNote(
+          spread !== undefined
+            ? t('localModels.runTuneReading', { n: String(job.best.tokPerSec), spread: String(spread) })
+            : `${job.best.tokPerSec} tok/s`
+        );
+        setTunePersisted(job.persisted !== false);
+        if (onScreen) {
           // Seed the launch form with the winner so the next Start reuses it —
           // including measured-only engines that keep no launch profile. Do not
           // wait for refreshRuns: the job carries the numbers the relaunch used.
           setCtxPick(job.best.ctx);
           setHeadroom(job.best.headroom);
           stickToRunEngine.current = true;
-          setTuneNote(`${job.best.tokPerSec} tok/s`);
-          setTunePersisted(job.persisted !== false);
-          toast.success(
-            job.persisted === false
-              ? t('localModels.runTuneNotSaved', { n: job.best.tokPerSec, ctx: job.best.ctx })
-              : t('localModels.runTuneDone', { n: job.best.tokPerSec, ctx: job.best.ctx })
-          );
-        } else if (job.state === 'cancelled') {
-          toast.info(t('localModels.runTuneCancelled'));
-        } else {
-          toast.error(job.error || t('localModels.runFailed'));
         }
+        // A winner that is NOT the fastest reading was chosen on purpose (it
+        // sits inside the measurement's noise band and keeps more context).
+        // Saying so is what makes the number trustworthy.
+        if (job.fastest && (job.fastest.ctx !== job.best.ctx
+          || job.fastest.headroom !== job.best.headroom
+          || job.fastest.drafting !== job.best.drafting)) {
+          toast.info(
+            t('localModels.runTuneNearest', {
+              n: String(job.best.tokPerSec),
+              ctx: fmtCtxK(job.best.ctx),
+              fast: String(job.fastest.tokPerSec),
+              fastCtx: fmtCtxK(job.fastest.ctx),
+            })
+          );
+        }
+        toast.success(
+          job.persisted === false
+            ? t('localModels.runTuneNotSaved', { n: job.best.tokPerSec, ctx: job.best.ctx })
+            : t('localModels.runTuneDone', { n: job.best.tokPerSec, ctx: job.best.ctx })
+        );
+      } else if (job.state === 'cancelled') {
+        toast.info(t('localModels.runTuneCancelled'));
+      } else {
+        toast.error(job.error || t('localModels.runFailed'));
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -703,6 +797,82 @@ export const LocalRunPage: React.FC = () => {
       }
     }
   };
+
+  /**
+   * "Tune this model": the gateway tries a few (context, resource mode) pairs,
+   * measures each with the same fixed prompt, keeps the fastest (and saves it
+   * when the engine's profile can hold it), leaves that launch running, and
+   * seeds the form with the winner so the next Start reuses it even when the
+   * engine keeps no launch profile. Each candidate is a full model load, so the
+   * progress line reports which one it is on.
+   */
+  const tuneModel = async () => {
+    if (!selectedModel || !choice || tuning) return;
+    setTuning(true);
+    setTuneStage('');
+    setTuneNote(null);
+    setTuneRows([]);
+    setTuneBest(null);
+    setTuneSkipped([]);
+    setTuneJobId(null);
+    try {
+      const started = await api.startLocalTune({
+        modelId: selectedModel.id,
+        engine: choice.engine,
+        headroom,
+        ...(tuneDrafting ? { axes: { drafting: true } } : {}),
+      });
+      if (started.status !== 'ok' || !started.job) {
+        toast.error(started.message || t('localModels.runFailed'));
+        setTuning(false);
+        return;
+      }
+      if (!pageAlive.current) return;
+      await followTune(started.job);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      setTuning(false);
+    }
+  };
+
+  /** A page reload during a tune REATTACHES to the running job instead of
+   *  orphaning it: the job keeps loading models for many minutes, and without
+   *  this the operator has no progress line and no Stop button (the gateway's
+   *  own list route is the only handle). Runs once per page load, after the
+   *  engine table answers — a finished job is ignored, because its result was
+   *  already applied and replaying it would rewrite the form on every visit. */
+  const tuneResumeTried = useRef(false);
+  useEffect(() => {
+    if (tuneResumeTried.current || !engines || models.length === 0) return;
+    tuneResumeTried.current = true;
+    void (async () => {
+      const list = await api.listLocalTunes().catch(() => null);
+      const running = list?.jobs.find((job) => job.state === 'running');
+      if (!running || !pageAlive.current) return;
+      const model = models.find((m) => m.id === running.modelId);
+      if (!model) return;
+      // Select the job's model/engine, or the progress line would describe a
+      // job whose form is on screen showing something else. No launch row for
+      // that (model, engine) means there is no panel to attach to — leaving it
+      // alone is better than disabling a button with nothing to explain it; the
+      // job's own name still comes back in the next `tune-running` refusal.
+      const picked = engineChoicesFor(engines, model).find((c) => c.engine === running.engine);
+      if (!picked) return;
+      if (running.modelId !== shownModelId.current) {
+        stickToRunEngine.current = true;
+        setModelId(running.modelId);
+        setParams({ model: running.modelId }, { replace: true });
+      }
+      // Adopt the selection NOW, not when the effect that mirrors `modelId`
+      // runs: if the job finished between the list call and this point, the
+      // poll returns on its first check and would otherwise judge the result
+      // against the PREVIOUS model and skip the form seeding.
+      shownModelId.current = running.modelId;
+      setEnginePick(`${picked.engine}:${picked.target}`);
+      await followTune(running);
+    })().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engines, models.length]);
 
   /** Ask the gateway to stop the running tune. The job settles as `cancelled`,
    *  which the poll loop above reports; the partial run is stopped server-side. */
@@ -812,12 +982,16 @@ export const LocalRunPage: React.FC = () => {
   const modelOptions: ComboboxOption[] = models
     .filter((m) => m.enabled !== false)
     .map((m) => ({
-    value: m.id,
-    label: localModelDisplayName(m),
-    meta: `${m.quant ? `${m.quant} · ` : ''}${fmtGiB(m.size)}`,
-    tip: m.filename,
-    icon: <ModelFamilyLogo repo={m.repo} filename={m.filename} metaName={m.meta?.name} metaArch={m.meta?.arch} size={18} />,
-  }));
+      value: m.id,
+      label: localModelDisplayName(m),
+      meta: `${m.quant ? `${m.quant} · ` : ''}${fmtGiB(m.size)}`,
+      tip: m.filename,
+      icon: <ModelFamilyLogo repo={m.repo} filename={m.filename} metaName={m.meta?.name} metaArch={m.meta?.arch} size={18} />,
+      // The picker's value is the installed-model id, the same key a run
+      // records, so the live state comes straight from `runs` — the badge is
+      // the only signal that separates "start it" from "already serving".
+      ...localRunBadge(liveStates.get(m.id), t),
+    }));
   const engineOptions: ComboboxOption[] = launchableChoices.map((c) => ({
     value: `${c.engine}:${c.target}`,
     label: c.label,
@@ -828,6 +1002,11 @@ export const LocalRunPage: React.FC = () => {
   // and ALWAYS null for an engine-owned placement — ADR-0044 §5).
   const pp = plan?.plan ?? null;
   const declaration = plan?.mode === 'declared' ? plan.declaration ?? null : null;
+  // The exact process(es) the Start button would spawn — both placement modes.
+  const launchCommand = plan?.command ?? null;
+  const commandText = launchCommand
+    ? launchCommand.processes.map((proc) => commandLineOf(proc.cmd, proc.args)).join('\n')
+    : '';
   // Expanded: name, totals, then the free bars. Collapsed: an icon chip
   // per pool so the two numbers stay distinct. Totals are what the planner
   // budgets against.
@@ -979,9 +1158,33 @@ export const LocalRunPage: React.FC = () => {
     ? pickLlamaAutoDraft(selectedModel?.draftMatch)
     : null;
   const effectiveSpec = specValue || autoPick?.specType || '';
-  const specNeedsModel = Boolean(
-    effectiveSpec
-    && specField?.options?.find((option) => option.value === effectiveSpec)?.needsModel === true,
+  /** One label rule for the select's rows, the auto badge and the collapsed
+   *  header: the type the launch will run must read the same everywhere. */
+  const specOptionLabel = (value: string): string => {
+    const option = specField?.options?.find((candidate) => candidate.value === value);
+    if (!option) return value;
+    return option.labelKey ? t(option.labelKey) : option.label;
+  };
+  /** Extra `--spec-type` values stored beside the primary pick (llama.cpp's
+   *  comma-separated list). They live on the same profile, so the file row and
+   *  the launch flag must see them too. */
+  const extraSpecTypes = specValue === 'off'
+    ? []
+    : (Array.isArray(profileOfChoice?.extraSpecTypes)
+        ? profileOfChoice.extraSpecTypes.filter((value): value is string => typeof value === 'string')
+        : []);
+  const effectiveSpecs = [...new Set([effectiveSpec, ...extraSpecTypes].filter(Boolean))];
+  /** Whether THIS launch can use a drafter at all, which is what the estimate
+   *  card's note is about. Three states say no: an explicit `off`, an engine
+   *  with no draft control, and llama.cpp's auto with nothing paired (auto
+   *  never picks n-gram, so an empty resolution means no drafter). A note that
+   *  promises "draft speed needs Measure" over a launch that will not draft is
+   *  telling the operator to buy something that is not for sale. */
+  const drafterPossible = activeAccepts?.spec === true
+    && effectiveSpec !== 'off'
+    && !(specField?.key === 'specType' && effectiveSpecs.length === 0);
+  const specNeedsModel = effectiveSpecs.some(
+    (value) => specField?.options?.find((option) => option.value === value)?.needsModel === true,
   );
   const offered = choice && specField
     ? offeredDraftValues(choice.engine, selectedModel?.draftMatch, specValue)
@@ -990,29 +1193,35 @@ export const LocalRunPage: React.FC = () => {
     ? [
         { value: '', label: t(specField.placeholderKey ?? 'localModels.runSpecAuto') },
         ...(specField.options ?? [])
-          .filter((option) => offered == null || offered.has(option.value))
+          .filter((option) => draftOptionOffered(option, offered))
           .map((option) => ({
             value: option.value,
             label: option.labelKey ? t(option.labelKey) : option.label,
           })),
       ]
     : [];
-  /** The drafter axis Tune can search: only when THIS family's form offers an
+  /** The drafter axis Tune can search: only when THIS launch's form offers an
    *  explicit `off`, so the extra candidate compares "what I have" with "without
-   *  the draft layer". A family whose drafter is mandatory has nothing to
-   *  measure, and its form would not render the switch either. */
-  const canSearchDrafting = specField?.key === 'drafting'
+   *  the draft layer". Found by declaration (llama.cpp's `specType`, Strata's
+   *  `drafting`), never by engine id. A family whose drafter is mandatory has
+   *  nothing to measure, and its form would not render the switch either.
+   *  `drafterPossible` is the other half: auto with nothing paired drafts
+   *  nothing, so an `off` candidate there would buy a full model load to
+   *  measure the configuration the baseline already ran. */
+  const canSearchDrafting = specField?.runPageOwned === true
+    && specField.kind === 'select'
     && specField.options?.some((option) => option.value === 'off') === true
-    // Already off = the baseline IS the "without" reading; the switch itself
-    // turns the drafter back on.
-    && profileOfChoice?.drafting !== 'off';
+    && drafterPossible;
   const pairedDraftPath = (() => {
     if (!specNeedsModel) return '';
     const stored = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
-    if (stored) return stored;
+    // Auto resolution wins over a stored path: `resolveLlamaDraft` prefers the
+    // pairing it picked, so the value the panel echoes must be the same file.
     if (autoPick?.draftModel) return autoPick.draftModel;
-    if (effectiveSpec && selectedModel?.draftMatch?.files?.[effectiveSpec]) {
-      return selectedModel.draftMatch.files[effectiveSpec];
+    if (stored) return stored;
+    for (const value of effectiveSpecs) {
+      const paired = selectedModel?.draftMatch?.files?.[value];
+      if (paired) return paired;
     }
     return '';
   })();
@@ -1052,9 +1261,24 @@ export const LocalRunPage: React.FC = () => {
   const onSpecChange = (v: string) => {
     if (!specField) return;
     const paired = v ? selectedModel?.draftMatch?.files?.[v] : undefined;
+    const needsModel = Boolean(
+      v && v !== 'off' && specField.options?.find((option) => option.value === v)?.needsModel === true,
+    );
+    // A new type must never inherit the previous type's GGUF: an EAGLE-3 file
+    // left on a DFlash choice launches `--spec-type draft-dflash -md <eagle>`.
+    // Keep the path only when another selected type still needs it.
+    const extraNeedsModel = extraSpecTypes.some(
+      (value) => specField.options?.find((option) => option.value === value)?.needsModel === true,
+    );
     void saveCapability({
       [specField.key]: v ? v : null,
-      ...(paired ? { draftModel: paired } : {}),
+      ...(specField.key === 'specType'
+        ? needsModel
+          ? { draftModel: paired ?? null }
+          : extraNeedsModel && v !== 'off'
+            ? {}
+            : { draftModel: null }
+        : {}),
       ...(specField.key === 'drafting' && profileOfChoice?.mtp === 'off' ? { mtp: null } : {}),
     });
   };
@@ -1175,8 +1399,631 @@ export const LocalRunPage: React.FC = () => {
           )}
 
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'stretch' }}>
-            {/* Left: this computer + the layered placement plan. */}
-            <div style={{ flex: '1.35 1 420px', minWidth: 340, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {/* Left: launch options — the engine + target pick, the context
+                ladder, speculative decoding and every switch the chosen engine
+                actually accepts. The plan column to the right re-plans live
+                from these controls. */}
+            <div style={{ flex: '1.1 1 420px', minWidth: 340, display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Group 1 — WHAT gets loaded. */}
+              <fieldset style={runGroup}>
+                <legend style={runLegend}>
+                  <Cpu size={13} />
+                  <span>{t('localModels.runEngine')}</span>
+                </legend>
+                {/* Engine pick — one row per installed (engine, target) build. */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {launchableChoices.length > 0 ? (
+                    /* A handful of installed builds is a choice you SEE, not one
+                     * you open: the engine switch re-plans the plan column live,
+                     * so a wrapping SegGroup keeps every option one click away,
+                     * at toolbar size. Only a big install list (many builds)
+                     * falls back to the searchable Combobox. */
+                    launchableChoices.length <= 6 ? (
+                      <SegGroup
+                        size="md"
+                        wrap
+                        value={choice ? `${choice.engine}:${choice.target}` : ''}
+                        onChange={setEnginePick}
+                        options={launchableChoices.map((c) => ({
+                          value: `${c.engine}:${c.target}`,
+                          label: c.label,
+                          title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
+                        }))}
+                      />
+                    ) : (
+                      <Combobox
+                        options={engineOptions}
+                        value={choice ? `${choice.engine}:${choice.target}` : ''}
+                        onChange={setEnginePick}
+                        style={{ height: 34 }}
+                      />
+                    )
+                  ) : (
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                      <span>
+                        {t('localModels.runNoEngine')}{' '}
+                        <Link to="/local-engines" style={{ color: 'var(--accent)' }}>{t('localModels.runGoEngines')}</Link>
+                      </span>
+                    </div>
+                  )}
+                  {/* An installed engine that cannot serve this file says WHY,
+                      in its own words, instead of disappearing from the picker. */}
+                  {blockedEngines.map((engine) => {
+                    const refusal = engineRefusal(engine, engine.id, t);
+                    return (
+                    <div
+                      key={engine.id}
+                      style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
+                    >
+                      {/* One mark for every blocked state on this card: a refusal
+                          the operator cannot act on from here would read as
+                          ordinary metadata without it. */}
+                      <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+                      <span className="badge" style={{ fontSize: 'var(--text-2xs)', opacity: 0.7 }}>{engine.name}</span>
+                      <span style={{ flex: '1 1 220px', minWidth: 0 }}>{refusal?.message ?? engine.reason}</span>
+                      {/* A refusal an INSTALLATION PART clears carries that part —
+                          prose alone left the operator with a sentence and no
+                          button. The link target is the engine's own asset id. */}
+                      {refusal?.jump && (
+                        <Link
+                          to={refusal.jump.to}
+                          title={refusal.jump.hint}
+                          style={{ color: 'var(--accent)', fontSize: 'inherit', flexShrink: 0, textDecoration: 'none' }}
+                        >
+                          {refusal.jump.label}
+                        </Link>
+                      )}
+                      {engine.needsSetup && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAdvanced(true)}
+                          style={{
+                            background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                            color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
+                          }}
+                        >
+                          {t('localModels.runAddProfile')}
+                        </button>
+                      )}
+                      {/* The missing piece is one the engine builds itself (the
+                          pack): offer the build, never a form (ADR-0045 §9). */}
+                      {engine.buildable && (
+                        activeBuild && activeBuild.engine === engine.id ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent)', flexShrink: 0 }}>
+                            <Loader2 size={11} style={SPIN} />
+                            {t('localModels.runBuilding')}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void buildAndRun(engine.id)}
+                            style={{
+                              background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                              color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
+                              display: 'inline-flex', alignItems: 'center', gap: 4,
+                            }}
+                          >
+                            <Hammer size={11} />
+                            {t('localModels.runBuild')}
+                          </button>
+                        )
+                      )}
+                    </div>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {/* Group 2 — WHAT IT COSTS. The ctx ladder, the resource mode and
+                  the layer split are the three inputs the plan column's GPU /
+                  RAM bars are computed from, so they share one frame: the plan
+                  on the right is literally this group resolved. */}
+              <fieldset style={runGroup}>
+                <legend style={runLegend}>
+                  <Gauge size={13} />
+                  <span>{t('localModels.runGroupResources')}</span>
+                </legend>
+                {/* Context ladder. An engine that declares its own placement
+                    writes the picked ctx into the run config it generates, so the
+                    picker is a real control here — not a number the launch
+                    ignores. */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={sectionTitle}>
+                    <span>{t('localModels.runCtxTitle', { n: effectiveCtx > 0 ? fmtCtxK(effectiveCtx) : '—' })}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {/* Same metrics as the engine SegGroup (md): 5px/12px padding,
+                     *  text-sm — one shared control height across both rows. The
+                     *  .btn-sm min-height (30px) made these read taller than the
+                     *  engine pills they sit under. */}
+                    <button
+                      type="button"
+                      className={ctxPick === 0 ? 'btn btn-primary' : 'btn'}
+                      style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
+                      onClick={() => setCtxPick(0)}
+                    >
+                      {t('localModels.runCtxAuto')}
+                    </button>
+                    {ctxSteps.map((step) => (
+                      <button
+                        key={step}
+                        type="button"
+                        disabled={ctxCeiling > 0 && step > ctxCeiling}
+                        className={ctxPick === step ? 'btn btn-primary' : 'btn'}
+                        style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
+                        onClick={() => setCtxPick(step)}
+                      >
+                        {fmtCtxK(step)}
+                      </button>
+                    ))}
+                    {/* A Tune winner can be a context the ladder does not carry
+                        (the planner's own auto answer, or a resolved engine ctx).
+                        Its chip must exist, or a filled form would show NO pick. */}
+                    {ctxPick > 0 && !ctxSteps.includes(ctxPick) && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
+                        title={t('localModels.runCtxMeasured')}
+                        onClick={() => setCtxPick(ctxPick)}
+                      >
+                        {fmtCtxK(ctxPick)}
+                      </button>
+                    )}
+                  </div>
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runCtxHint')}</span>
+                </div>
+
+                {/* Resource mode — the planner's budget switch, or an engine that
+                    maps the switch to its own flags (Strata: pool workers / VRAM
+                    reserve / RAM to keep free). An engine-owned placement that
+                    does NOT map it budgets itself, so there is nothing to offer
+                    (ADR-0044 §5). */}
+                {(activeRuntime?.placement === 'gateway' || activeAccepts?.resources === true) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={sectionTitle}>
+                      <Gauge size={13} />
+                      <span>{t('localModels.runResources')}</span>
+                    </div>
+                    <SegGroup
+                      size="md"
+                      wrap
+                      value={headroom ? 'room' : 'perf'}
+                      onChange={(v) => setHeadroom(v === 'room')}
+                      options={[
+                        { value: 'room', label: t('localModels.runResourcesBalanced') },
+                        { value: 'perf', label: t('localModels.runResourcesPerf') },
+                      ]}
+                    />
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runResourcesHint')}</span>
+                  </div>
+                )}
+
+                {/* GPU layer count — only an engine that takes `-ngl` has one: a
+                    cpu build never layers, and an engine-owned placement
+                    (Strata's `--expert-cache`) has no layer knob at all
+                    (ADR-0044 §5 / ADR-0045). */}
+                {activeAccepts?.ngl !== false && activeRuntime?.placement !== 'engine' && choice?.backend !== 'cpu' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={sectionTitle}>
+                      <span>{t('localModels.runNglTitle', { n: effectiveNgl != null ? String(effectiveNgl) : '—' })}</span>
+                    </div>
+                    {/* ONE frame for the pair: Auto is the field's "empty" state and the
+                        number is its value, so they share a control rather than sitting
+                        side by side as a badge and a box of two different heights. Both
+                        halves use ONE type size: the field's — a smaller label next to the
+                        value reads as misaligned even when both are box-centered. */}
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <div className="input-group" style={{ height: 32, alignItems: 'stretch' }}>
+                        <button
+                          type="button"
+                          aria-pressed={nglPick < 0}
+                          style={{
+                            display: 'inline-flex', alignItems: 'center', padding: '0 12px', minHeight: 0,
+                            borderRadius: 0, border: 'none', fontSize: 'var(--text-sm)',
+                            fontFamily: 'inherit', fontWeight: 'var(--font-semibold)',
+                            background: nglPick < 0 ? 'var(--btn-primary-bg)' : 'transparent',
+                            color: nglPick < 0 ? 'var(--btn-primary-text)' : 'var(--text-dim)',
+                            cursor: 'pointer',
+                          }}
+                          onClick={() => setNglPick(-1)}
+                        >
+                          {t('localModels.runCtxAuto')}
+                        </button>
+                        <input
+                          className="input"
+                          type="number"
+                          min={0}
+                          aria-label={t('localModels.runNglTitle', { n: effectiveNgl != null ? String(effectiveNgl) : '—' })}
+                          {...(pp?.layers ? { max: pp.layers, placeholder: `0-${pp.layers}` } : { placeholder: '0' })}
+                          value={nglPick >= 0 ? nglPick : ''}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === '') {
+                              setNglPick(-1);
+                              return;
+                            }
+                            const n = Math.floor(Number(raw));
+                            if (!Number.isFinite(n) || n < 0) return;
+                            setNglPick(pp?.layers ? Math.min(pp.layers, n) : n);
+                          }}
+                          /* Keep `.input`'s own vertical symmetry (7px top/bottom): a
+                             fixed-height frame plus `align-self: stretch` gives the value a
+                             real content box, so the glyphs center the same way they do in
+                             every other `.input` on the page. `minHeight: 0` cancels the
+                             shell's 36px minimum — inside this 32px frame it overflows and
+                             the clipped glyphs sit a few pixels below the Auto label. */
+                          style={{ width: 96, minHeight: 0, boxSizing: 'border-box', padding: '7px 10px', fontSize: 'var(--text-sm)', border: 'none', borderRadius: 0, background: 'transparent', alignSelf: 'stretch' }}
+                        />
+                      </div>
+                      {pp?.layers != null && pp.layers > 0 && (
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                          {t('localModels.runNglTotal', { n: pp.layers })}
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runNglHint')}</span>
+                  </div>
+                )}
+              </fieldset>
+
+              {/* Group 3 — WHAT IT CAN DO: the model-level features and the
+                  engine-level switches. One frame, because these are all
+                  "capabilities of this launch" rather than numbers the plan
+                  resolves. */}
+              <fieldset style={runGroup}>
+                <legend style={runLegend}>
+                  <Zap size={13} />
+                  <span>{t('localModels.runGroupOptions')}</span>
+                </legend>
+
+                {/* Speculative draft. Empty = Auto (both engines). The picker
+                    only lists what this machine can run once draftMatch exists.
+                    Collapsible: the header states what WILL run (auto included)
+                    and warns when the pick needs a file that is not there, so a
+                    collapsed block never hides a launch blocker. The knobs for
+                    the picked type live in the advanced drawer, which the plan
+                    narrows to the rows that type actually reads. */}
+                {specField && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={sectionTitle}>
+                      <button
+                        type="button"
+                        onClick={() => setShowSpec((v) => !v)}
+                        aria-expanded={showSpec}
+                        title={t('localModels.runSpecToggle')}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', font: 'inherit' }}
+                      >
+                        {showSpec ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        <BrainCircuit size={13} />
+                        <span>{t('localModels.runSpec')}</span>
+                      </button>
+                      {!showSpec && (
+                        <span
+                          className="badge"
+                          style={{
+                            fontSize: 'var(--text-2xs)',
+                            color: effectiveSpec === 'off' ? 'var(--text-dim)' : 'var(--accent)',
+                            borderColor: effectiveSpec === 'off' ? undefined : 'var(--accent)',
+                          }}
+                        >
+                          {effectiveSpec === 'off'
+                            ? t('localModels.runSpecOff')
+                            : effectiveSpec
+                              ? t('localModels.runSpecAutoUsing', { name: specOptionLabel(effectiveSpec) })
+                              : t('localModels.runSpecAuto')}
+                        </span>
+                      )}
+                      {!showSpec && specNeedsModel && pairedDraftPath && (
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {draftFileLabel(pairedDraftPath)}
+                        </span>
+                      )}
+                      {!showSpec && specNeedsModel && !pairedDraftPath && (
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--danger)' }}>{t('localModels.runSpecNoFile')}</span>
+                      )}
+                      {showSpec && autoPick && !specValue && (
+                        <span className="badge" style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+                          {t('localModels.runSpecAutoUsing', { name: specOptionLabel(autoPick.specType) })}
+                        </span>
+                      )}
+                      <span style={{ flex: 1 }} />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={detectingDrafts}
+                        title={t('localModels.runSpecDetect')}
+                        onClick={() => {
+                          setDetectingDrafts(true);
+                          void api.detectModelDrafts()
+                            .then((result) => setModels(result.models))
+                            .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))
+                            .finally(() => setDetectingDrafts(false));
+                        }}
+                      >
+                        {detectingDrafts ? <Loader2 size={12} style={SPIN} /> : null}
+                        <span>{selectedModel?.draftMatch ? t('localModels.runSpecRescan') : t('localModels.runSpecDetect')}</span>
+                      </button>
+                    </div>
+                    {showSpec && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <Combobox value={specValue} onChange={onSpecChange} options={specOptions} />
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(specField.hint ?? 'localModels.runSpecHint')}</span>
+                        {/* Step two, and only when step one reads weights: MTP (heads in
+                            the main GGUF), the n-gram variants and `off` read no file,
+                            so the row does not exist for them. One file serves every
+                            selected weight-reading type — llama.cpp takes one `-md`. */}
+                        {specNeedsModel && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 500 }}>
+                              {t('localModels.runDraftModel')}
+                            </span>
+                            {pairedDraftPath && !editDraftPath ? (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                                  {t('localModels.runDraftPaired', { name: draftFileLabel(pairedDraftPath) })}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ minHeight: 0, padding: '2px 8px', fontSize: 'var(--text-2xs)' }}
+                                  onClick={() => setEditDraftPath(true)}
+                                >
+                                  {t('localModels.runDraftEditPath')}
+                                </button>
+                              </div>
+                            ) : (
+                              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                <input
+                                  className="input"
+                                  key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${pairedDraftPath}`}
+                                  defaultValue={pairedDraftPath}
+                                  placeholder="…/draft.gguf"
+                                  spellCheck={false}
+                                  onBlur={(e) => {
+                                    const next = e.target.value.trim();
+                                    const prev = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
+                                    if (next === prev) {
+                                      if (pairedDraftPath) setEditDraftPath(false);
+                                      return;
+                                    }
+                                    void saveCapability({ draftModel: next || null }).then(() => {
+                                      if (next) setEditDraftPath(false);
+                                    });
+                                  }}
+                                  style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ flexShrink: 0, placeContent: 'center' }}
+                                  title={t('localModels.browse')}
+                                  onClick={() => setPathPicker({
+                                    field: 'draftModel',
+                                    path: pairedDraftPath || selectedModel?.filePath || '',
+                                  })}
+                                >
+                                  <FolderOpen size={13} />
+                                </button>
+                              </div>
+                            )}
+                            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runDraftModelHint')}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Vision sidecar — same capability-driven rule as the draft. */}
+                {activeAccepts?.vision && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={sectionTitle}>
+                      <ImageIcon size={13} />
+                      <span>{t('localModels.runVision')}</span>
+                    </div>
+                    <ToggleRow
+                      label={t('localModels.runVisionLabel')}
+                      hint={t('localModels.runVisionHint')}
+                      on={!visionOff}
+                      onChange={(on) => void saveCapability({ mmproj: on ? null : 'off' })}
+                    />
+                    {!visionOff && offersProjectorPath && (
+                      <>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                          <input
+                            className="input"
+                            key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${shownProjector}`}
+                            defaultValue={shownProjector}
+                            placeholder={t('localModels.strataMmproj')}
+                            spellCheck={false}
+                            onBlur={(e) => {
+                              const next = e.target.value.trim();
+                              // Compare against what is DISPLAYED (override or the
+                              // resolved path), so a no-op blur never pins the
+                              // auto-resolved projector as an override.
+                              if (next === shownProjector) return;
+                              void saveCapability({ mmproj: next || null });
+                            }}
+                            style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ flexShrink: 0, placeContent: 'center' }}
+                            title={t('localModels.browse')}
+                            onClick={() => setPathPicker({
+                              field: 'mmproj',
+                              path: shownProjector || selectedModel?.filePath || '',
+                            })}
+                          >
+                            <FolderOpen size={13} />
+                          </button>
+                        </div>
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.strataMmprojHint')}</span>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <ToggleRow
+                  label={t('localModels.runThinking')}
+                  hint={t('localModels.runThinkingHint')}
+                  on={thinking}
+                  onChange={setThinking}
+                />
+
+                {/* Inference speed & stability — collapsible summary. An engine
+                    that takes neither switch (Strata: its run config owns the KV
+                    type) hides the whole block rather than offering a control
+                    that changes nothing (ADR-0043 preview ≠ launch). */}
+                {(activeAccepts?.flashAttn !== false || activeAccepts?.kv !== false) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowAccel((v) => !v)}
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+                    >
+                      <Zap size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
+                      {showAccel ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
+                    </button>
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                      {t('localModels.runAccelSummary', {
+                        fa: flashAttn ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
+                        kv: kvQ8 ? 'Q8' : 'F16',
+                        rs: autoRestart ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
+                      })}
+                    </span>
+                    {showAccel && (
+                      /* A plain block, not a sub-card: this body already sits
+                         inside the group's hairline frame, and a filled card
+                         here would out-weigh the group that contains it. */
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 2 }}>
+                        <ToggleRow label="Flash Attention" on={flashAttn} onChange={setFlashAttn} />
+                        <ToggleRow label={t('localModels.runKvQ8')} hint={t('localModels.runKvQ8Hint')} on={kvQ8} onChange={setKvQ8} />
+                        <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                      </div>
+                    )}
+                  </div>
+                )}
+                {(activeAccepts?.flashAttn === false && activeAccepts?.kv === false) && (
+                  <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                )}
+              </fieldset>
+
+              {/* Advanced: launch arguments — ONE drawer for every engine. It shows
+                  the rows that engine actually takes, from the engine's own
+                  descriptor; ctx / KV / extra args / host stay the shared
+                  controls above and are never duplicated here. The trigger sits
+                  OUTSIDE the group above: a drawer's own frame appears only once
+                  it is open, so folding the trigger into a group would promise a
+                  body the operator has not asked to see. Shut by default — the
+                  engine fills these in, so only an override is worth the height —
+                  and while shut its header carries that override in one line. */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignSelf: 'flex-start', minWidth: 0, maxWidth: '100%' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  aria-expanded={showAdvanced}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
+                >
+                  {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>{t('localModels.runAdvanced')}</span>
+                  {/* "Unset" is no longer a warning: the engine derives its own
+                      launch inputs, so an empty profile is the normal case and
+                      only a real override is worth a chip (ADR-0045 §8). */}
+                  {profileEngine && selectedModel && hasEngineProfile(selectedModel, profileEngine.id) && (
+                    <span className="badge badge-success" style={{ fontSize: 'var(--text-2xs)' }}>
+                      {t('localModels.engineProfileConfigured')}
+                    </span>
+                  )}
+                </button>
+                {/* Collapsed, the header still reports the overrides it holds:
+                    threads / extra args are seeded from the last successful Start
+                    or tune, so a shut drawer must not hide a value the next Start
+                    will reuse. Only shown while shut — open, the inputs say it
+                    better (same rule as the draft drawer's badges). */}
+                {!showAdvanced && (threads > 0 || extraArgs.trim() !== '') && (
+                  <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                    {threads > 0 && <span style={{ flexShrink: 0 }}>{t('localModels.runAdvancedThreads', { n: threads })}</span>}
+                    {threads > 0 && extraArgs.trim() !== '' && <span aria-hidden style={{ opacity: 0.45 }}>·</span>}
+                    {extraArgs.trim() !== '' && (
+                      <code style={{ fontFamily: 'var(--font-mono)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {extraArgs.trim()}
+                      </code>
+                    )}
+                  </span>
+                )}
+                {showAdvanced && (
+                  <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
+                    {/* The thread knob belongs to the engine that has one. */}
+                    {activeAccepts?.threads !== false && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runThreads')}</span>
+                        <input
+                          className="input"
+                          type="number"
+                          min={0}
+                          max={512}
+                          value={threads}
+                          onChange={(e) => setThreads(Math.max(0, Math.min(512, Number(e.target.value) || 0)))}
+                          style={{ width: 120, fontSize: 'var(--text-sm)' }}
+                        />
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runExtraArgs')}</span>
+                      <input
+                        className="input"
+                        value={extraArgs}
+                        onChange={(e) => setExtraArgs(e.target.value)}
+                        placeholder="--no-warmup --prio 2"
+                        spellCheck={false}
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+                      />
+                    </div>
+                    {profileEngine?.runtime?.profile && selectedModel && profileGroups.length > 0 && (
+                      <EngineProfileFields
+                        model={selectedModel}
+                        engine={profileEngine.id}
+                        engineName={profileEngine.name}
+                        intro={profileEngine.runtime.profile.intro}
+                        groups={profileGroups}
+                        onSaved={(updated) => {
+                          // The saved record carries the re-derived meta (the
+                          // engine lands in `runnable`), so picker and plan
+                          // refresh from one row.
+                          setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+                          // A saved profile can change the ROWS this launch reads
+                          // (a new draft type brings its own knobs), so the plan
+                          // is re-asked for its narrowed form.
+                          setPlanNonce((n) => n + 1);
+                          // Configured in order to RUN it: land the picker there
+                          // instead of making them hunt for the now-unblocked row.
+                          if (updated.meta?.runnable.includes(profileEngine.id)) {
+                            const install = profileEngine.installs[0];
+                            if (install) setEnginePick(`${profileEngine.id}:${install.target}`);
+                          }
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+            </div>
+
+            {/* Right: this computer and the layered placement plan — what the
+                launch would actually spend and produce. The machine card opens
+                on the free bars and collapses to one line; free memory never
+                rewrites the plan, and the bars are the launch itself (`-ngl`,
+                `-c`). The action tail sits here too: Tune (which measures the
+                very plan shown above and stores the fastest candidate) and the
+                start/stop control with the live run's counters, so the column
+                that answers "what will happen" is also the one that starts it. */}
+            <div style={{ flex: '1 1 380px', minWidth: 320, display: 'flex', flexDirection: 'column', gap: 10 }}>
               {/* Opens on the free bars. Collapsed leaves a GPU chip and a RAM chip. */}
               <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: showMachine ? '10px 14px' : '8px 14px' }}>
                 <button
@@ -1241,6 +2088,21 @@ export const LocalRunPage: React.FC = () => {
                       : t('localModels.runMachineUse', { vram: fmtGiB(pp.vramBytes), ram: fmtGiB(pp.ramBytes) })}
                   </span>
                 )}
+                {/* The drafter is a second model on the same device: name its
+                    cost instead of folding it into the total, and surface the
+                    engine's own reason it would not load. */}
+                {plan?.draft && (
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    {pp && pp.backend !== 'cpu' && plan.draft.vramBytes > 0
+                      ? t('localModels.runDraftFootprint', { name: plan.draft.name, vram: fmtGiB(plan.draft.vramBytes) })
+                      : t('localModels.runDraftFootprintRam', { name: plan.draft.name, bytes: fmtGiB(plan.draft.bytes) })}
+                  </span>
+                )}
+                {plan?.draft?.problem && (
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--danger)', lineHeight: 'var(--leading-normal)' }}>
+                    {plan.draft.problem}
+                  </span>
+                )}
                 {selectedModel && (
                   <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
                     <span style={{ flexShrink: 0 }}>{t('localModels.runModelFiles')}</span>
@@ -1251,52 +2113,68 @@ export const LocalRunPage: React.FC = () => {
                 )}
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 'var(--text-base)', fontWeight: 700 }}>{t('localModels.runPlanTitle')}</span>
-              </div>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {planError || planHeadline || t('localModels.runPlanLoading')}
-              </div>
+              {/* ONE card for the plan: the headline and the three residency
+                  meters are one statement ("this is what the launch costs"),
+                  so they share a frame — three separate sub-cards under a
+                  borderless title read as three unrelated boxes. The bars go
+                  `plain` for the same reason the machine card's do: a card
+                  inside a card doubles the chrome. */}
+              <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: 'var(--text-base)', fontWeight: 700 }}>{t('localModels.runPlanTitle')}</span>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    {planError || planHeadline || t('localModels.runPlanLoading')}
+                  </span>
+                </div>
 
-              {pp && (
-                <>
-                  {pp.backend !== 'cpu' && pp.vramTotalBytes > 0 && (
+                {pp && (
+                  <>
+                    {pp.backend !== 'cpu' && pp.vramTotalBytes > 0 && (
+                      <PlanBar
+                        plain
+                        label={t('localModels.runGpuLabel')}
+                        used={`${fmtGiB(pp.vramBytes)} / ${fmtGiB(pp.vramTotalBytes)}`}
+                        detail={pp.fullGpu
+                          ? t('localModels.runGpuDetailFull', { layers: pp.layers, ctx: fmtCtxK(pp.ctx) })
+                          : t('localModels.runGpuDetailSplit', { gpuLayers: pp.gpuLayers, layers: pp.layers, ctx: fmtCtxK(pp.ctx) })}
+                        ratio={pp.vramTotalBytes > 0 ? pp.vramBytes / pp.vramTotalBytes : 0}
+                        tone="gpu"
+                      />
+                    )}
                     <PlanBar
-                      label={t('localModels.runGpuLabel')}
-                      used={`${fmtGiB(pp.vramBytes)} / ${fmtGiB(pp.vramTotalBytes)}`}
-                      detail={pp.fullGpu
-                        ? t('localModels.runGpuDetailFull', { layers: pp.layers, ctx: fmtCtxK(pp.ctx) })
-                        : t('localModels.runGpuDetailSplit', { gpuLayers: pp.gpuLayers, layers: pp.layers, ctx: fmtCtxK(pp.ctx) })}
-                      ratio={pp.vramTotalBytes > 0 ? pp.vramBytes / pp.vramTotalBytes : 0}
-                      tone="gpu"
+                      plain
+                      label={t('localModels.runRamLabel')}
+                      used={`${fmtGiB(pp.ramBytes)} / ${fmtGiB(pp.ramTotalBytes)}`}
+                      detail={pp.backend === 'cpu'
+                        ? t('localModels.runRamDetailCpu', { reserve: fmtGiB(pp.ramReserveBytes) })
+                        : pp.fullGpu
+                          ? t('localModels.runRamDetailIdle')
+                          : t('localModels.runRamDetailSplit', { layers: Math.max(0, pp.layers - pp.gpuLayers), reserve: fmtGiB(pp.ramReserveBytes) })}
+                      ratio={pp.ramTotalBytes > 0 ? pp.ramBytes / pp.ramTotalBytes : 0}
+                      tone="ram"
                     />
-                  )}
-                  <PlanBar
-                    label={t('localModels.runRamLabel')}
-                    used={`${fmtGiB(pp.ramBytes)} / ${fmtGiB(pp.ramTotalBytes)}`}
-                    detail={pp.backend === 'cpu'
-                      ? t('localModels.runRamDetailCpu', { reserve: fmtGiB(pp.ramReserveBytes) })
-                      : pp.fullGpu
-                        ? t('localModels.runRamDetailIdle')
-                        : t('localModels.runRamDetailSplit', { layers: Math.max(0, pp.layers - pp.gpuLayers), reserve: fmtGiB(pp.ramReserveBytes) })}
-                    ratio={pp.ramTotalBytes > 0 ? pp.ramBytes / pp.ramTotalBytes : 0}
-                    tone="ram"
-                  />
-                  <PlanBar
-                    label={t('localModels.runDiskLabel')}
-                    used={pp.diskStreamed ? fmtGiB(Math.max(0, pp.ramBytes - pp.ramTotalBytes)) : '0.0 GB'
-                    }
-                    detail={pp.diskStreamed ? t('localModels.runDiskStream') : t('localModels.runDiskNone')}
-                    ratio={pp.diskStreamed ? 0.35 : 0}
-                    tone="disk"
-                  />
-                </>
-              )}
+                    <PlanBar
+                      plain
+                      label={t('localModels.runDiskLabel')}
+                      used={pp.diskStreamed ? fmtGiB(Math.max(0, pp.ramBytes - pp.ramTotalBytes)) : '0.0 GB'
+                      }
+                      detail={pp.diskStreamed ? t('localModels.runDiskStream') : t('localModels.runDiskNone')}
+                      ratio={pp.diskStreamed ? 0.35 : 0}
+                      tone="disk"
+                    />
+                  </>
+                )}
+              </div>
 
-              {/* An engine that owns placement DECLARES instead of being
-                  estimated: what the launch will pass, in its own words
-                  (ADR-0044 §5 / ADR-0045). */}
-              {declaration && (
+              {/* The full command this launch will spawn, for every engine —
+                  built by the runner's own plan path (ADR-0045), so what is
+                  shown is exactly what Start executes. This panel stays ONE
+                  line: the header clips the first argv and opens everything in
+                  a dialog, where a long command line (and Strata's generated
+                  config) can be read at full width or maximized instead of
+                  scrolling inside a short box. An engine that owns placement
+                  also declares its capability chips here. */}
+              {(launchCommand || plan?.commandError || declaration) && (
                 <div
                   style={{
                     display: 'flex', flexDirection: 'column', gap: 6,
@@ -1305,10 +2183,37 @@ export const LocalRunPage: React.FC = () => {
                     fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 1.6,
                   }}
                 >
-                  {declaration.argv.map((line) => (
-                    <div key={line} style={{ fontFamily: 'var(--font-mono)', color: 'var(--text)' }}>{line}</div>
-                  ))}
-                  {declaration.features.length > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowCommand(true)}
+                      disabled={!launchCommand}
+                      title={launchCommand ? t('localModels.runCommandHint') : undefined}
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1, background: 'none', border: 'none', padding: 0, cursor: launchCommand ? 'pointer' : 'default', textAlign: 'left', color: 'inherit' }}
+                    >
+                      <Terminal size={13} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+                      <span style={{ ...sectionTitle, fontSize: 'var(--text-xs)', flexShrink: 0 }}>{t('localModels.runCommandTitle')}</span>
+                      {launchCommand && (
+                        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                          {commandLineOf(launchCommand.processes[0]?.cmd ?? '', launchCommand.processes[0]?.args ?? [])}
+                        </span>
+                      )}
+                    </button>
+                    {launchCommand && (
+                      <button
+                        className="btn btn-sm"
+                        style={{ flexShrink: 0, minHeight: 0, padding: '2px 8px' }}
+                        onClick={() => void copy(commandText)}
+                      >
+                        <Copy size={11} />
+                        <span>{t('localModels.runCopy')}</span>
+                      </button>
+                    )}
+                  </div>
+                  {plan?.commandError ? (
+                    <div style={{ color: 'var(--accent-amber)' }}>{plan.commandError}</div>
+                  ) : null}
+                  {declaration && declaration.features.length > 0 && (
                     <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                       {declaration.features.map((feature) => (
                         <span key={feature.label} style={{ color: feature.on ? 'var(--accent-emerald)' : 'var(--text-dim)' }}>
@@ -1320,500 +2225,9 @@ export const LocalRunPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Advanced: launch arguments — ONE drawer for every engine. It shows
-                  the rows that engine actually takes, from the engine's own
-                  descriptor; ctx / KV / extra args / host stay the shared
-                  controls above and are never duplicated here. */}
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((v) => !v)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
-              >
-                {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>{t('localModels.runAdvanced')}</span>
-                {/* "Unset" is no longer a warning: the engine derives its own
-                    launch inputs, so an empty profile is the normal case and
-                    only a real override is worth a chip (ADR-0045 §8). */}
-                {profileEngine && selectedModel && hasEngineProfile(selectedModel, profileEngine.id) && (
-                  <span className="badge badge-success" style={{ fontSize: 'var(--text-2xs)' }}>
-                    {t('localModels.engineProfileConfigured')}
-                  </span>
-                )}
-              </button>
-              {showAdvanced && (
-                <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
-                  {/* The thread knob belongs to the engine that has one. */}
-                  {activeAccepts?.threads !== false && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runThreads')}</span>
-                      <input
-                        className="input"
-                        type="number"
-                        min={0}
-                        max={512}
-                        value={threads}
-                        onChange={(e) => setThreads(Math.max(0, Math.min(512, Number(e.target.value) || 0)))}
-                        style={{ width: 120, fontSize: 'var(--text-sm)' }}
-                      />
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runExtraArgs')}</span>
-                    <input
-                      className="input"
-                      value={extraArgs}
-                      onChange={(e) => setExtraArgs(e.target.value)}
-                      placeholder="--no-warmup --prio 2"
-                      spellCheck={false}
-                      style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
-                    />
-                  </div>
-                  {profileEngine?.runtime?.profile && selectedModel && profileGroups.length > 0 && (
-                    <EngineProfileFields
-                      model={selectedModel}
-                      engine={profileEngine.id}
-                      engineName={profileEngine.name}
-                      intro={profileEngine.runtime.profile.intro}
-                      groups={profileGroups}
-                      onSaved={(updated) => {
-                        // The saved record carries the re-derived meta (the
-                        // engine lands in `runnable`), so picker and plan
-                        // refresh from one row.
-                        setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-                        // Configured in order to RUN it: land the picker there
-                        // instead of making them hunt for the now-unblocked row.
-                        if (updated.meta?.runnable.includes(profileEngine.id)) {
-                          const install = profileEngine.installs[0];
-                          if (install) setEnginePick(`${profileEngine.id}:${install.target}`);
-                        }
-                      }}
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Right: launch options. */}
-            <div style={{ flex: '1 1 320px', minWidth: 300, display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {/* Engine pick — one row per installed (engine, target) build. */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={sectionTitle}>
-                  <Cpu size={13} />
-                  <span>{t('localModels.runEngine')}</span>
-                </div>
-                {launchableChoices.length > 0 ? (
-                  /* A handful of installed builds is a choice you SEE, not one
-                   * you open: the engine switch re-plans the left panel live, so
-                   * a wrapping SegGroup keeps every option one click away, at
-                   * toolbar size. Only a big install list (many builds) falls
-                   * back to the searchable Combobox. */
-                  launchableChoices.length <= 6 ? (
-                    <SegGroup
-                      size="md"
-                      wrap
-                      value={choice ? `${choice.engine}:${choice.target}` : ''}
-                      onChange={setEnginePick}
-                      options={launchableChoices.map((c) => ({
-                        value: `${c.engine}:${c.target}`,
-                        label: c.label,
-                        title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
-                      }))}
-                    />
-                  ) : (
-                    <Combobox
-                      options={engineOptions}
-                      value={choice ? `${choice.engine}:${choice.target}` : ''}
-                      onChange={setEnginePick}
-                      style={{ height: 34 }}
-                    />
-                  )
-                ) : (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                    <span>
-                      {t('localModels.runNoEngine')}{' '}
-                      <Link to="/local-engines" style={{ color: 'var(--accent)' }}>{t('localModels.runGoEngines')}</Link>
-                    </span>
-                  </div>
-                )}
-                {/* An installed engine that cannot serve this file says WHY,
-                    in its own words, instead of disappearing from the picker. */}
-                {blockedEngines.map((engine) => {
-                  const refusal = engineRefusal(engine, engine.id, t);
-                  return (
-                  <div
-                    key={engine.id}
-                    style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
-                  >
-                    {/* One mark for every blocked state on this card: a refusal
-                        the operator cannot act on from here would read as
-                        ordinary metadata without it. */}
-                    <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
-                    <span className="badge" style={{ fontSize: 'var(--text-2xs)', opacity: 0.7 }}>{engine.name}</span>
-                    <span style={{ flex: '1 1 220px', minWidth: 0 }}>{refusal?.message ?? engine.reason}</span>
-                    {/* A refusal an INSTALLATION PART clears carries that part —
-                        prose alone left the operator with a sentence and no
-                        button. The link target is the engine's own asset id. */}
-                    {refusal?.jump && (
-                      <Link
-                        to={refusal.jump.to}
-                        title={refusal.jump.hint}
-                        style={{ color: 'var(--accent)', fontSize: 'inherit', flexShrink: 0, textDecoration: 'none' }}
-                      >
-                        {refusal.jump.label}
-                      </Link>
-                    )}
-                    {engine.needsSetup && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAdvanced(true)}
-                        style={{
-                          background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-                          color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
-                        }}
-                      >
-                        {t('localModels.runAddProfile')}
-                      </button>
-                    )}
-                    {/* The missing piece is one the engine builds itself (the
-                        pack): offer the build, never a form (ADR-0045 §9). */}
-                    {engine.buildable && (
-                      activeBuild && activeBuild.engine === engine.id ? (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent)', flexShrink: 0 }}>
-                          <Loader2 size={11} style={SPIN} />
-                          {t('localModels.runBuilding')}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void buildAndRun(engine.id)}
-                          style={{
-                            background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-                            color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
-                            display: 'inline-flex', alignItems: 'center', gap: 4,
-                          }}
-                        >
-                          <Hammer size={11} />
-                          {t('localModels.runBuild')}
-                        </button>
-                      )
-                    )}
-                  </div>
-                  );
-                })}
-              </div>
-
-              {/* Context ladder. An engine that declares its own placement
-                  writes the picked ctx into the run config it generates, so the
-                  picker is a real control here — not a number the launch
-                  ignores. */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={sectionTitle}>
-                  <span>{t('localModels.runCtxTitle', { n: effectiveCtx > 0 ? fmtCtxK(effectiveCtx) : '—' })}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {/* Same metrics as the engine SegGroup (md): 5px/12px padding,
-                   *  text-sm — one shared control height across both rows. The
-                   *  .btn-sm min-height (30px) made these read taller than the
-                   *  engine pills they sit under. */}
-                  <button
-                    type="button"
-                    className={ctxPick === 0 ? 'btn btn-primary' : 'btn'}
-                    style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
-                    onClick={() => setCtxPick(0)}
-                  >
-                    {t('localModels.runCtxAuto')}
-                  </button>
-                  {ctxSteps.map((step) => (
-                    <button
-                      key={step}
-                      type="button"
-                      disabled={ctxCeiling > 0 && step > ctxCeiling}
-                      className={ctxPick === step ? 'btn btn-primary' : 'btn'}
-                      style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
-                      onClick={() => setCtxPick(step)}
-                    >
-                      {fmtCtxK(step)}
-                    </button>
-                  ))}
-                </div>
-                <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runCtxHint')}</span>
-              </div>
-
-              {/* Speculative draft. Empty = Auto (both engines). The picker
-                  only lists what this machine can run once draftMatch exists. */}
-              {specField && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={sectionTitle}>
-                    <BrainCircuit size={13} />
-                    <span>{t('localModels.runSpec')}</span>
-                    {autoPick && !specValue && (
-                      <span className="badge" style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}>
-                        {t('localModels.runSpecAutoUsing', {
-                          name: (specField.options?.find((o) => o.value === autoPick.specType)?.labelKey
-                            ? t(specField.options.find((o) => o.value === autoPick.specType)!.labelKey!)
-                            : specField.options?.find((o) => o.value === autoPick.specType)?.label)
-                            ?? autoPick.specType,
-                        })}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={detectingDrafts}
-                      title={t('localModels.runSpecDetect')}
-                      onClick={() => {
-                        setDetectingDrafts(true);
-                        void api.detectModelDrafts()
-                          .then((result) => setModels(result.models))
-                          .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))
-                          .finally(() => setDetectingDrafts(false));
-                      }}
-                    >
-                      {detectingDrafts ? <Loader2 size={12} style={SPIN} /> : null}
-                      <span>{selectedModel?.draftMatch ? t('localModels.runSpecRescan') : t('localModels.runSpecDetect')}</span>
-                    </button>
-                  </div>
-                  <Combobox value={specValue} onChange={onSpecChange} options={specOptions} />
-                  {specNeedsModel && pairedDraftPath && !editDraftPath && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
-                        {t('localModels.runDraftPaired', { name: draftFileLabel(pairedDraftPath) })}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ minHeight: 0, padding: '2px 8px', fontSize: 'var(--text-2xs)' }}
-                        onClick={() => setEditDraftPath(true)}
-                      >
-                        {t('localModels.runDraftEditPath')}
-                      </button>
-                    </div>
-                  )}
-                  {specNeedsModel && (editDraftPath || !pairedDraftPath) && (
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      <input
-                        className="input"
-                        key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${pairedDraftPath}`}
-                        defaultValue={pairedDraftPath}
-                        placeholder={t('localModels.runDraftModel')}
-                        spellCheck={false}
-                        onBlur={(e) => {
-                          const next = e.target.value.trim();
-                          const prev = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
-                          if (next === prev) {
-                            if (pairedDraftPath) setEditDraftPath(false);
-                            return;
-                          }
-                          void saveCapability({ draftModel: next || null }).then(() => {
-                            if (next) setEditDraftPath(false);
-                          });
-                        }}
-                        style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ flexShrink: 0, placeContent: 'center' }}
-                        title={t('localModels.browse')}
-                        onClick={() => setPathPicker({
-                          field: 'draftModel',
-                          path: pairedDraftPath || selectedModel?.filePath || '',
-                        })}
-                      >
-                        <FolderOpen size={13} />
-                      </button>
-                    </div>
-                  )}
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(specField.hint ?? 'localModels.runSpecHint')}</span>
-                </div>
-              )}
-
-              {/* Vision sidecar — same capability-driven rule as the draft. */}
-              {activeAccepts?.vision && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={sectionTitle}>
-                    <ImageIcon size={13} />
-                    <span>{t('localModels.runVision')}</span>
-                  </div>
-                  <ToggleRow
-                    label={t('localModels.runVisionLabel')}
-                    hint={t('localModels.runVisionHint')}
-                    on={!visionOff}
-                    onChange={(on) => void saveCapability({ mmproj: on ? null : 'off' })}
-                  />
-                  {!visionOff && offersProjectorPath && (
-                    <>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <input
-                          className="input"
-                          key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${shownProjector}`}
-                          defaultValue={shownProjector}
-                          placeholder={t('localModels.strataMmproj')}
-                          spellCheck={false}
-                          onBlur={(e) => {
-                            const next = e.target.value.trim();
-                            // Compare against what is DISPLAYED (override or the
-                            // resolved path), so a no-op blur never pins the
-                            // auto-resolved projector as an override.
-                            if (next === shownProjector) return;
-                            void saveCapability({ mmproj: next || null });
-                          }}
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, placeContent: 'center' }}
-                          title={t('localModels.browse')}
-                          onClick={() => setPathPicker({
-                            field: 'mmproj',
-                            path: shownProjector || selectedModel?.filePath || '',
-                          })}
-                        >
-                          <FolderOpen size={13} />
-                        </button>
-                      </div>
-                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.strataMmprojHint')}</span>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* Resource mode — the planner's budget switch, or an engine that
-                  maps the switch to its own flags (Strata: pool workers / VRAM
-                  reserve / RAM to keep free). An engine-owned placement that
-                  does NOT map it budgets itself, so there is nothing to offer
-                  (ADR-0044 §5). */}
-              {(activeRuntime?.placement === 'gateway' || activeAccepts?.resources === true) && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={sectionTitle}>
-                    <Gauge size={13} />
-                    <span>{t('localModels.runResources')}</span>
-                  </div>
-                  <SegGroup
-                    size="md"
-                    wrap
-                    value={headroom ? 'room' : 'perf'}
-                    onChange={(v) => setHeadroom(v === 'room')}
-                    options={[
-                      { value: 'room', label: t('localModels.runResourcesBalanced') },
-                      { value: 'perf', label: t('localModels.runResourcesPerf') },
-                    ]}
-                  />
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runResourcesHint')}</span>
-                </div>
-              )}
-
-              {/* GPU layer count — only an engine that takes `-ngl` has one: a
-                  cpu build never layers, and an engine-owned placement
-                  (Strata's `--expert-cache`) has no layer knob at all
-                  (ADR-0044 §5 / ADR-0045). */}
-              {activeAccepts?.ngl !== false && activeRuntime?.placement !== 'engine' && choice?.backend !== 'cpu' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={sectionTitle}>
-                    <span>{t('localModels.runNglTitle', { n: effectiveNgl != null ? String(effectiveNgl) : '—' })}</span>
-                  </div>
-                  {/* ONE frame for the pair: Auto is the field's "empty" state and the
-                      number is its value, so they share a control rather than sitting
-                      side by side as a badge and a box of two different heights. Both
-                      halves use ONE type size: the field's — a smaller label next to the
-                      value reads as misaligned even when both are box-centered. */}
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <div className="input-group" style={{ height: 32, alignItems: 'stretch' }}>
-                      <button
-                        type="button"
-                        aria-pressed={nglPick < 0}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', padding: '0 12px', minHeight: 0,
-                          borderRadius: 0, border: 'none', fontSize: 'var(--text-sm)',
-                          fontFamily: 'inherit', fontWeight: 'var(--font-semibold)',
-                          background: nglPick < 0 ? 'var(--btn-primary-bg)' : 'transparent',
-                          color: nglPick < 0 ? 'var(--btn-primary-text)' : 'var(--text-dim)',
-                          cursor: 'pointer',
-                        }}
-                        onClick={() => setNglPick(-1)}
-                      >
-                        {t('localModels.runCtxAuto')}
-                      </button>
-                      <input
-                        className="input"
-                        type="number"
-                        min={0}
-                        aria-label={t('localModels.runNglTitle', { n: effectiveNgl != null ? String(effectiveNgl) : '—' })}
-                        {...(pp?.layers ? { max: pp.layers, placeholder: `0-${pp.layers}` } : { placeholder: '0' })}
-                        value={nglPick >= 0 ? nglPick : ''}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (raw === '') {
-                            setNglPick(-1);
-                            return;
-                          }
-                          const n = Math.floor(Number(raw));
-                          if (!Number.isFinite(n) || n < 0) return;
-                          setNglPick(pp?.layers ? Math.min(pp.layers, n) : n);
-                        }}
-                        /* Keep `.input`'s own vertical symmetry (7px top/bottom): a
-                           fixed-height frame plus `align-self: stretch` gives the value a
-                           real content box, so the glyphs center the same way they do in
-                           every other `.input` on the page. */
-                        style={{ width: 96, boxSizing: 'border-box', padding: '7px 10px', fontSize: 'var(--text-sm)', border: 'none', borderRadius: 0, background: 'transparent', alignSelf: 'stretch' }}
-                      />
-                    </div>
-                    {pp?.layers != null && pp.layers > 0 && (
-                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                        {t('localModels.runNglTotal', { n: pp.layers })}
-                      </span>
-                    )}
-                  </div>
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runNglHint')}</span>
-                </div>
-              )}
-
-              <ToggleRow
-                label={t('localModels.runThinking')}
-                hint={t('localModels.runThinkingHint')}
-                on={thinking}
-                onChange={setThinking}
-              />
-
-              {/* Inference speed & stability — collapsible summary. An engine
-                  that takes neither switch (Strata: its run config owns the KV
-                  type) hides the whole block rather than offering a control
-                  that changes nothing (ADR-0043 preview ≠ launch). */}
-              {(activeAccepts?.flashAttn !== false || activeAccepts?.kv !== false) && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowAccel((v) => !v)}
-                    style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
-                  >
-                    <Zap size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
-                    <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
-                    {showAccel ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
-                  </button>
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                    {t('localModels.runAccelSummary', {
-                      fa: flashAttn ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
-                      kv: kvQ8 ? 'Q8' : 'F16',
-                      rs: autoRestart ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
-                    })}
-                  </span>
-                  {showAccel && (
-                    <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
-                      <ToggleRow label="Flash Attention" on={flashAttn} onChange={setFlashAttn} />
-                      <ToggleRow label={t('localModels.runKvQ8')} hint={t('localModels.runKvQ8Hint')} on={kvQ8} onChange={setKvQ8} />
-                      <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
-                    </div>
-                  )}
-                </div>
-              )}
-              {(activeAccepts?.flashAttn === false && activeAccepts?.kv === false) && (
-                <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
-              )}
-
-              {/* Estimates + the start button. The speed number is bandwidth
-                  only — draft acceleration never changes it (use Measure). */}
+              {/* The plan's own output: how fast this launch should run and how
+                  long the first load takes. The speed number is bandwidth only
+                  — draft acceleration never changes it (use Measure). */}
               <div style={{ display: 'flex', gap: 10 }}>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
@@ -1821,7 +2235,9 @@ export const LocalRunPage: React.FC = () => {
                   </span>
                   <span style={{ fontSize: 'var(--text-base)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
                     {plan?.benchmark
-                      ? t('localModels.estSpeed', { n: plan.benchmark.tokPerSec })
+                      ? plan.benchmark.stddev !== undefined
+                        ? t('localModels.runTuneReading', { n: String(plan.benchmark.tokPerSec), spread: String(plan.benchmark.stddev) })
+                        : t('localModels.estSpeed', { n: plan.benchmark.tokPerSec })
                       : pp
                         ? t('localModels.estSpeed', { n: pp.estTokPerSec })
                         : declaration?.estTokPerSec != null
@@ -1831,8 +2247,20 @@ export const LocalRunPage: React.FC = () => {
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
                     {plan?.benchmark
                       ? t('localModels.runMeasuredSpeedNote', { ctx: plan.benchmark.ctx })
-                      : t('localModels.runEstSpeedNote')}
+                      : t(drafterPossible ? 'localModels.runEstSpeedNote' : 'localModels.runEstSpeedNoDraft')}
                   </span>
+                  {/* An engine-owned resident set that does not fit is the
+                      single fact that changes what this number MEANS: experts
+                      come off the drive instead of RAM. Say it here — the card
+                      colors the count, this says why. */}
+                  {!plan?.benchmark && declaration?.ramResident && !declaration.ramResident.fits && (
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
+                      {t('localModels.runEstSpeedDiskNote', {
+                        need: (declaration.ramResident.bytes / 1_073_741_824).toFixed(1),
+                        free: (declaration.ramResident.availableBytes / 1_073_741_824).toFixed(1),
+                      })}
+                    </span>
+                  )}
                 </div>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runFirstLoad')}</span>
@@ -1892,6 +2320,68 @@ export const LocalRunPage: React.FC = () => {
                     </span>
                   ) : (
                     <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runTuneShort')}</span>
+                  )}
+                  {/* The measurements the winner was picked from. A tune that
+                      shows only "X tok/s" asks to be trusted; the full set lets
+                      the operator see whether the winner actually stood out or
+                      won a tie. Simple rows, no scrolling table. */}
+                  {!tuning && tuneRows.length > 0 && (
+                    <div className="sub-card" style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runTuneCandidates')}</span>
+                      {tuneRows.map((row, index) => {
+                        const winner = tuneBest !== null
+                          && row.ctx === tuneBest.ctx
+                          && row.headroom === tuneBest.headroom
+                          && row.drafting === tuneBest.drafting;
+                        return (
+                          <span
+                            key={`${row.ctx}-${row.headroom}-${row.drafting ?? 'on'}-${index}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 'var(--text-2xs)',
+                              fontVariantNumeric: 'tabular-nums',
+                              color: winner ? 'var(--text)' : 'var(--text-dim)',
+                              fontWeight: winner ? 'var(--font-semibold)' : undefined,
+                            }}
+                          >
+                            <span style={{ width: 14, flexShrink: 0 }}>
+                              {winner ? <Check size={12} style={{ color: 'var(--accent-emerald)' }} /> : null}
+                            </span>
+                            <span style={{ minWidth: 44 }}>{fmtCtxK(row.ctx)}</span>
+                            <span>{row.headroom ? t('localModels.runResourcesBalanced') : t('localModels.runResourcesPerf')}</span>
+                            {row.drafting === 'off' && (
+                              <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{t('localModels.runSpecOff')}</span>
+                            )}
+                            <span style={{ flex: 1 }} />
+                            <span>{`${row.tokPerSec} tok/s${row.stddev !== undefined ? ` ± ${row.stddev}` : ''}`}</span>
+                          </span>
+                        );
+                      })}
+                      {tuneSkipped.map((row, index) => (
+                        <span
+                          key={`skip-${row.ctx}-${row.headroom}-${index}`}
+                          title={row.reason}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            fontSize: 'var(--text-2xs)',
+                            fontVariantNumeric: 'tabular-nums',
+                            color: 'var(--text-dim)',
+                          }}
+                        >
+                          <span style={{ width: 14, flexShrink: 0, display: 'flex' }}>
+                            <AlertTriangle size={11} style={{ color: 'var(--accent-amber, var(--warning, #d97706))' }} />
+                          </span>
+                          <span style={{ minWidth: 44 }}>{fmtCtxK(row.ctx)}</span>
+                          <span>{row.headroom ? t('localModels.runResourcesBalanced') : t('localModels.runResourcesPerf')}</span>
+                          <span style={{ flex: 1 }} />
+                          <span>{t('localModels.runTuneSkipped')}</span>
+                        </span>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
@@ -2125,6 +2615,81 @@ export const LocalRunPage: React.FC = () => {
               <Copy size={11} />
             </button>
           </div>
+        </Dialog>
+      )}
+      {/* The launch command, at a width a long argv deserves. The panel that
+          opens this is one line; here the dialog body is the only scroller, so
+          nothing nests and the maximized view reads like a terminal dump. */}
+      {showCommand && launchCommand && (
+        <Dialog
+          title={t('localModels.runCommandTitle')}
+          subtitle={t('localModels.runCommandHint')}
+          onClose={() => setShowCommand(false)}
+          closeLabel={t('common.close')}
+          full={commandFull}
+          width={900}
+          maxSize={commandFull ? undefined : { width: '900px', height: '80vh' }}
+          headerActions={
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ display: 'flex', alignItems: 'center', height: 24, padding: '0 6px' }}
+                onClick={() => setCommandFull((v) => !v)}
+                title={commandFull ? t('localModels.runCommandCollapse') : t('localModels.runCommandExpand')}
+                aria-label={commandFull ? t('localModels.runCommandCollapse') : t('localModels.runCommandExpand')}
+              >
+                {commandFull ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ display: 'flex', alignItems: 'center', gap: 4, height: 24, padding: '0 8px' }}
+                onClick={() => void copy(commandText)}
+              >
+                <Copy size={11} />
+                <span>{t('localModels.runCopy')}</span>
+              </button>
+            </>
+          }
+        >
+          {launchCommand.processes.map((proc) => (
+            <div key={proc.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                <span style={{ color: 'var(--text-main)', fontWeight: 'var(--font-semibold)', fontFamily: 'var(--font-mono)' }}>
+                  {proc.name}{proc.aux ? ' · aux' : ''}
+                </span>
+                {proc.port != null && <span>:{proc.port}</span>}
+                {proc.cwd && <span>{t('localModels.runCommandCwd')}: {proc.cwd}</span>}
+              </div>
+              <pre style={{
+                margin: 0, padding: '10px 12px', borderRadius: 6,
+                background: 'var(--chip-bg)', color: 'var(--text-main)',
+                fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)',
+                lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+              }}>
+                {`$ ${commandLineOf(proc.cmd, proc.args)}`}
+              </pre>
+              {/* A `--config <file>` argv hides the engine command line inside a
+                  file the launch writes (Strata); the dialog shows the bytes it
+                  will land, because that file IS the engine's argv. */}
+              {proc.derived?.map((file) => (
+                <div key={file.path} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', wordBreak: 'break-all' }}>
+                    {t('localModels.runCommandWrites')}: <span style={{ fontFamily: 'var(--font-mono)' }}>{file.path}</span>
+                  </div>
+                  <pre style={{
+                    margin: 0, padding: '10px 12px', borderRadius: 6,
+                    background: 'var(--chip-bg)', color: 'var(--text-main)',
+                    fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)',
+                    lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                  }}>
+                    {file.content}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          ))}
         </Dialog>
       )}
       <FilePickerModal

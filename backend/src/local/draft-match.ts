@@ -68,7 +68,80 @@ export function draftKindOf(text: string): string | null {
   if (name.includes('dspark')) return 'draft-dspark';
   if (name.includes('dflash2') || name.includes('dflash-2')) return 'draft-dflash2';
   if (name.includes('dflash')) return 'draft-dflash';
+  // A separately exported MTP head (`…-mtp.gguf`, `…-MTP-head.gguf`). The
+  // token is delimited so a model whose NAME merely contains "mtp"-like text
+  // (`Next`) does not match; the delimiters also keep `nextn` out.
+  if (/(^|[^a-z0-9])mtp([^a-z0-9]|$)/.test(name)) return 'draft-mtp';
   return null;
+}
+
+/** Filenames that can plausibly BE a drafter. A models folder can hold dozens
+ *  of GGUFs; reading every header to find one draft head is I/O the run page
+ *  would pay for on every install and every Detect. */
+const DRAFT_HINT = /eagle|dflash|dspark|lilicorr|mtp|draft|speculator|head/i;
+
+/** Drafter-looking GGUFs in ONE directory, minus the target and the registry. */
+function scanDraftDir(
+  dir: string,
+  self: string,
+  registered: ReadonlySet<string>,
+  limit: number,
+): Array<{ filePath: string; filename: string }> {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: Array<{ filePath: string; filename: string }> = [];
+  for (const entry of entries) {
+    if (out.length >= limit) break;
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.gguf')) continue;
+    const abs = path.resolve(dir, entry.name);
+    if (abs === self || registered.has(abs)) continue;
+    if (!DRAFT_HINT.test(entry.name)) continue;
+    out.push({ filePath: abs, filename: entry.name });
+  }
+  return out;
+}
+
+/**
+ * Every drafter candidate for one target: the files beside it plus the shared
+ * `drafts/` folders the caller names (ADR-0045 — `<modelsRoot>/drafts`).
+ *
+ * The pairing scan used to see only the installation registry, so a draft head
+ * dropped next to its target — the normal way a downloaded drafter lands — was
+ * invisible until the operator imported it by hand, and Auto silently had
+ * nothing to pair. Now operators may also keep drafters in one place instead
+ * of beside every target, and a target can live in a folder it shares with
+ * nothing.
+ *
+ * This is a DIRECTORY read, never a download: the library is still the only
+ * place a model can be started from, and a candidate is only a name suggestion
+ * until `matchDrafts` agrees on tokens and size. Every location is read ONE
+ * level deep (a recursive walk of the models root would stat every shard of
+ * every install), and the `DRAFT_HINT` name filter keeps the header reads
+ * bounded.
+ */
+export function draftCandidateFiles(
+  modelPath: string,
+  registered: ReadonlySet<string>,
+  opts?: { extraDirs?: readonly string[]; limit?: number },
+): Array<{ filePath: string; filename: string }> {
+  const limit = opts?.limit ?? 64;
+  const self = path.resolve(modelPath);
+  const found = scanDraftDir(path.dirname(modelPath), self, registered, limit);
+  const seen = new Set(found.map((file) => path.resolve(file.filePath)));
+  for (const dir of opts?.extraDirs ?? []) {
+    if (found.length >= limit) break;
+    for (const file of scanDraftDir(dir, self, registered, limit - found.length)) {
+      const abs = path.resolve(file.filePath);
+      if (seen.has(abs)) continue;
+      seen.add(abs);
+      found.push(file);
+    }
+  }
+  return found;
 }
 
 function strataArtefacts(): { dflash2: boolean; mtp: boolean } {
@@ -151,7 +224,7 @@ export function llamaDraftChoiceUsable(specType: unknown, draftModel: unknown): 
   if (specType === 'off') return true;
   const row = LLAMA_SPEC_TYPES.find((item) => item.value === specType);
   if (!row) return false; // a flag this build dropped (e.g. a retired draft type)
-  if (!row.needsModel) return true; // MTP reads heads in the main file; n-gram needs none
+  if (!row.needsModel) return true; // MTP is valid with no file (heads inside the model); n-gram needs none
   return typeof draftModel === 'string' && draftModel.trim().length > 0;
 }
 

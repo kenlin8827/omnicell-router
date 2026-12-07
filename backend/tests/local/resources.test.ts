@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ramKeepGib, resourceEnv, resourcePlan, resourceReserves } from '../../src/local/resources.js';
+import { ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } from '../../src/local/resources.js';
 
 const GiB = 1_073_741_824;
 
@@ -39,5 +39,43 @@ describe('the resource switch', () => {
     expect(ramKeepGib(32 * GiB)).toBe(7);
     expect(ramKeepGib(64 * GiB)).toBe(8);
     expect(ramKeepGib(128 * GiB)).toBe(8);
+  });
+
+  test('a resident set that eats the budget drops the keep instead of starving the arena', () => {
+    // The measured failure: a 64 GiB PC with a browser holding half of it
+    // (36 GiB free), a 33 GiB expert arena, and the fifth-of-the-PC figure
+    // asking the engine for 8 GiB more — `expert arena needs 41.02 GiB …
+    // 12.61 GiB short`, experts streamed off the drive. "Leave room" measured
+    // against the machine's TOTAL is what produced that demand; measured
+    // against what is free, there is nothing left to keep and the arena lands.
+    const plan = resourcePlan({
+      headroom: true,
+      vramMb: 12_288,
+      ramBytes: 64 * GiB,
+      ramAvailableBytes: 36 * GiB,
+      ramNeedBytes: 35_454_976_000,
+    });
+    expect(plan).toEqual({ mode: 'work', reserveMib: 1536 });
+    expect(resourceEnv(plan)).toEqual({});
+    expect(ramNeedFits(36 * GiB, 35_454_976_000)).toBe(true);
+    // …and the same budget does NOT hold the arena when the machine is smaller.
+    expect(ramNeedFits(34 * GiB, 35_454_976_000)).toBe(false);
+  });
+
+  test('the keep shrinks to what the budget can spare, and never below the OS floor', () => {
+    // 40 GiB free, 33 GiB claimed: 7 GiB spare, minus the 2 GiB margin.
+    const tight = resourcePlan({ headroom: true, vramMb: 12_288, ramBytes: 128 * GiB, ramAvailableBytes: 40 * GiB, ramNeedBytes: 35_454_976_000 });
+    expect(tight.ramKeepGib).toBe(4);
+    // Idle host: the vendor's figure stands unchanged.
+    const idle = resourcePlan({ headroom: true, vramMb: 12_288, ramBytes: 128 * GiB, ramAvailableBytes: 120 * GiB, ramNeedBytes: 35_454_976_000 });
+    expect(idle.ramKeepGib).toBe(8);
+  });
+
+  test('an absent reading budgets against the machine, so an idle host behaves as before', () => {
+    const plan = resourcePlan({ headroom: true, vramMb: 12_288, ramBytes: 32 * GiB, ramNeedBytes: 4 * GiB });
+    expect(plan.ramKeepGib).toBe(7);
+    expect(ramBudgetBytes(32 * GiB, undefined)).toBe(32 * GiB);
+    // A reading can never exceed the machine itself.
+    expect(ramBudgetBytes(32 * GiB, 64 * GiB)).toBe(32 * GiB);
   });
 });

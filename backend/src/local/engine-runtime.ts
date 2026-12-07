@@ -102,6 +102,18 @@ export interface EngineRefusalPart {
   name: string;
 }
 
+/**
+ * A file the launch DERIVES at spawn time — Strata's generated run config is
+ * the engine command line (ADR-0045 §2, §8). A preview reports the path AND the
+ * content it would write, so the console can expand a plan whose argv is only
+ * `--config <file>`; a real launch writes it and reports the path alone.
+ */
+export interface EngineDerivedInput {
+  path: string;
+  /** The exact bytes the launch writes (JSON as it lands on disk). */
+  content: string;
+}
+
 /** One spawnable process of a run. The engine's own process is first, its
  *  auxiliary sidecars follow. */
 export interface EngineSpawnSpec {
@@ -130,6 +142,10 @@ export interface EngineSpawnSpec {
    *  re-run never repacks finished work (the vendor's own rule: "nothing that
    *  is already prepared is done again"). */
   skipIf?: () => boolean;
+  /** Inputs this process is handed as a FILE the launch writes (a preview
+   *  answers the content instead of touching the disk). Absent for an argv that
+   *  is complete on its own. */
+  derived?: EngineDerivedInput[];
 }
 
 /**
@@ -182,6 +198,13 @@ export interface EngineRunFacts {
    *  it when the profile's draft choice is auto (absent). Absent = no pairing
    *  yet, so auto drafts nothing. */
   draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> };
+  /**
+   * The caller wants the spawn plan as DATA (the console's launch-command
+   * panel), not a run. The runtime must not write files or reserve anything:
+   * a derived input (Strata's generated run config) is named by the path the
+   * real spawn would write, never written here. Absent on a real launch.
+   */
+  preview?: boolean;
 }
 
 /** Port allocation for auxiliary sidecars (never a fixed port — ADR-0043 §5). */
@@ -423,6 +446,12 @@ export interface EngineDeclaration {
    *  turns it into the first-load readout with its own rate, so the estimate
    *  base is never a duplicated heuristic. */
   firstLoadBytes?: number;
+  /** Bytes this launch must keep RESIDENT in system RAM, and whether the
+   *  machine has room. Strata needs its whole expert arena in RAM; when it does
+   *  not fit, every expert the cache misses comes off the drive, which is a
+   *  different product (minutes per long prompt, a fraction of the speed) and
+   *  has to be legible BEFORE the launch, not from a log line 400 s in. */
+  ramResident?: EngineRamResident;
   /** Values the launch DERIVES for profile fields, keyed by field key. Lets the
    *  console echo what a blank override will actually use (Strata: the
    *  projector `resolveMmproj` picked) instead of rendering an empty box that
@@ -520,11 +549,76 @@ export interface EngineProfileWhere {
    *  caller genuinely has neither. */
   meta?: GgufMeta | null;
   sizeBytes?: number;
+  /** The drafter pairing the registry holds for this model. An engine whose
+   *  profile says "auto" resolves the pick from it (llama.cpp), so the
+   *  preflight, the plan and the spawn all name the SAME file. */
+  draftMatch?: EngineDraftMatch;
+  /** The stored profile this form is for. An engine whose ROWS depend on a
+   *  stored choice answers `fieldsFor` from it (llama.cpp: the selected draft
+   *  type decides which knobs the launch reads), so the drawer never paints a
+   *  control the argv ignores. Absent = no record yet (the engine's static
+   *  groups are the form). */
+  profile?: unknown;
   /** The console's resource switch — an engine whose declared summary shows
    *  the resource split (Strata) reads it; absent = not known. */
   headroom?: boolean;
   /** Detected total VRAM (MiB), same call. */
   vramMb?: number;
+  /** Total system RAM in bytes — the machine fact an engine's resident-set
+   *  check budgets with. Absent = read the host. */
+  ramBytes?: number;
+  /** RAM available right now, in bytes. A resident set has to fit in what is
+   *  free, not in the machine's total. Absent = read the host. */
+  ramAvailableBytes?: number;
+}
+
+/**
+ * A launch's RESIDENT set — bytes that must stay in RAM for the whole run —
+ * and whether this machine holds them. A set that does not fit is not a slower
+ * launch, it is a different one: the engine streams the set off the drive.
+ */
+export interface EngineRamResident {
+  bytes: number;
+  /** What the launch can actually spend, after "leave room" and what is
+   *  already in use — the number the console shows next to `bytes`. */
+  availableBytes: number;
+  fits: boolean;
+}
+
+/**
+ * The drafter pairing the registry stores for a model (ADR-0045). Structural
+ * on purpose: this contract must not import the engine that produces it.
+ */
+export interface EngineDraftMatch {
+  choices: Record<string, string[]>;
+  files: Record<string, string>;
+}
+
+/**
+ * An EXTRA weights file a launch loads beside the model — a speculative
+ * drafter today. Resolved by the engine exactly as the spawn plan resolves it
+ * (auto picks included), so the planner can charge it against the same
+ * budgets: a preview that says "fits" must not OOM when the extra model loads.
+ */
+export interface EngineAttachment {
+  /** Role word the console labels it with (`draft`). */
+  role: string;
+  path: string;
+  /** Bytes on disk; 0 when the file could not be read. */
+  sizeBytes: number;
+  /** Header facts — the layer count scales its KV, the vocab gates a mismatch. */
+  meta: GgufMeta | null;
+  /** GPU layers the launch offloads it with. Absent = the engine's own
+   *  default, which this contract reads as "the whole file on the GPU". */
+  ngl?: number;
+  /** KV cache element size the launch asks for (bytes per value). Absent =
+   *  f16, the engine default; an engine that can quantize the attachment's
+   *  cache states it here so the planner charges what is really allocated. */
+  kvElemBytes?: number;
+  /** Why this attachment would fail to load, in the engine's own words (a
+   *  missing file, a vocabulary that does not match). Absent = no known
+   *  problem; a fact the gateway does not know is never reported as one. */
+  problem?: string;
 }
 
 /**
@@ -548,8 +642,14 @@ export interface EngineProfileSpec {
   /** Validate + normalise one raw blob. Unknown keys are dropped, not folded. */
   normalize(raw: unknown): { ok: true; profile: unknown } | { ok: false; code: string; error: string };
   /** Every path the profile names; the runner preflights existence for all of
-   *  them at once (one failed launch per typo is not a UX). */
-  paths(profile: unknown, modelPath: string): string[];
+   *  them at once (one failed launch per typo is not a UX). `where` carries the
+   *  drafter pairing, so an "auto" choice names the file it will actually load
+   *  instead of only the paths a stored profile spells out. */
+  paths(profile: unknown, modelPath: string, where?: EngineProfileWhere): string[];
+  /** Extra weights this launch loads beside the model, resolved exactly as the
+   *  spawn plan resolves them. The planner charges them; `null` = this launch
+   *  reads no extra weights. */
+  attachment?(profile: unknown, modelPath: string, where?: EngineProfileWhere): EngineAttachment | null;
   /** The declared summary for a launch (engine-owned placement only). */
   describe(profile: unknown, ctx: number, kvCacheQ8: boolean, where?: EngineProfileWhere): EngineDeclaration;
   /** The `model` name the server answers as, when the profile owns it. */

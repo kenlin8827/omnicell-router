@@ -4,6 +4,14 @@
  * each with the same fixed prompt the console's speed button uses, keep the
  * fastest, and SAVE it on the model so the next launch starts there.
  *
+ * The measurement follows llama-bench's discipline rather than a single
+ * request, because a single request cannot rank two configurations: one warmup
+ * (CUDA setup, KV allocation, page faults) then `TUNE_REPS` timed requests, the
+ * MEAN is compared and the sample spread travels with it. Two candidates whose
+ * means sit inside that spread are the SAME configuration as far as this host
+ * can tell, and the tie is resolved by policy (keep more context, keep the
+ * drafter on) instead of by whichever load happened to be lucky.
+ *
  * What it is NOT: a settings search. It never touches the engine's own tuning
  * env vars, never downloads anything, and never edits a run config the vendor
  * wrote. Every candidate is a launch this gateway would accept anyway, so the
@@ -17,11 +25,12 @@ import { detectDependencies } from './detect.js';
 import { engineById, installedEnginesFor } from './engines.js';
 import { readGgufMeta } from './gguf.js';
 import { launchDefaultsFor, profileFor, readInstalledModels, recordModelBenchmark, setEngineProfile } from './model-store.js';
-import { autoCtx, KV_ELEM_Q8_0 } from './plan.js';
+import { autoCtx, CTX_LADDER, KV_ELEM_Q8_0 } from './plan.js';
 import {
   activeRunFor,
   benchmarkLocalRun,
   getLocalRun,
+  servingRuns,
   startLocalRun,
   stopLocalRun,
   DEFAULT_RUN_OPTIONS,
@@ -32,11 +41,20 @@ export interface TuneResult {
   ctx: number;
   /** true = "leave room for my work". */
   headroom: boolean;
+  /** MEAN decode rate over the timed requests. */
   tokPerSec: number;
   tokens: number;
+  /** Mean wall time of the timed requests. */
   ms: number;
+  /** Sample standard deviation of the timed requests (absent = one request). */
+  stddev?: number;
+  /** Every timed request's rate, in order. */
+  samples?: number[];
   /** The drafter the candidate ran with, when the job searched that axis. */
   drafting?: 'mtp' | 'dflash2' | 'off';
+  /** The profile patch this candidate ran with. Written to the profile only for
+   *  the winner, and only when the engine's normalizer keeps it. */
+  patch?: Record<string, unknown>;
 }
 
 export type TuneState = 'running' | 'done' | 'failed' | 'cancelled';
@@ -45,10 +63,10 @@ export type TuneState = 'running' | 'done' | 'failed' | 'cancelled';
  *  launches, so they are opt-in: the default grid stays four loads. */
 export interface TuneAxes {
   /** Measure the same settings with the draft layer switched off. The only
-   *  axis the existing single-request benchmark can honestly price: the
-   *  drafter changes decode speed, which one request measures. `parallel`
-   *  is deliberately NOT here — its benefit is concurrency, and a single
-   *  benchmark request would report roughly the same number either way. */
+   *  axis a serial benchmark can honestly price: the drafter changes decode
+   *  speed, which these requests measure. `parallel` is deliberately NOT here
+   *  — its benefit is concurrency, and serial requests would report roughly
+   *  the same number either way (ADR-0045). */
   drafting?: boolean;
 }
 
@@ -61,11 +79,22 @@ export interface TuneJob {
   index: number;
   total: number;
   results: TuneResult[];
+  /** The configuration this tune keeps (see the ranking policy in `runJob`). */
   best?: TuneResult;
-  /** Whether the winning numbers reached a profile a normal launch reads.
-   *  `false` = measured only (a gateway-placement engine keeps no such profile);
-   *  absent = the job has not reached the save step. */
+  /** The raw fastest reading. Equal to `best` unless the winner was decided by
+   *  the tie policy (a faster candidate inside the noise band lost on context
+   *  or on keeping the drafter). */
+  fastest?: TuneResult;
+  /** Whether the winning CONTEXT and RESOURCE MODE reached a profile a normal
+   *  launch reads. `false` = measured only (a gateway-placement engine keeps
+   *  neither there; the run form's launchDefaults still remember them). A
+   *  searched axis survives independently of this flag. Absent = the job has
+   *  not reached the save step. */
   persisted?: boolean;
+  /** Shapes this machine refused to launch (a context the card cannot hold, an
+   *  engine that died before READY). Recorded, not fatal: one unusable
+   *  candidate must not throw away the readings already taken. */
+  skipped?: TuneSkip[];
   /** The axes this job searched (echoed so the console can phrase the result). */
   axes?: TuneAxes;
   lines: Array<{ at: number; text: string }>;
@@ -83,16 +112,27 @@ interface TuneCandidate {
   profile?: Record<string, unknown>;
 }
 
+/** A candidate the machine would not run, with the launch's own reason. */
+export interface TuneSkip {
+  ctx: number;
+  headroom: boolean;
+  reason: string;
+}
+
 const jobs = new Map<string, TuneJob>();
 const cancelled = new Set<string>();
+/** One controller per running job: a cancel must interrupt the request in
+ *  flight, not wait for the repetition budget to run out. */
+const aborts = new Map<string, AbortController>();
 let seq = 0;
 
 /** Test seams: the readiness beat is 2 s in production (a model load is
- *  minutes), and the stop wait is a 1 s tick — both would make every test of
- *  this module take half a minute. */
+ *  minutes), the stop wait is a 1 s tick and gives up after a minute — all
+ *  three would make every test of this module take half a minute. */
 export interface TuneDeps {
   waitPollMs?: number;
   stopPollMs?: number;
+  stopDeadlineMs?: number;
 }
 
 let deps: TuneDeps = {};
@@ -101,11 +141,26 @@ export function setTuneDepsForTests(next: TuneDeps | null): void {
   deps = next ?? {};
   jobs.clear();
   cancelled.clear();
+  aborts.clear();
   seq = 0;
 }
 
 const READY_POLL_MS = 2000;
 const STOP_POLL_MS = 1000;
+/** How long a previous launch gets to release the card before the job gives up
+ *  (a model unload is seconds; a minute is already generous). */
+const STOP_DEADLINE_MS = 60_000;
+
+/** Timed requests per candidate, after one untimed warmup. Three is llama-bench's
+ *  floor for a comparable mean; more would multiply a multi-minute model load by
+ *  a number nobody asked to wait for. */
+const TUNE_REPS = 3;
+
+/** Two means closer than this fraction are not a ranking, they are timing noise.
+ *  llama-bench tells operators that a spread above ~5 % means the measurement is
+ *  unstable (thermal or memory pressure), and a 1-3 % gap between two MEDIANS is
+ *  routinely reproducible noise on a desktop GPU. */
+const TUNE_TIE_TOLERANCE = 0.03;
 
 /** Finished tunes retained in memory. The console lists the newest 20; keeping
  *  every job forever would retain a 200-line transcript per tune for the life
@@ -145,6 +200,12 @@ async function autoCtxFor(modelId: string, engineId: string, headroom: boolean):
   }
   const detect = await detectDependencies();
   const install = installedEnginesFor(engineId).find((i) => i.target !== 'cpu') ?? installedEnginesFor(engineId)[0];
+  // The drafter the launch will load holds VRAM too, so the baseline context
+  // Tune measures at is the same one a plain launch resolves (ADR-0045).
+  const attachment = runtime.profile?.attachment?.(profile ?? {}, model.filePath, {
+    modelPath: model.filePath,
+    ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
+  });
   return autoCtx({
     sizeBytes: model.size,
     meta: metaOk,
@@ -154,7 +215,55 @@ async function autoCtxFor(modelId: string, engineId: string, headroom: boolean):
     backend: install && install.target !== 'cpu' ? 'gpu' : 'cpu',
     kvElemBytes: KV_ELEM_Q8_0,
     headroom,
+    ...(attachment
+      ? {
+          draft: {
+            sizeBytes: attachment.sizeBytes,
+            meta: attachment.meta,
+            ...(attachment.ngl !== undefined ? { ngl: attachment.ngl } : {}),
+            ...(attachment.kvElemBytes !== undefined ? { kvElemBytes: attachment.kvElemBytes } : {}),
+          },
+        }
+      : {}),
   });
+}
+
+/**
+ * The run form's draft switch: the run-page-owned select that OFFERS `off`.
+ * Found by declaration — llama.cpp calls it `specType`, Strata calls it
+ * `drafting` — never by matching an engine id or a field key here. Returns the
+ * key plus the value the stored profile already runs with (read through the
+ * engine's own normalizer, so a legacy spelling like `mtp: 'off'` is seen as the
+ * `off` it means instead of buying a duplicate candidate).
+ */
+function draftSwitch(job: TuneJob): { key: string; storedValue: unknown } | null {
+  const model = readInstalledModels()[job.modelId];
+  const spec = engineById(job.engine)?.runtime?.profile;
+  const fieldsFor = spec?.fieldsFor;
+  if (!model || !spec || !fieldsFor) return null;
+  const meta = readGgufMeta(model.filePath);
+  const stored = profileFor(model, job.engine);
+  const fields = fieldsFor({
+    modelPath: model.filePath,
+    ...(model.size ? { sizeBytes: model.size } : {}),
+    ...(meta.ok ? { meta } : {}),
+    ...(stored !== undefined ? { profile: stored } : {}),
+  }) ?? spec.groups;
+  const field = fields
+    .flatMap((group) => group.fields)
+    .find((candidate) => candidate.runPageOwned === true && candidate.kind === 'select' && candidate.options?.some((option) => option.value === 'off'));
+  if (!field) return null;
+  const normalized = stored === undefined ? null : spec.normalize(stored);
+  const running = normalized?.ok ? (normalized.profile as Record<string, unknown>) : {};
+  return { key: field.key, storedValue: running[field.key] };
+}
+
+/** How a candidate's patch reads in the transcript and the console ("drafter
+ *  off" covers both the `specType` and the `drafting` spelling). */
+function patchNote(patch: Record<string, unknown> | undefined): string {
+  if (!patch) return '';
+  const parts = Object.entries(patch).map(([key, value]) => `${key} ${String(value)}`);
+  return parts.length > 0 ? ` · ${parts.join(', ')}` : '';
 }
 
 /**
@@ -181,51 +290,54 @@ async function candidatesFor(
   };
   push(auto, currentHeadroom);
   push(auto, !currentHeadroom);
-  for (const smaller of [16384, 8192]) {
-    if (auto > smaller) push(smaller, currentHeadroom);
+  // The two ladder rungs directly below auto — the SAME table the run page's
+  // picker renders (`/plan` serves `ctxLadder` from here), so the search cannot
+  // offer a context the form has no chip for, and a ladder edit moves both.
+  for (const smaller of CTX_LADDER.filter((step) => step < auto).slice(-2)) {
+    push(smaller, currentHeadroom);
+  }
+  // A SAVED context answers `auto`, so without this the search could only walk
+  // down: a first tune that lands at 16K makes 16K the baseline, and every later
+  // tune is measured at 16K and below — the 32K reading it lost to is never
+  // taken again. Only an engine-owned placement stores a ctx this way (a
+  // gateway-placement engine's auto is the planner's, recomputed per launch), and
+  // the climb is clamped by the model's trained ceiling so the candidate stays
+  // inside what the form can show.
+  const stored = readInstalledModels()[modelId];
+  const storedProfile = stored ? profileFor(stored, engineId) : undefined;
+  const storedCtx = storedProfile && typeof storedProfile === 'object'
+    ? Number((storedProfile as Record<string, unknown>).maxContext)
+    : Number.NaN;
+  if (engineById(engineId)?.runtime?.placement === 'engine' && stored && Number.isFinite(storedCtx) && storedCtx > 0) {
+    const meta = readGgufMeta(stored.filePath);
+    const ceiling = meta.ok ? meta.maxCtx : undefined;
+    const above = CTX_LADDER.find((step) => step > auto && (ceiling === undefined || step <= ceiling));
+    if (above !== undefined) push(above, currentHeadroom);
   }
   if (axes.drafting && auto > 0) {
     // Only when the engine's own form declares the switch: a family with no
     // drafter has nothing to measure, and writing the key would be a dead
     // setting. `off` is the candidate; the baseline already runs the stored
     // choice, so the pair is "what I have" vs "without the draft layer".
-    const model = readInstalledModels()[modelId];
-    const engine = engineById(engineId);
-    const meta = model ? readGgufMeta(model.filePath) : null;
-    const fields = model && engine?.runtime?.profile?.fieldsFor
-      ? engine.runtime.profile.fieldsFor({
-          modelPath: model.filePath,
-          ...(model.size ? { sizeBytes: model.size } : {}),
-          ...(meta?.ok ? { meta } : {}),
-        })
-      : null;
-    const drafting = fields?.flatMap((group) => group.fields).find((field) => field.key === 'drafting');
+    const sw = draftSwitch(job);
     // A profile that already runs with the drafter off has nothing to compare
     // against: the baseline IS the "without" reading, and turning the drafter
     // back ON is a different question the form answers directly.
-    //
-    // Ask the ENGINE what it will actually run, not the raw blob: a stored
-    // legacy key (`mtp: 'off'` before `drafting` existed) is normalized into
-    // `drafting: 'off'`, and reading the blob directly would add a duplicate
-    // candidate that measures the same configuration twice.
-    const stored = model ? profileFor(model, engineId) : undefined;
-    const kept = stored === undefined ? null : engine?.runtime?.profile?.normalize(stored);
-    const running = kept?.ok ? (kept.profile as Record<string, unknown>) : {};
-    const alreadyOff = running.drafting === 'off';
-    const offersOff = drafting?.options?.some((option) => option.value === 'off') === true;
-    // The candidate is only worth a full model load if the launch will HONOUR
-    // it. `spawnPlan` reads the profile through the engine's own normalizer, so a
-    // profile spec whose form offers `off` but whose `normalize` drops the key
-    // would measure the SAME configuration twice and label the second one
-    // "drafting off" — a wrong answer the operator cannot see through. A
-    // registered engine that drifts that way is reported, not silently skipped.
-    const patch = { drafting: 'off' };
-    const keptPatch = engine?.runtime?.profile?.normalize(patch);
-    const honoured = keptPatch?.ok === true && (keptPatch.profile as Record<string, unknown>).drafting === 'off';
-    if (offersOff && !alreadyOff && honoured) {
-      out.push({ ctx: auto, headroom: currentHeadroom, profile: patch });
-    } else if (offersOff && !alreadyOff) {
-      log(job, 'the drafter axis is skipped: this engine offers the switch but cannot keep it (its profile normalizer drops `drafting`)');
+    if (sw && sw.storedValue !== 'off') {
+      const patch = { [sw.key]: 'off' };
+      // The candidate is only worth a full model load if the launch will HONOUR
+      // it. `spawnPlan` reads the profile through the engine's own normalizer, so
+      // a profile spec whose form offers `off` but whose `normalize` drops the
+      // key would measure the SAME configuration twice and label the second one
+      // "drafting off" — a wrong answer the operator cannot see through. A
+      // registered engine that drifts that way is reported, not silently skipped.
+      const keptPatch = engineById(engineId)?.runtime?.profile?.normalize(patch);
+      const honoured = keptPatch?.ok === true && (keptPatch.profile as Record<string, unknown>)[sw.key] === 'off';
+      if (honoured) {
+        out.push({ ctx: auto, headroom: currentHeadroom, profile: patch });
+      } else {
+        log(job, 'the drafter axis is skipped: this engine offers the switch but cannot keep it (its profile normalizer drops the choice)');
+      }
     }
   }
   return out.slice(0, 6);
@@ -246,17 +358,30 @@ async function waitReady(runId: string, job: TuneJob): Promise<{ ok: true; ctx: 
   }
 }
 
-/** Stop the model's live run and wait for the port and the VRAM to come back. */
-async function stopActive(modelId: string, job: TuneJob): Promise<void> {
+/**
+ * Stop the model's live run and wait for the port and the VRAM to come back.
+ *
+ * The wait is not politeness: the next candidate launches on the same weights,
+ * and a previous process that is still draining holds VRAM and the port, so its
+ * reading would be about two engines competing for one card. A launch that will
+ * not stop is therefore a measurement we cannot take — reported, not measured
+ * through.
+ */
+async function stopActive(modelId: string, job: TuneJob): Promise<{ ok: true } | { ok: false; error: string }> {
   const existing = activeRunFor(modelId);
-  if (!existing) return;
+  if (!existing) return { ok: true };
   log(job, `stopping the running launch (${existing.id})`);
   stopLocalRun(existing.id);
   const poll = deps.stopPollMs ?? STOP_POLL_MS;
-  for (let waited = 0; waited < 60_000; waited += poll) {
+  const deadline = deps.stopDeadlineMs ?? STOP_DEADLINE_MS;
+  for (let waited = 0; waited < deadline; waited += poll) {
     await sleep(poll);
-    if (!activeRunFor(modelId)) return;
+    if (!activeRunFor(modelId)) return { ok: true };
   }
+  return {
+    ok: false,
+    error: `the running launch (${existing.id}) did not stop within ${Math.round(deadline / 1000)} s — measuring now would price two engines sharing one card`,
+  };
 }
 
 /**
@@ -276,6 +401,21 @@ async function endWithoutSaving(job: TuneJob, state: 'cancelled' | 'failed', err
   await stopActive(job.modelId, job);
 }
 
+/**
+ * Record a candidate this machine would not run and move on.
+ *
+ * A tune is minutes of full model loads, and on an engine-owned placement a
+ * single shape can be unusable for reasons the gateway cannot pre-compute (the
+ * engine owns the expert-cache split, so "does this context fit" is answered by
+ * the launch, not by the planner — ADR-0044 §5). Failing the WHOLE job on that
+ * one shape would throw away every reading already taken; the job instead ranks
+ * what it could measure and names what it could not.
+ */
+function skipCandidate(job: TuneJob, candidate: TuneCandidate, reason: string): void {
+  (job.skipped ??= []).push({ ctx: candidate.ctx, headroom: candidate.headroom, reason });
+  log(job, `candidate ${job.index + 1} skipped: ${reason}`);
+}
+
 async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> {
   for (let i = 0; i < candidates.length; i += 1) {
     if (cancelled.has(job.id)) {
@@ -284,9 +424,18 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
     }
     const candidate = candidates[i];
     job.index = i;
-    const axisNote = candidate.profile?.drafting ? ` · drafting ${candidate.profile.drafting}` : '';
+    const axisNote = patchNote(candidate.profile);
     log(job, `candidate ${i + 1}/${candidates.length}: ctx ${candidate.ctx} · ${candidate.headroom ? 'leave room' : 'full performance'}${axisNote}`);
-    await stopActive(job.modelId, job);
+    const stopped = await stopActive(job.modelId, job);
+    if (!stopped.ok) {
+      // Not a candidate's fault: the PREVIOUS engine still holds the card, so
+      // every later reading would price two launches. There is nothing to skip
+      // to — this is the isolation the measurement depends on.
+      log(job, stopped.error);
+      job.state = 'failed';
+      job.error = stopped.error;
+      return;
+    }
 
     // A candidate's profile patch is TRANSIENT: the launch sees the merged
     // profile (stored + patch) through `profileOverride`, while the registry
@@ -307,10 +456,8 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
     });
     if (!started.ok) {
       // Nothing was started, so nothing is left to stop.
-      job.state = 'failed';
-      job.error = started.error;
-      log(job, `launch refused: ${started.error}`);
-      return;
+      skipCandidate(job, candidate, `the launch was refused — ${started.error}`);
+      continue;
     }
     const ready = await waitReady(started.run.id, job);
     if (!ready.ok) {
@@ -318,34 +465,90 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
         await endWithoutSaving(job, 'cancelled');
         return;
       }
-      log(job, `launch failed: ${ready.error}`);
-      await endWithoutSaving(job, 'failed', ready.error);
-      return;
+      skipCandidate(job, candidate, ready.error);
+      // A launch that never became ready is still loading (or died half-loaded):
+      // stop it here so it does not hold the card into the next candidate.
+      stopLocalRun(started.run.id);
+      continue;
     }
     if (ready.ctx !== candidate.ctx) log(job, `the engine resolved ctx ${ready.ctx}`);
 
-    const measured = await benchmarkLocalRun(started.run.id);
+    // The job's own controller, so Cancel interrupts a request already in
+    // flight instead of waiting out BENCHMARK_TIMEOUT_MS with the card loaded.
+    const abort = aborts.get(job.id);
+    const measured = await benchmarkLocalRun(started.run.id, {
+      warmup: true,
+      reps: TUNE_REPS,
+      ...(abort ? { signal: abort.signal } : {}),
+    });
     if (!measured.ok) {
-      log(job, `measurement failed: ${measured.error}`);
-      await endWithoutSaving(job, 'failed', measured.error);
-      return;
+      if (measured.code === 'cancelled' || cancelled.has(job.id)) {
+        await endWithoutSaving(job, 'cancelled');
+        return;
+      }
+      skipCandidate(job, candidate, `the measurement failed — ${measured.error}`);
+      stopLocalRun(started.run.id);
+      continue;
     }
-    const axis = candidate.profile?.drafting;
+    const candidateDraft = Object.values(candidate.profile ?? {}).find(
+      (value) => value === 'off' || value === 'mtp' || value === 'dflash2',
+    ) as 'mtp' | 'dflash2' | 'off' | undefined;
     job.results.push({
       ctx: ready.ctx,
       headroom: candidate.headroom,
       ...measured.result,
-      ...(axis === 'mtp' || axis === 'dflash2' || axis === 'off' ? { drafting: axis } : {}),
+      ...(candidateDraft ? { drafting: candidateDraft } : {}),
+      ...(candidate.profile ? { patch: candidate.profile } : {}),
     });
-    log(job, `measured ${measured.result.tokPerSec} tok/s (${measured.result.tokens} tokens in ${measured.result.ms} ms)${axisNote}`);
+    const spread = measured.result.stddev !== undefined ? ` ± ${measured.result.stddev}` : '';
+    log(
+      job,
+      `measured ${measured.result.tokPerSec}${spread} tok/s (${measured.result.tokens} tokens in ${measured.result.ms} ms${measured.result.samples ? `, ${measured.result.samples.length} runs` : ''})${axisNote}`,
+    );
   }
 
-  const best = [...job.results].sort((a, b) => b.tokPerSec - a.tokPerSec)[0];
-  if (!best) {
-    await endWithoutSaving(job, 'failed', 'no candidate produced a measurement');
+  // Ranking policy, not "whichever number was biggest": the fastest candidate is
+  // the reference, every candidate whose mean sits INSIDE the pooled noise band
+  // (see bandFor below) is considered tied, and the tie is broken by what the
+  // operator gains, not by luck — more context first, then the shape that
+  // changes least (no searched patch, the current resource mode), and only then
+  // the raw rate. A 2 % "win" that costs half the context is not a win on this
+  // machine.
+  const baselineHeadroom = candidates[0]?.headroom ?? true;
+  const fastest = [...job.results].sort((a, b) => b.tokPerSec - a.tokPerSec)[0];
+  if (!fastest) {
+    // Every shape was refused by the machine. Say WHY with the engine's own
+    // words: "no candidate produced a measurement" alone leaves the operator
+    // with a failed tune and no fix.
+    const last = job.skipped?.[job.skipped.length - 1];
+    await endWithoutSaving(
+      job,
+      'failed',
+      last ? `no candidate could be measured on this machine — ${last.reason}` : 'no candidate produced a measurement',
+    );
     return;
   }
+  job.fastest = fastest;
+  // The band is the WIDER of the two spreads: the fastest mean is no more
+  // trustworthy than the candidate it is being compared against, and a
+  // candidate that wobbled by 4 % cannot lose to one that wobbled by 1 %.
+  const bandFor = (result: TuneResult): number => Math.max(
+    fastest.stddev ?? 0,
+    result.stddev ?? 0,
+    fastest.tokPerSec * TUNE_TIE_TOLERANCE,
+  );
+  const noise = bandFor(fastest);
+  const tied = job.results.filter((result) => fastest.tokPerSec - result.tokPerSec <= bandFor(result));
+  const deviation = (result: TuneResult): number =>
+    (result.patch ? 1 : 0) + (result.headroom === baselineHeadroom ? 0 : 1);
+  const best = [...tied].sort((a, b) => b.ctx - a.ctx || deviation(a) - deviation(b) || b.tokPerSec - a.tokPerSec)[0];
   job.best = best;
+  if (best !== fastest) {
+    log(
+      job,
+      `the fastest reading (ctx ${fastest.ctx} · ${fastest.headroom ? 'leave room' : 'full performance'} at ${fastest.tokPerSec} tok/s) is inside the noise band (± ${Math.round(noise * 10) / 10}); keeping ctx ${best.ctx} · ${best.headroom ? 'leave room' : 'full performance'}${best.drafting ? ` · drafting ${best.drafting}` : ''} instead, because this host cannot tell the two apart`,
+    );
+  }
 
   // Save the winner where a normal launch reads it: ctx on the engine profile,
   // the resource mode beside it, so the console's switch starts where the
@@ -362,42 +565,50 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
     // only offered because this engine's normalizer keeps it, so writing it is
     // not a dead setting — and leaving it out would relaunch a different
     // configuration than the one that measured fastest.
-    ...(best.drafting ? { drafting: best.drafting } : {}),
+    ...(best.patch ?? {}),
     maxContext: best.ctx,
     resourceMode: best.headroom ? 'work' : 'performance',
   };
   // `setEngineProfile` runs the engine's OWN normalize, so a field the profile
   // does not declare is dropped on the way in. A gateway-placement engine
   // (llama.cpp) keeps no ctx/resource-mode there — its ctx comes from the
-  // launch form — so the write would succeed while saving nothing, and the next
-  // launch would silently be back at auto. Ask the engine what it keeps and
-  // report the truth instead of a "saved" the next load contradicts.
+  // launch form — so `persisted` reports the truth about THOSE two numbers
+  // instead of a "saved" the next load contradicts.
   const spec = engineById(job.engine)?.runtime?.profile;
   const normalized = spec ? spec.normalize(merged) : null;
   const kept = normalized && normalized.ok ? (normalized.profile as Record<string, unknown>) : {};
   const keepsCtx = typeof kept.maxContext === 'number';
   const keepsMode = kept.resourceMode === 'work' || kept.resourceMode === 'performance';
   // The searched axis needs no check: `candidatesFor` only offers a candidate
-  // whose patch the SAME normalizer keeps, so `kept.drafting` is the winner's
+  // whose patch the SAME normalizer keeps, so `kept` carries the winner's
   // choice by construction.
   const dropped = [
     keepsCtx ? null : 'ctx',
     keepsMode ? null : 'the resource mode',
   ].filter((part): part is string => part !== null);
   job.persisted = dropped.length === 0;
-  if (job.persisted) {
+  // Write whatever this engine KEEPS — even when that is only the searched
+  // axis. The old behaviour skipped the write whenever ctx / mode were dropped,
+  // which silently threw the winner's drafter choice away on llama.cpp: the
+  // landing launch ran it, the next Start did not.
+  const savedNote = [
+    ...(keepsCtx ? [`ctx ${best.ctx}`] : []),
+    ...(keepsMode ? [best.headroom ? 'leave room' : 'full performance'] : []),
+    ...(best.drafting ? [`drafting ${best.drafting}`] : []),
+  ];
+  if (Object.keys(kept).length > 0 && savedNote.length > 0) {
     const saved = setEngineProfile(job.modelId, job.engine, merged);
     if (!saved.ok) {
       await endWithoutSaving(job, 'failed', saved.error);
       return;
     }
+  }
+  if (job.persisted) {
+    log(job, `saved: ${savedNote.join(', ')}`);
+  } else if (savedNote.length > 0) {
     log(
       job,
-      `saved: ${[
-        `ctx ${best.ctx}`,
-        best.headroom ? 'leave room' : 'full performance',
-        ...(best.drafting ? [`drafting ${best.drafting}`] : []),
-      ].join(', ')}`,
+      `saved the storable part (${savedNote.join(', ')}); this engine's profile does not keep ${dropped.join(' / ')}, so those apply to the launch started below and are remembered by the run form`,
     );
   } else {
     log(
@@ -415,6 +626,7 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
     ms: best.ms,
     ctx: best.ctx,
     headroom: best.headroom,
+    ...(best.stddev !== undefined ? { stddev: best.stddev } : {}),
   });
 
   // Leave the winner RUNNING — a tune that ends stopped would make the operator
@@ -423,21 +635,27 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
   // / ngl / threads / extraArgs the operator already chose survive; only the
   // two numbers Tune measured are overwritten. Candidates pass
   // rememberDefaults: false; the winner keeps the default on so the next visit
-  // seeds from this pair.
-  await stopActive(job.modelId, job);
+  // seeds from this pair. A losing launch that will not go away blocks the
+  // landing: starting anyway would put TWO engines on one model while the
+  // operator is told "tuned", so the measurement is kept and the relaunch is
+  // reported instead.
+  const rested = await stopActive(job.modelId, job);
   const prior = launchDefaultsFor(readInstalledModels()[job.modelId]!, job.engine);
   // The landing launch must be the winning CANDIDATE, not "whatever the saved
   // profile says". The save is skipped when the profile cannot keep ctx / the
   // resource mode, and a storable axis must survive that skip; `merged` is
   // exactly the candidate's shape, so the launch reads the same value whether or not
   // the write above happened.
-  const relaunch = await startLocalRun({
-    modelId: job.modelId,
-    engine: job.engine,
-    options: { ...(prior ?? DEFAULT_RUN_OPTIONS), ctx: best.ctx, headroom: best.headroom },
-    profileOverride: merged,
-  });
-  if (!relaunch.ok) log(job, `the tuned launch was refused: ${relaunch.error}`);
+  const relaunch = rested.ok
+    ? await startLocalRun({
+        modelId: job.modelId,
+        engine: job.engine,
+        options: { ...(prior ?? DEFAULT_RUN_OPTIONS), ctx: best.ctx, headroom: best.headroom },
+        profileOverride: merged,
+      })
+    : null;
+  if (!rested.ok) log(job, `the winner was not relaunched: ${rested.error}`);
+  else if (relaunch && !relaunch.ok) log(job, `the tuned launch was refused: ${relaunch.error}`);
   job.state = 'done';
 }
 
@@ -451,10 +669,31 @@ export function startTuneJob(input: { modelId: string; engine: string; headroom:
     return { ok: false, code: 'model-disabled', error: `model '${input.modelId}' is disabled — enable it on the installed-models page first` };
   }
   if (!engineById(input.engine)?.runtime) return { ok: false, code: 'unknown-engine', error: `unknown engine '${input.engine}'` };
+  // ONE measurement per machine at a time. Two tunes overlap their model loads,
+  // so each candidate would be measured with the other job's model resident —
+  // numbers that describe two engines on one card and that the noise band then
+  // happily reports as a win.
   for (const existing of jobs.values()) {
-    if (existing.state === 'running' && existing.modelId === input.modelId) {
-      return { ok: false, code: 'tune-running', error: 'a tune of this model is already running' };
-    }
+    if (existing.state !== 'running') continue;
+    return {
+      ok: false,
+      code: 'tune-running',
+      error: existing.modelId === input.modelId
+        ? 'a tune of this model is already running'
+        : `a tune of '${existing.modelId}' is already running — one measurement at a time, or both readings would be taken with two models on the card`,
+    };
+  }
+  // Same reason, other direction: a DIFFERENT model already serving holds VRAM
+  // and the port range. Tune stops this model's own launch (that is the point),
+  // but it will not stop someone else's serving run to take a reading.
+  const resident = servingRuns().find((run) => run.modelId !== input.modelId);
+  if (resident) {
+    const name = readInstalledModels()[resident.modelId]?.name ?? resident.modelId;
+    return {
+      ok: false,
+      code: 'tune-busy',
+      error: `'${name}' is serving right now — a tune reloads this model several times and would measure two models sharing one card. Stop it first, or tune from an idle machine`,
+    };
   }
   trimFinishedTuneJobs();
   seq += 1;
@@ -471,13 +710,15 @@ export function startTuneJob(input: { modelId: string; engine: string; headroom:
     startedAt: Date.now(),
   };
   jobs.set(job.id, job);
+  const abort = new AbortController();
+  aborts.set(job.id, abort);
   // The candidate list needs the machine reading (auto ctx), so it is built
   // inside the job: the POST answers with an id and the console polls.
   void (async () => {
     try {
       const candidates = await candidatesFor(job, input.headroom, input.axes ?? {});
       job.total = candidates.length;
-      log(job, `${candidates.length} candidate launches; each is a full model load`);
+      log(job, `${candidates.length} candidate launches; each is a full model load, measured with one warmup + ${TUNE_REPS} timed requests`);
       await runJob(job, candidates);
     } catch (err) {
       job.state = 'failed';
@@ -485,6 +726,7 @@ export function startTuneJob(input: { modelId: string; engine: string; headroom:
     } finally {
       job.finishedAt = Date.now();
       cancelled.delete(job.id);
+      aborts.delete(job.id);
       // Bounded registry: the finished job's transcript does not outlive the
       // retention window (the build-job supervisor follows the same rule).
       trimFinishedTuneJobs();
@@ -493,8 +735,18 @@ export function startTuneJob(input: { modelId: string; engine: string; headroom:
   return { ok: true, job };
 }
 
+/** The newest jobs, RUNNING first. Only one tune runs at a time (`tune-running`
+ *  refuses a second), so the live job is also the newest one today — the
+ *  ordering is stated rather than inferred because the console reattaches to
+ *  the job at the TOP of this list, and that must not quietly depend on the
+ *  refusal rule continuing to hold. */
 export function listTuneJobs(): TuneJob[] {
-  return [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 20);
+  return [...jobs.values()]
+    .sort((a, b) => {
+      const live = Number(b.state === 'running') - Number(a.state === 'running');
+      return live !== 0 ? live : b.startedAt - a.startedAt;
+    })
+    .slice(0, 20);
 }
 
 export function getTuneJob(id: string): TuneJob | null {
@@ -506,5 +758,8 @@ export function cancelTuneJob(id: string): { ok: boolean; error?: string } {
   if (!job) return { ok: false, error: 'unknown tune job' };
   if (job.state !== 'running') return { ok: false, error: 'the tune already finished' };
   cancelled.add(id);
+  // Interrupt the request in flight too: a three-repetition measurement on a
+  // large model is tens of seconds, and "cancel" that waits for it is not one.
+  aborts.get(id)?.abort();
   return { ok: true };
 }

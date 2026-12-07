@@ -80,6 +80,29 @@ describe('readGgufMeta', () => {
     expect(meta.ok).toBe(true);
     expect(meta.arch).toBe('qwen3moe');
     expect(meta.layers).toBe(48);
+    // The default read stops at the tokenizer section and reports no vocab: the
+    // scan runs on every import and must not walk megabytes of strings.
+    expect(meta.vocab).toBeUndefined();
+  });
+
+  test('a vocab read walks past the small tokenizer keys to the tokens array', () => {
+    // Real writers emit `model` and `pre` BEFORE `tokens`; stopping at the first
+    // `tokenizer.*` key (the default read) would never reach the array.
+    const file = writeGguf('vocab.gguf', [
+      ...QWEN3MOE_KVS,
+      { key: 'tokenizer.ggml.model', type: 'string', value: 'gpt2' },
+      { key: 'tokenizer.ggml.pre', type: 'string', value: 'qwen2' },
+      { key: 'tokenizer.ggml.tokens', type: 'array-string', value: ['a', 'b', 'c', 'd'] },
+      { key: 'tokenizer.ggml.merges', type: 'array-string', value: ['a b', 'c d'] },
+    ]);
+    expect(readGgufMeta(file).vocab).toBeUndefined();
+    expect(readGgufMeta(file, { vocab: true }).vocab).toBe(4);
+  });
+
+  test('a file with no tokenizer section reports no vocab, not zero', () => {
+    const meta = readGgufMeta(writeGguf('no-tok.gguf', QWEN3MOE_KVS), { vocab: true });
+    expect(meta.ok).toBe(true);
+    expect(meta.vocab).toBeUndefined();
   });
 
   test('a `nextn` metadata key marks the file as carrying MTP heads', () => {

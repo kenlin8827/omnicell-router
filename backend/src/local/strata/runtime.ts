@@ -40,6 +40,7 @@ import {
   catalogFamilyFor,
   draftingOf,
   kvFor,
+  readPackExpertBytes,
   resolveWorkspaceParts,
   strataCatalog,
   STRATA_DEFAULT_CTX,
@@ -47,7 +48,7 @@ import {
 import { STRATA_FAMILY_ARCHES } from './family-arches.js';
 import { installedShapeLaunchRows, shapeAssetItems, shapeBinaryFor } from '../strata-shapes.js';
 import { installStrataAsset, removeStrataAsset, strataFrontEndAsset } from './assets.js';
-import { writeStrataConfig } from './config.js';
+import { strataConfigPath, buildStrataConfig, writeStrataConfig } from './config.js';
 import { acceptsFor, STRATA_PROFILE, STRATA_SETUP } from './profile.js';
 import { adapterFor, layoutKindFor, resolveStrataLayout } from './registry.js';
 import type { StrataLayout, StrataLayoutContext, StrataProfile } from './types.js';
@@ -223,13 +224,16 @@ export const STRATA_RUNTIME: EngineRuntime = {
   },
 
   resolveCtx: ({ requested, profile, meta }) => {
-    // The config is generated per launch, so the requested ctx IS the truth —
-    // it is what `--max-context` will say. The ceiling is the model's trained
-    // context, and the floor is the engine's own default.
+    // The config is generated per launch, so the ctx the operator picked IS the
+    // truth — it is what `--max-context` will say. A stored `maxContext` answers
+    // the `auto` pick only (the value a previous launch or Tune left behind);
+    // letting it win over an explicit pick turned the run page's ladder into a
+    // dead control AND collapsed every Tune candidate onto one context.
     const overrides = asProfile(profile);
     const ceiling = meta?.maxCtx && meta.maxCtx >= 256 ? meta.maxCtx : undefined;
-    const wanted = Number.isFinite(requested) && requested >= 256 ? Math.floor(requested) : (overrides?.maxContext ?? STRATA_DEFAULT_CTX);
-    const chosen = overrides?.maxContext ?? wanted;
+    const chosen = Number.isFinite(requested) && requested >= 256
+      ? Math.floor(requested)
+      : (overrides?.maxContext ?? STRATA_DEFAULT_CTX);
     return ceiling ? Math.min(chosen, ceiling) : chosen;
   },
 
@@ -244,7 +248,12 @@ export const STRATA_RUNTIME: EngineRuntime = {
     const family = catalogFamilyFor(facts.modelPath);
     const kind = layoutKindFor(family);
     const drafting = draftingOf(profile);
-    const config = writeStrataConfig({
+    // What this launch cannot give up: the arena the pack declares.
+    const ramNeed = readPackExpertBytes(layout.pack);
+    // Everything the generated config is built from, resolved ONCE: the launch
+    // writes this object and the preview reports the same bytes, so the panel
+    // and the spawn can never disagree.
+    const configInput = {
       layout,
       modelPath: facts.modelPath,
       engineExe: layout.engineExe ?? facts.binary,
@@ -262,18 +271,36 @@ export const STRATA_RUNTIME: EngineRuntime = {
         headroom: facts.options.headroom,
         ...(facts.vramMb != null ? { vramMb: facts.vramMb } : {}),
         ramBytes: os.totalmem(),
+        // The arena has to land in what is FREE now, not in the machine's
+        // total: this is the launch's own budget, so it reads the same figure
+        // (os.freemem) the engine measured its shortfall against.
+        ramAvailableBytes: os.freemem(),
+        ...(ramNeed != null ? { ramNeedBytes: ramNeed } : {}),
       }),
       extraArgs: facts.options.extraArgs,
-    });
-    if (!config.ok) return { error: config.error };
+    };
+    // The config path is stable for this (model, ctx) pair, so the preview
+    // names exactly the file the launch writes without touching the disk — and
+    // carries the CONTENT, because this argv is only `--config <file>`: without
+    // it the console shows a path and hides the engine command line inside it.
+    let configPath: string;
+    let derived: EngineSpawnSpec['derived'];
+    if (facts.preview) {
+      configPath = strataConfigPath(layout, facts.ctx);
+      derived = [{ path: configPath, content: JSON.stringify(buildStrataConfig(configInput), null, 1) }];
+    } else {
+      const config = writeStrataConfig(configInput);
+      if (!config.ok) return { error: config.error };
+      configPath = config.path;
+    }
 
-    const args = [layout.entry, '--engine', 'strata', '--config', config.path, '--port', String(facts.port)];
+    const args = [layout.entry, '--engine', 'strata', '--config', configPath, '--port', String(facts.port)];
     if (facts.host && facts.host !== '127.0.0.1') args.push('--host', facts.host);
 
     // ONE process. The vision encoder is `server.py`'s child (its config's `vision`
     // block), not the gateway's: `strata-vision.exe` reads `ENC` lines from
     // stdin, so a second process listening on a port would never be reachable.
-    const spec: EngineSpawnSpec = { cmd: layout.python, args, cwd: layout.workspace, key: facts.runId, aux: false, port: facts.port, name: 'engine' };
+    const spec: EngineSpawnSpec = { cmd: layout.python, args, cwd: layout.workspace, key: facts.runId, aux: false, port: facts.port, name: 'engine', ...(derived ? { derived } : {}) };
     return [spec];
   },
 

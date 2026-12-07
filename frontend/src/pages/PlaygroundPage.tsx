@@ -41,6 +41,8 @@ import { copyToClipboard } from '../lib/clipboard';
 import { FONT_MONO } from '../lib/fonts';
 import { CAN_MASK_TEXT } from '../lib/secret-mask';
 import { modelOption } from '../lib/model-options';
+import { localModelGatewayId } from '../lib/local-model';
+import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../lib/local-run-badge';
 import type { PlaygroundPreset, PlaygroundPresetQuestion } from '../i18n/types';
 import { decodeRate, formatRate } from '../lib/format';
 import { EFFORT_LADDER, EFFORT_I18N_KEY, type ReasoningEffort } from '../lib/effort';
@@ -114,6 +116,16 @@ const HDR_CLIENT_HINT = 'X-Ocr-Client';
  *  actually sent. Display-only, exactly like every other UA (ADR-0002): never
  *  an identity or routing input. */
 const PG_CLIENT_ID = `OmniCellRouter-Playground/${__APP_VERSION__}`;
+
+/** How often the model picker re-reads the live local runs behind its
+ *  "Running" badge. A local model stays registered in /v1/models while it is
+ *  stopped (a call answers `local_run_inactive`), so the catalog alone cannot
+ *  say which local models are servable; the run list can. Polled because a run
+ *  started from the local-models page must show up here without a reload. */
+const LOCAL_RUN_BADGE_POLL_MS = 5000;
+/** Slower beat for the installed-model table the run poll maps through (its
+ *  read walks the models directory). It only changes on install/import/rename. */
+const LOCAL_MODELS_REFRESH_MS = 60_000;
 
 /** The presets live in the i18n dictionary — clone before they enter editable
  *  state so a form edit can never mutate the active language's table. */
@@ -1751,6 +1763,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   const keyInputText = CAN_MASK_TEXT || keyVisible;
   const [model, setModel] = useState(() => seedChat?.model ?? 'auto');
   const [modelOptions, setModelOptions] = useState<{ id: string; owned_by?: string }[]>([]);
+  /** Gateway ids (`local/<name>`) of live local models → their run status, for
+   *  the picker's micro-badge. A local model is registered even while stopped,
+   *  so this is the only fact that separates "callable now" from "start it
+   *  first". */
+  const [liveLocalModels, setLiveLocalModels] = useState<Map<string, LiveLocalRunState>>(() => new Map());
   const [modelsFailed, setModelsFailed] = useState(false);
   /** id → resolved upstream wire (console catalog). The CHAT surface can only
    *  address non-`systemone` models, so the picker warns before a doomed call. */
@@ -2319,6 +2336,49 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       .catch(() => { });
     return () => {
       alive = false;
+    };
+  }, [activationSeq]);
+
+  // Live local runs → the picker's "Running" micro-badge. `/v1/models` keeps
+  // every registered local model, stopped ones included, so the run list is
+  // the ONLY fact that says a local model can answer right now. Polled, and
+  // skipped on an unchanged result so a chat transcript does not repaint
+  // every tick. The installed-model table is re-read on a slower beat: it only
+  // translates the run's registry id into the addressable `local/<name>` id,
+  // and its read walks the models directory, so it must not ride the 5s poll.
+  useEffect(() => {
+    let alive = true;
+    let gatewayIdByInstalled = new Map<string, string>();
+    let modelsAt = 0;
+    const load = async () => {
+      try {
+        if (Date.now() - modelsAt > LOCAL_MODELS_REFRESH_MS) {
+          const installed = await api.getLocalModels();
+          if (!alive) return;
+          gatewayIdByInstalled = new Map(installed.models.map((m) => [m.id, localModelGatewayId(m)]));
+          modelsAt = Date.now();
+        }
+        const runs = await api.listLocalRuns();
+        if (!alive) return;
+        const byInstalled = liveLocalRunStates(runs.runs);
+        const live = new Map<string, LiveLocalRunState>();
+        for (const [installedId, state] of byInstalled) {
+          const gatewayId = gatewayIdByInstalled.get(installedId);
+          if (gatewayId) live.set(gatewayId, state);
+        }
+        setLiveLocalModels((prev) => {
+          if (prev.size === live.size && [...prev].every(([id, status]) => live.get(id) === status)) return prev;
+          return live;
+        });
+      } catch {
+        // A transient poll failure keeps the previous view.
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), LOCAL_RUN_BADGE_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
     };
   }, [activationSeq]);
 
@@ -3650,11 +3710,18 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 <Combobox
                   value={model}
                   onChange={(v) => setModel(v)}
-                  options={modelOptions.map((m) => ({
-                    ...modelOption(m.id, nameById[m.id]),
-                    // Provider on the right; wire stays the selected-model InfoTip.
-                    meta: m.owned_by,
-                  }))}
+                  options={modelOptions.map((m) => {
+                    const runStatus = m.owned_by === 'local' ? liveLocalModels.get(m.id) : undefined;
+                    return {
+                      ...modelOption(m.id, nameById[m.id]),
+                      // Provider on the right; wire stays the selected-model InfoTip.
+                      meta: m.owned_by,
+                      // A local model keeps its registration while stopped, so
+                      // only a LIVE run earns the chip (loading or serving) —
+                      // the one fact `/v1/models` itself cannot carry.
+                      ...localRunBadge(runStatus, t),
+                    };
+                  })}
                   placeholder={t('chat.modelPlaceholder')}
                   style={{ width: '100%' }}
                 />

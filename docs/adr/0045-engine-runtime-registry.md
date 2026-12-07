@@ -72,6 +72,18 @@ runtime is data in / data out and is unit-testable alone.
 - `startLocalRun` gates on that verdict, preflights `profile.paths()`, resolves
   ctx/ngl through `placement` (gateway → `plan.ts`; engine → `resolveCtx`), and
   spawns `spawnPlan()`. `buildSpawnPlan` is async because a runtime may allocate ports.
+- The console's command panel is the SAME resolution and the SAME `spawnPlan()`
+  with `EngineRunFacts.preview` set (`previewLocalLaunch` → `/plan`'s `command`):
+  the argv shown is the argv Start would spawn, with ctx/ngl already resolved.
+  A preview must not write a derived input or reserve anything — Strata names
+  the path `strataConfigPath()` would use instead of calling
+  `writeStrataConfig`, so opening the panel never leaves a config the operator
+  did not launch. What that file CONTAINS is still reported: the spec's
+  `derived: [{ path, content }]` carries the exact bytes the launch would write
+  (Strata's run config is the engine command line, so a `--config <file>` argv
+  alone hides the real argv of `strata`), and the launch reports the path alone
+  because it wrote the file. The port in a preview is the next free one; the
+  launch re-allocates and may pick a different one.
 - `/plan` answers `mode: 'declared'` with a generic `declaration: { argv,
   features }` — the engine's own summary — so no route knows what `--pack` is.
   The declaration may also carry the engine's own ESTIMATES
@@ -231,7 +243,9 @@ What the layout refuses to guess:
 The profile survives as OPTIONAL overrides for artefacts discovery cannot see
 (`mtp`, `mmproj` — the installation facts moved to engine setup in §10, and
 the pack override was dropped in §11) plus the two knobs that are genuinely
-per-launch (`kv`, `maxContext`). An empty record is the normal
+per-launch (`kv`, and `maxContext`, which since the 2026-12-07 ctx amendment
+below is only the `auto` answer — the run page's ladder is the control). An
+empty record is the normal
 case, `needsSetup` is never set by this engine, and `serves()` no longer gates
 on anything the operator must supply.
 
@@ -310,7 +324,8 @@ re-typed for every model; that is the wrong layer.
 - **The per-model profile drops the three keys.** `normalize` already drops
   unknown keys, so a stored `workspace`/`root` from an older build is ignored,
   not fatal. What stays per model is what is genuinely per model: the
-  `mtp`/`mmproj` escape hatches and the launch tuning (`kv`, `maxContext`).
+  `mtp`/`mmproj` escape hatches and the launch tuning (`kv`, and `maxContext`
+  as the `auto` answer since the 2026-12-07 ctx amendment below).
   The pack directory itself stays UNCONFIGURABLE (§9, hardened in §11): it is
   derived from the model's folder name under the data root, and the build
   publishes there.
@@ -476,8 +491,9 @@ takes the release's control bundle.
   field's options may carry `labelKey` (i18n) beside the literal label, and
   `customizable: true` appends a "custom…" entry that swaps the dropdown for
   the typed path input — the common case is a pick, the rare path override
-  stays possible. Strata's `maxContext` is a select over `CTX_LADDER` (the
-  same ladder the run page's ctx picker shows — one source, one climb).
+  stays possible. A context is chosen on the run page's `CTX_LADDER` ladder and
+  nowhere else — the drawer emits no `maxContext` row since the 2026-12-07 ctx
+  amendment below (one control, one climb).
 
 ## Amendment — 2026-11-27: every engine that drafts names its own choices
 
@@ -1593,7 +1609,9 @@ taken at — a reading from a different context is not a prediction for this one
 adds ONE candidate at the baseline ctx/mode with the drafter switched off, so
 the comparison prices what the drafter is actually buying; it is offered only
 when the engine's own `fieldsFor` declares a `drafting` field with an `off`
-option (a family whose drafter is mandatory has nothing to measure).
+option (a family whose drafter is mandatory has nothing to measure). *(The
+search is generalised 2026-12-07 to any run-page-owned select offering `off` —
+see "a reading is REPEATED…" below.)*
 `parallel` is deliberately NOT an axis: its benefit is concurrency, and the
 single-request benchmark would report roughly the same number either way — a
 "search" that cannot see its own axis is worse than none. A candidate's axis
@@ -1620,6 +1638,8 @@ mode; otherwise nothing is written (a profile carrying one but not the other
 claims a shape the tune never validated), `launchDefaults` still remembers the
 pair, and the transcript names what could not be saved. The axis needs no such
 check — the offer guard above already proved the normalizer keeps it.
+*(Superseded 2026-12-07: the save keeps whatever the normalizer keeps — see "a
+reading is REPEATED…" below.)*
 
 The landing launch passes the winner's profile as `profileOverride`, so the run
 left serving IS the candidate that measured fastest, not whatever the saved
@@ -1822,3 +1842,629 @@ no jump), `backend/tests/local/engine-registry.test.ts` (a runtime-registered
 engine's own asset ids — `stub-runtime`, `stub-npu` — reach both gate branches),
 `backend/tests/local/engines.test.ts` (the component trigger without a `kind`,
 the front-end row, a component no page installs naming no part).
+
+## Amendment — 2026-12-07: "leave room" is measured against what is FREE, and the arena's fit is declared
+
+The resource switch's RAM figure was a fact about the MACHINE (a fifth of the
+total, clamped 5-8 GiB) written into a launch that runs on a machine with other
+programs on it. Measured on a 64 GiB box with a browser holding half of it: the
+engine reported `the expert arena needs 41.02 GiB of RAM, with the 8.00 GiB
+--ram-keep-gib asks to leave free and 28.41 GiB is available (12.61 GiB short)`
+and fell back to `experts via mmap` — 0 of 1694 lendable slots, one 64-token
+prompt prefilling for 71 s, decode at 0.4-1.1 tok/s, while the same pack on the
+same RAM ran the whole arena resident from the vendor's own launcher (which
+passes no `STRATA_RAM_KEEP_GIB`). "Leave room" was asking for 8 GiB the arena
+needed back.
+
+The budget is now what a launch can actually spend:
+
+```ts
+interface ResourceInput {
+  ramBytes: number;
+  ramAvailableBytes?: number;   // os.freemem(); absent = the whole machine
+  ramNeedBytes?: number;        // an engine's declared resident set
+}
+ramBudgetBytes(ramBytes, ramAvailableBytes)   // min(total, available)
+ramKeepForNeed(defaultKeep, budgetBytes, needBytes)
+ramNeedFits(budgetBytes, needBytes)           // need + 2 GiB margin
+```
+
+- The budget is `min(total, available)`. A machine whose RAM is half held by
+  something else needs no extra figure kept free, and one with 36 GiB free
+  cannot both hold a 33 GiB arena and keep 8 GiB back.
+- The keep SHRINKS to what the budget spares after the resident set, and
+  disappears below `RAM_KEEP_MIN_GIB` (2) — the floor is the OS's, never a
+  figure that starves the engine's own arena into disk streaming. The switch
+  still means "leave room for my work"; what it can no longer do is write a
+  number that guarantees the arena misses.
+- An engine DECLARES its resident set; the gateway does not guess. Strata reads
+  the packer's own header (`native_experts.txt` first line, `total <bytes>`) —
+  the engine's arena figure, not "the GGUF minus the dense half", which also
+  counts the n-gram table, the dense half and the embedding. The fallback (an
+  older or half-written pack) errs toward warning.
+
+The fit is part of the DECLARATION, not a console heuristic
+(`EngineDeclaration.ramResident = { bytes, availableBytes, fits }`): the plan
+panel prints a `RAM <need> GiB` chip that reads off when the set does not land,
+and the estimate card replaces its note with the disk-streaming sentence
+(`localModels.runEstSpeedDiskNote`, need vs. available). An estimate computed at
+the RAM rate for a launch that will stream every expert off the drive is worse
+than no estimate: the same `isFit` decides `estTokPerSec` (1.5 GB/s, the
+vendor's own `prefill plan` assumption) and the warning, so the number and the
+words cannot disagree.
+
+The same two host readings reach both paths — `spawnPlan` (the launch) and
+`EngineProfileWhere.ramBytes` / `ramAvailableBytes` (the declaration) — so the
+preview and the launch budget identically (ADR-0043's preview ≠ launch rule).
+A caller that injects them (tests, a plan route) gets a verdict about the machine
+it named, not about the CI box.
+
+A resident set that does not fit is not an error: the run still starts, experts
+stream off the drive and the console says so BEFORE the first prompt instead of
+after a 400 s silence. Choosing "full performance", freeing RAM or moving the
+weights to an SSD remain operator fixes; this amendment only stops the gateway
+from writing the figure that caused the miss.
+
+Regression surface: `backend/tests/local/resources.test.ts` (the measured
+failure: 64 GiB total, 36 GiB free, a 35.45 GB arena → NO `STRATA_RAM_KEEP_GIB`;
+40 GiB free → a 4 GiB keep; no reading → the vendor's figure unchanged),
+`backend/tests/local/strata-runtime.test.ts` (a pack header's arena makes the
+verdict `fits: false` on a 24 GiB budget and `true` on 100 GiB, with the drive
+rate on the wrong side of the RAM rate).
+
+## Amendment — 2026-12-07: the estimate's note reads the draft switch
+
+The speed estimate itself is a bandwidth model (`bytes touched per token ÷
+bandwidth`, or the engine's declared load model) and stays that way: a drafter's
+gain is an acceptance rate, a fact about the target, the drafter and the prompt,
+and no file size predicts it — only Measure answers it. So picking a drafter,
+auto or off correctly leaves the NUMBER alone.
+
+The note under it did not read the switch, and promised "draft speed needs
+Measure" over three launches that cannot draft at all: an explicit `off`, an
+engine with no draft control (`accepts.spec: false`), and llama.cpp's AUTO with
+nothing paired (`pickLlamaAutoDraft` returns null — auto never picks n-gram).
+In those states there is nothing to measure and the sentence sends the operator
+looking for a gain that is not on the table. The note now branches on the same
+resolution the select shows: `runEstSpeedNote` only when a drafter can run,
+`runEstSpeedNoDraft` otherwise. Neither text promises a number it does not have,
+and the estimate stays untouched — this is copy that follows the launch, not a
+second estimate.
+
+## Amendment — 2026-12-07: a draft type is always selectable, and the file is the operator's
+
+The 2026-12-06 amendment filtered the draft select to `draftMatch.choices` and
+said a hand-typed path "survives". It survives only if it already exists — a
+fresh setup could not reach the file row at all. With a scan present and no
+matching installed GGUF, the select held Auto, `ngram-simple` and `off`; the
+`draft-eagle3` / `draft-dflash*` rows were hidden, so `specNeedsModel` was
+never true and the input + Browse button never rendered. A scan ("Detect") could
+therefore SHRINK a list that had been complete before it (an old record with no
+`draftMatch` shows every type). That is the opposite of the escape hatch the
+amendment promised.
+
+The filter now applies only to types that need NO file. A `needsModel` type is
+always offered, because its GGUF is operator-supplied whether or not the name
+heuristic paired one: picking EAGLE-3 and pointing it at a draft kept in a
+shared folder is a first-class setup. `draftMatch` still decides Auto and the
+"(Using …)" badge, never what the operator may choose. Selecting a type clears
+a `draftModel` that came from the PREVIOUS type unless another selected type
+still needs it, so the launch never pairs `--spec-type draft-dflash` with an
+EAGLE-3 file.
+
+The form reads as two steps, in that order: the type select with its hint, then
+a labelled weights row under it. The row exists only while some selected type
+reads weights — MTP (heads inside the main GGUF), the n-gram variants and `off`
+get no file control at all, and one file serves every selected weight-reading
+type because llama.cpp takes a single `-md`. The weights hint
+(`runDraftModelHint`) is rendered there, next to the file it describes, rather
+than being declared on a `runPageOwned` field the drawer filters out.
+
+The profile also carries the rest of llama.cpp's draft surface:
+`extraSpecTypes` (a second selection, emitted as one comma-separated
+`--spec-type`; the flag takes a list) and the draft model's own knobs
+(`--spec-draft-ngl`, `--spec-draft-threads`, `--spec-draft-n-max`,
+`--spec-draft-n-min`, `--spec-draft-p-min`). They are ordinary profile fields,
+so the drawer renders them from the declaration; the run page still owns the
+primary select and the file, and the engine test's "exactly one run-page-owned
+SELECT" rule is unchanged. Tuning rides only when a non-ngram type is selected —
+n-gram variants read their own `--spec-ngram-*` flags. `off` still wins over
+every type and over tuning.
+
+Regression surface: `backend/tests/local/runner.test.ts` (a needsModel type with
+no file is still refused; comma selections, extras and every tuning flag reach
+argv in one ordered list; n-gram alone gets no draft-model knobs; `off` drops
+extras), `frontend/src/lib/local-draft.test.ts` (a needsModel row is offered even
+when the scan matched nothing; an unmatched no-file row stays hidden before the
+current pick is added).
+
+## Amendment — 2026-12-07: the popular drafters are the build's own tokens, ordered by use
+
+The five approaches operators actually deploy map onto llama.cpp's own
+`common_speculative_type_from_name_map`, and the console now lists them in that
+order of use rather than in the order the source map happens to spell them:
+
+| What people run | Token | Weights |
+|---|---|---|
+| MTP (DeepSeek-V3/R1, Qwen3-Next, Gemma-4) | `draft-mtp` | heads inside the target, or a separately exported head GGUF |
+| EAGLE-3 | `draft-eagle3` | a one-layer draft GGUF trained for the target |
+| n-gram / prompt lookup | `ngram-simple` (plus `ngram-map-*`, `ngram-mod`, `ngram-cache`) | none |
+| A plain small draft model | `draft-simple` | any vocab-compatible GGUF |
+| DFlash family | `draft-dflash` / `-dflash2` / `-dspark` / `-lilicorr` | a block-diffusion draft GGUF |
+
+Two of the five have no token in this engine, and the console does not pretend
+otherwise: **EAGLE-2** checkpoints are not the `LlamaForCausalLMEagle3` shape the
+converter writes, and **Medusa** heads are not a GGUF llama.cpp loads. Offering
+either would produce an `--spec-type` the binary rejects (exit 2 at launch), so
+the fix is a conversion (EAGLE-2 → EAGLE-3) or a different engine, never a row in
+this select.
+
+MTP needs no file when the model carries the heads: llama.cpp builds its draft
+context against the target itself. That gate is `matchDrafts`' `meta.hasNextn`
+(the same `nextn_predict_layers` fact the loader reads), not a hand-typed rule.
+A supplied draft GGUF still rides with `-md`, which is how a separately exported
+head file is used.
+
+llama.cpp builds ONE draft context per launch, so the argv builder refuses two
+draft-model types (`draft-simple`, `draft-eagle3`, `draft-mtp`, and any DFlash
+member) instead of letting the engine throw at init. n-gram types are draftless
+and keep their own `--spec-ngram-*` knobs, so they may ride beside exactly one
+of them. That combination is not a union of drafts: `common_speculative::draft`
+runs its implementations in a fixed order (n-gram first, then the draft-model
+types) and the first one that fills a sequence's draft clears `drafting` for
+that step, so n-gram gets first chance and the draft model covers the steps
+n-gram could not match — a fallback, not a second opinion. Their draft length
+also comes from different flags (`--spec-ngram-*-size-m` / `-mod-n-max`, not
+`--spec-draft-n-max`), which is why the draft-model tuning rides only with a
+draft-model type. Auto's priority stays quality-first — a trained drafter, then
+the MTP heads that cost no extra file — never n-gram, and never a plain draft
+model: a filename scan cannot tell `Qwen3-8B-Q8_0.gguf` (another quant of the
+same target) from a genuine drafter, so `draft-simple` is a hand-picked choice
+and not an auto one. It stays in the list, because selecting it is legitimate;
+only the inference is withheld.
+
+Regression surface: `backend/tests/local/runner.test.ts` (MTP with a head file
+emits `-md`; an EAGLE-3 + DFlash pair is refused by name; the tuning flags ride
+only with a draft-model type), `backend/tests/local/draft-match.test.ts` (MTP is
+offered from `hasNextn`, never by name).
+
+## Amendment — 2026-12-07: a drafter beside its target is a CANDIDATE, not an import
+
+The 2026-11-27 amendment said a named drafter is offered "only when another
+installed GGUF shares the target's name". That scope was too narrow in the one
+case operators actually hit: a downloaded drafter lands next to the weights it
+was trained for, and nobody imports it. Auto then reported nothing to pair, and
+because a `needsModel` type is only offered once a file exists, the exact
+arrangement the vendor shipped looked like an unsupported engine.
+
+The candidate set is now registry ∪ drafter-looking GGUFs in the TARGET's own
+folder. The sibling scan reads that one directory (never a recursive walk of
+the models root, never a download), keeps
+`.gguf` files other than the model itself and other than registered paths, and
+requires `DRAFT_HINT` (`eagle|dflash|dspark|lilicorr|mtp|draft|speculator|head`)
+in the filename. This widens what is CONSIDERED, not what is CHOSEN: every
+sibling still goes through the same `matchDrafts` token/size scoring, so a
+`Qwen3-8B-eagle3` never pairs with a 32B target and a drafter for another family
+is still refused. A sibling is read for its header lazily — only once it reaches
+the scoring loop — because a card row may hold dozens of files.
+
+A sibling stays a SUGGESTION, not a library row: import registers only the file
+it was given, and a file that is not in the registry must still be chosen (or
+auto-paired) by a path the launch stores on the profile. Registered files are
+excluded from the sibling list so one file never appears twice, and the cap
+keeps a pathological folder from turning a card render into a directory scan.
+Detect / Rescan uses the same set, so the button and the import path cannot
+disagree about what exists.
+
+Regression surface: `backend/tests/local/draft-match.test.ts` (a sibling is
+found, a registered file is not re-offered, a non-drafter and a subfolder are
+ignored), `backend/tests/local/library-import.test.ts` (importing only the
+target still pairs the sibling, and the sibling does not become a row).
+
+## Amendment — 2026-12-07: a drafter is a SECOND MODEL — measured, preflighted, refused by name
+
+Every rule so far decided WHICH draft to attach. None of them priced it, and
+the launch paid for that: the GPU split was computed from the target's bytes
+alone, so a plan that promised "every layer fits" could OOM the moment
+llama.cpp loaded the drafter beside it. A drafter is not a flag; it is a second
+model with its own weights and its own draft context on the same device.
+
+**The plan charges it.** `EngineProfileSpec.attachment()` is the declaration: an
+extra weights file this launch loads, resolved by the engine EXACTLY as its
+spawn plan resolves it (auto included), with its size, header and offload
+setting. `planPlacement` takes that as `draft` and subtracts the draft's
+weights and KV from the VRAM budget BEFORE it places the target's layers, so
+the split the console previews is the split the launch gets — the same
+preview-≠-launch rule ADR-0043 already applies to ctx and `-ngl`. Its bytes are
+reported separately (`draftBytes`, `draftVramBytes`) because a cost the
+operator cannot see is a cost they will blame on the model. An unset
+`draftNgl` reads as "the whole draft on the GPU" (llama.cpp's own default);
+`draftNgl: 0` keeps it in RAM, and a partial value is charged proportionally.
+The same attachment feeds Tune's baseline context, or a measurement would be
+taken at a ctx no plain launch uses.
+
+**The preflight sees what the launch will load.** `auto` is not a stored path,
+so `paths(profile, modelPath)` now also receives the pairing and resolves the
+pick the same way. Before this, a model with no stored profile skipped the
+existence preflight entirely — the one case where auto loads a file — and a
+deleted sibling surfaced as llama.cpp's own load error.
+
+**A wrong drafter is refused before the spawn.** llama.cpp requires the draft
+to share the target's tokenizer and says so only in an init error that names
+neither file. `GgufMeta.vocab` now carries the token count from
+`tokenizer.ggml.tokens`, read only on request (`{ vocab: true }`) because the
+walk is megabytes of strings and the import-time scan must stay cheap; both
+headers are then compared and a mismatch is refused with BOTH counts in the
+message. Unknown is never a mismatch: a draft whose header lacks a tokenizer is
+left to the engine, exactly as an unreadable probe answers `unknown` elsewhere
+(ADR-0042). Header reads are memoised by (path, size, mtime) behind
+`readGgufMetaCached` — the plan panel re-asks on every control change, and a
+replaced file must be re-read rather than answered from a stale entry.
+
+Regression surface: `backend/tests/local/plan.test.ts` (a GPU drafter lowers
+the target's `gpuLayers`; an `ngl: 0` drafter moves to RAM; a drafter larger
+than the budget spills every target layer; a partial offload is charged
+proportionally), `backend/tests/local/llamacpp-draft-preflight.test.ts` (auto
+resolves for the preflight; fileless types name no path; a vocab mismatch and
+a vanished file are reported; unknown vocab is not a mismatch),
+`backend/tests/local/runner.test.ts` (a matching pair rides `--spec-type` +
+`-md`; a mismatched pair is refused without a spawn).
+
+## Amendment — 2026-12-07: a drafter is found where operators KEEP them, re-read when it MATTERS, and every knob is a real flag
+
+Three holes were left by the two amendments above, and all three shared one
+shape: the gateway knew a fact at one moment and kept using it long after that
+moment had passed.
+
+**The scan knows a second place.** A drafter usually belongs to one target, so
+it lands beside it — but operators also keep every drafter in one folder, and a
+target can live in a directory it shares with nothing. `draftCandidateFiles()`
+therefore reads the target's own directory AND `<modelsRoot>/drafts`, one level
+deep, deduped by absolute path and capped at 64 candidates. Still never a
+recursive walk of the models tree (that stats every shard of every install to
+find one head file) and still never a download. Naming no extra directories is
+exactly the old sibling-only set. The candidate is a name suggestion until
+`matchDrafts` agrees on tokens and size, exactly as before.
+
+**The pairing is re-read on the request path.** A drafter normally arrives
+AFTER its target, and the pairing used to refresh only on import / download /
+Detect: until someone pressed Rescan, an Auto launch silently drafted nothing —
+the same silent degradation the vocabulary gate exists to prevent, just in the
+other direction. `refreshDraftMatchFor(modelId)` repeats the scan for ONE row
+and is called by the plan route and by every launch/preview
+(`resolveLocalLaunch`). It is cheap by construction: registered rows answer from
+their own cached meta, unregistered candidates go through the bounded header
+memo, and the registry is written ONLY when the pairing actually changed — a
+plan refresh is a GET the console issues on every control change, so an
+unconditional write would be a write per keystroke. The stored `at` stamp
+surviving an unchanged refresh is the observable proof of that.
+
+The consequence is a deliberate asymmetry. An AUTO pairing that vanished now
+drops out and the launch proceeds without a drafter: Auto means "use what is
+there", and a deleted bonus must not turn a launch into a failure. A path the
+operator STORED still fails `profile-path-missing` and names the file — silence
+there would claim a drafter the launch is not loading.
+
+**Every knob in the drawer reaches the argv.** `--spec-draft-n-ubatch`,
+`--spec-draft-type-k/-v q8_0` and the n-gram geometry are now profile fields,
+spelled as llama.cpp's own `common/arg.cpp` spells them rather than as the
+gateway would have guessed. The n-gram values are written per SELECTED family
+(`--spec-ngram-simple-size-n`, `--spec-ngram-map-k-size-m`,
+`--spec-ngram-map-k4v-min-hits`, …) because each family owns its own flags;
+`ngram-cache` reads none and is therefore absent from the table, and
+`ngram-mod` names the same two lengths `n-match` / `n-max` and has no hit
+counter. The draft-model flags are emitted only when a draft-model type is
+selected — an n-gram-only launch must not ship a `--spec-draft-*` flag it
+ignores. A value outside its documented range is DROPPED, never clamped: the
+field disappears from the launch rather than silently becoming a number nobody
+typed.
+
+**A quantized draft cache is priced as one.** `EngineAttachment.kvElemBytes` is
+the element size the engine's launch asks for, and `DraftFootprint.kvElemBytes`
+is what the planner charges. Without it, `--spec-draft-type-k/v q8_0` would
+have halved the drafter's real KV cache while the plan still billed f16 — an
+over-estimate that hides VRAM the operator could have used.
+
+Regression surface: `backend/tests/local/draft-match.test.ts` (a file in the
+shared drafts folder pairs; the folder is read one level deep; a registered
+file is not re-offered), `backend/tests/local/draft-refresh.test.ts` (a drafter
+that arrives after the import is paired by the next refresh; an unchanged
+pairing is not rewritten; a provably unusable stored choice is pruned; the
+drafts folder is one level deep), `backend/tests/local/runner.test.ts` (n-gram
+geometry per family; `ngram-cache` reads none; draft-context flags need a
+draft-model type; out-of-range values are dropped; a vanished AUTO pairing
+drops out while a vanished STORED path still fails the preflight),
+`backend/tests/local/plan.test.ts` (a quantized draft cache is charged at its
+own element size).
+
+## Amendment — 2026-12-07: the FORM narrows to the type the launch will run
+
+Every knob this engine declares is read by exactly one family of draft types,
+and the drawer used to paint all of them at once. Ten number fields with no
+statement of which one is live is not a form: an n-gram-only launch offered a
+draft context it never builds, and a trained-drafter launch offered n-gram
+geometry that never reaches the argv. `--spec-draft-*` and `--spec-ngram-*`
+are two disjoint sets, so the fix is a row set, not a hint.
+
+`EngineProfileWhere` now carries `profile` — the stored record the form is
+for — and `LLAMA_PROFILE.fieldsFor` answers from it, resolved through the same
+`resolveLlamaDraft` the spawn plan uses (so `auto` answers for the type it will
+actually pick):
+
+- `off` → the picker rows only, which the drawer filters out: no draft block
+  at all.
+- a `draft-*` type → draft-context knobs (`draftNgl`, `draftThreads`,
+  `draftNMax`, `draftNMin`, `draftPMin`, `draftNubatch`, `draftCacheQ8`).
+- an n-gram family → `ngramSizeN` / `ngramSizeM` / `ngramMinHits`, and only
+  the ones that family reads: `ngram-cache` reads none, so it adds no row, and
+  the table that decides is `NGRAM_KNOBS` — the same one `llamaNgramArgs`
+  writes flags from. A form that could disagree with the argv is the drift this
+  removes.
+- both → both groups. `extraSpecTypes` (how two families are combined) appears
+  whenever one type resolves at all.
+
+The run page narrows the same way as the declared placement already did, so
+the narrowing is not console logic: `/plan` now returns `fields` for a
+gateway-placed engine too, and the page renders whatever the plan sent. No
+field key is matched in the console; the drawer's group is titled "drafter
+tuning" because the type itself belongs to the run page.
+
+The run page's block also collapses to one line. Collapsing must not hide a
+launch blocker, so the header keeps the resolved pick visible and says, in the
+danger colour, when that pick needs a GGUF that is not chosen yet.
+
+Regression surface: `backend/tests/local/llamacpp-draft-preflight.test.ts`
+(the group is titled as tuning and owns the picker rows; `off` offers nothing;
+a draft-model type offers no n-gram row; an n-gram family offers no draft
+context and `ngram-cache` offers no geometry; a combined pick offers both;
+auto answers for what the pairing resolves and nothing when nothing pairs).
+
+## Amendment — 2026-12-07: a reading is REPEATED, a tie is a POLICY, and the save keeps what the engine keeps
+
+This supersedes the single-request measurement and the all-or-nothing save
+described in "the resource switch writes numbers; speed is measured".
+
+**One request cannot rank two configurations.** Load, thermal state and one-off
+allocations move a single sample by several percent, so `benchmarkLocalRun`
+takes an options bag and Tune always passes `{ warmup: true, reps: TUNE_REPS }`:
+one untimed request first (CUDA kernel setup, KV allocation, page faults — the
+same reason `llama-bench` warms up), then three timed requests whose MEAN is the
+reading and whose sample standard deviation (`stddev`, Welford, n − 1) travels
+with it. `samples` lists each rate so the console can show what happened rather
+than a summary. The Speed button keeps the default of one request: a human
+waiting for an answer is not comparing two.
+
+**Comparison is by mean, the winner by policy.** Candidates whose means sit
+inside the noise band — `max(fastest.stddev, fastest.tokPerSec × 3 %)` — are
+treated as TIED, because a 1–3 % gap between two means is routine desktop noise
+and 3 % is the tolerance the industry guidance already calls noise. The tie is
+broken by what the operator gains, in this order: more context, then the shape
+that changes least (no searched patch, the current resource mode), then the raw
+rate. A 2 % "win" that costs half the context is not a win on this machine, and
+disabling a drafter must never be bought with noise. `TuneJob.best` is the
+kept shape; `TuneJob.fastest` is the raw reading, and the transcript says when
+they differ.
+
+**Saving is "keep what the engine keeps".** The old rule skipped the write
+whenever ctx / the resource mode were dropped by the normalizer, which silently
+threw the winner's drafted choice away on llama.cpp: the landing launch ran it,
+the next Start did not. Now the merged profile is written whenever the
+normalizer keeps ANY of it, so a storable axis survives a profile that keeps no
+ctx; `persisted` still means exactly "the winning CTX and RESOURCE MODE reached
+the profile", and the transcript names the part that could not be saved. An
+empty result writes nothing (a measured-only engine does not get an empty
+profile record).
+
+**The axis is found by declaration, not by key.** `draftSwitch` asks the
+engine's own `fieldsFor` for a run-page-owned SELECT that offers `off` — Strata
+calls it `drafting`, llama.cpp calls it `specType` — so the axis works for every
+engine that declares one, and the normalizer guard above stays the only veto.
+Passing the stored profile INTO `fieldsFor` is what makes "already off" a fact
+about the configuration the launch will run (a legacy spelling folds through
+the normalizer).
+
+**The form receives the whole result.** The winning ctx fills the picker (with a
+chip of its own when the value is not a ladder rung — a filled form must never
+show no pick), the resource mode fills the switch, the stored draft choice
+re-appears in the picker because the save wrote it, and the run page lists every
+measured candidate with its spread so the number is visible as a measurement
+rather than an assertion. The winner is left running.
+
+**The search space is the form's own table.** The smaller-context candidates
+come from `CTX_LADDER` — the same array `/plan` serves as `ctxLadder`, which the
+picker renders — so a ladder edit moves the search and the chips together and
+the job cannot propose a context the form cannot show. The console also
+withholds the drafter axis when the launch cannot draft at all (`drafterPossible`
+is false: auto with nothing paired), because that candidate would reload the
+model to measure the configuration the baseline already ran; the API keeps the
+axis open, and the tie policy still refuses to save a patch-less duplicate as a
+"win".
+
+**The reading keeps its spread after the job is gone.** `ModelBenchmark` carries
+`stddev` beside `tokPerSec`, written by Tune (the Speed button has one request
+and no spread), and the measured-speed card renders `mean ± spread`; the tune
+registry keeps only twenty jobs, so a bare mean outliving its sample would be a
+single measurement presented as a fact. `samples` is deliberately NOT persisted —
+the ledger stores the summary, the transcript holds the detail.
+
+Regression surface: `backend/tests/local/tune.test.ts` (one warmup + three
+timed requests per candidate and the spread on the reading; a 1.5 % faster
+reading inside the noise band losing to the larger context; a winning axis
+saved into a profile that keeps no ctx; the axis doing nothing without an `off`
+option; a normalizer that drops the switch getting a transcript line instead of
+a candidate).
+
+## Amendment — 2026-12-07: one measurement per machine, and a reading that stops when the operator stops
+
+A tune is a sequence of FULL model loads, so its numbers are only as good as the
+isolation under which each one was taken. Three ways the earlier round still
+broke that isolation, all silent — the job reported `done` with numbers that
+described a contended card.
+
+**ONE measurement per machine.** Any running tune refuses a new one
+(`tune-running`; the message names the other model when it differs), and a
+DIFFERENT model that is currently serving refuses it too (`tune-busy`, naming
+the model through `servingRuns()`). Tune stops its OWN model's launch by design —
+that is what a candidate reload is — but it never stops someone else's serving
+run to take a reading. The same model serving is not a conflict: the first
+candidate's `stopActive` is exactly the stop the job planned.
+
+**A launch that will not stop fails the job.** `stopActive` waits for the
+previous process to release the port and the VRAM (`stopPollMs`, deadline
+`stopDeadlineMs` = `STOP_DEADLINE_MS`, 60 s) and returns a verdict instead of a
+promise. Every caller treats `ok: false` as a fact, not a warning: a candidate
+loop reports `failed` with "did not stop within N s — measuring now would price
+two engines sharing one card" and measures nothing; the winner relaunch keeps
+the measurement and writes a transcript line (`the winner was not relaunched`)
+instead of starting a second engine on the same weights. `endWithoutSaving`
+reuses the same verdict: a cancelled or failed job stops whatever it left behind.
+
+**Cancel aborts the request in flight.** `BenchmarkOptions.signal` joins the
+benchmark's own timeout through `AbortSignal.any`, so a request already streaming
+when the operator cancels rejects immediately with `code: 'cancelled'` rather
+than occupying the card for `BENCHMARK_TIMEOUT_MS`. Each job owns an
+`AbortController` (`cancelTuneJob` aborts it) and the reps loop checks the signal
+between requests, so neither a single long request nor a remaining rep can
+outlive the cancel; the job ends `cancelled` and saves nothing.
+
+**The tie band is pooled.** `bandFor(result)` is the WIDER of
+`fastest.stddev`, `result.stddev` and `fastest.tokPerSec × TUNE_TIE_TOLERANCE`:
+the fastest mean is no more trustworthy than the candidate it is compared
+against, so a candidate that wobbled by 4 % cannot lose to one that wobbled by
+1 %. `noise` in the transcript is `bandFor(fastest)`, and the tie list compares
+each candidate on its own pooled band.
+
+Deliberately out of scope: prefill (`pp`) throughput as a second ranking axis
+(a chat tune ranks decode, which is what the operator waits on, and adding pp
+would need a prompt-shape decision the form cannot state), self-adapting
+re-measurement (a job that decided on its own to take more samples would make
+its runtime unpredictable and its retention meaningless), and searching
+ngl / threads / flashAttn / kv / parallel as axes (each is a hardware-capability
+question the placement planner or the operator already answers, and a search
+over them would reload the model for readings the spawn plan cannot honour).
+
+Regression surface: `backend/tests/local/tune.test.ts` (cancel aborts a hung
+request instead of waiting out the run; a tune refused while another model
+serves; a tune refused while another tune runs; a launch that will not stop
+failing the job instead of pricing two engines).
+
+## Amendment — 2026-12-07: the ctx the operator picked is what the launch writes, on every engine
+
+The run page's context ladder and an engine-owned placement disagreed, and the
+engine won. Strata generates its config per launch, so `resolveCtx` is the one
+place that answers "how much context will this launch get" — and it read the
+stored profile's `maxContext` BEFORE the requested pick. Two consequences, both
+silent:
+
+- The ladder was a dead control whenever a `maxContext` was stored. The profile
+  row that wrote it sat in the launch drawer, so the console had two controls
+  for one number and the less visible one was in charge — the exact "a control
+  the launch ignores" shape ADR-0043 forbids. The plan preview followed the
+  same resolver, so the panel agreed with the launch and disagreed with the
+  chip the operator had just clicked.
+- Tune's search was measured at ONE context. The first tune saves its winner as
+  `maxContext`; every candidate afterwards asks for its own ctx through the
+  launch form, and all of them resolved back to the saved number — a job that
+  loaded the model four times to rank a configuration against itself.
+
+The precedence is now "requested wins": the picked ctx IS the launch's
+`--max-context` (capped by the model's trained context), and a stored
+`maxContext` answers the `auto` pick only — the value a previous launch or a
+Tune winner left behind. That is also what the drawer row's own hint always
+said ("empty uses the launch panel's context"), and what the run-page comment
+always claimed.
+
+The drawer row is gone with it: `profileFields` no longer emits a
+`maxContext` select, so a Strata launch has ONE context control (the ladder
+every engine already shows) instead of two that could disagree. The profile key
+survives as the `auto` answer and as the record Tune writes; `setEngineProfile`
+still keeps it, so `persisted` keeps its meaning for Strata. The owning console
+strings went with the row (`localModels.strataMaxContext*`).
+
+**A saved context cannot trap the search below itself.** Once `auto` resolves to
+a stored value, the candidate list has to be built around THAT value, not only
+below it: the first tune that lands at 16K saves it, so every later tune would be
+measured at 16K and the rungs under it, and the 32K reading it lost to could
+never be taken again — a ratchet that only ever walks down. An engine-owned
+placement therefore adds the next `CTX_LADDER` rung ABOVE the baseline when the
+baseline came from a stored value, clamped by the model's trained ceiling (the
+same ceiling the picker disables against), so the climb costs one load only when
+a save could have hidden it and never proposes a context the form cannot show.
+A gateway-placement engine needs none of this: its `auto` is the planner's
+answer, recomputed per launch, so its baseline cannot drift.
+
+Regression surface: `backend/tests/local/strata-runtime.test.ts` (the ctx
+resolution block: an explicit pick beats a stored `maxContext`, `auto` still
+uses it, the trained ceiling still clamps) and
+`backend/tests/local/tune.test.ts` (a profile that already carries a stored
+context still measures the candidates it asked for, so the search sees more than
+one context; a saved 16K does not hide the 32K rung).
+
+## Amendment — 2026-12-07: a running tune outlives the page that started it
+
+A tune is minutes of FULL model loads, and its progress line plus its only Stop
+button lived in one page's component state. A reload — the operator's own, a
+crashed tab, a console update — therefore orphaned a GPU-heavy job: the gateway
+kept loading models, the console showed an idle form, and `POST .../tunes` would
+have refused the next attempt with `tune-running` and no way to see why.
+
+The job registry is the record, and the console reattaches to it. On load the
+run page asks `GET /api/admin/local-models/tunes` once, and if a job is still
+`running` it selects that job's model and engine and adopts the SAME
+`followTune` loop the button uses — progress line, Stop button, and the result
+applied to the form as if the page had never left. A finished job is ignored:
+its result was already applied, and replaying it would rewrite the form on every
+visit. Adoption is skipped when the job's model is no longer installed (a
+removed model names nothing to show) and the model switch is suppressed when the
+job is already the one on screen, so a deep link is not silently overridden.
+
+`listTuneJobs()` answers RUNNING first, then newest. Tuning is mutually
+exclusive, so today the live job is also the newest one; the ordering is stated
+rather than inferred because the console's reattach takes the top of this list,
+and that must not quietly depend on the refusal rule continuing to hold. `GET .../tunes` is additive, so an older console ignores it and an
+older gateway 404s it; the page treats that as "nothing to resume".
+
+Regression surface: `frontend/src/pages/LocalRunPage.tsx` (one `followTune` for
+the button and the reattach, guarded so React's double-effect cannot adopt
+twice) and `backend/src/local/tune.ts` (`listTuneJobs` answers the live job at
+position 0).
+
+## Amendment — 2026-12-07: one unusable candidate does not discard the others
+
+The candidate list is DERIVED, never arbitrary: the baseline is the planner's
+`auto` ctx on a gateway-placement engine and the engine's own `resolveCtx`
+answer on an engine-owned one, the second candidate is the same context in the
+other resource mode, the next two are `CTX_LADDER` rungs BELOW the baseline
+(strictly safer), and the one rung above exists only to undo a previous save and
+is clamped by the model's trained ceiling. Parameters are therefore chosen
+before anything is launched — but "does this shape FIT this card" is not a
+question the gateway can answer for an engine-owned placement, whose expert-cache
+split owns that decision (ADR-0044 §5). The launch is where the answer arrives,
+and it can arrive as a refusal (VRAM shortfall → the engine exits before READY)
+or as an engine that dies mid-measurement.
+
+That answer used to fail the WHOLE job and throw away every reading already
+taken. On an engine whose candidates are multi-minute cold loads, one rung the
+card cannot hold cost ten minutes of measurement and produced nothing — the worst
+possible verdict for the operator, who then also does not learn WHICH shape was
+refused.
+
+A candidate the machine will not run is now SKIPPED and named: the reason is
+recorded on `TuneJob.skipped` (`ctx`, `headroom`, the launch's own words) and the
+console renders that row beside the measured ones, reason on its tooltip. The job
+ranks what it could measure and lands its winner as before. It fails only when
+NOTHING could be measured, and that message carries the engine's last reason
+instead of a bare "no measurement".
+
+Still fatal, deliberately: a previous launch that will not stop
+(`stopActive`'s 60 s verdict). That is not a property of the candidate — it means
+two engines would share one card, and every later reading would price a
+contention the measurement exists to exclude.
+
+Regression surface: `backend/tests/local/tune.test.ts` (a refused rung is
+skipped, recorded with the engine's reason, and the other candidates still rank
+and land; every candidate refused → the job fails with that reason and leaves
+nothing serving).
+
+
+

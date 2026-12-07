@@ -15,7 +15,8 @@ import {
   resolveOllamaGgufEntries,
   resolveOllamaModelsRoot,
 } from '../../src/local/library-import.js';
-import { IMPORT_REPO, readInstalledModels } from '../../src/local/model-store.js';
+import { IMPORT_REPO, importLocalModels, readInstalledModels } from '../../src/local/model-store.js';
+import { buildGguf } from '../helpers/gguf-builder.js';
 
 /** Minimal file that `fileLooksLikeGguf` accepts (magic only). */
 function writeFakeGguf(filePath: string): void {
@@ -203,3 +204,31 @@ describe('Ollama library', () => {
     expect(Object.keys(readInstalledModels()).length).toBe(before);
   });
 });
+
+describe('sibling draft pairing', () => {
+  test('importing the target alone still pairs a drafter in the same folder', () => {
+    // The normal landing place for a downloaded drafter is beside its target.
+    // Importing the TARGET used to leave Auto with nothing to pair, because the
+    // scan saw only the installation registry — the drafter was invisible until
+    // imported by hand. A directory read (never a download) now supplies the
+    // candidate, and the same token/size match still decides.
+    const dir = makeScratch();
+    const target = path.join(dir, 'Qwen3-8B-Q4_K_M.gguf');
+    fs.writeFileSync(target, buildGguf([
+      { key: 'general.architecture', type: 'string', value: 'qwen3' },
+      { key: 'general.name', type: 'string', value: 'Qwen3-8B' },
+    ]));
+    const draft = path.join(dir, 'Qwen3-8B-eagle3-Q8_0.gguf');
+    fs.writeFileSync(draft, buildGguf([{ key: 'general.architecture', type: 'string', value: 'qwen3' }]));
+
+    const result = importLocalModels(target);
+    expect(result.errors).toEqual([]);
+    expect(result.imported).toHaveLength(1);
+    expect(result.imported[0].draftMatch?.files['draft-eagle3']).toBe(path.resolve(draft));
+    // Only the target became a library row: a sibling is a candidate, not an install.
+    const paths = Object.values(readInstalledModels()).map((row) => row.filePath);
+    expect(paths).toContain(path.resolve(target));
+    expect(paths).not.toContain(path.resolve(draft));
+  });
+});
+

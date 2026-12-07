@@ -22,8 +22,14 @@ import {
 import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from './hf.js';
 import { engineById, engineSupportFor } from './engines.js';
 import type { EngineServeVerdict } from './engine-runtime.js';
-import { readGgufMeta } from './gguf.js';
-import { llamaDraftChoiceUsable, matchDraftsOnDisk, strataDraftingUsable, type DraftMatch } from './draft-match.js';
+import { readGgufMeta, readGgufMetaCached, type GgufMeta } from './gguf.js';
+import {
+  draftCandidateFiles,
+  llamaDraftChoiceUsable,
+  matchDraftsOnDisk,
+  strataDraftingUsable,
+  type DraftMatch,
+} from './draft-match.js';
 import { catalogFamilyFor, resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
@@ -223,6 +229,11 @@ export interface ModelBenchmark {
   ctx: number;
   /** The resource mode it was taken in. */
   headroom: boolean;
+  /** Sample spread of the timed runs, when the reading was repeated. A mean
+   *  without this is a single sample presented as a fact; the console renders
+   *  it beside the number so the reading keeps its honesty after the job that
+   *  took it is gone. Absent = one request. */
+  stddev?: number;
   at: number;
 }
 
@@ -241,7 +252,7 @@ export function benchmarkFor(row: InstalledModel, engineId: string): ModelBenchm
 export function recordModelBenchmark(
   modelId: string,
   engineId: string,
-  value: { tokPerSec: number; tokens: number; ms: number; ctx: number; headroom: boolean; at?: number },
+  value: { tokPerSec: number; tokens: number; ms: number; ctx: number; headroom: boolean; stddev?: number; at?: number },
 ): { ok: true } | { ok: false; error: string } {
   if (!Number.isFinite(value.tokPerSec) || value.tokPerSec <= 0) {
     return { ok: false, error: 'the reading has no valid tok/s value' };
@@ -257,6 +268,7 @@ export function recordModelBenchmark(
       ms: value.ms,
       ctx: value.ctx,
       headroom: value.headroom,
+      ...(Number.isFinite(value.stddev) && (value.stddev as number) >= 0 ? { stddev: value.stddev } : {}),
       at: value.at ?? Date.now(),
     },
   };
@@ -802,18 +814,84 @@ async function downloadRepoFile(
  * a drafting mode whose layer has not been fetched yet are both legitimate, and
  * a re-scan must not erase either (ADR-0045: Detect "does not remove a choice").
  */
-function pruneDraftChoice(row: InstalledModel): void {
+function pruneDraftChoice(row: InstalledModel): boolean {
+  let pruned = false;
   const llama = row.profiles?.llamacpp;
   if (llama && typeof llama === 'object' && !Array.isArray(llama)) {
     const profile = llama as Record<string, unknown>;
     if (!llamaDraftChoiceUsable(profile.specType, profile.draftModel)) {
       delete profile.specType;
+      pruned = true;
     }
   }
   const strataProfile = (row.profiles?.strata ?? row.strata) as { drafting?: string } | undefined;
   if (strataProfile && !strataDraftingUsable(strataProfile.drafting)) {
     delete strataProfile.drafting;
+    pruned = true;
   }
+  return pruned;
+}
+
+/** Where drafters that belong to no single model are kept (ADR-0045): a
+ *  `drafts/` folder beside the models root, read ONE level deep on every
+ *  pairing pass. A recursive walk of the models tree would stat every shard of
+ *  every install to find one head file. */
+export function draftsDir(): string {
+  return path.join(resolveModelsDir().dir, 'drafts');
+}
+
+/** Header facts for one candidate file. A registered file answers from the
+ *  registry's cached meta (no disk read); anything else goes through the
+ *  bounded header memo, so the console's plan refresh never re-parses a
+ *  multi-megabyte tokenizer section. */
+function draftMetaOf(filePath: string, byPath: Map<string, GgufMeta>, registryName?: string): GgufMeta {
+  const key = path.resolve(filePath);
+  const cached = byPath.get(key);
+  if (cached) return cached;
+  const meta = registryName ? { ok: true, name: registryName } : readGgufMetaCached(filePath);
+  byPath.set(key, meta);
+  return meta;
+}
+
+/** The pairing for ONE row: the registry, the drafter-looking files beside it,
+ *  and the shared `drafts/` folder. */
+function pairDraftMatch(
+  row: InstalledModel,
+  rows: InstalledModel[],
+  byPath: Map<string, GgufMeta>,
+  registered: ReadonlySet<string>,
+): DraftMatch {
+  const others = [
+    ...rows.filter((other) => other.id !== row.id).map((other) => ({
+      filePath: other.filePath,
+      filename: other.filename,
+      meta: draftMetaOf(other.filePath, byPath, other.meta?.name),
+    })),
+    ...draftCandidateFiles(row.filePath, registered, { extraDirs: [draftsDir()] }).map((file) => ({
+      filePath: file.filePath,
+      filename: file.filename,
+      meta: draftMetaOf(file.filePath, byPath),
+    })),
+  ];
+  return matchDraftsOnDisk({
+    filename: row.filename,
+    meta: draftMetaOf(row.filePath, byPath),
+    others,
+  });
+}
+
+function sameDraftMatch(a: DraftMatch, b: DraftMatch): boolean {
+  const sameList = (x: string[] = [], y: string[] = []): boolean =>
+    x.length === y.length && x.every((value, index) => value === y[index]);
+  const engines = new Set([...Object.keys(a.choices), ...Object.keys(b.choices)]);
+  for (const engine of engines) {
+    if (!sameList(a.choices[engine], b.choices[engine])) return false;
+  }
+  const kinds = new Set([...Object.keys(a.files), ...Object.keys(b.files)]);
+  for (const kind of kinds) {
+    if (a.files[kind] !== b.files[kind]) return false;
+  }
+  return true;
 }
 
 /** Re-pair every installed model with the drafters currently on disk.
@@ -822,22 +900,41 @@ function pruneDraftChoice(row: InstalledModel): void {
 export function refreshDraftMatches(): InstalledModel[] {
   const state = readInstalledModels();
   const rows = Object.values(state);
-  const metas = new Map(rows.map((row) => [row.filePath, readGgufMeta(row.filePath)]));
+  // One header read per FILE, shared by every pairing pass: the same draft next
+  // to two models (or the same file listed twice) is parsed once.
+  const byPath = new Map<string, GgufMeta>();
+  const registered = new Set(rows.map((row) => path.resolve(row.filePath)));
   for (const row of rows) {
-    const match = matchDraftsOnDisk({
-      filename: row.filename,
-      meta: metas.get(row.filePath) ?? { ok: false },
-      others: rows.filter((other) => other.id !== row.id).map((other) => ({
-        filePath: other.filePath,
-        filename: other.filename,
-        meta: metas.get(other.filePath) ?? { ok: false },
-      })),
-    });
+    const match = pairDraftMatch(row, rows, byPath, registered);
     pruneDraftChoice(row);
     row.draftMatch = match;
   }
   writeInstalledModels(state);
   return Object.values(state);
+}
+
+/**
+ * Re-pair ONE row — the cheap scan the console's plan and a launch ask for.
+ *
+ * A drafter is normally downloaded AFTER its target, and the pairing used to
+ * refresh only on import/download/Detect: until the operator pressed Rescan, a
+ * launch in Auto mode silently drafted nothing. This repeats the same scan for
+ * one model on the request path (registry meta is cached, unregistered
+ * candidates go through the header memo), and writes the registry ONLY when the
+ * pairing actually changed — so a plan refresh does not rewrite the file.
+ */
+export function refreshDraftMatchFor(modelId: string): InstalledModel | null {
+  const state = readInstalledModels();
+  const row = state[modelId];
+  if (!row) return null;
+  const rows = Object.values(state);
+  const registered = new Set(rows.map((other) => path.resolve(other.filePath)));
+  const match = pairDraftMatch(row, rows, new Map<string, GgufMeta>(), registered);
+  const pruned = pruneDraftChoice(row);
+  if (!pruned && row.draftMatch && sameDraftMatch(row.draftMatch, match)) return row;
+  row.draftMatch = match;
+  writeInstalledModels(state);
+  return row;
 }
 
 /** Write one registry row; the files on disk are the caller's responsibility. */

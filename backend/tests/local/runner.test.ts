@@ -17,6 +17,7 @@ import {
   deleteLocalRun,
   listLocalRuns,
   llamaServerArgs,
+  previewLocalLaunch,
   restoreLocalRuns,
   runLogs,
   setLocalRunnerDepsForTests,
@@ -135,6 +136,48 @@ function seedStrataModel(): { id: string; ws: StrataFixture } {
   return { id, ws };
 }
 
+function seedDraftPair(opts: { targetVocab?: number; draftVocab?: number; missingDraft?: boolean; profile?: Record<string, unknown> }): string {
+  // A model lives in its own folder under the models root, so a folder per
+  // fixture is also what makes the sibling-drafter scan hermetic: another
+  // test's eagle3 must never be a candidate for this target.
+  const slug = `tiny-draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const dir = path.join(modelsRoot(), 'local-import', slug);
+  fs.mkdirSync(dir, { recursive: true });
+  const targetPath = path.join(dir, `${slug}.gguf`);
+  const kvs = (vocab?: number) => [
+    { key: 'general.architecture', type: 'string' as const, value: 'llama' },
+    { key: 'llama.block_count', type: 'uint32' as const, value: 32 },
+    ...(vocab != null
+      ? [
+          { key: 'tokenizer.ggml.model', type: 'string' as const, value: 'gpt2' },
+          { key: 'tokenizer.ggml.tokens', type: 'array-string' as const, value: Array.from({ length: vocab }, (_, i) => `t${i}`) },
+        ]
+      : []),
+  ];
+  fs.writeFileSync(targetPath, buildGguf(kvs(opts.targetVocab)));
+  const draftPath = path.join(dir, `${slug}-eagle3.gguf`);
+  if (!opts.missingDraft) fs.writeFileSync(draftPath, buildGguf(kvs(opts.draftVocab)));
+  const id = `local-import/${path.basename(targetPath)}`;
+  const stateFile = path.join(modelsRoot(), 'installed.json');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
+  state[id] = {
+    id,
+    repo: 'local-import',
+    filename: path.basename(targetPath),
+    filePath: targetPath,
+    size: fs.statSync(targetPath).size,
+    downloadedAt: Date.now(),
+    ...(opts.profile ? { profiles: { llamacpp: opts.profile } } : {}),
+    draftMatch: {
+      at: Date.now(),
+      choices: { llamacpp: ['draft-eagle3'], strata: [] },
+      files: { 'draft-eagle3': draftPath },
+    },
+  };
+  fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  return id;
+}
+
 function runsStateFile(): string {
   return path.join(getOcrHomeDir(), 'engines', 'runs.json');
 }
@@ -228,6 +271,65 @@ describe('llamaServerArgs', () => {
     const named = llamaDraftArgs({ specType: 'draft-simple', draftModel: '/drafts/small.gguf' });
     expect(named.ok).toBe(true);
     if (named.ok) expect(named.args).toEqual(['--spec-type', 'draft-simple', '-md', '/drafts/small.gguf']);
+    // A comma-separated selection is one `--spec-type`, and the draft model's
+    // knobs ride beside the file the needsModel type reads.
+    const tuned = llamaDraftArgs({
+      specType: 'draft-eagle3',
+      extraSpecTypes: ['ngram-simple'],
+      draftModel: '/drafts/eagle.gguf',
+      draftNgl: 99,
+      draftThreads: 6,
+      draftNMax: 4,
+      draftNMin: 1,
+      draftPMin: 0.5,
+    });
+    expect(tuned.ok).toBe(true);
+    if (tuned.ok) {
+      expect(tuned.args).toEqual([
+        '--spec-type', 'draft-eagle3,ngram-simple',
+        '-md', '/drafts/eagle.gguf',
+        '--spec-draft-ngl', '99',
+        '--spec-draft-threads', '6',
+        '--spec-draft-n-max', '4',
+        '--spec-draft-n-min', '1',
+        '--spec-draft-p-min', '0.5',
+      ]);
+    }
+    // n-gram reads its own knobs; draft-model tuning must not leak onto it.
+    const ngramTuned = llamaDraftArgs({ specType: 'ngram-simple', draftNMax: 4, draftPMin: 0.2 });
+    expect(ngramTuned.ok).toBe(true);
+    if (ngramTuned.ok) expect(ngramTuned.args).toEqual(['--spec-type', 'ngram-simple']);
+    // MTP needs no file when the heads live in the target, and rides a
+    // separately exported head GGUF when one is given.
+    const mtpHead = llamaDraftArgs({ specType: 'draft-mtp', draftModel: '/drafts/head.gguf' });
+    expect(mtpHead.ok).toBe(true);
+    if (mtpHead.ok) expect(mtpHead.args).toEqual(['--spec-type', 'draft-mtp', '-md', '/drafts/head.gguf']);
+    // One draft context per launch: llama.cpp cannot run two draft-model types,
+    // so the argv builder refuses the pair instead of failing at init.
+    const twoDrafts = llamaDraftArgs({ specType: 'draft-eagle3', extraSpecTypes: ['draft-dflash'], draftModel: '/drafts/x.gguf' });
+    expect(twoDrafts.ok).toBe(false);
+    if (!twoDrafts.ok) expect(twoDrafts.error).toContain('cannot be combined');
+    // Comma input and the extra list normalise to one primary + extras.
+    const multi = normalizeLlamaProfile({
+      specType: 'draft-eagle3,ngram-simple',
+      extraSpecTypes: ['ngram-map-k'],
+      draftNgl: '12',
+      draftPMin: '0.4',
+    });
+    expect(multi.ok).toBe(true);
+    if (multi.ok) {
+      expect(multi.profile).toEqual({
+        specType: 'draft-eagle3',
+        extraSpecTypes: ['ngram-simple', 'ngram-map-k'],
+        draftNgl: 12,
+        draftPMin: 0.4,
+      });
+    }
+    // `off` wins over every type; tuning alone never turns drafting on.
+    const offWithExtra = normalizeLlamaProfile({ specType: 'off', extraSpecTypes: ['ngram-simple'] });
+    expect(offWithExtra.ok).toBe(true);
+    if (offWithExtra.ok) expect(offWithExtra.profile).toEqual({ specType: 'off' });
+    expect(normalizeLlamaProfile({ draftNMax: 8 })).toEqual({ ok: true, profile: { draftNMax: 8 } });
     const dropped = normalizeLlamaProfile({ specType: 'draft-dspine', draftModel: '/x.gguf' });
     expect(dropped.ok).toBe(true);
     if (dropped.ok) expect(dropped.profile.specType).toBeUndefined();
@@ -245,6 +347,58 @@ describe('llamaServerArgs', () => {
     if (tune.ok) {
       expect(tune.profile).toEqual({ specType: 'draft-mtp' });
     }
+  });
+
+  test('n-gram geometry is written per selected family, in llama.cpp spellings', () => {
+    // Simple / map-k / map-k4v share one shape (`-size-n`, `-size-m`,
+    // `-min-hits`); `ngram-mod` names the same two lengths `n-match` / `n-max`
+    // and has no hit counter. A family this build does not know reads nothing.
+    const simple = llamaDraftArgs({ specType: 'ngram-simple', ngramSizeN: 4, ngramSizeM: 16, ngramMinHits: 2 });
+    expect(simple).toEqual({
+      ok: true,
+      args: [
+        '--spec-type', 'ngram-simple',
+        '--spec-ngram-simple-size-n', '4',
+        '--spec-ngram-simple-size-m', '16',
+        '--spec-ngram-simple-min-hits', '2',
+      ],
+    });
+    const mod = llamaDraftArgs({ specType: 'ngram-mod', ngramSizeN: 24, ngramSizeM: 64, ngramMinHits: 3 });
+    expect(mod).toEqual({
+      ok: true,
+      args: ['--spec-type', 'ngram-mod', '--spec-ngram-mod-n-match', '24', '--spec-ngram-mod-n-max', '64'],
+    });
+    // ngram-cache declares no geometry at all: the knobs stay inert.
+    const cache = llamaDraftArgs({ specType: 'ngram-cache', ngramSizeN: 4 });
+    expect(cache).toEqual({ ok: true, args: ['--spec-type', 'ngram-cache'] });
+    // Two families selected → each gets its own flags; a trained drafter
+    // alongside them keeps ITS knobs separate.
+    const both = llamaDraftArgs({
+      specType: 'draft-eagle3',
+      extraSpecTypes: ['ngram-simple'],
+      draftModel: '/drafts/eagle.gguf',
+      draftNubatch: 128,
+      draftCacheQ8: true,
+      ngramSizeN: 4,
+    });
+    expect(both).toEqual({
+      ok: true,
+      args: [
+        '--spec-type', 'draft-eagle3,ngram-simple',
+        '-md', '/drafts/eagle.gguf',
+        '--spec-draft-n-ubatch', '128',
+        '--spec-draft-type-k', 'q8_0',
+        '--spec-draft-type-v', 'q8_0',
+        '--spec-ngram-simple-size-n', '4',
+      ],
+    });
+    // The draft-context flags are meaningful only with a draft-model type: an
+    // n-gram-only launch must not ship a `--spec-draft-*` flag it ignores.
+    const ngramOnly = llamaDraftArgs({ specType: 'ngram-simple', draftNubatch: 128, draftCacheQ8: true });
+    expect(ngramOnly).toEqual({ ok: true, args: ['--spec-type', 'ngram-simple'] });
+    // Out-of-range geometry is dropped, not clamped into a value nobody typed.
+    const outOfRange = normalizeLlamaProfile({ ngramSizeN: 0, ngramSizeM: 4096, ngramMinHits: 1, draftNubatch: 0 });
+    expect(outOfRange).toEqual({ ok: true, profile: { ngramMinHits: 1 } });
   });
 });
 
@@ -380,6 +534,109 @@ describe('startLocalRun', () => {
     if (!res.ok) return;
     expect(res.run.target).toBe('vulkan');
     stopLocalRun(res.run.id);
+  });
+});
+
+describe('previewLocalLaunch', () => {
+  test('llama.cpp: the full argv the launch would spawn, and nothing spawned', async () => {
+    const before = spawnCalls.length;
+    const res = await previewLocalLaunch({ modelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 4096, ngl: 7 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.command.processes).toHaveLength(1);
+    const proc = res.command.processes[0];
+    expect(proc.cmd).toContain('llama-server');
+    expect(proc.args[proc.args.indexOf('-m') + 1]).toBe(path.join(modelsRoot(), 'tiny-llama.gguf'));
+    expect(proc.args[proc.args.indexOf('-c') + 1]).toBe('4096');
+    expect(proc.args[proc.args.indexOf('-ngl') + 1]).toBe('7');
+    expect(proc.args[proc.args.indexOf('--port') + 1]).toBe(String(res.command.port));
+    expect(spawnCalls.length).toBe(before);
+  });
+
+  test('strata: names the generated config without writing it', async () => {
+    const moe = seedStrataModel();
+    const before = spawnCalls.length;
+    const res = await previewLocalLaunch({ modelId: moe.id, engine: 'strata', options: { ctx: 4096 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const proc = res.command.processes[0];
+    expect(proc.cmd).toBe(moe.ws.python);
+    expect(proc.args[0]).toBe(moe.ws.entry);
+    expect(proc.args.slice(1, 4)).toEqual(['--engine', 'strata', '--config']);
+    const configPath = proc.args[4];
+    expect(configPath).toContain(path.join('strata', 'configs'));
+    expect(path.basename(configPath)).toBe('qwen3next-ctx4096.json');
+    // A preview must not leave a config the operator never launched.
+    expect(fs.existsSync(configPath)).toBe(false);
+    // ...but the argv is only `--config <file>`, so the preview carries the
+    // bytes the launch would write — that is the engine command line itself.
+    expect(proc.derived).toHaveLength(1);
+    expect(proc.derived?.[0]?.path).toBe(configPath);
+    const written = JSON.parse(proc.derived?.[0]?.content ?? '{}') as { exe?: string; args?: string[]; cwd?: string };
+    expect(typeof written.exe).toBe('string');
+    expect(written.cwd).toBe(moe.ws.workspace);
+    expect(written.args).toContain('--max-context');
+    expect(written.args?.[(written.args?.indexOf('--max-context') ?? -1) + 1]).toBe('4096');
+    expect(spawnCalls.length).toBe(before);
+  });
+
+  test('a model the engine cannot serve returns the launch refusal', async () => {
+    const res = await previewLocalLaunch({ modelId, engine: 'strata' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('engine-cannot-serve');
+      expect(res.error).toContain('dense');
+    }
+  });
+
+  test('llama.cpp: a paired drafter rides the argv when it matches', async () => {
+    const draftModelId = seedDraftPair({ targetVocab: 32, draftVocab: 32 });
+    const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const args = res.command.processes[0].args;
+    expect(args[args.indexOf('--spec-type') + 1]).toBe('draft-eagle3');
+    expect(args).toContain('-md');
+    expect(args[args.indexOf('-md') + 1]).toContain('eagle3');
+  });
+
+  test('llama.cpp: a drafter for another tokenizer is refused before spawn', async () => {
+    const draftModelId = seedDraftPair({ targetVocab: 32, draftVocab: 24 });
+    const before = spawnCalls.length;
+    const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain('vocabulary does not match');
+    expect(spawnCalls.length).toBe(before);
+  });
+
+  test('llama.cpp: a vanished AUTO-paired drafter drops out instead of blocking the launch', async () => {
+    // Auto means "use what is there". The pairing is re-read on the request
+    // path, so a deleted head simply stops being a candidate — an optional
+    // bonus must not turn a launch into a failure.
+    const draftModelId = seedDraftPair({ targetVocab: 32, missingDraft: true });
+    const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const args = res.command.processes[0].args;
+    expect(args).not.toContain('--spec-type');
+    expect(args).not.toContain('-md');
+  });
+
+  test('llama.cpp: a STORED draft path that vanished still fails the preflight', async () => {
+    // The operator typed this path. Reporting the missing file beats silently
+    // launching without the drafter they asked for.
+    const gone = path.join(modelsRoot(), 'gone', 'eagle3.gguf');
+    const draftModelId = seedDraftPair({
+      targetVocab: 32,
+      missingDraft: true,
+      profile: { specType: 'draft-eagle3', draftModel: gone },
+    });
+    const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('profile-path-missing');
+      expect(res.error).toContain('eagle3');
+    }
   });
 });
 

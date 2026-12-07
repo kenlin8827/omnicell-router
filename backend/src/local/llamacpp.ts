@@ -4,12 +4,20 @@
  * llama-server is the permissive engine: any GGUF, gateway-owned placement
  * (`-ngl N` is literally the plan made literal), and every shared run control
  * maps onto a flag. It therefore declares `placement: 'gateway'` and one spawn spec.
- * The only profile it keeps is the draft choice: `--spec-type` plus, for a
- * `draft-*` type, `--spec-draft-model`. The list is what build b12728's
- * `--help` prints. `draft-dspine` is not in that list.
+ * The only profile it keeps is the draft choice: `--spec-type` plus the draft
+ * GGUF (`-md`) and the draft model's tuning flags.
+ *
+ * The spec types are llama.cpp's own token map (`common/speculative.cpp`,
+ * `common_speculative_type_from_name_map`). EAGLE-2, Medusa and `draft-dspine`
+ * have no token in this build, so the console cannot offer them: a Medusa head
+ * is not a GGUF this engine can load, and EAGLE-2 checkpoints are not the
+ * `LlamaForCausalLMEagle3` shape the converter writes.
  */
+import fs from 'node:fs';
 import path from 'node:path';
-import type { EngineFieldOption, EngineSpawnSpec, EngineProfileSpec, EngineRuntime } from './engine-runtime.js';
+import type { EngineAttachment, EngineFieldOption, EngineFieldSpec, EngineSpawnSpec, EngineProfileGroup, EngineProfileSpec, EngineRuntime } from './engine-runtime.js';
+import { readGgufMetaCached, type GgufMeta } from './gguf.js';
+import { KV_ELEM_Q8_0 } from './plan.js';
 
 /** The run-option slice llama.cpp's argv reads. */
 export interface LlamaRunOptionsLike {
@@ -58,20 +66,24 @@ export function llamaServerArgs(run: LlamaLaunchFacts, modelPath: string): strin
 }
 
 /** `--spec-type` values this build accepts, minus `none`.
- *  Names match llama.cpp's speculative doc. A separate GGUF is required for
- *  every drafter except MTP (heads inside the main file) and n-gram.
- *  `draft-dspine` is not in this build.
- *  The empty profile choice is AUTO (resolved at launch from `draftMatch`);
- *  explicit `off` disables drafting — same shape as Strata's `drafting`. */
+ *
+ *  Ordered by what operators actually run — MTP first (the head ships inside
+ *  the model, so a DeepSeek / Qwen3-Next user turns it on and nothing else),
+ *  then EAGLE-3 (the best general-purpose acceptance), then prompt lookup
+ *  (`ngram-simple`), then a plain small draft model, then the DFlash family,
+ *  then the exotic n-gram variants. The first rows are the ones a reader sees.
+ *
+ *  A separate GGUF is required for every drafter except MTP (heads inside the
+ *  main file, or a separately exported head file) and n-gram. */
 export const LLAMA_SPEC_TYPES: ReadonlyArray<{ value: string; label: string; labelKey?: string; needsModel: boolean }> = [
-  { value: 'draft-simple', label: 'draft-simple', labelKey: 'localModels.runSpecDraftSimple', needsModel: true },
-  { value: 'draft-eagle3', label: 'EAGLE-3', needsModel: true },
   { value: 'draft-mtp', label: 'MTP', needsModel: false },
+  { value: 'draft-eagle3', label: 'EAGLE-3', needsModel: true },
+  { value: 'ngram-simple', label: 'ngram-simple', labelKey: 'localModels.runSpecNgramSimple', needsModel: false },
+  { value: 'draft-simple', label: 'draft-simple', labelKey: 'localModels.runSpecDraftSimple', needsModel: true },
   { value: 'draft-dflash', label: 'DFlash', needsModel: true },
   { value: 'draft-dflash2', label: 'DFlash2', needsModel: true },
   { value: 'draft-dspark', label: 'DSpark', needsModel: true },
   { value: 'draft-lilicorr', label: 'LiliCorr', needsModel: true },
-  { value: 'ngram-simple', label: 'ngram-simple', labelKey: 'localModels.runSpecNgramSimple', needsModel: false },
   { value: 'ngram-cache', label: 'ngram-cache', labelKey: 'localModels.runSpecNgramCache', needsModel: false },
   { value: 'ngram-map-k', label: 'ngram-map-k', labelKey: 'localModels.runSpecNgramMapK', needsModel: false },
   { value: 'ngram-map-k4v', label: 'ngram-map-k4v', labelKey: 'localModels.runSpecNgramMapK4v', needsModel: false },
@@ -80,21 +92,49 @@ export const LLAMA_SPEC_TYPES: ReadonlyArray<{ value: string; label: string; lab
 
 const LLAMA_SPEC_VALUES: ReadonlySet<string> = new Set(LLAMA_SPEC_TYPES.map((row) => row.value));
 
-/** Trained drafters first, then MTP. Never n-gram (small gain, not a default). */
+/** Trained drafters first, then MTP heads that ship inside the model. Never
+ *  n-gram: llama.cpp gives n-gram the highest precedence when it rides beside
+ *  a draft, but Auto does not attach a drafter that needs no file. Never
+ *  `draft-simple` either: a filename scan cannot tell a plain draft GGUF from
+ *  another quant of the target (`Qwen3-8B-Q8_0` beside `Qwen3-8B-Q4_K_M`), so
+ *  auto-pairing one would as often pair the wrong file — the operator picks a
+ *  plain draft model by hand. Selecting it explicitly is still supported. */
 export const LLAMA_AUTO_PRIORITY: readonly string[] = [
   'draft-dflash2',
   'draft-eagle3',
   'draft-dflash',
   'draft-dspark',
   'draft-lilicorr',
-  'draft-simple',
   'draft-mtp',
 ];
 
 export interface LlamaProfile {
-  /** Absent = auto. `off` = none. Otherwise a `--spec-type` value. */
+  /** Absent = auto. `off` = none. Otherwise the primary `--spec-type` value. */
   specType?: string;
+  /** Additional `--spec-type` values. llama.cpp takes a comma-separated list,
+   *  so an n-gram variant can ride beside a trained drafter (ADR-0045). Only
+   *  ONE draft-model type may be selected — `llamaDraftArgs` refuses two. */
+  extraSpecTypes?: string[];
   draftModel?: string;
+  /** Draft model tuning; absent = llama.cpp's own default. */
+  draftNgl?: number;
+  draftThreads?: number;
+  draftNMax?: number;
+  draftNMin?: number;
+  draftPMin?: number;
+  /** Physical batch ceiling of the draft context (`--spec-draft-n-ubatch`):
+   *  the lever that trades draft speed for VRAM. */
+  draftNubatch?: number;
+  /** Keep the draft model's KV cache in q8_0 — the same trade the run option
+   *  `kvCacheQ8` makes for the target, applied to the drafter's own context. */
+  draftCacheQ8?: boolean;
+  /** n-gram lookup geometry, in the vocabulary llama.cpp itself uses: the
+   *  lookup n-gram length (N), the drafted m-gram length (M) and how many hits
+   *  a candidate needs. Written for whichever n-gram family the profile
+   *  selects; `ngram-cache` reads none of them. */
+  ngramSizeN?: number;
+  ngramSizeM?: number;
+  ngramMinHits?: number;
 }
 
 /** The draftMatch slice auto reads — kept local so this file does not import
@@ -110,6 +150,34 @@ function llamaStr(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** Raw spec-type tokens from a stored value. Comma and whitespace both
+ *  separate: the profile drawer's `list` field types whitespace, while a
+ *  hand-edited JSON profile may use the flag's own comma syntax. */
+function llamaSpecTokens(value: unknown): string[] {
+  const raw = typeof value === 'string'
+    ? [value]
+    : Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+  return raw.flatMap((item) => item.split(/[,\s]+/)).map((item) => item.trim()).filter(Boolean);
+}
+
+function knownSpecTypes(tokens: string[]): string[] {
+  return [...new Set(tokens.filter((token) => LLAMA_SPEC_VALUES.has(token)))];
+}
+
+function llamaInt(value: unknown, min: number, max: number): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return undefined;
+  const rounded = Math.round(n);
+  return rounded >= min && rounded <= max ? rounded : undefined;
+}
+
+function llamaFloat(value: unknown, min: number, max: number): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+}
+
 export function normalizeLlamaProfile(raw: unknown): { ok: true; profile: LlamaProfile } | { ok: false; code: string; error: string } {
   if (raw === undefined || raw === null) return { ok: true, profile: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -117,11 +185,92 @@ export function normalizeLlamaProfile(raw: unknown): { ok: true; profile: LlamaP
   }
   const src = raw as Record<string, unknown>;
   const profile: LlamaProfile = {};
-  const specType = llamaStr(src.specType);
-  if (specType === 'off' || (specType && LLAMA_SPEC_VALUES.has(specType))) profile.specType = specType;
+  const primaryTokens = llamaSpecTokens(src.specType);
+  const extraTokens = llamaSpecTokens(src.extraSpecTypes);
+  // `off` disables drafting outright and cannot sit beside a type.
+  if (primaryTokens.includes('off') || extraTokens.includes('off')) {
+    profile.specType = 'off';
+  } else {
+    const [first, ...rest] = knownSpecTypes(primaryTokens);
+    if (first) profile.specType = first;
+    const more = [...new Set([...rest, ...knownSpecTypes(extraTokens)])].filter((value) => value !== first);
+    if (more.length > 0) profile.extraSpecTypes = more;
+  }
   const draftModel = llamaStr(src.draftModel);
   if (draftModel) profile.draftModel = draftModel;
+  const draftNgl = llamaInt(src.draftNgl, 0, 999);
+  if (draftNgl !== undefined) profile.draftNgl = draftNgl;
+  const draftThreads = llamaInt(src.draftThreads, 1, 512);
+  if (draftThreads !== undefined) profile.draftThreads = draftThreads;
+  const draftNMax = llamaInt(src.draftNMax, 1, 256);
+  if (draftNMax !== undefined) profile.draftNMax = draftNMax;
+  const draftNMin = llamaInt(src.draftNMin, 0, 256);
+  if (draftNMin !== undefined) profile.draftNMin = draftNMin;
+  const draftPMin = llamaFloat(src.draftPMin, 0, 1);
+  if (draftPMin !== undefined) profile.draftPMin = draftPMin;
+  const draftNubatch = llamaInt(src.draftNubatch, 1, 16384);
+  if (draftNubatch !== undefined) profile.draftNubatch = draftNubatch;
+  if (src.draftCacheQ8 === true || src.draftCacheQ8 === 'true') profile.draftCacheQ8 = true;
+  const ngramSizeN = llamaInt(src.ngramSizeN, 1, 1024);
+  if (ngramSizeN !== undefined) profile.ngramSizeN = ngramSizeN;
+  const ngramSizeM = llamaInt(src.ngramSizeM, 1, 1024);
+  if (ngramSizeM !== undefined) profile.ngramSizeM = ngramSizeM;
+  const ngramMinHits = llamaInt(src.ngramMinHits, 1, 1024);
+  if (ngramMinHits !== undefined) profile.ngramMinHits = ngramMinHits;
   return { ok: true, profile };
+}
+
+/** Every `--spec-type` the profile selects, primary first. */
+export function llamaSpecTypes(profile: LlamaProfile): string[] {
+  const out: string[] = [];
+  if (profile.specType && profile.specType !== 'off' && LLAMA_SPEC_VALUES.has(profile.specType)) {
+    out.push(profile.specType);
+  }
+  for (const type of profile.extraSpecTypes ?? []) {
+    if (type !== 'off' && LLAMA_SPEC_VALUES.has(type) && !out.includes(type)) out.push(type);
+  }
+  return out;
+}
+
+function llamaTuning(profile: LlamaProfile): Partial<LlamaProfile> {
+  return {
+    ...(profile.draftNgl !== undefined ? { draftNgl: profile.draftNgl } : {}),
+    ...(profile.draftThreads !== undefined ? { draftThreads: profile.draftThreads } : {}),
+    ...(profile.draftNMax !== undefined ? { draftNMax: profile.draftNMax } : {}),
+    ...(profile.draftNMin !== undefined ? { draftNMin: profile.draftNMin } : {}),
+    ...(profile.draftPMin !== undefined ? { draftPMin: profile.draftPMin } : {}),
+    ...(profile.draftNubatch !== undefined ? { draftNubatch: profile.draftNubatch } : {}),
+    ...(profile.draftCacheQ8 ? { draftCacheQ8: true } : {}),
+    ...(profile.ngramSizeN !== undefined ? { ngramSizeN: profile.ngramSizeN } : {}),
+    ...(profile.ngramSizeM !== undefined ? { ngramSizeM: profile.ngramSizeM } : {}),
+    ...(profile.ngramMinHits !== undefined ? { ngramMinHits: profile.ngramMinHits } : {}),
+  };
+}
+
+/**
+ * The knobs each n-gram family reads, spelled as llama.cpp's own argv
+ * (`common/arg.cpp`). N is the lookup n-gram length and M the drafted m-gram
+ * length everywhere except `ngram-mod`, which calls them `n-match` and `n-max`
+ * and has no hit counter; `ngram-cache` reads none of them, so it is absent.
+ */
+const NGRAM_KNOBS: Record<string, { n?: string; m?: string; minHits?: string }> = {
+  'ngram-simple': { n: '--spec-ngram-simple-size-n', m: '--spec-ngram-simple-size-m', minHits: '--spec-ngram-simple-min-hits' },
+  'ngram-map-k': { n: '--spec-ngram-map-k-size-n', m: '--spec-ngram-map-k-size-m', minHits: '--spec-ngram-map-k-min-hits' },
+  'ngram-map-k4v': { n: '--spec-ngram-map-k4v-size-n', m: '--spec-ngram-map-k4v-size-m', minHits: '--spec-ngram-map-k4v-min-hits' },
+  'ngram-mod': { n: '--spec-ngram-mod-n-match', m: '--spec-ngram-mod-n-max' },
+};
+
+/** The `--spec-ngram-*` flags for the families this profile selects. */
+function llamaNgramArgs(profile: LlamaProfile, types: string[]): string[] {
+  const args: string[] = [];
+  for (const type of types) {
+    const knobs = NGRAM_KNOBS[type];
+    if (!knobs) continue;
+    if (profile.ngramSizeN !== undefined && knobs.n) args.push(knobs.n, String(profile.ngramSizeN));
+    if (profile.ngramSizeM !== undefined && knobs.m) args.push(knobs.m, String(profile.ngramSizeM));
+    if (profile.ngramMinHits !== undefined && knobs.minHits) args.push(knobs.minHits, String(profile.ngramMinHits));
+  }
+  return args;
 }
 
 /** What llama.cpp auto will launch, or null when drafting stays off. */
@@ -147,82 +296,346 @@ export function resolveLlamaDraft(
   match?: LlamaDraftMatchSlice | null,
 ): LlamaProfile {
   if (profile.specType === 'off') return {};
+  const extras = profile.extraSpecTypes ?? [];
+  const tuning = llamaTuning(profile);
   if (profile.specType) {
     return {
       specType: profile.specType,
+      ...(extras.length > 0 ? { extraSpecTypes: extras } : {}),
       ...(profile.draftModel ? { draftModel: profile.draftModel } : {}),
+      ...tuning,
     };
   }
-  if (!match) return {};
+  if (!match) {
+    // No primary and no pairing: an extra type on its own still drafts.
+    return extras.length > 0
+      ? { extraSpecTypes: extras, ...(profile.draftModel ? { draftModel: profile.draftModel } : {}), ...tuning }
+      : {};
+  }
   const picked = pickLlamaAutoDraft(match);
-  if (!picked) return {};
+  if (!picked) {
+    return extras.length > 0
+      ? { extraSpecTypes: extras, ...(profile.draftModel ? { draftModel: profile.draftModel } : {}), ...tuning }
+      : {};
+  }
+  const extraList = extras.filter((type) => type !== picked.specType);
   return {
     specType: picked.specType,
+    ...(extraList.length > 0 ? { extraSpecTypes: extraList } : {}),
     ...(picked.draftModel
       ? { draftModel: picked.draftModel }
       : profile.draftModel
         ? { draftModel: profile.draftModel }
         : {}),
+    ...tuning,
   };
 }
 
-/** Flags for one draft choice. A `draft-*` type with no file is a launch error.
- *  Call after `resolveLlamaDraft` so auto/`off` are already collapsed. */
+/** Flags for one draft selection. A `draft-*` type with no file is a launch
+ *  error. Call after `resolveLlamaDraft` so auto/`off` are already collapsed. */
 export function llamaDraftArgs(profile: LlamaProfile): { ok: true; args: string[] } | { ok: false; error: string } {
-  if (!profile.specType || profile.specType === 'off') return { ok: true, args: [] };
-  const row = LLAMA_SPEC_TYPES.find((item) => item.value === profile.specType);
-  if (!row) return { ok: true, args: [] };
-  if (row.needsModel && !profile.draftModel) {
-    return { ok: false, error: `spec-type ${row.value} needs a draft GGUF (the draft-model path)` };
+  const types = llamaSpecTypes(profile);
+  if (types.length === 0) return { ok: true, args: [] };
+  // One draft CONTEXT per launch: every type that reads a draft model (or the
+  // target's own MTP heads) shares it, so llama.cpp cannot run two. n-gram is
+  // draftless and may ride alongside. Refuse here instead of letting llama.cpp
+  // throw at init — the console shows this as the launch error.
+  const draftTypes = types.filter((type) => !type.startsWith('ngram-'));
+  if (draftTypes.length > 1) {
+    return {
+      ok: false,
+      error: `spec-type ${draftTypes.join(', ')} cannot be combined: llama.cpp runs one draft-model type per launch (n-gram types may ride alongside)`,
+    };
   }
-  const args = ['--spec-type', row.value];
-  if (row.needsModel && profile.draftModel) args.push('-md', profile.draftModel);
+  const needsModel = draftTypes.filter(
+    (type) => LLAMA_SPEC_TYPES.find((row) => row.value === type)?.needsModel,
+  );
+  if (needsModel.length > 0 && !profile.draftModel) {
+    return { ok: false, error: `spec-type ${needsModel.join(', ')} needs a draft GGUF (the draft-model path)` };
+  }
+  const args = ['--spec-type', types.join(',')];
+  // A supplied draft GGUF always rides: EAGLE-3 / DFlash / draft-simple require
+  // one, and MTP may read a separately exported head file instead of the heads
+  // inside the target model.
+  if (draftTypes.length > 0 && profile.draftModel) args.push('-md', profile.draftModel);
+  // n-gram variants read their own `--spec-ngram-*` knobs; the draft model's
+  // knobs are meaningful only when a trained / MTP type is selected.
+  if (draftTypes.length > 0) {
+    if (profile.draftNgl !== undefined) args.push('--spec-draft-ngl', String(profile.draftNgl));
+    if (profile.draftThreads !== undefined) args.push('--spec-draft-threads', String(profile.draftThreads));
+    if (profile.draftNMax !== undefined) args.push('--spec-draft-n-max', String(profile.draftNMax));
+    if (profile.draftNMin !== undefined) args.push('--spec-draft-n-min', String(profile.draftNMin));
+    if (profile.draftPMin !== undefined) args.push('--spec-draft-p-min', String(profile.draftPMin));
+    if (profile.draftNubatch !== undefined) args.push('--spec-draft-n-ubatch', String(profile.draftNubatch));
+    if (profile.draftCacheQ8) args.push('--spec-draft-type-k', 'q8_0', '--spec-draft-type-v', 'q8_0');
+  }
+  args.push(...llamaNgramArgs(profile, types));
   return { ok: true, args };
+}
+
+/** Why the RESOLVED draft would not load, in this engine's own words. Called
+ *  with the same resolution the spawn plan uses, so an auto pick is checked
+ *  too — not just a path a stored profile spells out. Empty = no known
+ *  problem; a header the gateway cannot read is unknown, never a mismatch. */
+export function llamaDraftProblems(
+  resolved: LlamaProfile,
+  targetPath: string,
+  targetMeta?: GgufMeta | null,
+): string[] {
+  const draftTypes = llamaSpecTypes(resolved).filter((type) => !type.startsWith('ngram-'));
+  if (draftTypes.length === 0 || !resolved.draftModel) return [];
+  const draftPath = resolved.draftModel;
+  let size: number;
+  try {
+    size = fs.statSync(draftPath).size;
+  } catch {
+    return [`the draft model is not on disk: ${draftPath} (${draftTypes.join(', ')} reads it)`];
+  }
+  if (size <= 0) return [`the draft model is empty: ${draftPath}`];
+  const draftMeta = readGgufMetaCached(draftPath, { vocab: true });
+  const target = targetMeta ?? readGgufMetaCached(targetPath, { vocab: true });
+  if (
+    draftMeta.ok
+    && target.ok
+    && draftMeta.vocab != null
+    && target.vocab != null
+    && draftMeta.vocab !== target.vocab
+  ) {
+    // llama.cpp would refuse this at load with an init error that names neither
+    // file. The number is the crispest test: same tokenizer or no draft.
+    return [
+      `the draft model's vocabulary does not match this model (${draftMeta.vocab} vs ${target.vocab} tokens): a drafter trained for a different tokenizer cannot draft it`,
+    ];
+  }
+  return [];
+}
+
+/** The draft this launch loads, resolved as the spawn plan resolves it. */
+function llamaResolvedDraft(
+  raw: unknown,
+  where?: { draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> } },
+): { resolved: LlamaProfile; readsFile: boolean } | null {
+  const normalized = normalizeLlamaProfile(raw);
+  if (!normalized.ok) return null;
+  const resolved = resolveLlamaDraft(normalized.profile, where?.draftMatch ?? null);
+  const readsFile = llamaSpecTypes(resolved).some((type) => !type.startsWith('ngram-'));
+  return { resolved, readsFile };
+}
+
+/** The draft select and the file it may read. The run page renders both
+ *  (`runPageOwned`), so the drawer filters them out; they live here because
+ *  the select's option list and the fallback form share one schema. */
+const SPEC_FIELDS: EngineFieldSpec[] = [
+  {
+    key: 'specType',
+    label: 'localModels.runSpec',
+    hint: 'localModels.runSpecLlamaHint',
+    kind: 'select',
+    // The run page owns the draft select (it is where the paired draft GGUF
+    // is picked alongside it); the drawer must not paint a second copy.
+    runPageOwned: true,
+    placeholderKey: 'localModels.runSpecAuto',
+    options: [
+      ...LLAMA_SPEC_TYPES.map((row): EngineFieldOption => ({
+        value: row.value,
+        label: row.label,
+        ...(row.labelKey ? { labelKey: row.labelKey } : {}),
+        ...(row.needsModel ? { needsModel: true } : {}),
+      })),
+      { value: 'off', label: 'off', labelKey: 'localModels.runSpecOff' },
+    ],
+  },
+  {
+    key: 'draftModel',
+    label: 'localModels.runDraftModel',
+    hint: 'localModels.runDraftModelHint',
+    kind: 'text',
+    runPageOwned: true,
+    mono: true,
+    picker: 'file',
+  },
+];
+
+/** Combining two families (`draft-eagle3` + `ngram-simple`) is the one control
+ *  that matters whenever drafting is on, so it is not grouped with either. */
+const EXTRA_SPEC_FIELD: EngineFieldSpec = {
+  key: 'extraSpecTypes',
+  label: 'localModels.runSpecExtra',
+  hint: 'localModels.runSpecExtraHint',
+  kind: 'list',
+};
+
+/** The knobs a `draft-*` type reads — its own context, not the target's. */
+const DRAFT_MODEL_FIELDS: EngineFieldSpec[] = [
+  {
+    key: 'draftNgl',
+    label: 'localModels.runDraftNgl',
+    hint: 'localModels.runDraftNglHint',
+    kind: 'number',
+    min: 0,
+    max: 999,
+    step: 1,
+  },
+  {
+    key: 'draftThreads',
+    label: 'localModels.runDraftThreads',
+    hint: 'localModels.runDraftThreadsHint',
+    kind: 'number',
+    min: 1,
+    max: 512,
+    step: 1,
+  },
+  {
+    key: 'draftNMax',
+    label: 'localModels.runDraftNMax',
+    hint: 'localModels.runDraftNMaxHint',
+    kind: 'number',
+    min: 1,
+    max: 256,
+    step: 1,
+  },
+  {
+    key: 'draftNMin',
+    label: 'localModels.runDraftNMin',
+    hint: 'localModels.runDraftNMinHint',
+    kind: 'number',
+    min: 0,
+    max: 256,
+    step: 1,
+  },
+  {
+    key: 'draftPMin',
+    label: 'localModels.runDraftPMin',
+    hint: 'localModels.runDraftPMinHint',
+    kind: 'number',
+    min: 0,
+    max: 1,
+    step: 0.05,
+  },
+  {
+    key: 'draftNubatch',
+    label: 'localModels.runDraftNubatch',
+    hint: 'localModels.runDraftNubatchHint',
+    kind: 'number',
+    min: 1,
+    max: 16384,
+    step: 64,
+  },
+  {
+    key: 'draftCacheQ8',
+    label: 'localModels.runDraftCacheQ8',
+    hint: 'localModels.runDraftCacheQ8Hint',
+    kind: 'boolean',
+  },
+];
+
+/** The geometry an n-gram family reads. `ngram-cache` reads none of it, so a
+ *  cache-only launch must not offer these rows. */
+const NGRAM_FIELDS: EngineFieldSpec[] = [
+  {
+    key: 'ngramSizeN',
+    label: 'localModels.runNgramSizeN',
+    hint: 'localModels.runNgramSizeNHint',
+    kind: 'number',
+    min: 1,
+    max: 1024,
+    step: 1,
+  },
+  {
+    key: 'ngramSizeM',
+    label: 'localModels.runNgramSizeM',
+    hint: 'localModels.runNgramSizeMHint',
+    kind: 'number',
+    min: 1,
+    max: 1024,
+    step: 1,
+  },
+  {
+    key: 'ngramMinHits',
+    label: 'localModels.runNgramMinHits',
+    hint: 'localModels.runNgramMinHitsHint',
+    kind: 'number',
+    min: 1,
+    max: 1024,
+    step: 1,
+  },
+];
+
+/**
+ * The rows this launch actually READS, decided by the pick it resolved.
+ *
+ * One engine, two disjoint knob sets: a `draft-*` type reads no n-gram
+ * geometry and an n-gram family reads no draft context, so a form that painted
+ * both offered controls the argv ignores — and the operator had no way to tell
+ * which of them was live. `off` leaves only the select (the drawer filters the
+ * `runPageOwned` rows out, so the block disappears with them). Auto is resolved
+ * against the pairing the plan carries, because that is the type it will run.
+ */
+function llamaFields(where: { profile?: unknown; draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> } }): EngineProfileGroup[] {
+  const normalized = normalizeLlamaProfile(where.profile);
+  if (!normalized.ok) return [];
+  const off = normalized.profile.specType === 'off';
+  const types = off ? [] : llamaSpecTypes(resolveLlamaDraft(normalized.profile, where.draftMatch ?? null));
+  const readsModel = types.some((type) => !type.startsWith('ngram-'));
+  // One source of truth: the geometry rows exist exactly when `llamaNgramArgs`
+  // would write a flag — `ngram-cache` is in neither.
+  const readsNgram = types.some((type) => NGRAM_KNOBS[type] !== undefined);
+  return [{
+    id: 'draft',
+    label: 'localModels.runSpecTuning',
+    fields: [
+      ...SPEC_FIELDS,
+      // Combining two families is only a live choice when one resolves at all.
+      ...(types.length > 0 ? [EXTRA_SPEC_FIELD] : []),
+      ...(readsModel ? DRAFT_MODEL_FIELDS : []),
+      ...(readsNgram ? NGRAM_FIELDS : []),
+    ],
+  }];
 }
 
 const LLAMA_PROFILE: EngineProfileSpec = {
   intro: 'localModels.llamacppProfileIntro',
+  // The union of every group: what a caller with no stored profile sees, and
+  // the source of the select's options.
   groups: [{
     id: 'draft',
-    label: 'localModels.runSpec',
-    fields: [
-      {
-        key: 'specType',
-        label: 'localModels.runSpec',
-        hint: 'localModels.runSpecLlamaHint',
-        kind: 'select',
-        // The run page owns the draft select (it is where the paired draft GGUF
-        // is picked alongside it); the drawer must not paint a second copy.
-        runPageOwned: true,
-        placeholderKey: 'localModels.runSpecAuto',
-        options: [
-          ...LLAMA_SPEC_TYPES.map((row): EngineFieldOption => ({
-            value: row.value,
-            label: row.label,
-            ...(row.labelKey ? { labelKey: row.labelKey } : {}),
-            ...(row.needsModel ? { needsModel: true } : {}),
-          })),
-          { value: 'off', label: 'off', labelKey: 'localModels.runSpecOff' },
-        ],
-      },
-      {
-        key: 'draftModel',
-        label: 'localModels.runDraftModel',
-        hint: 'localModels.runDraftModelHint',
-        kind: 'text',
-        runPageOwned: true,
-        mono: true,
-        picker: 'file',
-      },
-    ],
+    label: 'localModels.runSpecTuning',
+    fields: [...SPEC_FIELDS, EXTRA_SPEC_FIELD, ...DRAFT_MODEL_FIELDS, ...NGRAM_FIELDS],
   }],
+  fieldsFor: llamaFields,
   normalize: (raw) => normalizeLlamaProfile(raw),
-  paths: (raw) => {
-    const profile = normalizeLlamaProfile(raw);
-    if (!profile.ok || !profile.profile.draftModel) return [];
-    if (profile.profile.specType === 'off' || !profile.profile.specType) return [];
-    const row = LLAMA_SPEC_TYPES.find((item) => item.value === profile.profile.specType);
-    return row?.needsModel ? [profile.profile.draftModel] : [];
+  paths: (raw, _modelPath, where) => {
+    const draft = llamaResolvedDraft(raw, where);
+    if (!draft || !draft.resolved.draftModel) return [];
+    // The file is launched (`-md`) exactly when a draft-model type is selected;
+    // validate the path only then. An empty `specType` is AUTO, so this list
+    // names the paired drafter the launch will load, not only a stored one.
+    return draft.readsFile ? [draft.resolved.draftModel] : [];
+  },
+  attachment: (raw, modelPath, where): EngineAttachment | null => {
+    const draft = llamaResolvedDraft(raw, where);
+    if (!draft || !draft.readsFile || !draft.resolved.draftModel) return null;
+    const draftPath = draft.resolved.draftModel;
+    let sizeBytes = 0;
+    try {
+      sizeBytes = fs.statSync(draftPath).size;
+    } catch {
+      // Missing on disk: `llamaDraftProblems` names it as the problem.
+    }
+    const meta = readGgufMetaCached(draftPath, { vocab: true });
+    const problems = llamaDraftProblems(draft.resolved, modelPath);
+    return {
+      role: 'draft',
+      path: draftPath,
+      sizeBytes,
+      meta: meta.ok ? meta : null,
+      // Undefined = llama.cpp's own default, which offloads the whole draft.
+      ...(draft.resolved.draftNgl !== undefined ? { ngl: draft.resolved.draftNgl } : {}),
+      // A q8_0 draft cache is half the f16 footprint; the planner charges the
+      // same element size the launch asks llama.cpp for.
+      ...(draft.resolved.draftCacheQ8 ? { kvElemBytes: KV_ELEM_Q8_0 } : {}),
+      ...(problems.length > 0 ? { problem: problems[0] } : {}),
+    };
   },
   describe: () => ({ argv: [], features: [] }),
 };
@@ -244,6 +657,10 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
     const resolved = resolveLlamaDraft(normalized.profile, facts.draftMatch);
     const draft = llamaDraftArgs(resolved);
     if (!draft.ok) return { error: draft.error };
+    // A draft that is gone, or trained for another tokenizer, is refused HERE
+    // with both sides named — llama.cpp's own load error names neither file.
+    const problems = llamaDraftProblems(resolved, facts.modelPath);
+    if (problems.length > 0) return { error: problems[0] };
     const spec: EngineSpawnSpec = {
       key: facts.runId,
       cmd: facts.binary,

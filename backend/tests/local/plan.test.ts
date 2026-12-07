@@ -119,6 +119,83 @@ describe('planPlacement', () => {
   });
 });
 
+describe('planPlacement — the drafter is charged too', () => {
+  const DRAFT: GgufMeta = { ok: true, arch: 'llama', layers: 1, embedding: 4096, heads: 32, kvHeads: 8, headDim: 128 };
+
+  test('a GPU drafter takes VRAM out of the budget before the split', () => {
+    // 16 GB over 48 layers ≈ 350 MB/layer. Without a drafter 12 GB holds ~33
+    // layers; a 3 GB draft must push that down instead of being ignored.
+    const meta: GgufMeta = { ...LLAMA32, layers: 48 };
+    const base = planPlacement(input({ sizeBytes: 16 * GB, meta, vramMb: 12288 }));
+    const withDraft = planPlacement(input({
+      sizeBytes: 16 * GB,
+      meta,
+      vramMb: 12288,
+      draft: { sizeBytes: 3 * GB, meta: DRAFT },
+    }));
+    expect(withDraft.gpuLayers).toBeLessThan(base.gpuLayers);
+    expect(withDraft.draftBytes).toBe(3 * GB);
+    expect(withDraft.draftVramBytes).toBeGreaterThanOrEqual(3 * GB);
+    expect(withDraft.vramBytes).toBeGreaterThan(base.vramBytes - 3 * GB);
+    expect(withDraft.ramBytes).toBeGreaterThan(base.ramBytes);
+  });
+
+  test('a drafter kept in RAM is charged to RAM, not VRAM', () => {
+    const base = planPlacement(input({ vramMb: 12288 }));
+    const plan = planPlacement(input({
+      vramMb: 12288,
+      draft: { sizeBytes: 2 * GB, meta: DRAFT, ngl: 0 },
+    }));
+    expect(plan.draftVramBytes).toBe(0);
+    expect(plan.draftBytes).toBe(2 * GB);
+    expect(plan.ramBytes).toBe(base.ramBytes + 2 * GB);
+    expect(plan.gpuLayers).toBe(base.gpuLayers);
+  });
+
+  test('a drafter cannot fit on the GPU alone → every target layer spills', () => {
+    const meta: GgufMeta = { ...LLAMA32, layers: 48 };
+    const plan = planPlacement(input({
+      sizeBytes: 16 * GB,
+      meta,
+      vramMb: 8192,
+      draft: { sizeBytes: 16 * GB, meta: DRAFT },
+    }));
+    expect(plan.gpuLayers).toBe(0);
+    expect(plan.fullGpu).toBe(false);
+    // The drafter still shows as VRAM the launch will try to hold.
+    expect(plan.draftVramBytes).toBeGreaterThanOrEqual(16 * GB);
+  });
+
+  test('a CPU placement charges the drafter to RAM', () => {
+    const base = planPlacement(input({ backend: 'cpu' }));
+    const plan = planPlacement(input({ backend: 'cpu', draft: { sizeBytes: 1 * GB, meta: DRAFT } }));
+    expect(plan.draftVramBytes).toBe(0);
+    expect(plan.ramBytes).toBe(base.ramBytes + 1 * GB);
+  });
+
+  test('a partially offloaded drafter is charged proportionally', () => {
+    const draft: GgufMeta = { ...DRAFT, layers: 4 };
+    const plan = planPlacement(input({ vramMb: 12288, draft: { sizeBytes: 4 * GB, meta: draft, ngl: 2 } }));
+    expect(plan.draftVramBytes).toBeGreaterThanOrEqual(2 * GB);
+    expect(plan.draftVramBytes).toBeLessThan(2.5 * GB);
+  });
+
+  test('a quantized draft cache is charged at its own element size', () => {
+    // The drafter's KV rides the same ctx, so `--spec-draft-type-k/v q8_0`
+    // halves it. Charging f16 for a cache the launch asks to be q8_0 would
+    // under-report the split the engine will actually allocate.
+    const f16 = planPlacement(input({ vramMb: 12288, draft: { sizeBytes: 1 * GB, meta: DRAFT } }));
+    const q8 = planPlacement(input({
+      vramMb: 12288,
+      draft: { sizeBytes: 1 * GB, meta: DRAFT, kvElemBytes: 1.125 },
+    }));
+    const f16Kv = f16.draftVramBytes! - 1 * GB;
+    const q8Kv = q8.draftVramBytes! - 1 * GB;
+    expect(f16Kv).toBeGreaterThan(0);
+    expect(q8Kv).toBeCloseTo(f16Kv * (1.125 / 2), 0);
+  });
+});
+
 describe('autoCtx', () => {
   /** autoCtx takes the input without a ctx (it IS the ctx picker). */
   const seed = (over: Partial<PlanInput>): Omit<PlanInput, 'ctx'> => {

@@ -5,7 +5,6 @@
  * has no drafting choice), so the run form is the adapter's answer rather than
  * one global form with dead controls (ADR-0043, ADR-0045 §6).
  */
-import { CTX_LADDER } from '../plan.js';
 import type { EngineFieldOption, EngineFieldSpec, EngineRunControls } from '../engine-runtime.js';
 
 /** The drafter choices the general front-end understands (`drafting.py` MODES). */
@@ -67,17 +66,10 @@ export function profileFields(opts: { drafting: Array<'mtp' | 'dflash2' | 'off'>
       runPageOwned: true,
     });
   }
-  fields.push(
-    {
-      key: 'maxContext',
-      label: 'localModels.strataMaxContext',
-      hint: 'localModels.strataMaxContextHint',
-      kind: 'select',
-      placeholderKey: 'localModels.runSpecAuto',
-      // The same ladder the run page's ctx picker shows — one source, one climb.
-      options: CTX_LADDER.map((step) => ({ value: String(step), label: step >= 1024 ? `${Math.round(step / 1024)}K` : String(step) })),
-    },
-  );
+  // The launch context is the run page's ladder, never a second row here: a
+  // stored `maxContext` answers the `auto` pick (a previous launch or Tune
+  // wrote it), and the picker itself is what the launch passes. Two controls
+  // for one number is how the picker became a dead control before.
   if (opts.kv) {
     fields.push({
       key: 'kv',

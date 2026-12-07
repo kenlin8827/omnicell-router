@@ -16,6 +16,7 @@
  * corrupt or hostile file can never make this read the whole multi-GB file.
  */
 import fs from 'node:fs';
+import path from 'node:path';
 
 /** The header scan never reads past this many bytes (metadata sections of
  *  real models sit well under it; the cap exists for corrupt files). */
@@ -66,12 +67,33 @@ export interface GgufMeta {
   kvHeads?: number;
   /** Per-head width (`key_length`, falling back to embedding/heads). */
   headDim?: number;
+  /** Token count of `tokenizer.ggml.tokens` (the vocabulary). A drafter must
+   *  share the target's tokenizer: llama.cpp refuses a mismatch at load, and
+   *  the gateway can refuse it earlier by comparing this number. Absent when
+   *  the file carries no tokenizer section (unknown, never a mismatch). */
+  vocab?: number;
   /** A metadata key contained `nextn` — the file carries MTP heads. */
   hasNextn?: boolean;
 }
 
 /** Scalar kv pairs collected during the scan (arrays are skipped). */
 type ScalarMap = Map<string, number | string | boolean>;
+
+/** How a header read is asked for. */
+export interface GgufReadOptions {
+  /** Report `vocab` by walking `tokenizer.ggml.tokens`. Off by default (the
+   *  walk is megabytes of strings; only the drafter pairing needs it). */
+  vocab?: boolean;
+}
+
+/** The small tokenizer keys a writer emits BEFORE the `tokens` array, so a
+ *  vocab read knows it may keep going instead of stopping at the first
+ *  `tokenizer.*` key. An unknown ordering stops early and answers "unknown". */
+const PRE_TOKENS_KEYS: ReadonlySet<string> = new Set([
+  'tokenizer.ggml.model',
+  'tokenizer.ggml.pre',
+  'tokenizer.ggml.precompiled_charsmap',
+]);
 
 /** Cursor over the growing header buffer; `ensure` pulls more file bytes. */
 class HeaderReader {
@@ -208,10 +230,13 @@ function readScalar(reader: HeaderReader, type: number): number | string | boole
 }
 
 /** Walk an array payload without keeping it (vocab/merges can be MBs). */
-function skipArray(reader: HeaderReader): boolean {
+function skipArray(reader: HeaderReader, onCount?: (count: number) => void): boolean {
   const elemType = reader.u32();
   const count = reader.u64();
   if (elemType == null || count == null) return false;
+  // The token array's LENGTH is the vocabulary size; the elements themselves
+  // are skipped (they dominate the header and nothing else reads them).
+  if (onCount) onCount(count);
   if (elemType === T_STRING) {
     for (let i = 0; i < count; i++) {
       if (reader.str() == null) return false;
@@ -255,8 +280,13 @@ export function fileLooksLikeGguf(filePath: string): boolean {
  * Parse the metadata section of one GGUF file. Never throws: a truncated or
  * foreign file returns `{ ok: false, reason }`. The returned meta is the
  * parsed prefix view — absent fields mean the header did not declare them.
+ *
+ * `opts.vocab` walks the tokenizer's `tokens` array to report `vocab`. That
+ * walk is megabytes of strings, so it is OFF by default: only a drafter pairing
+ * needs the count, and the scan that runs on every import must stay cheap.
  */
-export function readGgufMeta(filePath: string): GgufMeta {
+export function readGgufMeta(filePath: string, opts?: GgufReadOptions): GgufMeta {
+  const wantVocab = opts?.vocab === true;
   let fd: number;
   try {
     fd = fs.openSync(filePath, 'r');
@@ -276,6 +306,7 @@ export function readGgufMeta(filePath: string): GgufMeta {
 
     const scalars: ScalarMap = new Map();
     let hasNextn = false;
+    let vocab: number | undefined;
     for (let i = 0; i < kvCount; i++) {
       const key = reader.str();
       if (key == null) return { ok: false, reason: 'truncated' };
@@ -283,7 +314,8 @@ export function readGgufMeta(filePath: string): GgufMeta {
       const type = reader.u32();
       if (type == null) return { ok: false, reason: 'truncated' };
       if (type === T_ARRAY) {
-        if (!skipArray(reader)) return { ok: false, reason: 'truncated' };
+        const isTokens = wantVocab && key === 'tokenizer.ggml.tokens';
+        if (!skipArray(reader, isTokens ? (count) => { vocab = count; } : undefined)) return { ok: false, reason: 'truncated' };
       } else {
         const value = readScalar(reader, type);
         if (value == null) return { ok: false, reason: 'truncated' };
@@ -291,7 +323,11 @@ export function readGgufMeta(filePath: string): GgufMeta {
       }
       // The tokenizer section is emitted last by every writer in the wild and
       // is the bulk of the section; nothing the console needs lives past it.
-      if (key.startsWith('tokenizer.') && scalars.has('general.architecture')) break;
+      // A vocab read must reach `tokenizer.ggml.tokens` first, so it continues
+      // through the few small keys that precede that array.
+      if (key.startsWith('tokenizer.') && scalars.has('general.architecture')) {
+        if (!(wantVocab && vocab == null && PRE_TOKENS_KEYS.has(key))) break;
+      }
     }
 
     const arch = typeof scalars.get('general.architecture') === 'string'
@@ -328,6 +364,7 @@ export function readGgufMeta(filePath: string): GgufMeta {
     if (keyLen != null) meta.headDim = keyLen;
     else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);
     if (hasNextn) meta.hasNextn = true;
+    if (vocab != null && vocab > 0) meta.vocab = vocab;
     return meta;
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : 'parse failed' };
@@ -338,4 +375,32 @@ export function readGgufMeta(filePath: string): GgufMeta {
       // A close failure after a successful read changes nothing.
     }
   }
+}
+
+/** Bounded memo of header reads. A header read is the only expensive part of
+ *  planning a launch (the vocab walk can be megabytes), and the console asks
+ *  for a plan on every control change. Keyed by path + size + mtime, so a
+ *  replaced file is re-read instead of answering a stale header. */
+const META_CACHE_MAX = 128;
+const metaCache = new Map<string, GgufMeta>();
+
+export function readGgufMetaCached(filePath: string, opts?: GgufReadOptions): GgufMeta {
+  const abs = path.resolve(filePath);
+  let stamp: string;
+  try {
+    const st = fs.statSync(abs);
+    stamp = `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return readGgufMeta(filePath, opts);
+  }
+  const cacheKey = `${abs}|${opts?.vocab === true ? 'v' : '-'}|${stamp}`;
+  const hit = metaCache.get(cacheKey);
+  if (hit) return hit;
+  const meta = readGgufMeta(filePath, opts);
+  if (metaCache.size >= META_CACHE_MAX) {
+    const oldest = metaCache.keys().next();
+    if (!oldest.done) metaCache.delete(oldest.value);
+  }
+  metaCache.set(cacheKey, meta);
+  return meta;
 }

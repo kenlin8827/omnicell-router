@@ -66,8 +66,8 @@ import {
 import type { EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
-import { profileFor, profilesOf, readInstalledModels, setLaunchDefaults, type InstalledModel } from './model-store.js';
-import { detectDependencies } from './detect.js';
+import { profileFor, profilesOf, readInstalledModels, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
+import { detectDependencies, type DetectReport } from './detect.js';
 
 export { llamaServerArgs } from './llamacpp.js';
 
@@ -696,28 +696,12 @@ function backendOf(engine: EngineDef, target: string): string {
 
 let runSeq = 0;
 
-/**
- * Launch one model on one installed engine target. The record is persisted
- * BEFORE the spawn returns so a crash mid-launch still leaves a trace the
- * boot sweep closes.
- *
- * Every engine-shaped question is answered by the engine's runtime
- * (ADR-0045): `serves()` gates the launch, `placement` says who resolves
- * ctx/ngl, `spawnPlan()` produces the argv. This function names no engine.
- */
-export async function startLocalRun(opts: {
+/** Inputs shared by a real launch and the console's command preview. */
+export interface ResolveLocalLaunchInput {
   modelId: string;
   engine: string;
   target?: string;
   options?: Partial<LocalRunOptions>;
-  /**
-   * When true (the default), a successful spawn writes the submitted form
-   * onto `InstalledModel.launchDefaults[engine]` so the next visit seeds the
-   * run page. Tune candidates pass false so a mid-search pair does not become
-   * the remembered launch; the winner relaunch leaves the default on, seeding
-   * from the prior blob so only the measured ctx/headroom change.
-   */
-  rememberDefaults?: boolean;
   /**
    * A transient profile to launch with INSTEAD of the stored one. Tune
    * candidates use it to test an axis value (a drafter switched off) without
@@ -726,19 +710,52 @@ export async function startLocalRun(opts: {
    * crash-respawn falls back to the stored profile.
    */
   profileOverride?: Record<string, unknown>;
-}): Promise<StartRunResult> {
-  const model: InstalledModel | undefined = readInstalledModels()[opts.modelId];
-  if (!model) return { ok: false, code: 'model-missing', error: `model '${opts.modelId}' is not in the registry` };
+  /** A detect report the caller already holds (the plan route's cached one):
+   *  a preview must not re-probe the machine on every console poll. */
+  detect?: DetectReport;
+}
+
+/** One launch's resolved inputs — everything a spawn plan is built from. */
+interface ResolvedLocalLaunch {
+  model: InstalledModel;
+  engine: EngineDef;
+  row: InstalledEngine | EngineLaunchTarget;
+  binary: string;
+  options: LocalRunOptions;
+  backend: string;
+  ctx: number;
+  ngl: number;
+}
+
+/**
+ * Resolve one launch without spawning: the model/engine gates, the install
+ * row, the binary, the submitted options and the ctx/ngl the runner would use.
+ * `startLocalRun` and `previewLocalLaunch` both go through this one path, so
+ * the console's command preview cannot disagree with the launch it previews.
+ *
+ * Every engine-shaped question is answered by the engine's runtime
+ * (ADR-0045): `serves()` gates the launch and `placement` says who resolves
+ * ctx/ngl. This function names no engine.
+ */
+async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
+  { ok: true; launch: ResolvedLocalLaunch } | { ok: false; code: string; error: string }
+> {
+  const existing: InstalledModel | undefined = readInstalledModels()[input.modelId];
+  if (!existing) return { ok: false, code: 'model-missing', error: `model '${input.modelId}' is not in the registry` };
+  // A drafter that arrived after the last import/download is still pairable:
+  // this launch re-reads the same candidates the scan reads, so Auto drafts
+  // instead of silently doing nothing until someone presses Rescan.
+  const model: InstalledModel = refreshDraftMatchFor(existing.id) ?? existing;
   if (model.enabled === false) {
-    return { ok: false, code: 'model-disabled', error: `model '${opts.modelId}' is disabled — enable it on the installed-models page first` };
+    return { ok: false, code: 'model-disabled', error: `model '${input.modelId}' is disabled — enable it on the installed-models page first` };
   }
   try {
     fs.statSync(model.filePath);
   } catch {
     return { ok: false, code: 'file-missing', error: `model file is gone: ${model.filePath}` };
   }
-  const engine = engineById(opts.engine);
-  if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${opts.engine}'` };
+  const engine = engineById(input.engine);
+  if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${input.engine}'` };
   const runtime = engine.runtime;
   if (!runtime) return { ok: false, code: 'engine-not-launchable', error: `${engine.name} is install-only; the gateway cannot launch it` };
 
@@ -755,28 +772,35 @@ export async function startLocalRun(opts: {
   // record — the explicit pick selects among those too, so a shape-only machine
   // launches instead of reading "not installed".
   const installs = Object.values(readInstalledEngines()).filter((r) => r.engine === engine.id);
-  const install = opts.target
-    ? installedEngineFor(engine.id, opts.target)
+  const install = input.target
+    ? installedEngineFor(engine.id, input.target)
     : installs.length === 1
       ? installs[0]
       : (installs.find((r) => r.target !== 'cpu') ?? installs[0] ?? null);
   const declared = runtime.launchTargets?.({ modelPath: model.filePath, ...(meta.ok && meta.arch ? { arch: meta.arch } : {}) }) ?? [];
   // An install whose binary is gone is a broken install, not a reason to pick
   // another target: only a MISSING record falls through to the declared rows.
-  const row: InstalledEngine | EngineLaunchTarget | null = install ?? (opts.target ? declared.find((r) => r.target === opts.target) ?? null : declared[0] ?? null);
-  if (!row) return { ok: false, code: 'engine-not-installed', error: `${engine.name} is not installed${opts.target ? ` for target '${opts.target}'` : ''}` };
+  const row: InstalledEngine | EngineLaunchTarget | null = install ?? (input.target ? declared.find((r) => r.target === input.target) ?? null : declared[0] ?? null);
+  if (!row) return { ok: false, code: 'engine-not-installed', error: `${engine.name} is not installed${input.target ? ` for target '${input.target}'` : ''}` };
   const binary = pickBinary(row, engine);
   if (!binary) return { ok: false, code: 'binary-missing', error: `no server binary under ${row.installDir}` };
 
-  const options: LocalRunOptions = { ...DEFAULT_RUN_OPTIONS, ...(opts.options ?? {}), extraArgs: [...(opts.options?.extraArgs ?? [])] };
+  const options: LocalRunOptions = { ...DEFAULT_RUN_OPTIONS, ...(input.options ?? {}), extraArgs: [...(input.options?.extraArgs ?? [])] };
   const backend = backendOf(engine, row.target);
-  const profile = runtime.profile ? (opts.profileOverride ?? profileFor(model, engine.id)) : undefined;
+  const profile = runtime.profile ? (input.profileOverride ?? profileFor(model, engine.id)) : undefined;
 
   // A profile names paths outside the models root (a pack, a draft head, an
   // expert binary). Reporting ALL missing ones up front beats one failed
-  // launch per typo — the runner never guesses an alternative.
-  if (runtime.profile && profile !== undefined) {
-    const missing = runtime.profile.paths(profile, model.filePath).filter((p) => {
+  // launch per typo — the runner never guesses an alternative. The profile may
+  // be ABSENT and still load a file: llama.cpp's `auto` draft resolves from the
+  // model's pairing, so the preflight asks `paths()` with the same pairing and
+  // an empty profile record.
+  if (runtime.profile) {
+    const where = {
+      modelPath: model.filePath,
+      ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
+    };
+    const missing = runtime.profile.paths(profile ?? {}, model.filePath, where).filter((p) => {
       try {
         fs.statSync(p);
         return false;
@@ -804,7 +828,13 @@ export async function startLocalRun(opts: {
     // The launch parameters ARE the plan: the same estimator the console's
     // automatic-layer-plan panel previewed resolves ctx and the GPU layer split
     // here.
-    const detect = await detectDependencies();
+    const detect = input.detect ?? await detectDependencies();
+    // An extra weights file (a drafter) holds VRAM beside the target; the plan
+    // charges it so the preview and the launch split the SAME way.
+    const attachment = runtime.profile?.attachment?.(profile ?? {}, model.filePath, {
+      modelPath: model.filePath,
+      ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
+    });
     const planInput = {
       sizeBytes: model.size,
       meta: meta.ok ? meta : null,
@@ -813,11 +843,47 @@ export async function startLocalRun(opts: {
       backend,
       kvElemBytes: options.kvCacheQ8 ? KV_ELEM_Q8_0 : 2,
       headroom: options.headroom,
+      ...(attachment
+        ? {
+            draft: {
+              sizeBytes: attachment.sizeBytes,
+              meta: attachment.meta,
+              ...(attachment.ngl !== undefined ? { ngl: attachment.ngl } : {}),
+              ...(attachment.kvElemBytes !== undefined ? { kvElemBytes: attachment.kvElemBytes } : {}),
+            },
+          }
+        : {}),
     };
     ctx = options.ctx > 0 ? options.ctx : autoCtx(planInput);
     const plan = planPlacement({ ...planInput, ctx });
     ngl = options.ngl >= 0 ? options.ngl : nglForPlan(plan);
   }
+
+  return { ok: true, launch: { model, engine, row, binary, options, backend, ctx, ngl } };
+}
+
+/**
+ * Launch one model on one installed engine target. The record is persisted
+ * BEFORE the spawn returns so a crash mid-launch still leaves a trace the
+ * boot sweep closes.
+ *
+ * Every engine-shaped question is answered by the engine's runtime
+ * (ADR-0045): `serves()` gates the launch, `placement` says who resolves
+ * ctx/ngl, `spawnPlan()` produces the argv. This function names no engine.
+ */
+export async function startLocalRun(opts: ResolveLocalLaunchInput & {
+  /**
+   * When true (the default), a successful spawn writes the submitted form
+   * onto `InstalledModel.launchDefaults[engine]` so the next visit seeds the
+   * run page. Tune candidates pass false so a mid-search pair does not become
+   * the remembered launch; the winner relaunch leaves the default on, seeding
+   * from the prior blob so only the measured ctx/headroom change.
+   */
+  rememberDefaults?: boolean;
+}): Promise<StartRunResult> {
+  const resolved = await resolveLocalLaunch(opts);
+  if (!resolved.ok) return resolved;
+  const { model, engine, row, binary, options, ctx, ngl } = resolved.launch;
 
   const port = await allocatePort();
   // Loopback always, with no override (ADR-0044 §4). The engine is an upstream
@@ -879,6 +945,9 @@ export async function buildSpawnPlan(
   modelPath: string,
   model: InstalledModel | null,
   profileOverride?: Record<string, unknown>,
+  /** `preview` asks for the argv as data: the runtime must not write files or
+   *  reserve resources (the console's command panel). */
+  opts?: { preview?: boolean },
 ): Promise<EngineSpawnSpec[] | { error: string }> {
   const engine = engineById(run.engine);
   if (!engine?.runtime) return { error: `unknown engine '${run.engine}'` };
@@ -901,11 +970,96 @@ export async function buildSpawnPlan(
       backend: backendOf(engine, run.target),
       target: run.target,
       binary: run.binary,
+      ...(opts?.preview ? { preview: true } : {}),
     },
     // Auxiliary sidecars get their own port by the same allocator; reserving the
     // engine's keeps two allocations in one tick from colliding.
     { allocatePort: () => allocatePort(new Set([run.port])) }
   );
+}
+
+/** One live process of a launch, as the command panel shows it. */
+export interface LocalLaunchProcess {
+  key: string;
+  /** Short name (`engine`, `vision`) — the same word the log drawer prefixes. */
+  name: string;
+  cmd: string;
+  args: string[];
+  cwd: string;
+  aux: boolean;
+  port?: number;
+  /** Files this process is handed, with the content a preview would write
+   *  (Strata's `--config <file>`): the argv alone hides the engine command line. */
+  derived?: { path: string; content: string }[];
+}
+
+/** The full command one launch would run (the console's "about to run" panel). */
+export interface LocalLaunchCommand {
+  engine: string;
+  target: string;
+  backend: string;
+  /** The ctx/ngl the runner resolved for this preview (auto already applied). */
+  ctx: number;
+  ngl: number;
+  /** The next free run port. A preview only: the launch re-allocates. */
+  port: number;
+  /** The engine process first, auxiliary sidecars after. */
+  processes: LocalLaunchProcess[];
+}
+
+/**
+ * The full command a launch of this model on this engine would spawn — built
+ * by the SAME plan the runner spawns (ADR-0045: the engine produces the argv),
+ * with `preview` set so nothing is written or reserved. Errors are the launch's
+ * own refusals, verbatim, so the console can show why no command exists.
+ */
+export async function previewLocalLaunch(input: ResolveLocalLaunchInput): Promise<
+  { ok: true; command: LocalLaunchCommand } | { ok: false; code: string; error: string }
+> {
+  const resolved = await resolveLocalLaunch(input);
+  if (!resolved.ok) return resolved;
+  const { model, engine, row, binary, options, backend, ctx, ngl } = resolved.launch;
+  const port = await allocatePort();
+  const preview: LocalRun = {
+    id: 'preview',
+    modelId: model.id,
+    engine: engine.id,
+    target: row.target,
+    binary,
+    host: '127.0.0.1',
+    port,
+    pid: null,
+    status: 'starting',
+    ctx,
+    ngl,
+    options,
+    startedAt: Date.now(),
+    restarts: 0,
+    apiPath: '/v1',
+  };
+  const plan = await buildSpawnPlan(preview, model.filePath, model, input.profileOverride, { preview: true });
+  if (!Array.isArray(plan)) return { ok: false, code: 'spawn-plan-failed', error: plan.error };
+  return {
+    ok: true,
+    command: {
+      engine: engine.id,
+      target: row.target,
+      backend,
+      ctx,
+      ngl,
+      port,
+      processes: plan.map((spec) => ({
+        key: spec.key,
+        name: spec.name ?? (spec.aux ? spec.key.split('#').pop() ?? spec.key : 'engine'),
+        cmd: spec.cmd,
+        args: [...spec.args],
+        cwd: spec.cwd,
+        aux: spec.aux,
+        ...(spec.port != null ? { port: spec.port } : {}),
+        ...(spec.derived ? { derived: spec.derived.map((file) => ({ path: file.path, content: file.content })) } : {}),
+      })),
+    },
+  };
 }
 
 /**
@@ -941,6 +1095,9 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
   const plan = await buildSpawnPlan(run, modelPath, model, profileOverride);
   if (!Array.isArray(plan)) return { ok: false, error: plan.error };
   const main = plan[0];
+  // The argv actually executed, in the run log — the console's command panel
+  // previews it, this line proves what the launch did.
+  appendRunLog(run.id, 'gateway', `spawn ${main.name ?? 'engine'}: ${main.cmd} ${main.args.join(' ')}`);
 
   let child: LocalRunChildLike;
   try {
@@ -1051,6 +1208,7 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
 
 function spawnAuxSidecar(run: LocalRun, spec: EngineSpawnSpec, spawnImpl: LocalRunSpawnLike): void {
   const label = spec.name ?? (spec.key.includes('#') ? spec.key.slice(spec.key.indexOf('#') + 1) : 'aux');
+  appendRunLog(run.id, 'gateway', `spawn ${label}: ${spec.cmd} ${spec.args.join(' ')}`);
   let child: LocalRunChildLike;
   try {
     child = spawnImpl(spec.cmd, spec.args, {
@@ -1290,21 +1448,69 @@ const BENCHMARK_MAX_TOKENS = 192;
 const BENCHMARK_TIMEOUT_MS = 180_000;
 
 export interface LocalBenchmarkResult {
-  /** Completion tokens the engine reported (usage). */
+  /** Completion tokens the engine reported (usage); the LAST repetition's. */
   tokens: number;
-  /** Wall time of the whole request, prefill included. */
+  /** Mean wall time of the counted requests, prefill included. */
   ms: number;
-  /** tokens / ms — the number the console shows. */
+  /** Mean tokens / ms over the counted repetitions. */
   tokPerSec: number;
+  /** Every counted repetition's rate, in order. One entry unless `reps > 1`. */
+  samples?: number[];
+  /** Sample standard deviation of `samples`, same unit as `tokPerSec`. Two
+   *  configurations whose means differ by less than this are the SAME
+   *  configuration as far as this host can tell (llama-bench's `±`). */
+  stddev?: number;
 }
+
+/** How the measurement is taken. The console's Speed button asks for one
+ *  request; Tune asks for a warmup plus repetitions, which is what makes two
+ *  candidates comparable at all (ADR-0045). Values are clamped, never trusted. */
+export interface BenchmarkOptions {
+  /** One untimed request first, so CUDA kernel setup / KV allocation / page
+   *  faults do not land on the counted sample (llama-bench's warmup). */
+  warmup?: boolean;
+  /** Counted requests, 1..10. */
+  reps?: number;
+  /** Aborting stops the measurement between requests and rejects the one in
+   *  flight. A cancelled tune must not hold the GPU for the rest of its budget. */
+  signal?: AbortSignal;
+}
+
+const BENCHMARK_MAX_REPS = 10;
+
+/** Mean and sample standard deviation (Welford, so one pass and no cancellation
+ *  error on nearly equal rates). */
+function meanStddev(values: number[]): { mean: number; stddev: number } {
+  let count = 0;
+  let mean = 0;
+  let m2 = 0;
+  for (const value of values) {
+    count += 1;
+    const delta = value - mean;
+    mean += delta / count;
+    m2 += delta * (value - mean);
+  }
+  return { mean, stddev: count > 1 ? Math.sqrt(m2 / (count - 1)) : 0 };
+}
+
+const round1 = (value: number): number => Math.round(value * 10) / 10;
 
 /**
  * Measure one running model: a fixed prompt through the engine's own OpenAI
  * surface, the engine's `usage.completion_tokens` over wall time. The numbers
  * are the engine's, not an estimate — the plan panel's estimate and this
  * reading sit side by side on purpose.
+ *
+ * A single request is enough to show a number to a human, and NOT enough to
+ * compare two configurations: load, thermal state and one-off allocations move
+ * a single sample by several percent. Tune therefore asks for a warmup plus
+ * repetitions and compares MEANS, with the spread reported so a tie is visible
+ * instead of being decided by noise.
  */
-export async function benchmarkLocalRun(id: string): Promise<{ ok: true; result: LocalBenchmarkResult } | { ok: false; code: string; error: string }> {
+export async function benchmarkLocalRun(
+  id: string,
+  opts: BenchmarkOptions = {},
+): Promise<{ ok: true; result: LocalBenchmarkResult } | { ok: false; code: string; error: string }> {
   const run = await getLocalRun(id);
   if (!run) return { ok: false, code: 'unknown-run', error: `unknown run '${id}'` };
   if (run.status !== 'ready') return { ok: false, code: 'not-ready', error: 'the run is not ready yet' };
@@ -1319,29 +1525,66 @@ export async function benchmarkLocalRun(id: string): Promise<{ ok: true; result:
   } catch {
     // A server without /v1/models still answers chat with an empty model.
   }
-  const started = Date.now();
-  try {
-    const res = await fetch(`${base}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: AbortSignal.timeout(BENCHMARK_TIMEOUT_MS),
-      body: JSON.stringify({
-        ...(model ? { model } : {}),
-        messages: [{ role: 'user', content: BENCHMARK_PROMPT }],
-        temperature: 0,
-        max_tokens: BENCHMARK_MAX_TOKENS,
-        stream: false,
-      }),
-    });
-    const ms = Date.now() - started;
-    if (!res.ok) return { ok: false, code: 'engine-error', error: `the engine answered HTTP ${res.status}` };
-    const body = (await res.json()) as { usage?: { completion_tokens?: number } };
-    const tokens = Number(body?.usage?.completion_tokens) || 0;
-    if (tokens <= 0) return { ok: false, code: 'no-tokens', error: 'the engine reported no completion tokens' };
-    return { ok: true, result: { tokens, ms, tokPerSec: Math.round((tokens / Math.max(1, ms)) * 1000 * 10) / 10 } };
-  } catch (err) {
-    return { ok: false, code: 'benchmark-failed', error: err instanceof Error ? err.message : String(err) };
+
+  const once = async (): Promise<{ ok: true; tokens: number; ms: number } | { ok: false; code: string; error: string }> => {
+    const started = Date.now();
+    // The per-request deadline is this attempt's, not the whole measurement's;
+    // an abort from the caller wins over it.
+    const signal = opts.signal ? AbortSignal.any([AbortSignal.timeout(BENCHMARK_TIMEOUT_MS), opts.signal]) : AbortSignal.timeout(BENCHMARK_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          ...(model ? { model } : {}),
+          messages: [{ role: 'user', content: BENCHMARK_PROMPT }],
+          temperature: 0,
+          max_tokens: BENCHMARK_MAX_TOKENS,
+          stream: false,
+        }),
+      });
+      const ms = Date.now() - started;
+      if (!res.ok) return { ok: false, code: 'engine-error', error: `the engine answered HTTP ${res.status}` };
+      const body = (await res.json()) as { usage?: { completion_tokens?: number } };
+      const tokens = Number(body?.usage?.completion_tokens) || 0;
+      if (tokens <= 0) return { ok: false, code: 'no-tokens', error: 'the engine reported no completion tokens' };
+      return { ok: true, tokens, ms };
+    } catch (err) {
+      if (opts.signal?.aborted) return { ok: false, code: 'cancelled', error: 'the measurement was cancelled' };
+      return { ok: false, code: 'benchmark-failed', error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  if (opts.warmup) {
+    // Its NUMBER is discarded; its failure is not, because a request that
+    // cannot complete means the counted ones would fail for the same reason.
+    const warm = await once();
+    if (!warm.ok) return warm;
   }
+  const reps = Math.max(1, Math.min(BENCHMARK_MAX_REPS, Math.floor(opts.reps ?? 1)));
+  const samples: number[] = [];
+  const durations: number[] = [];
+  let tokens = 0;
+  for (let i = 0; i < reps; i += 1) {
+    if (opts.signal?.aborted) return { ok: false, code: 'cancelled', error: 'the measurement was cancelled' };
+    const taken = await once();
+    if (!taken.ok) return taken;
+    tokens = taken.tokens;
+    durations.push(taken.ms);
+    samples.push((taken.tokens / Math.max(1, taken.ms)) * 1000);
+  }
+  const rates = meanStddev(samples);
+  const ms = round1(meanStddev(durations).mean);
+  return {
+    ok: true,
+    result: {
+      tokens,
+      ms,
+      tokPerSec: round1(rates.mean),
+      ...(reps > 1 ? { samples: samples.map(round1), stddev: round1(rates.stddev) } : {}),
+    },
+  };
 }
 
 /** One run's current view (detail polling). */
@@ -1454,6 +1697,15 @@ export function activeRunFor(modelId: string): LocalRun | null {
     if (!best || run.startedAt > best.startedAt) best = run;
   }
   return best;
+}
+
+/** Every live run that is serving (or about to) right now, newest first. One
+ *  machine is one measurement: while another model is resident, a reading taken
+ *  by reloading THIS one describes two models sharing a GPU, not this one. */
+export function servingRuns(): LocalRun[] {
+  return [...live.values()]
+    .filter((run) => run.status === 'ready' || run.status === 'starting')
+    .sort((a, b) => b.startedAt - a.startedAt);
 }
 
 /** The name the local server answers as `model`, given the registry record.

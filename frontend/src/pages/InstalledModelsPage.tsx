@@ -21,6 +21,7 @@ import {
   type LocalModelsListResponse,
 } from '../lib/api';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
+import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../lib/local-run-badge';
 import { engineRefusal } from '../lib/local-engine-verdict';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
@@ -165,6 +166,10 @@ export const InstalledModelsPage: React.FC = () => {
   const [pickerOpen, setPickerOpen] = useState(false);
   /** Engine build jobs (ADR-0045 §9) — a building one spins the row's Pack button. */
   const [builds, setBuilds] = useState<LocalBuildJob[]>([]);
+  /** Live runs, for the "Running" chip on the model that owns one — the row's
+   *  Run action stays a link to the run page, so without this chip a serving
+   *  model reads exactly like an idle one. */
+  const [liveRuns, setLiveRuns] = useState<Map<string, LiveLocalRunState>>(() => new Map());
   /** Client-side filter for the model list (filename / repo / quant). */
   const [query, setQuery] = useState('');
   /** Status filter: all / enabled / disabled (the enable-disable switch). */
@@ -199,11 +204,33 @@ export const InstalledModelsPage: React.FC = () => {
     }
   }, []);
 
+  const refreshRuns = useCallback(async () => {
+    try {
+      const data = await api.listLocalRuns();
+      const next = liveLocalRunStates(data.runs);
+      setLiveRuns((prev) => {
+        if (prev.size === next.size && [...prev].every(([id, state]) => next.get(id) === state)) return prev;
+        return next;
+      });
+    } catch {
+      // A transient poll failure keeps the previous view.
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
     void api.getLocalEngines().then((res) => setEngines(res.engines)).catch(() => undefined);
     void refreshBuilds();
-  }, [refresh, refreshBuilds]);
+    void refreshRuns();
+  }, [refresh, refreshBuilds, refreshRuns]);
+
+  // The run list gets a steady slow beat: a launch made on the run page (or in
+  // another tab) has to turn this page's Run action into a "Running" row
+  // without a reload, and the read is one registry file.
+  useEffect(() => {
+    const timer = setInterval(() => void refreshRuns(), 10_000);
+    return () => clearInterval(timer);
+  }, [refreshRuns]);
 
   // Poll while any build is live.
   useEffect(() => {
@@ -575,7 +602,10 @@ export const InstalledModelsPage: React.FC = () => {
                   capabilities.set(tag, [...(capabilities.get(tag) ?? []), engine.name]);
                 }
               }
+              const liveState = liveRuns.get(model.id);
+              const liveChip = localRunBadge(liveState, t);
               const hasBadges =
+                !!liveChip.badge ||
                 !!model.quant ||
                 (model.meta?.runnable.length ?? 0) > 0 ||
                 !!model.meta?.moe ||
@@ -757,6 +787,20 @@ export const InstalledModelsPage: React.FC = () => {
                       column went away and the capability facts moved here. */}
                   {hasBadges && (
                     <div className="installed-row-chips">
+                      {/* Live state FIRST: it is the one chip that changes, and
+                          it says whether the Run action has already happened. */}
+                      {liveChip.badge && (
+                        <span
+                          className="badge"
+                          style={{
+                            fontSize: 'var(--text-2xs)',
+                            color: liveChip.badgeColor,
+                            borderColor: liveChip.badgeColor,
+                          }}
+                        >
+                          {liveChip.badge}
+                        </span>
+                      )}
                       {model.quant && <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{model.quant}</span>}
                       {/* Runnable-engine badges: which engines can serve this
                           file, straight from the verdict block of the header scan. */}

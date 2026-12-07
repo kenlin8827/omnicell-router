@@ -2330,7 +2330,10 @@ export const ClientsPage: React.FC = () => {
               const roster = clients.filter(c => activeTab === 'proxy' ? c.hookKind !== 'config' : c.hookKind === 'config');
               const hooked = roster.filter(c => c.hooked).length;
               return (
-                <span className="badge badge-success" style={{ marginLeft: '10px' }}>
+                // A count is not a verdict: 0 hooked / 10 total painted in the
+                // success hue claims the opposite of what it says, so the
+                // neutral outline carries the zero case.
+                <span className={`badge ${hooked > 0 ? 'badge-success' : 'client-idle'}`} style={{ marginLeft: '10px' }}>
                   {t('clients.hookedCount', { hooked, total: roster.length })}
                 </span>
               );
@@ -2588,7 +2591,7 @@ export const ClientsPage: React.FC = () => {
                   </span>
                   <div className="client-tile__body">
                     <div className="client-tile__title">
-                      <span className="client-name">
+                      <span className="client-name" title={c.shortName ?? c.displayName}>
                         {c.shortName ?? c.displayName}
                       </span>
                       {renderHookBadge(c)}
@@ -2613,10 +2616,10 @@ export const ClientsPage: React.FC = () => {
                     )}
                   </div>
                   {/* The chevron is the CARD's drill-in affordance, not the
-                      title's: as a sibling it can centre on the card's height
-                      (a three-line family tile left it pinned to the top
-                      edge), and it matches the list row, whose grid already
-                      centres it. */}
+                      title's: as a sibling it can sit on the title's line
+                      beside the takeover pill without taking any of the
+                      name's width, so the right corner reads as one cluster
+                      (state, then drill-in). */}
                   <ChevronRight size={15} className="client-chev" />
                 </div>
                 ) : (
@@ -2652,13 +2655,24 @@ export const ClientsPage: React.FC = () => {
                   >
                     {familyLine || c.configPath}
                   </span>
+                  {/* Facts read left to right, ending on the STATE: the row's
+                      facts cluster is right-aligned (the path column absorbs
+                      the width), so the last item is the one whose right edge
+                      is identical on every row. That makes the takeover pill
+                      the roster's one steady column, exactly where the card
+                      tile puts it — identity on the left, verdict on the
+                      right, drill-in after it. Ordered before it: the sync
+                      alert (an exception worth seeing first), the family
+                      count, then the machine facts (version, newer release,
+                      last traffic) in the order they answer "what is on this
+                      machine". */}
                   <span className="client-row__facts">
                     {renderFollowSyncBadge(c)}
                     {renderProductCountBadge(c)}
-                    {renderHookBadge(c)}
                     {renderVersionBadge(c)}
                     {renderUpdateBadge(c)}
                     {renderLastActive(c)}
+                    {renderHookBadge(c)}
                   </span>
                   <ChevronRight size={15} className="client-chev" />
                 </div>

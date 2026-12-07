@@ -59,6 +59,22 @@ export interface PlanInput {
   /** Resource mode: true (default) reserves headroom for the desktop and OS;
    *  false budgets nearly everything for the model. */
   headroom?: boolean;
+  /** Extra weights the launch loads BESIDE the model (a speculative drafter).
+   *  Charged against the same budgets as the target: a preview that says
+   *  "fits" must not OOM the moment the drafter loads. */
+  draft?: DraftFootprint;
+}
+
+/** One extra weights file a launch loads, as the planner charges it. */
+export interface DraftFootprint {
+  sizeBytes: number;
+  /** Header facts; the layer count scales its KV cache. */
+  meta: GgufMeta | null;
+  /** GPU layers the launch offloads it with. Absent = the whole file (the
+   *  engine's own default); 0 = kept in RAM. */
+  ngl?: number;
+  /** KV cache element size for the drafter's own context; absent = f16. */
+  kvElemBytes?: number;
 }
 
 export interface PlacementPlan {
@@ -87,6 +103,11 @@ export interface PlacementPlan {
   estTokPerSec: number;
   /** The model's own context ceiling, when the header declared one. */
   maxCtx?: number;
+  /** Bytes the drafter adds to VRAM / RAM (0 when none, or when the engine
+   *  owns its placement). Split out so the console can name the cost instead
+   *  of folding it into an unexplained total. */
+  draftBytes?: number;
+  draftVramBytes?: number;
 }
 
 /** KV bytes per token from the header geometry; falls back to an embd guess. */
@@ -125,6 +146,23 @@ export function planPlacement(input: PlanInput): PlacementPlan {
   const vramRatio = input.headroom === false ? VRAM_BUDGET_RATIO_PERFORMANCE : VRAM_BUDGET_RATIO;
   const ramReserve = input.headroom === false ? RAM_RESERVE_PERFORMANCE_BYTES : RAM_RESERVE_BYTES;
 
+  // The drafter is charged BEFORE the target's layers are placed: it holds its
+  // own weights and its own draft context, and llama.cpp loads it beside the
+  // target on the same device. Ignoring it made "fits" a promise the launch
+  // broke with an out-of-memory error.
+  const draft = input.draft;
+  const draftOnGpu = !isCpu && draft != null && draft.ngl !== 0;
+  const draftWeightsVram = draftOnGpu
+    ? draft!.sizeBytes * (draft!.ngl != null && draft!.meta?.layers
+      ? Math.min(1, draft!.ngl / draft!.meta.layers)
+      : 1)
+    : 0;
+  const draftKvVram = draftOnGpu && draft!.meta
+    ? kvBytesPerToken(draft!.meta, draft!.meta.layers ?? 1, draft!.kvElemBytes ?? kvElem) * ctx
+    : 0;
+  const draftVramBytes = draftWeightsVram + draftKvVram;
+  const draftRamBytes = draft != null && !draftOnGpu ? draft.sizeBytes : 0;
+
   let gpuLayers = 0;
   if (!isCpu && layers > 0) {
     if (input.gpuLayersOverride != null) {
@@ -134,19 +172,19 @@ export function planPlacement(input: PlanInput): PlacementPlan {
     } else {
       const vramBudget = vramTotal * vramRatio;
       // KV rides with the GPU residency when any layer is on the GPU.
-      const forWeights = vramBudget - GPU_RUNTIME_BYTES - kvBytes;
+      const forWeights = vramBudget - GPU_RUNTIME_BYTES - kvBytes - draftVramBytes;
       gpuLayers = Math.max(0, Math.min(layers, Math.floor(forWeights / perLayer)));
     }
   }
   const fullGpu = !isCpu && layers > 0 && gpuLayers >= layers;
   const gpuWeightBytes = fullGpu ? input.sizeBytes : gpuLayers * perLayer;
   const ramWeightBytes = input.sizeBytes - gpuWeightBytes;
-  const vramBytes = isCpu ? 0 : gpuWeightBytes + kvBytes + GPU_RUNTIME_BYTES;
+  const vramBytes = isCpu ? 0 : gpuWeightBytes + kvBytes + GPU_RUNTIME_BYTES + draftVramBytes;
   // KV stays on the GPU whenever any layer is offloaded; a CPU-only run pays
   // for it in RAM.
-  const ramBytes = ramWeightBytes + (isCpu ? kvBytes : 0);
+  const ramBytes = ramWeightBytes + (isCpu ? kvBytes : 0) + draftRamBytes;
   const ramBudget = Math.max(0, ramTotal - ramReserve);
-  const diskStreamed = ramWeightBytes > ramBudget;
+  const diskStreamed = ramWeightBytes + draftRamBytes > ramBudget;
 
   const touched = bytesTouchedPerToken(input.sizeBytes, input.meta);
   const bandwidth = fullGpu ? BANDWIDTH_GBPS.vram : isCpu ? BANDWIDTH_GBPS.ram : BANDWIDTH_GBPS.split;
@@ -167,6 +205,7 @@ export function planPlacement(input: PlanInput): PlacementPlan {
     diskStreamed,
     estTokPerSec,
     ...(input.meta?.maxCtx ? { maxCtx: input.meta.maxCtx } : {}),
+    ...(draft ? { draftBytes: draft.sizeBytes, draftVramBytes } : {}),
   };
 }
 

@@ -28,7 +28,7 @@ import {
   type EngineDef,
 } from '../../src/local/engines.js';
 import type { EngineProfileSpec } from '../../src/local/engine-runtime.js';
-import { benchmarkFor, launchDefaultsFor, modelsRoot, profileFor, readInstalledModels, setLaunchDefaults } from '../../src/local/model-store.js';
+import { benchmarkFor, launchDefaultsFor, modelsRoot, profileFor, readInstalledModels, setEngineProfile, setLaunchDefaults } from '../../src/local/model-store.js';
 import {
   activeRunFor,
   benchmarkLocalRun,
@@ -50,6 +50,12 @@ const AXED = 'stub-tune-axed';
 const AXIS_ONLY = 'stub-tune-axis-only';
 /** Offers the drafter switch but its normalizer drops the choice. */
 const AXED_UNKEPT = 'stub-tune-axed-unkept';
+/** Auto ctx above the ladder rungs (32768), so the smaller-ctx candidates exist. */
+const LADDER = 'stub-tune-ladder';
+/** Auto 32768 but refuses ONE rung (8192) — the "this card cannot hold it" case. */
+const PARTIAL = 'stub-tune-partial';
+/** Refuses every launch: no candidate can be measured. */
+const REFUSER = 'stub-tune-refuser';
 
 const alivePids = new Set<number>();
 /** Each spawn gets a FRESH pid, like the OS does: `stopLocalRun` kills the pid
@@ -67,7 +73,12 @@ function stubEngine(
   id: string,
   name: string,
   profile: EngineProfileSpec,
-  onPlan?: (facts: { profile?: unknown }) => void,
+  onPlan?: (facts: { profile?: unknown; ctx: number }) => void,
+  autoCtx = 4096,
+  /** A context this engine refuses at plan time (the machine-shape refusal:
+   *  the engine owns the split, so the planner cannot pre-compute the fit).
+   *  `true` refuses every launch. */
+  refuseCtx?: number | boolean,
 ): EngineDef {
   return {
     id,
@@ -91,10 +102,13 @@ function stubEngine(
       resolveCtx: ({ requested, profile }) => {
         if (requested > 0) return requested;
         const kept = (profile ?? {}) as { maxContext?: unknown };
-        return typeof kept.maxContext === 'number' ? kept.maxContext : 4096;
+        return typeof kept.maxContext === 'number' ? kept.maxContext : autoCtx;
       },
       spawnPlan: async (facts) => {
         onPlan?.(facts);
+        if (refuseCtx === true || (typeof refuseCtx === 'number' && facts.ctx === refuseCtx)) {
+          return { error: `this card cannot hold a ${facts.ctx}-token context` };
+        }
         return [{
           key: facts.runId,
           cmd: facts.binary,
@@ -178,8 +192,7 @@ const AXED_UNKEPT_PROFILE: EngineProfileSpec = {
   describe: () => ({ argv: [], features: [] }),
 };
 
-const DROPPER_PROFILE: EngineProfileSpec = {
-  intro: 'localModels.llamacppProfileIntro',
+const DROPPER_PROFILE: EngineProfileSpec = {  intro: 'localModels.llamacppProfileIntro',
   groups: [],
   // The llama.cpp shape: the only field its profile keeps is a draft choice, so
   // a launch's ctx / resource mode are NOT storable there.
@@ -192,9 +205,38 @@ const DROPPER_PROFILE: EngineProfileSpec = {
 };
 
 let modelId = '';
+/** A second registry model, so "another model is serving" is expressible. */
+let otherModelId = '';
 const realFetch = globalThis.fetch;
 /** Every profile the AXED engine was actually spawned with, in order. */
 const axedLaunchProfiles: Array<Record<string, unknown> | undefined> = [];
+/** The resolved ctx of every LADDER launch, in order. */
+const ladderLaunchCtx: number[] = [];
+/** Chat requests the fake engine served, warmups included. */
+let chatCalls = 0;
+/** When set, the chat call never answers until its signal aborts. */
+let hangChat = false;
+
+/** The runner seams every test in this file launches with (a test that wants a
+ *  launch which will NOT stop swaps `killTreeImpl` out and puts this back). */
+const RUNNER_DEPS: Parameters<typeof setLocalRunnerDepsForTests>[0] = {
+  spawnImpl: spawnTracked,
+  killTreeImpl: (pid) => alivePids.delete(pid),
+  pidAliveImpl: (pid) => alivePids.has(pid),
+  processCommandLineImpl: () => 'stub-tune-server',
+  healthProbe: async () => true,
+  readyTimeoutMs: 5_000,
+};
+
+/** The registry as every test starts: two models, no profiles, no remembered
+ *  form. Tests that write a profile must not leak it into the next one — a
+ *  stored `maxContext` answers `auto`, which changes the candidate list. */
+let fixture: Record<string, unknown> = {};
+function seedModels(): void {
+  const dir = modelsRoot();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(fixture, null, 2)}\n`);
+}
 
 beforeAll(() => {
   const dir = modelsRoot();
@@ -202,19 +244,31 @@ beforeAll(() => {
   const filePath = path.join(dir, 'tune-weights.stub');
   fs.writeFileSync(filePath, 'stub weights');
   modelId = 'local-import/tune-weights.stub';
-  fs.writeFileSync(
-    path.join(dir, 'installed.json'),
-    `${JSON.stringify({
-      [modelId]: {
-        id: modelId,
-        repo: 'local-import',
-        filename: 'tune-weights.stub',
-        filePath,
-        size: fs.statSync(filePath).size,
-        downloadedAt: Date.now(),
-      },
-    }, null, 2)}\n`,
-  );
+  const otherPath = path.join(dir, 'tune-other.stub');
+  fs.writeFileSync(otherPath, 'stub weights too');
+  otherModelId = 'local-import/tune-other.stub';
+  fixture = {
+    [modelId]: {
+      id: modelId,
+      repo: 'local-import',
+      filename: 'tune-weights.stub',
+      filePath,
+      size: fs.statSync(filePath).size,
+      downloadedAt: Date.now(),
+    },
+    [otherModelId]: {
+      id: otherModelId,
+      repo: 'local-import',
+      filename: 'tune-other.stub',
+      filePath: otherPath,
+      size: fs.statSync(otherPath).size,
+      downloadedAt: Date.now(),
+      // Named, so the refusal can be asserted to name the model the operator
+      // sees rather than an internal id.
+      name: 'other-weights',
+    },
+  };
+  seedModels();
 
   const installRoot = path.join(getOcrHomeDir(), 'engines');
   const record = (engine: string) => {
@@ -236,6 +290,9 @@ beforeAll(() => {
     [`${AXED}:cpu`]: record(AXED),
     [`${AXIS_ONLY}:cpu`]: record(AXIS_ONLY),
     [`${AXED_UNKEPT}:cpu`]: record(AXED_UNKEPT),
+    [`${LADDER}:cpu`]: record(LADDER),
+    [`${PARTIAL}:cpu`]: record(PARTIAL),
+    [`${REFUSER}:cpu`]: record(REFUSER),
   });
 
   registerEngine(stubEngine(KEEPER, 'Stub Keeper', KEEPER_PROFILE));
@@ -249,15 +306,13 @@ beforeAll(() => {
   registerEngine(stubEngine(AXED_UNKEPT, 'Stub Axed Unkept', AXED_UNKEPT_PROFILE, (facts) => {
     axedLaunchProfiles.push(facts.profile as Record<string, unknown> | undefined);
   }));
+  registerEngine(stubEngine(LADDER, 'Stub Ladder', KEEPER_PROFILE, (facts) => {
+    ladderLaunchCtx.push(facts.ctx);
+  }, 32768));
+  registerEngine(stubEngine(PARTIAL, 'Stub Partial', KEEPER_PROFILE, undefined, 32768, 8192));
+  registerEngine(stubEngine(REFUSER, 'Stub Refuser', KEEPER_PROFILE, undefined, 32768, true));
 
-  setLocalRunnerDepsForTests({
-    spawnImpl: spawnTracked,
-    killTreeImpl: (pid) => alivePids.delete(pid),
-    pidAliveImpl: (pid) => alivePids.has(pid),
-    processCommandLineImpl: () => 'stub-tune-server',
-    healthProbe: async () => true,
-    readyTimeoutMs: 5_000,
-  });
+  setLocalRunnerDepsForTests(RUNNER_DEPS);
   setTuneDepsForTests({ waitPollMs: 5, stopPollMs: 5 });
 });
 
@@ -265,20 +320,40 @@ beforeAll(() => {
  *  so the axis candidate wins deterministically. The "speed" is the fake
  *  measurement's only control — no timing, no call order. */
 let fasterWhenDrafterOff = false;
-
 beforeEach(() => {
   fasterWhenDrafterOff = false;
+  hangChat = false;
+  chatCalls = 0;
+  axedLaunchProfiles.length = 0;
+  ladderLaunchCtx.length = 0;
+  seedModels();
   // The engine's own OpenAI surface: /v1/models names the model, the chat call
   // reports the token count the tune divides by wall time.
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/v1/models')) {
       return new Response(JSON.stringify({ data: [{ id: 'tune-weights' }] }), { status: 200 });
     }
+    chatCalls += 1;
+    if (hangChat) {
+      // A real fetch rejects when its signal aborts; the fake does the same, so
+      // an abort from the console can be proven to reach the request.
+      const signal = init?.signal;
+      return new Promise<Response>((_, reject) => {
+        const fail = () => reject(signal?.reason ?? new Error('aborted'));
+        if (signal?.aborted) fail();
+        else signal?.addEventListener('abort', fail, { once: true });
+      });
+    }
     // The stub engine's `spawnPlan` hook recorded the profile this launch was
     // spawned with, so the fake can "measure" the configuration under test.
     const running = axedLaunchProfiles.at(-1);
-    const tokens = fasterWhenDrafterOff && running?.drafting === 'off' ? 640 : 64;
+    const ctx = ladderLaunchCtx.at(-1);
+    let tokens = 64;
+    if (fasterWhenDrafterOff && running?.drafting === 'off') tokens = 640;
+    // The ladder stub: 8K measures 1.5 % faster, INSIDE the tie band, so the
+    // policy below must keep the larger context instead of chasing the number.
+    if (ctx === 8192) tokens = 65;
     return new Response(
       JSON.stringify({ id: 'x', choices: [{ message: { content: 'ok' } }], usage: { completion_tokens: tokens } }),
       { status: 200, headers: { 'content-type': 'application/json' } },
@@ -295,6 +370,9 @@ afterAll(() => {
   unregisterEngine(AXED);
   unregisterEngine(AXIS_ONLY);
   unregisterEngine(AXED_UNKEPT);
+  unregisterEngine(LADDER);
+  unregisterEngine(PARTIAL);
+  unregisterEngine(REFUSER);
   globalThis.fetch = realFetch;
 });
 
@@ -406,15 +484,21 @@ describe('tune this model', () => {
     expect(remembered?.tokPerSec).toBe(job.best!.tokPerSec);
     expect(remembered?.ctx).toBe(job.best!.ctx);
     expect(remembered?.headroom).toBe(job.best!.headroom);
+    // The spread rides with the persisted reading: once the job is trimmed out
+    // of the registry, "42.1 ± 1.3" is still a measurement, while "42.1" would
+    // be a single sample presented as a fact.
+    expect(remembered?.stddev).toBe(job.best!.stddev);
+    expect(typeof remembered?.stddev).toBe('number');
 
     const live = activeRunFor(modelId);
     if (live) stopLocalRun(live.id);
   });
 
   test('a winning axis survives a profile that cannot keep ctx, and the landing launch IS the winner', async () => {
-    // Nothing storable carries the shape here (ctx / mode are dropped), so the
-    // save is skipped — yet the axis IS storable and the operator must get the
-    // configuration the tune just measured, not a fallback.
+    // Nothing carries ctx / mode here, but the drafter choice IS storable — the
+    // save keeps what the engine keeps instead of skipping the write wholesale
+    // (the old behaviour threw the measured choice away on llama.cpp: the
+    // landing launch ran it, the next Start did not).
     fasterWhenDrafterOff = true;
     axedLaunchProfiles.length = 0;
     const started = startTuneJob({ modelId, engine: AXIS_ONLY, headroom: true, axes: { drafting: true } });
@@ -426,7 +510,7 @@ describe('tune this model', () => {
     expect(job.total).toBe(3);
     expect(job.best?.drafting).toBe('off');
     expect(job.persisted).toBe(false);
-    expect(profileFor(readInstalledModels()[modelId]!, AXIS_ONLY)).toBeUndefined();
+    expect(profileFor(readInstalledModels()[modelId]!, AXIS_ONLY)).toEqual({ drafting: 'off' });
     const live = activeRunFor(modelId);
     expect(live).not.toBeNull();
     expect(live?.ctx).toBe(job.best!.ctx);
@@ -474,6 +558,134 @@ describe('tune this model', () => {
     if (live) stopLocalRun(live.id);
   });
 
+  test('each candidate is measured with one warmup and repeated runs, and the spread travels with it', async () => {
+    // One request per candidate cannot rank two configurations: load state and
+    // one-off allocations move a single sample by several percent. The job asks
+    // for a warmup plus three timed requests and reports the spread.
+    const started = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.results).toHaveLength(2);
+    for (const result of job.results) {
+      expect(result.samples).toHaveLength(3);
+      expect(typeof result.stddev).toBe('number');
+    }
+    // Two candidates × (1 warmup + 3 timed) chat requests.
+    expect(chatCalls).toBe(8);
+    expect(job.lines.some((line) => line.text.includes('3 runs'))).toBe(true);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('a faster reading inside the noise band loses to more context', async () => {
+    // The 8K candidate measures 1.5 % faster — inside the 3 % tie band, i.e.
+    // indistinguishable from noise on this host. Giving up half the context for
+    // that is a loss, so the policy keeps the larger context and says why.
+    const started = startTuneJob({ modelId, engine: LADDER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    // auto (32768) in both modes, then 16384 and 8192 at the baseline mode.
+    expect(job.total).toBe(4);
+    expect(job.fastest?.ctx).toBe(8192);
+    expect(job.best?.ctx).toBe(32768);
+    // The baseline resource mode wins the remaining tie.
+    expect(job.best?.headroom).toBe(true);
+    expect(job.lines.some((line) => line.text.includes('inside the noise band'))).toBe(true);
+
+    const live = activeRunFor(modelId);
+    expect(live?.ctx).toBe(32768);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('a stored context answers auto, never the candidates being measured', async () => {
+    // An engine-owned placement keeps the launch ctx on its profile (Strata's
+    // `maxContext`), and the first Tune writes it. If that stored number
+    // overruled the requested one, every later candidate would measure the SAME
+    // context and the job would rank one configuration against itself.
+    setEngineProfile(modelId, LADDER, { maxContext: 32768, resourceMode: 'work' });
+    const started = startTuneJob({ modelId, engine: LADDER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    // Every candidate ran at the ctx it asked for, so the search saw more than
+    // one context even though the profile carried a stored value.
+    const measured = new Set(job.results.map((result) => result.ctx));
+    expect(measured.size).toBeGreaterThan(1);
+    expect(measured.has(16384)).toBe(true);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('a saved context does not trap the next tune below itself', async () => {
+    // A first tune that lands at 16K saves it, and `auto` then resolves to 16K.
+    // Without a rung ABOVE the baseline, every later tune would be measured at
+    // 16K and below — the 32K reading it lost to could never be taken again.
+    setEngineProfile(modelId, LADDER, { maxContext: 16384, resourceMode: 'work' });
+    const started = startTuneJob({ modelId, engine: LADDER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    const measured = job.results.map((result) => result.ctx);
+    expect(measured).toContain(16384);
+    expect(measured).toContain(8192);
+    // The rung the saved value would otherwise have hid for good.
+    expect(measured).toContain(32768);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('a candidate this machine cannot launch is skipped, not the whole job', async () => {
+    // Each candidate on an engine-owned placement is a multi-minute cold load,
+    // and "does this context fit" is answered by the engine, not by the planner
+    // (ADR-0044 §5). One shape the card refuses must not throw away the
+    // readings already taken.
+    const started = startTuneJob({ modelId, engine: PARTIAL, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.total).toBe(4);
+    // The refused rung is named, and the other three were measured.
+    expect(job.results.map((result) => result.ctx)).not.toContain(8192);
+    expect(job.results).toHaveLength(3);
+    expect(job.skipped).toHaveLength(1);
+    expect(job.skipped?.[0]?.ctx).toBe(8192);
+    expect(job.skipped?.[0]?.reason).toContain('cannot hold');
+    // The job still lands its winner and leaves it serving.
+    expect(job.best?.ctx).toBe(32768);
+    const live = activeRunFor(modelId);
+    expect(live?.ctx).toBe(32768);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('a tune whose every candidate is refused fails with the machine’s reason', async () => {
+    const started = startTuneJob({ modelId, engine: REFUSER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('failed');
+    expect(job.results).toHaveLength(0);
+    // The engine's own words, so the operator knows what to change.
+    expect(job.error).toContain('cannot hold');
+    // Nothing was left serving by a job that never measured.
+    expect(activeRunFor(modelId)).toBeNull();
+  });
+
   test('a cancelled tune stops its candidate and leaves no run serving', async () => {
     const started = startTuneJob({ modelId, engine: KEEPER, headroom: true });
     expect(started.ok).toBe(true);
@@ -487,6 +699,100 @@ describe('tune this model', () => {
     // The candidate's launch was a temporary configuration: it must not be left
     // serving as the model's real one.
     expect(activeRunFor(modelId)).toBeNull();
+  });
+
+  test('cancel aborts the request in flight instead of waiting out the run', async () => {
+    // A three-repetition measurement on a real model is tens of seconds. The
+    // job must not keep the card busy after the operator pressed Stop.
+    hangChat = true;
+    const started = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    // Wait until the measurement has actually started (the warmup is waiting).
+    const deadline = Date.now() + 5_000;
+    while (chatCalls === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(chatCalls).toBeGreaterThan(0);
+
+    const cancelled = cancelTuneJob(started.job.id);
+    expect(cancelled.ok).toBe(true);
+    const job = await settle(started.job);
+    expect(job.state).toBe('cancelled');
+    // The hung request was released, so the candidate's launch could be stopped.
+    expect(activeRunFor(modelId)).toBeNull();
+  });
+
+  test('a tune is refused while ANOTHER model is serving', async () => {
+    // Two models on one card: the candidate reloads would be measured against
+    // whatever the other model holds, and the noise band would happily call the
+    // result a win.
+    const other = await startLocalRun({ modelId: otherModelId, engine: KEEPER, options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(other.ok).toBe(true);
+    if (!other.ok) return;
+    try {
+      const refused = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+      expect(refused.ok).toBe(false);
+      if (refused.ok) return;
+      expect(refused.code).toBe('tune-busy');
+      expect(refused.error).toContain('other-weights');
+    } finally {
+      stopLocalRun(other.run.id);
+    }
+  });
+
+  test('a tune is refused while another tune is running, whichever model it is for', async () => {
+    // A longer readiness beat keeps the first job running long enough to ask.
+    setTuneDepsForTests({ waitPollMs: 200, stopPollMs: 5 });
+    try {
+      const first = startTuneJob({ modelId: otherModelId, engine: KEEPER, headroom: true });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      try {
+        // Different model: the message has to say WHICH job is in the way.
+        const other = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+        expect(other.ok).toBe(false);
+        if (other.ok) return;
+        expect(other.code).toBe('tune-running');
+        expect(other.error).toContain(otherModelId);
+        // Same model: the plain phrasing.
+        const same = startTuneJob({ modelId: otherModelId, engine: KEEPER, headroom: true });
+        expect(same.ok).toBe(false);
+        if (same.ok) return;
+        expect(same.code).toBe('tune-running');
+        expect(same.error).toContain('already running');
+      } finally {
+        cancelTuneJob(first.job.id);
+        await settle(first.job);
+      }
+    } finally {
+      setTuneDepsForTests({ waitPollMs: 5, stopPollMs: 5 });
+    }
+  });
+
+  test('a launch that will not stop fails the tune instead of pricing two engines', async () => {
+    const live = await startLocalRun({ modelId, engine: KEEPER, options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(live.ok).toBe(true);
+    if (!live.ok) return;
+    // The kill is a no-op, so the run stays `ready` no matter how long Tune waits.
+    setLocalRunnerDepsForTests({ ...RUNNER_DEPS, killTreeImpl: () => {} });
+    setTuneDepsForTests({ waitPollMs: 5, stopPollMs: 5, stopDeadlineMs: 60 });
+    try {
+      const started = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      const job = await settle(started.job);
+      expect(job.state).toBe('failed');
+      expect(job.error).toContain('did not stop');
+      // Nothing was measured: a reading taken now would price two engines.
+      expect(job.results).toHaveLength(0);
+      expect(job.best).toBeUndefined();
+    } finally {
+      setLocalRunnerDepsForTests(RUNNER_DEPS);
+      setTuneDepsForTests({ waitPollMs: 5, stopPollMs: 5 });
+      stopLocalRun(live.run.id);
+    }
   });
 
   test('a disabled model is refused with the runner’s own code', () => {

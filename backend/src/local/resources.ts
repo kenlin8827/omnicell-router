@@ -22,6 +22,12 @@ const PICTURES_RESERVE_MIB = 2048;
 const WORK_FIFTH_CAP_MIB = 1536;
 /** Below this card size the fifth is capped (a fifth of 12 GB cost ~20% speed vs the cap). */
 const SMALL_CARD_GB = 16;
+/** Never keep less than this for the OS: below it the machine swaps and the
+ *  engine's own threads stall harder than a smaller cache would. */
+const RAM_KEEP_MIN_GIB = 2;
+/** Slack left on top of an engine's declared resident set, so the allocator's
+ *  own overhead does not land in the OS's free list. */
+const RAM_FIT_MARGIN_GIB = 2;
 
 export type ResourceMode = 'work' | 'performance';
 
@@ -46,10 +52,22 @@ export interface ResourceInput {
   vramMb?: number;
   /** Total system RAM in bytes. */
   ramBytes: number;
+  /** RAM available to a launch right now, in bytes (`os.freemem`, the same
+   *  reading the engine itself budgets with). The resident set has to fit in
+   *  THIS, not in the machine: a browser holding half of RAM leaves the arena
+   *  nowhere to land even though the total says otherwise. Absent = assume the
+   *  whole machine is free. */
+  ramAvailableBytes?: number;
   /** A vision reader that runs on the GPU needs room of its own. Strata's
    *  encoder runs on the CPU in this gateway, so this is false unless an
    *  engine says otherwise. */
   visionOnGpu?: boolean;
+  /** Bytes the launch must keep RESIDENT in RAM (Strata: the expert arena the
+   *  pack declares). "Leave room" may not ask for more than what is left after
+   *  it, or the engine falls back to streaming every expert from disk — the
+   *  opposite of what the switch is for, and minutes of silence at the first
+   *  prompt. Absent = the launch declares no resident need. */
+  ramNeedBytes?: number;
 }
 
 /**
@@ -78,9 +96,51 @@ export function resourceReserves(input: Pick<ResourceInput, 'vramMb' | 'visionOn
 export function resourcePlan(input: ResourceInput): ResourcePlan {
   const reserves = resourceReserves(input);
   if (input.headroom) {
-    return { mode: 'work', reserveMib: reserves.work, ramKeepGib: ramKeepGib(input.ramBytes) };
+    const keep = ramKeepForNeed(
+      ramKeepGib(input.ramBytes),
+      ramBudgetBytes(input.ramBytes, input.ramAvailableBytes),
+      input.ramNeedBytes,
+    );
+    // A launch whose resident set leaves no room for the OS gets no figure at
+    // all: asking the engine to keep 8 GiB free when it needs everything back
+    // only guarantees the arena misses (`expert arena needs 41.02 GiB ... 12.61
+    // GiB short`), and the engine's own default is no worse.
+    return { mode: 'work', reserveMib: reserves.work, ...(keep != null ? { ramKeepGib: keep } : {}) };
   }
   return { mode: 'performance', reserveMib: reserves.performance };
+}
+
+/**
+ * The bytes a launch may spend on its resident set: what is AVAILABLE now when
+ * the host reports it, else the machine's total. "Leave room" is measured
+ * against this, not against the machine — the vendor's fifth-of-the-PC figure
+ * already assumes an idle desktop, and a machine whose RAM is half held by a
+ * browser needs no extra figure kept free.
+ */
+export function ramBudgetBytes(ramBytes: number, ramAvailableBytes?: number): number {
+  if (ramAvailableBytes == null || ramAvailableBytes <= 0) return ramBytes;
+  return Math.min(ramBytes, ramAvailableBytes);
+}
+
+/**
+ * The RAM figure a "leave room" launch can actually afford. The vendor's
+ * fifth-of-the-PC rule is a fact about the machine, not about what is running
+ * on it: on a PC where the engine's own resident set is most of the budget,
+ * the figure is exactly what pushes the set over the edge. The launch therefore
+ * keeps the smaller of the two, and none when nothing is left to give.
+ */
+export function ramKeepForNeed(defaultKeep: number, budgetBytes: number, needBytes?: number): number | undefined {
+  if (needBytes == null || needBytes <= 0) return defaultKeep;
+  const spare = Math.floor((budgetBytes - needBytes) / 1_073_741_824) - RAM_FIT_MARGIN_GIB;
+  if (spare < RAM_KEEP_MIN_GIB) return undefined;
+  return Math.min(defaultKeep, spare);
+}
+
+/** Whether a resident set lands in RAM at all: the budget has to hold it plus
+ *  the allocator's own slack. False is the difference between experts served
+ *  from RAM and experts streamed off the drive. */
+export function ramNeedFits(budgetBytes: number, needBytes: number): boolean {
+  return needBytes + RAM_FIT_MARGIN_GIB * 1_073_741_824 <= budgetBytes;
 }
 
 /** The engine environment a plan writes into the run config's `env` block. */

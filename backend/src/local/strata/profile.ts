@@ -4,15 +4,17 @@
  * §10, §13).
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../cli/paths.js';
-import { resourceReserves } from '../resources.js';
+import { ramBudgetBytes, ramNeedFits, resourcePlan, resourceReserves } from '../resources.js';
 import type {
   EngineDeclaration,
   EngineFieldSpec,
   EngineProfileGroup,
   EngineProfileSpec,
   EngineProfileWhere,
+  EngineRamResident,
   EngineRunControls,
   EngineSetupSpec,
 } from '../engine-runtime.js';
@@ -24,6 +26,7 @@ import {
   isFile,
   normalizeStrataProfile,
   pythonCandidates,
+  readPackExpertBytes,
   strataRuntimeDir,
 } from './helpers.js';
 import { adapterFor, layoutKindFor, resolveStrataLayout } from './registry.js';
@@ -90,11 +93,13 @@ export const STRATA_SETUP: EngineSetupSpec = {
  * the console renders the declaration; it never estimates an engine-owned
  * placement itself). The dense half rides the GPU at VRAM bandwidth; one
  * token pulls `expertsUsed / experts` of the expert mass through the pack
- * index at page-cache bandwidth (cold-cache disk reads are the pessimistic
- * tail, not the estimate).
+ * index — at RAM bandwidth when the arena fits, at the drive's when it does
+ * not (the vendor's own assumed 1.5 GB/s, the figure its `prefill plan` line
+ * quotes; a slow drive measures far below it and the panel says so).
  */
 const DENSE_GB_PER_SEC = 250;
 const EXPERT_STREAM_GB_PER_SEC = 50;
+const EXPERT_DISK_GB_PER_SEC = 1.5;
 
 /** Bytes a launch maps EAGERLY: the pack's dense half and its index. */
 function eagerPackBytes(pack: string): number | undefined {
@@ -107,16 +112,56 @@ function eagerPackBytes(pack: string): number | undefined {
 }
 
 /** The estimate half of the declaration, from facts the caller resolved. */
-function estimateStrataRun(layout: StrataLayout, where: EngineProfileWhere): Pick<EngineDeclaration, 'estTokPerSec' | 'firstLoadBytes'> {
+function estimateStrataRun(
+  layout: StrataLayout,
+  where: EngineProfileWhere,
+): Pick<EngineDeclaration, 'estTokPerSec' | 'firstLoadBytes' | 'ramResident'> {
   const eager = eagerPackBytes(layout.pack);
   if (eager == null) return {};
   const experts = where.meta?.experts ?? 0;
   const used = where.meta?.expertsUsed ?? 0;
   const total = where.sizeBytes ?? 0;
-  if (experts <= 0 || used <= 0 || total <= eager) return { firstLoadBytes: eager };
-  const expertBytesPerToken = (total - eager) * Math.min(1, used / experts);
-  const secondsPerToken = eager / 1e9 / DENSE_GB_PER_SEC + expertBytesPerToken / 1e9 / EXPERT_STREAM_GB_PER_SEC;
-  return { estTokPerSec: Math.max(1, Math.round(1 / Math.max(1e-6, secondsPerToken))), firstLoadBytes: eager };
+  // The pack states the arena it wants; without that header the expert mass is
+  // the file minus what is mapped eagerly (an over-estimate — the GGUF also
+  // carries the n-gram table — but it only ever errs toward warning).
+  const resident = readPackExpertBytes(layout.pack) ?? (experts > 0 && used > 0 && total > eager ? total - eager : undefined);
+  if (experts <= 0 || used <= 0) return { firstLoadBytes: eager };
+  const expertMass = resident ?? Math.max(0, total - eager);
+  if (expertMass <= 0) return { firstLoadBytes: eager };
+  const fits = resident == null ? undefined : residentFit(resident, where);
+  const expertBytesPerToken = expertMass * Math.min(1, used / experts);
+  const secondsPerToken =
+    eager / 1e9 / DENSE_GB_PER_SEC +
+    expertBytesPerToken / 1e9 / (fits?.fits === false ? EXPERT_DISK_GB_PER_SEC : EXPERT_STREAM_GB_PER_SEC);
+  return {
+    estTokPerSec: Math.max(1, Math.round(1 / Math.max(1e-6, secondsPerToken))),
+    firstLoadBytes: eager,
+    ...(fits ? { ramResident: fits } : {}),
+  };
+}
+
+/**
+ * Whether this machine can hold the pack's resident set, and what the launch
+ * can spend on it. Budgeted exactly as the launch budgets it: what is FREE now
+ * (a browser holding half of RAM leaves the arena nowhere to land, whatever the
+ * machine's total says), minus the figure "leave room" writes.
+ */
+function residentFit(residentBytes: number, where: EngineProfileWhere): EngineRamResident {
+  const ramBytes = where.ramBytes ?? os.totalmem();
+  const availableBytes = ramBudgetBytes(ramBytes, where.ramAvailableBytes ?? os.freemem());
+  const keep = resourcePlan({
+    headroom: where.headroom !== false,
+    ...(where.vramMb != null ? { vramMb: where.vramMb } : {}),
+    ramBytes,
+    ramAvailableBytes: availableBytes,
+    ramNeedBytes: residentBytes,
+  }).ramKeepGib;
+  const spendable = availableBytes - (keep ?? 0) * 1_073_741_824;
+  return {
+    bytes: residentBytes,
+    availableBytes: Math.max(0, spendable),
+    fits: ramNeedFits(spendable, residentBytes),
+  };
 }
 
 /** The groups one model's launch reads; empty = the launch needs no form. */
@@ -172,6 +217,7 @@ export const STRATA_PROFILE: EngineProfileSpec = {
     // next to MTP/Vision — the plan panel is where a switch and its effect meet.
     const reserves = resourceReserves({ vramMb: where.vramMb });
     const reserve = where.headroom === false ? reserves.performance : reserves.work;
+    const estimate = estimateStrataRun(layout, where);
     return {
       argv: [`--engine strata --config ${strataConfigPath(layout, ctx)}`],
       features: [
@@ -181,6 +227,13 @@ export const STRATA_PROFILE: EngineProfileSpec = {
         // the general program needs the sibling encoder beside the engine.
         { label: 'Vision', on: !!layout.mmproj && !!(layout.visionExe || layout.visionInEngine) },
         { label: `VRAM −${reserve} MiB`, on: true },
+        // The arena the pack declares, and whether THIS machine holds it. Off
+        // is the difference between experts in RAM and experts off the drive —
+        // the one fact that decides whether a long prompt takes seconds or
+        // minutes, so it sits beside the capability chips before the launch.
+        ...(estimate.ramResident
+          ? [{ label: `RAM ${(estimate.ramResident.bytes / 1_073_741_824).toFixed(1)} GiB`, on: estimate.ramResident.fits }]
+          : []),
         // One-at-a-time is the default and says nothing; a batch the operator
         // asked for is a fact worth seeing next to MTP/Vision.
         ...(parallel >= 2 ? [{ label: `Parallel ×${parallel}`, on: true }] : []),
@@ -189,7 +242,7 @@ export const STRATA_PROFILE: EngineProfileSpec = {
       // it so a blank override reads as "follows the model", never as an empty
       // pick. Absent when the layout resolved no projector (or vision is off).
       ...(layout.mmproj ? { resolved: { mmproj: layout.mmproj } } : {}),
-      ...estimateStrataRun(layout, where),
+      ...estimate,
     };
   },
   // The HTTP surface answers as the pack's name — the same string the generated

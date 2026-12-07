@@ -47,6 +47,7 @@ interface EngineRuntime {
 
 - `engineSupportFor(file, meta, profiles)` 把 `runtime.serves()` 折过整个注册表，自身不含任何引擎名。返回值携带逐引擎裁决（`serves`、`family`、`needsSetup`、`reason`），于是控制台用引擎自己的话解释被阻挡的原因，而不是靠翻译猜。
 - `startLocalRun` 按裁决放行，预检 `profile.paths()`，经 `placement` 解析 ctx/ngl（gateway → `plan.ts`；engine → `resolveCtx`），再拉起 `spawnPlan()`。`buildSpawnPlan` 是异步的，因为运行时可能要分配端口。
+- 控制台的命令面板走的是**同一套解析**和**同一个 `spawnPlan()`**，只是把 `EngineRunFacts.preview` 置位（`previewLocalLaunch` → `/plan` 的 `command`）：展示的 argv 就是点击启动会拉起的 argv，ctx/ngl 已解析。预览不得写入派生输入或占用任何资源——Strata 只给出 `strataConfigPath()` 将要使用的路径，而不调用 `writeStrataConfig`，所以打开面板不会留下操作者并未启动的配置。但文件里**是什么**仍然要报出来：spawn spec 的 `derived: [{ path, content }]` 携带真正会写到磁盘的那份字节（Strata 的运行配置本身就是引擎命令行，所以只有 `--config <文件>` 的 argv 会把真正的 `strata` argv 藏起来）；真实启动已经写好了文件，因此只报路径。预览里的端口是下一个空闲端口；真正启动时会重新分配，可能不同。
 - `/plan` 对引擎自持分层返回 `mode: 'declared'` 与通用的 `declaration: { argv, features }`——引擎自己的摘要，于是没有路由需要知道 `--pack` 是什么。声明还可以携带引擎自己的估算（`estTokPerSec`、`firstLoadBytes`——Strata 的加载模型：dense 半驻留显存按 VRAM 带宽，每 token 流过 `expertsUsed / experts` 的专家质量）：控制台把它们显示在和规划器相同的估算卡片上，且 `firstLoadBytes` 是事实（急切加载的字节数）而不是显示数字——首载时间的换算率由控制台自己掌握。
 - `/engines` 每行返回 `runtime: { placement, accepts, profile }`。运行页从这一块渲染控件与整张 profile 表单：`accepts.ngl: false` 隐藏层数选择，`profile: null` 隐藏抽屉里的 profile 段。
 - 目标推荐搬到 `EngineDef.recommendTarget(detectSummary)`，`detect.ts` 只报告机器事实，推荐表按实际存在的引擎生成。
@@ -129,7 +130,7 @@ interface EngineRuntime {
 | 没有 `.venv` 解释器 | 拒绝，点名解释器 |
 | 稠密模型 | 拒绝（不变，源于引擎本身的性质） |
 
-profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物（`mtp`、`mmproj`——安装事实已在 §10 移到引擎设置，pack 覆盖在 §11 移除），加上两个真正属于单次启动的旋钮（`kv`、`maxContext`）。空记录是常态，这个引擎不会再设 `needsSetup`，`serves()` 也不再以「运维必须提供什么」为前提。
+profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物（`mtp`、`mmproj`——安装事实已在 §10 移到引擎设置，pack 覆盖在 §11 移除），加上两个真正属于单次启动的旋钮（`kv`，以及 `maxContext`——自下面 2026-12-07 的 ctx 修订起它只回答 `auto`，控件是运行页的阶梯）。空记录是常态，这个引擎不会再设 `needsSetup`，`serves()` 也不再以「运维必须提供什么」为前提。
 
 另外两处随之改变：
 
@@ -153,7 +154,7 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
 - **`EngineRuntime.setup?` 是契约**（`EngineSetupSpec`：intro + `EngineFieldSpec[]` + `normalize`），像 profile spec 一样序列化到 `/engines` 行上，由引擎页通用渲染，存进 `local-settings.json` 的 `engineSetup[engineId]`。设置路由经由持有引擎的 `normalize` 校验，自己不认识任何字段名。
 - **解析链：setup → 环境变量（`STRATA_HOME`/`STRATA_DATA`）→ 从模型路径发现 → binary 锚点。** 显式的安装路径是运维意图，所以排在发现之前；没有 setup 时，位于另一棵树里的模型仍然按自己的树解析。
 - **表单预填发现结果（2026-11-26 修订）。** setup 字段可以声明 `picker: 'directory' | 'file'`（用服务端 `FilePickerModal` 渲染），spec 可以提供 `resolve(ctx): Record<string, string>`——同一条发现链，但去掉模型路径、去掉已存覆盖（过期的 pin 不能被当成"发现答案"回显）。设置路由把结果暴露为 `engineSetupResolved`；控制台显示 stored ?? resolved，保存时把**显示出来**的值固化为 pin——运维看到的路径就是运行的路径。清空字段即交还给自动发现。解析值**跟随**另一个设置的字段（Strata 的 `python` ← 工作区的 `.venv`）声明 `derived: true`：解析值只以占位符幽灵显示，未被亲手编辑就永不固化——固化派生值只会在它跟随的字段变动后变成过期路径。
-- **每模型 profile 删掉这三个键。** `normalize` 本来就丢未知键，所以旧版本写入的 `workspace`/`root` 会被忽略而不是报错。留在每模型层的是真正每模型的东西：`mtp`、`mmproj` 逃生舱，以及启动调优（`kv`、`maxContext`）。pack 目录本身保持**不可配置**（§9，§11 进一步强化）：它从数据根下的模型文件夹名推导，构建也发布到那里。
+- **每模型 profile 删掉这三个键。** `normalize` 本来就丢未知键，所以旧版本写入的 `workspace`/`root` 会被忽略而不是报错。留在每模型层的是真正每模型的东西：`mtp`、`mmproj` 逃生舱，以及启动调优（`kv`，以及作为 `auto` 答案的 `maxContext`——见下面 2026-12-07 的 ctx 修订）。pack 目录本身保持**不可配置**（§9，§11 进一步强化）：它从数据根下的模型文件夹名推导，构建也发布到那里。
 
 ### 11. Pack 覆盖也拿掉了（2026-11-26）
 
@@ -203,7 +204,8 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
 - 参数字段一律渲染为下拉，禁用原生 `<select>`：`select` 字段的选项可在字面
   label 之外携带 `labelKey`（i18n），`customizable: true` 会追加「自定义…」
   选项，把下拉切换为手填路径输入——常见情况是点选，稀有的路径覆盖依然可行。
-  Strata 的 `maxContext` 是 `CTX_LADDER` 上的下拉（与运行页 ctx 阶梯同一来源）。
+  上下文只在运行页的 `CTX_LADDER` 阶梯上选，别处没有——自从下面 2026-12-07 的
+  ctx 修订之后，抽屉不再产出 `maxContext` 行（一个控件，一条阶梯）。
 
 ## 修订 — 2026-11-27：每个会草稿的引擎自己列出选项
 
@@ -599,3 +601,198 @@ interface EngineRefusalPart { asset: string; name: string }
 本次改动前缓存的裁决只有 `param`、没有 `part`，会显示原句而无跳转；`META_SCAN_VERSION` 13（上一段修订为能力标签提升的）会在同一趟里重新推导它。
 
 回归面：`frontend/src/lib/local-engine-verdict.test.ts`（构建从未见过的 code 仍然产出部件句**并且**有安装跳转——这是「新引擎零前端改动」的机器证明；没有 part 时保留原句且无跳转）、`backend/tests/local/engine-registry.test.ts`（运行时注册引擎自己的资产 id——`stub-runtime`、`stub-npu`——同时进入闸门两个分支）、`backend/tests/local/engines.test.ts`（不依赖 `kind` 的组件触发、前端行、没有任何页面安装的组件不带 part）。
+
+## 修订 — 2026-12-07：「留出空间」按**当前可用**内存度量，专家集能否装下必须声明
+
+资源开关的内存数字原本是**机器**的事实（总量的五分之一，夹在 5-8 GiB），却写进了一个要和其他程序共用这台机器的启动。在 64 GiB、浏览器占去一半内存的机器上实测：引擎报 `the expert arena needs 41.02 GiB of RAM, with the 8.00 GiB --ram-keep-gib asks to leave free and 28.41 GiB is available (12.61 GiB short)`，随后退回 `experts via mmap`——1694 个可借槽里 0 个可用，一个 64 token 的提示词 prefill 了 71 秒，解码 0.4–1.1 tok/s；而同一个 pack、同样的内存，走厂商自己的启动器（不传 `STRATA_RAM_KEEP_GIB`）时整个专家区常驻。是「留出空间」在索要本该属于专家区的 8 GiB。
+
+预算现在改为「这次启动真正能花的量」：
+
+```ts
+interface ResourceInput {
+  ramBytes: number;
+  ramAvailableBytes?: number;   // os.freemem()；缺省 = 整台机器
+  ramNeedBytes?: number;        // 引擎声明的常驻集
+}
+ramBudgetBytes(ramBytes, ramAvailableBytes)   // min(总量, 可用)
+ramKeepForNeed(defaultKeep, budgetBytes, needBytes)
+ramNeedFits(budgetBytes, needBytes)           // 常驻集 + 2 GiB 余量
+```
+
+- 预算取 `min(总量, 可用)`。内存已被别的程序占掉一半的机器不需要再额外留白；只剩 36 GiB 可用的机器也无法同时装下 33 GiB 的专家区并留出 8 GiB。
+- 留白会收缩到「扣除常驻集后还能省下的量」，低于 `RAM_KEEP_MIN_GIB`（2）时干脆不写——这个下限属于操作系统，绝不能变成一个把引擎自己的专家区逼去磁盘流式读取的数字。开关仍然表示「为我的工作留出空间」，只是不能再写出一个注定让专家区落空的数值。
+- 引擎**声明**自己的常驻集，网关不猜。Strata 读 packer 自己写的头（`native_experts.txt` 首行 `total <bytes>`）——这是引擎的专家区数字，而不是「GGUF 减去 dense 半边」（后者还会把 n-gram 表、dense 半边和 embedding 一起算进去）。老 pack / 半成品 pack 的兜底会偏向警告。
+
+「装不装得下」属于**声明**，不是控制台的启发式（`EngineDeclaration.ramResident = { bytes, availableBytes, fits }`）：计划面板打印 `RAM <需求> GiB` 标签，装不下时标签转为关闭态，估计卡片用自己的备注替换成磁盘流式的句子（`localModels.runEstSpeedDiskNote`，需求 vs 可用）。按内存速率给一个注定从磁盘流式读专家的启动估算速度，比不估算更糟：同一个 `isFit` 同时决定 `estTokPerSec`（1.5 GB/s，厂商 `prefill plan` 自己的假设）和那句警告，数字与措辞因此不可能互相矛盾。
+
+同样的两个宿主读数同时喂给两条路径——`spawnPlan`（启动）与 `EngineProfileWhere.ramBytes` / `ramAvailableBytes`（声明）——所以预览和启动用同一份预算（ADR-0043 的 preview ≠ launch 规则）。调用方注入它们（测试、计划路由）时，得到的是关于它所指名的那台机器、而不是 CI 机器的裁决。
+
+装不下不是错误：运行照样启动，专家从磁盘流式读取，控制台在第一个提示词**之前**就说清楚，而不是在 400 秒的沉默之后。改选「全部性能」、释放内存、把权重搬到 SSD 仍是操作者的修复动作；本次修订只阻止网关写出那个造成落空的数字。
+
+回归面：`backend/tests/local/resources.test.ts`（实测场景：总量 64 GiB、可用 36 GiB、专家区 35.45 GB → **不写** `STRATA_RAM_KEEP_GIB`；可用 40 GiB → 留白 4 GiB；没有读数 → 厂商数字不变）、`backend/tests/local/strata-runtime.test.ts`（pack 头声明的专家区在 24 GiB 预算下 `fits: false`、在 100 GiB 下 `true`，且错误一侧的速率是磁盘速率）。
+
+## 修订 — 2026-12-07：估算卡片的那句话读草稿开关
+
+估算速度本身是带宽模型（`每 token 触及的字节 ÷ 带宽`，或引擎声明的装载模型），这一点不变：草稿器的收益是接受率——它取决于目标模型、草稿器与提示词，任何文件大小都预测不了，只有 Measure 能回答。所以选草稿器、自动、关闭时**数字不变**是正确的。
+
+问题在那句备注不读开关：它对三种根本不会挂草稿器的启动都在承诺「草稿速度需要测速」——显式 `off`、没有草稿控件的引擎（`accepts.spec: false`）、以及 llama.cpp 的「自动」但没配对任何草稿器（`pickLlamaAutoDraft` 返回 null——自动从不选 n-gram）。这些状态下没有东西可测，那句话只会让人去找一份并不存在的收益。现在这句话跟着选择框的解析结果分支：只有真能挂草稿器时用 `runEstSpeedNote`，否则用 `runEstSpeedNoDraft`。两句话都不承诺自己没有的数字，估算本身没动——这是跟着启动走的文案，不是第二个估算。
+
+## 修订 — 2026-12-07：草稿类型永远可选，权重文件由操作者决定
+
+2026-12-06 的修订把草稿选择框过滤成 `draftMatch.choices`，并说手填的路径「仍然保留」。可它只有在已经存在时才保留——全新配置根本走不到文件那一行。只要扫描结果存在、而本机没有名字匹配的 GGUF，选择框里就只剩「自动」、`ngram-simple` 和 `off`；`draft-eagle3` / `draft-dflash*` 这些行被藏起来，于是 `specNeedsModel` 永远为假，输入框和「浏览」按钮从不渲染。也就是说，点一次「检测」会把原本完整的列表**缩小**（没有 `draftMatch` 的旧记录反而显示所有类型）。这与那次修订许诺的逃生通道正好相反。
+
+现在过滤只作用于**不需要文件**的类型。`needsModel` 类型永远列出：不管名字启发式有没有配对，它的 GGUF 都由操作者提供——选 EAGLE-3 再指向放在共享目录里的草稿文件，是完全正当的配置。`draftMatch` 仍然只决定「自动」选谁和「(Using …)」徽标，绝不决定操作者能选什么。切换类型时会清掉**上一个类型**留下的 `draftModel`，除非另一个已选类型仍需要它，因此启动永远不会把 `--spec-type draft-dflash` 和 EAGLE-3 的文件配在一起。
+
+表单按这个顺序读作两步：先是带说明的类型选择框，然后下面才是带标题的权重行。只有当前选中的类型**读取权重**时这一行才存在——MTP（头就在主 GGUF 里）、n-gram 变体和 `off` 根本没有文件控件；一个文件服务于所有读取权重的已选类型，因为 llama.cpp 只接受一个 `-md`。权重说明（`runDraftModelHint`）就渲染在它所描述的文件旁边，而不是挂在一个被抽屉过滤掉的 `runPageOwned` 字段上。
+
+profile 还带上了 llama.cpp 草稿面的其余部分：`extraSpecTypes`（第二个选择，合并成一个逗号分隔的 `--spec-type` 写出；该参数本来就接受列表）以及草稿模型自己的旋钮（`--spec-draft-ngl`、`--spec-draft-threads`、`--spec-draft-n-max`、`--spec-draft-n-min`、`--spec-draft-p-min`）。它们都是普通 profile 字段，由声明驱动抽屉渲染；运行页仍然独占主选择框和文件行，引擎测试「恰好一个 run-page-owned SELECT」的规则不变。调参只在选中非 n-gram 类型时写出——n-gram 变体用自己的 `--spec-ngram-*`。`off` 仍然压过所有类型和所有调参。
+
+回归面：`backend/tests/local/runner.test.ts`（需要文件的类型缺文件仍被拒绝；逗号选择、额外类型和每个调参标志按顺序进入 argv；仅 n-gram 不写草稿模型旋钮；`off` 丢弃额外类型）、`frontend/src/lib/local-draft.test.ts`（扫描没配到任何东西时 `needsModel` 行仍然可选；未配对的免文件行在当前选择加入前保持隐藏）。
+
+## 修订 — 2026-12-07：主流草稿器就是本引擎自己的 token，按使用量排序
+
+操作者真正在用的五种方案，对应 llama.cpp 自己的 `common_speculative_type_from_name_map`；控制台现在按使用量排序，而不是按源码映射碰巧写出的顺序：
+
+| 大家在用的 | token | 权重 |
+|---|---|---|
+| MTP（DeepSeek-V3/R1、Qwen3-Next、Gemma-4） | `draft-mtp` | 主模型内自带的头，或单独导出的头 GGUF |
+| EAGLE-3 | `draft-eagle3` | 针对目标训练的一层草稿 GGUF |
+| n-gram / prompt lookup | `ngram-simple`（另有 `ngram-map-*`、`ngram-mod`、`ngram-cache`） | 无 |
+| 独立小模型草稿 | `draft-simple` | 任何词表兼容的 GGUF |
+| DFlash 家族 | `draft-dflash` / `-dflash2` / `-dspark` / `-lilicorr` | 块扩散草稿 GGUF |
+
+五种里有两种在本引擎没有 token，控制台不会假装支持：**EAGLE-2** 检查点不是转换器写出的 `LlamaForCausalLMEagle3` 形状，**Medusa** 的头也不是 llama.cpp 能加载的 GGUF。列出来只会产生一个二进制拒绝的 `--spec-type`（启动即 exit 2），所以正确的修复是转换（EAGLE-2 → EAGLE-3）或换引擎，绝不是在这个选择框里加一行。
+
+模型自带 MTP 头时不需要文件：llama.cpp 会用目标模型自己建草稿上下文。这个门槛由 `matchDrafts` 的 `meta.hasNextn` 决定（与加载器读取的 `nextn_predict_layers` 是同一个事实），不是硬编码规则。给了草稿 GGUF 仍然会带 `-md`——单独导出的头文件就是这样用的。
+
+llama.cpp 每次启动只建**一个**草稿上下文，所以 argv 构建器直接拒绝两个草稿模型类型（`draft-simple`、`draft-eagle3`、`draft-mtp` 以及 DFlash 任一成员），而不是等引擎在初始化时抛错。n-gram 不读草稿上下文，并使用自己的 `--spec-ngram-*` 旋钮，所以可以和一个草稿类型并存。这种组合不是「两种草稿取并集」：`common_speculative::draft` 按固定顺序调用实现（n-gram 在前，草稿模型类型在后），第一个为该序列产出草稿的实现会清掉这一步的 `drafting`，因此 n-gram 先出手，草稿模型只补 n-gram 匹配不到的步骤——它是兜底，不是第二个意见。两者的草稿长度也来自不同参数（`--spec-ngram-*-size-m` / `-mod-n-max`，而不是 `--spec-draft-n-max`），这也是草稿模型调参只在草稿模型类型下写出的原因。自动的优先级仍是质量优先——先训练型草稿器，再是不额外占文件的 MTP 头——从不选 n-gram，也从不选普通草稿模型：文件名扫描无法把 `Qwen3-8B-Q8_0.gguf`（同一目标模型的另一个量化）和真正的草稿器区分开，所以 `draft-simple` 只由操作者手选，不做自动推断。它仍留在列表里，因为显式选择是正当的，被收回的只是「自动」。
+
+回归面：`backend/tests/local/runner.test.ts`（MTP 带头文件时写出 `-md`；EAGLE-3 + DFlash 组合按名字拒绝；调参标志只在草稿模型类型下写出）、`backend/tests/local/draft-match.test.ts`（MTP 由 `hasNextn` 提供，从不按名字猜）。
+
+## 修订 — 2026-12-07：放在目标旁边的草稿器是候选，不是一次导入
+
+2026-11-27 的修订说，具名草稿器「只有当另一个**已安装**的 GGUF 与目标同名时才提供」。这个范围恰好漏掉了操作者真正会遇到的场景：下载来的草稿器就落在它所服务的那份权重旁边，而没有人去导入它。于是自动报「没有可配对的」，而需要文件的类型又只在文件存在时才可选——厂商发的标准摆法看起来像引擎不支持。
+
+候选集现在是「注册表 ∪ 目标自己目录里看起来像草稿器的 GGUF」。同目录扫描只读这一个目录（不递归遍历模型根目录，更不下载），保留模型本身和其他已注册路径之外的 `.gguf`，并要求文件名含 `DRAFT_HINT`（`eagle|dflash|dspark|lilicorr|mtp|draft|speculator|head`）。它放宽的是**考虑范围**，不是**选择结果**：每个同目录文件仍要走 `matchDrafts` 的词元/尺寸打分，所以 `Qwen3-8B-eagle3` 不会配给 32B 目标，别的家族的草稿器仍会被拒。同目录文件按需读头——只有进入打分循环时才解析——因为一个卡片行可能面对几十个文件。
+
+同目录文件只是**建议**，不是库记录：导入只登记它收到的那个文件，不在注册表里的文件仍必须由一个被启动记录进 profile 的路径（显式选择或自动配对）来使用。已注册文件会从同目录列表中排除，避免同一个文件出现两次；上限则防止病态目录把一次卡片渲染变成目录扫描。「检测 / 重新扫描」用的是同一个集合，所以按钮和导入路径对「磁盘上有什么」不会给出两种答案。
+
+回归面：`backend/tests/local/draft-match.test.ts`（同目录草稿器能被找到、已注册文件不会被重复提供、非草稿文件和子目录被忽略）、`backend/tests/local/library-import.test.ts`（只导入目标时仍能配对上同目录草稿器，且草稿器不会变成一条库记录）。
+
+## 修订 — 2026-12-07：草稿器是第二个模型——要计价、要预检、要按名字拒绝
+
+到目前为止每一条规则都在决定「挂哪一个草稿器」。没有一条给它计价，而启动为此付了账：GPU 分层只按目标模型的字节数计算，于是「每层都放得下」的计划，可能在 llama.cpp 把草稿器一起载入的那一刻 OOM。草稿器不是一个开关，它是同一块设备上的第二个模型，有自己的权重和自己的草稿上下文。
+
+**计划给它计价。** `EngineProfileSpec.attachment()` 就是这个声明：本次启动会加载的额外权重文件，由引擎**用与 spawn plan 完全相同的方式**解析（包含自动），带大小、头信息和卸载设置。`planPlacement` 把它作为 `draft`，在放置目标层之前先从显存预算里扣掉草稿器的权重和 KV，所以控制台预览的分层就是启动真正得到的分层——这正是 ADR-0043 对 ctx 和 `-ngl` 已经要求的「预览 ≠ 启动」规则。它的字节单独上报（`draftBytes`、`draftVramBytes`），因为看不见的成本最后会被算在模型头上。`draftNgl` 未设置读作「整个草稿器放 GPU」（llama.cpp 自己的默认）；`draftNgl: 0` 让它留在内存，部分值按比例计价。同一个 attachment 也喂给 Tune 的基线上下文，否则测量会在一个普通启动根本不用的 ctx 上进行。
+
+**预检看到真正会加载的东西。** `auto` 不是一个存储路径，所以 `paths(profile, modelPath)` 现在也会收到配对结果，用同样的方式解析。此前，没有 profile 记录的模型会完全跳过存在性预检——而那恰恰是 auto 会加载文件的唯一情形——被删掉的同目录文件最后只以 llama.cpp 自己的加载错误出现。
+
+**错的草稿器在 spawn 之前就被拒绝。** llama.cpp 要求草稿器与目标共享词表，而且只在一个两个文件都不点名的初始化错误里说出来。`GgufMeta.vocab` 现在携带 `tokenizer.ggml.tokens` 的词元数，但只在被要求时读取（`{ vocab: true }`）——那次遍历是几 MB 的字符串，导入时的扫描必须保持廉价。两个头信息随后比较，不匹配时把**两个数字**都写进拒绝文案。未知永远不等于不匹配：头里没有 tokenizer 的草稿器交给引擎判断，与 ADR-0042 里「探测读不到就答 `unknown`」是同一条纪律。头信息读取按 (路径, 大小, mtime) 记忆在 `readGgufMetaCached` 后面——计划面板每次控件变化都会重问，而被替换过的文件必须重读，不能拿旧条目作答。
+
+回归面：`backend/tests/local/plan.test.ts`（GPU 上的草稿器压低目标的 `gpuLayers`；`ngl: 0` 的草稿器移到内存；比预算还大的草稿器让目标一层都放不下；部分卸载按比例计价）、`backend/tests/local/llamacpp-draft-preflight.test.ts`（自动会为预检解析出文件；免文件类型不点名路径；词表不匹配和文件消失都会被报出；未知词表不算不匹配）、`backend/tests/local/runner.test.ts`（匹配的对子写出 `--spec-type` + `-md`；不匹配的对子在未 spawn 时被拒绝）。
+
+## 修订 — 2026-12-07：草稿器放在操作者**放它的地方**、在**该重读时**重读、每个旋钮都是真实标志
+
+上面两条修订留了三个洞，而它们形状相同：网关在某一刻知道了某个事实，之后很久还在用它。
+
+**扫描知道第二个位置。** 草稿器通常只服务一个目标，所以它落在目标旁边——但操作者也会把所有草稿器收在一个文件夹里，而目标可能待在一个什么都不同的目录。`draftCandidateFiles()` 因此同时读目标自己的目录和 `<modelsRoot>/drafts`，只下一层，按绝对路径去重，候选上限 64。仍然**不**递归遍历模型树（那会为一个头文件去 stat 每个安装的每个分片），也仍然不下载。不额外给目录时，得到的就是旧有的「只看同目录」集合。候选仍只是名字建议，直到 `matchDrafts` 在词元和尺寸上点头为止，与之前一致。
+
+**配对在请求路径上重读。** 草稿器通常**晚于**目标到达，而配对过去只在导入 / 下载 / 检测时刷新：在有人按下「重新扫描」之前，自动启动会悄悄不使用任何草稿——这正是词表守卫要防的静默退化，只是方向相反。`refreshDraftMatchFor(modelId)` 只对**一行**重做扫描，由计划路由和每次启动/预览（`resolveLocalLaunch`）调用。它按构造就是廉价的：已注册行用自己的缓存头信息作答，未注册候选走有界的头信息记忆，而注册表**只在配对真的变化时**才写——计划刷新是控制台每个控件变化都发的 GET，无条件写就变成每敲一次键写一次盘。刷新未变时 `at` 时间戳依然保留，就是这一点的可观测证据。
+
+后果是一处刻意的**不对称**。已经消失的**自动**配对会直接掉出，启动照常进行、不带草稿：自动的含义是「有什么用什么」，一个附赠文件的消失不能把一次启动变成失败。而操作者**存储**的路径仍然以 `profile-path-missing` 失败并点名那个文件——那里的沉默等于宣称本次启动正在加载它根本没加载的草稿器。
+
+**抽屉里的每个旋钮都真的到达 argv。** `--spec-draft-n-ubatch`、`--spec-draft-type-k/-v q8_0` 和 n-gram 几何现在是 profile 字段，而且按 llama.cpp 自己 `common/arg.cpp` 的拼写写出，不是按网关的猜法。n-gram 的值只写给**被选中的**家族（`--spec-ngram-simple-size-n`、`--spec-ngram-map-k-size-m`、`--spec-ngram-map-k4v-min-hits`……），因为每个家族有自己的标志；`ngram-cache` 一个都不读，因此不在表里；`ngram-mod` 把同样的两个长度叫作 `n-match` / `n-max`，且没有命中计数。草稿模型那组标志只在选中草稿模型类型时才写出——纯 n-gram 启动不能带上一个它根本不看的 `--spec-draft-*`。超出文档范围的取值一律**丢弃**，绝不夹到边界：字段从这次启动里消失，而不是悄悄变成一个没人输入过的数字。
+
+**量化的草稿缓存按量化计价。** `EngineAttachment.kvElemBytes` 是引擎启动将要使用的元素大小，`DraftFootprint.kvElemBytes` 是计划实际收取的大小。没有它，`--spec-draft-type-k/v q8_0` 会把草稿器真实 KV 缓存减半，而计划仍按 f16 开账——一个高估，掩盖了操作者本可以使用的显存。
+
+回归面：`backend/tests/local/draft-match.test.ts`（共享 drafts 文件夹里的文件能配对；该文件夹只读一层；已注册文件不会重复提供）、`backend/tests/local/draft-refresh.test.ts`（导入之后才到的草稿器由下一次刷新配对；未变化的配对不会被重写；可证明不可用的存储选择会被清理；drafts 文件夹只读一层）、`backend/tests/local/runner.test.ts`（按家族写 n-gram 几何；`ngram-cache` 一个都不读；草稿上下文标志需要草稿模型类型；越界值被丢弃；消失的**自动**配对掉出，而消失的**存储**路径仍过不了预检）、`backend/tests/local/plan.test.ts`（量化的草稿缓存按自己的元素大小计价）。
+
+## 修订 — 2026-12-07：表单收缩到本次启动**真正会跑**的类型
+
+这个引擎声明的每个旋钮都只被**一类**草稿类型读取，而抽屉过去把它们全部画出来。十个数字字段、没有任何一句说明哪个是活的，那不算表单：纯 n-gram 启动提供了它根本不建的草稿上下文，训练型草稿器启动又提供了永远到不了 argv 的 n-gram 几何。`--spec-draft-*` 和 `--spec-ngram-*` 是两组互不相交的标志，所以答案是一组**行**，不是一句提示。
+
+`EngineProfileWhere` 现在携带 `profile`——表单对应的那条存储记录——`LLAMA_PROFILE.fieldsFor` 据此作答，并且走的是 spawn plan 用的同一个 `resolveLlamaDraft`（所以 `auto` 会按它**实际会选**的类型回答）：
+
+- `off` → 只剩选择器那两行，而抽屉会把它们过滤掉：整个草稿区块消失。
+- `draft-*` 类型 → 草稿上下文的旋钮（`draftNgl`、`draftThreads`、`draftNMax`、`draftNMin`、`draftPMin`、`draftNubatch`、`draftCacheQ8`）。
+- n-gram 家族 → `ngramSizeN` / `ngramSizeM` / `ngramMinHits`，而且只给该家族**真正读**的那几个：`ngram-cache` 一个都不读，所以它一行都不加；做判定的表就是 `NGRAM_KNOBS`——`llamaNgramArgs` 写标志用的同一张表。表单可能与 argv 不一致，正是这条修订要消掉的漂移。
+- 两者并存 → 两组都出现。`extraSpecTypes`（两个家族如何组合）只要有一个类型解析得出来就出现。
+
+运行页现在和「引擎自有放置」一样地收窄，所以收窄不是控制台逻辑：`/plan` 现在对网关放置的引擎也返回 `fields`，页面照着画。控制台里不匹配任何字段键；抽屉里的分组标题是「草稿器调参」，因为类型本身归运行页所有。
+
+运行页的区块还支持收起成一行。收起不能藏住启动阻塞，所以页头始终显示解析出的选择，并在它需要一份尚未选定的 GGUF 时用危险色说出来。
+
+回归面：`backend/tests/local/llamacpp-draft-preflight.test.ts`（分组标题是调参且持有选择器两行；`off` 什么都不给；草稿模型类型不给任何 n-gram 行；n-gram 家族不给草稿上下文，`ngram-cache` 不给几何；组合选择两组都给；auto 按配对解析出的类型作答，没有配对时什么都不给）。
+
+## 修订 —— 2026-12-07：读数要**重复**，平局是**策略**，保存只写引擎**留得住**的部分
+
+本节取代「资源开关写数字；速度靠测量」里的单次请求测量与全有或全无的保存。
+
+**一次请求无法给两个配置排名。** 加载状态、温度与一次性分配会让单个样本漂移几个百分点，所以 `benchmarkLocalRun` 接受选项包，Tune 始终传 `{ warmup: true, reps: TUNE_REPS }`：先跑一次不计时的请求（CUDA kernel 初始化、KV 分配、缺页——与 `llama-bench` 预热的理由相同），再跑三次计时请求，取**均值**作为读数，样本标准差（`stddev`，Welford，n − 1）随读数一起返回。`samples` 列出每次的速率，控制台因此能展示实际发生了什么，而不是一句结论。测速按钮仍默认一次请求：等人拿答案，不是在比较两个配置。
+
+**比较用均值，胜负用策略。** 均值落在噪声带内的候选——`max(fastest.stddev, fastest.tokPerSec × 3 %)`——视为**平局**：两个均值之间 1–3% 的差距是桌面机的日常噪声，而 3% 正是业界指引称之为噪声的容差。平局按操作者**得到**什么来判，顺序是：更大的上下文，其次是改动最少的形状（没有搜索补丁、沿用当前资源模式），最后才是原始速率。用一半上下文换来的 2%「胜出」在这台机器上不是胜出，关闭草稿器更不能靠噪声来买。`TuneJob.best` 是保留的形状，`TuneJob.fastest` 是原始读数，两者不同时转录里会说明。
+
+**保存即「引擎留得住什么就写什么」。** 旧规则在归一化器丢掉 ctx / 资源模式时整体跳过写入，这会在 llama.cpp 上悄悄丢掉胜者的草稿选择：落地启动用了它，下次 Start 却没有。现在只要归一化器留住**任意**部分就写合并后的 profile，因此可存的搜索轴能在不留 ctx 的 profile 里活下来；`persisted` 仍然只表示「胜出的 **ctx 与资源模式** 进了 profile」，转录会点名存不下的部分。归一化后为空则不写（只测量的引擎不会得到一条空 profile 记录）。
+
+**搜索轴靠声明找到，不靠键名。** `draftSwitch` 向引擎自己的 `fieldsFor` 要一个提供 `off` 的运行页自有 SELECT——Strata 叫它 `drafting`，llama.cpp 叫它 `specType`——于是每个声明了这种控件的引擎都能被搜索，上面的归一化器守卫仍是唯一的否决者。把存储的 profile 传进 `fieldsFor`，才能让「已经是 off」成为关于本次启动**实际**配置的事实（遗留拼写会经归一化器折叠）。
+
+**表单接收完整结果。** 胜出的 ctx 回填选择器（值不在阶梯上时给它自己的一个按钮——填好的表单绝不能显示成没有任何选择），资源模式回填开关，存储的草稿选择因为保存写入了它而重新出现在选择器里，运行页列出每个被测候选及其波动，于是这个数字以「一次测量」而不是「一句断言」出现。胜者保持在运行。
+
+**搜索空间就是表单自己的表。** 更小上下文的候选来自 `CTX_LADDER`——`/plan` 作为 `ctxLadder` 发出去、由选择器渲染的同一个数组——所以改一次阶梯，搜索与按钮一起动，任务也无法提出表单画不出来的上下文。启动根本不会起草时（`drafterPossible` 为假：auto 且什么都没配对），控制台也收起草稿器轴，因为那个候选会为重测基线已经跑过的配置而重载一次模型；API 仍保留该轴，而平局策略仍拒绝把无补丁的重复项保存为「胜出」。
+
+**读数在任务消失后仍带着波动。** `ModelBenchmark` 在 `tokPerSec` 旁边携带 `stddev`，由 Tune 写入（测速按钮只跑一次请求，没有波动），已测速卡片渲染 `均值 ± 波动`；调优注册表只保留二十个任务，因此活过样本的裸均值就是把单次测量当成事实。`samples` 刻意不持久化——账本存摘要，转录存细节。
+
+回归面：`backend/tests/local/tune.test.ts`（每个候选一次预热加三次计时请求且读数带波动；落在噪声带内、快 1.5% 的读数输给更大的上下文；胜出的搜索轴被写进不留 ctx 的 profile；没有 `off` 选项时该轴什么都不做；归一化器丢掉开关时得到一行转录而不是一个候选）。
+
+## 修订 — 2026-12-07：一台机器只做一次测量，读数随操作者一起停下
+
+Tune 是一连串**完整的模型加载**，所以它的数字好坏完全取决于每次测量时的隔离。上一轮里还有三条路在破坏这种隔离，而且都是静默的——任务报 `done`，数字描述的却是一块被争用的卡。
+
+**一台机器只做一次测量。** 任何正在跑的任务都拒绝新任务（`tune-running`；模型不同时文案会点名另一个模型），而**另一个模型正在服务**同样拒绝（`tune-busy`，经 `servingRuns()` 找到并点名）。Tune 按设计会停掉**自己**模型的启动——那正是候选重载——但它绝不停掉别人的服务去取读数。同一个模型在服务不算冲突：第一个候选的 `stopActive` 就是任务计划中的那次停止。
+
+**停不下来的启动会让任务失败。** `stopActive` 等待上一个进程释放端口与显存（`stopPollMs`，截止 `stopDeadlineMs` = `STOP_DEADLINE_MS`，60 秒），并且返回裁决而不是一个承诺。每个调用方都把 `ok: false` 当成事实而非警告：候选循环报 `failed` 并写出「60 秒内没有停下——此时测量等于给两台共享一块卡的引擎计价」，一个读数都不取；胜者落地保留测量结果并写一行转录（`the winner was not relaunched`），而不是在同样的权重上再起第二台引擎。`endWithoutSaving` 复用同一个裁决：取消或失败的任务会停掉它留下的东西。
+
+**取消会中断在途请求。** `BenchmarkOptions.signal` 通过 `AbortSignal.any` 与测量自身的超时合流，所以操作者取消时已经在流式返回的请求会立刻以 `code: 'cancelled'` 拒绝，而不是继续占着卡等满 `BENCHMARK_TIMEOUT_MS`。每个任务持有自己的 `AbortController`（`cancelTuneJob` 触发它），重复循环在两次请求之间检查信号，因此既没有单个长请求、也没有剩余的重复能活过取消；任务以 `cancelled` 结束，什么都不保存。
+
+**噪声带是合池的。** `bandFor(result)` 取 `fastest.stddev`、`result.stddev` 与 `fastest.tokPerSec × TUNE_TIE_TOLERANCE` 三者中**最宽**的一个：最快的均值并不比被它比较的候选更可信，所以波动 4% 的候选不能输给波动 1% 的候选。转录里的 `noise` 就是 `bandFor(fastest)`，平局列表按每个候选各自的合池带来比较。
+
+刻意不做：把预填充（`pp`）吞吐当作第二条排序轴（聊天调优排的是解码，那是操作者在等的，而加上 pp 需要表单无法表述的提示形状决定）；自适应地补测（一个自行决定多采样的任务会让运行时长不可预测、保留窗口也失去意义）；把 ngl / threads / flashAttn / kv / parallel 作为搜索轴（每一个都是放置规划器或操作者已经回答过的硬件能力问题，对它们做搜索会为 spawn plan 兑现不了的读数重载模型）。
+
+回归面：`backend/tests/local/tune.test.ts`（取消会中断挂起的请求而不是等完整个任务；另一个模型在服务时调优被拒；另一个任务在跑时调优被拒；停不下来的启动让任务失败而不是给两台引擎计价）。
+
+## 修订 — 2026-12-07：操作者选的 ctx 就是本次启动写下去的数，每个引擎都如此
+
+运行页的上下文阶梯与「引擎自有放置」曾经各说各话，而且引擎赢。Strata 的配置按次生成，所以 `resolveCtx` 是回答「这次启动会拿到多少上下文」的唯一地方——而它把存储的 profile `maxContext` 读在请求值**之前**。两个后果，都是静默的：
+
+- 只要存过一个 `maxContext`，阶梯就成了死控件。写它的 profile 行坐在启动抽屉里，于是控制台为同一个数字准备了两个控件，而更不显眼的那个说了算——正是 ADR-0043 禁止的「启动会忽略的控件」。计划预览走同一个解析器，所以面板与启动一致，却与操作者刚点的那个按钮不一致。
+- 调优的搜索其实只测了**一个**上下文。第一次调优把胜者写成 `maxContext`；此后每个候选都通过启动表单请求自己的 ctx，却全部解析回那个存下来的数字——一个把模型加载四遍、拿一个配置跟它自己排名的任务。
+
+现在的优先级是「请求值优先」：选定的 ctx 就是本次启动的 `--max-context`（由模型训练上下文封顶），存储的 `maxContext` 只回答 `auto`——那是上一次启动或某个调优胜者留下的值。这也正是抽屉那一行自己的提示一直写着的意思（「留空表示用启动面板选的上下文」），也是运行页注释一直宣称的行为。
+
+抽屉那一行随之取消：`profileFields` 不再产出 `maxContext` 下拉，于是 Strata 启动只有一个上下文控件（每个引擎都会显示的阶梯），而不是两个可能互相矛盾的控件。profile 键作为 `auto` 的答案和 Tune 的记录继续存在；`setEngineProfile` 仍然留住它，所以 `persisted` 对 Strata 的含义不变。随行消失的还有它专属的控制台文案（`localModels.strataMaxContext*`）。
+
+**存下来的上下文不能把搜索锁在它下面。** 一旦 `auto` 解析到某个存下来的值，候选集就必须围绕**那个值**构造，而不是只在它下面：第一次调优落在 16K 并保存，此后每次调优都只会在 16K 及其下面的档位测量，它当初输给的那个 32K 读数再也取不到——一个只会向下走的棘轮。因此引擎自有放置会在基线来自存储值时，额外加入基线上方下一档 `CTX_LADDER`，并由模型训练上下文封顶（与选择器禁用的同一个上限）：只在保存可能把它藏起来时才多付一次加载，且绝不提出表单画不出来的上下文。网关放置的引擎不需要这一条：它的 `auto` 是规划器每次启动重新算的，基线不会漂移。
+
+回归面：`backend/tests/local/strata-runtime.test.ts`（ctx 解析段：明确的选值压过存储的 `maxContext`，`auto` 仍使用它，训练上下文仍然封顶）以及 `backend/tests/local/tune.test.ts`（已经带着存储上下文的 profile，仍然按候选请求的 ctx 去测量，所以搜索看到的不止一个上下文；存下的 16K 不会藏住 32K 那一档）。
+
+## 修订 —— 2026-12-07：正在跑的调优活过启动它的那个页面
+
+一次调优是数分钟的**完整模型加载**，而它的进度行和唯一的停止按钮只活在一个页面的组件状态里。于是刷新页面——操作者自己按的、标签页崩溃、控制台更新——就把一个吃显存的任务变成了孤儿：网关继续加载模型，控制台显示一张空闲的表单，而下一次尝试会被 `POST .../tunes` 以 `tune-running` 拒绝，且看不到原因。
+
+任务注册表才是记录，控制台据此重新接上。页面加载时会向 `GET /api/admin/local-models/tunes` 问一次，若仍有任务处于 `running`，就选中该任务的模型与引擎，并复用按钮用的同一个 `followTune` 循环——进度行、停止按钮，以及把结果应用到表单，就像页面从未离开过。已完成的任务会被忽略：它的结果早已应用，每次访问都重放会反复改写表单。任务的模型已不再安装时跳过接管（被移除的模型没有可展示的东西）；任务本来就在屏幕上时不再切换模型，免得深链接被悄悄改写。
+
+`listTuneJobs()` 先答**运行中**、再按最新。调优互斥，所以今天活任务同时也是最新任务；把顺序写明而不是靠推断，是因为控制台的重新接上取的是这个列表的第一项，那不该悄悄依赖「拒绝规则永远成立」。`GET .../tunes` 是追加式路由，旧控制台忽略它，旧网关对它回 404，页面把 404 当成「没有可接续的任务」。
+
+回归面：`frontend/src/pages/LocalRunPage.tsx`（按钮与重新接上共用同一个 `followTune`，并加守卫使 React 的双重 effect 无法接管两次）以及 `backend/src/local/tune.ts`（`listTuneJobs` 把活任务放在第 0 位）。
+
+## 修订 —— 2026-12-07：一个跑不起来的候选，不能毁掉其余的读数
+
+候选集是**推导**出来的，从不随意：基线在网关放置的引擎上是规划器的 `auto` ctx，在引擎自有放置上由引擎自己的 `resolveCtx` 作答；第二个候选是同一上下文的另一种资源模式；再两个是 `CTX_LADDER` 里基线**以下**的档位（严格更安全）；基线上方那一档只为抵消上一次保存而存在，并由模型训练上下文封顶。所以参数永远先于启动就定好了——但「这个形状在这块卡上装不装得下」不是网关能替引擎自有放置回答的问题，那由它自己的 expert-cache 划分决定（ADR-0044 §5）。答案在启动时才到来，而且可能是拒绝（显存不足 → 引擎在 READY 前退出），也可能是测量途中引擎死掉。
+
+这个答案过去会让**整个任务**失败，并把已经取得的读数全部丢掉。在候选就是数分钟冷加载的引擎上，一个卡装不下的档位会毁掉十分钟的测量并且一无所得——这是给操作者最糟的判决，而且他连**哪个**形状被拒绝都学不到。
+
+现在，本机跑不起来的候选会被**跳过并点名**：原因记录在 `TuneJob.skipped`（`ctx`、`headroom`、启动自己的原话），控制台把它和已测量的行排在一起、原因放在悬停提示里。任务对能测的候选照常排名并落地胜者。只有**一个都测不了**时才失败，而且那条消息带着引擎的最后一句原因，而不是光秃秃的「没有测量结果」。
+
+仍然保持致命、刻意如此：上一个启动停不下来（`stopActive` 的 60 秒裁决）。那不是候选的属性——它意味着两台引擎要共享一块卡，之后的每个读数都会给「测量本就要排除的争用」计价。
+
+回归面：`backend/tests/local/tune.test.ts`（被拒绝的档位被跳过、带着引擎的原因记录在案，其余候选照常排名并落地；全部候选被拒 → 任务以该原因失败且不留下任何服务中的运行）。

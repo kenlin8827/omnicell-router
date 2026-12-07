@@ -87,35 +87,108 @@ for (const [file, url] of Object.entries(
 const toInner = (raw: string): string =>
   raw.replace(/^<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '');
 
+/**
+ * How much of its square canvas each mark's ARTWORK fills, as a percentage of the longer side.
+ *
+ * Every vendored file is a square viewBox (24, 40, 64, 120, 206…), so a row of brands does not go
+ * uneven because of aspect ratio — it goes uneven because vendors leave different amounts of air
+ * inside that square. simple-icons draws on the 24 grid with a 2-unit margin (20/24 ≈ 83%), while an
+ * app tile fills all 24 (100%). Rendering both in one box therefore ships an 18px mark beside a
+ * 22px one; the fix is to size the INK, not the box (`BrandIcon`'s `optical`).
+ *
+ * Absent = 100 (full bleed). Values measured from the assets themselves — re-measure when a file is
+ * replaced:
+ *   fetch the SVG, mount it, `svg.getBBox()` and divide the longer side by the viewBox side.
+ */
+const SIMPLE_ICONS_INK = 83;
+const BRAND_INK: Record<string, number> = {
+  // simple-icons marks (and the JetBrains-family monogram) — 2 of 24 units of padding
+  claude: SIMPLE_ICONS_INK,
+  cline: SIMPLE_ICONS_INK,
+  codex: SIMPLE_ICONS_INK,
+  cursor: SIMPLE_ICONS_INK,
+  pi: SIMPLE_ICONS_INK,
+  zed: SIMPLE_ICONS_INK,
+  // vendor marks drawn on a 24 grid with their own margin
+  dsh: 83,
+  opencode: 83,
+  // measured one-offs (wide or unusually inset artwork)
+  factory: 88,
+  google: 92,
+  grok: 86,
+  openclaw: 95,
+  windsurf: 96,
+};
+
 interface BrandIconProps {
   /** Client name from ClientStatus (opencode / claude / codex …) */
   name: string;
+  /** Layout slot the mark is drawn in. */
   size?: number;
+  /**
+   * OPTICAL size: scale the mark so its artwork's LONGER side measures this many px, centred in
+   * `size`. Without it the canvas is sized, so two brands with different internal padding land at
+   * different visual sizes. Leave unset where the mark sits alone (a card header); set it wherever
+   * marks are read in a list beside each other.
+   */
+  optical?: number;
   /** Rendered instead when the client has no brand SVG on disk */
   fallback?: React.ReactNode;
 }
 
-export const BrandIcon: React.FC<BrandIconProps> = ({ name, size = 18, fallback = null }) => {
+export const BrandIcon: React.FC<BrandIconProps> = ({ name, size = 18, optical, fallback = null }) => {
   const key = name.toLowerCase().trim();
+  const ink = (BRAND_INK[key] ?? 100) / 100;
   const colored = COLOR_SVGS[key];
   if (colored) {
+    if (!optical) {
+      return (
+        <img
+          src={colored}
+          width={size}
+          height={size}
+          alt=""
+          aria-hidden="true"
+          style={{ flexShrink: 0 }}
+        />
+      );
+    }
+    /* An <img> cannot be cropped, so the square is rendered LARGER than the slot by `1/ink` and
+       centred in it — the extra area is transparent padding the vendor drew itself. */
+    const rendered = optical / ink;
     return (
-      <img
-        src={colored}
-        width={size}
-        height={size}
-        alt=""
+      <span
         aria-hidden="true"
-        style={{ flexShrink: 0 }}
-      />
+        style={{
+          width: size,
+          height: size,
+          flexShrink: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <img
+          src={colored}
+          width={rendered}
+          height={rendered}
+          alt=""
+          style={{ flexShrink: 0, maxWidth: 'none', maxHeight: 'none' }}
+        />
+      </span>
     );
   }
   const raw = BRAND_SVGS[key];
   if (!raw) return <>{fallback}</>;
+  /* The inline svg owns its viewBox, so the ink is normalised by zooming the window around the
+     canvas centre (12,12 — every vendored mark is centred): a span of `24·ink·size/optical` maps the
+     artwork's longer side onto `optical` px. Tiles (ink 1) zoom OUT, inset glyphs zoom IN. */
+  const span = optical ? 24 * ink * (size / optical) : 24;
+  const origin = 12 - span / 2;
   return (
     <svg
       role="img"
-      viewBox="0 0 24 24"
+      viewBox={`${origin} ${origin} ${span} ${span}`}
       width={size}
       height={size}
       fill="currentColor"

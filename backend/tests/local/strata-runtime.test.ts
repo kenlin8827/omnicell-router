@@ -1011,6 +1011,10 @@ describe('strata runtime', () => {
       modelPath: ws.modelPath,
       meta: { ok: true, arch: 'qwen4exp', layers: 48, experts: 512, expertsUsed: 10 } as never,
       sizeBytes: 68e9,
+      // Host facts are INJECTED: a verdict that read the test machine would
+      // change with whatever else is running on the CI box.
+      ramBytes: 64 * 1_073_741_824,
+      ramAvailableBytes: 70 * 1_073_741_824,
     } as never);
     // ONE declared line: the spawned front-end command. The engine argv stays
     // inside the generated config — it is derived, never operator input, so the
@@ -1024,6 +1028,48 @@ describe('strata runtime', () => {
     // mass at 50 GB/s) dominates the estimate — a sane two-digit tok/s.
     expect(decl.estTokPerSec).toBeGreaterThan(0);
     expect(decl.estTokPerSec ?? 0).toBeLessThan(100);
+  });
+
+  test('the pack declares its arena, and an arena too big for RAM flips the estimate to the drive', () => {
+    // The packer's own header is the truth about the resident set: it is what
+    // the engine maps, so the verdict is computed from it rather than from
+    // "the file minus the dense half" (which also counts the n-gram table).
+    const ws = workspace();
+    fs.writeFileSync(path.join(ws.pack, 'dense.bin'), Buffer.alloc(16 * 1024 * 1024, 1));
+    fs.writeFileSync(
+      path.join(ws.pack, 'native_experts.txt'),
+      '# strata native experts v3: arch qwen4exp (n_expert 512, total 35454976000; 48 layers)\n',
+    );
+    const base = {
+      modelPath: ws.modelPath,
+      meta: { ok: true, arch: 'qwen4exp', layers: 48, experts: 512, expertsUsed: 10 } as never,
+      sizeBytes: 68e9,
+    };
+    // 33 GiB of experts on a host with 24 GiB free: no launch gets them into
+    // RAM, so every token pulls experts off the drive at the vendor's assumed
+    // 1.5 GB/s — a fraction of the RAM-resident figure, and it has to be
+    // visible BEFORE the first prompt.
+    const tight = STRATA_RUNTIME.profile!.describe(undefined, 4096, true, {
+      ...base,
+      ramBytes: 64 * 1_073_741_824,
+      ramAvailableBytes: 24 * 1_073_741_824,
+    } as never);
+    expect(tight.ramResident).toEqual({ bytes: 35454976000, availableBytes: 24 * 1_073_741_824, fits: false });
+    const tightChip = tight.features.find((f) => f.label.startsWith('RAM '));
+    expect(tightChip).toEqual({ label: 'RAM 33.0 GiB', on: false });
+
+    // The same pack on a host with room: same arena, different verdict, and a
+    // much faster estimate.
+    const roomy = STRATA_RUNTIME.profile!.describe(undefined, 4096, true, {
+      ...base,
+      ramBytes: 128 * 1_073_741_824,
+      ramAvailableBytes: 100 * 1_073_741_824,
+    } as never);
+    expect(roomy.ramResident?.fits).toBe(true);
+    expect(roomy.ramResident?.bytes).toBe(35454976000);
+    // 100 GiB available, 33 GiB of it claimed, the default 8 GiB kept free.
+    expect(roomy.ramResident?.availableBytes).toBe(92 * 1_073_741_824);
+    expect(roomy.estTokPerSec ?? 0).toBeGreaterThan(tight.estTokPerSec ?? 0);
   });
 
   test('an unresolvable layout declares nothing (no pack, no estimate)', () => {
@@ -1569,6 +1615,11 @@ describe('ctx resolution', () => {
     expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: undefined, meta: meta as never })).toBe(32768);
     // The engine cannot exceed what it was trained for.
     expect(STRATA_RUNTIME.resolveCtx!({ requested: 1_000_000, profile: undefined, meta: meta as never })).toBe(262144);
-    expect(STRATA_RUNTIME.resolveCtx!({ requested: 8192, profile: { maxContext: 4096 }, meta: meta as never })).toBe(4096);
+    // A stored `maxContext` (written by a previous launch or by Tune) answers
+    // the `auto` pick; it must never overrule a pick the operator just made —
+    // that turned the run page's ladder into a dead control and collapsed every
+    // Tune candidate onto one context.
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 8192, profile: { maxContext: 4096 }, meta: meta as never })).toBe(8192);
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: { maxContext: 4096 }, meta: meta as never })).toBe(4096);
   });
 });

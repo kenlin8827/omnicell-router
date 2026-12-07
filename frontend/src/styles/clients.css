@@ -100,13 +100,27 @@
   flex: 1;
 }
 
-/* Name, takeover state and the drill-in chevron on ONE line: the state is the
-   first thing an operator looks for, so it belongs beside the identity. */
+/* The identity line: name on the left, takeover state pinned to the RIGHT end
+   of the tile, drill-in chevron just outside it. The state is a card-level
+   verdict (is this client on?), so it reads as a corner attribute, not as the
+   continuation of a name. Pinning it also buys the grid one fixed status
+   column: names range from a couple of characters to the long end of the
+   roster, so a pill that starts right after the name lands at a different x on
+   every card and the one fact an operator scans for forms a ragged diagonal.
+   The name owns whatever the pill leaves and ellipsizes first, which is the
+   right priority — its tooltip still reveals it in full. */
 .client-tile__title {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+/* `margin-left: auto` is what pins the pill: the name keeps its content width
+   and shrinks only when the row is actually overfull. */
+.client-tile__title > .badge {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 /* The tile is the roomy surface, so its name carries the rank; the list row
@@ -220,6 +234,12 @@
   }
 }
 
+/* The right-hand facts cluster. It is right-aligned by the row's `auto` track,
+   so its LAST item ends on the same x for every row — the reason the takeover
+   state is rendered last (see the row's cell order in ClientsPage): a pill that
+   sat mid-cluster started and ended at a different x on every row, and the fact
+   an operator scans for formed a ragged diagonal. Same rule as the card tile,
+   where the pill is pinned to the identity line's right end. */
 .client-row__facts {
   display: inline-flex;
   align-items: center;
@@ -324,11 +344,15 @@
 }
 
 /* In the tile the chevron is a sibling of the text column (not a child of the
-   title row), so `align-self` can centre it on the CARD's height — pinned to
-   the title it sat on the top edge of a three-line family tile while the list
-   row's grid centred it. The plate and the text column stay top-aligned. */
+   title row), so it can sit on the title's line beside the state pill without
+   taking a pixel from the name's width. The right corner then reads
+   "state · drill-in" as one cluster. Centring it on the card instead left it
+   hanging UNDER the pill on every two-line tile (the pill's bottom edge and
+   the chevron's top edge met at the same y), which read as an accidental
+   stack rather than one affordance. The list row's grid still centres it. */
 .client-tile > .client-chev {
-  align-self: center;
+  align-self: flex-start;
+  margin-top: 2px;
 }
 
 .client-card--tile:hover .client-chev,

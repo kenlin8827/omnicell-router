@@ -412,6 +412,31 @@ export function nativeIqPack(dir: string): boolean {
 }
 
 /**
+ * The expert bytes a launch of this pack must keep RESIDENT in RAM — the
+ * packer states it on the header line it writes first
+ * (`# strata native experts v3: … total 35454976000; …`), so this is the
+ * engine's own arena figure read from the disk, not a heuristic over the file
+ * size (which also carries the n-gram table, the dense half and the embedding).
+ * Absent = an older/unfinished pack: the caller then estimates from the GGUF.
+ */
+export function readPackExpertBytes(pack: string): number | undefined {
+  try {
+    const fd = fs.openSync(path.join(pack, 'native_experts.txt'), 'r');
+    try {
+      const head = Buffer.alloc(512);
+      const read = fs.readSync(fd, head, 0, head.length, 0);
+      const m = /total\s+(\d+)/.exec(head.subarray(0, read).toString('utf8'));
+      const total = m ? Number(m[1]) : 0;
+      return Number.isFinite(total) && total > 0 ? total : undefined;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * A pack is a directory the packer FINISHED: the weights or index beside
  * `native_experts.txt`, the completion marker `iq_pack.py` publishes LAST
  * ("a pack without it is not finished"). Requiring the marker is what makes a
@@ -502,7 +527,16 @@ export function findMtp(dataRoot: string, profile: StrataProfile): string | unde
 /** Discovery only: the `mmproj-*.gguf` beside the model folders. Called solely
  *  by `resolveMmproj`, which owns the order (`off` / typed / pin / role first). */
 function discoverMmproj(dataRoot: string, modelPath: string): string | undefined {
-  const dirs = [path.join(dataRoot, 'models'), path.dirname(modelPath)];
+  const dirs = [
+    path.join(dataRoot, 'models'),
+    path.dirname(modelPath),
+    // A vendor tree keeps one folder per model (`<models>/<MODEL>/<shard>`), so
+    // the projector that belongs to it is a SIBLING of that folder — one hop up
+    // from the model's own directory. Without it an in-place import beside the
+    // vendor's weights never sees `mmproj-*.gguf` and the run is silently
+    // text-only.
+    path.dirname(path.dirname(modelPath)),
+  ];
   // A catalog download lands under `<modelsRoot>/<owner>/<repo>/<file>` (the
   // vendor's own `<owner>--<repo>` layout, one level apart), so the projector
   // it fetches is a SIBLING directory of the model's — never the same folder.

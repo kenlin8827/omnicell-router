@@ -597,12 +597,17 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                           }}
                         >
                           <span style={{ flex: 1, minWidth: 0, ...ellipsisStyle }}>{o.sublabel}</span>
+                          {badgeEl}
                           {showMeta && <span style={{ flexShrink: 1, minWidth: 0, maxWidth: '40%', ...ellipsisStyle }}>{o.meta}</span>}
                         </span>
                       </span>
                     ) : (
                       <span style={{ flex: 1, minWidth: 0, ...ellipsisStyle }}>{o.label}</span>
                     )}
+                    {/* The kind/status chip leads, the owner trails: "RUNNING
+                        local" reads as the row's state before its provider,
+                        and the provider stays pinned to the row's right edge. */}
+                    {badgeEl}
                     {showMeta && !showSublabel && (
                       <span
                         style={{
@@ -617,7 +622,6 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                         {o.meta}
                       </span>
                     )}
-                    {badgeEl}
                     {checkEl}
                   </div>
                 );

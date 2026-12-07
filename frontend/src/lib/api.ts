@@ -3766,16 +3766,22 @@ export interface FsListingResponse {
 
 export type LocalRunStatus = 'starting' | 'ready' | 'stopping' | 'stopped' | 'failed';
 
-/** Launch options for one run; ctx 0 / ngl -1 = the planner's auto values. */
 /** One candidate's measured launch (backend: local/tune.ts `TuneResult`). */
 export interface LocalTuneResult {
   ctx: number;
   headroom: boolean;
+  /** Mean decode rate over the timed requests. */
   tokPerSec: number;
   tokens: number;
   ms: number;
+  /** Sample standard deviation of the timed requests (absent = one request). */
+  stddev?: number;
+  /** Every timed request's rate, in order. */
+  samples?: number[];
   /** The drafter the candidate ran with, when the job searched that axis. */
   drafting?: 'mtp' | 'dflash2' | 'off';
+  /** The profile patch this candidate ran with (written only for the winner). */
+  patch?: Record<string, unknown>;
 }
 
 /** "Tune this model" job (backend: local/tune.ts `TuneJob`). */
@@ -3787,10 +3793,20 @@ export interface LocalTuneJob {
   index: number;
   total: number;
   results: LocalTuneResult[];
+  /** The configuration the tune keeps. */
   best?: LocalTuneResult;
-  /** Whether the winning numbers reached a profile a normal launch reads.
-   *  `false` = measured only (a gateway-placement engine keeps no such profile). */
+  /** The raw fastest reading (differs from `best` when the winner was decided
+   *  inside the noise band). */
+  fastest?: LocalTuneResult;
+  /** Whether the winning CONTEXT and RESOURCE MODE reached a profile a normal
+   *  launch reads. `false` = measured only (a gateway-placement engine keeps
+   *  neither there; the run form still remembers them). A searched axis
+   *  survives independently of this flag. */
   persisted?: boolean;
+  /** Shapes this machine refused to launch (a context it cannot hold, an
+   *  engine that died before READY). The job ranks what it measured and names
+   *  these instead of failing outright. */
+  skipped?: Array<{ ctx: number; headroom: boolean; reason: string }>;
   /** The optional axes this job searched (backend: `TuneAxes`). */
   axes?: { drafting?: boolean };
   lines: Array<{ at: number; text: string }>;
@@ -3974,6 +3990,53 @@ export interface LocalPlacementPlan {
   diskStreamed: boolean;
   estTokPerSec: number;
   maxCtx?: number;
+  /** Bytes the drafter loads beside the model (absent = none). Split out so
+   *  the panel names the cost instead of folding it into an unexplained total. */
+  draftBytes?: number;
+  draftVramBytes?: number;
+}
+
+/** The drafter the plan will load beside the model (ADR-0045). */
+export interface LocalPlanDraft {
+  /** `draft` today — the role word the engine declared. */
+  role: string;
+  /** Basename, for the label. */
+  name: string;
+  path: string;
+  bytes: number;
+  vramBytes: number;
+  /** Why it would not load, in the engine's own words (missing file, a
+   *  vocabulary that does not match). Absent = the gateway knows of none. */
+  problem?: string;
+}
+
+/** One process of a launch, as the command panel shows it (the engine's argv). */
+export interface LocalLaunchProcess {
+  key: string;
+  /** Short name (`engine`, `vision`) — the same word the log drawer prefixes. */
+  name: string;
+  cmd: string;
+  args: string[];
+  cwd: string;
+  aux: boolean;
+  port?: number;
+  /** Files this process is handed, with the content a preview would write
+   *  (Strata's `--config <file>`). */
+  derived?: { path: string; content: string }[];
+}
+
+/** The exact command(s) a launch would spawn (backend `LocalLaunchCommand`). */
+export interface LocalLaunchCommand {
+  engine: string;
+  target: string;
+  backend: string;
+  /** The ctx/ngl the runner resolved for this preview (auto already applied). */
+  ctx: number;
+  ngl: number;
+  /** The next free run port. A preview only: the launch re-allocates. */
+  port: number;
+  /** The engine process first, auxiliary sidecars after. */
+  processes: LocalLaunchProcess[];
 }
 
 export interface LocalPlanResponse {
@@ -4004,6 +4067,9 @@ export interface LocalPlanResponse {
   /** The backend-owned context ladder the ctx picker renders (never a
    *  frontend copy). */
   ctxLadder?: number[];
+  /** The drafter this launch loads beside the model, with the engine's own
+   *  reason it would not load. Absent = no extra weights. */
+  draft?: LocalPlanDraft;
   /** Present only for `mode: 'declared'` — what the launch actually declares,
    *  in the engine's own words (argv lines + capability rows). */
   declaration?: {
@@ -4015,11 +4081,23 @@ export interface LocalPlanResponse {
     /** Bytes the engine maps eagerly at load; the console applies its own
      *  first-load rate to this fact. */
     firstLoadBytes?: number;
+    /** Bytes this launch must keep resident in RAM (Strata: the expert arena
+     *  the pack declares), what the machine can spend on it, and whether that
+     *  holds it. `fits: false` means the experts stream off the drive — the
+     *  estimate card says so before the launch instead of after a 400 s
+     *  silence. */
+    ramResident?: { bytes: number; availableBytes: number; fits: boolean };
     /** Values the launch derives for profile fields (the projector the engine
      *  resolved), keyed by field key. The run form echoes them so a blank
      *  override shows what will actually be used. */
     resolved?: Record<string, string>;
   };
+  /** The exact command(s) the launch would spawn — binary, full argv, cwd — for
+   *  both placement modes. `null` when the gateway cannot build it yet (see
+   *  `commandError`, shown verbatim). */
+  command?: LocalLaunchCommand | null;
+  /** Why no command could be built (the launch's own refusal, verbatim). */
+  commandError?: string;
   /** The shared run controls THIS model's launch honours — one engine may serve
    *  several load mechanisms whose parameters differ (Strata: a shape family
    *  takes no `--kv`, an own-path family has no drafter). Absent on an older
@@ -4036,6 +4114,8 @@ export interface LocalPlanResponse {
     ms: number;
     ctx: number;
     headroom: boolean;
+    /** Sample spread of a repeated reading (absent = one request). */
+    stddev?: number;
     at: number;
   };
 }
@@ -7296,7 +7376,11 @@ export const api = {
   /** ---- Local model runs (launch / stop / logs) ------------------------- */
 
   /** The automatic-layer-plan estimate for one model on one engine target. */
-  async getLocalPlan(query: { modelId: string; engine?: string; target?: string; ctx?: number; kvq8?: boolean; ngl?: number; headroom?: boolean }): Promise<LocalPlanResponse> {
+  async getLocalPlan(query: {
+    modelId: string; engine?: string; target?: string; ctx?: number; kvq8?: boolean; ngl?: number; headroom?: boolean;
+    /** Launch options the command preview must reflect (they change the argv). */
+    flashAttn?: boolean; reasoning?: boolean; threads?: number; extraArgs?: string[];
+  }): Promise<LocalPlanResponse> {
     const q = new URLSearchParams({ modelId: query.modelId });
     if (query.engine) q.set('engine', query.engine);
     if (query.target) q.set('target', query.target);
@@ -7304,6 +7388,10 @@ export const api = {
     if (query.ngl != null && query.ngl >= 0) q.set('ngl', String(query.ngl));
     if (query.kvq8 === false) q.set('kvq8', '0');
     if (query.headroom === false) q.set('headroom', '0');
+    if (query.flashAttn === false) q.set('flashAttn', '0');
+    if (query.reasoning === true) q.set('reasoning', '1');
+    if (query.threads != null && query.threads > 0) q.set('threads', String(query.threads));
+    if (query.extraArgs?.length) q.set('extraArgs', query.extraArgs.join(' '));
     const res = await fetch(`/api/admin/local-models/plan?${q}`);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
@@ -7374,6 +7462,19 @@ export const api = {
     return body as { status: string; job: LocalTuneJob };
   },
 
+  /** The newest tune jobs, running first (the gateway keeps twenty). The run
+   *  page reads this on load to REATTACH to a job a reload would otherwise
+   *  orphan — a tune is a multi-minute GPU workload and its only Stop button is
+   *  on that page. Older gateways 404 this additive route; the caller treats a
+   *  null as "nothing to resume". */
+  async listLocalTunes(): Promise<{ status: string; jobs: LocalTuneJob[] } | null> {
+    const res = await fetch('/api/admin/local-models/tunes');
+    if (!res.ok) return null;
+    const body = await res.json().catch(() => null);
+    if (!body || !Array.isArray((body as { jobs?: unknown }).jobs)) return null;
+    return body as { status: string; jobs: LocalTuneJob[] };
+  },
+
   async cancelLocalTune(id: string): Promise<{ status: string; message?: string }> {
     const res = await fetch(`/api/admin/local-models/tunes/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
     const body = await res.json().catch(() => null);
@@ -7383,13 +7484,13 @@ export const api = {
 
   /** One fixed-prompt speed reading of a running model (the engine's own
    *  token count over wall time, not the plan's estimate). */
-  async benchmarkLocalRun(id: string): Promise<{ status: string; result?: { tokens: number; ms: number; tokPerSec: number }; code?: string; message?: string }> {
+  async benchmarkLocalRun(id: string): Promise<{ status: string; result?: { tokens: number; ms: number; tokPerSec: number; stddev?: number; samples?: number[] }; code?: string; message?: string }> {
     const res = await fetch(`/api/admin/local-models/runs/${encodeURIComponent(id)}/benchmark`, { method: 'POST' });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       return { status: 'error', code: (body as { code?: string } | null)?.code, message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
     }
-    return body as { status: string; result: { tokens: number; ms: number; tokPerSec: number } };
+    return body as { status: string; result: { tokens: number; ms: number; tokPerSec: number; stddev?: number; samples?: number[] } };
   },
 
   async stopLocalRun(id: string): Promise<{ status: string; message?: string }> {

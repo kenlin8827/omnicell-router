@@ -460,19 +460,36 @@ const HOST_BRAND: Record<string, string> = {
   'gemini-cli': 'gemini-cli',
 };
 
-/** Brand mark when one is vendored, otherwise a neutral glyph at the same size. */
-const HostIcon: React.FC<{ host: string; size?: number }> = ({ host, size = 13 }) => {
+/** Brand mark when one is vendored, otherwise a neutral glyph. `box` is the layout slot, `ink` the
+ *  OPTICAL longer side of the artwork inside it — see `BrandIcon.optical`. Without `ink` a
+ *  full-bleed app tile renders ~20% larger than an inset glyph in the same slot. */
+const HostIcon: React.FC<{ host: string; box?: number; ink?: number }> = ({ host, box = 13, ink }) => {
   const brand = HOST_BRAND[host];
-  if (brand) return <BrandIcon name={brand} size={size} />;
-  return <Terminal size={size} aria-hidden style={{ flexShrink: 0 }} />;
+  if (brand) return <BrandIcon name={brand} size={box} optical={ink} />;
+  // A lucide glyph keeps its own ~2/24 margin, so the slot size already IS its optical size.
+  return <Terminal size={box} aria-hidden style={{ flexShrink: 0 }} />;
 };
 
+/**
+ * Runtime marks in the three harness contexts. Every vendored mark is a square canvas, so what a
+ * reader compares down a rail is the SIZE OF THE INK, not the box: `ink` is ~1.2× the label's font
+ * size (the standard leading-icon ratio), `box` leaves 2px of air on each side for full-bleed tiles.
+ *   · rail  — 40px rows, 13px labels, the page's primary axis: the mark leads
+ *   · row   — 13px semibold labels inside an install / remove sheet
+ *   · chip  — an 11px chip in a table cell or card footer
+ */
+const RAIL_ICON = { box: 22, ink: 18 };
+const ROW_ICON = { box: 18, ink: 15 };
+const CHIP_ICON = { box: 16, ink: 13 };
+
 /** One host as a picker option. The vendor note in parentheses is dropped: the brand mark already
- *  carries the identity, and the rail/filter/install list all read better without it. */
-const hostOption = (host: HarnessHostView): ComboboxOption => ({
+ *  carries the identity, and the rail/filter/install list all read better without it.
+ *  The slot is the CALLER's: the rail's rows lead a 13px label, while a toolbar Combobox sizes its
+ *  whole trigger from this glyph, so it must stay small there. */
+const hostOption = (host: HarnessHostView, box = 16, ink = 13): ComboboxOption => ({
   value: host.id,
   label: host.label.replace(/\s*\([^)]*\)\s*$/, ''),
-  icon: <HostIcon host={host.id} size={16} />,
+  icon: <HostIcon host={host.id} box={box} ink={ink} />,
 });
 
 /**
@@ -875,7 +892,7 @@ const InstallGatePlan: React.FC<{ targets: HarnessInstallTarget[]; descKey: stri
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)' }}>
-            <HostIcon host={target.host} size={14} />
+            <HostIcon host={target.host} box={ROW_ICON.box} ink={ROW_ICON.ink} />
             {target.host}
           </span>
           {target.refused ? (
@@ -1684,7 +1701,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         if (a.detected !== b.detected) return a.detected ? -1 : 1;
         return a.rank - b.rank || (catIndex.get(a.id) ?? 0) - (catIndex.get(b.id) ?? 0);
       })
-      .map((h) => ({ ...hostOption(h), detected: h.detected }));
+      .map((h) => ({ ...hostOption(h, RAIL_ICON.box, RAIL_ICON.ink), detected: h.detected }));
   }, [landingHosts]);
 
   /** The exclusion earns its place only where readership creates a shared set (skills) and the page
@@ -1841,7 +1858,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     const present = new Set<string>();
     for (const artifact of scopedTrackedRows) for (const copy of artifact.copies) present.add(copy.host);
     for (const item of scopedDiscovered) for (const host of item.hosts) present.add(host);
-    return hosts.filter((h) => present.has(h.id)).map(hostOption);
+    return hosts.filter((h) => present.has(h.id)).map((h) => hostOption(h));
   }, [hosts, scopedTrackedRows, scopedDiscovered]);
 
   /** Kind of the install the open dialog would run. The marketplace ROW names its writer (an npm
@@ -1871,7 +1888,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               ? h[installMeta.landing]
               : false
         )
-        .map(hostOption),
+        .map((h) => hostOption(h)),
     [hosts, installMeta]
   );
 
@@ -4470,7 +4487,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
             title={paths.join('\n') || undefined}
             style={{ fontSize: 'var(--text-xs)', padding: '1px 7px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
-            <HostIcon host={host} size={12} />
+            <HostIcon host={host} box={CHIP_ICON.box} ink={CHIP_ICON.ink} />
             {hostName(host)}
           </span>
         );
@@ -5239,7 +5256,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                     }
                   />
                   <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-medium)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <HostIcon host={copy.host} size={14} />
+                    <HostIcon host={copy.host} box={ROW_ICON.box} ink={ROW_ICON.ink} />
                     {hostLabel}
                   </span>
                   <span style={{ ...MONO, color: 'var(--text-dim)' }}>

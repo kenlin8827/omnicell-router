@@ -4618,6 +4618,11 @@ hiddenBadge: string;
     runEngine: string;
     runNoEngine: string;
     runGoEngines: string;
+    /** Group legend: the ctx ladder + resource mode + layer split, i.e. the
+     *  three inputs the plan column's GPU/RAM bars are computed from. */
+    runGroupResources: string;
+    /** Group legend: spec decoding, vision, thinking, acceleration. */
+    runGroupOptions: string;
     runPlanTitle: string;
     runPlanLoading: string;
     runPlanFullGpu: string;
@@ -4644,6 +4649,9 @@ hiddenBadge: string;
     /** Shown by the start button when free VRAM or RAM is below the estimate.
      *  The plan is not recomputed. */
     runMachineTight: string;
+    /** The drafter's own cost, already counted in the totals above. */
+    runDraftFootprint: string;
+    runDraftFootprintRam: string;
     /** The model file's directory readout under the machine card. */
     runModelFiles: string;
     /** Speculative-draft switch (engines whose `accepts.spec` is true). */
@@ -4654,6 +4662,13 @@ hiddenBadge: string;
     runSpecDetect: string;
     /** Button label once a pairing already exists (rescan, not first detect). */
     runSpecRescan: string;
+    /** Tooltip on the drafter block's collapse toggle. */
+    runSpecToggle: string;
+    /** Title of the ADVANCED drawer's drafter group: the knobs of the picked
+     *  type (the run page owns the type itself). */
+    runSpecTuning: string;
+    /** Collapsed summary: the pick reads a GGUF that is not chosen yet. */
+    runSpecNoFile: string;
     /** Badge when Auto has resolved a concrete drafter: `{name}`. */
     runSpecAutoUsing: string;
     runSpecHint: string;
@@ -4665,6 +4680,9 @@ hiddenBadge: string;
     runSpecNgramMapK: string;
     runSpecNgramMapK4v: string;
     runSpecNgramMod: string;
+    /** Additional `--spec-type` values stored beside the primary pick. */
+    runSpecExtra: string;
+    runSpecExtraHint: string;
     /** Path of the GGUF a llama.cpp `draft-*` type reads. */
     runDraftModel: string;
     runDraftModelHint: string;
@@ -4672,6 +4690,26 @@ hiddenBadge: string;
     runDraftPaired: string;
     /** Reveal the hand-edit path field under the paired status. */
     runDraftEditPath: string;
+    runDraftNgl: string;
+    runDraftNglHint: string;
+    runDraftThreads: string;
+    runDraftThreadsHint: string;
+    runDraftNMax: string;
+    runDraftNMaxHint: string;
+    runDraftNMin: string;
+    runDraftNMinHint: string;
+    runDraftPMin: string;
+    runDraftPMinHint: string;
+    runDraftNubatch: string;
+    runDraftNubatchHint: string;
+    runDraftCacheQ8: string;
+    runDraftCacheQ8Hint: string;
+    runNgramSizeN: string;
+    runNgramSizeNHint: string;
+    runNgramSizeM: string;
+    runNgramSizeMHint: string;
+    runNgramMinHits: string;
+    runNgramMinHitsHint: string;
     /** Vision-sidecar switch (engines whose `accepts.vision` is true). */
     runVision: string;
     runVisionLabel: string;
@@ -4685,11 +4723,15 @@ hiddenBadge: string;
     runDiskNone: string;
     runDiskStream: string;
     runAdvanced: string;
+    /** Collapsed-drawer summary line: a thread count that the next Start reuses. */
+    runAdvancedThreads: string;
     runThreads: string;
     runExtraArgs: string;
     runCtxTitle: string;
     runCtxAuto: string;
     runCtxHint: string;
+    /** Tooltip on a ctx chip that exists only because Tune picked it. */
+    runCtxMeasured: string;
     runNglTitle: string;
     runNglTotal: string;
     runNglHint: string;
@@ -4705,6 +4747,12 @@ hiddenBadge: string;
     runEstSpeed: string;
     /** Under the estimate: draft acceleration is not in this number. */
     runEstSpeedNote: string;
+    /** ...replaced when the launch cannot draft at all (off, no drafter
+     *  paired, engine without draft control), so nothing is left to measure. */
+    runEstSpeedNoDraft: string;
+    /** ...replaced when the engine's experts do not fit in RAM: they stream
+     *  off the drive and the number is a different product. */
+    runEstSpeedDiskNote: string;
     /** The speed card's heading/note once a real reading exists for this model. */
     runMeasuredSpeed: string;
     runMeasuredSpeedNote: string;
@@ -4726,6 +4774,13 @@ hiddenBadge: string;
     runTuneNotSaved: string;
     runTuneMeasuredNote: string;
     runTuneCancelled: string;
+    /** The winner's mean and spread, e.g. "42.1 tok/s ± 1.3". */
+    runTuneReading: string;
+    /** Caption over the measured-candidate list. */
+    runTuneCandidates: string;
+    runTuneSkipped: string;
+    /** Explains a winner that was NOT the fastest reading (inside the noise band). */
+    runTuneNearest: string;
     runFirstLoad: string;
     runFirstLoadValue: string;
     runStart: string;
@@ -4784,6 +4839,15 @@ hiddenBadge: string;
     runStrataForeignFamily: string;
     runAddProfile: string;
     runPlanDeclared: string;
+    /** The full command a launch will spawn (both placement modes). */
+    runCommandTitle: string;
+    runCommandHint: string;
+    runCommandCwd: string;
+    /** A file the launch writes and hands to the process (Strata's run config). */
+    runCommandWrites: string;
+    /** Maximize / restore the command dialog (a long argv needs the width). */
+    runCommandExpand: string;
+    runCommandCollapse: string;
     runDeclaredMtp: string;
     runDeclaredNoMtp: string;
     runDeclaredPle: string;
@@ -4799,8 +4863,6 @@ hiddenBadge: string;
     strataMmprojHint: string;
     strataKv: string;
     strataKvHint: string;
-    strataMaxContext: string;
-    strataMaxContextHint: string;
     strataParallel: string;
     strataParallelHint: string;
     strataPython: string;

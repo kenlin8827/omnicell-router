@@ -24,6 +24,7 @@ import {
   type LocalEngineAsset,
   type LocalEngineAvailabilityRow,
   type LocalEngineCatalogRow,
+  type LocalEngineTarget,
   type LocalEnginesResponse,
   type LocalInstallResult,
 } from '../lib/api';
@@ -650,16 +651,31 @@ export const LocalEnginesPage: React.FC = () => {
     const pickedMissingDeps = unmetDeps(engine.targets.find((target) => target.id === picked)?.requires ?? []);
     const installs = engine.installs;
     const pickedInstall = installs.find((item) => item.target === picked) ?? null;
+    /** A chip the operator can actually act on: the release ships its asset
+     *  (an absent probe row is unknown, not a refusal — same rule as
+     *  `targetFor`) and the machine reports its runtime. Mirrors the chip's own
+     *  disabled test so ORDER never disagrees with clickability. */
+    const usableTarget = (target: LocalEngineTarget): boolean => {
+      const row = availabilityOf(target.id);
+      if (row !== null && !row.available) return false;
+      return unmetDeps(target.requires).length === 0;
+    };
     // Installed targets lead: once a build is on disk this card is about
     // maintaining it, and the catalog order (CPU, Vulkan, then every
     // accelerator) would otherwise park the operator's one real build behind
-    // rows they never use. Partition, never a re-sort — each group keeps the
-    // catalog's own order, and pick/install semantics are untouched (a picked
-    // chip stays picked wherever it lands).
+    // rows they never use. After them: the detected recommendation, then every
+    // other installable build, and last the ones this release cannot install /
+    // this machine cannot run — so the chips a click can act on are never
+    // behind a row of dead ones while nothing is installed yet. Partition,
+    // never a re-sort — each group keeps the catalog's own order, and
+    // pick/install semantics are untouched (a picked chip stays picked
+    // wherever it lands).
     const installedTargetIds = new Set(installs.map((item) => item.target));
     const orderedTargets = [
       ...engine.targets.filter((target) => installedTargetIds.has(target.id)),
-      ...engine.targets.filter((target) => !installedTargetIds.has(target.id)),
+      ...engine.targets.filter((target) => !installedTargetIds.has(target.id) && target.id === recommended),
+      ...engine.targets.filter((target) => !installedTargetIds.has(target.id) && target.id !== recommended && usableTarget(target)),
+      ...engine.targets.filter((target) => !installedTargetIds.has(target.id) && target.id !== recommended && !usableTarget(target)),
     ];
     const pct = run && run.total > 0 ? Math.min(100, Math.floor((run.downloaded / run.total) * 100)) : 0;
     const stageLabel = run
