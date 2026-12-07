@@ -118,7 +118,7 @@ const REASON_LABEL_KEY: Record<string, string> = {
  *  compact ones use .btn-sm, exactly like the rest of the console. The
  *  constant is gone; only member-row-rails.ts pins an explicit input height. */
 
-export const RulesPage: React.FC = () => {
+export const TiersPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const confirmDialog = useConfirm();

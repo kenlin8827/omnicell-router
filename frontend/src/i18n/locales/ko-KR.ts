@@ -381,7 +381,7 @@ export const koKR: TranslationDict = {
   ],
   nav: {
     overview: '개요',
-    rules: '티어 정책',
+    tiers: '티어 정책',
     routeEntries: '라우팅 경험',
     providers: '모델 공급자',
     models: '모델',

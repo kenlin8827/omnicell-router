@@ -319,7 +319,7 @@ export interface TranslationDict {
   playgroundPresets: PlaygroundPreset[];
   nav: {
     overview: string;
-    rules: string;
+    tiers: string;
     routeEntries: string;
     providers: string;
     models: string;

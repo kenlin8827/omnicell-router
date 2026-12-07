@@ -381,7 +381,7 @@ export const jaJP: TranslationDict = {
   ],
   nav: {
     overview: '概要',
-    rules: 'ティアポリシー',
+    tiers: 'ティアポリシー',
     routeEntries: 'ルーティング経験',
     providers: 'モデルプロバイダー',
     models: 'モデル',

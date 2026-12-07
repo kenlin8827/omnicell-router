@@ -381,7 +381,7 @@ export const ptBR: TranslationDict = {
   ],
   nav: {
     overview: 'Visão geral',
-    rules: 'Políticas de tier',
+    tiers: 'Políticas de tier',
     routeEntries: 'Experiência de rota',
     providers: 'Provedores de modelos',
     models: 'Modelos',

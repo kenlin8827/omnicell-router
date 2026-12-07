@@ -2373,7 +2373,7 @@ tbody tr.is-current,
   to { transform: translateX(0); opacity: 1; }
 }
 /* One-shot highlight for a freshly added / duplicate-flagged member row
-   (RulesPage member lists) — fades back to the row's normal transparent bg. */
+   (TiersPage member lists) — fades back to the row's normal transparent bg. */
 @keyframes ocr-flash {
   from { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); }
   to { background: transparent; }

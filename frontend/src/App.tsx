@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
-import { RulesPage } from './pages/RulesPage';
+import { TiersPage } from './pages/TiersPage';
 import { KeysPage } from './pages/KeysPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
@@ -124,7 +124,7 @@ export const App: React.FC = () => {
         <Routes>
       <Route path="/" element={<Layout />}>
         <Route index element={<OverviewPage />} />
-        <Route path="tiers" element={<RulesPage />} />
+        <Route path="tiers" element={<TiersPage />} />
         <Route path="route-entries" element={<RouteEntriesPage />} />
         <Route path="auto" element={<AutoPage />} />
         <Route path="combos" element={<CombosPage />} />

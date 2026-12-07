@@ -379,7 +379,7 @@ export const enUS: TranslationDict = {
   ],
   nav: {
     overview: 'Overview',
-    rules: 'Tier Policies',
+    tiers: 'Tier Policies',
     routeEntries: 'Route Experience',
     providers: 'Model Providers',
     models: 'Models',

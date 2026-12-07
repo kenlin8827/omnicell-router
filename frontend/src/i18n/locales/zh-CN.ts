@@ -369,7 +369,7 @@ export const zhCN: TranslationDict = {
   ],
   nav: {
     overview: '概览看板',
-    rules: '梯队策略',
+    tiers: '梯队策略',
     routeEntries: '路由经验',
     providers: '模型服务商',
     models: '模型列表',

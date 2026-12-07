@@ -381,7 +381,7 @@ export const deDE: TranslationDict = {
   ],
   nav: {
     overview: 'Übersicht',
-    rules: 'Tier-Politiken',
+    tiers: 'Tier-Politiken',
     routeEntries: 'Routing-Erfahrung',
     providers: 'Modell-Anbieter',
     models: 'Modelle',

@@ -381,7 +381,7 @@ export const frFR: TranslationDict = {
   ],
   nav: {
     overview: 'Aperçu',
-    rules: 'Politiques de paliers',
+    tiers: 'Politiques de paliers',
     routeEntries: 'Expérience de routage',
     providers: 'Fournisseurs de modèles',
     models: 'Modèles',

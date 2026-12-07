@@ -744,7 +744,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
 
   return (
     <>
-    {/* SettingsPage/RulesPage pattern: the header stays pinned (flexShrink 0)
+    {/* SettingsPage/TiersPage pattern: the header stays pinned (flexShrink 0)
        and the body is the card's own scroll region, so save/discard are
        reachable while editing ANY block. .card padding is zeroed and
        re-applied per region (header / scroll body). */}
