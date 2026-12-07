@@ -53,7 +53,7 @@ export const dropdownOptionStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: 8,
-  padding: '7px 10px',
+  padding: '9px 10px',
   borderRadius: 6,
   fontSize: 'var(--text-sm)',
   cursor: 'pointer',
@@ -62,6 +62,12 @@ export const dropdownOptionStyle: React.CSSProperties = {
   // meta/badge content forces the row past the panel edge on narrow screens.
   minWidth: 0,
   overflow: 'hidden',
+  // NEVER flex-shrink: `overflow: hidden` zeroes the row's automatic minimum
+  // size, so in a height-clamped panel (many options) the column-flex listbox
+  // compresses rows below their content and clips text at both edges instead
+  // of scrolling. Rows keep their content height; the list scrolls (SuggestInput
+  // shares this style and the same geometry).
+  flexShrink: 0,
   // Mono for model ids, but JetBrains Mono/Consolas have no CJK glyphs — without
   // these fallbacks Chinese labels render in the OS default monospace (SimSun on
   // Windows), which looks unlike the rest of the UI. Same stack as the .input rule.
