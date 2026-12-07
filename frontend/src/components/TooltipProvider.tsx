@@ -22,9 +22,15 @@ import { createPortal } from 'react-dom';
 const BUBBLE_MAX_WIDTH = 320;
 const GAP = 8;
 const FLIP_HEADROOM = 160;
-const SHOW_DELAY_MS = 300; // cold open: wait out accidental pass-overs
-const WARM_DELAY_MS = 100; // browsing one tip right after another stays snappy
-const WARM_WINDOW_MS = 500; // leaving a tooltip within this window counts as browsing
+// Cold open waits out pass-overs: 300ms fired on nearly every glide across a
+// dense row (grip → index → weight input, each a tip anchor), so the bubble
+// read as firing "too eagerly". 500ms is the common desktop convention
+// (VS Code / macOS app tooltips) and still feels responsive on intent.
+const SHOW_DELAY_MS = 500;
+// Back-to-back browsing stays quicker, but not instant — 100ms opened on a
+// mere brush past a neighbouring anchor.
+const WARM_DELAY_MS = 150;
+const WARM_WINDOW_MS = 400; // leaving a tooltip within this window counts as browsing
 
 type TipPos = { left: number; top: number; below: boolean; width: number; side?: 'right' };
 

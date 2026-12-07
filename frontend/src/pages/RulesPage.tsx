@@ -1407,6 +1407,11 @@ export const RulesPage: React.FC = () => {
                           alignItems: 'center',
                           gap: '6px',
                           padding: '4px 6px',
+                          // Same wrap contract as the combo editor: a narrow
+                          // viewport wraps the picker onto its own full-width
+                          // line instead of cramming five flexShrink:0 controls
+                          // into a row that cannot fit them.
+                          flexWrap: 'wrap',
                           // Dragged row = dimmed + accent outline; the flashed
                           // row plays the one-shot ocr-flash highlight
                           // (index.css). Text selection stays possible except
@@ -1473,7 +1478,11 @@ export const RulesPage: React.FC = () => {
                           onChange={(v) => setMemberPattern(tier, i, v)}
                           options={memberRowOptions(memberPool, tier, i)}
                           panelMinWidth={320}
-                          style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px', ...CTRL_H }}
+                          // Full-height picker (36px, the .input floor) — CTRL_H
+                          // would override the floor and read cramped next to
+                          // the page's other pickers; it keeps the same wrapped
+                          // line the combo editor's rows use.
+                          style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px' }}
                         />
                         {/* Weight ranks the chain first (higher first, ties by
                             list order) under EVERY strategy, so it is always
@@ -1551,9 +1560,12 @@ export const RulesPage: React.FC = () => {
                     padding: '4px 6px',
                     // The combo editor's add-row: a dashed slot that is an
                     // input, not data — it never joins the member list.
+                    // flexWrap: the row is one control wide on a narrow
+                    // viewport, not a squeezed 180px sliver squeezed beside
+                    // its rail cells.
+                    flexWrap: 'wrap',
                     border: '1px dashed var(--divider)',
                     borderRadius: 6,
-                    flexShrink: 0,
                   }}
                 >
                   {/* The rail is empty except for this icon, so center it —
@@ -1573,7 +1585,7 @@ export const RulesPage: React.FC = () => {
                     placeholder={t('tierPolicy.pickModelBtn')}
                     panelMinWidth={320}
                     forceFilter
-                    style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px', ...CTRL_H }}
+                    style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px' }}
                   />
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', width: actionCellW, flexShrink: 0 }}>
                     <button
