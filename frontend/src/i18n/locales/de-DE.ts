@@ -4049,7 +4049,7 @@ export const deDE: TranslationDict = {
     fitSplit: 'Benötigt VRAM+RAM',
     fitRam: 'Überwiegend RAM/CPU',
     tabRecommended: 'Empfohlen',
-    tabSearch: 'HuggingFace durchsuchen',
+    tabSearch: 'HuggingFace',
     viewVersions: 'Versionen ansehen',
     detailBack: 'Zurück zu den Ergebnissen',
     quantOther: 'Sonstige',

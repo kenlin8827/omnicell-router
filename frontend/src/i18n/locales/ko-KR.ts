@@ -4046,7 +4046,7 @@ export const koKR: TranslationDict = {
     fitSplit: 'VRAM+RAM 분산 필요',
     fitRam: '주로 RAM/CPU',
     tabRecommended: '추천 모델',
-    tabSearch: 'HuggingFace 검색',
+    tabSearch: 'HuggingFace',
     viewVersions: '버전 보기',
     detailBack: '결과로 돌아가기',
     quantOther: '기타',

@@ -4046,7 +4046,7 @@ export const jaJP: TranslationDict = {
     fitSplit: 'VRAM+RAM 分割が必要',
     fitRam: '主に RAM/CPU',
     tabRecommended: 'おすすめモデル',
-    tabSearch: 'HuggingFace を検索',
+    tabSearch: 'HuggingFace',
     viewVersions: 'バージョンを見る',
     detailBack: '結果に戻る',
     quantOther: 'その他',

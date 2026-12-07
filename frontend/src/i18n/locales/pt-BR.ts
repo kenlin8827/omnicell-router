@@ -4048,7 +4048,7 @@ export const ptBR: TranslationDict = {
     fitSplit: 'Requer VRAM+RAM',
     fitRam: 'Principalmente RAM/CPU',
     tabRecommended: 'Recomendados',
-    tabSearch: 'Buscar no HuggingFace',
+    tabSearch: 'HuggingFace',
     viewVersions: 'Ver versões',
     detailBack: 'Voltar aos resultados',
     quantOther: 'Outros',

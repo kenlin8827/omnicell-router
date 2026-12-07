@@ -1725,10 +1725,10 @@ export const ModelMarketPage: React.FC = () => {
 
   const tabs: { id: TabId; label: string }[] = [
     { id: 'recommended', label: t('localModels.tabRecommended') },
+    { id: 'search', label: t('localModels.tabSearch') },
     // The engine's own catalog, labelled with the engine's own name — the
     // console adds no product name of its own (ADR-0045 §5).
     ...(catalogEngine ? [{ id: 'catalog' as const, label: t('localModels.tabOfficial', { engine: catalogEngine.name }) }] : []),
-    { id: 'search', label: t('localModels.tabSearch') },
   ];
 
   /** Aggregated downloads-in-flight strip: every in-flight marketplace download pinned in

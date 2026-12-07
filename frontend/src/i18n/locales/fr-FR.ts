@@ -4068,7 +4068,7 @@ export const frFR: TranslationDict = {
     fitSplit: 'Nécessite VRAM+RAM',
     fitRam: 'Principalement RAM/CPU',
     tabRecommended: 'Recommandes',
-    tabSearch: 'Rechercher sur HuggingFace',
+    tabSearch: 'HuggingFace',
     viewVersions: 'Voir les versions',
     detailBack: 'Retour aux résultats',
     quantOther: 'Autres',

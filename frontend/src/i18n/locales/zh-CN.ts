@@ -4027,7 +4027,7 @@ export const zhCN: TranslationDict = {
     fitSplit: '需显存+内存分层',
     fitRam: '主要靠内存/CPU',
     tabRecommended: '推荐模型',
-    tabSearch: '搜索 HuggingFace',
+    tabSearch: 'HuggingFace',
     viewVersions: '查看版本',
     detailBack: '返回结果',
     quantOther: '其他',

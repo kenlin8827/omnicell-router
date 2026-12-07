@@ -4076,7 +4076,7 @@ export const enUS: TranslationDict = {
     fitSplit: 'Needs VRAM+RAM offload',
     fitRam: 'Mostly RAM/CPU',
     tabRecommended: 'Recommended',
-    tabSearch: 'Search HuggingFace',
+    tabSearch: 'HuggingFace',
     viewVersions: 'View versions',
     detailBack: 'Back to results',
     quantOther: 'Other',
