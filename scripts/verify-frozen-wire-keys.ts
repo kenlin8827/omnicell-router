@@ -21,6 +21,13 @@ interface FrozenLiteral {
   needle: string;
   /** What breaks when it disappears, in one line. */
   breaks: string;
+  /**
+   * The file lives only in a sibling checkout, not in this repository (e.g. a
+   * plugin cloned at the tree root and listed in `.gitignore`). A bare clone
+   * cannot contain it, so an absent file is skipped; a present one is still
+   * checked, so a local clone that renames the literal still fails.
+   */
+  localOnly?: boolean;
 }
 
 const CHECKS: FrozenLiteral[] = [
@@ -79,16 +86,22 @@ const CHECKS: FrozenLiteral[] = [
     file: 'qoder-cli-models/runtime.ts',
     needle: "${proxy ?? 'direct'}",
     breaks: 'daemon cache identity drops the egress (wrong proxy reused)',
+    localOnly: true,
   },
 ];
 
 const failures: string[] = [];
+const skipped: string[] = [];
 
 for (const check of CHECKS) {
   let text: string;
   try {
     text = readFileSync(join(root, check.file), 'utf8');
   } catch (err) {
+    if (check.localOnly && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+      skipped.push(check.file);
+      continue;
+    }
     failures.push(`${check.file}: unreadable (${err instanceof Error ? err.message : String(err)})`);
     continue;
   }
@@ -97,10 +110,14 @@ for (const check of CHECKS) {
   }
 }
 
+if (skipped.length > 0) {
+  console.log(`frozen wire keys: ${skipped.length} local-only file(s) absent (skipped: ${skipped.join(', ')})`);
+}
+
 if (failures.length > 0) {
   console.error(`frozen wire keys: ${failures.length} broken`);
   for (const line of failures) console.error(`  ${line}`);
   process.exit(1);
 }
 
-console.log(`frozen wire keys: all ${CHECKS.length} checks pass`);
+console.log(`frozen wire keys: all ${CHECKS.length - skipped.length} checks pass`);
