@@ -1017,6 +1017,14 @@ export const LocalRunPage: React.FC = () => {
     return '';
   })();
   const visionOff = profileOfChoice?.mmproj === 'off';
+  const storedProjector = typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off'
+    ? profileOfChoice.mmproj
+    : '';
+  /** The projector the launch will pair with: a stored override, else the path
+   *  the engine resolved (catalog pin / family role / auto-discovered mmproj).
+   *  Echoing it keeps a blank override reading as "follows the model", not as a
+   *  mandatory pick. */
+  const shownProjector = storedProjector || declaration?.resolved?.mmproj || '';
 
   /**
    * Persist one capability switch (speculative draft / vision sidecar) into the
@@ -1639,14 +1647,16 @@ export const LocalRunPage: React.FC = () => {
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         <input
                           className="input"
-                          key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}`}
-                          defaultValue={typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : ''}
+                          key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${shownProjector}`}
+                          defaultValue={shownProjector}
                           placeholder={t('localModels.strataMmproj')}
                           spellCheck={false}
                           onBlur={(e) => {
                             const next = e.target.value.trim();
-                            const prev = typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off' ? profileOfChoice.mmproj : '';
-                            if (next === prev) return;
+                            // Compare against what is DISPLAYED (override or the
+                            // resolved path), so a no-op blur never pins the
+                            // auto-resolved projector as an override.
+                            if (next === shownProjector) return;
                             void saveCapability({ mmproj: next || null });
                           }}
                           style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', flex: 1, minWidth: 0 }}
@@ -1658,9 +1668,7 @@ export const LocalRunPage: React.FC = () => {
                           title={t('localModels.browse')}
                           onClick={() => setPathPicker({
                             field: 'mmproj',
-                            path: typeof profileOfChoice?.mmproj === 'string' && profileOfChoice.mmproj !== 'off'
-                              ? profileOfChoice.mmproj
-                              : (selectedModel?.filePath ?? ''),
+                            path: shownProjector || selectedModel?.filePath || '',
                           })}
                         >
                           <FolderOpen size={13} />

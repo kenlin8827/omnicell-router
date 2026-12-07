@@ -4015,6 +4015,10 @@ export interface LocalPlanResponse {
     /** Bytes the engine maps eagerly at load; the console applies its own
      *  first-load rate to this fact. */
     firstLoadBytes?: number;
+    /** Values the launch derives for profile fields (the projector the engine
+     *  resolved), keyed by field key. The run form echoes them so a blank
+     *  override shows what will actually be used. */
+    resolved?: Record<string, string>;
   };
   /** The shared run controls THIS model's launch honours — one engine may serve
    *  several load mechanisms whose parameters differ (Strata: a shape family

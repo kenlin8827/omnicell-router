@@ -423,6 +423,11 @@ export interface EngineDeclaration {
    *  turns it into the first-load readout with its own rate, so the estimate
    *  base is never a duplicated heuristic. */
   firstLoadBytes?: number;
+  /** Values the launch DERIVES for profile fields, keyed by field key. Lets the
+   *  console echo what a blank override will actually use (Strata: the
+   *  projector `resolveMmproj` picked) instead of rendering an empty box that
+   *  reads as a mandatory choice. */
+  resolved?: Record<string, string>;
 }
 
 /** One choice of a `select` field. */

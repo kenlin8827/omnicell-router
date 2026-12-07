@@ -185,6 +185,10 @@ export const STRATA_PROFILE: EngineProfileSpec = {
         // asked for is a fact worth seeing next to MTP/Vision.
         ...(parallel >= 2 ? [{ label: `Parallel ×${parallel}`, on: true }] : []),
       ],
+      // The projector the launch will actually pair with: the run form echoes
+      // it so a blank override reads as "follows the model", never as an empty
+      // pick. Absent when the layout resolved no projector (or vision is off).
+      ...(layout.mmproj ? { resolved: { mmproj: layout.mmproj } } : {}),
       ...estimateStrataRun(layout, where),
     };
   },
