@@ -154,6 +154,15 @@ const runGroup: React.CSSProperties = {
  *  heading used to own; it takes the border's own padding to sit on the line. */
 const runLegend: React.CSSProperties = { ...sectionTitle, fontSize: 'var(--text-xs)', padding: '0 6px' };
 
+/** One capability panel INSIDE a group frame: a tinted inset that separates
+ *  the group's features from each other without a full sub-card (which would
+ *  outweigh the hairline fieldset that contains them). */
+const runSub: React.CSSProperties = {
+  display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0,
+  background: 'var(--bg-elev)', border: '1px solid var(--divider)',
+  borderRadius: 8, padding: '10px 12px',
+};
+
 /** One residency bar of the plan panel (GPU / RAM / disk). */
 const PlanBar: React.FC<{
   label: string;
@@ -189,10 +198,15 @@ const ToggleRow: React.FC<{
   on: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
-}> = ({ label, hint, on, onChange, disabled }) => (
+  /** Optional leading icon — used by bare rows (no section header above). */
+  icon?: React.ReactNode;
+}> = ({ label, hint, on, onChange, disabled, icon }) => (
   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{label}</span>
+      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
+        {icon}
+        {label}
+      </span>
       {hint && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{hint}</span>}
     </div>
     <button
@@ -1686,7 +1700,7 @@ export const LocalRunPage: React.FC = () => {
                     the picked type live in the advanced drawer, which the plan
                     narrows to the rows that type actually reads. */}
                 {specField && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={runSub}>
                     <div style={sectionTitle}>
                       <button
                         type="button"
@@ -1818,7 +1832,7 @@ export const LocalRunPage: React.FC = () => {
 
                 {/* Vision sidecar — same capability-driven rule as the draft. */}
                 {activeAccepts?.vision && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={runSub}>
                     <div style={sectionTitle}>
                       <ImageIcon size={13} />
                       <span>{t('localModels.runVision')}</span>
@@ -1867,19 +1881,24 @@ export const LocalRunPage: React.FC = () => {
                   </div>
                 )}
 
-                <ToggleRow
-                  label={t('localModels.runThinking')}
-                  hint={t('localModels.runThinkingHint')}
-                  on={thinking}
-                  onChange={setThinking}
-                />
+                {/* Thinking mode — a bare switch row, so the panel carries its
+                    own icon caption and the tint groups it with its siblings. */}
+                <div style={runSub}>
+                  <ToggleRow
+                    icon={<BrainCircuit size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
+                    label={t('localModels.runThinking')}
+                    hint={t('localModels.runThinkingHint')}
+                    on={thinking}
+                    onChange={setThinking}
+                  />
+                </div>
 
                 {/* Inference speed & stability — collapsible summary. An engine
                     that takes neither switch (Strata: its run config owns the KV
                     type) hides the whole block rather than offering a control
                     that changes nothing (ADR-0043 preview ≠ launch). */}
                 {(activeAccepts?.flashAttn !== false || activeAccepts?.kv !== false) && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={runSub}>
                     <button
                       type="button"
                       onClick={() => setShowAccel((v) => !v)}
@@ -1897,9 +1916,9 @@ export const LocalRunPage: React.FC = () => {
                       })}
                     </span>
                     {showAccel && (
-                      /* A plain block, not a sub-card: this body already sits
-                         inside the group's hairline frame, and a filled card
-                         here would out-weigh the group that contains it. */
+                      /* The expanded switches stay plain (no inset of their
+                         own): they live INSIDE the accel panel's tint, and a
+                         second frame there would double the chrome. */
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 2 }}>
                         <ToggleRow label="Flash Attention" on={flashAttn} onChange={setFlashAttn} />
                         <ToggleRow label={t('localModels.runKvQ8')} hint={t('localModels.runKvQ8Hint')} on={kvQ8} onChange={setKvQ8} />
@@ -1909,7 +1928,9 @@ export const LocalRunPage: React.FC = () => {
                   </div>
                 )}
                 {(activeAccepts?.flashAttn === false && activeAccepts?.kv === false) && (
-                  <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                  <div style={runSub}>
+                    <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                  </div>
                 )}
               </fieldset>
 
