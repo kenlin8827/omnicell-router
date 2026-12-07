@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { resolveHfEndpoint, resolveHfToken } from './settings.js';
 import { localProxyEnv } from './transport.js';
-import { strataControlRoot, strataPython } from './strata.js';
+import { strataControlRoot, strataPython } from './strata/index.js';
 import { pipeChildLines, type LocalRunChildLike, type LocalRunSpawnLike } from './runner.js';
 
 export interface DrafterJob {

@@ -34,6 +34,7 @@
     "plugins:build": "bun --no-env-file scripts/build-plugins.ts",
     "plugins:check": "bun --no-env-file scripts/build-plugins.ts --check && bun --no-env-file scripts/typecheck-plugins.ts",
     "plugins:typecheck": "bun --no-env-file scripts/typecheck-plugins.ts",
+    "models:index": "bun --no-env-file scripts/gen-strata-index.ts",
     "build:backend": "tsc -p backend",
     "build:frontend": "vite build frontend",
     "build:sidecar": "cd desktop && bun run sidecar",

@@ -17,13 +17,14 @@
  *   over the release list, first binary release wins. CUDA targets need a
  *   SECOND asset (`cudart-*`) downloaded alongside the main one; its Windows
  *   spelling has no tag while the Ubuntu one does.
- * - Strata (`Niko1221/Strata`): the app release (v0.2.27) is NOT the engine
- *   release. Since 2026-12 the app tags carry installers, the control bundle
- *   and the update feed only; engine archives stay pinned to the release that
- *   built them (the general `strata-engine` channel on v0.2.25, the Qwen4
- *   `strata-q4-lite` family on v0.2.26, `strata-hy4` on v0.2.21 …) and the
- *   vendor's signed feed (`releases/latest/download/strata-feed.json`)
- *   carries each package's exact download URL. Engine assets are
+ * - Strata (`Niko1221/Strata`): the app release (v0.2.28) is NOT the engine
+ *   release. App tags carry installers, the control bundle and per-model shape
+ *   engines only; the general engine archives stay pinned to the release that
+ *   built them (the `strata-engine` channel on v0.2.25, `strata-hy4` on
+ *   v0.2.21 …). Which tag holds which archive is therefore a TABLE
+ *   (`strata-assets.ts`, generated), not something to resolve online: the
+ *   vendor's feed was one more release asset behind a redirect chain and a
+ *   failed read left an install with no answer. Engine assets are
  *   `strata-engine-<engineVer>-<os>-<arch>-<backend>[-<variant>].tar.gz` where
  *   the engine version is INDEPENDENT of both the app tag and the release the
  *   asset lives on — it is parsed out of the matched asset name. The control
@@ -35,10 +36,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { githubHeaders } from '../harness/common/github.js';
-import type { EngineFieldSpec, EngineProfileGroup, EngineRunControls, EngineRuntime, EngineServeVerdict } from './engine-runtime.js';
+import type {
+  EngineAsset,
+  EngineCatalog,
+  EngineFieldSpec,
+  EngineProfileGroup,
+  EngineRefusalCode,
+  EngineRefusalPart,
+  EngineRunControls,
+  EngineRuntime,
+  EngineServeVerdict,
+} from './engine-runtime.js';
 import type { GgufMeta } from './gguf.js';
 import { LLAMACPP_RUNTIME } from './llamacpp.js';
-import { STRATA_RUNTIME, strataRuntimeDir } from './strata.js';
+import { STRATA_RUNTIME, strataRuntimeDir } from './strata/index.js';
+import { strataPackages, strataPackageUrl, strataReleaseTag } from './strata-assets.js';
+import { localTransport } from './transport.js';
 
 /**
  * Known engine ids keep their autocomplete, but any registry id is accepted:
@@ -90,6 +103,16 @@ export interface EngineDef {
   descriptionKey?: string;
   /** Main server binary names to look for after unpacking. */
   binaryNames: string[];
+  /**
+   * Files every build of this engine ships BESIDE its server binary that a
+   * DECLARED FEATURE needs (`strata-vision` runs Strata's vision leg). A
+   * missing one must never refuse a launch — it costs the feature, not the run —
+   * which is exactly why it has to be reported: without this a deleted file
+   * turned into a silent text-only launch. Names are extension-less; the check
+   * is a stat at READ time (`missingCompanionBinaries`), so the answer follows
+   * the disk rather than the install record.
+   */
+  companionBinaries?: string[];
   targets: (platform: NodeJS.Platform, arch: string) => EngineTarget[];
   /**
    * Match the release assets for one target. `assets` are the release's asset
@@ -144,12 +167,15 @@ export interface ResolvedRelease {
   tag: string;
   assets: string[];
   /**
-   * Full download URL per asset name, when the release channel points at
-   * packages hosted on OTHER releases (Strata's feed pins the 0.1.73 engine
-   * archives to the v0.2.25 tag). Absent entries fall back to the canonical
-   * `releases/download/<tag>/<asset>` URL.
+   * Full download URL per asset name, when the archive lives on a DIFFERENT
+   * release than `tag` (Strata's engine archives are pinned to the releases
+   * that built them, while `tag` is the newest app tag). Absent entries fall
+   * back to the canonical `releases/download/<tag>/<asset>` URL.
    */
   assetUrls?: Record<string, string>;
+  /** Published sha256 per asset name (Strata's table carries them). A
+   *  download with a digest is verified before it is unpacked. */
+  digests?: Record<string, string>;
 }
 
 const MB = 1024 * 1024;
@@ -187,22 +213,14 @@ const LLAMACPP_ASSET_BYTES: Record<string, number> = {
   'macos-x64.tar.gz': 11 * MB,
 };
 
-const STRATA_ASSET_BYTES: Record<string, number> = {
-  'windows-x86_64-cuda-cuda12': 719 * MB,
-  'windows-x86_64-cuda-cuda13': 471 * MB,
-  'windows-x86_64-hip-rdna2': 159 * MB,
-  'windows-x86_64-hip-rdna3': 210 * MB,
-  'windows-x86_64-hip-rx9070': 512 * MB,
-  'linux-x86_64-cuda-cuda12': 746 * MB,
-  'linux-x86_64-cuda-cuda13': 565 * MB,
-  'linux-x86_64-hip-halo': 257 * MB,
-  'linux-x86_64-hip-rx6000': 183 * MB,
-  'linux-x86_64-hip-rx7900': 263 * MB,
-  'linux-x86_64-hip-rx9070': 608 * MB,
-  'linux-x86_64-sycl': 180 * MB,
-  'linux-aarch64-cuda-cuda13': 557 * MB,
-  'macos-arm64-metal': 3 * MB,
-};
+/** Measured size of the pinned engine archive for one platform + target tail.
+ *  The table carries the vendor's real byte count, so the card needs no second
+ *  copy of it (a drift twin is exactly how an "approximate" size goes stale). */
+function strataEngineBytes(platform: string, variant: string): number {
+  return strataPackages().find(
+    (row) => row.kind === 'engine' && row.platform === platform && row.variant === variant,
+  )?.size ?? 0;
+}
 
 const LLAMACPP: EngineDef = {
   id: 'llamacpp',
@@ -359,41 +377,26 @@ function llamaAssetFor(platform: NodeJS.Platform, arch: string, targetId: string
   return null;
 }
 
-/** Stable URL of Strata's update feed (always redirects to the newest app tag). */
-const STRATA_FEED_URL = 'https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json';
+/**
+ * One release resolution may need a feed read AND the fallback release walk,
+ * so both share one deadline. Without it a stalled GitHub socket held the
+ * availability probe (and the install click) open forever — the local-model
+ * plane must fail visibly instead.
+ */
+export const ENGINE_RELEASE_TIMEOUT_MS = 25_000;
 
-/** A feed package this gateway can launch: the general engine channel and the
- *  front-end. `strata-hy4` / `strata-inkling` / `strata-ling32` / `strata-q4-lite`
- *  are model-specific channels the gateway's `--engine strata` contract does
- *  not serve. */
-const strataFeedAsset = (name: string): boolean =>
+function releaseDeadline(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(ENGINE_RELEASE_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+/** Release archives this installer may read: the engine channel and the
+ *  front-end. Shape components (`strata-q4-lite` / `strata-hy4` / …) are
+ *  installed by `strata-shapes.ts`, never here. */
+const strataReleaseAsset = (name: string): boolean =>
   name.startsWith('strata-engine-') || name.startsWith('strata-control-') || name.startsWith('strata-terminal-');
 
-/** Last path segment of a feed `url` (the feed mixes absolute GitHub URLs with
- *  bare asset filenames, so both spellings name the same asset). */
-function strataFeedAssetName(url: string): string {
-  const clean = url.split(/[?#]/, 1)[0] ?? '';
-  const at = clean.lastIndexOf('/');
-  const name = at >= 0 ? clean.slice(at + 1) : clean;
-  try {
-    return decodeURIComponent(name);
-  } catch {
-    return name;
-  }
-}
 
-interface StrataFeedPackage {
-  url?: unknown;
-}
-
-/** The signed feed (`strata-feed.json`, schema_version 1). Only the members
- *  the installer reads are typed; the feed carries many more channels. */
-interface StrataFeed {
-  schema_version?: unknown;
-  app?: { version?: unknown };
-  engine?: { packages?: unknown };
-  control?: { packages?: unknown };
-}
 
 const STRATA: EngineDef = {
   id: 'strata',
@@ -402,11 +405,16 @@ const STRATA: EngineDef = {
   description: 'MoE expert-offload engine that runs huge models on small VRAM; OpenAI/Anthropic-compatible API',
   descriptionKey: 'localModels.descStrata',
   binaryNames: ['strata-engine', 'strata', 'strata-control'],
+  // The vision encoder rides every build but is not a server binary: the
+  // front-end spawns it as a child only when the generated config has a vision
+  // block, and the layout refuses to write one without this file (ADR-0045 §12).
+  // Absent, the run is text-only with no error — so the console reports it.
+  companionBinaries: ['strata-vision'],
   targets: (platform, arch) => {
     if (platform === 'darwin') {
       if (arch !== 'arm64') return [];
       return [
-        { id: 'metal', backend: 'metal', label: 'Metal (Apple Silicon)', requires: ['apple-metal'], approxBytes: STRATA_ASSET_BYTES['macos-arm64-metal'] ?? 0 },
+        { id: 'metal', backend: 'metal', label: 'Metal (Apple Silicon)', requires: ['apple-metal'], approxBytes: strataEngineBytes('macos-arm64', 'metal') },
       ];
     }
     const osTag = platform === 'win32' ? 'windows-x86_64' : arch === 'x64' ? 'linux-x86_64' : arch === 'arm64' ? 'linux-aarch64' : null;
@@ -419,9 +427,9 @@ const STRATA: EngineDef = {
     return ids.map((id) => {
       const backend = id.startsWith('cuda') ? 'cuda' : id.startsWith('hip') ? 'rocm' : 'sycl';
       const requires: EngineDep[] = backend === 'cuda' ? ['nvidia-driver'] : backend === 'rocm' ? ['amd-rocm'] : ['intel-sycl'];
-      // Byte-table keys use the asset tail (`cuda-cuda13`), not the target id.
+      // Table variants spell the asset tail (`cuda-cuda13`), not the target id.
       const tail = id.startsWith('cuda') ? `cuda-${id}` : id;
-      return { id, backend, label: strataTargetLabel(id), requires, approxBytes: STRATA_ASSET_BYTES[`${osTag}-${tail}`] ?? 0 };
+      return { id, backend, label: strataTargetLabel(id), requires, approxBytes: strataEngineBytes(osTag, tail) };
     });
   },
   matchAssets: ({ platform, arch, targetId, assets }) => {
@@ -457,11 +465,11 @@ const STRATA: EngineDef = {
     // Newest engine build wins, then the exact spelling over a build variant.
     candidates.sort((a, b) => compareVersions(b.version, a.version) || Number(b.exact) - Number(a.exact));
     const matched = candidates[0];
-    // The front-end is a separate archive on the same release, but its version
-    // does NOT track the engine build: the vendor's feed pairs a 0.1.73 engine
-    // with control 0.1.74.4, so an exact-version lookup would leave every
-    // fresh install with an engine and no front-end. Windows ships a zip;
-    // every other target a tar.gz. The vendor has used BOTH `strata-control-`
+    // The front-end is a separate archive from the engine, but its version
+    // does NOT track the engine build: the vendor pairs a 0.1.73 engine with
+    // control 0.1.75.2, so an exact-version lookup would leave every fresh
+    // install with an engine and no front-end. Windows ships a zip; every
+    // other target a tar.gz. The vendor has used BOTH `strata-control-`
     // (current) and `strata-terminal-` (the 0.1.69 line), so both spellings
     // are probed — a rename must not leave a fresh install without a
     // front-end. Prefer an exact engine-version match when the release has
@@ -485,68 +493,37 @@ const STRATA: EngineDef = {
       ...(control ? { companions: [{ asset: control, dest: strataRuntimeDir() }] } : {}),
     };
   },
-  resolveRelease: async (fetchImpl, signal) => {
-    // Read the vendor's update feed FIRST. Since the v0.2.27 app release the
-    // installers, Control and the feed ride one tag while the engine archives
-    // stay on the releases that built them (general `strata-engine` 0.1.73 on
-    // v0.2.25, Qwen4 `strata-q4-lite` 0.1.74 on v0.2.26, `strata-hy4` 0.1.67
-    // on v0.2.21). Only the feed names each package's exact URL; resolving
-    // "latest" and matching its own asset names reported every target
-    // unavailable (the v0.2.27 incident, 2026-12-05).
-    try {
-      const res = await fetchImpl(STRATA_FEED_URL, {
-        headers: githubHeaders(),
-        ...(signal ? { signal } : {}),
-      });
-      if (res.ok) {
-        const feed = (await res.json()) as StrataFeed;
-        const appVersion = typeof feed?.app?.version === 'string' ? feed.app.version : '';
-        if (feed?.schema_version === 1 && appVersion) {
-          const assets: string[] = [];
-          const assetUrls: Record<string, string> = {};
-          const collect = (packages: unknown): void => {
-            if (!Array.isArray(packages)) return;
-            for (const pkg of packages as StrataFeedPackage[]) {
-              const url = typeof pkg?.url === 'string' ? pkg.url : '';
-              if (!url) continue;
-              const name = strataFeedAssetName(url);
-              if (!strataFeedAsset(name) || assets.includes(name)) continue;
-              assets.push(name);
-              if (/^https?:\/\//i.test(url)) assetUrls[name] = url;
-            }
-          };
-          collect(feed.engine?.packages);
-          collect(feed.control?.packages);
-          if (assets.some((name) => name.startsWith('strata-engine-'))) {
-            return { tag: `v${appVersion.replace(/^v/i, '')}`, assets, assetUrls };
-          }
-        }
-      }
-    } catch {
-      // Feed unreachable or malformed: fall through to the release walk.
+  resolveRelease: async () => {
+    // A TABLE read, not a network call. The app tag carries installers, the
+    // front-end and per-model shape engines, while each engine archive stays
+    // on the release that built it (general `strata-engine` 0.1.73 on v0.2.25,
+    // `strata-q4-lite` 0.1.75.1 on v0.2.28, `strata-hy4` 0.1.67 on v0.2.21) —
+    // only a per-asset table can name those tags, and the vendor's feed that
+    // used to is one more release asset behind a redirect chain. `--write` on
+    // the generator refreshes the table; nothing here can time out.
+    const assets: string[] = [];
+    const assetUrls: Record<string, string> = {};
+    const digests: Record<string, string> = {};
+    for (const row of strataPackages()) {
+      if (!strataReleaseAsset(row.asset) || assets.includes(row.asset)) continue;
+      assets.push(row.asset);
+      assetUrls[row.asset] = strataPackageUrl(row);
+      digests[row.asset] = row.sha256;
     }
-    // Fallback: walk the release list and take the newest release that still
-    // ships general `strata-engine-` archives. A control-only release (the
-    // app tags) or a model-specific one (`strata-q4-lite-`) must not win the
-    // walk — the same failure mode as llama.cpp's pointer-only stable tags.
-    const res = await fetchImpl('https://api.github.com/repos/Niko1221/Strata/releases?per_page=30', {
-      headers: githubHeaders(),
-      ...(signal ? { signal } : {}),
-    });
-    if (!res.ok) {
-      throw new Error(`Strata release lookup failed (${res.status})`);
+    if (!assets.some((name) => name.startsWith('strata-engine-'))) {
+      throw new Error('the pinned Strata table carries no engine archive; run `bun run models:index --write`');
     }
-    const list = (await res.json()) as Array<{ tag_name?: unknown; assets?: Array<{ name?: unknown }> }>;
-    for (const release of Array.isArray(list) ? list : []) {
-      const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
-      const assets = Array.isArray(release.assets)
-        ? release.assets.map((a) => (typeof a.name === 'string' ? a.name : '')).filter(Boolean)
-        : [];
-      if (tag && assets.some((name) => name.startsWith('strata-engine-'))) return { tag, assets };
-    }
-    throw new Error('Strata release list has no engine release');
+    return { tag: strataReleaseTag(), assets, assetUrls, digests };
   },
-  runtime: STRATA_RUNTIME,
+  // Lazy on purpose. The `strata` module sits in a load-time cycle with this
+  // module (strata → strata-shapes → engines → strata), so READing the binding
+  // while this object literal is evaluated throws `Cannot access
+  // 'STRATA_RUNTIME' before initialization` whenever a `strata/*` module is the
+  // entry. A getter defers the read to first use, after both modules have
+  // finished evaluating.
+  get runtime() {
+    return STRATA_RUNTIME;
+  },
   recommendTarget: ({ platform, arch, nvidia, cudaMajor }) => {
     if (platform === 'darwin') return arch === 'arm64' ? 'metal' : null;
     if (!nvidia) return null;
@@ -577,7 +554,11 @@ function strataTargetLabel(id: string): string {
  * endpoint, target recommendations — picks it up without another edit. That is
  * the whole point of ADR-0045.
  */
-const ENGINE_REGISTRY: EngineDef[] = [LLAMACPP, STRATA];
+// Strata FIRST on purpose: it only enters a model's choices when its layout
+// resolves, so when both engines serve a MoE checkpoint the run page defaults to
+// the specialized engine and llama.cpp (the permissive fallback) sits behind it.
+// Order is the only ranking knob the console reads — never an engine-id branch.
+const ENGINE_REGISTRY: EngineDef[] = [STRATA, LLAMACPP];
 
 /** The registry as the catalog endpoint reads it. Mutated by `registerEngine`. */
 export const ENGINES: EngineDef[] = ENGINE_REGISTRY;
@@ -610,6 +591,83 @@ export function launchableEngines(): EngineDef[] {
  * File → engine support
  * ------------------------------------------------------------------------- */
 
+/** Who declares a file as PART of a model rather than a model of its own. */
+export interface LayoutComponentOwner {
+  /** The engine whose catalog declares the layout this part belongs to. */
+  engineId: string;
+  /** The family's title, for the operator-facing sentence. */
+  family: string;
+  /** The role the file plays in that layout (`dense`, `ple`, `vision`, …). */
+  role: string;
+}
+
+/**
+ * Catalog roles that ARE the model's own weights. `pack` is the anchor by
+ * definition: a shape family's `.strata` pack, or the GGUF shard a `.gguf`
+ * layout reads in place. Every other role names a part an engine assembles
+ * into a model — a dense half whose experts live in `pack/experts.bin`, a PLE
+ * table, a projector, a draft sidecar, a tokenizer — so such a file is never
+ * a loadable checkpoint, for its own engine or any other.
+ */
+const ANCHOR_ROLES: ReadonlySet<string> = new Set(['pack']);
+
+/** Basename of a catalog path, independent of the separator it was written with. */
+function catalogBaseName(filePath: string): string {
+  const at = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  return (at >= 0 ? filePath.slice(at + 1) : filePath).toLowerCase();
+}
+
+/**
+ * One engine's components, keyed by basename. Memoised by the CATALOG OBJECT,
+ * not by engine id: an engine override (tests) hands back a fresh table, and
+ * the cache must follow the table it was built from.
+ */
+const componentIndexes = new WeakMap<EngineCatalog, Map<string, LayoutComponentOwner>>();
+const NO_COMPONENTS: Map<string, LayoutComponentOwner> = new Map();
+
+function componentIndexFor(engine: EngineDef): Map<string, LayoutComponentOwner> {
+  const catalog = engine.runtime?.catalog?.() ?? null;
+  if (!catalog) return NO_COMPONENTS;
+  const cached = componentIndexes.get(catalog);
+  if (cached) return cached;
+  const index = new Map<string, LayoutComponentOwner>();
+  for (const family of catalog.families) {
+    for (const model of family.models) {
+      for (const file of model.files) {
+        if (file.role === undefined || ANCHOR_ROLES.has(file.role)) continue;
+        index.set(catalogBaseName(file.path), { engineId: engine.id, family: family.title, role: file.role });
+      }
+      // The projector a family pins is a component too, and it is a `.gguf`
+      // like any other — a row for it would otherwise read as a model.
+      if (model.mmproj) {
+        index.set(catalogBaseName(model.mmproj.path), { engineId: engine.id, family: family.title, role: 'mmproj' });
+      }
+    }
+  }
+  componentIndexes.set(catalog, index);
+  return index;
+}
+
+/**
+ * The layout component this file is, when any engine's catalog declares it as
+ * one (ADR-0045 §5).
+ *
+ * A ready-made pack anchors on its DENSE half, and that file is a `.gguf` — so
+ * every other engine's `serves()` would happily claim it and the console would
+ * offer a launch that loads half a model (no experts, no quality, no error).
+ * The fact that settles it is the DECLARING catalog's role, not a filesystem
+ * sniff inside another engine: an engine knows its own layout, never a
+ * neighbour's directory conventions.
+ */
+export function layoutComponentFor(filePath: string): LayoutComponentOwner | undefined {
+  const name = catalogBaseName(filePath);
+  for (const engine of launchableEngines()) {
+    const owner = componentIndexFor(engine).get(name);
+    if (owner) return owner;
+  }
+  return undefined;
+}
+
 /** One engine's verdict about one file, plus the aggregate `runnable` list. */
 export interface EngineSupport {
   /** Engines that can serve this file through the gateway's runner. */
@@ -628,6 +686,11 @@ export interface EngineSupport {
  * operator's stored profiles. Every answer comes from the engine's own
  * `runtime.serves()` — this function holds NO engine names, so a newly
  * registered engine (or a StubEngine test double) participates automatically.
+ *
+ * The one fact asked of every engine BEFORE its own answer: is this file a part
+ * of some engine's declared model rather than a model? A part is only the
+ * declaring engine's to launch, so every other engine is refused before its
+ * extension-based `serves()` can claim a dense half as a runnable checkpoint.
  */
 export function engineSupportFor(
   filePath: string,
@@ -636,7 +699,17 @@ export function engineSupportFor(
 ): EngineSupport {
   const verdicts: Record<string, EngineServeVerdict> = {};
   const runnable: string[] = [];
+  const component = layoutComponentFor(filePath);
   for (const engine of launchableEngines()) {
+    if (component && component.engineId !== engine.id) {
+      const owner = engineById(component.engineId)?.name ?? component.engineId;
+      verdicts[engine.id] = {
+        serves: false,
+        family: false,
+        reason: `this file is only the ${component.role} component of "${component.family}", which ${owner} launches together with the rest of that model — on its own it is not a loadable checkpoint`,
+      };
+      continue;
+    }
     const verdict = engine.runtime!.serves({ modelPath: filePath, meta, profile: profiles[engine.id] });
     verdicts[engine.id] = verdict;
     if (verdict.serves) runnable.push(engine.id);
@@ -690,10 +763,23 @@ export function recommendTargets(detect: EngineDetectSummary): Record<string, st
 }
 
 /**
- * Why one catalog entry cannot be installed on THIS machine, in the catalog's
- * own vocabulary — or `ok`. Resolved before the click, because the failure it
- * prevents is expensive: an NVFP4 size is a 129 GB download that an AMD or
- * SYCL engine refuses only when it tries to start.
+ * Why one catalog entry cannot RUN on this machine as it stands, in the
+ * catalog's own vocabulary — or `ok`. Resolved before the click, because the
+ * failure it prevents is expensive: an NVFP4 size is a 129 GB download that an
+ * AMD or SYCL engine refuses only when it tries to start.
+ *
+ * The codes fall into two classes, and the difference decides whether a
+ * DOWNLOAD is offered (`gateBlocksDownload`):
+ *
+ * - a MACHINE fact — `needs-nvidia`, and `unknown-requirement`, where the
+ *   catalog named something this build cannot verify (fail closed) — describes
+ *   weights that could never run here, so the transfer is refused.
+ * - a MISSING PART or a stale one — `front-end-required`,
+ *   `shape-engine-required`, `engine-not-installed`, `engine-too-old` — is
+ *   something the engines page installs or updates. Those weights are still
+ *   worth having (they are the expensive half), so the download is offered and
+ *   the gate is a note beside it; the runtime verdict is what keeps the model
+ *   unlaunchable until the part is there.
  *
  * The tokens are MACHINE facts (the same ones target recommendation reads),
  * never engine names, and the engine version floor is the catalog's own
@@ -702,7 +788,21 @@ export function recommendTargets(detect: EngineDetectSummary): Record<string, st
  */
 export type CatalogGate =
   | { ok: true }
-  | { ok: false; code: 'engine-too-old' | 'needs-nvidia' | 'unknown-requirement'; param?: string };
+  | {
+    ok: false;
+    code: EngineRefusalCode;
+    /** What the two codes that name no installable part answer with: an engine
+     *  version floor, or a requirement token this build cannot verify. */
+    param?: string;
+    /** The part that clears this gate, read off the engine's own asset table.
+     *  The console renders the generic part note and links to `part.asset` for
+     *  ANY code it does not know, so a new refusal needs no console edit. */
+    part?: EngineRefusalPart;
+  };
+
+/** The two questions a gate asks of one installation part. A full `EngineAsset`
+ *  satisfies it, so a caller passes the engine's `assets()` answer unchanged. */
+export type CatalogPartFacts = Pick<EngineAsset, 'id' | 'kind' | 'name' | 'component' | 'installed'>;
 
 /** `0.1.44` vs `0.1.69`; a missing side is 0, so `0.2` > `0.2.0`. */
 export function compareVersions(left: string, right: string): number {
@@ -718,8 +818,49 @@ export function compareVersions(left: string, right: string): number {
 
 export function catalogModelGate(
   model: { minEngine?: string; requires?: string[] },
-  opts: { engineVersion?: string; machine: EngineDetectSummary },
+  opts: {
+    engineVersion?: string;
+    machine: EngineDetectSummary;
+    /** The component this family's layout names, when it names one: the file is
+     *  launched by that separate part, so the component is a peer of this
+     *  engine and its install is what the gate asks for. Read from the layout
+     *  by the caller (`launchedBy`), never matched by mechanism name here. */
+    component?: string | undefined;
+    engineInstalled?: boolean;
+    /** The parts this engine declares, straight from its `assets()` table. The
+     *  gate asks two questions of one row each — is the layout's component
+     *  installed, is the front-end runtime on disk — and takes the asset ID to
+     *  link from the SAME row, so no vendor id spelling lives in this module. */
+    assets?: readonly CatalogPartFacts[];
+  },
 ): CatalogGate {
+  const parts = opts.assets ?? [];
+  // A layout that names its own COMPONENT launches through a separate installed
+  // engine, so it needs that part and NOT this engine's record: the component is
+  // a peer. The trigger is the component (what the file IS), never a layout
+  // `kind` — a fifth mechanism participates by declaring one, with no branch
+  // here. The asset row that installs it carries the id the console links to.
+  const component = opts.component;
+  if (component !== undefined) {
+    const part = parts.find((row) => row.component === component);
+    if (!part?.installed) {
+      return {
+        ok: false,
+        code: 'shape-engine-required',
+        ...(part ? { part: { asset: part.id, name: component } } : {}),
+      };
+    }
+  } else if (opts.engineInstalled === false) {
+    return { ok: false, code: 'engine-not-installed' };
+  }
+  // EVERY launch of an engine that declares a front-end runtime goes THROUGH
+  // it — a component-launched family as much as a general one, since the
+  // front-end is what spawns the binary. No declaration = nothing to gate; the
+  // engine-not-installed verdict above covers the whole installation being absent.
+  const frontEnd = parts.find((row) => row.kind === 'front-end');
+  if (frontEnd && !frontEnd.installed) {
+    return { ok: false, code: 'front-end-required', part: { asset: frontEnd.id, name: frontEnd.name } };
+  }
   if (model.minEngine && opts.engineVersion && compareVersions(opts.engineVersion, model.minEngine) < 0) {
     return { ok: false, code: 'engine-too-old', param: model.minEngine };
   }
@@ -734,6 +875,18 @@ export function catalogModelGate(
     return { ok: false, code: 'unknown-requirement', param: token };
   }
   return { ok: true };
+}
+
+/**
+ * Whether a gate should refuse a DOWNLOAD, not merely annotate it.
+ *
+ * Only a machine fact does: no NVIDIA driver, or a requirement this build
+ * cannot verify. Every other code names a part the engines page installs (or a
+ * build it updates) — the weights do not need it, only the LAUNCH does, and the
+ * runtime verdict already says so.
+ */
+export function gateBlocksDownload(gate: CatalogGate): boolean {
+  return !gate.ok && (gate.code === 'needs-nvidia' || gate.code === 'unknown-requirement');
 }
 
 /** The version this gateway installed for one engine, when it did. */
@@ -763,11 +916,16 @@ export interface EngineAvailability {
  * Resolve the engine's current release and report which catalog targets it
  * actually ships — a target chip whose asset is missing is rendered disabled
  * instead of failing the install click after the operator committed to it.
+ *
+ * The default leg is the market's own (`localTransport`), so a proxy-only setup
+ * probes over the proxy instead of leaking a direct GitHub dial. Both the
+ * transport refusal and the release deadline come back as this row's `error`,
+ * which the engine card renders — a probe that cannot run must SAY why.
  */
-export async function probeEngineAvailability(engine: EngineDef, fetchImpl: typeof fetch = fetch): Promise<EngineAvailability> {
+export async function probeEngineAvailability(engine: EngineDef, fetchImpl?: typeof fetch): Promise<EngineAvailability> {
   let release: ResolvedRelease;
   try {
-    release = await engine.resolveRelease(fetchImpl);
+    release = await engine.resolveRelease(fetchImpl ?? localTransport(), releaseDeadline());
   } catch (err) {
     return { id: engine.id, error: err instanceof Error ? err.message : 'release lookup failed' };
   }
@@ -801,6 +959,12 @@ export interface InstalledEngine {
   /** Absolute paths of usable server binaries found after unpacking. */
   binaries: string[];
   installedAt: number;
+  /**
+   * Declared companion files this build is missing, derived at READ time and
+   * never written back (`installedEnginesFor` adds it; the disk record has no
+   * such key). Absent = the build is whole.
+   */
+  missing?: string[];
 }
 
 /**
@@ -842,7 +1006,32 @@ export function writeInstalledEngines(state: Record<string, InstalledEngine>): v
 export function installedEnginesFor(engineId: string): InstalledEngine[] {
   return Object.values(readInstalledEngines())
     .filter((record) => record.engine === engineId)
-    .sort((a, b) => a.target.localeCompare(b.target));
+    .sort((a, b) => a.target.localeCompare(b.target))
+    .map((record) => {
+      const missing = missingCompanionBinaries(engineId, record.binaries[0]);
+      return missing.length > 0 ? { ...record, missing } : record;
+    });
+}
+
+/**
+ * Declared companion files a build is missing, from a READ-TIME stat beside
+ * `binary` — the same directory every adapter resolves its auxiliaries from
+ * (`path.dirname(engineExe)`), so the console's answer and the launch's answer
+ * cannot disagree. Empty = the build is whole, or the engine declares none.
+ */
+export function missingCompanionBinaries(engineId: string, binary: string | undefined): string[] {
+  const names = engineById(engineId)?.companionBinaries;
+  if (!names?.length || !binary) return [];
+  const dir = path.dirname(binary);
+  return names
+    .map((name) => (process.platform === 'win32' ? `${name}.exe` : name))
+    .filter((file) => {
+      try {
+        return !fs.statSync(path.join(dir, file)).isFile();
+      } catch {
+        return true;
+      }
+    });
 }
 
 /** One install by engine + target, when present. */

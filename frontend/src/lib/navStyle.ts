@@ -39,6 +39,16 @@
  * The fold is deliberately session-only and starts fully open: a persisted
  * per-group fold state is how the pre-rail sidebar drifted to "everything open"
  * after a few pages, and re-introducing that memory would re-introduce the bug.
+ *
+ * Group visibility (`localGroupVisible`) is the one control that HIDES a group
+ * instead of rearranging it, and it is scoped to the sidebar list only: the
+ * routes, the breadcrumb, the command palette and every saved link keep
+ * working, so hiding a group is always reversible from the console. ON by
+ * default — the local-inference group is six rows and the operator who never
+ * runs a model locally is the one who turns it off; a first-run console must
+ * not silently drop a capability (same reason rail captions default to ON).
+ * Only the LOCAL group is toggleable: a general per-group hide list is built
+ * when a second group needs it, not before.
  */
 
 export type NavStyleId = 'rail' | 'flat';
@@ -47,6 +57,9 @@ export const NAV_STYLE_STORAGE_KEY = 'ocr_nav_style';
 export const NAV_RAIL_LABELS_STORAGE_KEY = 'ocr_nav_rail_labels';
 export const NAV_ROW_DENSITY_STORAGE_KEY = 'ocr_nav_row_density';
 export const NAV_COLLAPSIBLE_STORAGE_KEY = 'ocr_nav_collapsible';
+export const NAV_LOCAL_GROUP_STORAGE_KEY = 'ocr_nav_local_group';
+/** Nav group id of the local-inference group (Layout's `NAV_GROUP_DEFS`). */
+export const NAV_LOCAL_GROUP_ID = 'grp-local';
 /** Same-document notification so the shell re-reads the preference without a
  *  reload; `storage` covers a second window. */
 export const NAV_STYLE_CHANGED_EVENT = 'ocr:navstyle';
@@ -63,6 +76,9 @@ export interface NavPreference {
   /** `flat` only: group headings fold their group away. Session state — the
    *  preference says whether the headings are controls, not which are folded. */
   collapsible: boolean;
+  /** Both styles: list the Local Models group in the sidebar. Display-only —
+   *  the group's pages stay routable and searchable when this is off. */
+  localGroupVisible: boolean;
 }
 
 export type NavDensity = 'comfortable' | 'compact';
@@ -72,6 +88,7 @@ export const DEFAULT_NAV_PREFERENCE: NavPreference = {
   railLabels: true,
   density: 'comfortable',
   collapsible: false,
+  localGroupVisible: true,
 };
 
 export function resolveNavStyle(raw: string | null): NavStyleId {
@@ -87,6 +104,9 @@ export function readNavPreference(): NavPreference {
       railLabels: localStorage.getItem(NAV_RAIL_LABELS_STORAGE_KEY) !== '0',
       density: localStorage.getItem(NAV_ROW_DENSITY_STORAGE_KEY) === 'compact' ? 'compact' : 'comfortable',
       collapsible: localStorage.getItem(NAV_COLLAPSIBLE_STORAGE_KEY) === '1',
+      // Same rule as the rail captions: absent means ON, so only an explicit
+      // "0" hides the group.
+      localGroupVisible: localStorage.getItem(NAV_LOCAL_GROUP_STORAGE_KEY) !== '0',
     };
   } catch {
     return DEFAULT_NAV_PREFERENCE;
@@ -102,6 +122,7 @@ export function writeNavPreference(patch: Partial<NavPreference>): NavPreference
     localStorage.setItem(NAV_RAIL_LABELS_STORAGE_KEY, next.railLabels ? '1' : '0');
     localStorage.setItem(NAV_ROW_DENSITY_STORAGE_KEY, next.density);
     localStorage.setItem(NAV_COLLAPSIBLE_STORAGE_KEY, next.collapsible ? '1' : '0');
+    localStorage.setItem(NAV_LOCAL_GROUP_STORAGE_KEY, next.localGroupVisible ? '1' : '0');
   } catch {
     // Best-effort; the event below still applies it to this window.
   }

@@ -12,6 +12,7 @@
  */
 import '../helpers/sandbox-home.js';
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,7 +21,8 @@ import { zipSync } from 'fflate';
 import { hoistSingleRoot, installEngine } from '../../src/local/install.js';
 import { downloadCatalogModel, freeDiskBytes, INSTALL_DISK_MARGIN_BYTES, modelsRoot } from '../../src/local/model-store.js';
 import { installedEnginesFor } from '../../src/local/engines.js';
-import { resolveStrataLayout, strataRuntimeDir } from '../../src/local/strata.js';
+import { resolveStrataLayout, strataRuntimeDir } from '../../src/local/strata/index.js';
+import { setStrataPackagesForTests } from '../../src/local/strata-assets.js';
 
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-fresh-'));
@@ -125,6 +127,7 @@ function tarGz(entries: Buffer[]): Buffer {
 const realFetch = globalThis.fetch;
 afterAll(() => {
   globalThis.fetch = realFetch;
+  setStrataPackagesForTests(null);
 });
 
 describe('a fresh machine installs an engine and its front-end from one release', () => {
@@ -160,27 +163,31 @@ describe('a fresh machine installs an engine and its front-end from one release'
           return Buffer.concat([tarHeader(name, bytes.length), Buffer.from(bytes), Buffer.alloc(padded - bytes.length)]);
         }));
 
-    // The feed pins the engine archive to the release that built it (v0.2.22)
-    // while the app release itself (v0.2.23) carries only the front-end. The
-    // installer must use the feed's URLs, never releases/download/<app tag>.
-    // The two tags MUST differ: if the installer ignored the feed and built
-    // URLs from the app tag, matching tags would make that bug invisible.
+    // The pinned table keeps the engine archive on the release that built it
+    // (v0.2.22) while the app release itself (v0.2.23) carries only the
+    // front-end. The installer must use each row's own URL, never
+    // releases/download/<app tag>. The two tags MUST differ: matching tags
+    // would make that bug invisible. The rows carry the digest of the bytes
+    // this test serves, so the verification leg is exercised too.
     const appVersion = '0.2.23';
     const engineTag = 'v0.2.22';
     const engineUrl = `https://github.com/Niko1221/Strata/releases/download/${engineTag}/${engineAsset}`;
     const controlUrl = `https://github.com/Niko1221/Strata/releases/download/v${appVersion}/${controlAsset}`;
+    const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    setStrataPackagesForTests([
+      {
+        kind: 'engine', version, tag: engineTag, asset: engineAsset, platform: osTag, variant: assetTail,
+        size: engineArchive.length, sha256: digest(engineArchive),
+      },
+      {
+        kind: 'control', version, tag: `v${appVersion}`, asset: controlAsset, platform: osTag, variant: '',
+        size: controlArchive.length, sha256: digest(controlArchive),
+      },
+    ]);
     const requested: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       requested.push(url);
-      if (url.endsWith('strata-feed.json')) {
-        return new Response(JSON.stringify({
-          schema_version: 1,
-          app: { version: appVersion },
-          engine: { packages: [{ url: engineUrl }] },
-          control: { packages: [{ url: controlUrl }] },
-        }), { status: 200 });
-      }
       if (url === engineUrl) {
         return new Response(engineArchive, { status: 200, headers: { 'content-length': String(engineArchive.length) } });
       }

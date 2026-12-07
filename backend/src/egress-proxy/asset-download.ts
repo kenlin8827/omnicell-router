@@ -37,6 +37,15 @@ import path from 'node:path';
 /** A part older than this is discarded, not resumed (an abandoned download is
  *  not a queue, and a stale prefix costs a conditional request to find out). */
 const PART_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * A body that STOPS arriving is aborted, not awaited forever. Without this the
+ * `reader.read()` promise simply never settled on a stalled CDN socket — the
+ * 63 MB Strata control bundle sat at 16 MB / 43 MB across attempts and held the
+ * catalog refresh (and every console read queued behind it) until the gateway
+ * restarted. The bytes already written are a valid prefix, so the next attempt
+ * resumes with a `Range` request and makes progress instead of repeating.
+ */
+const BODY_IDLE_TIMEOUT_MS = 30_000;
 const USER_AGENT = 'omnicell-router';
 
 export type AssetDownloadCode =
@@ -262,26 +271,53 @@ async function streamBody(
     } else {
       const reader = res.body.getReader();
       opts.onProgress?.(start, total);
-      for (;;) {
-        if (opts.signal?.aborted) {
-          await reader.cancel().catch(() => undefined);
-          await settle();
-          return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+      let stalled = false;
+      let idle: ReturnType<typeof setTimeout> | null = null;
+      const armIdle = (): void => {
+        if (idle) clearTimeout(idle);
+        idle = setTimeout(() => {
+          stalled = true;
+          void reader.cancel().catch(() => undefined);
+        }, BODY_IDLE_TIMEOUT_MS);
+        (idle as unknown as { unref?: () => void }).unref?.();
+      };
+      const disarmIdle = (): void => {
+        if (idle) clearTimeout(idle);
+        idle = null;
+      };
+      try {
+        for (;;) {
+          if (opts.signal?.aborted) {
+            await reader.cancel().catch(() => undefined);
+            await settle();
+            return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+          }
+          armIdle();
+          const { done, value } = await reader.read();
+          disarmIdle();
+          if (done) break;
+          if (!value) continue;
+          written += value.byteLength;
+          if (written > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            return fail('download-too-large', `download exceeded ${Math.floor(maxBytes / 1048576)}MB`);
+          }
+          const writeFailure = await put(value);
+          if (writeFailure) {
+            await reader.cancel().catch(() => undefined);
+            return writeFailure;
+          }
+          report(total);
         }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        written += value.byteLength;
-        if (written > maxBytes) {
-          await reader.cancel().catch(() => undefined);
-          return fail('download-too-large', `download exceeded ${Math.floor(maxBytes / 1048576)}MB`);
-        }
-        const writeFailure = await put(value);
-        if (writeFailure) {
-          await reader.cancel().catch(() => undefined);
-          return writeFailure;
-        }
-        report(total);
+      } finally {
+        disarmIdle();
+      }
+      if (stalled) {
+        // The suffix is worth keeping: the next attempt asks for the tail.
+        return fail(
+          'download-incomplete',
+          `download stalled — no bytes for ${Math.round(BODY_IDLE_TIMEOUT_MS / 1000)} s at ${written} bytes`,
+        );
       }
       report(total || written, true);
     }

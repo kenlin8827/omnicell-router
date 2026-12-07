@@ -370,6 +370,13 @@ td, th {
      • a size row is a two-column grid whose content edges are the header's
        (left: the name column, right: the count column), so the Download buttons
        form one column under the family's size figures. */
+/* One row above the family table: the query field takes the width, and the
+   toolbar (hint + version + Details) keeps the line below it. */
+.catalog-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .catalog-toolbar {
   display: flex;
   align-items: center;
@@ -426,6 +433,21 @@ td, th {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Use-case tags (chat / code / reasoning / vision) beside the title: the same
+   outline badge the recommended tab wears, so one family reads the same way on
+   either tab. Tiny type like the kind badge — a tag is a fact, not a heading. */
+.catalog-family-head .catalog-use-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.catalog-family-head .catalog-use-tags .badge {
+  font-size: var(--text-2xs);
+  line-height: var(--leading-16);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 /* The by-line takes the slack: it is the one field whose truncation loses
    nothing an operator needs, so every header keeps one line and the count
    stays pinned to the card's inner right edge. */
@@ -456,13 +478,56 @@ td, th {
   text-overflow: ellipsis;
   max-width: 320px;
 }
+/* Compatibility tag (general GGUF vs the engine's own pack) beside the family
+   title. Outline badge via `badge-tone`: it is a fact about the weights, not a
+   status, and it must not compete with the layout badge's mono typeface. */
+.catalog-family-head .catalog-kind-badge {
+  flex: 0 0 auto;
+  font-size: var(--text-2xs);
+  line-height: var(--leading-16);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 .catalog-blocked-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   font-size: var(--text-xs);
   color: var(--accent-amber);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 220px;
+}
+/* The warning glyph that opens a gate note: amber, never shrinkable (a squeezed
+   icon reads as a bullet, which is the opposite of "something is missing"). */
+.catalog-warn-icon {
+  flex: 0 0 auto;
+  color: var(--accent-amber);
+}
+/* A missing prerequisite: the NOTE names the part, then a quiet LINK jumps to
+   its install button — on ONE line beside the download control, because the
+   message is about the LAUNCH while the bytes are still worth having. The note
+   leads and the download stays RIGHTMOST, so that column's primary action never
+   moves between rows. The action cell sits beside a comparison table, so
+   stacking would make these rows taller than their neighbours for a sentence;
+   wrapping is allowed so a narrow pane degrades instead of clipping. */
+.catalog-dependency {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-xs);
+}
+.catalog-dependency-note {
+  font-size: var(--text-xs);
+  color: var(--accent-amber);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  min-width: 0;
 }
 .catalog-preparing {
   display: inline-flex;
@@ -531,7 +596,7 @@ td, th {
   font-weight: var(--font-semibold);
   color: var(--text-main);
 }
-/* The three metrics are one flex line of their own: when a pane is too narrow
+/* The two metrics are one flex line of their own: when a pane is too narrow
    they wrap as a BLOCK under the name instead of leaving one badge on line two. */
 .catalog-metrics {
   display: inline-flex;
@@ -540,15 +605,18 @@ td, th {
   flex-wrap: wrap;
   min-width: 0;
 }
-.catalog-fit-flag {
-  font-size: var(--text-2xs);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
 .catalog-action {
   flex: 0 0 auto;
+}
+/* The action cell is ONE line: the download control, then — when a part is
+   missing — the amber note and its jump. */
+.catalog-action-line {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 /* The size's own sentence and its provenance WRAP — never ellipsized. These
    lines carry the "why this size" and the pin (repo@commit, engine floor), so a

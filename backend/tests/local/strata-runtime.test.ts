@@ -27,7 +27,7 @@ import {
   strataEngineArgs,
   strataPackTarget,
   strataRuntimeDir,
-} from '../../src/local/strata.js';
+} from '../../src/local/strata/index.js';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
@@ -121,6 +121,20 @@ describe('layout discovery', () => {
     expect(layout.modelName).toBe('abl-iq2_xs');
   });
 
+  test('a serving verdict declares the capability tags its layout carries', () => {
+    const ws = workspace();
+    const meta = { ok: true as const, arch: 'qwen3moe', experts: 128 };
+    const served = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: meta as never });
+    expect(served.serves).toBe(true);
+    expect(served.capabilities).toEqual(['vision']);
+
+    // The operator's `off` sentinel detaches the projector, so the tag goes
+    // with it: a chip is a fact about THIS launch, not about the family.
+    const textOnly = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: meta as never, profile: { mmproj: 'off' } });
+    expect(textOnly.serves).toBe(true);
+    expect(textOnly.capabilities).toBeUndefined();
+  });
+
   test('a workspace that is not on disk is reported by artefact, not by asking for a directory', () => {
     const orphan = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-orphan-'));
     extraRoots.push(orphan);
@@ -130,7 +144,12 @@ describe('layout discovery', () => {
     expect(resolved.ok).toBe(false);
     if (resolved.ok) return;
     expect(resolved.missing.join(' ')).toContain(strataRuntimeDir());
-    expect(resolved.reason).toContain('generated here');
+    expect(resolved.reason).toContain('front-end runtime');
+    expect(resolved.reason).toContain('Inference Engines');
+    // The fix is a part the engines page installs, so the refusal is CODED:
+    // the console translates it and links to that part's row instead of
+    // rendering the English prose verbatim.
+    expect(resolved.code).toBe('front-end-required');
   });
 
   test('a pack is matched by the model folder name, and a tie is reported not broken', () => {
@@ -504,6 +523,8 @@ describe('strata runtime', () => {
     expect(orphan.family).toBe(true);
     expect(orphan.needsSetup).toBeUndefined();
     expect(orphan.reason).toContain('serve/server.py');
+    // Coded, so the console shows its own sentence and the engines-page jump.
+    expect(orphan.code).toBe('front-end-required');
 
     const ws = workspace();
     const ready = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: moeMeta as never, profile: undefined });
@@ -516,6 +537,403 @@ describe('strata runtime', () => {
     const verdict = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: { ok: true, arch: 'llama', experts: 0 } as never, profile: undefined });
     expect(verdict.serves).toBe(false);
     expect(verdict.reason).toContain('dense');
+    // Prose only: nothing on the engines page clears "this file is dense".
+    expect(verdict.code).toBeUndefined();
+  });
+
+  test('a shape family with no component names the missing engine as a part to install', () => {
+    // Every file the launch reads is on disk; only the COMPILED engine is
+    // absent. That gap is a part the engines page installs, so the refusal
+    // carries a code (`shape-engine-required` + the component) — the console
+    // translates it and jumps to that part's row, where prose alone left the
+    // operator with a sentence and no button.
+    const PACK = 'model.strata';
+    const PLE = 'ple.gguf';
+    const catalog = {
+      families: [
+        {
+          id: 'q4lite',
+          title: 'Shape family',
+          by: 'vendor',
+          about: '',
+          layout: { kind: 'shape-pack' as const, roles: ['pack', 'ple'], component: 'strata-q4-lite' },
+          models: [
+            {
+              id: 'lite',
+              about: '',
+              repo: 'vendor/shape-family',
+              files: [
+                { path: PACK, size: 1, sha256: 'e'.repeat(64), role: 'pack' },
+                { path: PLE, size: 1, sha256: 'e'.repeat(64), role: 'ple' },
+              ],
+              downloadBytes: 2,
+            },
+          ],
+        },
+      ],
+    };
+    const ws = workspace({ modelDir: 'shape-lite', fileName: PACK, withPack: false });
+    for (const name of [PACK, PLE]) fs.writeFileSync(path.join(path.dirname(ws.modelPath), name), '');
+    setStrataCatalogForTests(catalog as never);
+
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.code).toBe('shape-engine-required');
+    expect(resolved.part).toEqual({ asset: 'shape:strata-q4-lite', name: 'strata-q4-lite' });
+    // Not buildable: no gateway tool compiles a shape engine.
+    expect(resolved.buildable).toBeUndefined();
+
+    const verdict = STRATA_RUNTIME.serves({
+      modelPath: ws.modelPath,
+      meta: { ok: true, arch: 'qwen3moe', experts: 128 } as never,
+      profile: { drafting: 'off' },
+    });
+    expect(verdict.serves).toBe(false);
+    expect(verdict.code).toBe('shape-engine-required');
+    expect(verdict.part).toEqual({ asset: 'shape:strata-q4-lite', name: 'strata-q4-lite' });
+  });
+
+  /**
+   * A shape family's Section 0 carries the chat template, not the vocabulary —
+   * so the front-end exits 2 on a missing `vocab.json` and the gateway has to
+   * build one from the Hugging Face files beside the weights. The fixture is the
+   * smallest family that reaches that gate: a compiled shape engine on disk, the
+   * role files, and (optionally) the companion the converter reads.
+   */
+  const SHAPE_PACK = 'model.strata';
+  const SHAPE_PLE = 'ple.gguf';
+  const shapeCatalog = (
+    tokenizer: { tool: string; via: 'manifest' | 'hf'; pre?: string } | undefined,
+    sidecar?: { path: string },
+    vision?: { path: string },
+  ) => ({
+    families: [
+      {
+        id: 'q4lite',
+        title: 'Shape family',
+        by: 'vendor',
+        about: '',
+        layout: {
+          kind: 'shape-pack' as const,
+          roles: [
+            'pack',
+            'ple',
+            'tokenizer',
+            ...(sidecar ? ['mtp'] : []),
+            ...(vision ? ['vision'] : []),
+          ],
+          component: 'strata-q4-lite',
+          arch: 'qwen4exp_q4_lite',
+          flags: { model: '--native', ple: '--ple-gguf', ctx: '--max-context', kv: true, mtp: '--mtp', spec: '--spec', vision: '--vision' },
+          ...(sidecar ? { mtpSpec: 2 } : {}),
+          ...(tokenizer ? { tokenizer } : {}),
+        },
+        models: [
+          {
+            id: 'lite',
+            about: '',
+            repo: 'vendor/shape-family',
+            files: [
+              { path: SHAPE_PACK, size: 1, sha256: 'e'.repeat(64), role: 'pack' },
+              { path: SHAPE_PLE, size: 1, sha256: 'e'.repeat(64), role: 'ple' },
+              ...(sidecar ? [{ path: sidecar.path, size: 1, sha256: 'e'.repeat(64), role: 'mtp' }] : []),
+              ...(vision ? [{ path: vision.path, size: 1, sha256: 'e'.repeat(64), role: 'vision' }] : []),
+              ...(tokenizer ? [{ path: 'tokenizer.json', size: 1, sha256: 'e'.repeat(64), role: 'tokenizer' }] : []),
+            ],
+            downloadBytes: 2 + (sidecar ? 1 : 0) + (vision ? 1 : 0),
+          },
+        ],
+      },
+    ],
+  });
+  /** The compiled shape engine the gate requires, as an on-disk install. */
+  const plantShapeEngine = (component = 'strata-q4-lite') => {
+    const dir = path.join(getOcrHomeDir(), 'engines', 'strata', 'shapes', component, 'cuda13');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${component}.exe`), '');
+  };
+  const shapeWorkspace = () => {
+    const ws = workspace({ modelDir: 'shape-lite', fileName: SHAPE_PACK, withPack: false });
+    fs.writeFileSync(path.join(path.dirname(ws.modelPath), SHAPE_PLE), '');
+    plantShapeEngine();
+    return ws;
+  };
+  const plantPrepared = (dir: string) => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of ['vocab.json', 'chat_template.jinja']) fs.writeFileSync(path.join(dir, name), '');
+  };
+
+  test('a shape family with no tokenizer refuses the launch and offers the build', () => {
+    const ws = shapeWorkspace();
+    setStrataCatalogForTests(shapeCatalog({ tool: 'strata_tokenizer.py', via: 'hf', pre: 'qwen35' }) as never);
+    // Neither input the build needs is on disk: no companion beside the weights,
+    // no converter in the runtime. Nothing is offered, and the prose names both.
+    const bare = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(bare.ok).toBe(false);
+    if (bare.ok) return;
+    expect(bare.buildable).toBeUndefined();
+    expect(bare.reason).toContain('tokenizer');
+
+    // Both landed (a reinstall fetched the companion, the front-end ships the
+    // converter): the same refusal is now work the engine can do.
+    fs.writeFileSync(path.join(path.dirname(ws.modelPath), 'tokenizer.json'), '');
+    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
+    const buildable = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(buildable.ok).toBe(false);
+    if (buildable.ok) return;
+    expect(buildable.buildable).toBe(true);
+
+    const verdict = STRATA_RUNTIME.serves({
+      modelPath: ws.modelPath,
+      meta: { ok: true, arch: 'qwen4exp_q4_lite', experts: 128 } as never,
+      profile: { drafting: 'off' },
+    });
+    expect(verdict.serves).toBe(false);
+    expect(verdict.family).toBe(true);
+    expect(verdict.buildable).toBe(true);
+
+    // Prepared: the launch resolves and the config names the directory.
+    const prepared = path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer');
+    plantPrepared(prepared);
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.layout.tokenizer).toBe(prepared);
+    expect(buildStrataConfig({
+      layout: resolved.layout,
+      modelPath: ws.modelPath,
+      engineExe: 'strata.exe',
+      ctx: 32768,
+      kv: 'int8',
+      drafting: 'off',
+    }).tokenizer).toBe(prepared);
+  });
+
+  test('a size whose files carry no companion says so instead of promising a reinstall', () => {
+    // An Inkling chat template in Section 0 with no `tokenizer.json` anywhere and
+    // no catalog companion: reinstalling cannot fix it, so the refusal must not
+    // claim it can.
+    const ws = shapeWorkspace();
+    const catalog = structuredClone(shapeCatalog({ tool: 'strata_tokenizer.py', via: 'hf', pre: 'qwen35' })) as any;
+    catalog.families[0].models[0].files = catalog.families[0].models[0].files.filter((file: any) => file.role !== 'tokenizer');
+    setStrataCatalogForTests(catalog);
+    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.reason).toContain('carry none');
+    expect(resolved.buildable).toBeUndefined();
+  });
+
+  test('the build converts the companion with the declared converter', async () => {
+    const ws = shapeWorkspace();
+    fs.writeFileSync(path.join(path.dirname(ws.modelPath), 'tokenizer.json'), '');
+    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
+    setStrataCatalogForTests(shapeCatalog({ tool: 'strata_tokenizer.py', via: 'hf', pre: 'qwen35' }) as never);
+    const legs = await STRATA_RUNTIME.build!({ jobId: 'shape-1', modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(Array.isArray(legs)).toBe(true);
+    if (!Array.isArray(legs)) return;
+    // ONE leg, and it is the tokenizer: a `.strata` anchor is already the launch
+    // input, so the packer must never run on it.
+    expect(legs.map((leg) => leg.name)).toEqual(['tokenizer']);
+    expect(legs[0].cmd).toBe(ws.python);
+    expect(legs[0].args.slice(0, 2)).toEqual(['-u', '-c']);
+    // The CLI reads a GGUF only, so its `extract_hf` is called directly.
+    expect(legs[0].args[3]).toBe(path.join(ws.workspace, 'tools'));
+    expect(legs[0].args[4]).toBe('strata_tokenizer');
+    expect(legs[0].args[5]).toBe(path.dirname(ws.modelPath));
+    expect(legs[0].args[6]).toBe(strataPackTarget(ws.dataRoot, ws.modelPath));
+    expect(legs[0].args[7]).toBe('qwen35');
+    expect(legs[0].port).toBeUndefined();
+    expect(legs[0].skipIf?.()).toBe(false);
+
+    plantPrepared(path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer'));
+    expect(legs[0].skipIf?.()).toBe(true);
+  });
+
+  test('a converter with its own CLI is driven through that CLI', async () => {
+    const ws = shapeWorkspace();
+    fs.writeFileSync(path.join(path.dirname(ws.modelPath), 'tokenizer.json'), '');
+    fs.writeFileSync(path.join(ws.workspace, 'tools', 'inkling_tokenizer.py'), '');
+    setStrataCatalogForTests(shapeCatalog({ tool: 'inkling_tokenizer.py', via: 'manifest' }) as never);
+    const legs = await STRATA_RUNTIME.build!({ jobId: 'shape-2', modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(Array.isArray(legs)).toBe(true);
+    if (!Array.isArray(legs)) return;
+    const prepared = path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer');
+    expect(legs.map((leg) => leg.name)).toEqual(['tokenizer']);
+    expect(legs[0].args).toEqual([
+      path.join(ws.workspace, 'tools', 'inkling_tokenizer.py'),
+      '--strata', ws.modelPath,
+      '--hf-json', path.join(path.dirname(ws.modelPath), 'tokenizer.json'),
+      '--out', prepared,
+    ]);
+    // Already prepared is not re-prepared, and that is reported as such.
+    plantPrepared(prepared);
+    expect(legs[0].skipIf?.()).toBe(true);
+    const again = await STRATA_RUNTIME.build!({ jobId: 'shape-3', modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(Array.isArray(again)).toBe(false);
+  });
+
+  test('a shape family drafts from its own sidecar, at the family’s depth', () => {
+    // The spec window on these engines is not a pack floor: it is the K that
+    // goes with the family's own `.strata` MTP file (`--mtp FILE --spec 2`), so
+    // it is written only beside that file — and the console's draft switch
+    // still removes it, or "off" would keep drafting.
+    const MTP = 'sidecar-MTP.strata';
+    const ws = shapeWorkspace();
+    const sidecar = path.join(path.dirname(ws.modelPath), MTP);
+    fs.writeFileSync(sidecar, '');
+    plantPrepared(path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer'));
+    setStrataCatalogForTests(shapeCatalog(undefined, { path: MTP }) as never);
+
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath, profile: undefined });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.layout.mtp).toBe(sidecar);
+    expect(resolved.layout.mtpSpec).toBe(2);
+    const args = strataEngineArgs({ layout: resolved.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8', kind: 'shape-pack' });
+    expect(args).toEqual([
+      '--native', ws.modelPath,
+      '--ple-gguf', path.join(path.dirname(ws.modelPath), SHAPE_PLE),
+      '--mtp', sidecar, '--spec', '2',
+      '--max-context', '32768', '--kv', 'int8',
+    ]);
+
+    // "off" answers the same question the switch asks.
+    const off = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off' } });
+    expect(off.ok).toBe(true);
+    if (!off.ok) return;
+    expect(off.layout.mtp).toBeUndefined();
+    expect(strataEngineArgs({ layout: off.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8', kind: 'shape-pack' }))
+      .not.toContain('--mtp');
+
+    // A missing sidecar is never a refusal: the launch is slower, not broken.
+    fs.rmSync(sidecar);
+    const absent = resolveStrataLayout({ modelPath: ws.modelPath, profile: undefined });
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect(absent.layout.mtp).toBeUndefined();
+    expect(absent.layout.mtpSpec).toBeUndefined();
+  });
+
+  test('a shape family’s projector goes into the engine argv, and "off" still wins', () => {
+    // Every shape engine reads the projector ITSELF (`--vision <file>`): its
+    // release carries no `strata-vision` sibling at all, so a config `vision`
+    // block would name a file a reinstall can never put there. Hy4 / Inkling /
+    // Ling / Q4-lite all ship `<name>-Vision.strata` and take it here.
+    const VISION = 'shape-Vision.strata';
+    const ws = shapeWorkspace();
+    const projector = path.join(path.dirname(ws.modelPath), VISION);
+    fs.writeFileSync(projector, '');
+    plantPrepared(path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer'));
+    setStrataCatalogForTests(shapeCatalog(undefined, undefined, { path: VISION }) as never);
+
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath, profile: undefined });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.layout.mmproj).toBe(projector);
+    expect(resolved.layout.visionInEngine).toBe(true);
+    // No sibling encoder exists in a shape build, so none is named.
+    expect(resolved.layout.visionExe).toBeUndefined();
+    const config = buildStrataConfig({
+      layout: resolved.layout,
+      modelPath: ws.modelPath,
+      engineExe: path.join(getOcrHomeDir(), 'engines', 'strata', 'shapes', 'strata-q4-lite', 'cuda13', 'strata-q4-lite.exe'),
+      ctx: 32768,
+      kv: 'int8',
+      drafting: 'off',
+    });
+    expect(config.vision).toBeUndefined();
+    const args = config.args as string[];
+    expect(args).toContain('--vision');
+    expect(args[args.indexOf('--vision') + 1]).toBe(projector);
+
+    // The switch's "off" sentinel outranks every discovery path.
+    const off = resolveStrataLayout({ modelPath: ws.modelPath, profile: { mmproj: 'off' } });
+    expect(off.ok).toBe(true);
+    if (!off.ok) return;
+    expect(off.layout.mmproj).toBeUndefined();
+    expect(off.layout.visionInEngine).toBeUndefined();
+    const offConfig = buildStrataConfig({
+      layout: off.layout,
+      modelPath: ws.modelPath,
+      engineExe: 'strata-q4-lite.exe',
+      ctx: 32768,
+      kv: 'int8',
+      drafting: 'off',
+    });
+    const offArgs = offConfig.args as string[];
+    expect(offArgs).not.toContain('--vision');
+
+    // The operator's typed path is NOT a knob here: the projector is the
+    // family's pinned role artefact, and every other file is either unreadable
+    // by this engine (a `.gguf`) or a reader that does not match these weights.
+    // The form offers the switch only, so the value is ignored — not shadowed.
+    const own = path.join(path.dirname(ws.modelPath), 'my-projector.strata');
+    fs.writeFileSync(own, '');
+    const typed = resolveStrataLayout({ modelPath: ws.modelPath, profile: { mmproj: own } });
+    expect(typed.ok).toBe(true);
+    if (!typed.ok) return;
+    expect(typed.layout.mmproj).toBe(projector);
+    fs.rmSync(own);
+    const foreign = path.join(path.dirname(ws.modelPath), 'typed-mmproj.gguf');
+    fs.writeFileSync(foreign, '');
+    const typedGguf = resolveStrataLayout({ modelPath: ws.modelPath, profile: { mmproj: foreign } });
+    expect(typedGguf.ok).toBe(true);
+    if (!typedGguf.ok) return;
+    expect(typedGguf.layout.mmproj).toBe(projector);
+    fs.rmSync(foreign);
+
+    // A missing role file is not a refusal: the launch proceeds text-only. It
+    // must NOT fall back to discovery either — the fixture's host already has
+    // `mmproj-Swift-MoE-BF16.gguf`, a projector for a DIFFERENT model, and a
+    // shape engine cannot read a `.gguf` projector at all. Pairing it would
+    // garble vision output instead of failing.
+    fs.rmSync(projector);
+    const absent = resolveStrataLayout({ modelPath: ws.modelPath, profile: undefined });
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect(absent.layout.mmproj).toBeUndefined();
+    expect(absent.layout.visionInEngine).toBeUndefined();
+  });
+
+  test('a component that ships the general `strata` program keeps the config vision block', () => {
+    // q4-lite is the one component whose archive carries the general program
+    // plus `strata-vision` on macOS (its `.strata` tiers are converted for
+    // Metal). There the projector is NOT an argv value: `server.py` spawns the
+    // sibling encoder from the config's `vision` block. Reading the pack's
+    // extension instead of the program's name broke that launch.
+    const ws = shapeWorkspace();
+    const VISION = 'shape-Vision.strata';
+    const projector = path.join(path.dirname(ws.modelPath), VISION);
+    fs.writeFileSync(projector, '');
+    plantPrepared(path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer'));
+    setStrataCatalogForTests(shapeCatalog(undefined, undefined, { path: VISION }) as never);
+    const dir = path.join(getOcrHomeDir(), 'engines', 'strata', 'shapes', 'strata-q4-lite', 'cuda13');
+    fs.rmSync(path.join(dir, 'strata-q4-lite.exe'), { force: true });
+    fs.rmSync(path.join(dir, 'strata-q4-lite'), { force: true });
+    const exeName = process.platform === 'win32' ? 'strata.exe' : 'strata';
+    const encName = process.platform === 'win32' ? 'strata-vision.exe' : 'strata-vision';
+    fs.writeFileSync(path.join(dir, exeName), '');
+    fs.writeFileSync(path.join(dir, encName), '');
+
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath, profile: undefined });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(path.basename(resolved.layout.engineExe ?? '')).toBe(exeName);
+    expect(resolved.layout.visionInEngine).toBeUndefined();
+    expect(resolved.layout.visionExe).toBe(path.join(dir, encName));
+    const config = buildStrataConfig({
+      layout: resolved.layout,
+      modelPath: ws.modelPath,
+      engineExe: path.join(dir, exeName),
+      ctx: 32768,
+      kv: 'int8',
+      drafting: 'off',
+    });
+    expect(config.vision).toEqual({ exe: path.join(dir, encName), mmproj: projector, model: ws.modelPath });
+    expect(config.args as string[]).not.toContain('--vision');
   });
 
   test('an UNREADABLE header is reported as such, never as "dense"', () => {
@@ -814,6 +1232,61 @@ describe('a family read in place (no pack)', () => {
     expect(config.args as string[]).not.toContain('--pack');
   });
 
+  test('a shape family is launched with its own engine vocabulary, never the pack template', () => {
+    // Each shape family is a separate compiled engine whose front-end kind
+    // module passes cfg.args through: a flag the family did not declare ends
+    // its start. The extractor reports the spellings; here they are fed as a
+    // resolved layout (the same shape `resolveStrataLayout` returns).
+    const base = {
+      workspace: 'W',
+      entry: 'serve/server.py',
+      python: 'py',
+      dataRoot: 'D',
+      pack: 'model.strata',
+      libDirs: [] as string[],
+      shapeRoles: { pack: 'model.strata', ple: 'ple.gguf' },
+    };
+    const q4 = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--native', ple: '--ple-gguf', ctx: '--max-context', kv: true } },
+      modelPath: 'model.strata',
+      ctx: 32768,
+      kv: 'int8',
+      kind: 'shape-pack',
+    });
+    // No --pack / --expert-cache / --prefill: those are the general engine's.
+    expect(q4).toEqual(['--native', 'model.strata', '--ple-gguf', 'ple.gguf', '--max-context', '32768', '--kv', 'int8']);
+
+    const ling32 = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--model', ctx: '--ctx' } },
+      modelPath: 'model.strata',
+      ctx: 32768,
+      kv: 'int8',
+      kind: 'shape-pack',
+    });
+    expect(ling32).toEqual(['--model', 'model.strata', '--ctx', '32768']);
+
+    const hy4 = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--native', ple: '--engram', ctx: '--max-context' } },
+      modelPath: 'model.strata',
+      ctx: 32768,
+      kv: 'int8',
+      kind: 'shape-pack',
+    });
+    expect(hy4).toEqual(['--native', 'model.strata', '--engram', 'ple.gguf', '--max-context', '32768']);
+
+    // No declared vocabulary (an older extractor): only the one spelling every
+    // shape kind reads is used; the context and the K/V word are left out
+    // rather than guessed into a flag the engine would refuse.
+    const bare = strataEngineArgs({
+      layout: base,
+      modelPath: 'model.strata',
+      ctx: 32768,
+      kv: 'int8',
+      kind: 'shape-pack',
+    });
+    expect(bare).toEqual(['--native', 'model.strata']);
+  });
+
   test('the build is the workspace tokenizer tool, not the packer', async () => {
     const ws = workspace({ modelDir: 'qwen36-UD-Q4_K_XL', fileName: MODEL, withPack: false });
     fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
@@ -980,6 +1453,14 @@ describe('a ready-made pack (the engine’s own format)', () => {
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
     expect(resolved.layout.mmproj).toBe(path.join(path.dirname(ws.modelPath), MM));
+    // An operator's typed path — the run form's projector row — overrides the
+    // pin: the field exists to be an override, not a decorative input.
+    const own = path.join(path.dirname(ws.modelPath), 'my-mmproj.gguf');
+    touch(own);
+    const typed = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off', mmproj: own } });
+    expect(typed.ok).toBe(true);
+    if (!typed.ok) return;
+    expect(typed.layout.mmproj).toBe(own);
     // The console's vision switch still wins over every pin.
     const off = resolveStrataLayout({ modelPath: ws.modelPath, profile: { drafting: 'off', mmproj: 'off' } });
     expect(off.ok).toBe(true);

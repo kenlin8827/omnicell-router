@@ -16,7 +16,9 @@ import {
   allStats,
   beginRequest,
   completeRequest,
+  countersSince,
   failRequest,
+  markGeneratedDelta,
   resetStatsForTests,
   statsFor,
 } from '../../src/local/run-stats.js';
@@ -43,26 +45,31 @@ function responseWith(usage: Partial<CanonicalResponse['usage']>): CanonicalResp
 describe('run-stats counters', () => {
   beforeEach(() => resetStatsForTests());
 
-  test('a fresh run reports a blank row rather than throwing', () => {
-    const row = statsFor('never-served');
-    expect(row.requests).toBe(0);
-    expect(row.inFlight).toBe(0);
-    expect(row.ttftMs).toBeNull();
-    expect(row.decodeTps).toBeNull();
+  test('a run this process never observed answers null, not a zero row', () => {
+    // Null ≠ zero (ADR-0046 §4). A record adopted from an earlier boot may have
+    // served plenty; rendering it as "0 requests" states the opposite of the
+    // truth, so absence is its own answer.
+    expect(statsFor('never-served')).toBeNull();
+  });
+
+  test('countersSince dates the counting window', () => {
+    const since = countersSince();
+    expect(since).toBeGreaterThan(0);
+    expect(Date.now() - since).toBeLessThan(60 * 60 * 1000);
   });
 
   test('in-flight rises on entry and falls on completion', () => {
     const mark = beginRequest(RUN_ID);
-    expect(statsFor(RUN_ID).inFlight).toBe(1);
+    expect(statsFor(RUN_ID)!.inFlight).toBe(1);
     completeRequest(RUN_ID, mark, { inputTokens: 10, outputTokens: 20 }, { streamed: true });
-    expect(statsFor(RUN_ID).inFlight).toBe(0);
-    expect(statsFor(RUN_ID).requests).toBe(1);
+    expect(statsFor(RUN_ID)!.inFlight).toBe(0);
+    expect(statsFor(RUN_ID)!.requests).toBe(1);
   });
 
   test('a failed request releases its slot — a leaked gauge would climb forever', () => {
     const mark = beginRequest(RUN_ID);
     failRequest(RUN_ID, mark, new Error('upstream died'));
-    const row = statsFor(RUN_ID);
+    const row = statsFor(RUN_ID)!;
     expect(row.inFlight).toBe(0);
     expect(row.errors).toBe(1);
     expect(row.requests).toBe(0);
@@ -75,14 +82,14 @@ describe('run-stats counters', () => {
     const mark = beginRequest(RUN_ID);
     failRequest(RUN_ID, mark, new Error('upstream died'));
     failRequest(RUN_ID, mark, new Error('upstream died'));
-    expect(statsFor(RUN_ID).errors).toBe(1);
-    expect(statsFor(RUN_ID).inFlight).toBe(0);
+    expect(statsFor(RUN_ID)!.errors).toBe(1);
+    expect(statsFor(RUN_ID)!.inFlight).toBe(0);
   });
 
   test('token totals accumulate across requests', () => {
     completeRequest(RUN_ID, beginRequest(RUN_ID), { inputTokens: 100, outputTokens: 50, cachedInputTokens: 20 }, { streamed: true });
     completeRequest(RUN_ID, beginRequest(RUN_ID), { inputTokens: 200, outputTokens: 70, cachedInputTokens: 0 }, { streamed: true });
-    const row = statsFor(RUN_ID);
+    const row = statsFor(RUN_ID)!;
     expect(row.inputTokens).toBe(300);
     expect(row.outputTokens).toBe(120);
     expect(row.cachedInputTokens).toBe(20);
@@ -91,23 +98,57 @@ describe('run-stats counters', () => {
 
   test('a buffered leg flags itself instead of passing its TTFT off as a first-token wait', () => {
     completeRequest(RUN_ID, beginRequest(RUN_ID), { outputTokens: 5 }, { streamed: false });
-    const row = statsFor(RUN_ID);
+    const row = statsFor(RUN_ID)!;
     expect(row.bufferedOnly).toBe(true);
     expect(row.ttftMs?.samples).toBe(1);
     // No decode window without a first delta — no fabricated rate.
     expect(row.decodeTps).toBeNull();
   });
 
+  test('a streamed leg that relayed no generated delta folds no TTFT at all', () => {
+    // An answer truncated during prefill streams nothing, and its whole duration
+    // is not a time-to-first-token. Folding it made an 18-second empty stream
+    // read as an 18-second TTFT.
+    const mark = beginRequest(RUN_ID);
+    completeRequest(RUN_ID, mark, { outputTokens: 40 }, { streamed: true });
+    expect(statsFor(RUN_ID)!.ttftMs).toBeNull();
+    expect(statsFor(RUN_ID)!.decodeTps).toBeNull();
+  });
+
+  test('a single generated delta cannot bound a rate', () => {
+    // One chunk (or a coalesced response) has no interval: dividing its tokens
+    // by the relay latency reports a figure no engine can reach.
+    const mark = beginRequest(RUN_ID);
+    markGeneratedDelta(mark);
+    completeRequest(RUN_ID, mark, { outputTokens: 300 }, { streamed: true });
+    expect(statsFor(RUN_ID)!.ttftMs?.samples).toBe(1);
+    expect(statsFor(RUN_ID)!.decodeTps).toBeNull();
+  });
+
+  test('the decode window opens on the first generated delta, reasoning included', async () => {
+    // Reasoning tokens are counted in `outputTokens`, so the window has to span
+    // them too — otherwise a thinking model's rate reads several times too high.
+    const mark = beginRequest(RUN_ID);
+    markGeneratedDelta(mark);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    markGeneratedDelta(mark);
+    completeRequest(RUN_ID, mark, { outputTokens: 20 }, { streamed: true });
+    const row = statsFor(RUN_ID)!;
+    expect(row.ttftMs?.samples).toBe(1);
+    expect(row.decodeTps?.samples).toBe(1);
+    expect(row.decodeTps!.last).toBeGreaterThan(0);
+  });
+
   test('concurrent requests on one run settle to zero, never negative', () => {
     const a = beginRequest(RUN_ID);
     const b = beginRequest(RUN_ID);
-    expect(statsFor(RUN_ID).inFlight).toBe(2);
+    expect(statsFor(RUN_ID)!.inFlight).toBe(2);
     completeRequest(RUN_ID, a, { outputTokens: 1 }, { streamed: true });
     // Settling the same mark twice must not double-decrement.
     completeRequest(RUN_ID, a, { outputTokens: 1 }, { streamed: true });
-    expect(statsFor(RUN_ID).inFlight).toBe(1);
+    expect(statsFor(RUN_ID)!.inFlight).toBe(1);
     failRequest(RUN_ID, b);
-    expect(statsFor(RUN_ID).inFlight).toBe(0);
+    expect(statsFor(RUN_ID)!.inFlight).toBe(0);
   });
 });
 
@@ -147,6 +188,34 @@ describe('the decorator is the accounting seam', () => {
     expect(row.requests).toBe(2);
     expect(row.outputTokens).toBe(15);
     expect(row.inFlight).toBe(0);
+  });
+
+  test('a reasoning-only stream still opens the TTFT and decode windows', async () => {
+    // A thinking model emits `response.reasoning.delta` and only later (maybe
+    // never) answer text, while `usage.outputTokens` counts every one of those
+    // tokens. Opening the windows on answer text alone reported a TTFT of the
+    // whole stream and a rate several times the engine's real one.
+    const provider = new LocalDialProvider();
+    const inner = {
+      createStream: async (): Promise<AsyncIterable<StreamEvent>> =>
+        (async function* () {
+          yield { type: 'response.reasoning.delta', index: 0, text: 'Think' } as StreamEvent;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          yield { type: 'response.reasoning.delta', index: 0, text: 'ing' } as StreamEvent;
+          yield { type: 'response.usage', usage: { inputTokens: 9, outputTokens: 120 } } as StreamEvent;
+        })(),
+    };
+    (provider as unknown as { innerAt: () => typeof inner }).innerAt = () => inner;
+    (provider as unknown as { baseline: () => string }).baseline = () => 'http://127.0.0.1:1/v1';
+
+    const stream = await provider.createStream({ messages: [] } as unknown as CanonicalRequest, MODEL);
+    for await (const _event of stream) {
+      // drain
+    }
+
+    const row = [...allStats().values()][0]!;
+    expect(row.ttftMs?.samples).toBe(1);
+    expect(row.decodeTps?.samples).toBe(1);
   });
 
   test('an aborted stream still settles its gauge', async () => {

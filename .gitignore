@@ -50,6 +50,10 @@ tmp-*.html
 /.plugin-dist/
 diff.patch
 plugins2/
+
+# A plugin repository cloned at the tree root for local development: it carries
+# its own `.git`, so committing it would add a gitlink instead of sources.
+/qoder-cli-models/
 frontend/.vite/
 
 # Local code-graph index (CodeGraph MCP cache), never part of the tree.

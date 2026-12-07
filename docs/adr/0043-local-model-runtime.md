@@ -64,6 +64,16 @@ layout); no write path emits the old shape again.
 The run page's engine picker lists one row per installed `(engine, target)`
 pair — runtime engine selection is the pair, never the bare engine id.
 
+Concurrency is scoped by LEG and by DESTINATION, never by page. `liveTransfers`
+(the gateway's cancel registry) is keyed by leg and `withAssetLock` by the final
+file or install directory, so two engine builds, two model files of one repo,
+and a front-end beside a shape engine all transfer side by side — each with its
+own progress, cancel and `.part`. The console may therefore grey only the
+control that OWNS a live leg (the card whose `engine:<id>:*` / `asset:<id>:*`
+row is active); a global "one transfer at a time" switch on the engines page was
+drift, not a contract, and it made the operator wait through serialised
+gigabytes for no reason the gateway had.
+
 Which targets a release ACTUALLY ships is a runtime fact, not catalog
 knowledge: `GET /engines/availability` resolves each engine's current release
 (cached 10 min) and answers per-target availability through the same
@@ -82,24 +92,24 @@ reports every build target unavailable (the v1.1.0 incident, 2026-11-26).
 no target could install from.
 
 Strata's release channel needs the same discipline for a different reason:
-since v0.2.27 an app release carries the installers, the control bundle and
-the update feed only. Engine archives stay pinned to the release that built
+since v0.2.27 an app release carries the installers and the control bundle only.
+Engine archives stay pinned to the release that built
 them (general `strata-engine` 0.1.73 on v0.2.25, the Qwen4 `strata-q4-lite`
 family on v0.2.26, `strata-hy4` on v0.2.21), so resolving `/releases/latest`
 and matching THAT release's asset names reports every target unavailable (the
-v0.2.27 incident, 2026-12-05). `resolveRelease` therefore reads the vendor feed
-(`strata-feed.json`, `schema_version` 1, served from the stable
-`releases/latest/download/` URL) and builds the release from its
-`engine.packages` plus `control.packages`: the tag is the feed's app version
-(`v0.2.27`) for display, and every package keeps its own URL in
-`ResolvedRelease.assetUrls` — the installer never guesses
-`releases/download/<tag>/<asset>` for a feed-pinned archive. The release-list
-walk is the fallback when the feed is unreachable or malformed, and it accepts
-only a release carrying a `strata-engine-` archive — app/control-only tags and
-the model-specific `q4-lite` / `hy4` / `inkling` / `ling32` channels are
-skipped. The control bundle is versioned independently of the engine (0.1.74.4
-next to 0.1.73), so its companion lookup takes an exact engine-version archive
-when the release has one and the newest matching front-end otherwise.
+v0.2.27 incident, 2026-12-05). `resolveRelease` therefore reads the generated
+archive table (`strata-assets.ts`, ADR-0045) — one row per installable archive
+with its OWN tag, size and sha256 — and builds the release from its
+`engine` plus `control` rows: the display tag is the newest front-end release,
+every row keeps its own URL in `ResolvedRelease.assetUrls` and its digest in
+`ResolvedRelease.digests`, so the installer never guesses
+`releases/download/<tag>/<asset>` and never installs unverified bytes. There is
+no runtime release walk to fall back to: the table is regenerated from the
+GitHub releases API (`scripts/gen-strata-index.ts --write`) instead, so an
+install reads no network at all. The control bundle is versioned independently
+of the engine (0.1.75.2 next to 0.1.73), so its companion lookup takes an exact
+engine-version archive when the release has one and the newest matching
+front-end otherwise.
 
 ### 2a. Updating is reinstalling, and an upgrade reclaims what it replaces
 
@@ -411,7 +421,7 @@ The console carries a backstop of its own (`fetchWithDeadline` in `frontend/src/
 20 s — one round-trip looser than the backend) for the two Hub reads, so a gateway that is
 itself wedged cannot hold the page's spinner either. The deadline is NOT applied to
 `/detect` (bounded server-side by its own per-CLI timeouts) or the engine catalog read
-(executes the installed bundle under `strata-catalog.ts`'s 60 s ceiling).
+(a gateway memory read over the committed table — no transfer to wait on).
 
 Pinned by `backend/tests/local/hf-cache.test.ts` ("a stalled read rejects at the deadline
 instead of hanging the page", "a caller abort keeps its own reason").

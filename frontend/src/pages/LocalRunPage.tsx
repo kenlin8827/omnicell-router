@@ -20,7 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams, useOutletContext } from 'react-router-dom';
 import {
-  BrainCircuit, ChevronDown, ChevronRight, Copy, Cpu, FolderCog, FolderOpen, Gauge, Hammer, HardDrive,
+  AlertTriangle, BrainCircuit, ChevronDown, ChevronRight, Copy, Cpu, FolderCog, FolderOpen, Gauge, Hammer, HardDrive,
   MemoryStick, Microchip,
   Image as ImageIcon, Loader2, Play, ScrollText, Square, Zap,
 } from 'lucide-react';
@@ -30,6 +30,7 @@ import {
   type LocalBuildJob,
   type LocalEngineCatalogRow,
   type LocalEnginesResponse,
+  type LocalEngineVerdict,
   type LocalInstalledModel,
   type LocalPlanResponse,
   type LocalRun,
@@ -42,6 +43,7 @@ import { fmtGiB, fmtLatency, formatSpeed } from '../lib/format';
 import { engineProfileOf, hasEngineProfile, launchDefaultsOf } from '../lib/local-profile';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
 import { localBuildErrorMessage, localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-error';
+import { engineRefusal } from '../lib/local-engine-verdict';
 import { LOCAL_CTX_LADDER } from '../lib/defaults';
 import { draftFileLabel, offeredDraftValues, pickLlamaAutoDraft } from '../lib/local-draft';
 import { useI18n } from '../i18n/I18nContext';
@@ -70,9 +72,13 @@ interface EngineChoice {
   target: string;
   backend: string;
   label: string;
+  /** The component that provides this target without an install record
+   *  (`strata-hy4`); rides the tooltip, never the label. */
+  component?: string;
 }
 
-/** GPU build over CPU. Catalog order breaks ties — no per-engine ranking. */
+/** GPU build over CPU. Catalog order breaks ties, and that order puts Strata
+ *  (the specialized engine) ahead of llama.cpp — no per-engine ranking here. */
 function bestEngineChoice(choices: readonly EngineChoice[]): EngineChoice | null {
   return choices.find((c) => c.backend !== 'cpu') ?? choices[0] ?? null;
 }
@@ -82,17 +88,29 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
   for (const engine of catalog.engines) {
     if (!engine.runtime) continue;
     if (model.meta?.engines?.[engine.id]?.serves !== true) continue;
-    for (const install of engine.installs) {
-      const target = engine.targets.find((item) => item.id === install.target);
+    // A declared launch row (a Strata shape component) is a launch choice even
+    // though the engine itself has no install record. The launch is addressed by
+    // engine + target only, so a target is offered ONCE and an install wins:
+    // the component that serves THIS model is resolved by the engine, not here.
+    const seen = new Set<string>();
+    for (const row of [...engine.installs, ...engine.launchTargets]) {
+      if (seen.has(row.target)) continue;
+      seen.add(row.target);
+      const target = engine.targets.find((item) => item.id === row.target);
       out.push({
         engine: engine.id,
-        target: install.target,
+        target: row.target,
         backend: target?.backend ?? 'cpu',
-        label: `${engine.name} · ${target?.label ?? install.target}`,
+        label: `${engine.name} · ${target?.label ?? row.target}`,
+        ...(row.component ? { component: row.component } : {}),
       });
     }
   }
-  return out;
+  // CPU builds are the fallback: they run anything, slowly. Keep them LAST in
+  // the picker (the install list itself is sorted by target id, so "cpu" would
+  // otherwise lead), while every GPU build keeps the catalog order — engine
+  // registry order first, the engine's own targets second.
+  return [...out.filter((c) => c.backend !== 'cpu'), ...out.filter((c) => c.backend === 'cpu')];
 }
 
 /** Section caption row (mirrors the engines page's sectionTitle). */
@@ -215,6 +233,9 @@ export const LocalRunPage: React.FC = () => {
   const [tuneNote, setTuneNote] = useState<string | null>(null);
   /** Whether that reading reached a profile (false = measured only). */
   const [tunePersisted, setTunePersisted] = useState(true);
+  /** Search the drafter axis too: measure the same (ctx, mode) with it off.
+   *  Off by default — it adds a full model load for one comparison. */
+  const [tuneDrafting, setTuneDrafting] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(true);
   /** Machine card opens on the free bars; collapsing leaves icon chips. */
   const [showMachine, setShowMachine] = useState(true);
@@ -255,13 +276,17 @@ export const LocalRunPage: React.FC = () => {
    */
   const blockedEngines = useMemo(() => {
     if (!engines || !selectedModel) return [];
-    const out: Array<{ id: string; name: string; reason: string; needsSetup: boolean; buildable: boolean }> = [];
+    // The verdict is spread, not copied field by field: adding a field to
+    // `LocalEngineVerdict` (the refusal `part`, say) must reach the row that
+    // renders it without a second edit here.
+    const out: Array<LocalEngineVerdict & { id: string; name: string; reason: string }> = [];
     for (const engine of engines.engines) {
-      if (!engine.runtime || engine.installs.length === 0) continue;
+      if (!engine.runtime || (engine.installs.length === 0 && engine.launchTargets.length === 0)) continue;
       const verdict = selectedModel.meta?.engines?.[engine.id];
       if (!verdict || verdict.serves) continue;
       if (!verdict.family && !verdict.needsSetup && !verdict.buildable) continue;
       out.push({
+        ...verdict,
         id: engine.id,
         name: engine.name,
         reason: verdict.reason ?? '',
@@ -301,6 +326,12 @@ export const LocalRunPage: React.FC = () => {
   /** The picked engine's runtime info (control gating lives in this block). */
   const activeRuntime = catalogOf(choice?.engine)?.runtime ?? null;
 
+  /** The controls THIS model's launch honours. The plan answers per model when
+   *  the gateway narrows them (one engine, several load mechanisms — Strata: a
+   *  shape family takes no `--kv` and has no draft depth); the engine card's
+   *  static table is the fallback, and is what an older gateway can send. */
+  const activeAccepts = plan?.accepts ?? activeRuntime?.accepts ?? null;
+
   /** Active run of the selected model (latest first from the backend). */
   const activeRun: LocalRun | null = useMemo(
     () => runs.find((r) => r.modelId === modelId && (r.status === 'starting' || r.status === 'ready' || r.status === 'stopping')) ?? null,
@@ -331,7 +362,15 @@ export const LocalRunPage: React.FC = () => {
   const refreshStats = useCallback(async () => {
     try {
       const data = await api.getLocalMonitor();
-      setRunStats(new Map(data.runs.map((row) => [row.run.id, row.stats])));
+      // A null row means this process never counted that run; keeping it out of
+      // the map is exactly the card's "no counters yet" state (never zeros).
+      setRunStats(
+        new Map(
+          data.runs
+            .filter((row): row is typeof row & { stats: LocalRunStats } => row.stats !== null)
+            .map((row) => [row.run.id, row.stats])
+        )
+      );
     } catch {
       // A gateway that predates the monitor route answers 404: the cards then
       // simply show no counters, never an error.
@@ -596,7 +635,12 @@ export const LocalRunPage: React.FC = () => {
     setTuneNote(null);
     setTuneJobId(null);
     try {
-      const started = await api.startLocalTune({ modelId: selectedModel.id, engine: choice.engine, headroom });
+      const started = await api.startLocalTune({
+        modelId: selectedModel.id,
+        engine: choice.engine,
+        headroom,
+        ...(tuneDrafting ? { axes: { drafting: true } } : {}),
+      });
       if (started.status !== 'ok' || !started.job) {
         toast.error(started.message || t('localModels.runFailed'));
         return;
@@ -681,6 +725,9 @@ export const LocalRunPage: React.FC = () => {
       }
       setBenchSpeed(result.result.tokPerSec);
       toast.success(t('localModels.runBenchmarkDone', { n: result.result.tokPerSec, tokens: result.result.tokens }));
+      // The gateway remembered this reading on the model row; re-ask the plan so
+      // the speed card shows the measured number instead of the estimate.
+      setPlanNonce((n) => n + 1);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -752,16 +799,16 @@ export const LocalRunPage: React.FC = () => {
     }
   };
 
-  // Label is the operator-chosen name when set, else the filename stem — never
-  // the GGUF header name (meta.name): several quants/variants of one family
-  // share the same internal name, which makes the picker rows
-  // A NAMED model shows its operator name as the option label — the gateway id
-  // is `local/<name>`, so the label IS what a client calls, and two files with
-  // equal stems stay distinguishable (ADR-0044 §7). The meta column stays the
-  // uniform `quant · size` for every row; the full filename moves to the hover
-  // tooltip, where a named row keeps its underlying file identifiable. The
-  // leading icon is the model FAMILY's mark (combobox renders `icon` in trigger
-  // and rows), shared with the Installed page's rows.
+  // The label is the model NAME — never the GGUF header name (meta.name):
+  // several quants/variants of one family share the same internal name, which
+  // makes the picker rows indistinguishable. The name is assigned automatically
+  // at install/import (ADR-0044 §7) and IS the id tail a client addresses
+  // (`local/<name>`), so the label is exactly what the operator types; two files
+  // with equal stems stay distinguishable because the dedup suffix is baked into
+  // the name. The meta column stays the uniform `quant · size` for every row; the
+  // full filename moves to the hover tooltip, so the underlying file stays
+  // identifiable. The leading icon is the model FAMILY's mark (combobox renders
+  // `icon` in trigger and rows), shared with the Installed page's rows.
   const modelOptions: ComboboxOption[] = models
     .filter((m) => m.enabled !== false)
     .map((m) => ({
@@ -774,7 +821,7 @@ export const LocalRunPage: React.FC = () => {
   const engineOptions: ComboboxOption[] = launchableChoices.map((c) => ({
     value: `${c.engine}:${c.target}`,
     label: c.label,
-    meta: c.backend === 'cpu' ? 'CPU' : 'GPU',
+    meta: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
   }));
 
   // The placement half of the plan response (null until the planner answered,
@@ -887,18 +934,36 @@ export const LocalRunPage: React.FC = () => {
   }, []);
 
   // The run page owns the draft select and the vision-projector path (it is
-  // where the paired draft GGUF is picked alongside the choice). The profile
+  // where the paired draft GGUF is picked alongside the choice), the projector
+  // row only where the model's own field list offers one. The profile
   // drawer renders everything the ENGINE did not mark `runPageOwned`, so a
   // second control for one stored value can never be painted — and no field
-  // key or label string is matched here.
-  const profileGroups = (profileEngine?.runtime?.profile?.groups ?? [])
+  // key or label string is matched here. The drawer's rows are the MODEL's
+  // when the plan narrows them for the picked engine (a shape family reads no
+  // `--kv`, so it must not offer one here either).
+  const drawerSource =
+    plan?.fields && profileEngine?.id === choice?.engine
+      ? plan.fields
+      : (profileEngine?.runtime?.profile?.groups ?? []);
+  const profileGroups = drawerSource
     .map((group) => ({
       ...group,
       fields: group.fields.filter((field) => field.runPageOwned !== true),
     }))
     .filter((group) => group.fields.length > 0);
 
-  const specField = activeRuntime?.profile?.groups
+  /** The form rows for THIS model: the plan's narrowed list when the gateway
+   *  sends one (one engine, several load mechanisms), else the engine card's
+   *  static groups. */
+  const formGroups = plan?.fields ?? activeRuntime?.profile?.groups ?? [];
+  /** Whether this launch reads an operator-supplied projector PATH. A shape
+   *  family's projector is a pinned catalog role file, so its form offers the
+   *  switch only (`fieldsFor`); the path row follows the model's own field list,
+   *  not the engine id. */
+  const offersProjectorPath = formGroups
+    .flatMap((group) => group.fields)
+    .some((field) => field.key === 'mmproj');
+  const specField = formGroups
     .flatMap((group) => group.fields)
     .find((field) => field.runPageOwned === true && field.kind === 'select') ?? null;
   const specStored = specField ? profileOfChoice?.[specField.key] : undefined;
@@ -932,6 +997,15 @@ export const LocalRunPage: React.FC = () => {
           })),
       ]
     : [];
+  /** The drafter axis Tune can search: only when THIS family's form offers an
+   *  explicit `off`, so the extra candidate compares "what I have" with "without
+   *  the draft layer". A family whose drafter is mandatory has nothing to
+   *  measure, and its form would not render the switch either. */
+  const canSearchDrafting = specField?.key === 'drafting'
+    && specField.options?.some((option) => option.value === 'off') === true
+    // Already off = the baseline IS the "without" reading; the switch itself
+    // turns the drafter back on.
+    && profileOfChoice?.drafting !== 'off';
   const pairedDraftPath = (() => {
     if (!specNeedsModel) return '';
     const stored = typeof profileOfChoice?.draftModel === 'string' ? profileOfChoice.draftModel : '';
@@ -1261,7 +1335,7 @@ export const LocalRunPage: React.FC = () => {
               {showAdvanced && (
                 <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
                   {/* The thread knob belongs to the engine that has one. */}
-                  {activeRuntime?.accepts.threads !== false && (
+                  {activeAccepts?.threads !== false && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runThreads')}</span>
                       <input
@@ -1334,7 +1408,7 @@ export const LocalRunPage: React.FC = () => {
                       options={launchableChoices.map((c) => ({
                         value: `${c.engine}:${c.target}`,
                         label: c.label,
-                        title: c.backend === 'cpu' ? 'CPU' : 'GPU',
+                        title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
                       }))}
                     />
                   ) : (
@@ -1346,20 +1420,41 @@ export const LocalRunPage: React.FC = () => {
                     />
                   )
                 ) : (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                    {t('localModels.runNoEngine')}{' '}
-                    <Link to="/local-models" style={{ color: 'var(--accent)' }}>{t('localModels.runGoEngines')}</Link>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                    <span>
+                      {t('localModels.runNoEngine')}{' '}
+                      <Link to="/local-engines" style={{ color: 'var(--accent)' }}>{t('localModels.runGoEngines')}</Link>
+                    </span>
                   </div>
                 )}
                 {/* An installed engine that cannot serve this file says WHY,
                     in its own words, instead of disappearing from the picker. */}
-                {blockedEngines.map((engine) => (
+                {blockedEngines.map((engine) => {
+                  const refusal = engineRefusal(engine, engine.id, t);
+                  return (
                   <div
                     key={engine.id}
                     style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
                   >
+                    {/* One mark for every blocked state on this card: a refusal
+                        the operator cannot act on from here would read as
+                        ordinary metadata without it. */}
+                    <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
                     <span className="badge" style={{ fontSize: 'var(--text-2xs)', opacity: 0.7 }}>{engine.name}</span>
-                    <span style={{ flex: '1 1 220px', minWidth: 0 }}>{engine.reason}</span>
+                    <span style={{ flex: '1 1 220px', minWidth: 0 }}>{refusal?.message ?? engine.reason}</span>
+                    {/* A refusal an INSTALLATION PART clears carries that part —
+                        prose alone left the operator with a sentence and no
+                        button. The link target is the engine's own asset id. */}
+                    {refusal?.jump && (
+                      <Link
+                        to={refusal.jump.to}
+                        title={refusal.jump.hint}
+                        style={{ color: 'var(--accent)', fontSize: 'inherit', flexShrink: 0, textDecoration: 'none' }}
+                      >
+                        {refusal.jump.label}
+                      </Link>
+                    )}
                     {engine.needsSetup && (
                       <button
                         type="button"
@@ -1396,7 +1491,8 @@ export const LocalRunPage: React.FC = () => {
                       )
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Context ladder. An engine that declares its own placement
@@ -1526,7 +1622,7 @@ export const LocalRunPage: React.FC = () => {
               )}
 
               {/* Vision leg — same capability-driven rule as the draft. */}
-              {activeRuntime?.accepts.vision && (
+              {activeAccepts?.vision && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <ImageIcon size={13} />
@@ -1538,7 +1634,7 @@ export const LocalRunPage: React.FC = () => {
                     on={!visionOff}
                     onChange={(on) => void saveCapability({ mmproj: on ? null : 'off' })}
                   />
-                  {!visionOff && (
+                  {!visionOff && offersProjectorPath && (
                     <>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         <input
@@ -1581,7 +1677,7 @@ export const LocalRunPage: React.FC = () => {
                   reserve / RAM to keep free). An engine-owned placement that
                   does NOT map it budgets itself, so there is nothing to offer
                   (ADR-0044 §5). */}
-              {(activeRuntime?.placement === 'gateway' || activeRuntime?.accepts.resources === true) && (
+              {(activeRuntime?.placement === 'gateway' || activeAccepts?.resources === true) && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <Gauge size={13} />
@@ -1605,7 +1701,7 @@ export const LocalRunPage: React.FC = () => {
                   cpu build never layers, and an engine-owned placement
                   (Strata's `--expert-cache`) has no layer knob at all
                   (ADR-0044 §5 / ADR-0045). */}
-              {activeRuntime?.accepts.ngl !== false && activeRuntime?.placement !== 'engine' && choice?.backend !== 'cpu' && (
+              {activeAccepts?.ngl !== false && activeRuntime?.placement !== 'engine' && choice?.backend !== 'cpu' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <span>{t('localModels.runNglTitle', { n: effectiveNgl != null ? String(effectiveNgl) : '—' })}</span>
@@ -1677,7 +1773,7 @@ export const LocalRunPage: React.FC = () => {
                   that takes neither switch (Strata: its run config owns the KV
                   type) hides the whole block rather than offering a control
                   that changes nothing (ADR-0043 preview ≠ launch). */}
-              {(activeRuntime?.accepts.flashAttn !== false || activeRuntime?.accepts.kv !== false) && (
+              {(activeAccepts?.flashAttn !== false || activeAccepts?.kv !== false) && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <button
                     type="button"
@@ -1704,7 +1800,7 @@ export const LocalRunPage: React.FC = () => {
                   )}
                 </div>
               )}
-              {(activeRuntime?.accepts.flashAttn === false && activeRuntime?.accepts.kv === false) && (
+              {(activeAccepts?.flashAttn === false && activeAccepts?.kv === false) && (
                 <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
               )}
 
@@ -1712,15 +1808,23 @@ export const LocalRunPage: React.FC = () => {
                   only — draft acceleration never changes it (use Measure). */}
               <div style={{ display: 'flex', gap: 10 }}>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runEstSpeed')}</span>
-                  <span style={{ fontSize: 'var(--text-base)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                    {pp
-                      ? t('localModels.estSpeed', { n: pp.estTokPerSec })
-                      : declaration?.estTokPerSec != null
-                        ? t('localModels.estSpeed', { n: declaration.estTokPerSec })
-                        : '—'}
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                    {plan?.benchmark ? t('localModels.runMeasuredSpeed') : t('localModels.runEstSpeed')}
                   </span>
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runEstSpeedNote')}</span>
+                  <span style={{ fontSize: 'var(--text-base)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    {plan?.benchmark
+                      ? t('localModels.estSpeed', { n: plan.benchmark.tokPerSec })
+                      : pp
+                        ? t('localModels.estSpeed', { n: pp.estTokPerSec })
+                        : declaration?.estTokPerSec != null
+                          ? t('localModels.estSpeed', { n: declaration.estTokPerSec })
+                          : '—'}
+                  </span>
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                    {plan?.benchmark
+                      ? t('localModels.runMeasuredSpeedNote', { ctx: plan.benchmark.ctx })
+                      : t('localModels.runEstSpeedNote')}
+                  </span>
                 </div>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runFirstLoad')}</span>
@@ -1735,6 +1839,17 @@ export const LocalRunPage: React.FC = () => {
                   candidate, so its cost has to be legible before the click. */}
               {selectedModel && choice && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {canSearchDrafting && (
+                    <div className="sub-card" style={{ padding: '8px 12px' }}>
+                      <ToggleRow
+                        label={t('localModels.runTuneAxisDrafting')}
+                        hint={t('localModels.runTuneAxisDraftingHint')}
+                        on={tuneDrafting}
+                        onChange={setTuneDrafting}
+                        disabled={tuning}
+                      />
+                    </div>
+                  )}
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       type="button"

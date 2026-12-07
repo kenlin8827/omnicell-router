@@ -1,5 +1,7 @@
 /**
- * Admin routes for local inference engines (the console's Local Models page).
+ * Admin routes for the local inference family: engines (the console's Local
+ * Engines page), the installed-model registry, the HuggingFace market, run
+ * control and local settings.
  *
  * Mounted under /api/admin/local-models/*, so the console auth preHandler
  * covers them. Install streams NDJSON like the mihomo core installer:
@@ -16,6 +18,7 @@ import {
   catalogModelGate,
   engineById,
   engineRuntimeInfo,
+  gateBlocksDownload,
   installedEngineVersion,
   installedEngineFor,
   installedEnginesFor,
@@ -23,7 +26,9 @@ import {
   probeEngineAvailability,
   recommendTargets,
   type EngineAvailability,
+  type EngineDef,
 } from '../local/engines.js';
+import type { EngineAsset, EngineCatalogLayout } from '../local/engine-runtime.js';
 import { fetchHfModelFiles, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
 import {
   downloadCatalogModel,
@@ -36,6 +41,8 @@ import {
   rescanInstalledModels,
   readInstalledModels,
   profileFor,
+  benchmarkFor,
+  recordModelBenchmark,
   removeHfModel,
   setEngineProfile,
   setModelEnabled,
@@ -71,7 +78,7 @@ import {
 import { buildLogs, listBuildJobs, prepareAfterDownload, startBuildJob } from '../local/build-jobs.js';
 import { cancelTuneJob, getTuneJob, listTuneJobs, startTuneJob } from '../local/tune.js';
 import { cancelDrafterFetch, drafterStatus, startDrafterFetch } from '../local/strata-drafting.js';
-import { dropStats, pruneStats, statsFor } from '../local/run-stats.js';
+import { countersSince, dropStats, pruneStats, statsFor } from '../local/run-stats.js';
 import { machineSnapshot, touchMachineSampler } from '../local/machine-stats.js';
 import {
   HF_MIRROR_PRESETS_MAX,
@@ -131,6 +138,26 @@ function installEventToPayload(event: InstallEvent): Record<string, unknown> {
 }
 
 /**
+ * The installation parts the catalog gate asks about, read from the engine's own
+ * `assets()` declaration — a core route holds no vendor-shaped path knowledge and
+ * never spells an asset id. A full `EngineAsset` row satisfies `CatalogPartFacts`,
+ * so the gate reads the SAME table the engines page lists: the id it links to is
+ * the id that page installs, by construction.
+ */
+function engineAssets(engine: EngineDef): readonly EngineAsset[] {
+  return engine.runtime?.assets?.() ?? [];
+}
+
+/**
+ * The component a family's layout names, if any. The ONE layout fact the catalog
+ * gate reads — what launches the file — never the mechanism name, so a fifth
+ * mechanism participates by declaring a component.
+ */
+function launchedBy(layout: EngineCatalogLayout): string | undefined {
+  return 'component' in layout ? layout.component : undefined;
+}
+
+/**
  * Whether a run still pins a binary inside `dir`.
  *
  * A run records the ABSOLUTE binary path in `runs.json`, so both a live engine
@@ -173,6 +200,22 @@ async function engineBuildInUse(dir: string): Promise<boolean> {
   );
 }
 
+/**
+ * Whether ANY run of this engine can still answer. An installation asset (the
+ * front-end runtime, a shape engine) is not named by `run.binary` — the
+ * front-end is the launcher, not the binary — so the per-directory checks above
+ * cannot see it. Deleting or re-unpacking an asset under a live run would break
+ * it mid-flight, so the asset routes ask the engine id instead.
+ */
+async function engineRunsLive(engineId: string): Promise<boolean> {
+  const runs = await listLocalRuns().catch(() => null);
+  if (!runs) return true;
+  return runs.some(
+    (run) => run.engine === engineId
+      && (run.status === 'starting' || run.status === 'ready' || run.status === 'stopping'),
+  );
+}
+
 function modelEventToPayload(event: ModelDownloadEvent): Record<string, unknown> {
   return event as unknown as Record<string, unknown>;
 }
@@ -198,6 +241,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         binaryNames: engine.binaryNames,
         targets: engine.targets(process.platform, process.arch),
         installs: installedEnginesFor(engine.id),
+        // Rows the engine starts WITHOUT an install record (Strata's per-geometry
+        // shape components, ADR-0045 §7). Kept beside `installs` on purpose: the
+        // engine card's "installed" state must stay about the engine itself,
+        // while the run picker offers these as launch choices.
+        launchTargets: engine.runtime?.launchTargets?.() ?? [],
+        // Parts of the INSTALLATION the engine manages itself — a front-end
+        // runtime every launch goes through, per-geometry shape engines. The
+        // card lists them with their own install/remove actions, so an asset
+        // that landed during a model download cannot sit on disk invisible.
+        assets: engine.runtime?.assets?.() ?? [],
         // The console renders the run form FROM this block: placement owner,
         // which shared controls the build takes, and the operator profile's
         // field schema. A new engine needs no console change (ADR-0045).
@@ -238,62 +291,49 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (availabilityCache && Date.now() - availabilityCache.at < 600_000) {
       return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: availabilityCache.rows };
     }
-    const rows = await Promise.all(ENGINES.map((engine) => probeEngineAvailability(engine, localTransport())));
+    // No transport argument: the probe resolves the market's own leg inside its
+    // try, so a proxy refusal lands in that row's `error` instead of a 500 here.
+    const rows = await Promise.all(ENGINES.map((engine) => probeEngineAvailability(engine)));
     availabilityCache = { at: Date.now(), rows };
     return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: rows };
   });
 
-  // The engine's OWN model catalog (ADR-0045 §5). Strata ships its family table
-  // in the installed control bundle; an engine without one answers
-  // `catalog: null` and the console renders no catalog tab. The read runs the
-  // bundle's interpreter, so it is cached by the bundle's mtime inside the
-  // runtime — a reinstalled engine re-reads on the next request. `ramGb` /
-  // `vramGb` are the console's detected machine facts: the ENGINE projects its
-  // own VRAM use and fit verdict from them (the gateway never estimates).
+  // The engine's OWN model catalog (ADR-0045 §5). Strata's table is committed
+  // (`strata-index.ts`), so this route is a memory read: no network, no
+  // materialization, nothing a request can hang on. The gates travel with it so
+  // the console can annotate a size with what it still needs, BEFORE the click.
   app.get('/api/admin/local-models/engines/:id/catalog', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
-    const query = (req.query ?? {}) as { ramGb?: string; vramGb?: string };
-    const num = (raw: string | undefined): number | undefined => {
-      const value = Number(raw);
-      return raw != null && raw !== '' && Number.isFinite(value) && value > 0 ? value : undefined;
-    };
-    const ramGb = num(query.ramGb);
-    const vramGb = num(query.vramGb);
     let catalog = null;
     try {
-      catalog = engine.runtime?.catalog?.({
-        ...(ramGb != null ? { ramGb } : {}),
-        ...(vramGb != null ? { vramGb } : {}),
-      }) ?? null;
+      catalog = engine.runtime?.catalog?.() ?? null;
     } catch (err) {
       return { status: 'ok' as const, catalog: null, message: err instanceof Error ? err.message : 'catalog read failed' };
     }
     if (!catalog) {
-      // The catalog is read OUT of the installed engine bundle, so a machine
-      // that has not installed the engine yet has nothing to read. Say WHICH
-      // step is missing instead of "this engine ships no catalog" (the two
-      // states send the operator to different pages) — as a CODE, not prose:
-      // this reaches the console as a rendered sentence, and that sentence is
-      // translated there (`localModels.catalogNeedsInstall`).
-      const installed = installedEnginesFor(engine.id).length > 0;
       return {
         status: 'ok' as const,
         catalog: null,
-        ...(installed ? {} : { code: 'engine-not-installed' as const }),
+        code: 'no-catalog' as const,
+        message: 'this engine ships no model table',
       };
     }
-    // Per-entry installability, resolved HERE for the console: the engine's own
-    // catalog declares WHAT a size needs (`minEngine`, `requires`), the gateway
-    // checks it against this machine and this install. Kept out of `catalog`
-    // so the engine's declared data stays exactly what the engine said.
     const machine = summarizeDetect(await cachedDetect());
     const engineVersion = installedEngineVersion(engine.id);
+    const engineInstalled = installedEnginesFor(engine.id).length > 0;
+    const assets = engineAssets(engine);
     const gates: Record<string, Record<string, ReturnType<typeof catalogModelGate>>> = {};
     for (const family of catalog.families) {
       const rows: Record<string, ReturnType<typeof catalogModelGate>> = {};
       for (const model of family.models) {
-        const gate = catalogModelGate(model, { ...(engineVersion ? { engineVersion } : {}), machine });
+        const gate = catalogModelGate(model, {
+          ...(engineVersion ? { engineVersion } : {}),
+          machine,
+          component: launchedBy(family.layout),
+          engineInstalled,
+          assets,
+        });
         if (!gate.ok) rows[model.id] = gate;
       }
       if (Object.keys(rows).length > 0) gates[family.id] = rows;
@@ -310,16 +350,11 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
     const catalog = engine.runtime?.catalog?.() ?? null;
     if (!catalog) {
-      // Same distinction as the read route: "engine not installed yet" is a
-      // different fix from "this engine ships no catalog".
-      const installed = installedEnginesFor(engine.id).length > 0;
-      return installed
-        ? reply.status(404).send({ status: 'error', code: 'no-catalog', message: 'this engine ships no model catalog' })
-        : reply.status(409).send({
-            status: 'error',
-            code: 'engine-not-installed',
-            message: `install ${engine.name} first: its catalog and its tooling come from the engine bundle`,
-          });
+      return reply.status(404).send({
+        status: 'error',
+        code: 'no-catalog',
+        message: 'this engine ships no model table',
+      });
     }
     const body = (req.body ?? {}) as { family?: unknown; model?: unknown };
     const familyId = typeof body.family === 'string' ? body.family : '';
@@ -337,19 +372,31 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const anchorPath = model.anchor ?? (model.files.find((file) => file.role === 'dense') ?? model.files[0]).path;
     const anchor = model.files.find((file) => file.path === anchorPath) ?? model.files[0];
     // What the size NEEDS is the catalog's declaration, checked against this
-    // machine and this install BEFORE the transfer starts: an NVFP4 size is a
-    // 129 GB download an AMD or outdated engine would refuse only at start.
+    // machine and this install BEFORE the transfer starts. Only a MACHINE fact
+    // refuses (`gateBlocksDownload`): an NVFP4 size is a 129 GB download an AMD
+    // box could never run. A missing PART — the front-end runtime, a shape
+    // component, the engine itself, an engine below the catalog's floor — does
+    // NOT refuse: the weights are the expensive half, the console shows the note
+    // and the jump to the part, and the runtime verdict keeps the model
+    // unlaunchable until it is installed. This route downloads WEIGHTS; it never
+    // installs an engine's parts as a side effect of a model click (ADR-0045).
+    const detect = summarizeDetect(await cachedDetect());
     const engineVersion = installedEngineVersion(engine.id);
-    const gate = catalogModelGate(model, {
+    const engineInstalled = installedEnginesFor(engine.id).length > 0;
+    const assets = engineAssets(engine);
+    const preGate = catalogModelGate(model, {
       ...(engineVersion ? { engineVersion } : {}),
-      machine: summarizeDetect(await cachedDetect()),
+      machine: detect,
+      component: launchedBy(family.layout),
+      engineInstalled,
+      assets,
     });
-    if (!gate.ok) {
+    if (!preGate.ok && gateBlocksDownload(preGate)) {
       return reply.status(409).send({
         status: 'error',
         code: 'catalog-not-installable',
-        gate,
-        message: `this size cannot run on this machine or on the installed ${engine.name}: ${gate.code}${gate.param ? ` (${gate.param})` : ''}`,
+        gate: preGate,
+        message: `this size cannot run on this machine: ${preGate.code}${preGate.param ? ` (${preGate.param})` : ''}`,
       });
     }
 
@@ -548,6 +595,106 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
     const result = uninstallEngine(engineId, target);
     if (!result.ok) return reply.status(400).send({ status: 'error', message: result.error ?? 'uninstall failed' });
+    return { status: 'ok' };
+  });
+
+  // Install one part of the INSTALLATION (the Strata front-end runtime, a shape
+  // engine). Same NDJSON protocol as the engine install, on its own leg
+  // (`asset:<engine>:<asset>`), so it cancels independently and its bytes never
+  // mix with the engine's own progress.
+  app.post('/api/admin/local-models/engines/:id/assets/install', async (req, reply) => {
+    const engine = engineById(String((req.params as { id?: string }).id ?? ''));
+    if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
+    if (!engine.runtime?.installAsset) {
+      return reply.status(400).send({ status: 'error', message: `${engine.name} declares no installable assets` });
+    }
+    const assetId = typeof (req.body as { asset?: unknown } | null)?.asset === 'string'
+      ? (req.body as { asset: string }).asset.trim()
+      : '';
+    if (!assetId) return reply.status(400).send({ status: 'error', message: 'asset is required' });
+    // The asset's id must be one the engine DECLARES: the console echoes ids
+    // from the same list, so an unknown one is a stale page or a hand-made
+    // request, never something to pass through.
+    if (!(engine.runtime.assets?.() ?? []).some((asset) => asset.id === assetId)) {
+      return reply.status(404).send({ status: 'error', message: `unknown asset '${assetId}'` });
+    }
+    // The installer CLEARS its destination before extracting, and the front-end
+    // is shared by every run of the engine, so a live run holds these files
+    // exactly like it holds the engine build (DELETE /engines/:id refuses the
+    // same way). Answer before the hijack: nothing is streamed, nothing unpacked.
+    if (await engineRunsLive(engine.id)) {
+      return reply.status(409).send({
+        status: 'error',
+        code: 'asset-in-use',
+        message: 'a run of this engine is live; stop it before reinstalling installation files',
+      });
+    }
+    // The machine summary is resolved BEFORE the hijack: the probe shells out to
+    // vendor CLIs, and a shape install picks its target from it.
+    const detect = summarizeDetect(await cachedDetect());
+
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+    const leg = `asset:${engine.id}:${assetId}`;
+    const t = startEngineTransfer(raw, leg);
+    let lastProgress = 0;
+    try {
+      const result = await engine.runtime.installAsset(assetId, {
+        signal: t.signal,
+        detect,
+        onEvent: (event) => {
+          if (event.type === 'progress') {
+            const now = Date.now();
+            if (now - lastProgress < 100 && event.downloaded !== event.total) return;
+            lastProgress = now;
+          }
+          t.send(installEventToPayload(event));
+        },
+      });
+      // A shape engine clears a catalog gate and a front-end unblocks every
+      // launch, so the cached per-model verdicts must be re-derived here — the
+      // same rule the engine install follows.
+      if (result.ok) rescanInstalledModels();
+      t.send({ type: 'result', status: result.ok ? 'ok' : 'error', ...result });
+    } catch (err) {
+      const aborted = t.signal.aborted;
+      const message = err instanceof Error ? err.message : String(err);
+      t.send({
+        type: 'result',
+        status: 'error',
+        ok: false,
+        code: aborted ? 'download-aborted' : 'install-failed',
+        error: aborted ? 'download cancelled' : message,
+      });
+    }
+    t.finish();
+  });
+
+  // Remove one installation asset (a shape engine, or the gateway-owned
+  // front-end tree). A live run of the engine holds these files, and a pinned
+  // workspace is refused by the engine itself.
+  app.delete('/api/admin/local-models/engines/:id/assets/:asset', async (req, reply) => {
+    const engineId = String((req.params as { id?: string }).id ?? '');
+    const engine = engineById(engineId);
+    if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
+    if (!engine.runtime?.removeAsset) {
+      return reply.status(400).send({ status: 'error', message: `${engine.name} declares no removable assets` });
+    }
+    const assetId = String((req.params as { asset?: unknown }).asset ?? '').trim();
+    if (!assetId) return reply.status(400).send({ status: 'error', message: 'asset is required' });
+    if (await engineRunsLive(engineId)) {
+      return reply.status(409).send({
+        status: 'error',
+        code: 'asset-in-use',
+        message: 'a run of this engine is live; stop it before removing installation files',
+      });
+    }
+    const result = await engine.runtime.removeAsset(assetId);
+    if (!result.ok) {
+      return reply.status(400).send({ status: 'error', code: result.code, message: result.error });
+    }
+    rescanInstalledModels();
     return { status: 'ok' };
   });
 
@@ -802,12 +949,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
 
   app.delete('/api/admin/local-models/models/:id/strata', async (req) => deleteProfile(req, 'strata'));
 
-  // ---- Operator model name (ADR-0044 §7) ---------------------------------
-  // The name becomes the tail of the gateway id: `local/<name>` instead of
-  // `local/<repo>/<file>`. Renaming (or clearing) RETIRES the old id, so the
-  // answer names every config spot still pointing at it — tier member pins,
-  // combos, key policies, gateway-internal model picks. Nothing is rewritten:
-  // the operator moves those references deliberately (loud, never silent).
+  // ---- Model name (ADR-0044 §7) ------------------------------------------
+  // The name becomes the gateway id tail: `local/<name>`. Renaming RETIRES the
+  // old id, so the answer names every config spot still pointing at it — tier
+  // member pins, combos, key policies, gateway-internal model picks. Nothing is
+  // rewritten: the operator moves those references deliberately (loud, never
+  // silent). An empty value resets to the automatically derived name; a record
+  // never goes nameless, because its name is also what the console shows and
+  // what the launched server answers as.
   app.put('/api/admin/local-models/models/:id/name', async (req, reply) => {
     const id = String((req.params as { id?: string }).id ?? '');
     const body = (req.body ?? {}) as { name?: unknown };
@@ -1262,6 +1411,11 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       headroom,
     };
     const requestedCtx = Number(q.ctx ?? 0);
+    // A real reading this host took (Speed / Tune), per engine. Display only:
+    // it never feeds the planner, but it is the ONLY speed answer a `.strata`
+    // pack has (no header to read, no declared load model), so the card shows
+    // it instead of an empty estimate.
+    const measured = benchmarkFor(model, engineId);
     // ADR-0044 §5 / ADR-0045: an engine that owns its own placement (Strata's
     // `--expert-cache`) has no `-ngl` to preview. Answering with layer bars
     // would be a preview of a decision the engine makes internally — the exact
@@ -1284,6 +1438,22 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       const ctx = engine.runtime.resolveCtx
         ? engine.runtime.resolveCtx({ requested: requestedCtx, profile, meta: input.meta })
         : (Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : (meta?.maxCtx ?? LOCAL_DEFAULT_CTX));
+      // The controls and the form rows for THIS model, not just this engine: one
+      // engine may serve several load mechanisms whose launch parameters differ
+      // (Strata: a shape family takes no `--kv` and has no draft depth; an
+      // in-place family has no drafter at all). Sending the engine's table here
+      // is what stops the run form from offering a switch the launch ignores.
+      const where = {
+        modelPath: model.filePath,
+        meta: input.meta,
+        sizeBytes: model.size,
+        headroom,
+        ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
+      };
+      const modelAccepts = engine.runtime.acceptsFor
+        ? engine.runtime.acceptsFor({ modelPath: model.filePath, meta: input.meta, profile })
+        : engine.runtime.accepts;
+      const modelGroups = spec?.fieldsFor ? spec.fieldsFor(where) : null;
       return {
         status: 'ok' as const,
         mode: 'declared' as const,
@@ -1300,14 +1470,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         // The engine's own summary of what the launch will pass — the console
         // renders argv + feature rows generically (ADR-0045).
         declaration: spec
-          ? spec.describe(profile, ctx, kvq8, {
-              modelPath: model.filePath,
-              meta: input.meta,
-              sizeBytes: model.size,
-              headroom,
-              ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
-            })
+          ? spec.describe(profile, ctx, kvq8, where)
           : { argv: [], features: [] },
+        // The controls THIS model's launch honours, and the override rows it
+        // actually reads (absent = the engine's static groups are the form).
+        accepts: modelAccepts,
+        ...(modelGroups ? { fields: modelGroups } : {}),
+        // The last measured reading for THIS model on THIS engine (Speed /
+        // Tune). Absent until one is taken; the console then falls back to the
+        // engine's own estimate.
+        ...(measured ? { benchmark: measured } : {}),
       };
     }
     const ctx = Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : autoCtx(input);
@@ -1325,6 +1497,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       backend: targetDef?.backend ?? 'cpu',
       ...machine,
       ctxLadder: [...CTX_LADDER],
+      ...(measured ? { benchmark: measured } : {}),
     };
   });
 
@@ -1338,8 +1511,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // `/runs` poll stays launch-shaped and is not widened into a board payload.
   //
   // Counters are PROCESS-LOCAL (ADR-0046 §4): a gateway restart zeroes them while an
-  // adopted run keeps serving, so the payload carries each row's `since` and the page
-  // states the window instead of presenting a short window as a lifetime total.
+  // adopted run keeps serving, so each row's `stats` is NULL when this process never
+  // observed the run — never a blank struct, which the console would print as "0
+  // requests" over a record that served plenty under a previous process. The window's
+  // own start rides on the summary (`countersSince`) so the page can date it.
   app.get('/api/admin/local-models/monitor', async () => {
     // This request is the sampler's only reason to exist: touch it now and the
     // background beat stops by itself once the console is closed.
@@ -1349,7 +1524,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // `live` counts what can actually answer right now; `inFlight` is the gauge
     // sum across every run, the number the whole board exists to show.
     const liveRows = runs.filter((run) => run.status === 'ready');
-    const inFlight = rows.reduce((sum, row) => sum + row.stats.inFlight, 0);
+    const inFlight = rows.reduce((sum, row) => sum + (row.stats?.inFlight ?? 0), 0);
     // Counters for runs the registry already pruned are dropped here — a
     // stopped-and-pruned run's traffic must not linger as phantom history. Via
     // the module's own pruner: a read route must not mutate state directly.
@@ -1364,6 +1539,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         // The gateway's own port, so the board can say where clients point
         // (the same fact the ready-state snippet on /local-run renders).
         gatewayPort: loadConfig().port,
+        // Start of the counting window (this process boot). A row with no
+        // `stats` predates it, and the page says so instead of printing zeros.
+        countersSince: countersSince(),
         now: Date.now(),
       },
       // Host-side readings: the "why" beside the counters' "how fast". Sampling
@@ -1428,22 +1606,39 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // plan panel's ESTIMATE and a real reading can be compared.
   app.post('/api/admin/local-models/runs/:id/benchmark', async (req, reply) => {
     const id = String((req.params as { id?: string }).id ?? '');
+    const run = await getLocalRun(id);
+    if (!run) return reply.status(404).send({ status: 'error', code: 'unknown-run', message: `unknown run '${id}'` });
     const result = await benchmarkLocalRun(id);
     if (!result.ok) {
       return reply.status(result.code === 'unknown-run' ? 404 : 400).send({ status: 'error', code: result.code, message: result.error });
     }
-    return { status: 'ok' as const, result: result.result };
+    // Remember the reading on the model row: it is the only speed answer a pack
+    // the gateway cannot introspect (`.strata`) will ever have, and the plan
+    // card shows it as "measured on this machine".
+    const recorded = recordModelBenchmark(run.modelId, run.engine, {
+      ...result.result,
+      ctx: run.ctx,
+      headroom: run.options.headroom,
+    });
+    return {
+      status: 'ok' as const,
+      result: result.result,
+      ...(recorded.ok ? {} : { persisted: false }),
+    };
   });
 
   // Tune this model: try a few (context, resource mode) pairs, measure each
   // with the same fixed prompt the speed button uses, keep the fastest and save
   // it on the model. One job at a time per model; the console polls the job.
+  // `axes` opts into the extra single-variable searches (currently the drafter).
   app.post('/api/admin/local-models/tunes', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const modelId = typeof body.modelId === 'string' ? body.modelId : '';
     const engine = typeof body.engine === 'string' ? body.engine.trim() : '';
     if (!modelId || !engine) return reply.status(400).send({ status: 'error', message: 'modelId and engine are required' });
-    const result = startTuneJob({ modelId, engine, headroom: body.headroom !== false });
+    const rawAxes = body.axes && typeof body.axes === 'object' ? (body.axes as Record<string, unknown>) : null;
+    const axes = rawAxes ? { drafting: rawAxes.drafting === true } : undefined;
+    const result = startTuneJob({ modelId, engine, headroom: body.headroom !== false, ...(axes ? { axes } : {}) });
     if (!result.ok) return reply.status(400).send({ status: 'error', code: result.code, message: result.error });
     return { status: 'ok' as const, job: result.job };
   });

@@ -299,7 +299,7 @@ describe('startLocalRun', () => {
     if (!res.ok) {
       expect(res.code).toBe('engine-cannot-serve');
       expect(res.error).toContain('serve/server.py');
-      expect(res.error).toContain('generated here');
+      expect(res.error).toContain('front-end runtime');
     }
   });
 

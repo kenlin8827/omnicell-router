@@ -128,7 +128,6 @@ export interface TranslationDict {
     modelLabel: string;
     modelPlaceholder: string;
     modelsLoadFailed: string;
-    wireSystemone: string;
     wireHint: string;
     decisionBlocked: string;
     streamLabel: string;
@@ -355,7 +354,7 @@ export interface TranslationDict {
     systemProxy: string;
     /** Nav label: the local inference engine page (llama.cpp / Strata). */
     /** Nav label: the local inference engines page (llama.cpp / Strata). */
-    localModels: string;
+    localEngines: string;
     /** Nav label: the local-run launch console. */
     localRun: string;
     /** Nav label: the local run monitor (live runs + gateway-side counters).
@@ -2818,6 +2817,8 @@ hiddenBadge: string;
     menuDensityHint: string;
     menuCollapsible: string;
     menuCollapsibleHint: string;
+    menuLocalGroup: string;
+    menuLocalGroupHint: string;
     menuStorageHint: string;
     netTitle: string;
     port: string;
@@ -4296,6 +4297,11 @@ hiddenBadge: string;
     uninstallConfirmTitle: string;
     uninstallConfirmDesc: string;
     binariesLabel: string;
+    /** A declared companion file (Strata's `strata-vision` encoder) that this
+     *  build no longer ships; `{part}` is the file name. */
+    buildMissing: string;
+    /** Why the row says it: the feature degrades, and a reinstall restores it. */
+    buildMissingHint: string;
     installedAt: string;
     stageResolve: string;
     latestRelease: string;
@@ -4318,6 +4324,24 @@ hiddenBadge: string;
     installFailed: string;
     uninstalled: string;
     resumableHint: string;
+    /** Installation assets (ADR-0045 §7): the front-end runtime every launch
+     *  goes through, and the per-geometry shape engines. */
+    assetTitle: string;
+    assetHint: string;
+    /** Shared row titles; the engine's declaration names the key. */
+    assetFrontEnd: string;
+    assetShape: string;
+    assetVersionUnknown: string;
+    assetPinned: string;
+    assetPinnedHint: string;
+    assetNoArchive: string;
+    assetRemove: string;
+    assetRemoveConfirmTitle: string;
+    assetRemoveConfirmDesc: string;
+    assetRemoveFailed: string;
+    assetRemoved: string;
+    assetInstallDone: string;
+    assetInstallFailed: string;
     descLlamacpp: string;
     descStrata: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
@@ -4329,34 +4353,79 @@ hiddenBadge: string;
     /** Shown (with a spinner) while a market search is in flight. */
     searching: string;
     marketEmpty: string;
+    /** The use-case pills hid every result ({cat} is the pill's label) — the
+     *  query itself matched, so the copy must not blame the keyword. */
+    marketCatEmpty: string;
     /** The engine's own catalog tab, labelled with the engine's own name. */
     tabOfficial: string;
     catalogHint: string;
     /** Shown (with a spinner) inside the catalog tab while its table loads. */
     catalogLoading: string;
-    catalogNoEngine: string;
-    catalogNeedsInstall: string;
+    /** The named engine ships no model table in this build. */
+    catalogUnavailable: string;
+    catalogSearchPlaceholder: string;
+    /** Shows the query back when the filter keeps no family and no size. */
+    catalogNoMatch: string;
+    /** Accessible label of the compatibility filter's chip group. */
+    catalogKindLabel: string;
+    catalogKindAll: string;
+    /** GGUF: llama.cpp serves it directly; this engine reads or packs it. */
+    catalogKindGeneral: string;
+    catalogKindGeneralHint: string;
+    /** Engine-native pack (.strata / .bin): only this engine runs it. */
+    catalogKindDedicated: string;
+    catalogKindDedicatedHint: string;
+    /** Short row tag for a general family (the filter chip keeps the long label). */
+    catalogKindGeneralTag: string;
+    /** Short row tag for a dedicated family. */
+    catalogKindDedicatedTag: string;
+    /** The kind filter kept nothing ({kind} is the chip's label). */
+    catalogKindEmpty: string;
+    /** Accessible name of the catalog's use-case pill group. */
+    catalogCatLabel: string;
+    /** The use-case filter kept nothing ({cat} is the pill's label). */
+    catalogCatEmpty: string;
     catalogLayoutPack: string;
     catalogPreparing: string;
     catalogPrepareManual: string;
     catalogReinstall: string;
     catalogLayoutInplace: string;
     catalogLayoutReady: string;
+    catalogLayoutShape: string;
+    catalogGateShapeEngine: string;
+    catalogGateFrontEnd: string;
+    /** A gate naming a part whose CODE this build has no copy for: the generic
+     *  sentence ({part} is the part's literal name). The jump still comes from
+     *  the gate's `part.asset`, so a new engine needs no console edit. */
+    catalogGatePart: string;
+    /** A coded engine refusal (ADR-0045 §7): the copy the console shows instead
+     *  of the backend's English prose, because the fix is an installable part. */
+    engineVerdictFrontEnd: string;
+    /** Same, for a shape family's compiled engine ({component} is its id). */
+    engineVerdictShape: string;
+    /** Same, for a refusal whose code this build has no copy for ({part} is the
+     *  part's literal name). */
+    engineVerdictPart: string;
+    /** Action beside a row whose prerequisite is missing: opens the engines
+     *  page, the ONE place runtime parts are installed. The row's own download
+     *  stays offered — the weights do not need the part, only the launch does. */
+    catalogInstallDependency: string;
+    /** Tooltip of that action: it opens the engines page ON the missing part,
+     *  and says the size can already be downloaded. */
+    catalogInstallDependencyHint: string;
+    catalogGateEngineMissing: string;
     catalogGateEngineOld: string;
     catalogGateNeedsNvidia: string;
     catalogGateRequirement: string;
     catalogRam: string;
     catalogRamHint: string;
+    /** Micro-badge tooltip for a size whose download carries a projector. */
+    catalogVisionHint: string;
     catalogVariants: string;
     catalogVariantsOne: string;
     catalogSizeHint: string;
     catalogDetails: string;
     catalogDetailsHint: string;
-    catalogVram: string;
-    catalogVramHint: string;
-    catalogFitFits: string;
-    catalogFitTight: string;
-    catalogFitSpills: string;
     catalogMinEngine: string;
     downloadsLabel: string;
     likesLabel: string;
@@ -4398,7 +4467,8 @@ hiddenBadge: string;
     modelRemove: string;
     modelRemoveConfirmTitle: string;
     modelRemoved: string;
-    /** Row action: name the model (the operator name becomes the gateway id `local/<name>`). */
+    /** Row action: rename the model (the name IS the gateway id `local/<name>`
+     *  and the row title — one token, ADR-0044 §7). */
     modelNameAction: string;
     modelNamePlaceholder: string;
     modelNameSave: string;
@@ -4635,6 +4705,9 @@ hiddenBadge: string;
     runEstSpeed: string;
     /** Under the estimate: draft acceleration is not in this number. */
     runEstSpeedNote: string;
+    /** The speed card's heading/note once a real reading exists for this model. */
+    runMeasuredSpeed: string;
+    runMeasuredSpeedNote: string;
     /** One fixed-prompt speed reading of the running model. */
     runBenchmark: string;
     runBenchmarkDone: string;
@@ -4643,6 +4716,9 @@ hiddenBadge: string;
     runTuneHint: string;
     /** The one-line cost note under the button (before it runs). */
     runTuneShort: string;
+    /** Opt-in extra axis: also measure with the draft layer disabled. */
+    runTuneAxisDrafting: string;
+    runTuneAxisDraftingHint: string;
     /** Shown next to the winning reading after a tune. */
     runTuneSaved: string;
     runTuneProgress: string;
@@ -4699,6 +4775,11 @@ hiddenBadge: string;
     runPickLive: string;
     /** Tooltip of the MoE badge when the family matches Strata's targets. */
     moeHint: string;
+    /** Chip on an installed model whose serving engine pairs a projector with it
+     *  (ADR-0045 capability tag). */
+    capVision: string;
+    /** Tooltip of the capability chip; `{engines}` names who declared it. */
+    capVisionHint: string;
     runStrataNeedsProfile: string;
     runStrataForeignFamily: string;
     runAddProfile: string;
@@ -4739,7 +4820,6 @@ hiddenBadge: string;
     strataDataRoot: string;
     strataDataRootHint: string;
     strataSectionAdvanced: string;
-    strataProfileMissing: string;
     strataProfileSaveFailed: string;
     strataProfileSaved: string;
     strataProfileCleared: string;
@@ -4797,6 +4877,9 @@ hiddenBadge: string;
     ttft: string;
     /** Tooltip on a rolling average (replaces {avg} / {n}). */
     rateHint: string;
+    /** Tooltip when the headline is a single observation — states that one
+     *  sample is not a trend (ADR-0046 §3). */
+    rateOneSample: string;
     /** TTFT caveat for a run whose requests were all buffered. */
     ttftBuffered: string;
     /** Uptime label for a LIVE run. */
@@ -4806,6 +4889,11 @@ hiddenBadge: string;
     ranFor: string;
     /** Collapsible history section header ({n} = number of ended runs). */
     history: string;
+    /** History row: the wall-clock instant the run ended ("ended 14:03"). */
+    endedAt: string;
+    /** History row whose counters this process never observed ({since} = the
+     *  instant counting began). Null is not zero — say so, never print 0. */
+    uncounted: string;
     /** Delete ONE history record ({name} interpolated). */
     delete: string;
     deleteTitle: string;

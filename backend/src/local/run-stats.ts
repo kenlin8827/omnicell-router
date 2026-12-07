@@ -42,10 +42,11 @@ export interface LocalRunStats {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
-  /** Request start → first streamed delta. Absent until one leg reports it. */
+  /** Request start → first GENERATED delta of any kind (reasoning, refusal,
+   *  tool arguments or answer text). Absent until one leg reports it. */
   ttftMs: RateSample | null;
-  /** Output tokens ÷ decode window (first delta → end). Absent until one
-   *  leg could measure a window (a buffered leg has none). */
+  /** Output tokens ÷ decode window (first delta → end). Absent until a streamed
+   *  leg relayed enough deltas to bound a window (see `markGeneratedDelta`). */
   decodeTps: RateSample | null;
   /** True when every observation came from a buffered (non-streamed) leg, so
    *  the TTFT figure is "the whole response" rather than a first-token wait. */
@@ -59,13 +60,26 @@ export interface LocalRunStats {
 /** An in-flight request's start instant, keyed by run id. */
 interface PendingMark {
   startedAt: number;
+  /** Wall clock of the FIRST generated delta of any kind — a reasoning token
+   *  counts. Before the window opened on TEXT only, a thinking model's whole
+   *  reasoning phase was excluded from the decode window while its tokens were
+   *  still counted in the numerator, so the rate read several times too high. */
   firstDeltaAt: number | null;
+  /** How many generated deltas have been relayed. A rate needs an INTERVAL: one
+   *  delta (or a response the upstream coalesced into a single chunk) has no
+   *  decode window at all, and dividing by the few milliseconds it took to
+   *  relay would report a physically impossible figure. */
+  deltas: number;
   /** Set on the first settle — a mark releases its gauge exactly once. */
   released?: boolean;
 }
 const stats = new Map<string, LocalRunStats>();
 /** In-flight marks per run — a run can serve several requests at once. */
 const pending = new Map<string, PendingMark[]>();
+/** When this process began counting. Every row shares it, so the monitor can
+ *  date the window once instead of per run — the fact that tells an operator
+ *  WHY a record from an earlier boot has no numbers. */
+const COUNTERS_SINCE = Date.now();
 
 function blank(runId: string): LocalRunStats {
   return {
@@ -80,7 +94,7 @@ function blank(runId: string): LocalRunStats {
     decodeTps: null,
     bufferedOnly: false,
     lastRequestAt: 0,
-    since: Date.now(),
+    since: COUNTERS_SINCE,
   };
 }
 
@@ -109,7 +123,7 @@ function fold(sample: RateSample | null, value: number): RateSample {
 export function beginRequest(runId: string): PendingMark {
   const row = rowFor(runId);
   row.inFlight += 1;
-  const mark: PendingMark = { startedAt: Date.now(), firstDeltaAt: null };
+  const mark: PendingMark = { startedAt: Date.now(), firstDeltaAt: null, deltas: 0 };
   const queue = pending.get(runId) ?? [];
   queue.push(mark);
   pending.set(runId, queue);
@@ -117,13 +131,18 @@ export function beginRequest(runId: string): PendingMark {
 }
 
 /**
- * Note the arrival of the first streamed delta for `mark` — the instant the
- * TTFT window closes and the decode window opens. Idempotent: only the first
- * call per request counts.
+ * Note one generated delta for `mark` — the instant the first one arrives closes
+ * the TTFT window and opens the decode window.
+ *
+ * EVERY generated carrier counts: answer text, reasoning, a reasoning summary,
+ * a refusal and tool-call arguments. A thinking model spends most of its
+ * generation inside `response.reasoning.delta`; opening the window only at the
+ * first answer token divided reasoning-inclusive output tokens by an answer-only
+ * window and reported a rate several times the engine's real one.
  */
-export function markFirstDelta(mark: PendingMark): void {
-  if (mark.firstDeltaAt !== null) return;
-  mark.firstDeltaAt = Date.now();
+export function markGeneratedDelta(mark: PendingMark): void {
+  mark.deltas += 1;
+  if (mark.firstDeltaAt === null) mark.firstDeltaAt = Date.now();
 }
 
 function release(runId: string, mark: PendingMark): void {
@@ -180,16 +199,27 @@ export function completeRequest(
   row.outputTokens += Math.max(0, usage.outputTokens ?? 0);
   row.cachedInputTokens += Math.max(0, usage.cachedInputTokens ?? 0);
 
-  const ttft = (mark.firstDeltaAt ?? endedAt) - mark.startedAt;
-  row.ttftMs = fold(row.ttftMs, ttft);
   // A buffered leg has no first-chunk instant, so its "TTFT" is the whole
-  // response. That is a different measurement; keep it in the average but
-  // tell the page, so the figure is never read as a first-token wait.
-  if (!options.streamed) row.bufferedOnly = true;
+  // response. That is a different measurement; keep it in the average but tell
+  // the page, so the figure is never read as a first-token wait.
+  if (!options.streamed) {
+    row.bufferedOnly = true;
+    row.ttftMs = fold(row.ttftMs, endedAt - mark.startedAt);
+  } else if (mark.firstDeltaAt !== null) {
+    row.ttftMs = fold(row.ttftMs, mark.firstDeltaAt - mark.startedAt);
+  }
+  // A streamed leg that relayed NO generated delta has no first token at all
+  // (an answer the upstream truncated during prefill, an empty completion). Its
+  // total duration is not a time-to-first-token, so nothing is folded — folding
+  // it made an 18-second empty stream look like an 18-second TTFT.
 
   const outputTokens = Math.max(0, usage.outputTokens ?? 0);
   const window = endedAt - (mark.firstDeltaAt ?? endedAt);
-  if (options.streamed && mark.firstDeltaAt !== null && outputTokens > 0 && window > 0) {
+  // Two generated deltas are the minimum that bound a decode INTERVAL. A
+  // single-delta answer (or a response the upstream coalesced into one chunk)
+  // has no measurable window, and the few milliseconds it took to relay would
+  // divide into a tok/s figure no engine can reach.
+  if (options.streamed && mark.deltas >= 2 && outputTokens > 0 && window > 0) {
     row.decodeTps = fold(row.decodeTps, (outputTokens / window) * 1000);
   }
 
@@ -212,9 +242,23 @@ export function failRequest(runId: string, mark: PendingMark, error?: unknown): 
   if (text) appendRunLog(runId, 'gateway', `request failed: ${text}`);
 }
 
-/** One run's counters, or a blank row for a run that served nothing yet. */
-export function statsFor(runId: string): LocalRunStats {
-  return stats.get(runId) ?? blank(runId);
+/**
+ * One run's counters, or null when THIS PROCESS never observed the run.
+ *
+ * Null is not zero: a run that ended before the current gateway boot (or one
+ * that has not served a request yet) has no row here, and answering a blank
+ * struct would let the console print "0 requests" over a record that may well
+ * have served traffic under a previous process. Callers that want "no traffic"
+ * (a live run waiting for its first call) know that from the run's own status;
+ * callers that want the window call `countersSince()`.
+ */
+export function statsFor(runId: string): LocalRunStats | null {
+  return stats.get(runId) ?? null;
+}
+
+/** Epoch ms this process began counting (ADR-0046 §4 — the window's start). */
+export function countersSince(): number {
+  return COUNTERS_SINCE;
 }
 
 /** Every run's counters (the monitor's merge source). READ ONLY — the map is

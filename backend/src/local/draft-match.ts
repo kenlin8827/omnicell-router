@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { GgufMeta } from './gguf.js';
 import { LLAMA_SPEC_TYPES } from './llamacpp.js';
-import { STRATA_FAMILY_ARCHES, strataDataDir } from './strata.js';
+import { STRATA_FAMILY_ARCHES, strataDataDir } from './strata/index.js';
 
 export interface DraftMatch {
   at: number;

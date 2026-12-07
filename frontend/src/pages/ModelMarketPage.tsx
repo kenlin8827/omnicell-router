@@ -29,7 +29,8 @@
  * leaves the machine.
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Download, ExternalLink, HardDriveDownload, Loader2, MemoryStick, Microchip, RefreshCw, RotateCw, Search, Sparkles } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { AlertTriangle, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Download, ExternalLink, Eye, HardDriveDownload, Loader2, MemoryStick, RefreshCw, RotateCw, Search, Sparkles } from 'lucide-react';
 import {
   api,
   type LocalCatalogGates,
@@ -51,6 +52,7 @@ import {
 } from '../lib/transferStore';
 import { InfoTip } from '../components/InfoTip';
 import { fmtGiB } from '../lib/format';
+import { hfModelCats, HF_CAT_ORDER, type CatKey } from '../lib/hf-model-cats';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { SearchInput } from '../components/SearchInput';
@@ -108,7 +110,93 @@ const fmtBytes = (bytes: number): string => {
 const catalogAnchor = (model: LocalEngineCatalogModel) =>
   model.files.find((file) => file.path === model.anchor) ?? model.files.find((file) => file.role === 'dense') ?? model.files[0];
 
-type CatKey = 'chat' | 'code' | 'vision' | 'reasoning';
+/** The layout's own vocabulary (`--component`, roles, engine arch), so a query
+ *  for a component name finds the families it runs. */
+const catalogLayoutTerms = (family: LocalEngineCatalogFamily): string[] => {
+  const layout = family.layout;
+  if (layout.kind === 'shape-pack') return [layout.component, ...layout.roles];
+  if (layout.kind === 'ready-pack') return layout.roles;
+  if (layout.kind === 'gguf-inplace') return [layout.arch ?? ''];
+  return [layout.packProfile ?? '', ...(layout.packArgs ?? [])];
+};
+
+/**
+ * The vendor's own families lead. A `shape-pack` row is the engine's NATIVE
+ * format — it only runs on the matching shape engine this gateway installs — so
+ * the families the vendor ships FOR this engine come before third-party GGUFs.
+ * Within each group the table's declared order is kept (`Array#sort` is stable),
+ * so this is a priority, not a second ordering.
+ */
+const leadingFamilies = (families: LocalEngineCatalogFamily[]): LocalEngineCatalogFamily[] =>
+  [...families].sort((a, b) => Number(b.layout.kind === 'shape-pack') - Number(a.layout.kind === 'shape-pack'));
+
+/**
+ * Compatibility class of a catalog family — the one question the operator asks
+ * of a row ("will this run outside this engine?"):
+ *  - `general`   — GGUF files: llama.cpp serves them directly, and this engine
+ *                  either reads them in place or packs them;
+ *  - `dedicated` — engine-native artefacts (the `.strata` pack, the `.bin`
+ *                  pack): only the engine that publishes this table runs them.
+ * The table is the engine's, so BOTH classes appear in it — which is why the
+ * tab is named after the table and this axis is a filter, not a route.
+ */
+type CatalogKind = 'general' | 'dedicated';
+const catalogKindOf = (family: LocalEngineCatalogFamily): CatalogKind =>
+  family.layout.kind === 'gguf-pack' || family.layout.kind === 'gguf-inplace' ? 'general' : 'dedicated';
+
+/**
+ * Whether ONE size ships a picture reader — a pinned `mmproj`, or the family's
+ * `vision` role file (`<name>-Vision.strata`). This is the badge's only
+ * evidence: the family's copy may say "reads pictures", but only the artefacts
+ * say whether a download can.
+ */
+const catalogModelReadsPictures = (model: LocalEngineCatalogModel): boolean =>
+  model.mmproj != null || model.files.some((file) => file.role === 'vision');
+
+/**
+ * The tags a catalog family wears: the use cases its table declares, plus
+ * `vision` when any of its sizes carries a projector. `vision` is DERIVED, not
+ * declared (`EngineCatalogTag` has no such member) — a family whose copy talks
+ * about pictures while its files ship none keeps the sentence and loses the
+ * badge.
+ */
+const catalogFamilyTags = (family: LocalEngineCatalogFamily): CatKey[] => {
+  const tags: CatKey[] = [...(family.tags ?? [])];
+  if (family.models.some(catalogModelReadsPictures)) tags.push('vision');
+  return tags;
+};
+
+/**
+ * The catalog rows a filter keeps. A matching SIZE narrows the family to those
+ * rows — the query named a quant, so showing its eleven siblings buries the
+ * answer. Only when no size of a family matches does a hit on the family's own
+ * copy (`about` / `by` / layout) keep the whole family, because there the match
+ * names the family rather than one row. A kind filter applies to the FAMILY
+ * (its layout is the family's), so it runs first and the query only narrows
+ * what survived it. The use-case filter is the family's too, and it reads the
+ * same derived tag list the header renders.
+ */
+const filterCatalogFamilies = (
+  families: LocalEngineCatalogFamily[],
+  query: string,
+  kind: 'all' | CatalogKind = 'all',
+  useCase: 'all' | CatKey = 'all',
+): { family: LocalEngineCatalogFamily; models: LocalEngineCatalogModel[] }[] => {
+  const ordered = leadingFamilies(families)
+    .filter((family) => kind === 'all' || catalogKindOf(family) === kind)
+    .filter((family) => useCase === 'all' || catalogFamilyTags(family).includes(useCase));
+  const needle = query.trim().toLowerCase();
+  if (!needle) return ordered.map((family) => ({ family, models: family.models }));
+  const hits = (...values: (string | undefined)[]) =>
+    values.some((value) => (value ?? '').toLowerCase().includes(needle));
+  return ordered.flatMap((family) => {
+    const models = family.models.filter((model) =>
+      hits(model.id, model.about, model.repo, model.minEngine, ...(model.requires ?? [])));
+    if (models.length > 0) return [{ family, models }];
+    const familyHit = hits(family.about, family.by, family.title, family.license, ...catalogLayoutTerms(family));
+    return familyHit ? [{ family, models: family.models }] : [];
+  });
+};
 
 /**
  * Curated front-page picks — every repo is probed for its GGUF tree, so the
@@ -126,6 +214,11 @@ interface CuratedRepo {
 }
 
 const CAT_KEY: Record<CatKey, string> = { chat: 'catChat', code: 'catCode', vision: 'catVision', reasoning: 'catReasoning' };
+
+/** The use-case pills every tab carries, in one order: `all`, then the badge
+ *  order the rows render. Declared once so the three filter rows can never
+ *  drift apart. */
+const CAT_PILLS: ('all' | CatKey)[] = ['all', ...HF_CAT_ORDER];
 
 /** Category tag color — theme-adaptive accents so both color schemes work. */
 const CAT_TAG: Record<CatKey, string> = {
@@ -192,7 +285,24 @@ const activeFraction = (repo: string): number | undefined => {
   return total > 0 && active > 0 && active < total ? active / total : undefined;
 };
 
-type TabId = 'recommended' | 'official' | 'search';
+type TabId = 'recommended' | 'catalog' | 'search';
+
+/**
+ * The URL segment a tab lives at. A segment names WHAT the view reads:
+ * `catalog` is an engine's own table (ADR-0045 §5 — it holds both general GGUF
+ * families and that engine's native packs, so it is named after the table, not
+ * after a format), and `huggingface` is the Hub search.
+ */
+const TAB_SEGMENT: Record<TabId, string> = {
+  recommended: 'recommended',
+  catalog: 'catalog',
+  search: 'huggingface',
+};
+
+/** Segment → tab, derived from `TAB_SEGMENT` so a segment is declared once. */
+const TAB_FROM_SEGMENT = new Map<string, TabId>(
+  (Object.entries(TAB_SEGMENT) as [TabId, string][]).map(([id, segment]) => [segment, id]),
+);
 
 /**
  * A metric micro-badge: icon + value, with the label in the tooltip. Three of
@@ -223,21 +333,21 @@ const FitChip: React.FC<{ pressed: boolean; disabled: boolean; onToggle: () => v
   );
 
 /**
- * Marketplace browsing place (active tab, open repo detail), kept OUTSIDE the
+ * Marketplace browsing place (the open repo detail), kept OUTSIDE the
  * component: live downloads survive navigation at module scope already, and
  * resetting the browsing context under a still-running download made the
- * transfer look orphaned.
+ * transfer look orphaned. The ACTIVE TAB is not state — it is the URL
+ * (`/model-market/:tab`), so every view keeps its own bookmark, back-button
+ * entry and deep link (the plugin family's rule).
  */
-let place: { tab: TabId; detailRepo: string | null } = { tab: 'recommended', detailRepo: null };
+let place: { detailRepo: string | null } = { detailRepo: null };
 
 /**
  * The machine probe, the engine that ships a catalog and that catalog's table,
  * remembered at module scope like `place`. The probe shells out to vendor CLIs
- * (seconds) and the catalog read EXECUTES the engine's bundle (cached in the
- * gateway by the bundle's signature, but only once something asks). Held here,
- * a route switch back paints the tab bar, the table and the fit badges on the
- * first frame; the mount still revalidates in the background, so a reinstalled
- * engine or a memory upgrade lands without a reload.
+ * (seconds) and the catalog is a gateway memory read. Held here, a route switch
+ * back paints the tab bar and the table on the first frame; the mount still
+ * revalidates in the background, so a reinstalled engine lands without a reload.
  */
 interface CatalogMemory {
   detect: LocalDetectResponse | null;
@@ -262,18 +372,24 @@ export const ModelMarketPage: React.FC = () => {
   const { t, lang } = useI18n();
   const toast = useToast();
 
-  // Place state at module scope: downloads already survive navigation
-  // (`lib/transferStore`), and coming back to the list while the detail view
-  // you were downloading from is gone read as "my download vanished" — the
-  // strip showed it, but the context around it was reset.
-  const [tab, setTabState] = useState<TabId>(place.tab);
-  const setTab = (next: TabId) => { place.tab = next; setTabState(next); };
+  // The tab is a ROUTE, not view state: `/model-market/recommended|catalog|
+  // huggingface` each keep their own bookmark, Back entry and deep link. The
+  // whole page (egress switch, transfer strip, caches) stays mounted across a
+  // tab change because it is the same element — there is no second layout to
+  // lose state to. `place.detailRepo` is the only browsing context still held
+  // at module scope (see above).
+  const { tab: tabParam } = useParams();
+  const tab: TabId = (tabParam && TAB_FROM_SEGMENT.get(tabParam)) || 'recommended';
+  const navigate = useNavigate();
   const [market, setMarket] = useState<LocalHfSearchResponse | null>(null);
   const [marketQuery, setMarketQuery] = useState('');
   const [marketLoading, setMarketLoading] = useState(false);
   /** Fit + category filter pills (recommended tab; fit-only on search). */
   const [fitOnly, setFitOnly] = useState(false);
   const [cat, setCat] = useState<'all' | CatKey>('all');
+  /** Use-case axis of the HuggingFace search tab. Separate from `cat` for the
+   *  same reason as `catalogCat`: the three tabs filter apart. */
+  const [searchCat, setSearchCat] = useState<'all' | CatKey>('all');
   const [tabLoading, setTabLoading] = useState(true);
   /** Repo → GGUF tree cache, shared by both tabs. */
   const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[] }>>({});
@@ -299,13 +415,26 @@ export const ModelMarketPage: React.FC = () => {
   const [catalogGates, setCatalogGates] = useState<LocalCatalogGates>(catalogMemory?.gates ?? {});
   /** Starts true only until `/engines` has answered once (or while a remembered
    *  read is still owed): the "no engine here" reset below must not fire before
-   *  that answer, or a remembered official-tab visit bounces back. */
+   *  that answer, or a remembered catalog-tab visit bounces back. */
   const [catalogLoading, setCatalogLoading] = useState(!catalogMemory?.answered || catalogMemory?.pending === true);
   const [catalogError, setCatalogError] = useState<string | null>(catalogMemory?.error ?? null);
-  /** Which catalog families are expanded — independently (several may be open;
-   *  see `toggleFamily`). All collapsed by default: the family list is the
-   *  table of contents, and every state reset returns to it. */
-  const [openFamilies, setOpenFamilies] = useState<Record<string, boolean>>({});
+  /** The catalog family currently expanded — a SINGLE-OPEN accordion (see
+   *  `toggleFamily`): at most one family's sizes are on screen, so the cards
+   *  below it never get pushed past the fold by a second body. `null` = all
+   *  collapsed, which is the default and where every reset returns. */
+  const [openFamily, setOpenFamily] = useState<string | null>(null);
+  /** Free-text filter over the catalog (family title/by/about, size id/about,
+   *  repo, requirements). The table is 12 families × up to 8 sizes, so finding
+   *  one row by scrolling means opening every family; a query instead hides the
+   *  families with no hit and opens the first one that has a hit. */
+  const [catalogQuery, setCatalogQuery] = useState('');
+  /** General (GGUF, runs on llama.cpp too) vs dedicated (engine-native pack)
+   *  — the compatibility axis, applied over the whole family. */
+  const [catalogKind, setCatalogKind] = useState<'all' | CatalogKind>('all');
+  /** Use-case axis of the catalog (the same chat / code / vision / reasoning
+   *  pills the recommended tab carries), separate state so the two tabs filter
+   *  apart. */
+  const [catalogCat, setCatalogCat] = useState<'all' | CatKey>('all');
   /** Per-size copy and provenance, off by default — an expanded family is a
    *  comparison table, not a document. The detail lines stay one click away
    *  (`localModels.catalogDetails`) and always in the row tooltip. */
@@ -477,27 +606,25 @@ export const ModelMarketPage: React.FC = () => {
     }
   }, []);
 
-  /** The engine's own catalog table. The detected RAM/VRAM ride along so the
-   *  ENGINE can project its own VRAM use and fit verdict for this host. */
-  const loadCatalog = useCallback(async (engineId: string, report?: LocalDetectResponse['report'] | null) => {
+  /** The engine's own catalog table (a gateway memory read over the committed
+   *  module table, ADR-0045 §5). */
+  const loadCatalog = useCallback(async (engineId: string) => {
     setCatalogLoading(true);
     rememberCatalog({ pending: true });
     try {
-      const answer = await api.getLocalEngineCatalog(engineId, {
-        ...(report?.ramMb ? { ramGb: report.ramMb / 1024 } : {}),
-        ...(report?.vramMb ? { vramGb: report.vramMb / 1024 } : {}),
-      });
-      // `code` answers "the bundle is not installed" — a state the console
+      const answer = await api.getLocalEngineCatalog(engineId);
+      // `code` answers "this engine published no table" — a state the console
       // phrases in the operator's language (the backend never sends UI prose).
       // `message` stays for a genuinely unexpected failure (a thrown read).
       const message = answer.catalog
         ? null
-        : answer.code === 'engine-not-installed'
-          ? 'engine-not-installed'
+        : answer.code === 'no-catalog'
+          ? answer.code
           : answer.message ?? null;
       setCatalog(answer.catalog);
       setCatalogGates(answer.gates ?? {});
       if (!answer.catalog) setCatalogError(message);
+      else setCatalogError(null);
       rememberCatalog({ catalog: answer.catalog, gates: answer.gates ?? {}, error: message });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -519,19 +646,31 @@ export const ModelMarketPage: React.FC = () => {
     // revalidation — it replaces what the server no longer says (a reinstalled
     // bundle, a different engine) and nothing else.
     void (async () => {
-      const [answer, engineId] = await Promise.all([runDetect(), resolveCatalogEngine()]);
+      const engineId = await resolveCatalogEngine();
+      void runDetect();
       void runSearch('');
-      if (engineId) await loadCatalog(engineId, answer?.report);
+      if (!engineId) return;
+      await loadCatalog(engineId);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A catalog tab from a previous visit (module-scoped `place`) must not strand
-  // the operator on a tab this build no longer offers.
+  // A bare path or an unknown segment lands on a real tab URL, so a bookmark
+  // and a reload always name one view. `replace` keeps Back from bouncing
+  // through the redirect.
   useEffect(() => {
-    if (tab === 'official' && !catalogLoading && !catalogEngine) setTab('recommended');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, catalogLoading, catalogEngine]);
+    if (!tabParam || !TAB_FROM_SEGMENT.has(tabParam)) {
+      navigate(`/model-market/${TAB_SEGMENT.recommended}`, { replace: true });
+    }
+  }, [tabParam, navigate]);
+
+  // A `catalog` URL on a build whose engine publishes no table must not
+  // strand the operator on a tab this build does not offer.
+  useEffect(() => {
+    if (tab === 'catalog' && !catalogLoading && !catalogEngine) {
+      navigate(`/model-market/${TAB_SEGMENT.recommended}`, { replace: true });
+    }
+  }, [tab, catalogLoading, catalogEngine, navigate]);
 
   // Recommended tab: probe every curated repo up-front so each card shows its
   // quant dropdown immediately.
@@ -560,12 +699,11 @@ export const ModelMarketPage: React.FC = () => {
       }
       return;
     }
-    if (tab === 'official') {
+    if (tab === 'catalog') {
       // The engine list AND its table: a reinstalled bundle or a new catalog
       // release is exactly what this button exists to pick up.
-      const answer = await runDetect();
       const engineId = await resolveCatalogEngine();
-      if (engineId) await loadCatalog(engineId, answer?.report);
+      if (engineId) await loadCatalog(engineId);
       return;
     }
     // Search: an open detail view re-reads that repo's tree; the list re-runs
@@ -575,12 +713,12 @@ export const ModelMarketPage: React.FC = () => {
       return;
     }
     await runSearch(marketQuery);
-  }, [tab, marketQuery, loadRepoFiles, runDetect, resolveCatalogEngine, loadCatalog, runSearch]);
+  }, [tab, marketQuery, loadRepoFiles, resolveCatalogEngine, loadCatalog, runSearch]);
 
   /** The active tab's own in-flight flag, so the header shows one spinner. */
   const refreshing = tab === 'recommended'
     ? tabLoading
-    : tab === 'official'
+    : tab === 'catalog'
       ? catalogLoading
       : detailRepo
         ? repoFiles[detailRepo]?.loading === true
@@ -710,7 +848,14 @@ export const ModelMarketPage: React.FC = () => {
           // Flip the row now; the page's poll keeps it current from here.
           void syncRowStates();
         } else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
-        else toast.error(result.error || result.message || t('localModels.modelDownloadFailed'));
+        else if (result.code === 'catalog-not-installable') {
+          // Only a MACHINE fact refuses now (a missing part is a note, not a
+          // block), so the gate's own message names what no page can change.
+          // Re-read the gates anyway: the note beside the row is the gateway's
+          // answer and must not lag behind a change made in another tab.
+          void loadCatalog(catalogEngine.id);
+          toast.error(result.message ?? t('localModels.modelDownloadFailed'));
+        } else toast.error(result.error || result.message || t('localModels.modelDownloadFailed'));
       },
       onCancelled: () => toast.info(t('localModels.installCancelled')),
       onError: (message) => toast.error(message),
@@ -903,7 +1048,7 @@ export const ModelMarketPage: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <FitChip label={t('localModels.fitOnly')} pressed={fitOnly} disabled={vramBudget == null} onToggle={() => setFitOnly((v) => !v)} title={vramBudget == null ? t('localModels.noGpu') : undefined} />
           <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
-          {(['all', 'chat', 'code', 'vision', 'reasoning'] as const).map((key) => (
+          {CAT_PILLS.map((key) => (
             <Chip
               key={key}
               label={key === 'all' ? t('localModels.catAll') : t(`localModels.${CAT_KEY[key]}`)}
@@ -947,22 +1092,55 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   /**
-   * Families expand INDEPENDENTLY (several may be open). Single-open was tried
-   * and reverted: closing one body while another grows moved every header below
-   * the pointer, and on this page that read as the list "jumping" — the family
-   * list is a reference table, so nothing an operator did not touch should move.
-   * With independent bodies the only thing that changes is the card that was
-   * clicked. Collapsed stays the default; nothing is persisted.
+   * The catalog is a SINGLE-OPEN accordion: at most one family's body is shown,
+   * and expanding a family folds the one that was open. The family list is the
+   * operator's table of contents, so it never turns into several pages of size
+   * rows stacked on top of each other. Clicking the open family folds it, and
+   * nothing is persisted.
    */
   const toggleFamily = (id: string) =>
-    setOpenFamilies((prev) => ({ ...prev, [id]: prev[id] !== true }));
+    setOpenFamily((prev) => (prev === id ? null : id));
+
+  /**
+   * The query moves the accordion too: its first surviving family opens so the
+   * sizes it matched are visible, and clearing the query folds every body. The
+   * open state is set HERE, not in an effect, so the header and the body it
+   * reveals land in the same render (no one-frame collapsed flash). An explicit
+   * click still wins until the query changes again.
+   */
+  const changeCatalogQuery = (value: string) => {
+    setCatalogQuery(value);
+    const first = value.trim() && catalog
+      ? filterCatalogFamilies(catalog.families, value, catalogKind, catalogCat)[0]?.family.id
+      : undefined;
+    setOpenFamily(first ?? null);
+  };
+
+  /** The kind filter moves the accordion exactly as the query does: the first
+   *  family that survives opens, and going back to `all` folds everything. */
+  const changeCatalogKind = (next: 'all' | CatalogKind) => {
+    setCatalogKind(next);
+    const first = catalog && (next !== 'all' || catalogCat !== 'all' || catalogQuery.trim())
+      ? filterCatalogFamilies(catalog.families, catalogQuery, next, catalogCat)[0]?.family.id
+      : undefined;
+    setOpenFamily(first ?? null);
+  };
+
+  /** The use-case pills are the third axis and follow the same rule: the first
+   *  surviving family opens so the sizes behind the header are visible. */
+  const changeCatalogCat = (next: 'all' | CatKey) => {
+    setCatalogCat(next);
+    const first = catalog && (next !== 'all' || catalogKind !== 'all' || catalogQuery.trim())
+      ? filterCatalogFamilies(catalog.families, catalogQuery, catalogKind, next)[0]?.family.id
+      : undefined;
+    setOpenFamily(first ?? null);
+  };
 
   /**
    * One size of one catalog family, as a row inside the family's accordion
-   * body. The three numbers an operator compares sit on the name line as
-   * MICRO-BADGES — download, RAM plan, VRAM use — each with its own icon so the
-   * column reads without labels; the engine's own fit verdict (tight / spills)
-   * adds a warning chip only when it is not plain "fits".
+   * body. The two numbers an operator compares sit on the name line as
+   * MICRO-BADGES — download and the engine's RAM plan — each with its own icon
+   * so the column reads without labels.
    *
    * The size's copy and its provenance are NOT shown by default: an expanded
    * family is a comparison table (pick a size by its numbers), and two extra
@@ -974,26 +1152,61 @@ export const ModelMarketPage: React.FC = () => {
   const renderCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel, first: boolean) => {
     const anchor = catalogAnchor(model);
     const leg: `model:${string}` = `model:${model.repo}/${anchor.path}`;
-    const fitBad = model.fit === 'spills' || model.fit === 'tight';
-    const fitText = model.fit === 'spills'
-      ? t('localModels.catalogFitSpills')
-      : t('localModels.catalogFitTight');
     // The gateway's answer, not this page's guess: a size the catalog declares
     // for another machine (`requires`) or another engine version stays visible
     // — the catalog is the engine's table of contents — but offers no install
     // that could only fail at launch.
     const gate = catalogGates[family.id]?.[model.id];
+    // Two classes of gate, one rule (ADR-0045). A MISSING PART (a shape engine,
+    // the front-end runtime, the engine itself) or an engine below the catalog's
+    // floor is a NOTE: its weights are the expensive half and are worth
+    // downloading now, so the row keeps its download control and adds the jump
+    // to the part's install button on the engines page. What the operator
+    // cannot do is LAUNCH it yet, and the runtime verdict says exactly that. A
+    // gate about THIS MACHINE (no NVIDIA driver, a requirement this build cannot
+    // verify) is a plain refusal: no click on any page changes it.
+    // The CODE picks the words and the PART picks the jump, so a code this build
+    // has no copy for (an engine's own) still renders a sentence and a working
+    // install link — the same rule the run page's refusal follows. A gate naming
+    // no part either is a MACHINE fact: no click on any page clears it, so it is
+    // a plain refusal instead of a note beside a download control.
+    const dependencyNote = gate == null
+      ? null
+      : gate.code === 'shape-engine-required'
+        ? t('localModels.catalogGateShapeEngine', { component: gate.part?.name ?? '—' })
+        : gate.code === 'front-end-required'
+          ? t('localModels.catalogGateFrontEnd')
+          : gate.code === 'engine-not-installed'
+            ? t('localModels.catalogGateEngineMissing', { engine: catalogEngine?.name ?? 'Strata' })
+            : gate.code === 'engine-too-old'
+              ? t('localModels.catalogGateEngineOld', { version: gate.param ?? '—' })
+              : gate.part
+                ? t('localModels.catalogGatePart', { part: gate.part.name })
+                : null;
     const gateText = gate == null
       ? null
-      : gate.code === 'engine-too-old'
-        ? t('localModels.catalogGateEngineOld', { version: gate.param ?? '—' })
-        : gate.code === 'needs-nvidia'
-          ? t('localModels.catalogGateNeedsNvidia')
-          : t('localModels.catalogGateRequirement', { requirement: gate.param ?? '—' });
+      : gate.code === 'needs-nvidia'
+        ? t('localModels.catalogGateNeedsNvidia')
+        : gate.code === 'unknown-requirement'
+          ? t('localModels.catalogGateRequirement', { requirement: gate.param ?? '—' })
+          : null;
+    /** The engines page, at the card's asset list — and, when the gate named
+     *  one part, at that part's row: the operator lands on the button that
+     *  installs exactly what the row said was missing. A gate about the ENGINE
+     *  itself (absent, or older than the size needs) lands on its setup block,
+     *  where the target chips and the install/update button live. */
+    const dependencyAsset = gate?.part?.asset ?? null;
+    const dependencyBlock = gate?.code === 'engine-not-installed' || gate?.code === 'engine-too-old'
+      ? 'setup'
+      : 'assets';
+    const enginesHref = catalogEngine
+      ? `/local-engines${dependencyAsset ? `?asset=${encodeURIComponent(dependencyAsset)}` : ''}#engine-${dependencyBlock}-${encodeURIComponent(catalogEngine.id)}`
+      : '/local-engines';
     const provenance = `${model.repo}${model.revision ? `@${model.revision.slice(0, 8)}` : ''}`;
     const detailLine = [
       model.about,
       provenance,
+      ...(dependencyNote ? [dependencyNote] : []),
       ...(gateText ? [gateText] : []),
       ...(model.minEngine ? [t('localModels.catalogMinEngine', { version: model.minEngine })] : []),
       ...(model.files.length > 1 ? [t('localModels.shardBadge', { n: model.files.length })] : []),
@@ -1012,19 +1225,10 @@ export const ModelMarketPage: React.FC = () => {
               {model.ramGb != null && (
                 <MetricBadge icon={<MemoryStick size={11} />} label={t('localModels.catalogRam', { gb: model.ramGb })} title={t('localModels.catalogRamHint')} />
               )}
-              {model.vramGb != null && (
-                <MetricBadge
-                  icon={<Microchip size={11} />}
-                  label={t('localModels.catalogVram', { gb: model.vramGb })}
-                  title={fitBad ? `${t('localModels.catalogVramHint')} — ${fitText}` : t('localModels.catalogVramHint')}
-                  tone={model.fit === 'spills' ? 'warn' : undefined}
-                />
-              )}
-              {fitBad && (
-                <span className="badge badge-warning catalog-fit-flag" title={fitText}>
-                  <AlertTriangle size={10} aria-hidden />
-                  {fitText}
-                </span>
+              {/* The family's vision badge is a claim about SOME size; this is
+                  the one that says THIS size's download carries the reader. */}
+              {catalogModelReadsPictures(model) && (
+                <MetricBadge icon={<Eye size={11} />} label={t('localModels.catVision')} title={t('localModels.catalogVisionHint')} />
               )}
             </span>
           </div>
@@ -1034,18 +1238,50 @@ export const ModelMarketPage: React.FC = () => {
               <span className="mono">{provenance}</span>
               {model.minEngine && <span> · {t('localModels.catalogMinEngine', { version: model.minEngine })}</span>}
               {model.files.length > 1 && <span> · {t('localModels.shardBadge', { n: model.files.length })}</span>}
+              {dependencyNote && <span> · {dependencyNote}</span>}
             </div>
           )}
         </div>
         <div className="catalog-action">
           {gateText
-            ? <span className="catalog-blocked-note" title={gateText}>{gateText}</span>
-            : renderTransferProgress(leg) ?? (
-              rowStates[`${model.repo}/${anchor.path}`] === 'preparing'
-                ? renderPreparingCell()
-                : rowStates[`${model.repo}/${anchor.path}`] === 'installed'
-                  ? renderInstalledCell(() => downloadCatalogModel(family, model))
-                  : renderTransferCell(leg, () => downloadCatalogModel(family, model))
+            ? (
+              <span className="catalog-blocked-note" title={gateText}>
+                <AlertTriangle size={12} className="catalog-warn-icon" />
+                <span>{gateText}</span>
+              </span>
+            )
+            : (
+              <div className="catalog-action-line">
+                {dependencyNote && (
+                  <span className="catalog-dependency">
+                    {/* The glyph opens the WARNING group ("something is
+                        missing"), then the note names the part, then a quiet
+                        LINK jumps to its install button — not a second button.
+                        This action belongs on ANOTHER page, and two bordered
+                        buttons in one cell read as two equal steps; the download
+                        control stays rightmost so the column's primary action
+                        never moves. What the note says is about the LAUNCH,
+                        never the bytes, so the download beside it still runs. */}
+                    <AlertTriangle size={12} className="catalog-warn-icon" />
+                    <span className="catalog-dependency-note" title={dependencyNote}>{dependencyNote}</span>
+                    <Link
+                      to={enginesHref}
+                      className="link-quiet"
+                      title={t('localModels.catalogInstallDependencyHint')}
+                    >
+                      <span>{t('localModels.catalogInstallDependency')}</span>
+                      <ArrowRight size={12} />
+                    </Link>
+                  </span>
+                )}
+                {renderTransferProgress(leg) ?? (
+                  rowStates[`${model.repo}/${anchor.path}`] === 'preparing'
+                    ? renderPreparingCell()
+                    : rowStates[`${model.repo}/${anchor.path}`] === 'installed'
+                      ? renderInstalledCell(() => downloadCatalogModel(family, model))
+                      : renderTransferCell(leg, () => downloadCatalogModel(family, model))
+                )}
+              </div>
             )}
         </div>
       </div>
@@ -1053,15 +1289,22 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   /**
-   * The engine's own catalog (`localModels.tabOfficial`) as an ACCORDION: one
-   * collapsed header per family (`localModels.catalogVariants` sizes · size
-   * range · readiness), opened to reveal its sizes. Collapsed is the default —
-   * the family list is the operator's table of contents, and 20+ size rows at
-   * once buried the families nobody was scrolling to. The copy, the pins and
-   * the readiness verdicts are ALL the engine's: a family the gateway cannot
-   * install here says so in the header instead of offering a dead action.
+   * The engine's own catalog (`localModels.tabOfficial`) as a SINGLE-OPEN
+   * accordion: one collapsed header per family (`localModels.catalogVariants`
+   * sizes · size range), opening one folds the previous, so exactly one
+   * family's sizes are revealed at a time. Collapsed is the default — the
+   * family list is the operator's table of contents, and 20+ size rows at once
+   * buried the families nobody was scrolling to. The copy and the pins are
+   * the table's; the per-host readiness verdict is the gateway's and lives on
+   * the SIZE rows (a missing part is a note plus a jump), because the gate is
+   * per size: one size can need a shape engine the sibling sizes do not.
+   *
+   * The filter above the table searches the whole catalog (family copy, size
+   * id/about, repository, requirements, layout vocabulary): its first surviving
+   * family opens (single-open, so exactly one) and every header's count reads
+   * the KEPT sizes, so a header never promises rows the filter hid.
    */
-  const renderOfficial = () => {
+  const renderCatalog = () => {
     if (catalogLoading && !catalog) {
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -1073,14 +1316,56 @@ export const ModelMarketPage: React.FC = () => {
     if (!catalog) {
       return (
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          {catalogError === 'engine-not-installed'
-            ? t('localModels.catalogNeedsInstall', { engine: catalogEngine?.name ?? '' })
-            : catalogError ?? t('localModels.catalogNoEngine')}
+          {catalogError && catalogError !== 'no-catalog'
+            ? catalogError
+            : t('localModels.catalogUnavailable', { engine: catalogEngine?.name ?? '' })}
         </div>
       );
     }
+    const filtering = catalogQuery.trim().length > 0 || catalogKind !== 'all' || catalogCat !== 'all';
+    const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKind, catalogCat);
     return (
       <div style={TAB_COLUMN}>
+        {/* Compatibility chips own the row ABOVE the query. The table mixes
+            general GGUF families with the engine's own packs, so "will this run
+            outside this engine?" is a first-class filter, not a detail line. */}
+        <div className="chip-row" role="group" aria-label={t('localModels.catalogKindLabel')}>
+          <Chip label={t('localModels.catalogKindAll')} pressed={catalogKind === 'all'} onToggle={() => changeCatalogKind('all')} />
+          <Chip
+            label={t('localModels.catalogKindGeneral')}
+            pressed={catalogKind === 'general'}
+            onToggle={() => changeCatalogKind('general')}
+            title={t('localModels.catalogKindGeneralHint')}
+          />
+          <Chip
+            label={t('localModels.catalogKindDedicated')}
+            pressed={catalogKind === 'dedicated'}
+            onToggle={() => changeCatalogKind('dedicated')}
+            title={t('localModels.catalogKindDedicatedHint')}
+          />
+        </div>
+        {/* The use-case axis, the SAME pills the recommended tab carries: the
+            tag a row wears has to be filterable here too, or it is decoration. */}
+        <div className="chip-row" role="group" aria-label={t('localModels.catalogCatLabel')}>
+          {CAT_PILLS.map((key) => (
+            <Chip
+              key={key}
+              label={key === 'all' ? t('localModels.catAll') : t(`localModels.${CAT_KEY[key]}`)}
+              pressed={catalogCat === key}
+              onToggle={() => changeCatalogCat(key)}
+            />
+          ))}
+        </div>
+        {/* The query owns its own row above the toolbar: a long hint and two
+            chips on the same line left the input ~120px wide. */}
+        <div className="catalog-filter-row">
+          <SearchInput
+            value={catalogQuery}
+            onChange={changeCatalogQuery}
+            placeholder={t('localModels.catalogSearchPlaceholder')}
+            style={{ maxWidth: 420 }}
+          />
+        </div>
         {/* Toolbar: hint text (may wrap), then the version chip and the Details
             toggle, all CENTER-aligned on one line — they used to be top-aligned,
             which put the 27px toggle ~4px below the 18px text's centre. */}
@@ -1099,19 +1384,35 @@ export const ModelMarketPage: React.FC = () => {
         </div>
         <div style={LIST_SCROLL}>
           <div className="catalog-families">
-            {catalog.families.map((family) => {
-              const open = openFamilies[family.id] === true;
+            {filtering && rows.length === 0 && (
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {catalogQuery.trim()
+                  ? t('localModels.catalogNoMatch', { query: catalogQuery.trim() })
+                  : catalogCat !== 'all'
+                    ? t('localModels.catalogCatEmpty', { cat: t(`localModels.${CAT_KEY[catalogCat]}`) })
+                    : t('localModels.catalogKindEmpty', {
+                      kind: t(catalogKind === 'general' ? 'localModels.catalogKindGeneral' : 'localModels.catalogKindDedicated'),
+                    })}
+              </div>
+            )}
+            {rows.map(({ family, models }) => {
+              // Single-open: the family the operator picked (or the query's
+              // first survivor) is the only body rendered below a header.
+              const open = openFamily === family.id;
               // The layout is the engine's declaration of how these weights become
               // a launch, so it drives the badge — and every layout here has a
               // path now (pack the GGUFs / read them in place / the files ARE the
               // pack).
               const layout = family.layout;
+              const familyKind = catalogKindOf(family);
               const layoutLabel = layout.kind === 'gguf-pack'
                 ? `${t('localModels.catalogLayoutPack')}${(layout.packArgs ?? []).length > 0 ? ` ${(layout.packArgs ?? []).join(' ')}` : ''}`
                 : layout.kind === 'gguf-inplace'
                   ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
-                  : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
-              const sizes = family.models.map((model) => model.downloadBytes);
+                  : layout.kind === 'shape-pack'
+                    ? t('localModels.catalogLayoutShape', { component: layout.component, roles: layout.roles.join(' / ') })
+                    : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
+              const sizes = models.map((model) => model.downloadBytes);
               const smallest = sizes.length > 0 ? fmtSize(Math.min(...sizes)) : '';
               const largest = sizes.length > 0 ? fmtSize(Math.max(...sizes)) : '';
               // A family whose sizes all round to the same figure (NVFP4's two
@@ -1137,6 +1438,25 @@ export const ModelMarketPage: React.FC = () => {
                       {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
                     </span>
                     <span className="catalog-family-title">{family.title}</span>
+                    {/* The use-case tags lead the facts: what the family is FOR
+                        is the first question a row answers, and it is the same
+                        badge the recommended tab wears. `vision` here is the
+                        derived one — the family's downloads carry a projector. */}
+                    <span className="catalog-use-tags">
+                      {catalogFamilyTags(family).map((tag) => (
+                        <CatTag key={tag} fg={CAT_TAG[tag]} label={t(`localModels.${CAT_KEY[tag]}`)} />
+                      ))}
+                    </span>
+                    {/* Compatibility tag beside the title: the filter above can
+                        prove the axis exists, but a row must still say which
+                        class it belongs to without the operator filtering. */}
+                    <span
+                      className="badge badge-tone catalog-kind-badge"
+                      style={{ '--badge-tone': familyKind === 'general' ? 'var(--accent-emerald)' : 'var(--accent-violet)' } as React.CSSProperties}
+                      title={t(familyKind === 'general' ? 'localModels.catalogKindGeneralHint' : 'localModels.catalogKindDedicatedHint')}
+                    >
+                      {t(familyKind === 'general' ? 'localModels.catalogKindGeneralTag' : 'localModels.catalogKindDedicatedTag')}
+                    </span>
                     <span className="catalog-family-by">{family.by}</span>
                     {/* The layout is a RUN ATTRIBUTE, so it is shown for every
                         family — it is what the engine will do with these weights
@@ -1146,11 +1466,11 @@ export const ModelMarketPage: React.FC = () => {
                       {layoutLabel}
                     </span>
                     <span className="catalog-family-count">
-                      {family.models.length > 0 && (
+                      {models.length > 0 && (
                         <>
-                          {family.models.length === 1
+                          {models.length === 1
                             ? t('localModels.catalogVariantsOne')
-                            : t('localModels.catalogVariants', { n: family.models.length })}
+                            : t('localModels.catalogVariants', { n: models.length })}
                           {sizeText && <span> · {sizeText}</span>}
                         </>
                       )}
@@ -1167,7 +1487,7 @@ export const ModelMarketPage: React.FC = () => {
                           {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
                         </div>
                       )}
-                      {family.models.map((model, index) => renderCatalogModel(family, model, index === 0))}
+                      {models.map((model, index) => renderCatalogModel(family, model, index === 0))}
                     </div>
                   )}
                 </div>
@@ -1179,18 +1499,23 @@ export const ModelMarketPage: React.FC = () => {
     );
   };
 
-  /** One lean search-result row: repo name | downloads/likes | `localModels.viewVersions`. */
+  /** One lean search-result row: repo name + capability tags | downloads/likes | `localModels.viewVersions`. */
   const renderSearchRow = (model: LocalHfModelSummary) => (
     <div key={model.id} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '13px 4px', borderBottom: '1px solid var(--divider)' }}>
-      <span
-        title={model.id}
-        style={{ flex: '1 1 auto', minWidth: 0, fontSize: 'var(--text-sm)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-      >
-        {model.id}
+      <div style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span
+          title={model.id}
+          style={{ minWidth: 0, flex: '0 1 auto', fontSize: 'var(--text-sm)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        >
+          {model.id}
+        </span>
         {model.gated && (
-          <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)', marginLeft: 8 }}>gated</span>
+          <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>gated</span>
         )}
-      </span>
+        {hfModelCats(model).map((k) => (
+          <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
+        ))}
+      </div>
       <span style={{ flexShrink: 0, width: 240, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
         {t('localModels.downloadsLabel')} {model.downloads.toLocaleString('en-US')} · {t('localModels.likesLabel')} {model.likes.toLocaleString('en-US')}
       </span>
@@ -1249,7 +1574,7 @@ export const ModelMarketPage: React.FC = () => {
     }
     return (
       <div style={TAB_COLUMN}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flexWrap: 'wrap' }}>
           <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => { setDetailRepo(null); setFileFilter(''); }}>
             <ArrowLeft size={13} />
             <span>{t('localModels.detailBack')}</span>
@@ -1270,6 +1595,9 @@ export const ModelMarketPage: React.FC = () => {
             <ExternalLink size={14} />
           </a>
           {summary?.gated && <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>gated</span>}
+          {summary && hfModelCats(summary).map((k) => (
+            <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
+          ))}
         </div>
         {summary && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
@@ -1330,10 +1658,11 @@ export const ModelMarketPage: React.FC = () => {
     );
   };
 
-  const renderSearch = () =>
-    detailRepo ? (
-      renderRepoDetail(detailRepo)
-    ) : (
+  const renderSearch = () => {
+    if (detailRepo) return renderRepoDetail(detailRepo);
+    const results = market?.models ?? [];
+    const models = results.filter((model) => searchCat === 'all' || hfModelCats(model).includes(searchCat));
+    return (
       <div style={TAB_COLUMN}>
         <div
           style={{ display: 'flex', gap: 10, alignItems: 'center' }}
@@ -1352,6 +1681,18 @@ export const ModelMarketPage: React.FC = () => {
             <span>{t('localModels.searchAction')}</span>
           </button>
         </div>
+        {/* The tag a result row wears is filterable here too, the same pills the
+            recommended and catalog tabs carry — otherwise the badge is decoration. */}
+        <div className="chip-row" role="group" aria-label={t('localModels.catalogCatLabel')}>
+          {CAT_PILLS.map((key) => (
+            <Chip
+              key={key}
+              label={key === 'all' ? t('localModels.catAll') : t(`localModels.${CAT_KEY[key]}`)}
+              pressed={searchCat === key}
+              onToggle={() => setSearchCat(key)}
+            />
+          ))}
+        </div>
         {marketLoading && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '18px 4px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
             <Loader2 size={14} style={SPIN} />
@@ -1362,23 +1703,31 @@ export const ModelMarketPage: React.FC = () => {
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{market.message}</div>
         )}
         <div style={LIST_SCROLL}>
-          {!marketLoading && (market?.models ?? []).length > 0 && (
+          {!marketLoading && models.length > 0 && (
             <div style={{ borderTop: '1px solid var(--divider)' }}>
-              {(market?.models ?? []).map(renderSearchRow)}
+              {models.map(renderSearchRow)}
             </div>
           )}
-          {market && market.models.length === 0 && !market.message && !marketLoading && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
+          {market && models.length === 0 && !market.message && !marketLoading && (
+            // The pills filtered everything out of a NON-empty answer: the query
+            // matched, so pointing at the keyword would send the operator in
+            // circles. Only a genuinely empty answer blames the search term.
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+              {searchCat !== 'all' && results.length > 0
+                ? t('localModels.marketCatEmpty', { cat: t(`localModels.${CAT_KEY[searchCat]}`) })
+                : t('localModels.marketEmpty')}
+            </div>
           )}
         </div>
       </div>
     );
+  };
 
   const tabs: { id: TabId; label: string }[] = [
     { id: 'recommended', label: t('localModels.tabRecommended') },
     // The engine's own catalog, labelled with the engine's own name — the
     // console adds no product name of its own (ADR-0045 §5).
-    ...(catalogEngine ? [{ id: 'official' as const, label: t('localModels.tabOfficial', { engine: catalogEngine.name }) }] : []),
+    ...(catalogEngine ? [{ id: 'catalog' as const, label: t('localModels.tabOfficial', { engine: catalogEngine.name }) }] : []),
     { id: 'search', label: t('localModels.tabSearch') },
   ];
 
@@ -1514,26 +1863,34 @@ export const ModelMarketPage: React.FC = () => {
         {renderTransferStrip()}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 18, borderBottom: '1px solid var(--divider)' }}>
-          <div style={{ display: 'flex', gap: 18 }}>
+          {/* Same geometry as the plugin family strip (`PluginFamilyNav`): a tab
+              is a padded target, not a run of plain text with a 2px seam. The
+              2px horizontal padding made the label the target (a 4-char tab was
+              52px wide), which read as inline links beside the search box. */}
+          <div style={{ display: 'flex', gap: 2 }}>
             {tabs.map((item) => (
-              <button
+              <Link
                 key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
+                to={`/model-market/${TAB_SEGMENT[item.id]}`}
+                aria-current={tab === item.id ? 'page' : undefined}
                 style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
                   background: 'transparent',
                   border: 'none',
                   borderBottom: `2px solid ${tab === item.id ? 'var(--accent)' : 'transparent'}`,
-                  padding: '6px 2px',
+                  padding: '8px 12px',
                   marginBottom: -1,
                   fontSize: 'var(--text-sm)',
-                  fontWeight: tab === item.id ? 600 : 400,
+                  fontWeight: tab === item.id ? 'var(--font-semibold)' : 'var(--font-regular)',
                   color: tab === item.id ? 'var(--text-main)' : 'var(--text-dim)',
                   cursor: 'pointer',
+                  textDecoration: 'none',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {item.label}
-              </button>
+              </Link>
             ))}
           </div>
           {/* One control for all three tabs: its action is the ACTIVE tab's read
@@ -1553,7 +1910,7 @@ export const ModelMarketPage: React.FC = () => {
         </div>
 
         {tab === 'recommended' && renderRecommended()}
-        {tab === 'official' && renderOfficial()}
+        {tab === 'catalog' && renderCatalog()}
         {tab === 'search' && renderSearch()}
       </div>
     </div>

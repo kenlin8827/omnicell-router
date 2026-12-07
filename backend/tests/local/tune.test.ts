@@ -28,7 +28,7 @@ import {
   type EngineDef,
 } from '../../src/local/engines.js';
 import type { EngineProfileSpec } from '../../src/local/engine-runtime.js';
-import { launchDefaultsFor, modelsRoot, profileFor, readInstalledModels, setLaunchDefaults } from '../../src/local/model-store.js';
+import { benchmarkFor, launchDefaultsFor, modelsRoot, profileFor, readInstalledModels, setLaunchDefaults } from '../../src/local/model-store.js';
 import {
   activeRunFor,
   benchmarkLocalRun,
@@ -44,6 +44,12 @@ import { cancelTuneJob, getTuneJob, startTuneJob, setTuneDepsForTests, type Tune
 const KEEPER = 'stub-tune-keeper';
 /** An engine whose profile drops them (the llama.cpp shape: launch-form only). */
 const DROPPER = 'stub-tune-dropper';
+/** An engine that also declares the drafter axis, so `axes.drafting` applies. */
+const AXED = 'stub-tune-axed';
+/** Keeps the drafter choice, cannot keep ctx / mode. */
+const AXIS_ONLY = 'stub-tune-axis-only';
+/** Offers the drafter switch but its normalizer drops the choice. */
+const AXED_UNKEPT = 'stub-tune-axed-unkept';
 
 const alivePids = new Set<number>();
 /** Each spawn gets a FRESH pid, like the OS does: `stopLocalRun` kills the pid
@@ -57,7 +63,12 @@ function spawnTracked(): { pid: number; on(): void; stdout: { on(): void }; stde
   return { pid, on() {}, stdout: { on() {} }, stderr: { on() {} } };
 }
 
-function stubEngine(id: string, name: string, profile: EngineProfileSpec): EngineDef {
+function stubEngine(
+  id: string,
+  name: string,
+  profile: EngineProfileSpec,
+  onLegs?: (facts: { profile?: unknown }) => void,
+): EngineDef {
   return {
     id,
     name,
@@ -82,13 +93,16 @@ function stubEngine(id: string, name: string, profile: EngineProfileSpec): Engin
         const kept = (profile ?? {}) as { maxContext?: unknown };
         return typeof kept.maxContext === 'number' ? kept.maxContext : 4096;
       },
-      legs: async (facts) => [{
-        key: facts.runId,
-        cmd: facts.binary,
-        args: ['--listen', String(facts.port)],
-        cwd: path.dirname(facts.binary),
-        aux: false,
-      }],
+      legs: async (facts) => {
+        onLegs?.(facts);
+        return [{
+          key: facts.runId,
+          cmd: facts.binary,
+          args: ['--listen', String(facts.port)],
+          cwd: path.dirname(facts.binary),
+          aux: false,
+        }];
+      },
       profile,
     },
   };
@@ -108,6 +122,62 @@ const KEEPER_PROFILE: EngineProfileSpec = {
   describe: () => ({ argv: [], features: [] }),
 };
 
+/** Keeps everything a tune can save, including the drafter choice. */
+const AXED_PROFILE: EngineProfileSpec = {
+  intro: 'localModels.strataProfileIntro',
+  groups: [],
+  // The run form offers the drafter switch, so Tune can search it.
+  fieldsFor: () => [{
+    id: 'drafting',
+    label: 'localModels.runSpec',
+    fields: [{
+      key: 'drafting',
+      label: 'localModels.runSpec',
+      kind: 'select',
+      runPageOwned: true,
+      options: [
+        { value: 'mtp', label: 'MTP' },
+        { value: 'off', label: 'off' },
+      ],
+    }],
+  }],
+  normalize: (raw) => {
+    const src = (raw ?? {}) as Record<string, unknown>;
+    const profile: Record<string, unknown> = {};
+    if (typeof src.maxContext === 'number') profile.maxContext = src.maxContext;
+    if (src.resourceMode === 'work' || src.resourceMode === 'performance') profile.resourceMode = src.resourceMode;
+    if (src.drafting === 'mtp' || src.drafting === 'dflash2' || src.drafting === 'off') profile.drafting = src.drafting;
+    return { ok: true, profile };
+  },
+  paths: () => [],
+  describe: () => ({ argv: [], features: [] }),
+};
+
+/** Keeps the drafter choice but NOT ctx / mode (the llama.cpp shape, for an axis). */
+const AXIS_ONLY_PROFILE: EngineProfileSpec = {
+  intro: 'localModels.strataProfileIntro',
+  groups: [],
+  fieldsFor: AXED_PROFILE.fieldsFor,
+  normalize: (raw) => {
+    const src = (raw ?? {}) as Record<string, unknown>;
+    const profile: Record<string, unknown> = {};
+    if (src.drafting === 'mtp' || src.drafting === 'dflash2' || src.drafting === 'off') profile.drafting = src.drafting;
+    return { ok: true, profile };
+  },
+  paths: () => [],
+  describe: () => ({ argv: [], features: [] }),
+};
+
+/** Offers the drafter switch but its normalizer DROPS the choice (drift). */
+const AXED_UNKEPT_PROFILE: EngineProfileSpec = {
+  intro: 'localModels.strataProfileIntro',
+  groups: [],
+  fieldsFor: AXED_PROFILE.fieldsFor,
+  normalize: KEEPER_PROFILE.normalize,
+  paths: () => [],
+  describe: () => ({ argv: [], features: [] }),
+};
+
 const DROPPER_PROFILE: EngineProfileSpec = {
   intro: 'localModels.llamacppProfileIntro',
   groups: [],
@@ -123,6 +193,8 @@ const DROPPER_PROFILE: EngineProfileSpec = {
 
 let modelId = '';
 const realFetch = globalThis.fetch;
+/** Every profile the AXED engine was actually spawned with, in order. */
+const axedLaunchProfiles: Array<Record<string, unknown> | undefined> = [];
 
 beforeAll(() => {
   const dir = modelsRoot();
@@ -161,10 +233,22 @@ beforeAll(() => {
   writeInstalledEngines({
     [`${KEEPER}:cpu`]: record(KEEPER),
     [`${DROPPER}:cpu`]: record(DROPPER),
+    [`${AXED}:cpu`]: record(AXED),
+    [`${AXIS_ONLY}:cpu`]: record(AXIS_ONLY),
+    [`${AXED_UNKEPT}:cpu`]: record(AXED_UNKEPT),
   });
 
   registerEngine(stubEngine(KEEPER, 'Stub Keeper', KEEPER_PROFILE));
   registerEngine(stubEngine(DROPPER, 'Stub Dropper', DROPPER_PROFILE));
+  registerEngine(stubEngine(AXED, 'Stub Axed', AXED_PROFILE, (facts) => {
+    axedLaunchProfiles.push(facts.profile as Record<string, unknown> | undefined);
+  }));
+  registerEngine(stubEngine(AXIS_ONLY, 'Stub Axis Only', AXIS_ONLY_PROFILE, (facts) => {
+    axedLaunchProfiles.push(facts.profile as Record<string, unknown> | undefined);
+  }));
+  registerEngine(stubEngine(AXED_UNKEPT, 'Stub Axed Unkept', AXED_UNKEPT_PROFILE, (facts) => {
+    axedLaunchProfiles.push(facts.profile as Record<string, unknown> | undefined);
+  }));
 
   setLocalRunnerDepsForTests({
     spawnImpl: spawnTracked,
@@ -177,7 +261,13 @@ beforeAll(() => {
   setTuneDepsForTests({ waitPollMs: 5, stopPollMs: 5 });
 });
 
+/** When set, the launch whose profile has the drafter off measures 10x faster,
+ *  so the axis candidate wins deterministically. The "speed" is the fake
+ *  measurement's only control — no timing, no call order. */
+let fasterWhenDrafterOff = false;
+
 beforeEach(() => {
+  fasterWhenDrafterOff = false;
   // The engine's own OpenAI surface: /v1/models names the model, the chat call
   // reports the token count the tune divides by wall time.
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -185,8 +275,12 @@ beforeEach(() => {
     if (url.endsWith('/v1/models')) {
       return new Response(JSON.stringify({ data: [{ id: 'tune-weights' }] }), { status: 200 });
     }
+    // The stub engine's `legs` hook recorded the profile this launch was
+    // spawned with, so the fake can "measure" the configuration under test.
+    const running = axedLaunchProfiles.at(-1);
+    const tokens = fasterWhenDrafterOff && running?.drafting === 'off' ? 640 : 64;
     return new Response(
-      JSON.stringify({ id: 'x', choices: [{ message: { content: 'ok' } }], usage: { completion_tokens: 64 } }),
+      JSON.stringify({ id: 'x', choices: [{ message: { content: 'ok' } }], usage: { completion_tokens: tokens } }),
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
   }) as typeof fetch;
@@ -198,6 +292,9 @@ afterAll(() => {
   setTuneDepsForTests(null);
   unregisterEngine(KEEPER);
   unregisterEngine(DROPPER);
+  unregisterEngine(AXED);
+  unregisterEngine(AXIS_ONLY);
+  unregisterEngine(AXED_UNKEPT);
   globalThis.fetch = realFetch;
 });
 
@@ -280,6 +377,101 @@ describe('tune this model', () => {
     const live = activeRunFor(modelId);
     expect(live?.ctx).toBe(job.best!.ctx);
     stopLocalRun(live!.id);
+  });
+
+  test('the drafter axis adds one launch with the switch off, and the reading is remembered', async () => {
+    axedLaunchProfiles.length = 0;
+    const started = startTuneJob({ modelId, engine: AXED, headroom: true, axes: { drafting: true } });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    // The default grid (auto ctx in both resource modes) plus ONE drafter-off
+    // candidate at the baseline ctx — one variable against the baseline.
+    expect(job.total).toBe(3);
+    expect(job.axes).toEqual({ drafting: true });
+    const off = job.results.filter((result) => result.drafting === 'off');
+    expect(off).toHaveLength(1);
+    expect(off[0]!.ctx).toBe(job.results[0]!.ctx);
+    expect(off[0]!.headroom).toBe(job.results[0]!.headroom);
+    // The patch reached the LAUNCH (a transient override) rather than being
+    // written to the registry per candidate.
+    expect(axedLaunchProfiles.some((profile) => profile?.drafting === 'off')).toBe(true);
+
+    // The winning reading is remembered on the model row, so the plan card has a
+    // real number even after the run is gone (the `.strata` case: no header, no
+    // declared estimate).
+    const remembered = benchmarkFor(readInstalledModels()[modelId]!, AXED);
+    expect(remembered?.tokPerSec).toBe(job.best!.tokPerSec);
+    expect(remembered?.ctx).toBe(job.best!.ctx);
+    expect(remembered?.headroom).toBe(job.best!.headroom);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('a winning axis survives a profile that cannot keep ctx, and the landing launch IS the winner', async () => {
+    // Nothing storable carries the shape here (ctx / mode are dropped), so the
+    // save is skipped — yet the axis IS storable and the operator must get the
+    // configuration the tune just measured, not a fallback.
+    fasterWhenDrafterOff = true;
+    axedLaunchProfiles.length = 0;
+    const started = startTuneJob({ modelId, engine: AXIS_ONLY, headroom: true, axes: { drafting: true } });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.total).toBe(3);
+    expect(job.best?.drafting).toBe('off');
+    expect(job.persisted).toBe(false);
+    expect(profileFor(readInstalledModels()[modelId]!, AXIS_ONLY)).toBeUndefined();
+    const live = activeRunFor(modelId);
+    expect(live).not.toBeNull();
+    expect(live?.ctx).toBe(job.best!.ctx);
+    // The landing launch was spawned with the winner's drafter choice.
+    expect(axedLaunchProfiles.at(-1)?.drafting).toBe('off');
+    stopLocalRun(live!.id);
+  });
+
+  test('an engine that offers the drafter switch but cannot keep it does not get the axis', async () => {
+    // The candidate is only worth a full model load if `legs` will honour it,
+    // and `legs` reads the profile through this same normalizer. Offering it
+    // anyway would measure the SAME configuration twice and label the second
+    // one "drafting off" — a wrong answer the operator cannot see through.
+    axedLaunchProfiles.length = 0;
+    const started = startTuneJob({ modelId, engine: AXED_UNKEPT, headroom: true, axes: { drafting: true } });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.total).toBe(2);
+    expect(job.results.every((result) => result.drafting === undefined)).toBe(true);
+    expect(job.persisted).toBe(true);
+    // Reported, not silently skipped: the box did nothing and the transcript
+    // says why.
+    expect(job.lines.some((line) => line.text.includes('cannot keep it'))).toBe(true);
+    expect(axedLaunchProfiles.some((profile) => profile?.drafting === 'off')).toBe(false);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('the drafter axis adds nothing when the family offers no "off"', async () => {
+    const started = startTuneJob({ modelId, engine: KEEPER, headroom: true, axes: { drafting: true } });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    // KEEPER declares no run-form fields at all, so there is no switch to search.
+    expect(job.total).toBe(2);
+    expect(job.results.every((result) => result.drafting === undefined)).toBe(true);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
   });
 
   test('a cancelled tune stops its candidate and leaves no run serving', async () => {

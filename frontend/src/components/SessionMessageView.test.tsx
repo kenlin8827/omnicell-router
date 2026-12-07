@@ -164,10 +164,12 @@ describe('SessionMessageView render cost', () => {
 
     expect(counts.wrench).toBe(PAGE);
 
-    act(() => FakeIO.instances.at(-1)!.fire());
+    const lastIo = () => FakeIO.instances[FakeIO.instances.length - 1]!;
+
+    act(() => lastIo().fire());
     expect(counts.wrench).toBe(PAGE * 2);
 
-    act(() => FakeIO.instances.at(-1)!.fire());
+    act(() => lastIo().fire());
     expect(counts.wrench).toBe(n);
   });
 

@@ -3058,6 +3058,34 @@ async function readModelDownloadStream(
   return out;
 }
 
+/** Shared result-draining for the engine/asset install NDJSON streams. */
+async function readInstallStream(
+  res: Response,
+  onEvent?: (event: LocalInstallProgress) => void,
+): Promise<LocalInstallResult> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('ndjson')) {
+    const body = await res.json().catch(() => null);
+    return (body ?? { status: 'error', ok: false, error: `HTTP ${res.status}` }) as LocalInstallResult;
+  }
+  let out: LocalInstallResult | null = null;
+  await readNdjsonLines(res, (line) => {
+    let evt: Record<string, unknown>;
+    try {
+      evt = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (evt.type === 'result') {
+      out = evt as unknown as LocalInstallResult;
+    } else {
+      onEvent?.(evt as unknown as LocalInstallProgress);
+    }
+  });
+  if (!out) return { status: 'error', ok: false, error: `install stream ended without a result (HTTP ${res.status})` };
+  return out;
+}
+
 /** Mirrors backend `UpdateCheckSnapshot` (backend/src/update/check.ts) plus the
  *  route envelope. Display-only: `checking` means the gateway's background
  *  GitHub call is still in flight. */
@@ -3154,7 +3182,7 @@ export interface LocalEngineCatalogFile {
   role?: string;
 }
 
-/** One model an engine's own catalog offers (backend/src/local/strata-catalog.ts). */
+/** One model an engine's own catalog offers (backend/src/local/strata-index.ts). */
 export interface LocalEngineCatalogModel {
   id: string;
   about: string;
@@ -3168,24 +3196,26 @@ export interface LocalEngineCatalogModel {
   downloadBytes: number;
   /** System RAM the ENGINE plans for, GB. */
   ramGb?: number;
-  /** VRAM this size would occupy on the asking machine, GB (the engine's own
-   *  `gpu_fit` placement). Absent = the console sent no machine facts. */
-  vramGb?: number;
-  /** The engine's fit verdict for that machine. */
-  fit?: 'fits' | 'tight' | 'spills' | 'unknown';
   minEngine?: string;
   /** Machine capabilities this size needs (`nvidia`), declared by the engine's
    *  catalog and resolved by the gateway against this host. */
   requires?: string[];
 }
 
-/** Why one catalog entry cannot be installed on this machine. */
-export type LocalCatalogGate =
-  | { code: 'engine-too-old'; param?: string }
-  | { code: 'needs-nvidia'; param?: string }
-  | { code: 'unknown-requirement'; param?: string };
+/** Why one catalog entry cannot be installed on this machine. `code` is the
+ *  gateway's vocabulary (open: an engine may mint one), `param` answers the two
+ *  codes that name no installable part, and `part` names the one that does. */
+export type LocalCatalogGate = {
+  code: string;
+  param?: string;
+  /** The installation part the engines page lists — the console links to
+   *  `part.asset` for any code, known or not. */
+  part?: { asset: string; name: string };
+};
 
-/** `familyId → modelId → gate`; only the blocked entries appear. */
+/** `familyId → modelId → gate`; only entries with something to SAY appear — a
+ *  missing part, a stale engine, or a machine fact. Only the machine codes
+ *  refuse the download; the rest are notes beside an offered one. */
 export type LocalCatalogGates = Record<string, Record<string, LocalCatalogGate>>;
 
 /**
@@ -3199,7 +3229,15 @@ export type LocalCatalogGates = Record<string, Record<string, LocalCatalogGate>>
 export type LocalEngineCatalogLayout =
   | { kind: 'gguf-pack'; packArgs?: string[]; packProfile?: string }
   | { kind: 'gguf-inplace'; arch?: string; mtp?: number }
-  | { kind: 'ready-pack'; roles: string[] };
+  | { kind: 'ready-pack'; roles: string[] }
+  | { kind: 'shape-pack'; roles: string[]; component: string };
+
+/**
+ * What a catalog family is FOR, in the console's use-case vocabulary. `vision`
+ * is never declared here (backend `EngineCatalogTag`): it is derived from the
+ * family's artefacts, so a badge cannot outrun what the downloads carry.
+ */
+export type LocalEngineCatalogTag = 'chat' | 'code' | 'reasoning';
 
 /** One family of an engine catalog. */
 export interface LocalEngineCatalogFamily {
@@ -3208,6 +3246,8 @@ export interface LocalEngineCatalogFamily {
   by: string;
   about: string;
   license?: string;
+  /** Use-case tags the table declares for the whole family. */
+  tags?: LocalEngineCatalogTag[];
   /** Declared install + launch mechanism for this family. */
   layout: LocalEngineCatalogLayout;
   models: LocalEngineCatalogModel[];
@@ -3235,6 +3275,13 @@ export interface LocalEngineInstall {
   installDir: string;
   binaries: string[];
   installedAt: number;
+  /** Set on a row the engine declares itself (a Strata shape component such as
+   *  `strata-hy4`) rather than on an install of the engine. */
+  component?: string;
+  /** Declared companion files this build is missing (read-time stat on the
+   *  backend; absent = whole). A missing encoder costs a feature, never a
+   *  launch, so this row is the only place it shows. */
+  missing?: string[];
 }
 
 export interface LocalEngineCatalogRow {
@@ -3249,8 +3296,46 @@ export interface LocalEngineCatalogRow {
   /** Every build target installed for this engine (a CPU fallback beside the
    *  GPU build); the run console offers each as a launch choice. */
   installs: LocalEngineInstall[];
+  /** Launch rows the engine provides WITHOUT owning an install record (Strata's
+   *  per-geometry shape components, ADR-0045 §7); the run picker offers them
+   *  beside `installs`, the engine card's own state does not. */
+  launchTargets: LocalEngineInstall[];
+  /** Parts of the INSTALLATION the engine manages itself — a front-end runtime
+   *  every launch goes through, per-geometry shape engines. Rendered with their
+   *  own install/remove actions (ADR-0045 §7). */
+  assets: LocalEngineAsset[];
   /** How this engine is launched; null = install-only, never a run target. */
   runtime: LocalEngineRuntimeInfo | null;
+}
+
+/** One asset an engine keeps beside its installs (backend `EngineAsset`). */
+export interface LocalEngineAsset {
+  /** Opaque id echoed back on install/remove (`front-end`, `shape:strata-hy4`). */
+  id: string;
+  /** `front-end` = one runtime every launch goes through; `shape` = an engine
+   *  compiled for one model geometry, installed beside the general one. */
+  kind: 'front-end' | 'shape';
+  /** i18n key of the row's title. */
+  label: string;
+  /** Literal name (`serve/server.py`, `strata-hy4`) — never translated. */
+  name: string;
+  /** The catalog component whose gate this asset clears (shapes). */
+  component?: string;
+  /** Absent = not on disk. */
+  installed?: {
+    version?: string;
+    target?: string;
+    installDir: string;
+    installedAt?: number;
+    /** False = an operator-pinned tree; the gateway neither reinstalls nor
+     *  deletes it. */
+    managed: boolean;
+  };
+  /** The pinned archive this host can install; absent = nothing to offer. */
+  offered?: { version: string; target?: string; bytes?: number };
+  /** Declared companion files this installation is missing (backend read-time
+   *  stat; absent = whole). Shown beside the row, whose reinstall restores them. */
+  missing?: string[];
 }
 
 export interface LocalEnginesResponse {
@@ -3326,6 +3411,9 @@ export interface LocalInstallResult {
   ok: boolean;
   code?: string;
   error?: string;
+  /** A pre-stream refusal (409 asset-in-use, 404 unknown asset) carries this
+   *  instead of `error`; the console shows whichever arrived. */
+  message?: string;
   version?: string;
   target?: string;
   resumedFrom?: number;
@@ -3394,7 +3482,19 @@ export interface LocalEngineVerdict {
   /** The model already serves, but the engine can derive something that makes
    *  it better (Strata: the MTP draft layer, ~2× decode). Same build action. */
   preparable?: boolean;
-  /** Operator-facing refusal text. */
+  /** Capability tags the engine declares for THIS model (ADR-0045): `vision`
+   *  means a projector it can pair with these weights is part of the resolved
+   *  launch. Open vocabulary — the console renders a tag it has copy for and
+   *  skips the rest. */
+  capabilities?: string[];
+  /** A refusal an installation part clears. The console translates a code it
+   *  knows and renders the generic part sentence for one it does not, then links
+   *  to the part's row instead of showing `reason`'s English prose. */
+  code?: string;
+  /** The part that clears it — the asset id the engines page installs, and the
+   *  literal name to show when this build has no copy for the code. */
+  part?: { asset: string; name: string };
+  /** Operator-facing refusal text (English; the fallback for an unknown code). */
   reason?: string;
 }
 
@@ -3460,8 +3560,11 @@ export interface LocalStrataProfile {
 /** The persisted record for one downloaded model file. */
 export interface LocalInstalledModel {
   id: string;
-  /** Operator-chosen short name (ADR-0044 §7): the gateway id becomes
-   *  `local/<name>`, and the launched server answers as it. */
+  /** The model's name (ADR-0044 §7): the gateway id is `local/<name>`, the
+   *  console shows the same token as the row title, and the launched server
+   *  answers as it. Assigned automatically at install/import and backfilled at
+   *  boot, so a nameless value only survives in a record written before that
+   *  backfill ran. */
   name?: string;
   repo: string;
   filename: string;
@@ -3521,6 +3624,10 @@ export interface LocalModelDownloadResult {
    *  (`catalog-not-installable` names the gate that refused, e.g. engine
    *  version or missing NVIDIA). */
   message?: string;
+  /** The gate behind `catalog-not-installable`. Only a MACHINE fact refuses a
+   *  download (`needs-nvidia`, an unverifiable `requires` token); a missing
+   *  engine part is a note beside the row, never a refusal. */
+  gate?: LocalCatalogGate;
   installed?: LocalInstalledModel;
   resumedFrom?: number;
   /** The prepare step the gateway started on its own when the model's launch
@@ -3657,6 +3764,8 @@ export interface LocalTuneResult {
   tokPerSec: number;
   tokens: number;
   ms: number;
+  /** The drafter the candidate ran with, when the job searched that axis. */
+  drafting?: 'mtp' | 'dflash2' | 'off';
 }
 
 /** "Tune this model" job (backend: local/tune.ts `TuneJob`). */
@@ -3672,6 +3781,8 @@ export interface LocalTuneJob {
   /** Whether the winning numbers reached a profile a normal launch reads.
    *  `false` = measured only (a gateway-placement engine keeps no such profile). */
   persisted?: boolean;
+  /** The optional axes this job searched (backend: `TuneAxes`). */
+  axes?: { drafting?: boolean };
   lines: Array<{ at: number; text: string }>;
   startedAt: number;
   finishedAt?: number;
@@ -3746,9 +3857,11 @@ export interface LocalRunStats {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
-  /** Request start → first streamed delta; null until one leg reported it. */
+  /** Request start → first GENERATED delta of any kind (reasoning, refusal,
+   *  tool arguments or answer text); null until one leg reported it. */
   ttftMs: LocalRateSample | null;
-  /** Output tokens ÷ decode window; null until a streamed leg measured one. */
+  /** Output tokens ÷ decode window (first generated delta → stream end); null
+   *  until a streamed leg relayed enough deltas to bound a window. */
   decodeTps: LocalRateSample | null;
   /** True when every observation came from a buffered leg, so `ttftMs` means
    *  "the whole response", not a first-token wait. */
@@ -3758,10 +3871,15 @@ export interface LocalRunStats {
   since: number;
 }
 
-/** One monitor-board row: the run record plus its counters. */
+/** One monitor-board row: the run record plus its counters.
+ *
+ *  `stats` is `null` when THIS gateway process never observed the run — a
+ *  record from an earlier boot, or a run that has not served a request yet.
+ *  Null is not zero: rendering it as "0 requests" would state, about a record
+ *  that may have served plenty, exactly the opposite of the truth. */
 export interface LocalMonitorRow {
   run: LocalRun;
-  stats: LocalRunStats;
+  stats: LocalRunStats | null;
 }
 
 /** One GPU process's VRAM footprint, as the driver reported it. */
@@ -3813,6 +3931,9 @@ export interface LocalMonitorResponse {
     inFlight: number;
     /** The gateway's own listen port — where clients point. */
     gatewayPort: number;
+    /** Start of the counters window (this gateway process boot). A row whose
+     *  `stats` is null predates it. Absent on an older gateway. */
+    countersSince?: number;
     now: number;
   };
   /** Absent on a gateway that predates host sampling. */
@@ -3884,6 +4005,24 @@ export interface LocalPlanResponse {
     /** Bytes the engine maps eagerly at load; the console applies its own
      *  first-load rate to this fact. */
     firstLoadBytes?: number;
+  };
+  /** The shared run controls THIS model's launch honours — one engine may serve
+   *  several load mechanisms whose parameters differ (Strata: a shape family
+   *  takes no `--kv`, an own-path family has no drafter). Absent on an older
+   *  gateway; the page then falls back to the engine card's `accepts`. */
+  accepts?: LocalEngineRuntimeInfo['accepts'];
+  /** The profile override rows this model's launch reads. Absent = render the
+   *  engine card's static `profile.groups`, which is the same schema. */
+  fields?: LocalEngineProfileGroup[];
+  /** The last Speed / Tune reading taken on THIS host for this model+engine
+   *  (backend: `ModelBenchmark`). Display only; absent until one is measured. */
+  benchmark?: {
+    tokPerSec: number;
+    tokens: number;
+    ms: number;
+    ctx: number;
+    headroom: boolean;
+    at: number;
   };
 }
 
@@ -6748,27 +6887,36 @@ export const api = {
       body: JSON.stringify({ ...(opts.target ? { target: opts.target } : {}), ...(opts.version ? { version: opts.version } : {}) }),
       signal: opts.signal,
     });
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('ndjson')) {
-      const body = await res.json().catch(() => null);
-      return (body ?? { status: 'error', ok: false, error: `HTTP ${res.status}` }) as LocalInstallResult;
-    }
-    let out: LocalInstallResult | null = null;
-    await readNdjsonLines(res, (line) => {
-      let evt: Record<string, unknown>;
-      try {
-        evt = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      if (evt.type === 'result') {
-        out = evt as unknown as LocalInstallResult;
-      } else {
-        opts.onEvent?.(evt as unknown as LocalInstallProgress);
-      }
+    return readInstallStream(res, opts.onEvent);
+  },
+
+  /** Install (or repair) ONE installation asset — the engine's front-end
+   *  runtime or a shape engine. Same NDJSON protocol as the engine install, on
+   *  its own leg, so its bytes never mix with engine/model progress. */
+  async installLocalEngineAsset(
+    id: LocalEngineId,
+    asset: string,
+    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<LocalInstallResult> {
+    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(id)}/assets/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asset }),
+      signal: opts.signal,
     });
-    if (!out) return { status: 'error', ok: false, error: `install stream ended without a result (HTTP ${res.status})` };
-    return out;
+    return readInstallStream(res, opts.onEvent);
+  },
+
+  /** Delete one installation asset from disk. Refused (409/400) while a run of
+   *  the engine is live, or when the path is an operator-pinned workspace. */
+  async removeLocalEngineAsset(id: LocalEngineId, asset: string): Promise<LocalUninstallResponse> {
+    const res = await fetch(
+      `/api/admin/local-models/engines/${encodeURIComponent(id)}/assets/${encodeURIComponent(asset)}`,
+      { method: 'DELETE' },
+    );
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return { status: 'error', message: (body as { message?: string } | null)?.message || `HTTP ${res.status}` };
+    return body as LocalUninstallResponse;
   },
 
   async uninstallLocalEngine(id: LocalEngineId, target: string): Promise<LocalUninstallResponse> {
@@ -6967,17 +7115,11 @@ export const api = {
     return readModelDownloadStream(res, opts.onEvent);
   },
 
-  /** An engine's OWN model catalog (Strata: the control bundle's family table).
-   *  `catalog: null` = this engine ships none, or its bundle is not installed.
-   *  The machine facts follow the same rule as every other per-engine fact: the
-   *  ENGINE projects its own VRAM use and fit verdict from them. */
-  /** An engine's OWN model catalog (Strata: the control bundle's family table).
-   *  `catalog: null` = this engine ships none, or its bundle is not installed —
-   *  the latter arrives as `code: 'engine-not-installed'` so the console can
-   *  say it in the operator's language instead of relaying backend prose. */
+  /** An engine's OWN model catalog (Strata: the committed table in
+   *  `strata-index.ts`). `catalog: null` + `no-catalog` = this engine ships
+   *  none. */
   async getLocalEngineCatalog(
     id: LocalEngineId,
-    machine: { ramGb?: number; vramGb?: number } = {},
   ): Promise<{
     status: string;
     catalog: LocalEngineCatalog | null;
@@ -6985,26 +7127,18 @@ export const api = {
      *  cannot run (the gateway resolved the catalog's own `minEngine` /
      *  `requires` declarations). */
     gates?: LocalCatalogGates;
-    /** `engine-not-installed` = the bundle the catalog is read from is absent. */
-    code?: 'engine-not-installed';
+    code?: 'no-catalog';
     /** Diagnostic text for a genuinely unexpected failure (a thrown read). */
     message?: string;
   }> {
-    const q = new URLSearchParams();
-    if (machine.ramGb != null) q.set('ramGb', machine.ramGb.toFixed(1));
-    if (machine.vramGb != null) q.set('vramGb', machine.vramGb.toFixed(1));
-    const suffix = q.toString() ? `?${q.toString()}` : '';
-    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog${suffix}`);
+    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog`);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as {
       status: string;
       catalog: LocalEngineCatalog | null;
-      /** Per-entry installability on THIS machine, only for the entries that
-       *  cannot run (the gateway resolved the catalog's own `minEngine` /
-       *  `requires` declarations). */
       gates?: LocalCatalogGates;
-      code?: 'engine-not-installed';
+      code?: 'no-catalog';
       message?: string;
     };
   },
@@ -7074,9 +7208,10 @@ export const api = {
     };
   },
 
-  /** Set (or clear, with '') the operator name of one model (ADR-0044 §7).
-   *  The answer carries the new gateway id plus every config spot still
-   *  referencing the retired one (`references`). */
+  /** Set (or reset, with '') the name of one model (ADR-0044 §7). An empty
+   *  value re-derives the automatic name — a record is never nameless. The
+   *  answer carries the new gateway id plus every config spot still referencing
+   *  the retired one (`references`). */
   async setLocalModelName(
     id: string,
     name: string
@@ -7199,7 +7334,13 @@ export const api = {
 
   /** Start "tune this model": a few measured candidate launches, the fastest
    *  kept and saved. Poll `getLocalTune` until `state` leaves `running`. */
-  async startLocalTune(opts: { modelId: string; engine: string; headroom?: boolean }): Promise<{ status: string; job?: LocalTuneJob; code?: string; message?: string }> {
+  async startLocalTune(opts: {
+    modelId: string;
+    engine: string;
+    headroom?: boolean;
+    /** Opt into the extra single-variable searches (currently the drafter). */
+    axes?: { drafting?: boolean };
+  }): Promise<{ status: string; job?: LocalTuneJob; code?: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/tunes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

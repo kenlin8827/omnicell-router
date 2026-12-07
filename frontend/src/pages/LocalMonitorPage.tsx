@@ -14,7 +14,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, AlertTriangle, ChevronDown, ChevronRight, ChevronUp, Cpu, Gauge, Loader2, Play, ScrollText, Server, Trash2 } from 'lucide-react';
+import { Activity, AlertTriangle, ChevronDown, ChevronRight, ChevronUp, Cpu, Gauge, History, Loader2, Play, ScrollText, Server, Trash2 } from 'lucide-react';
 import {
   api,
   type LocalEngineCatalogRow,
@@ -25,6 +25,7 @@ import {
   type LocalRateSample,
   type LocalRun,
   type LocalRunLogLine,
+  type LocalRunStats,
 } from '../lib/api';
 import { localModelDisplayName } from '../lib/local-model';
 import { localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-error';
@@ -32,7 +33,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { LocalRunLogPane } from '../components/LocalRunLogPane';
-import { fmtDur, fmtGiB, fmtLatency, formatSpeed } from '../lib/format';
+import { fmtDur, fmtGiB, fmtLatency, formatSpeed, lastActiveParts } from '../lib/format';
 import { LOCAL_MONITOR_POLL_MS } from '../lib/defaults';
 
 /** Spinner keyframes (the launcher's own constant; a delete in flight uses it). */
@@ -108,48 +109,33 @@ const CJK = /[\u3000-\u9fff\uff00-\uffef]/;
 const figureLabel = (text: string): React.CSSProperties =>
   CJK.test(text) ? { ...FIGURE_LABEL, textTransform: 'none' } : FIGURE_LABEL;
 
-/** A summary-strip figure (the header row only). Centred, because the five
- *  labels have different intrinsic widths (2-char vs 4-char CJK) and
- *  left-aligned pairs leave a ragged hole beside short values like "—". */
-const Figure: React.FC<{ label: string; value: string; hint?: string; accent?: boolean }> = ({ label, value, hint, accent }) => (
-  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 0 }}>
-    <span style={figureLabel(label)}>{label}</span>
-    <span
-      style={{
-        fontVariantNumeric: 'tabular-nums',
-        fontSize: 'var(--text-xl)',
-        lineHeight: 'var(--leading-tight)',
-        fontWeight: 'var(--font-semibold)',
-        color: accent ? 'var(--accent-teal, var(--accent))' : 'var(--text)',
-        whiteSpace: 'nowrap',
-      }}
-      title={hint}
-    >
-      {value}
-    </span>
-  </div>
-);
-
-/** The headline number of a run: big value + inline unit, so "38.4" never has
- *  to be decoded from a label alone. */
-const Hero: React.FC<{
+/**
+ * One metric in a strip: label above, value below, both on the cell's LEFT
+ * edge. The page has three scales (the board summary, a run's hero figures,
+ * its accounting row) but only one alignment rule — centring each pair inside
+ * its own intrinsic width left every number with a different centre, so a row
+ * of figures lined up with nothing.
+ */
+const Stat: React.FC<{
   label: string;
   value: string;
   unit?: string;
-  tone?: 'accent' | 'danger' | 'quiet' | 'plain';
   hint?: string;
-}> = ({ label, value, unit, tone, hint }) => {
+  tone?: 'accent' | 'danger' | 'quiet';
+  size?: 'hero' | 'figure' | 'mini';
+}> = ({ label, value, unit, hint, tone, size = 'figure' }) => {
   const color =
-    tone === 'accent' ? 'var(--accent-teal, var(--accent))' : tone === 'danger' ? 'var(--accent-rose, var(--danger))' : tone === 'quiet' ? 'var(--text-dim)' : 'var(--text)';
+    tone === 'accent' ? 'var(--accent-teal, var(--accent))' : tone === 'danger' ? 'var(--accent-rose, var(--danger))' : tone === 'quiet' ? 'var(--text-dim)' : size === 'mini' ? 'var(--text-muted)' : 'var(--text)';
+  const fontSize = size === 'hero' ? 'var(--text-3xl)' : size === 'figure' ? 'var(--text-xl)' : 'var(--text-md)';
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 9, minWidth: 0 }} title={hint}>
-      <span style={figureLabel(label)}>{label}</span>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: size === 'hero' ? 9 : 6, minWidth: 0 }} title={hint}>
+      <span style={{ ...figureLabel(label), maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
       <span style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
         <span
           style={{
-            fontSize: 'var(--text-3xl)',
-            lineHeight: 'var(--leading-metric)',
-            fontWeight: 'var(--font-semibold)',
+            fontSize,
+            lineHeight: size === 'hero' ? 'var(--leading-metric)' : 'var(--leading-tight)',
+            fontWeight: size === 'mini' ? 'var(--font-medium)' : 'var(--font-semibold)',
             fontVariantNumeric: 'tabular-nums',
             color,
             whiteSpace: 'nowrap',
@@ -163,25 +149,6 @@ const Hero: React.FC<{
   );
 };
 
-/** A subordinate accounting figure (requests, tokens, errors). */
-const Mini: React.FC<{ label: string; value: string; tone?: 'danger'; hint?: string }> = ({ label, value, tone, hint }) => (
-  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }} title={hint}>
-    <span style={figureLabel(label)}>{label}</span>
-    <span
-      style={{
-        fontSize: 'var(--text-md)',
-        lineHeight: 'var(--leading-tight)',
-        fontWeight: 'var(--font-medium)',
-        fontVariantNumeric: 'tabular-nums',
-        color: tone === 'danger' ? 'var(--accent-rose, var(--danger))' : 'var(--text-muted)',
-        whiteSpace: 'nowrap',
-      }}
-    >
-      {value}
-    </span>
-  </div>
-);
-
 interface BarSegment {
   /** Stable identity (run id). Labels are display text and can repeat (two
    *  runs of the same model), so they are not React keys. */
@@ -191,32 +158,62 @@ interface BarSegment {
   color: string;
 }
 
-/** One host gauge: label + value on top, a bar underneath. The bar is the
- *  point — a length reads faster than a pair of numbers, and three aligned
- *  lengths compare where three dial angles cannot. The track stays unmarked:
- *  the fill's colour already states the 80% / 92% boundaries, and tick lines
- *  on a ~210px track read as a grid rather than a scale. Extra weight (10px)
- *  is what gives it presence; marks were tried and only added noise. */
+/** One host gauge: a label with its utilisation on one line, the absolute
+ *  reading beneath it, then the bar. Three gauges share that shape, so the
+ *  labels, the percentages and the bars each line up in a row — the bar is the
+ *  point (a length reads faster than a pair of numbers, and three aligned
+ *  lengths compare where three dial angles cannot), but the numbers above it
+ *  still have to read as one block. The track stays unmarked: the fill's colour
+ *  already states the 80% / 92% boundaries, and tick lines on a track this
+ *  short read as a grid rather than a scale. Extra weight (10px) is what gives
+ *  it presence; marks were tried and only added noise. */
 const HostBar: React.FC<{
   label: string;
   value: string;
-  pct: number;
-  sub?: string;
+  pct?: number;
   hint?: string;
   segments?: BarSegment[];
-}> = ({ label, value, pct, sub, hint, segments }) => {
-  const clamped = Math.max(0, Math.min(100, pct));
-  const tone = clamped >= 92 ? 'var(--accent-rose, var(--danger))' : clamped >= 80 ? 'var(--accent-amber, var(--accent))' : 'var(--accent)';
+}> = ({ label, value, pct, hint, segments }) => {
+  const clamped = Math.max(0, Math.min(100, pct ?? 0));
+  const fillTone = clamped >= 92 ? 'var(--accent-rose, var(--danger))' : clamped >= 80 ? 'var(--accent-amber, var(--accent))' : 'var(--accent)';
+  // The percentage is READ, the bar is SEEN: at normal load the reading stays
+  // in the body colour while the bar keeps the accent, so three bars compare as
+  // lengths instead of three coloured blocks shouting for attention.
+  const readTone = clamped >= 92 ? 'var(--accent-rose, var(--danger))' : clamped >= 80 ? 'var(--accent-amber, var(--accent))' : 'var(--text)';
   const total = segments?.reduce((sum, seg) => sum + seg.bytes, 0) ?? 0;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 9, minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, minWidth: 0 }}>
-        <span style={figureLabel(label)}>{label}</span>
-        <span style={{ marginLeft: 'auto', fontSize: 'var(--text-sm)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }} title={hint}>
-          {value}
-        </span>
-        {sub && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{sub}</span>}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+        <span style={{ ...figureLabel(label), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+        {pct != null && (
+          <span
+            style={{
+              marginLeft: 'auto',
+              fontSize: 'var(--text-sm)',
+              fontWeight: clamped >= 80 ? 'var(--font-semibold)' : 'var(--font-medium)',
+              fontVariantNumeric: 'tabular-nums',
+              color: readTone,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {Math.round(clamped)}%
+          </span>
+        )}
       </div>
+      <span
+        style={{
+          fontSize: 'var(--text-md)',
+          fontWeight: 'var(--font-semibold)',
+          lineHeight: 'var(--leading-tight)',
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        }}
+        title={hint ?? value}
+      >
+        {value}
+      </span>
       <div
         role="progressbar"
         aria-label={label}
@@ -230,7 +227,7 @@ const HostBar: React.FC<{
             <div key={seg.key} title={`${seg.label} · ${fmtGiB(seg.bytes)}`} style={{ width: `${(seg.bytes / total) * 100}%`, background: seg.color }} />
           ))
         ) : (
-          <div style={{ width: `${clamped}%`, background: tone }} />
+          <div style={{ width: `${clamped}%`, background: fillTone }} />
         )}
       </div>
     </div>
@@ -303,7 +300,10 @@ const MachineCard: React.FC<{
     <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
         <Cpu size={13} style={{ color: 'var(--text-dim)' }} />
-        <span style={figureLabel(t('localMonitor.hostTitle'))}>{t('localMonitor.hostTitle')}</span>
+        {/* A SECTION title, not a figure caption: the three gauges below are the
+            card's figures, and styling this label like them made the title read
+            as a fourth measurement. */}
+        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>{t('localMonitor.hostTitle')}</span>
         {/* Identity, not a detail: the platform and CPU are what the gauges
             below are readings OF, so they sit beside the title instead of
             behind the Details toggle. A driver-reported CPU name keeps its
@@ -357,17 +357,19 @@ const MachineCard: React.FC<{
         </span>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 24, rowGap: 18 }}>
+      {/* Three equal gauges, never a 2+1 grid: `minmax(210px, 1fr)` gave two
+          columns plus an orphan at this pane's width, which read as a layout
+          bug. `min(100%, 132px)` keeps three abreast down to ~450px and falls
+          to a single column on a phone, where a lone third row is expected. */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))', gap: '22px 24px' }}>
         <HostBar
           label={t('localMonitor.hostRam')}
           value={`${fmtGiB(machine.ramUsedBytes)} / ${fmtGiB(machine.ramTotalBytes)}`}
-          sub={`${Math.round(ramPct)}%`}
           pct={ramPct}
         />
         <HostBar
           label={t('localMonitor.hostCpu')}
           value={cpuValue}
-          sub={`${Math.round(machine.cpuPct)}%`}
           pct={machine.cpuPct}
           hint={machine.cpuModel || undefined}
         />
@@ -375,7 +377,6 @@ const MachineCard: React.FC<{
           <HostBar
             label={t('localMonitor.hostVram')}
             value={`${fmtGiB(vram.usedBytes)} / ${fmtGiB(vram.totalBytes)}`}
-            sub={`${Math.round(vramPct)}%`}
             pct={vramPct}
             hint={vramReadout || gpuName || undefined}
             segments={segments.length > 0 ? segments : undefined}
@@ -384,7 +385,6 @@ const MachineCard: React.FC<{
           <HostBar
             label={t('localMonitor.hostVram')}
             value={machine.vramProbed ? t('localMonitor.hostNoGpu') : t('localMonitor.hostSampling')}
-            pct={0}
           />
         )}
       </div>
@@ -431,15 +431,39 @@ const MachineCard: React.FC<{
   );
 };
 
-/** A rolling rate: the latest sample is the headline, the average rides the
- *  tooltip with its sample count (ADR-0046 §3 — one number cannot answer both
- *  "right now" and "in general"). */
+/** A rolling rate: the latest sample is the headline, its confidence rides the
+ *  tooltip (ADR-0046 §3 — one number cannot answer both "right now" and "in
+ *  general"). A single sample still gets a hint: presenting one request's rate
+ *  as if it were a trend is how an outlier reads as the model's speed. */
 function rateHint(t: (k: string, vars?: Record<string, string | number>) => string, sample: LocalRateSample | null, unit: 'rate' | 'latency'): string | undefined {
-  if (!sample || sample.samples < 2) return undefined;
+  if (!sample || sample.samples < 1) return undefined;
+  if (sample.samples === 1) return t('localMonitor.rateOneSample');
   const avg = unit === 'rate' ? `${formatSpeed(sample.avg)} tok/s` : fmtLatency(sample.avg);
   return t('localMonitor.rateHint', { avg, n: sample.samples });
 }
 
+/** Counters for a LIVE row that has not served its first request yet. The
+ *  process IS counting it and it has served nothing, so zeros are the truth
+ *  here. A history row never falls back to this: its counters are either real
+ *  or unknown (`null`), and printing 0 for unknown is a lie. */
+const ZERO_STATS: LocalRunStats = {
+  runId: '',
+  inFlight: 0,
+  requests: 0,
+  errors: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cachedInputTokens: 0,
+  ttftMs: null,
+  decodeTps: null,
+  bufferedOnly: false,
+  lastRequestAt: 0,
+  since: 0,
+};
+
+/** A run that can still answer: what it is serving right now and how fast.
+ *  Ended records live in `HistoryRow` — they answer a different question, and
+ *  making one component be both is what stacked full cards inside a card. */
 const RunCard: React.FC<{
   row: LocalMonitorRow;
   modelName: string | null;
@@ -449,19 +473,11 @@ const RunCard: React.FC<{
   vramBytes?: number;
   onStop: (run: LocalRun) => void;
   stopping: boolean;
-  /** Only history rows offer it: a live run's record owns its process, so the
-   *  backend refuses the delete (409 `run-live`) until it is stopped. */
-  onDelete?: (run: LocalRun) => void;
-  deleting?: boolean;
-}> = ({ row, modelName, engineName, vramBytes, onStop, stopping, onDelete, deleting }) => {
+}> = ({ row, modelName, engineName, vramBytes, onStop, stopping }) => {
   const { t } = useI18n();
-  const { run, stats } = row;
+  const { run } = row;
+  const stats = row.stats ?? ZERO_STATS;
   const live = run.status === 'ready' || run.status === 'starting';
-  // An ended run keeps its in-memory log ring until a prune, so the board can
-  // still show WHY it ended. Fetched on expand, never polled — the ring of an
-  // ended run is final.
-  const [showLogs, setShowLogs] = useState(false);
-  const [logLines, setLogLines] = useState<LocalRunLogLine[]>([]);
   // uptime is a LIVE figure: a stopped/failed run reports the span it actually
   // ran (`stoppedAt`), never `now - startedAt` — the latter kept ticking on the
   // board for a run that had been down for hours (ADR-0046: an observation must
@@ -516,45 +532,30 @@ const RunCard: React.FC<{
         <span className={statusClass(run.status)} style={{ fontSize: 'var(--text-2xs)' }} title={run.status}>
           {localRunStatusLabel(run.status, t)}
         </span>
-        {enginePage ? (
-          <a
-            href={enginePage}
-            target="_blank"
-            rel="noreferrer"
-            title={t('localMonitor.openEngine')}
-            style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', color: 'var(--accent)', fontVariantNumeric: 'tabular-nums', textDecoration: 'none' }}
-          >
-            :{run.port}
-          </a>
-        ) : (
-          <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-            :{run.port}
-          </span>
-        )}
-        {(run.status === 'ready' || run.status === 'starting') && (
-          <button className="btn btn-sm" onClick={() => onStop(run)} disabled={stopping}>
-            {stopping ? t('localMonitor.stopping') : t('localModels.runStop')}
-          </button>
-        )}
-        {onDelete && !live && (
-          <button
-            className="btn btn-sm"
-            style={{
-              color: 'var(--accent-rose, var(--danger))',
-              // Icon and label are centred as one unit inside a fixed-height
-              // row: the button's own box is stretched by the tabular-nums
-              // `:{port}` sibling, so centring must happen HERE, not on the
-              // button's line box (which is where the glyph was riding high).
-              display: 'inline-flex', alignItems: 'center', gap: 5, lineHeight: 'var(--leading-none)',
-            }}
-            onClick={() => onDelete(run)}
-            disabled={deleting}
-            title={t('localMonitor.deleteHint')}
-          >
-            {deleting ? <Loader2 size={12} style={SPIN} /> : <Trash2 size={12} />}
-            <span>{t('localMonitor.delete')}</span>
-          </button>
-        )}
+        {/* Endpoint and actions travel as ONE right-hand cluster: when the row
+            wraps, the port must not end up on the line above its own buttons. */}
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          {enginePage ? (
+            <a
+              href={enginePage}
+              target="_blank"
+              rel="noreferrer"
+              title={t('localMonitor.openEngine')}
+              style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)', fontVariantNumeric: 'tabular-nums', textDecoration: 'none' }}
+            >
+              :{run.port}
+            </a>
+          ) : (
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
+              :{run.port}
+            </span>
+          )}
+          {(run.status === 'ready' || run.status === 'starting') && (
+            <button className="btn btn-sm" onClick={() => onStop(run)} disabled={stopping}>
+              {stopping ? t('localMonitor.stopping') : t('localModels.runStop')}
+            </button>
+          )}
+        </span>
       </div>
 
       {/* Lifecycle line: uptime, restarts, aux legs, VRAM share. */}
@@ -602,59 +603,139 @@ const RunCard: React.FC<{
       )}
 
       {/* The three numbers that answer "is it serving, and how fast" — the
-          reason anyone opens this page. Generous gaps here on purpose: these
-          are the figures the eye should land on first, so they must not read as
-          one continuous strip. */}
+          reason anyone opens this page. One grid with equal cells: the labels
+          share a top edge, the values share a baseline, and the gaps are wide
+          enough that the three do not read as one continuous strip. */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(124px, 1fr))',
-          gap: 28,
-          rowGap: 20,
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 108px), 1fr))',
+          gap: '20px 24px',
           paddingTop: 14,
           borderTop: '1px solid var(--divider)',
         }}
       >
-        <Hero
+        <Stat
+          size="hero"
           label={t('localMonitor.inFlight')}
           value={String(stats.inFlight)}
           tone={stats.inFlight > 0 ? 'accent' : 'quiet'}
           hint={t('localMonitor.inFlightHint')}
         />
-        <Hero
+        <Stat
+          size="hero"
           label={t('localMonitor.decode')}
           value={decodeValue}
           unit="tok/s"
-          tone={stats.decodeTps ? 'plain' : 'quiet'}
+          tone={stats.decodeTps ? undefined : 'quiet'}
           hint={rateHint(t, stats.decodeTps, 'rate')}
         />
-        <Hero
+        <Stat
+          size="hero"
           label={t('localMonitor.ttft')}
           value={ttftValue}
-          tone={stats.ttftMs ? 'plain' : 'quiet'}
+          tone={stats.ttftMs ? undefined : 'quiet'}
           hint={stats.ttftMs ? (stats.bufferedOnly ? t('localMonitor.ttftBuffered') : rateHint(t, stats.ttftMs, 'latency')) : undefined}
         />
       </div>
 
       {/* Accounting: cumulative since this gateway process started counting.
-          Separated from the three hero figures by its own hairline — the two
-          blocks answer different questions and must not blur into one row. The
-          window caveat is stated ONCE at the page foot, not per card. */}
-      <div style={{ display: 'flex', gap: 34, rowGap: 14, flexWrap: 'wrap', alignItems: 'flex-start', paddingTop: 12, borderTop: '1px solid var(--divider)' }}>
-        <Mini label={t('localMonitor.requests')} value={compactCount(stats.requests)} />
-        <Mini label={t('localMonitor.errors')} value={compactCount(errorCount)} tone={errorCount > 0 ? 'danger' : undefined} />
-        <Mini label={t('localMonitor.outputTokens')} value={compactCount(stats.outputTokens)} />
-        <Mini label={t('localMonitor.inputTokens')} value={compactCount(stats.inputTokens)} />
+          Its own grid — four even columns beat a wrapped flex row whose gaps
+          depended on how long each label happened to be. The hairline keeps the
+          two blocks apart: they answer different questions. The window caveat is
+          stated ONCE at the page foot, not per card. */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))',
+          gap: '14px 20px',
+          paddingTop: 12,
+          borderTop: '1px solid var(--divider)',
+        }}
+      >
+        <Stat size="mini" label={t('localMonitor.requests')} value={compactCount(stats.requests)} />
+        <Stat size="mini" label={t('localMonitor.errors')} value={compactCount(errorCount)} tone={errorCount > 0 ? 'danger' : undefined} />
+        <Stat size="mini" label={t('localMonitor.outputTokens')} value={compactCount(stats.outputTokens)} />
+        <Stat size="mini" label={t('localMonitor.inputTokens')} value={compactCount(stats.inputTokens)} />
       </div>
 
       {stats.requests === 0 && run.status === 'ready' && (
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localMonitor.noTraffic')}</div>
       )}
+    </div>
+  );
+};
 
-      {/* Ended-run log drawer: the engine's own words survive the failure in
-          memory, so a failed launch is debuggable from the history card too. */}
-      {!live && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+/** One inline label/value pair on a history row, where volume matters more than
+ *  a grid: the label leads, the figure follows on the same baseline. */
+const Counter: React.FC<{ label: string; value: string; danger?: boolean }> = ({ label, value, danger }) => (
+  <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 5 }}>
+    <span style={figureLabel(label)}>{label}</span>
+    <strong
+      style={{
+        fontWeight: 'var(--font-semibold)',
+        color: danger ? 'var(--accent-rose, var(--danger))' : 'var(--text)',
+        fontVariantNumeric: 'tabular-nums',
+      }}
+    >
+      {value}
+    </strong>
+  </span>
+);
+
+/** A date/time pair from `lastActiveParts` as one stamp ("08-12 14:03",
+ *  "14:03" today). */
+const stamp = (parts: { date: string | null; time: string } | null): string | null =>
+  parts ? (parts.date ? `${parts.date} ${parts.time}` : parts.time) : null;
+
+/**
+ * One ENDED run, as a compact row inside the history card.
+ *
+ * History asks a different question than the live board — "what just ended, and
+ * did it fail" — so it does not repeat the live card's hero figures and grid.
+ * Three lines: identity, the span it ran, and what it served. Counters that this
+ * process never saw are stated as unknown (with the window they would have been
+ * counted in), never printed as zeros.
+ */
+const HistoryRow: React.FC<{
+  row: LocalMonitorRow;
+  modelName: string | null;
+  engineName: string;
+  /** Epoch ms the current gateway process began counting — the window a missing
+   *  counter row has to be dated against. */
+  countersSince?: number;
+  onDelete: (run: LocalRun) => void;
+  deleting: boolean;
+}> = ({ row, modelName, engineName, countersSince, onDelete, deleting }) => {
+  const { t } = useI18n();
+  const { run, stats } = row;
+  // An ended run keeps its in-memory log ring until a prune, so history can
+  // still show WHY it ended. Fetched on expand, never polled — the ring of an
+  // ended run is final.
+  const [showLogs, setShowLogs] = useState(false);
+  const [logLines, setLogLines] = useState<LocalRunLogLine[]>([]);
+  const ranFor = Math.max(0, (run.stoppedAt ?? run.startedAt) - (run.readyAt ?? run.startedAt));
+  const ended = stamp(lastActiveParts(run.stoppedAt ?? 0));
+  const windowStart = stamp(countersSince != null ? lastActiveParts(countersSince) : null);
+  const reason = localRunErrorMessage(run, t);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '12px 0', borderTop: '1px solid var(--divider)', minWidth: 0 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+        <span aria-hidden style={{ width: 7, height: 7, borderRadius: '50%', background: statusDot(run.status), flexShrink: 0 }} />
+        <span
+          style={{ fontWeight: 'var(--font-semibold)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          title={modelName ?? run.modelId}
+        >
+          {modelName ?? run.modelId}
+        </span>
+        <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>
+          {engineName} · {run.target}
+        </span>
+        <span className={statusClass(run.status)} style={{ fontSize: 'var(--text-2xs)' }} title={run.status}>
+          {localRunStatusLabel(run.status, t)}
+        </span>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
             onClick={() => {
@@ -663,17 +744,70 @@ const RunCard: React.FC<{
                 void api.getLocalRunLogs(run.id).then((res) => setLogLines(res.lines)).catch(() => undefined);
               }
             }}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
+            title={t('localModels.runLogs')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
           >
             {showLogs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <ScrollText size={13} />
+            <ScrollText size={12} />
             <span>{t('localModels.runLogs')}</span>
           </button>
-          {showLogs && (
-            <LocalRunLogPane lines={logLines} title={t('localModels.runLogs')} />
-          )}
+          <button
+            className="btn btn-sm"
+            style={{ color: 'var(--accent-rose, var(--danger))' }}
+            onClick={() => onDelete(run)}
+            disabled={deleting}
+            title={t('localMonitor.deleteHint')}
+          >
+            {deleting ? <Loader2 size={12} style={SPIN} /> : <Trash2 size={12} />}
+            <span>{t('localMonitor.delete')}</span>
+          </button>
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+        {ended && (
+          <>
+            <span>{t('localMonitor.endedAt')} {ended}</span>
+            <span aria-hidden>·</span>
+          </>
+        )}
+        <span>{t('localMonitor.ranFor')} {fmtDur(ranFor)}</span>
+        <span aria-hidden>·</span>
+        <span>{t('localMonitor.restarts')} {run.restarts}</span>
+        <span aria-hidden>·</span>
+        <span style={{ fontVariantNumeric: 'tabular-nums' }}>:{run.port}</span>
+        {run.ctx > 0 && (
+          <>
+            <span aria-hidden>·</span>
+            <span>ctx {run.ctx >= 1024 ? `${Math.round(run.ctx / 1024)}K` : run.ctx}</span>
+          </>
+        )}
+      </div>
+
+      {reason && (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 'var(--text-xs)', color: 'var(--accent-rose, var(--danger))' }}>
+          <AlertTriangle size={13} style={{ marginTop: 2, flexShrink: 0 }} />
+          <span style={{ wordBreak: 'break-word' }}>{reason}</span>
         </div>
       )}
+
+      {stats === null ? (
+        // Null is NOT zero (ADR-0046 §4): this record may have served plenty
+        // under a previous process, and the counters are process-local.
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+          {windowStart ? t('localMonitor.uncounted', { since: windowStart }) : t('localMonitor.windowHint')}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: '6px 18px', flexWrap: 'wrap', alignItems: 'baseline', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+          <Counter label={t('localMonitor.requests')} value={compactCount(stats.requests)} />
+          <Counter label={t('localMonitor.errors')} value={compactCount(stats.errors)} danger={stats.errors > 0} />
+          <Counter label={t('localMonitor.inputTokens')} value={compactCount(stats.inputTokens)} />
+          <Counter label={t('localMonitor.outputTokens')} value={compactCount(stats.outputTokens)} />
+          {stats.decodeTps && <Counter label={t('localMonitor.decode')} value={`${formatSpeed(stats.decodeTps.last)} tok/s`} />}
+        </div>
+      )}
+
+      {showLogs && <LocalRunLogPane lines={logLines} title={t('localModels.runLogs')} />}
     </div>
   );
 };
@@ -893,8 +1027,8 @@ export const LocalMonitorPage: React.FC = () => {
     // falls to the faster decoder, then to the newer launch.
     .sort(
       (a, b) =>
-        b.stats.inFlight - a.stats.inFlight ||
-        (b.stats.decodeTps?.last ?? 0) - (a.stats.decodeTps?.last ?? 0) ||
+        (b.stats?.inFlight ?? 0) - (a.stats?.inFlight ?? 0) ||
+        (b.stats?.decodeTps?.last ?? 0) - (a.stats?.decodeTps?.last ?? 0) ||
         a.run.startedAt - b.run.startedAt
     );
   const historyRows = rows
@@ -921,43 +1055,55 @@ export const LocalMonitorPage: React.FC = () => {
 
   /** Aggregate decode speed: the single "how fast is this machine serving"
    *  figure, summed from each live run's most recent sample. */
-  const decodeTotal = activeRows.reduce((sum, row) => sum + (row.stats.decodeTps?.last ?? 0), 0);
+  const decodeTotal = activeRows.reduce((sum, row) => sum + (row.stats?.decodeTps?.last ?? 0), 0);
 
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
-        {/* Summary strip: the whole-board answer at a glance. Two zones — the
-            page's own title, then the figures — well apart, so the title never
-            reads as another metric. Figures get room between them: five
-            label/value pairs shoulder to shoulder is exactly what made the
-            first version feel crammed. */}
-        <div className="card" style={{ display: 'flex', gap: 36, alignItems: 'center', flexWrap: 'wrap', padding: '20px 22px' }}>
-          <div style={{ display: 'flex', gap: 9, alignItems: 'center', flexShrink: 0 }}>
+        {/* Summary strip: the whole-board answer at a glance. A header line
+            (title, the gateway's own port as a quiet fact, the launch action),
+            then one grid of four figures. The port is NOT a metric — it is the
+            address clients point at, so it rides beside the title instead of
+            occupying a column whose width the other figures had to share. */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', gap: 9, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
             <Activity size={15} style={{ color: 'var(--accent)' }} />
             <span style={{ fontWeight: 'var(--font-semibold)' }}>{t('localMonitor.title')}</span>
+            {summary && (
+              <span
+                className="badge"
+                style={{ textTransform: 'none', letterSpacing: 'var(--tracking-normal)', fontVariantNumeric: 'tabular-nums' }}
+                title={t('localMonitor.gatewayPortHint')}
+              >
+                <Server size={11} />
+                {t('localMonitor.gatewayPort')} {summary.gatewayPort}
+              </span>
+            )}
+            <Link to="/local-run" className="btn btn-sm" style={{ textDecoration: 'none', marginLeft: 'auto' }}>
+              <Play size={13} />
+              <span>{t('localModels.runAction')}</span>
+            </Link>
           </div>
-          <div style={{ display: 'flex', gap: 44, rowGap: 16, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <Figure label={t('localMonitor.liveRuns')} value={String(summary?.liveRuns ?? 0)} accent={(summary?.liveRuns ?? 0) > 0} />
-            <Figure label={t('localMonitor.inFlight')} value={String(summary?.inFlight ?? 0)} accent={(summary?.inFlight ?? 0) > 0} />
-            <Figure
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))',
+              gap: '16px 24px',
+              paddingTop: 14,
+              borderTop: '1px solid var(--divider)',
+            }}
+          >
+            <Stat label={t('localMonitor.liveRuns')} value={String(summary?.liveRuns ?? 0)} tone={(summary?.liveRuns ?? 0) > 0 ? 'accent' : 'quiet'} />
+            <Stat label={t('localMonitor.inFlight')} value={String(summary?.inFlight ?? 0)} tone={(summary?.inFlight ?? 0) > 0 ? 'accent' : 'quiet'} />
+            <Stat
               label={t('localMonitor.aggregate')}
-              value={decodeTotal > 0 ? `${formatSpeed(decodeTotal)} tok/s` : '—'}
-              accent={decodeTotal > 0}
+              value={decodeTotal > 0 ? formatSpeed(decodeTotal) : '—'}
+              unit={decodeTotal > 0 ? 'tok/s' : undefined}
+              tone={decodeTotal > 0 ? 'accent' : 'quiet'}
               hint={t('localMonitor.aggregateHint')}
             />
-            <Figure label={t('localMonitor.totalRuns')} value={String(summary?.totalRuns ?? 0)} />
-            {summary && (
-              <Figure
-                label={t('localMonitor.gatewayPort')}
-                value={String(summary.gatewayPort)}
-                hint={t('localMonitor.gatewayPortHint')}
-              />
-            )}
+            <Stat label={t('localMonitor.totalRuns')} value={String(summary?.totalRuns ?? 0)} />
           </div>
-          <Link to="/local-run" className="btn btn-sm" style={{ textDecoration: 'none', marginLeft: 'auto' }}>
-            <Play size={13} />
-            <span>{t('localModels.runAction')}</span>
-          </Link>
         </div>
 
         {/* Host readings: what the runs below are running ON. Absent on a
@@ -979,10 +1125,14 @@ export const LocalMonitorPage: React.FC = () => {
         )}
 
         {activeRows.length === 0 ? (
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center', padding: '28px 16px', color: 'var(--text-dim)' }}>
-            <Gauge size={22} />
-            <span>{t('localMonitor.empty')}</span>
-            <Link to="/local-run" className="btn btn-sm" style={{ textDecoration: 'none' }}>
+          // An empty board is a sentence, not a hero: the launch action already
+          // sits in the summary header, so this only repeats it at the end of
+          // the line the eye is already reading, left-aligned like every other
+          // row on the page.
+          <div className="card" style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-dim)', padding: '14px 20px' }}>
+            <Gauge size={16} />
+            <span style={{ minWidth: 0 }}>{t('localMonitor.empty')}</span>
+            <Link to="/local-run" className="btn btn-sm" style={{ textDecoration: 'none', marginLeft: 'auto' }}>
               <Play size={13} />
               <span>{t('localModels.runAction')}</span>
             </Link>
@@ -1009,47 +1159,52 @@ export const LocalMonitorPage: React.FC = () => {
         )}
 
         {/* History: ended runs stay in the registry until pruned, but they are
-            not "what is happening now" — collapsed behind a toggle. */}
+            not "what is happening now" — collapsed behind a toggle. ONE header
+            line carries the section title (which is the toggle), the count and
+            the bulk action; each record below is a compact three-line row, not
+            a full live card stacked inside a card. */}
         {historyRows.length > 0 && (
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <button
-              className="btn btn-sm"
-              style={{ alignSelf: 'flex-start', lineHeight: 'var(--leading-none)' }}
-              onClick={() => setShowHistory((v) => !v)}
-              aria-expanded={showHistory}
-            >
-              <span>{t('localMonitor.history', { n: historyRows.length })}</span>
-              {/* A real chevron, not the `⌃` / `⌄` glyphs: those are ordinary
-                  TEXT in whatever font resolves them, so their baseline and
-                  cap height disagreed with the CJK label beside them and the
-                  arrow sat visibly off-centre. An svg has a definite box, and
-                  with `lineHeight: 1` on the button the flex row centres the
-                  two together. */}
-              {showHistory ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
-            {showHistory &&
-              historyRows.map((row) => (
-                <RunCard
-                  key={row.run.id}
-                  row={row}
-                  modelName={modelNameOf(row.run.modelId)}
-                  engineName={engineNameOf(row.run.engine)}
-                  onStop={(run) => void stopRun(run)}
-                  stopping={stoppingId === row.run.id}
-                  onDelete={(run) => void deleteRun(run)}
-                  deleting={deletingId === row.run.id}
-                />
-              ))}
-            {showHistory && historyRows.length > 1 && (
+            <div style={{ display: 'flex', gap: 9, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+              <History size={15} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+              {/* The title itself toggles, and the chevron is an svg: the `⌃` /
+                  `⌄` glyphs inherit the label's baseline and sit visibly
+                  off-centre beside CJK. */}
               <button
-                className="btn btn-sm btn-danger"
-                style={{ alignSelf: 'flex-start' }}
-                disabled={clearingHistory}
-                onClick={() => void clearHistory()}
+                type="button"
+                onClick={() => setShowHistory((v) => !v)}
+                aria-expanded={showHistory}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text)', fontWeight: 'var(--font-semibold)', lineHeight: 1 }}
               >
-                {clearingHistory ? <Loader2 size={12} style={SPIN} /> : <Trash2 size={12} />}
-                <span>{t('localMonitor.historyClearAll')}</span>
+                <span>{t('localMonitor.history', { n: historyRows.length })}</span>
+                {showHistory ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               </button>
+              {showHistory && historyRows.length > 1 && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  style={{ marginLeft: 'auto' }}
+                  disabled={clearingHistory}
+                  onClick={() => void clearHistory()}
+                >
+                  {clearingHistory ? <Loader2 size={12} style={SPIN} /> : <Trash2 size={12} />}
+                  <span>{t('localMonitor.historyClearAll')}</span>
+                </button>
+              )}
+            </div>
+            {showHistory && (
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {historyRows.map((row) => (
+                  <HistoryRow
+                    key={row.run.id}
+                    row={row}
+                    modelName={modelNameOf(row.run.modelId)}
+                    engineName={engineNameOf(row.run.engine)}
+                    countersSince={summary?.countersSince}
+                    onDelete={(run) => void deleteRun(run)}
+                    deleting={deletingId === row.run.id}
+                  />
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -1063,7 +1218,7 @@ export const LocalMonitorPage: React.FC = () => {
             <span>{t('localMonitor.clientHint', { port: summary.gatewayPort })}</span>
           </div>
         )}
-        {activeRows.some((row) => row.stats.requests > 0) && (
+        {rows.some((row) => (row.stats?.requests ?? 0) > 0) && (
           <div style={{ display: 'flex', gap: 7, alignItems: 'flex-start', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
             <Cpu size={12} style={{ marginTop: 2, flexShrink: 0 }} />
             <span>{t('localMonitor.windowHint')}</span>

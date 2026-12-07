@@ -1,0 +1,384 @@
+/**
+ * Strata's `EngineRuntime` — the one engine id the gateway registers, with the
+ * per-layout mechanisms delegated to the adapter table (ADR-0045 §6–§9).
+ *
+ * Three facts shape this module.
+ *
+ * 1. `strata.exe` is NOT an HTTP server. It is a resident stdin worker: `--serve`
+ *    makes it read `GEN <max_new> <ids>` / `GENI …` lines and stream `T <id>`
+ *    back, it has no tokenizer ("this build has no tokenizer"), and its argv
+ *    parser treats ANY unknown flag as fatal (`unknown argument: --port` → exit
+ *    2). The HTTP/OpenAI surface is the vendor's `serve/server.py`, which owns
+ *    the port, spawns `strata … --serve`, and spawns the `strata-vision` encoder
+ *    when its config has a `vision` block.
+ *
+ * 2. The thing the front-end reads is a run config (`strata-*.json`) that IS the
+ *    engine command line: pack, native shard, PLE table, expert binary, MTP
+ *    head, ctx, kv, pool workers, CUDA DLL dirs. The gateway writes that file.
+ *    The operator supplies nothing.
+ *
+ * 3. The layout is OURS, under the gateway home (ADR-0045 §13). A source
+ *    checkout next to a model file is not an install and is never consulted.
+ *
+ * Consequences the rest of the gateway reads off this module:
+ *   - `serves()` is TRUE whenever the layout resolves: there is no operator
+ *     setup step left to gate on.
+ *   - `placement: 'engine'` — the engine's `--expert-cache` owns the split.
+ *   - `acceptsFor()` answers the run controls for THIS model's layout; the
+ *     static `accepts` is the engine-card default.
+ *   - NO vision LEG: a shape engine takes its projector as its own `--vision
+ *     <file>`; the general `strata` program starts `strata-vision` from the
+ *     config's `vision` block. Either way `server.py` owns the process.
+ */
+import os from 'node:os';
+import path from 'node:path';
+import { resourcePlan } from '../resources.js';
+import type { EngineAsset, EngineCatalogFamily, EngineLeg, EngineRuntime } from '../engine-runtime.js';
+import { missingCompanionBinaries } from '../engines.js';
+import {
+  asProfile,
+  catalogFamilyFor,
+  draftingOf,
+  kvFor,
+  resolveWorkspaceParts,
+  strataCatalog,
+  STRATA_DEFAULT_CTX,
+} from './helpers.js';
+import { STRATA_FAMILY_ARCHES } from './family-arches.js';
+import { installedShapeLaunchRows, shapeAssetItems, shapeBinaryFor } from '../strata-shapes.js';
+import { installStrataAsset, removeStrataAsset, strataFrontEndAsset } from './assets.js';
+import { writeStrataConfig } from './config.js';
+import { acceptsFor, STRATA_PROFILE, STRATA_SETUP } from './profile.js';
+import { adapterFor, layoutKindFor, resolveStrataLayout } from './registry.js';
+import type { StrataLayout, StrataLayoutContext, StrataProfile } from './types.js';
+
+/** A layout-context view of a launch that already resolved. */
+function contextOf(
+  layout: StrataLayout,
+  modelPath: string,
+  family: EngineCatalogFamily | undefined,
+  profile: StrataProfile,
+  binary?: string,
+): StrataLayoutContext {
+  return {
+    workspace: layout.workspace,
+    entry: layout.entry,
+    python: layout.python,
+    dataRoot: layout.dataRoot,
+    family,
+    profile,
+    modelPath,
+    ...(binary ? { binary } : {}),
+  };
+}
+
+/**
+ * Capability tags one resolved layout carries (ADR-0045). `vision` means the
+ * layout pairs a projector this engine can read with these weights — the role
+ * file, pinned `mmproj` or discovered `mmproj-*.gguf` that `resolveMmproj`
+ * accepted. The encoder binary is an INSTALLATION asset (`strata-vision`
+ * beside the engine, resolved at launch), so a model whose projector is on disk
+ * still badges vision while the front-end is being repaired.
+ */
+function layoutCapabilities(layout: StrataLayout): string[] {
+  return layout.mmproj ? ['vision'] : [];
+}
+
+/**
+ * Components whose installed program reads pictures through a sibling
+ * `strata-vision` encoder. A geometry-named shape engine reads the projector
+ * itself (`--vision <file>`) and ships no such binary, so reporting one missing
+ * there would be an amber row the operator can never clear. The exception is a
+ * component that ships the general `strata` program (q4-lite on macOS, whose
+ * `.strata` tiers are converted for Metal) — that one runs the program the
+ * encoder belongs to, and the row's Reinstall restores it.
+ */
+function shapesPairingAVisionModel(): Set<string> {
+  const out = new Set<string>();
+  for (const family of strataCatalog()?.families ?? []) {
+    const layout = family.layout;
+    if (layout.kind !== 'shape-pack' || !layout.roles.includes('vision')) continue;
+    const exe = shapeBinaryFor(layout.component);
+    if (!exe) continue;
+    const program = path.basename(exe).replace(/\.(exe|bin)$/i, '').toLowerCase();
+    if (program === 'strata' || program === 'strata-engine') out.add(layout.component);
+  }
+  return out;
+}
+
+/**
+ * A shape asset row reports the companion files its build is missing
+ * (`strata-vision` beside the `strata` program, which a GGUF pack runs). The
+ * row's own Reinstall action restores them, because a reinstall wipes and
+ * re-extracts the build.
+ */
+function withBuildCompanions(asset: EngineAsset): EngineAsset {
+  const component = asset.component;
+  const target = asset.installed?.target;
+  if (!component || !target || !shapesPairingAVisionModel().has(component)) return asset;
+  const missing = missingCompanionBinaries('strata', shapeBinaryFor(component, target));
+  return missing.length > 0 ? { ...asset, missing } : asset;
+}
+
+export const STRATA_RUNTIME: EngineRuntime = {
+  // `--expert-cache auto` owns placement; there is no `-ngl` to fill in.
+  placement: 'engine',
+  // The engine-card default. The run form's truth is `acceptsFor` below: a
+  // shape family may take no `--kv`, and only a family with a drafter has a
+  // drafting choice, so one global answer would offer controls that do nothing.
+  accepts: { ngl: false, threads: false, flashAttn: false, kv: false, reasoning: false, spec: true, vision: true, resources: true },
+  acceptsFor: ({ modelPath, meta }) => acceptsFor({ modelPath, ...(meta?.arch ? { arch: meta.arch } : {}) }),
+
+  serves: ({ modelPath, meta, profile }) => {
+    // A shape family's anchor is often a `.strata` pack, which the shape engine
+    // reads DIRECTLY — refusing it as "not a GGUF shard" would make every such
+    // family unservable before its role files were even looked at.
+    const family = catalogFamilyFor(modelPath, meta?.arch);
+    const shapeAnchor = family?.layout.kind === 'shape-pack';
+    if (!shapeAnchor && !modelPath.toLowerCase().endsWith('.gguf')) {
+      return { serves: false, family: false, reason: 'Strata loads GGUF shards; this file is not one, so its engine cannot serve it' };
+    }
+    // A ready-made / shape pack is the engine's OWN format: its anchor may be
+    // dense BY DESIGN (experts live in `pack/`) or a `.strata` file the shape
+    // engine reads, so the expert-count gate below would refuse a perfectly
+    // runnable model. The layout's role files (and the shape binary) are the
+    // assertion here.
+    if (family?.layout.kind === 'ready-pack' || shapeAnchor) {
+      const resolved = resolveStrataLayout({ modelPath, profile, ...(meta?.arch ? { arch: meta.arch } : {}) });
+      const kind = family.layout.kind;
+      const typed = asProfile(profile) ?? {};
+      if (resolved.ok) {
+        const capabilities = layoutCapabilities(resolved.layout);
+        return {
+          serves: true,
+          family: true,
+          ...(capabilities.length > 0 ? { capabilities } : {}),
+          ...(adapterFor(kind).drafts.buildable(contextOf(resolved.layout, modelPath, family, typed)) ? { preparable: true } : {}),
+        };
+      }
+      return {
+        serves: false,
+        family: true,
+        reason: resolved.reason,
+        ...(resolved.code ? { code: resolved.code } : {}),
+        ...(resolved.part ? { part: resolved.part } : {}),
+        // A derived input the gateway can build (a shape family's tokenizer
+        // included) is an OFFER, not a dead end: without this the console
+        // had a reason and no button.
+        ...(resolved.buildable ? { buildable: true } : {}),
+      };
+    }
+    // An UNREADABLE header is not a dense model. Reporting "no routed experts"
+    // for a truncated shard or a foreign file sent the operator looking for a
+    // different model instead of the real cause (the wrong shard, or a failed
+    // scan), so that answer is stated on its own.
+    if (!meta || meta.ok === false) {
+      const why = meta?.reason ? ` (${meta.reason})` : '';
+      return {
+        serves: false,
+        family: false,
+        reason: `this file's GGUF header could not be read${why}, so the engine's layout for it cannot be resolved — check that it is shard 1 of the model`,
+      };
+    }
+    const experts = meta.experts ?? 0;
+    const arch = meta.arch ?? '';
+    if (experts <= 0) {
+      return {
+        serves: false,
+        family: false,
+        reason: 'this checkpoint declares no routed experts (it is dense), and Strata only serves Mixture-of-Experts models',
+      };
+    }
+    // No operator setup step gates this: the front-end and the data directory
+    // are the gateway's. `needsSetup` is never set (ADR-0045 §8, §13).
+    const resolved = resolveStrataLayout({ modelPath, profile, ...(arch ? { arch } : {}) });
+    if (resolved.ok) {
+      const kind = family?.layout.kind ?? 'gguf-pack';
+      const typed = asProfile(profile) ?? {};
+      const capabilities = layoutCapabilities(resolved.layout);
+      return {
+        serves: true,
+        family: true,
+        ...(capabilities.length > 0 ? { capabilities } : {}),
+        // The draft layer is the one thing a RUNNABLE model can still lack,
+        // and its absence is a silent 2× in decode speed — so it is reported
+        // as work the engine can do, not as a difference the operator cannot
+        // see. An own-path family has no separate layer to build.
+        ...(adapterFor(kind).drafts.buildable(contextOf(resolved.layout, modelPath, family, typed)) ? { preparable: true } : {}),
+      };
+    }
+    // Unresolvable, and the reason names the missing artefact.
+    return {
+      serves: false,
+      family: arch ? STRATA_FAMILY_ARCHES.has(arch) : false,
+      reason: resolved.reason,
+      // A fixable-by-installing refusal names its part, so the console can
+      // translate it and link to that part's row instead of showing prose only.
+      ...(resolved.code ? { code: resolved.code } : {}),
+      ...(resolved.part ? { part: resolved.part } : {}),
+      // The pack is the one input the gateway can produce itself (ADR-0045 §9):
+      // when the layout says so, the console offers a build, not a form.
+      ...(resolved.buildable ? { buildable: true } : {}),
+    };
+  },
+
+  resolveCtx: ({ requested, profile, meta }) => {
+    // The config is generated per launch, so the requested ctx IS the truth —
+    // it is what `--max-context` will say. The ceiling is the model's trained
+    // context, and the floor is the engine's own default.
+    const overrides = asProfile(profile);
+    const ceiling = meta?.maxCtx && meta.maxCtx >= 256 ? meta.maxCtx : undefined;
+    const wanted = Number.isFinite(requested) && requested >= 256 ? Math.floor(requested) : (overrides?.maxContext ?? STRATA_DEFAULT_CTX);
+    const chosen = overrides?.maxContext ?? wanted;
+    return ceiling ? Math.min(chosen, ceiling) : chosen;
+  },
+
+  legs: async (facts) => {
+    const profile = asProfile(facts.profile) ?? {};
+    const resolved = resolveStrataLayout({ modelPath: facts.modelPath, profile, binary: facts.binary });
+    if (!resolved.ok) return { error: resolved.reason };
+    const { layout } = resolved;
+    // The family's layout decides how the engine is told to load these weights
+    // (a built pack, the GGUF itself with its architecture named, or the
+    // ready-made role files).
+    const family = catalogFamilyFor(facts.modelPath);
+    const kind = layoutKindFor(family);
+    const drafting = draftingOf(profile);
+    const config = writeStrataConfig({
+      layout,
+      modelPath: facts.modelPath,
+      engineExe: layout.engineExe ?? facts.binary,
+      ctx: facts.ctx,
+      kv: kvFor(profile),
+      ...(profile.parallel !== undefined ? { parallel: profile.parallel } : {}),
+      drafting,
+      engineBackend: facts.backend,
+      layoutKind: kind,
+      // The adapter contributes the keys its engine cannot start without: a
+      // shape family's `arch`, an own-path family's `arch` + `--mtp N` depth.
+      ...adapterFor(kind).configExtras(family, drafting),
+      ...(facts.servedName ? { servedName: facts.servedName } : {}),
+      resources: resourcePlan({
+        headroom: facts.options.headroom,
+        ...(facts.vramMb != null ? { vramMb: facts.vramMb } : {}),
+        ramBytes: os.totalmem(),
+      }),
+      extraArgs: facts.options.extraArgs,
+    });
+    if (!config.ok) return { error: config.error };
+
+    const args = [layout.entry, '--engine', 'strata', '--config', config.path, '--port', String(facts.port)];
+    if (facts.host && facts.host !== '127.0.0.1') args.push('--host', facts.host);
+
+    // ONE leg. The vision encoder is `server.py`'s child (its config's `vision`
+    // block), not the gateway's: `strata-vision.exe` reads `ENC` lines from
+    // stdin, so a second process listening on a port would never be reachable.
+    const leg: EngineLeg = { cmd: layout.python, args, cwd: layout.workspace, key: facts.runId, aux: false, port: facts.port, name: 'engine' };
+    return [leg];
+  },
+
+  /**
+   * Prepare the launch input this family needs, with the workspace's OWN tooling
+   * (ADR-0045 §9). WHICH tool is the family's adapter, not a guess: the packed
+   * layout runs `iq_pack.py`, the in-place layout runs `strata_tokenizer.py`,
+   * the shape layout builds the tokenizer its files do not carry, and the
+   * ready-made layout has nothing to pack.
+   *
+   * The MTP draft layer follows the layouts that USE it (packed / ready-made),
+   * never a shape family whose drafter is a pinned sidecar file — a layer the
+   * engine would not read must not be offered as work. `skipIf` is the vendor's
+   * own rule ("nothing already prepared is done again") applied per step, so a
+   * finished layer costs no process and a restart resumes mid-chain.
+   *
+   * No leg has a port: a build serves nothing.
+   */
+  build: async (input) => {
+    const parts = resolveWorkspaceParts();
+    if (!parts.ok) {
+      return {
+        error: `cannot prepare this model — Strata's front-end runtime is missing or incomplete: ${parts.missing.join('; ')}. Install or repair it from the Strata card on the Inference Engines page.`,
+      };
+    }
+    const family = catalogFamilyFor(input.modelPath);
+    const profile = asProfile(input.profile) ?? {};
+    const adapter = adapterFor(layoutKindFor(family));
+    const ctx: StrataLayoutContext = {
+      ...parts.parts,
+      family,
+      profile,
+      modelPath: input.modelPath,
+      ...(input.binary ? { binary: input.binary } : {}),
+    };
+    const legs: EngineLeg[] = [];
+
+    const tokenizer = adapter.tokenizerLeg(ctx, input.jobId);
+    if (tokenizer) {
+      if ('error' in tokenizer) return tokenizer;
+      legs.push(tokenizer);
+    }
+
+    // Already prepared is not re-prepared: the model's layout resolving at all
+    // means its weights input exists (whatever directory the matcher chose or
+    // whichever tokenizer files are complete). This is what lets a build that
+    // only wants the draft layer skip a 60 GB repack.
+    const prepared = () =>
+      resolveStrataLayout({
+        modelPath: input.modelPath,
+        profile: input.profile,
+        ...(input.binary ? { binary: input.binary } : {}),
+      }).ok || adapter.prepared(ctx);
+    const weights = adapter.weightsLeg(ctx, input.jobId, prepared);
+    if (weights) {
+      if ('error' in weights) return weights;
+      legs.push(weights);
+    }
+
+    // The draft layer is optional: it never blocks the weights' step.
+    legs.push(...adapter.drafts.legs(ctx, input.jobId));
+
+    // Nothing missing means nothing to do — and saying so is better than a job
+    // that finishes instantly with no explanation.
+    if (legs.every((leg) => leg.skipIf?.() === true)) {
+      return { error: 'nothing to prepare: this model is already complete for this engine', code: 'nothing-to-do' };
+    }
+    return legs;
+  },
+
+  profile: STRATA_PROFILE,
+  setup: STRATA_SETUP,
+  catalog: strataCatalog,
+  // The DFlash2 drafter is this engine's optional artefact (fetched through the
+  // control bundle); the console renders that row from this declaration.
+  drafter: true,
+  // A shape family runs the component compiled for ITS geometry, unpacked
+  // beside the general engine — the general install record cannot name it, so
+  // the launch rows come from the shape state (ADR-0045 §7). Asked for one
+  // model, only that model's geometry is answered; the general families have no
+  // declared rows at all, because they run the general engine this gateway
+  // installs (and therefore DO need its record).
+  launchTargets: (query) => {
+    const rows = installedShapeLaunchRows();
+    const modelPath = query?.modelPath;
+    let component: string | null = null;
+    if (modelPath) {
+      const family = catalogFamilyFor(modelPath, query?.arch);
+      component = family && family.layout.kind === 'shape-pack' ? family.layout.component : null;
+    }
+    return rows
+      .filter((row) => !modelPath || row.component === component)
+      .map((row) => ({
+        target: row.target,
+        version: row.version,
+        installDir: row.installDir,
+        binaries: row.binaries,
+        installedAt: row.installedAt,
+        component: row.component,
+      }));
+  },
+  // The front-end runtime and the shape engines are parts of the INSTALLATION,
+  // not of any model: the engines page lists, installs and removes them here so
+  // nothing this engine needs can sit on disk invisible (ADR-0045 §7).
+  assets: () => [strataFrontEndAsset(), ...shapeAssetItems().map(withBuildCompanions)],
+  installAsset: installStrataAsset,
+  removeAsset: async (assetId) => removeStrataAsset(assetId),
+};

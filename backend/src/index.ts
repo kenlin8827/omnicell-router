@@ -12,6 +12,8 @@ import { catalogRepository } from './opencode/catalog/repository.js';
 import { initProxyConfig } from './utils/proxy.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
+import { migrateModelNames } from './local/model-store.js';
+import { LOCAL_PROVIDER_ID } from './local/local-provider.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
 import { openFinOpsStore } from './trace/persist.js';
 import { openRateLimitEventStore, getRateLimitEventLog } from './ratelimit/event-log.js';
@@ -303,6 +305,20 @@ async function main() {
       console.log(
         `[OCR] Plugins: ${loaded.length}/${plugins.length} loaded (${plugins.map((p) => `${p.id}${p.loaded ? '' : ': ' + p.error}`).join(', ')})`
       );
+    }
+    // Every installed local model carries a name before the pool is built
+    // (ADR-0044 §7): the console's display name, the registered id tail and
+    // the served alias are ONE token, so a record cannot be shown under a
+    // spelling a client cannot address. The backfill is loud about retiring
+    // the legacy `local/<repo>/<filename>` id.
+    const renamed = migrateModelNames();
+    for (const row of renamed.assigned) {
+      console.log(
+        `[OCR] local model named: ${row.id} → ${row.name} (gateway id ${LOCAL_PROVIDER_ID}/${row.name}; the old ${LOCAL_PROVIDER_ID}/${row.id} id no longer routes)`
+      );
+    }
+    if (renamed.error) {
+      console.warn(`[OCR] local model name backfill failed (records keep their current ids): ${renamed.error}`);
     }
     const boot = await buildDirectPool();
     config.models = boot.models;

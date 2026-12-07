@@ -270,7 +270,7 @@ export const LocalSettingsPage: React.FC = () => {
                 {installedEngines.map((engine) => (
                   <Link
                     key={engine.id}
-                    to={`/local-models#engine-setup-${encodeURIComponent(engine.id)}`}
+                    to={`/local-engines#engine-setup-${encodeURIComponent(engine.id)}`}
                     className="btn"
                     style={{ padding: '2px 8px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', textDecoration: 'none' }}
                   >

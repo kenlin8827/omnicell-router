@@ -63,7 +63,7 @@ import {
   type EngineDef,
   type InstalledEngine,
 } from './engines.js';
-import type { EngineLeg } from './engine-runtime.js';
+import type { EngineLaunchTarget, EngineLeg } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
 import { profileFor, profilesOf, readInstalledModels, setLaunchDefaults, type InstalledModel } from './model-store.js';
@@ -680,7 +680,7 @@ export type StartRunResult = { ok: true; run: LocalRun } | { ok: false; code: st
  * `binaryNames` order wins (a `-cli` helper never takes the `-server` slot),
  * and the first binary is the fallback for a build whose names moved.
  */
-function pickBinary(install: InstalledEngine, engine: EngineDef): string | null {
+function pickBinary(install: { binaries: string[] }, engine: EngineDef): string | null {
   const stem = (p: string): string => path.basename(p).toLowerCase().replace(/\.(exe|bat|cmd)$/i, '');
   for (const wanted of engine.binaryNames) {
     const hit = install.binaries.find((bin) => stem(bin) === wanted.toLowerCase());
@@ -718,6 +718,14 @@ export async function startLocalRun(opts: {
    * from the prior blob so only the measured ctx/headroom change.
    */
   rememberDefaults?: boolean;
+  /**
+   * A transient profile to launch with INSTEAD of the stored one. Tune
+   * candidates use it to test an axis value (a drafter switched off) without
+   * writing the registry on every try; the winner's patch is saved by the
+   * caller. Never persisted onto the run record, so an adoption or a
+   * crash-respawn falls back to the stored profile.
+   */
+  profileOverride?: Record<string, unknown>;
 }): Promise<StartRunResult> {
   const model: InstalledModel | undefined = readInstalledModels()[opts.modelId];
   if (!model) return { ok: false, code: 'model-missing', error: `model '${opts.modelId}' is not in the registry` };
@@ -742,20 +750,27 @@ export async function startLocalRun(opts: {
   }
 
   // Target resolution: the explicit pick, else the engine's only install,
-  // else the GPU-backed install when there is a choice.
+  // else the GPU-backed install when there is a choice. A row the engine
+  // declares itself (a Strata shape component) stands in for a missing install
+  // record — the explicit pick selects among those too, so a shape-only machine
+  // launches instead of reading "not installed".
   const installs = Object.values(readInstalledEngines()).filter((r) => r.engine === engine.id);
   const install = opts.target
     ? installedEngineFor(engine.id, opts.target)
     : installs.length === 1
       ? installs[0]
       : (installs.find((r) => r.target !== 'cpu') ?? installs[0] ?? null);
-  if (!install) return { ok: false, code: 'engine-not-installed', error: `${engine.name} is not installed${opts.target ? ` for target '${opts.target}'` : ''}` };
-  const binary = pickBinary(install, engine);
-  if (!binary) return { ok: false, code: 'binary-missing', error: `no server binary under ${install.installDir}` };
+  const declared = runtime.launchTargets?.({ modelPath: model.filePath, ...(meta.ok && meta.arch ? { arch: meta.arch } : {}) }) ?? [];
+  // An install whose binary is gone is a broken install, not a reason to pick
+  // another target: only a MISSING record falls through to the declared rows.
+  const row: InstalledEngine | EngineLaunchTarget | null = install ?? (opts.target ? declared.find((r) => r.target === opts.target) ?? null : declared[0] ?? null);
+  if (!row) return { ok: false, code: 'engine-not-installed', error: `${engine.name} is not installed${opts.target ? ` for target '${opts.target}'` : ''}` };
+  const binary = pickBinary(row, engine);
+  if (!binary) return { ok: false, code: 'binary-missing', error: `no server binary under ${row.installDir}` };
 
   const options: LocalRunOptions = { ...DEFAULT_RUN_OPTIONS, ...(opts.options ?? {}), extraArgs: [...(opts.options?.extraArgs ?? [])] };
-  const backend = backendOf(engine, install.target);
-  const profile = runtime.profile ? profileFor(model, engine.id) : undefined;
+  const backend = backendOf(engine, row.target);
+  const profile = runtime.profile ? (opts.profileOverride ?? profileFor(model, engine.id)) : undefined;
 
   // A profile names paths outside the models root (a pack, a draft head, an
   // expert binary). Reporting ALL missing ones up front beats one failed
@@ -815,7 +830,7 @@ export async function startLocalRun(opts: {
     id: `run-${Date.now().toString(36)}-${(runSeq++).toString(36)}`,
     modelId: model.id,
     engine: engine.id,
-    target: install.target,
+    target: row.target,
     binary,
     host,
     port,
@@ -833,9 +848,9 @@ export async function startLocalRun(opts: {
   appendRunLog(
     run.id,
     'gateway',
-    `launching ${engine.name} (${install.target}) — ${path.basename(model.filePath)}, ctx ${ctx}, ngl ${ngl >= 0 ? ngl : 'n/a'}`
+    `launching ${engine.name} (${row.target}) — ${path.basename(model.filePath)}, ctx ${ctx}, ngl ${ngl >= 0 ? ngl : 'n/a'}`
   );
-  const spawned = await spawnFor(run, model.filePath);
+  const spawned = await spawnFor(run, model.filePath, opts.profileOverride);
   if (!spawned.ok) {
     run.status = 'failed';
     run.lastErrorCode = 'spawn-failed';
@@ -859,7 +874,12 @@ export async function startLocalRun(opts: {
  * engine needs data it does not have rather than spawning something
  * half-formed (ADR-0045).
  */
-export async function launchLegs(run: LocalRun, modelPath: string, model: InstalledModel | null): Promise<EngineLeg[] | { error: string }> {
+export async function launchLegs(
+  run: LocalRun,
+  modelPath: string,
+  model: InstalledModel | null,
+  profileOverride?: Record<string, unknown>,
+): Promise<EngineLeg[] | { error: string }> {
   const engine = engineById(run.engine);
   if (!engine?.runtime) return { error: `unknown engine '${run.engine}'` };
   const vramMb = await machineVramMb();
@@ -867,7 +887,7 @@ export async function launchLegs(run: LocalRun, modelPath: string, model: Instal
     {
       runId: run.id,
       modelPath,
-      profile: model ? profileFor(model, run.engine) : undefined,
+      profile: profileOverride ?? (model ? profileFor(model, run.engine) : undefined),
       ...(vramMb != null ? { vramMb } : {}),
       // The operator's name, when set — the engine answers as it (ADR-0044 §7).
       ...(model?.name?.trim() ? { servedName: model.name.trim() } : {}),
@@ -915,10 +935,10 @@ function attachPipes(run: LocalRun, child: LocalRunChildLike, label?: string): v
   attach(child.stderr, 'stderr');
 }
 
-async function spawnFor(run: LocalRun, modelPath: string): Promise<{ ok: true } | { ok: false; error: string }> {
+async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
   const spawnImpl = dep('spawnImpl') ?? ((cmd: string, args: string[], o: Record<string, unknown>) => spawn(cmd, args, o as never));
   const model = readInstalledModels()[run.modelId] ?? null;
-  const legs = await launchLegs(run, modelPath, model);
+  const legs = await launchLegs(run, modelPath, model, profileOverride);
   if (!Array.isArray(legs)) return { ok: false, error: legs.error };
   const main = legs[0];
 
@@ -1437,12 +1457,12 @@ export function activeRunFor(modelId: string): LocalRun | null {
 }
 
 /** The name the local server answers as `model`, given the registry record.
- *  The operator-chosen name wins (ADR-0044 §7); then an engine whose profile
- *  owns the served name (Strata's `model_name`); otherwise the file stem is
- *  the honest default. */
+ *  The record's name wins (ADR-0044 §7 — every record has one); then an engine
+ *  whose profile owns the served name (Strata's `model_name`); otherwise the
+ *  file stem is the honest default for a record written before names existed. */
 export function servedNameFor(model: InstalledModel): string {
-  const operator = model.name?.trim();
-  if (operator) return operator;
+  const named = model.name?.trim();
+  if (named) return named;
   for (const engine of launchableEngines()) {
     const spec = engine.runtime?.profile;
     if (!spec?.servedName) continue;

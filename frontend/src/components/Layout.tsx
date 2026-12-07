@@ -11,7 +11,7 @@ import {
 import { api, opencodeApi, type GatewayStatusResponse, type UpdateCheckResponse } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { resolveStoredTheme, resolveThemePreference, THEME_STORAGE_KEY, type ThemePreference } from '../lib/theme';
-import { readNavPreference, NAV_STYLE_CHANGED_EVENT, type NavPreference } from '../lib/navStyle';
+import { readNavPreference, NAV_STYLE_CHANGED_EVENT, NAV_LOCAL_GROUP_ID, type NavPreference } from '../lib/navStyle';
 import { nextRecentRoutes, readRecentRoutes, writeRecentRoutes } from '../lib/navRecent';
 import { useI18n } from '../i18n/I18nContext';
 import { LANGUAGES } from '../i18n/languages';
@@ -75,11 +75,11 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
    *  runs them. The run monitor sits LAST: it observes whatever the rows above
    *  it configured and launched, so it reads as the end of the workflow rather
    *  than a step inside it. */
-  { id: 'grp-local', headingKey: 'nav.grpLocal', shortKey: 'nav.shortLocal', icon: HardDriveDownload, items: [
+  { id: NAV_LOCAL_GROUP_ID, headingKey: 'nav.grpLocal', shortKey: 'nav.shortLocal', icon: HardDriveDownload, items: [
     { to: '/local-run', labelKey: 'nav.localRun', icon: Play },
     { to: '/installed-models', labelKey: 'nav.installedModels', icon: FolderOpen },
     { to: '/model-market', labelKey: 'nav.modelMarket', icon: Package },
-    { to: '/local-models', labelKey: 'nav.localModels', icon: HardDriveDownload },
+    { to: '/local-engines', labelKey: 'nav.localEngines', icon: HardDriveDownload },
     { to: '/local-settings', labelKey: 'nav.localSettings', icon: Settings },
     // Run Monitor observes whatever the rows above it configured and launched,
     // so it closes the group: it reads as the end of the local workflow rather
@@ -168,8 +168,15 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
   '/proxy/system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
   '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
-  '/local-models': { groupKey: 'nav.grpLocal', titleKey: 'nav.localModels' },
+  '/local-engines': { groupKey: 'nav.grpLocal', titleKey: 'nav.localEngines' },
+  // The market's tabs are routes, not view state; the bare path is the
+  // canonical short address (the page redirects it to `recommended`).
   '/model-market': { groupKey: 'nav.grpLocal', titleKey: 'nav.modelMarket' },
+  '/model-market/recommended': { groupKey: 'nav.grpLocal', titleKey: 'nav.modelMarket' },
+  // Each view's segment names WHAT it reads: an engine's own table
+  // (`catalog`) or the HuggingFace Hub.
+  '/model-market/catalog': { groupKey: 'nav.grpLocal', titleKey: 'nav.modelMarket' },
+  '/model-market/huggingface': { groupKey: 'nav.grpLocal', titleKey: 'nav.modelMarket' },
   '/installed-models': { groupKey: 'nav.grpLocal', titleKey: 'nav.installedModels' },
   '/local-run': { groupKey: 'nav.grpLocal', titleKey: 'nav.localRun' },
   '/local-monitor': { groupKey: 'nav.grpLocal', titleKey: 'nav.localMonitor' },
@@ -499,6 +506,16 @@ export const Layout: React.FC = () => {
     if (landing) navigate(landing.to);
   };
   const activeGroupDef = NAV_GROUP_DEFS.find((group) => group.id === activeGroupId) ?? NAV_GROUP_DEFS[0];
+  /** Sidebar listing only: a hidden group's pages stay routable, breadcrumbed
+   *  and palette-searchable — this drops a row, never a page. The group the
+   *  current page belongs to is ALWAYS listed, otherwise a deep link into a
+   *  hidden group would render a panel of unrelated rows under a heading that
+   *  names the page you are actually on. */
+  const listedGroups = NAV_GROUP_DEFS.filter(
+    (group) => group.id !== NAV_LOCAL_GROUP_ID
+      || navPreference.localGroupVisible
+      || group.id === routeGroupId,
+  );
   const navStyle = navPreference.style;
   /** `compact` only ever means "fold the rail's item list away", so it applies
    *  to the rail style alone; flat IS the list. */
@@ -547,7 +564,7 @@ export const Layout: React.FC = () => {
             <span className="brand-mark"><Zap size={19} strokeWidth={2.4} /></span>
           </NavLink>
           <nav className="rail-nav" aria-label={t('nav.consoleTag')}>
-            {NAV_GROUP_DEFS.map((group) => {
+            {listedGroups.map((group) => {
               const GroupIcon = group.icon;
               const isActive = group.id === activeGroupDef.id;
               return (
@@ -610,7 +627,7 @@ export const Layout: React.FC = () => {
           </>}
 
           {navStyle === 'flat' && <nav className="sidebar-nav" id="nav-panel" aria-label={t('nav.consoleTag')}>
-            {NAV_GROUP_DEFS.map((group) => {
+            {listedGroups.map((group) => {
               if (!foldableGroups) {
                 return (
                   <React.Fragment key={group.id}>

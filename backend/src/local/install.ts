@@ -84,10 +84,16 @@ function assetUrl(repo: string, tag: string, asset: string): string {
 }
 
 /** Where one resolved asset lives: the channel's explicit URL when it named
- *  one (a feed pins packages to the releases that built them), else the
- *  canonical URL on the resolved tag. */
+ *  one (the pinned table keeps each archive on the release that built it),
+ *  else the canonical URL on the resolved tag. */
 function downloadUrl(release: ResolvedRelease, repo: string, asset: string): string {
   return release.assetUrls?.[asset] ?? assetUrl(repo, release.tag, asset);
+}
+
+/** The published digest for one asset, when the channel pins one. */
+function digestFor(release: ResolvedRelease, asset: string): { sha256?: string } {
+  const sha256 = release.digests?.[asset];
+  return sha256 ? { sha256 } : {};
 }
 
 /** Look for the engine's server binaries among the unpacked files. */
@@ -190,6 +196,55 @@ export function hoistSingleRoot(dest: string): void {
 }
 
 /**
+ * Download and unpack one archive into an arbitrary destination. Used by the
+ * shape-engine install (`strata-shapes.ts`) to land a `strata-<arch>` component
+ * beside the model it serves.
+ */
+export async function installArchiveToDest(opts: {
+  url: string;
+  asset: string;
+  dest: string;
+  label?: string;
+  signal?: AbortSignal;
+  /** Published digest, verified before the archive is unpacked. */
+  sha256?: string;
+  onProgress?: (downloadedBytes: number, total: number) => void;
+}): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
+  const label = opts.label ?? opts.asset;
+  const partPath = partPathFor(opts.asset);
+  const downloaded = await downloadAssetToFile({
+    url: opts.url,
+    partPath,
+    fetchImpl: localTransport(),
+    maxBytes: MAX_ASSET_BYTES,
+    headers: { 'User-Agent': USER_AGENT },
+    ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    onProgress: (downloadedBytes, total) => {
+      opts.onProgress?.(downloadedBytes, total);
+    },
+  });
+  if (!downloaded.ok) {
+    return { ok: false, code: downloaded.code, error: `${label}: ${downloaded.error}` };
+  }
+  try {
+    fs.rmSync(opts.dest, { recursive: true, force: true });
+    fs.mkdirSync(opts.dest, { recursive: true });
+    await extractAsset(opts.asset, partPath, opts.dest);
+    hoistSingleRoot(opts.dest);
+  } catch (err) {
+    cleanupAssetPart(partPath);
+    const message = err instanceof Error ? err.message : 'unpack failed';
+    const hint = /ENAMETOOLONG|path too long|too long/i.test(message)
+      ? ` — the path is too long for this system; point OCR_HOME at a shorter folder (for example C:\\OmniCellRouter) and install again`
+      : '';
+    return { ok: false, code: 'unpack-failed', error: `${label}: ${message}${hint}` };
+  }
+  cleanupAssetPart(partPath);
+  return { ok: true };
+}
+
+/**
  * Download and unpack one companion archive — an asset that belongs somewhere
  * OTHER than the engine install directory (Strata's Python front-end lands in
  * the shared runtime directory, versioned with the engine build). Same staging
@@ -206,6 +261,7 @@ async function installCompanion(
   dest: string,
   position: { assetIndex: number; assetTotal: number },
   emit: (event: InstallEvent) => void,
+  digest: { sha256?: string },
   signal?: AbortSignal,
 ): Promise<{ ok: false; code: string; error: string } | null> {
   emit({ type: 'stage', stage: 'download', asset, ...position });
@@ -216,6 +272,7 @@ async function installCompanion(
     fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
     headers: { 'User-Agent': USER_AGENT },
+    ...digest,
     ...(signal ? { signal } : {}),
     onProgress: (downloadedBytes, total) => {
       emit({ type: 'progress', asset, downloaded: downloadedBytes, total });
@@ -301,6 +358,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
           fetchImpl: localTransport(),
           maxBytes: MAX_ASSET_BYTES,
           headers: { 'User-Agent': USER_AGENT },
+          ...digestFor(release, asset),
           ...(opts.signal ? { signal: opts.signal } : {}),
           onProgress: (downloadedBytes, total) => {
             emit({ type: 'progress', asset, downloaded: downloadedBytes, total });
@@ -351,6 +409,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
           companion.dest,
           position,
           emit,
+          digestFor(release, companion.asset),
           opts.signal,
         );
         if (failed) return failed;

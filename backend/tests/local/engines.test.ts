@@ -1,16 +1,36 @@
 /**
- * Asset matching against the REAL Strata v0.2.22 release shape: the CUDA tail
- * is `<backend>-<variant>` (`cuda-cuda13`), hip/sycl/metal tails equal the
- * target id. Also pins the release-availability probe the console's target
- * chips read.
+ * Asset matching against the REAL Strata release shape: the CUDA tail is
+ * `<backend>-<variant>` (`cuda-cuda13`), hip/sycl/metal tails equal the target
+ * id. Also pins the release resolution that reads the generated archive table
+ * (`strata-assets.ts`) and the availability probe the console's target chips
+ * read.
  */
 import { describe, expect, test } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { catalogModelGate, compareVersions, engineById, probeEngineAvailability } from '../../src/local/engines.js';
+import { catalogModelGate, compareVersions, engineById, gateBlocksDownload, missingCompanionBinaries, probeEngineAvailability } from '../../src/local/engines.js';
+import type { CatalogGate, CatalogPartFacts } from '../../src/local/engines.js';
+import { localTransport } from '../../src/local/transport.js';
 
 const STRATA = engineById('strata')!;
 const LLAMACPP = engineById('llamacpp')!;
+
+/** The parts a Strata-shaped engine declares, as the catalog gate reads them. */
+const frontEndPart = (installed: boolean): CatalogPartFacts => ({
+  id: 'front-end',
+  kind: 'front-end',
+  name: 'serve/server.py',
+  ...(installed ? { installed: { installDir: '/tmp/strata', managed: true } } : {}),
+});
+const shapePart = (component: string, installed: boolean): CatalogPartFacts => ({
+  id: `shape:${component}`,
+  kind: 'shape',
+  name: component,
+  component,
+  ...(installed ? { installed: { installDir: `/tmp/${component}`, managed: true } } : {}),
+});
 
 // Names verbatim from Niko1221/Strata v0.2.22 (2026-11).
 const STRATA_V0222_ASSETS = [
@@ -99,6 +119,8 @@ describe('strata matchAssets (release v0.2.22 shape)', () => {
     // A second engine family on the same release: never matched as ours.
     'strata-inkling-0.1.71-linux-x86_64-cuda-cuda13.tar.gz',
     'strata-inkling-0.1.71-windows-x86_64-cuda-cuda13.tar.gz',
+    // A release-side JSON (the retired feed's artifact). The gateway no longer
+    // reads it, but this release really carried it, so the matcher must ignore it.
     'strata-feed.json',
   ];
 
@@ -128,66 +150,25 @@ describe('strata matchAssets (release v0.2.22 shape)', () => {
 });
 
 /**
- * Strata resolves through the vendor feed (`strata-feed.json`, schema_version
- * 1) with the release walk as fallback. This stub serves both: a feed built
- * from `packages`, and a release list (empty unless a test forces the walk).
+ * Strata resolves from the generated archive table (no network at read time):
+ * each archive stays pinned to the release that built it, the row carries the
+ * vendor's published digest, and the install leg verifies it.
  */
-const feedFetch = (
-  appVersion: string,
-  packages: Array<{ name: string; url: string }> = [],
-  releases: Array<{ tag: string; assets: string[] }> = [],
-) =>
-  (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes('strata-feed.json')) {
-      return new Response(JSON.stringify({
-        schema_version: 1,
-        app: { version: appVersion },
-        engine: { packages: packages.filter((pkg) => pkg.name.startsWith('strata-engine-')).map((pkg) => ({ url: pkg.url })) },
-        control: { packages: packages.filter((pkg) => !pkg.name.startsWith('strata-engine-')).map((pkg) => ({ url: pkg.url })) },
-      }), { status: 200 });
-    }
-    if (url.includes('/releases?')) {
-      return new Response(
-        JSON.stringify(releases.map((r) => ({ tag_name: r.tag, assets: r.assets.map((name) => ({ name })) }))),
-        { status: 200 },
-      );
-    }
-    return new Response('not found', { status: 404 });
-  }) as typeof fetch;
-
 describe('probeEngineAvailability', () => {
-  const fakeFetch = (assets: string[]) =>
-    feedFetch(
-      '0.2.22',
-      assets.map((name) => ({ name, url: `https://github.com/Niko1221/Strata/releases/download/v0.2.22/${name}` })),
-    );
+  const covered = process.platform === 'win32'
+    || process.platform === 'darwin'
+    || (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64'));
 
-  test('every catalog target of this platform is reported, available or not', async () => {
-    const row = await probeEngineAvailability(STRATA, fakeFetch(STRATA_V0222_ASSETS));
+  test('every catalog target of this platform is reported from the pinned table', async () => {
+    const row = await probeEngineAvailability(STRATA);
     expect(row.id).toBe('strata');
-    expect(row.tag).toBe('v0.2.22');
     const catalog = STRATA.targets(process.platform, process.arch);
     expect(Object.keys(row.targets ?? {}).sort()).toEqual(catalog.map((t) => t.id).sort());
     for (const target of catalog) {
-      // The v0.2.22 asset list above ships every catalogued Windows target.
-      if (process.platform === 'win32') expect(row.targets?.[target.id]?.available).toBe(true);
+      if (!covered) continue;
+      // The table ships every catalogued target of every supported platform.
+      expect(row.targets?.[target.id], target.id).toEqual({ available: true, version: '0.1.73' });
     }
-  });
-
-  test('a missing asset marks exactly that target unavailable', async () => {
-    const withoutCuda13 = STRATA_V0222_ASSETS.filter((a) => !a.includes('cuda-cuda13'));
-    const row = await probeEngineAvailability(STRATA, fakeFetch(withoutCuda13));
-    if (row.targets && 'cuda13' in row.targets) {
-      expect(row.targets.cuda13).toEqual({ available: false });
-    }
-  });
-
-  test('a failed release lookup yields an error row, never a throw', async () => {
-    const failing = (async () => new Response('nope', { status: 403 })) as typeof fetch;
-    const row = await probeEngineAvailability(STRATA, failing);
-    expect(row.error).toBeTruthy();
-    expect(row.targets).toBeUndefined();
   });
 
   test('llama.cpp targets match by exact asset name against the release tag', async () => {
@@ -219,10 +200,10 @@ describe('probeEngineAvailability', () => {
  * The v0.2.27 incident (2026-12-05): the app release stopped carrying
  * `strata-engine-` archives — they stay pinned to the releases that built
  * them — so resolving `/releases/latest` and matching that release's own
- * assets reported every target unavailable. The feed names each package's
- * exact URL; the release walk is the fallback.
+ * assets reported every target unavailable. The generated table therefore
+ * records each archive's OWN tag, and the app tag only labels the row.
  */
-describe('strata release resolution (the feed pins packages across releases)', () => {
+describe('strata release resolution (the pinned table spans releases)', () => {
   const ENGINE_ASSETS = [
     'strata-engine-0.1.73-windows-x86_64-cuda-cuda12.tar.gz',
     'strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz',
@@ -243,23 +224,22 @@ describe('strata release resolution (the feed pins packages across releases)', (
     'strata-control-0.1.74.4-linux-x86_64.tar.gz',
   ];
   const engineUrl = (name: string) => `https://github.com/Niko1221/Strata/releases/download/v0.2.25/${name}`;
-  const appUrl = (name: string) => `https://github.com/Niko1221/Strata/releases/download/v0.2.27/${name}`;
-  const feedPackages = () => [
-    ...ENGINE_ASSETS.map((name) => ({ name, url: engineUrl(name) })),
-    ...CONTROL_ASSETS.map((name) => ({ name, url: appUrl(name) })),
-  ];
 
-  test('the feed names the v0.2.25 engine archives; the tag is the v0.2.27 app release', async () => {
-    const release = await STRATA.resolveRelease(feedFetch('0.2.27', feedPackages()));
-    expect(release.tag).toBe('v0.2.27');
-    expect(release.assets).toEqual(expect.arrayContaining([...ENGINE_ASSETS, ...CONTROL_ASSETS]));
-    // Every package keeps the URL the feed named, not releases/download/v0.2.27.
-    for (const { name, url } of feedPackages()) expect(release.assetUrls?.[name]).toBe(url);
+  test('the table names each engine archive on the release that built it, with a digest', async () => {
+    const release = await STRATA.resolveRelease(localTransport());
+    expect(release.assets).toEqual(expect.arrayContaining(ENGINE_ASSETS));
+    expect(release.assets.some((name) => name.startsWith('strata-control-'))).toBe(true);
+    // Every engine row keeps its own tag; the row tag is the app release.
+    for (const name of ENGINE_ASSETS) expect(release.assetUrls?.[name]).toBe(engineUrl(name));
+    for (const name of release.assets) {
+      expect(release.digests?.[name], name).toMatch(/^[0-9a-f]{64}$/);
+    }
   });
 
   test('the availability probe reports the engine version under the app tag', async () => {
-    const row = await probeEngineAvailability(STRATA, feedFetch('0.2.27', feedPackages()));
-    expect(row.tag).toBe('v0.2.27');
+    const release = await STRATA.resolveRelease(localTransport());
+    const row = await probeEngineAvailability(STRATA);
+    expect(row.tag).toBe(release.tag);
     expect(row.targets).toBeDefined();
     const covered = process.platform === 'win32' || (process.platform === 'linux' && process.arch === 'x64');
     for (const [targetId, target] of Object.entries(row.targets ?? {})) {
@@ -270,45 +250,15 @@ describe('strata release resolution (the feed pins packages across releases)', (
   });
 
   test('the control bundle may carry its own version beside the engine', () => {
-    // Feed pairing: engine 0.1.73 with control 0.1.74.4. The front-end is
+    // Table pairing: engine 0.1.73 with control 0.1.75.2. The front-end is
     // still installed, and an exact-version control archive still wins when a
     // release happens to carry one.
-    const matched = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS], 'v0.2.27');
+    const matched = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS], 'v0.2.28');
     expect(matched?.version).toBe('0.1.73');
     expect(matched?.companions?.[0]?.asset).toBe('strata-control-0.1.74.4-windows-x86_64.zip');
 
     const exact = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS, 'strata-control-0.1.73-windows-x86_64.zip']);
     expect(exact?.companions?.[0]?.asset).toBe('strata-control-0.1.73-windows-x86_64.zip');
-  });
-
-  test('without a usable feed the walk skips control-only and q4-lite-only releases', async () => {
-    // The real list shape after v0.2.27: the newest app tag carries only the
-    // installers/control/feed, v0.2.26 only the Qwen4 `strata-q4-lite` family,
-    // and the general engine channel last shipped on v0.2.25.
-    const release = await STRATA.resolveRelease(feedFetch('0.2.27', [], [
-      { tag: 'v0.2.27', assets: [...CONTROL_ASSETS, 'strata-feed.json', 'install.ps1'] },
-      { tag: 'v0.2.26', assets: ['strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda13.tar.gz'] },
-      { tag: 'v0.2.25', assets: ENGINE_ASSETS },
-    ]));
-    expect(release.tag).toBe('v0.2.25');
-    expect(release.assets).toEqual(ENGINE_ASSETS);
-  });
-
-  test('a malformed feed falls back to the release walk', async () => {
-    const malformed = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('strata-feed.json')) {
-        return new Response(JSON.stringify({ schema_version: 2, app: { version: '0.2.27' } }), { status: 200 });
-      }
-      if (url.includes('/releases?')) {
-        return new Response(JSON.stringify([
-          { tag_name: 'v0.2.25', assets: [{ name: 'strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz' }] },
-        ]), { status: 200 });
-      }
-      return new Response('not found', { status: 404 });
-    }) as typeof fetch;
-    const release = await STRATA.resolveRelease(malformed);
-    expect(release.tag).toBe('v0.2.25');
   });
 });
 
@@ -410,5 +360,143 @@ describe('catalog install gate', () => {
     if (gate.ok) return;
     expect(gate.code).toBe('unknown-requirement');
     expect(gate.param).toBe('npu');
+  });
+
+  test('a size whose layout names a component is refused until that component is installed', () => {
+    // The trigger is the COMPONENT, not the kind: what the file is decides
+    // whether a peer engine must be installed, and the gate never reads the
+    // layout's mechanism name.
+    const component = 'strata-q4-lite';
+    const gate = catalogModelGate({}, { machine: cudaBox, component, engineInstalled: false, assets: [shapePart(component, false)] });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('shape-engine-required');
+    // The jump target is the asset id the engine's own table installs — the
+    // console never rebuilds it from a component spelling.
+    expect(gate.part).toEqual({ asset: 'shape:strata-q4-lite', name: 'strata-q4-lite' });
+    expect(catalogModelGate({}, {
+      machine: cudaBox,
+      component,
+      engineInstalled: false,
+      assets: [shapePart(component, true), frontEndPart(true)],
+    }).ok).toBe(true);
+  });
+
+  test('a component gate names no part when the engine declares no row for it', () => {
+    // Nothing on any page installs this, so the console must not be handed a
+    // jump target that 404s — the refusal stays prose.
+    const gate = catalogModelGate({}, { machine: cudaBox, component: 'nobody-installs-me' });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('shape-engine-required');
+    expect(gate.part).toBeUndefined();
+  });
+
+  test('a component-launched size needs the Python front-end even with the general engine absent', () => {
+    const component = 'strata-q4-lite';
+    // The component is present, so the component gate clears; the front-end is
+    // the piece a fresh machine lacks, and it is what SPAWNS the binary.
+    const gate = catalogModelGate({}, {
+      machine: cudaBox,
+      component,
+      engineInstalled: false,
+      assets: [shapePart(component, true), frontEndPart(false)],
+    });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('front-end-required');
+    expect(gate.part).toEqual({ asset: 'front-end', name: 'serve/server.py' });
+    // A missing component is reported first: it is the bigger download, and the
+    // row should send the operator to the card that installs both.
+    const both = catalogModelGate({}, {
+      machine: cudaBox,
+      component,
+      engineInstalled: false,
+      assets: [shapePart(component, false), frontEndPart(false)],
+    });
+    expect(both.ok).toBe(false);
+    if (both.ok) return;
+    expect(both.code).toBe('shape-engine-required');
+  });
+
+  test('a non-shape catalog row still requires the general engine to download', () => {
+    const gate = catalogModelGate({}, { machine: cudaBox, engineInstalled: false });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('engine-not-installed');
+  });
+
+  test('every layout an engine that declares a front-end can install needs that front-end', () => {
+    // A general Strata family launches through the same Python tree as a shape
+    // pack, so a gate that asked only the shape branch let a gguf-pack row
+    // download weights into a machine that could not start them.
+    const gate = catalogModelGate({}, {
+      machine: cudaBox,
+      engineInstalled: true,
+      assets: [frontEndPart(false)],
+    });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('front-end-required');
+    // No declared front-end row = this engine's launches do not go through one,
+    // so the gate does not ask.
+    expect(catalogModelGate({}, {
+      machine: cudaBox,
+      engineInstalled: true,
+      assets: [],
+    }).ok).toBe(true);
+  });
+});
+
+/**
+ * A gate is a MESSAGE, not always a veto. Only a machine fact (no NVIDIA
+ * driver, a requirement this build cannot verify) refuses the download: the
+ * bytes could never run on this host. Everything the engines page installs or
+ * updates is a note beside an offered download — the weights do not need the
+ * part, only the LAUNCH does.
+ */
+describe('catalog gate download classification', () => {
+  const cases: Array<[CatalogGate, boolean]> = [
+    [{ ok: false, code: 'front-end-required' }, false],
+    [{ ok: false, code: 'shape-engine-required', part: { asset: 'shape:strata-q4-lite', name: 'strata-q4-lite' } }, false],
+    [{ ok: false, code: 'engine-not-installed' }, false],
+    [{ ok: false, code: 'engine-too-old', param: '0.1.44' }, false],
+    [{ ok: false, code: 'needs-nvidia' }, true],
+    [{ ok: false, code: 'unknown-requirement', param: 'npu' }, true],
+    [{ ok: true }, false],
+  ];
+
+  test('only a machine fact refuses the transfer', () => {
+    for (const [gate, blocks] of cases) {
+      expect(gateBlocksDownload(gate)).toBe(blocks);
+    }
+  });
+});
+
+/**
+ * The encoder rides every Strata build but is not a server binary: the
+ * front-end spawns it only when the generated config has a vision block, and
+ * that block is written only when the file is there. So its absence costs the
+ * feature silently — the build row has to say it (ADR-0045).
+ */
+describe('build companions', () => {
+  test('a declared companion missing from the build is reported; present is not', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-engine-build-'));
+    try {
+      const binary = path.join(dir, process.platform === 'win32' ? 'strata.exe' : 'strata');
+      const encoder = path.join(dir, process.platform === 'win32' ? 'strata-vision.exe' : 'strata-vision');
+      fs.writeFileSync(binary, '');
+
+      expect(missingCompanionBinaries('strata', binary)).toEqual([path.basename(encoder)]);
+      fs.writeFileSync(encoder, '');
+      expect(missingCompanionBinaries('strata', binary)).toEqual([]);
+
+      // An engine that declares no companions never reports (llama.cpp has no
+      // encoder leg), and a record with no binary has nothing to read beside.
+      expect(missingCompanionBinaries('llamacpp', binary)).toEqual([]);
+      expect(missingCompanionBinaries('strata', undefined)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

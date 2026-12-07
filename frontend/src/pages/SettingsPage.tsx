@@ -1133,6 +1133,21 @@ export const SettingsPage: React.FC = () => {
                 {t('settings.menuCollapsibleHint')}
               </div>
             </>}
+
+            {/* Applies to BOTH styles, so it sits outside the style-specific
+                blocks above. ON by default: the local-inference group is six
+                rows, and hiding it is a deliberate declutter rather than the
+                first-run state. */}
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+              <span>{t('settings.menuLocalGroup')}</span>
+              <Switch
+                checked={navPreference.localGroupVisible}
+                onChange={(value) => applyNavPreference({ localGroupVisible: value })}
+              />
+            </label>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('settings.menuLocalGroupHint')}
+            </div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderTop: '1px solid var(--divider)', paddingTop: '10px' }}>
               {t('settings.menuStorageHint')}
             </div>

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { engineSupportFor } from '../../src/local/engines.js';
 import { readGgufMeta, type GgufMeta } from '../../src/local/gguf.js';
 import { listInstalledModels, META_SCAN_VERSION, modelsRoot } from '../../src/local/model-store.js';
+import { setStrataCatalogForTests } from '../../src/local/strata/index.js';
 import { buildGguf, type GgufKv } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace } from './strata-fixture.js';
 
@@ -19,6 +20,7 @@ const strataRoots: string[] = [];
 
 afterEach(() => {
   for (const root of strataRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  setStrataCatalogForTests(undefined);
 });
 
 function writeGguf(name: string, kvs: GgufKv[]): string {
@@ -203,7 +205,7 @@ describe('engineSupportFor', () => {
     const ws = makeStrataWorkspace({ slug: 'abl-iq2_xs', modelDir: 'abl-IQ2_XS' });
     strataRoots.push(ws.root);
     const moe = engineSupportFor(ws.modelPath, moeMeta);
-    expect(moe.runnable).toEqual(['llamacpp', 'strata']);
+    expect(moe.runnable).toEqual(['strata', 'llamacpp']);
     const dense = engineSupportFor(ws.modelPath, denseMeta);
     expect(dense.runnable).toEqual(['llamacpp']);
     expect(dense.engines.strata?.family).toBe(false);
@@ -213,6 +215,73 @@ describe('engineSupportFor', () => {
     const support = engineSupportFor('model.safetensors', null);
     expect(support.runnable).toEqual([]);
     expect(support.moe).toBe(false);
+  });
+
+  test('a pack\'s dense half is not a model: only the declaring engine may launch it', () => {
+    // A ready-made pack anchors on its DENSE GGUF, so llama.cpp's extension
+    // check used to claim it — and the console offered a launch that loads half
+    // a model (the experts live in `pack/experts.bin`) with no error at all.
+    const support = engineSupportFor('qwen-nvfp4-gptq-dense.gguf', moeMeta);
+    expect(support.engines.llamacpp?.serves).toBe(false);
+    expect(support.engines.llamacpp?.reason).toContain('dense');
+    expect(support.engines.llamacpp?.reason).toContain('component');
+    expect(support.runnable).not.toContain('llamacpp');
+
+    // The PLE table beside it is a `.gguf` too, and just as unloadable.
+    const ple = engineSupportFor('ple-fp8.gguf', moeMeta);
+    expect(ple.engines.llamacpp?.serves).toBe(false);
+    expect(ple.runnable).not.toContain('llamacpp');
+  });
+
+  test('a layout component is refused for a NEW engine too, without naming it anywhere', () => {
+    const support = engineSupportFor('ple-fp8.gguf', null);
+    for (const [engineId, verdict] of Object.entries(support.engines)) {
+      // Strata declares the file, so it answers for itself; every other engine
+      // is refused by the declared fact, not by knowing Strata's directory.
+      if (engineId === 'strata') continue;
+      expect(verdict.serves).toBe(false);
+    }
+    expect(support.runnable).toEqual([]);
+  });
+
+  test('the anchor of every family stays a model: weights roles are not components', () => {
+    // `pack` is the anchor by definition — a shape family's `.strata` pack or
+    // the GGUF shard a `.gguf` layout reads in place. Refusing those would take
+    // legitimate llama.cpp rows away (`Qwen4 … UD-*` are ordinary GGUFs).
+    const shapeGguf = engineSupportFor('Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', moeMeta);
+    expect(shapeGguf.engines.llamacpp?.serves).toBe(true);
+    expect(shapeGguf.runnable).toContain('llamacpp');
+    const packed = engineSupportFor('Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf', moeMeta);
+    expect(packed.runnable).toContain('llamacpp');
+  });
+
+  test('the component rule follows the catalog in force, not a baked-in table', () => {
+    setStrataCatalogForTests({
+      families: [
+        {
+          id: 'probe',
+          title: 'Probe family',
+          by: 'vendor',
+          about: '',
+          layout: { kind: 'ready-pack' as const, roles: ['pack', 'dense'] },
+          models: [
+            {
+              id: 'probe',
+              about: '',
+              repo: 'vendor/probe',
+              downloadBytes: 2,
+              files: [
+                { path: 'half-dense.gguf', size: 1, sha256: 'a'.repeat(64), role: 'dense' },
+                { path: 'pack/dense.bin', size: 1, sha256: 'b'.repeat(64), role: 'pack' },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(engineSupportFor('half-dense.gguf', moeMeta).runnable).not.toContain('llamacpp');
+    // An unremarkable GGUF is untouched by the same catalog.
+    expect(engineSupportFor('other.gguf', moeMeta).runnable).toContain('llamacpp');
   });
 
   test('a family refusal cached before the runtime existed is re-derived once the files are there', () => {
@@ -244,7 +313,7 @@ describe('engineSupportFor', () => {
             strata: {
               serves: false,
               family: true,
-              reason: "Strata's run config is generated here, but its inputs are missing: serve/server.py in somewhere.",
+              reason: "Strata's front-end runtime is missing or incomplete: serve/server.py under somewhere. Install or repair it from the Strata card on the Inference Engines page.",
             },
           },
         },
@@ -255,5 +324,63 @@ describe('engineSupportFor', () => {
     expect(row?.meta?.engines?.strata?.buildable).toBe(true);
     expect(row?.meta?.engines?.strata?.reason).toContain('built pack');
     expect(row?.meta?.engines?.strata?.reason).not.toContain('serve/server.py');
+  });
+
+  test('a shape-pack anchor that is not a GGUF still gets a verdict from the registry scan', () => {
+    // A `.strata` pack is the shape engine's OWN format: the file is not a
+    // GGUF, so a header scan cannot describe it — but the engine resolves the
+    // family from the pinned catalog name and serves the layout. Gating the
+    // lazy scan on `.gguf` left such a row with NO meta block at all, which the
+    // console rendered as "no engine can run this model" for a model Strata
+    // actually serves.
+    const PACK = 'Shape-Anchor.strata';
+    const PLE = 'Shape-PLE.gguf';
+    setStrataCatalogForTests({
+      families: [
+        {
+          id: 'shape-family',
+          title: 'Shape family',
+          by: 'vendor',
+          about: '',
+          layout: { kind: 'shape-pack' as const, roles: ['pack', 'ple'], component: 'strata-q4-lite' },
+          models: [
+            {
+              id: 'compact',
+              about: '',
+              repo: 'vendor/shape-family',
+              files: [
+                { path: PACK, size: 1, sha256: 'e'.repeat(64), role: 'pack' },
+                { path: PLE, size: 1, sha256: 'e'.repeat(64), role: 'ple' },
+              ],
+              downloadBytes: 2,
+            },
+          ],
+        },
+      ],
+    } as never);
+    const dir = path.join(tmp, 'shape-family');
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, PACK);
+    fs.writeFileSync(filePath, '');
+    fs.writeFileSync(path.join(dir, PLE), '');
+    // The gateway-owned front-end exists; only the compiled shape engine is
+    // absent, so the verdict is the installable `shape-engine-required`.
+    const ws = makeStrataWorkspace({ withPack: false, slug: 'shape-family', modelDir: 'shape-family' });
+    strataRoots.push(ws.root);
+    const id = 'vendor/shape-family/Shape-Anchor.strata';
+    const state = {
+      [id]: { id, repo: 'vendor/shape-family', filename: PACK, filePath, size: 1, downloadedAt: 1 },
+    };
+    const models = modelsRoot();
+    fs.mkdirSync(models, { recursive: true });
+    fs.writeFileSync(path.join(models, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+
+    const row = listInstalledModels().find((item) => item.id === id);
+    // The verdict exists and names the family; the component is absent in the
+    // sandbox, so the refusal names that part instead of going silent.
+    expect(row?.meta?.engines?.strata?.family).toBe(true);
+    expect(row?.meta?.engines?.strata?.serves).toBe(false);
+    expect(row?.meta?.engines?.strata?.code).toBe('shape-engine-required');
+    expect(row?.meta?.runnable).toEqual([]);
   });
 });

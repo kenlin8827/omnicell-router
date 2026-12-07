@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
 import {
+  catalogModelGate,
   engineById,
   engineRuntimeInfo,
   engineSupportFor,
@@ -22,6 +23,7 @@ import {
   writeInstalledEngines,
 } from '../../src/local/engines.js';
 import { modelsRoot } from '../../src/local/model-store.js';
+import type { EngineLaunchTarget } from '../../src/local/engine-runtime.js';
 import {
   DEFAULT_RUN_OPTIONS,
   setLocalRunnerDepsForTests,
@@ -33,6 +35,10 @@ const STUB_ID = 'stub-engine';
 const STUB_BIN = 'stub-server';
 const spawnCalls: { cmd: string; args: string[] }[] = [];
 const alivePids = new Set<number>();
+/** Rows the stub DECLARES as launchable without an install record — the shape
+ *  engine's situation (`strata-hy4` beside `strata-engine`). Mutable so one case
+ *  can put a machine in that state and restore it. */
+let stubLaunchTargets: EngineLaunchTarget[] = [];
 
 /** The third engine: serves `.stub` weight files, declares its own placement,
  *  and needs one operator-supplied directory. */
@@ -120,11 +126,37 @@ function registerStub(): void {
           },
         ],
       }),
+      // Rows the engine starts without an install record (see the variable).
+      launchTargets: () => stubLaunchTargets,
+      // The parts this engine needs BESIDE its install record, declared with its
+      // OWN ids. The catalog gate links whatever id this table returns, so a
+      // third engine's refusal stays actionable with no core edit — nothing in
+      // core spells `front-end` for anyone.
+      assets: () => [
+        { id: 'stub-runtime', kind: 'front-end' as const, label: 'test', name: 'stub-runtime.bin' },
+        { id: 'stub-npu', kind: 'shape' as const, label: 'test', name: 'stub-npu', component: 'stub-npu' },
+      ],
     },
   });
 }
 
 let modelId = '';
+let stubInstallDir = '';
+
+/** The engine's OWN install record (one target), restored after the case that
+ *  takes it away to model a shape-only machine. */
+function writeStubInstall(): void {
+  writeInstalledEngines({
+    [`${STUB_ID}:cpu`]: {
+      engine: STUB_ID,
+      version: 'v0',
+      target: 'cpu',
+      installDir: stubInstallDir,
+      binaries: [path.join(stubInstallDir, 'stub-server.exe')],
+      installedAt: Date.now(),
+    },
+  });
+}
 
 beforeAll(() => {
   const dir = modelsRoot();
@@ -149,16 +181,8 @@ beforeAll(() => {
   const installDir = path.join(getOcrHomeDir(), 'engines', STUB_ID, 'v0-cpu');
   fs.mkdirSync(installDir, { recursive: true });
   fs.writeFileSync(path.join(installDir, 'stub-server.exe'), '');
-  writeInstalledEngines({
-    [`${STUB_ID}:cpu`]: {
-      engine: STUB_ID,
-      version: 'v0',
-      target: 'cpu',
-      installDir,
-      binaries: [path.join(installDir, 'stub-server.exe')],
-      installedAt: Date.now(),
-    },
-  });
+  stubInstallDir = installDir;
+  writeStubInstall();
 
   alivePids.add(43210);
   setLocalRunnerDepsForTests({
@@ -242,8 +266,26 @@ describe('a runtime-registered engine', () => {
     expect(stubFields.some((field) => field.runPageOwned === true)).toBe(false);
   });
 
-  test('version-tag listing is optional adapter surface, not a name check', () => {
-    // llama.cpp offers a nightly tag STREAM (the picker needs the list);
+  test('its parts reach the catalog gate by the engine OWN asset ids', () => {
+    // A family gated on a component and a launch that needs the front-end both
+    // answer from the stub's `assets()` table. The gate links the id it finds
+    // there (`stub-runtime`, `stub-npu`) — the word "front-end" appears nowhere
+    // in core for this engine, which is what a fourth engine inherits free.
+    const machine = { platform: 'win32', arch: 'x64', nvidia: false, cudaMajor: 0, amdRocm: false, vulkan: false };
+    const assets = engineById(STUB_ID)!.runtime!.assets?.() ?? [];
+    const component = catalogModelGate({}, { machine, component: 'stub-npu', assets });
+    expect(component.ok).toBe(false);
+    if (component.ok) return;
+    expect(component.code).toBe('shape-engine-required');
+    expect(component.part).toEqual({ asset: 'stub-npu', name: 'stub-npu' });
+    const frontEnd = catalogModelGate({}, { machine, engineInstalled: true, assets });
+    expect(frontEnd.ok).toBe(false);
+    if (frontEnd.ok) return;
+    expect(frontEnd.code).toBe('front-end-required');
+    expect(frontEnd.part).toEqual({ asset: 'stub-runtime', name: 'stub-runtime.bin' });
+  });
+
+  test('version-tag listing is optional adapter surface, not a name check', () => {    // llama.cpp offers a nightly tag STREAM (the picker needs the list);
     // Strata has one stable channel (the picker shows that tag). Both are the
     // engine's own answer, so the route branches on the capability, not the id.
     expect(typeof engineById('llamacpp')?.listTags).toBe('function');
@@ -261,5 +303,45 @@ describe('a runtime-registered engine', () => {
     expect(call.args[0]).toBe('--root');
     expect(call.args).toContain('--listen');
     stopLocalRun(res.run.id);
+  });
+
+  test('a DECLARED launch row stands in for a missing install record', async () => {
+    // Strata's shape engines are compiled per model geometry and unpacked
+    // beside the general engine, so the gateway holds no install record for
+    // them. Without this hook a shape-only machine reads "not installed" after
+    // a successful, checksum-verified install (ADR-0045 §7).
+    writeInstalledEngines({});
+    stubLaunchTargets = [{
+      target: 'cpu',
+      version: 'v0',
+      installDir: stubInstallDir,
+      binaries: [path.join(stubInstallDir, 'stub-server.exe')],
+      installedAt: Date.now(),
+      component: 'stub-shape',
+    }];
+    try {
+      // An explicit target picks among the declared rows; no target takes the
+      // first, exactly like the install path.
+      const picked = await startLocalRun({ modelId, engine: STUB_ID, target: 'cpu' });
+      expect(picked.ok).toBe(true);
+      if (picked.ok) {
+        expect(picked.run.target).toBe('cpu');
+        expect(picked.run.binary).toContain(STUB_BIN);
+        stopLocalRun(picked.run.id);
+      }
+      const fallback = await startLocalRun({ modelId, engine: STUB_ID, options: { ...DEFAULT_RUN_OPTIONS } });
+      expect(fallback.ok).toBe(true);
+      if (fallback.ok) stopLocalRun(fallback.run.id);
+
+      // No record AND no declared row is still a refusal — the hook is not a
+      // blanket "launch anyway".
+      stubLaunchTargets = [];
+      const refused = await startLocalRun({ modelId, engine: STUB_ID });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.code).toBe('engine-not-installed');
+    } finally {
+      stubLaunchTargets = [];
+      writeStubInstall();
+    }
   });
 });

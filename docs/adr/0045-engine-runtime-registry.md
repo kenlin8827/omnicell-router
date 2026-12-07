@@ -501,7 +501,7 @@ field (`runPageOwned`) and the run page renders it (with the paired draft GGUF
 beside it) while the launch drawer skips every field so marked — the console
 filters on the flag, never on a field key or label, so two boxes for one stored
 value cannot appear and a renamed field cannot break the filter. Every choice
-the engine accepts stays in the list. Detect records what is on disk; it does not remove a choice. "No longer usable" is a PROFILE fact, never a scan fact: a `draft-*` type that needs a GGUF but has none on the profile is dropped, and a type this build does not offer is dropped — a draft GGUF kept outside the models root (a shared drafts folder, a hand-typed path) and a Strata mode whose layer has not been fetched yet both survive, because the picker's on-disk list answers what to OFFER, not what to keep. The vision projector path is stored on that model's profile for this engine, edited under the vision switch; empty discovers one beside the model file or under the data models directory. The first time
+the engine accepts stays in the list. Detect records what is on disk; it does not remove a choice. "No longer usable" is a PROFILE fact, never a scan fact: a `draft-*` type that needs a GGUF but has none on the profile is dropped, and a type this build does not offer is dropped — a draft GGUF kept outside the models root (a shared drafts folder, a hand-typed path) and a Strata mode whose layer has not been fetched yet both survive, because the picker's on-disk list answers what to OFFER, not what to keep. The vision projector path is stored on that model's profile for this engine, edited under the vision switch on the layouts that OFFER that row (a GGUF / ready pack, where the file is a `mmproj-*.gguf`); empty discovers one beside the model file or under the data models directory. A shape family offers the switch ONLY — its projector is a catalog role artefact, not a choice (the 2026-12-07 vision amendment below). The first time
 exactly one paired GGUF matches, llama.cpp's profile takes it; a later
 Detect refreshes the list and does not overwrite a choice the operator
 already made, except to drop a choice that is no longer usable.
@@ -557,25 +557,20 @@ ships two catalogs, and only one of them is useful inside a gateway:
 
 | Catalog | Where | Status |
 |---|---|---|
-| signed feed (`strata-feed.json`, Ed25519 `.sig`) | release assets | models ADDED after a release; the `models` member is EMPTY today |
-| the release's own tables (`FAMILIES`, `OWN_PATH_FAMILIES`, `MODELS`, `HF_REVISIONS`, `REPO_PINS`, `REV_PINS`) | `setup.py` in the installed control bundle | the official list every Strata install offers |
+| signed feed (`strata-feed.json`, Ed25519 `.sig`) | release assets | retired as a source (2026-12-06): the gateway reads the pinned archive table `strata-assets.ts` instead |
+| the release's own tables (`FAMILIES`, `OWN_PATH_FAMILIES`, `MODELS`, `HF_REVISIONS`, `REPO_PINS`, `REV_PINS`) | `setup.py` in the control bundle | read at TABLE-GENERATION time into `strata-index.ts`, never at request time |
 
-`EngineRuntime.catalog?()` is the extension point (the sixth seam of §5), and
-`backend/src/local/strata-catalog.ts` answers it by EXECUTING the installed
-bundle with the bundle's own interpreter. Nothing is restated in TypeScript:
-file names come from `model_file`/`model_quant`, the shard count from
-`model_shards`, the commit from `model_hf`, the digests from `REPO_PINS` /
-`REV_PINS`. The answer is cached under the bundle's signature (mtime + size of
-`setup.py` / `VERSION`) AND the machine facts the fit verdict was computed from,
-with one asymmetry: a SUCCESS stays valid until the bundle changes, while a
-FAILURE is re-tried after a minute — the extraction has a 60 s ceiling, so one
-timeout on a loaded machine would otherwise pin "no catalog" for that engine
-until the operator reinstalled it.
-in a small bounded map — a single slot thrashed: a launch or pack resolves the
-model's family with no machine (`catalogFamilyFor`) while the console reads with
-this host's numbers, so one slot re-ran the interpreter on every console visit
-that followed an install. A vendor release re-reads; nothing else pays.
-
+`EngineRuntime.catalog?()` is the extension point (the sixth seam of §5). The seam
+originally answered by EXECUTING the installed control bundle with the bundle's
+own interpreter, caching the result under the bundle's signature; that mechanism
+is RETIRED (see the 2026-12-06 amendment above) because the first catalog read
+could sit on a 63 MB download. The seam is now a synchronous memory read of the
+committed table (`strata-index.ts`). No network source contributes a catalog row:
+the pinned archive table (`strata-assets.ts`) supplies install artefacts (engine,
+control and shape packages) and never model rows, and the vendor's signed feed is
+no longer read at all (see the 2026-12-06 amendment below). Nothing is cached
+under a bundle signature, nothing runs an interpreter, and no machine facts enter
+the answer.
 `EngineRuntime.drafter?` is the neighbouring declaration: `true` means the
 engine runs on an optional drafter artefact the gateway can fetch for it, so the
 console renders the engine card's drafter row (fed by the engine-agnostic
@@ -665,11 +660,12 @@ inside Strata, because each one is a fact about engines in general:
   now declares `requires?: string[]` (the machine vocabulary target
   recommendation already uses: `nvidia`) and `minEngine` was already declared;
   `catalogModelGate()` resolves both against this host and the INSTALLED engine,
-  the catalog read annotates the blocked rows (`gates`), and the download route
-  refuses with `409 catalog-not-installable`. An unknown requirement token fails
-  CLOSED — the field exists because the model breaks without it. This is the
-  129 GB download that an AMD box or an outdated engine would otherwise refuse
-  only at launch.
+  the catalog read annotates the gated rows (`gates`), and the download route
+  refuses a MACHINE fact with `409 catalog-not-installable` (see the 2026-12-07
+  amendment: a missing part is a note, not a refusal). An unknown requirement
+  token fails CLOSED — the field exists because the model breaks without it.
+  This is the 129 GB download that an AMD box would otherwise refuse only at
+  launch.
 - **One anchor, resolved once.** `EngineCatalogModel.anchor` is computed by the
   catalog reader (a ready pack's dense half; shard 1 for everything else), so
   the install route and the console register and display the same transfer
@@ -683,8 +679,9 @@ inside Strata, because each one is a fact about engines in general:
   independently removable — the inode survives either unlink — and an entry
   whose file vanished falls back to the network.
 
-The regression surface is `backend/tests/local/strata-catalog.test.ts` (pins kept, unpinned files dropped, repeated vendor shard lists collapsed, ready-pack
-roles kept, the anchor and `requires`), `backend/tests/local/strata-runtime.test.ts`
+The regression surface is `backend/tests/local/strata-index.test.ts` (the committed
+table's family list, id uniqueness, pins/sizes/digests, pack roles and the
+no-machine-verdict rule), `backend/tests/local/strata-runtime.test.ts`
 (a ready pack's role argv, its dense anchor, the draft chain after the pack and
 the per-step skips), `backend/tests/local/build-jobs.test.ts` (a satisfied step
 spawns nothing; a runnable model with no draft layer starts one),
@@ -719,14 +716,48 @@ the gateway silently depended on state this machine already had:
   archive root rewrote it to `../../python3.12` and no run could start on Linux
   or macOS. `extractTarGz` now keeps the link text, refuses absolute targets and
   any that escape the destination (skipped, never fatal).
-- **Engine first, then catalog.** The catalog is read OUT of the installed
-  engine bundle, so a machine without the engine has nothing to read:
-  `/catalog` answers `catalog: null` with "install <engine> first", and
-  `/catalog/download` answers `409 engine-not-installed` (it used to say "this
-  engine ships no model catalog"). A target whose `requires` the dependency probe
-  reports missing is refused with `409 target-requirements-unmet` before the
-  transfer, and the console disables that chip with the missing runtime named —
-  a probe that never ran stays permissive (offline machines keep working).
+- **Official browse = a BUILT-IN table, full stop.** The official market table is
+  a static module,
+  `backend/src/local/strata-index.ts`, generated from the vendor's own tables
+  (the control archive's family dump and `docs/MODELS.md`) and committed with
+  every file's repository, pinned 40-hex revision, size and SHA-256. A catalog
+  read is therefore a memory read: no control-archive download, no Python
+  interpreter, no SWR file, no in-flight promise and no "warming" state — the
+  first visit cannot sit on "loading the engine catalog" behind a 63 MB
+  transfer, which is exactly what a stalled body used to do. Install packages
+  come from the sibling pinned table `strata-assets.ts` (engine / control /
+  shape archives, each with its own tag and digest); the vendor's feed that
+  used to name them is retired — see the 2026-12-06 amendment — and its `models`
+  member was never populated anyway, so a model overlay that could never carry a
+  row was never a seam. Hugging Face org scraping is **not** a
+  catalog source either. A vendor release is picked up by regenerating the
+  tables, and each table's own test pins the invariants (unique ids, a 40-hex
+  revision per row, the anchor inside the file list, `downloadBytes` equal to
+  the file sizes). `/catalog` answers `no-catalog` only when no table was
+  shipped for the engine.
+  **Refreshing it is one command, and its numbers are never typed by hand.**
+  `scripts/gen-strata-index.ts` reads every declared file at the row's PINNED
+  revision (the Hub API at that revision; the LFS digest is the weights' own
+  digest, and a small non-LFS file is hashed from its bytes) and rewrites
+  `size`, `sha256` and the derived `downloadBytes`. A dry run reports drift,
+  `--check` exits non-zero on it, and `--list <repo>@<rev>` prints a
+  repository's tree to compose a new row. What the script will NOT decide is the
+  vendor's own vocabulary — which files belong to a quant, which role each one
+  plays, which revision to pin — because no API publishes that mapping and a
+  runtime guess would install the wrong weights. A missing file, an unreadable
+  small file or an anchor outside the row is an error, and nothing is written.
+  Launch still uses `<ocrHome>/strata/runtime`, landed by the ENGINE INSTALL's
+  control companion (there is no separate control-browse download any more).
+  `/catalog/download` answers `409 engine-not-installed`
+when the general engine is absent; a shape family's download first installs the
+family's own engine component (a `kind: 'shape'` row in `strata-assets.ts`, see
+the amendment below) and only answers `409 shape-engine-required` when that
+install fails. A
+target whose `requires`
+  the dependency probe reports missing is refused with
+  `409 target-requirements-unmet` before the transfer, and the console disables
+  that chip with the missing runtime named — a probe that never ran stays
+  permissive (offline machines keep working).
 - **Space is checked before bytes move.** `downloadCatalogModel` compares the
   bytes it still has to write (files already on disk or in the content index are
   not counted, so a resume is not refused) plus 1 GiB of headroom against the
@@ -741,34 +772,30 @@ with only the PACK named as missing.
 
 
 The tab lists each family as a COLLAPSED accordion row (title · by · variant
-count · size range · readiness), and families expand INDEPENDENTLY — several may
-be open at once. Single-open was implemented and REVERTED: it is tidier on paper
-(the collapsed headers already carry each family's size range, so an expansion
-only means "I am picking a size in this family"), but the first click under an
-open body collapses it while the clicked one expands, so every header BELOW the
-pointer moves. On this page that read as the list jumping, which is worse than
-the extra height it saved — a reference table must not move under the cursor.
-Collapsed is the default and nothing is persisted. The indicator LEADS the row
+count · size range · readiness), and the accordion is SINGLE-OPEN: opening one
+family folds the one that was open, so exactly one body is on screen. The
+collapsed headers already carry each family's size range, so an expansion only
+means "I am picking a size in this family" — one family at a time is the whole
+comparison, and the list never turns into several pages of stacked size rows.
+Collapsed is the default and nothing is persisted. A filter query opens its
+FIRST surviving family so the sizes it matched are visible (an explicit click
+still wins until the query changes), and clearing the query folds the accordion
+back. The indicator LEADS the row
 (chevron, accent when open) — on a collapsed accordion the left edge is where the
 eye looks for "there is more" — and the right end carries the numbers instead of
 a second arrow. Expanded bodies are plain rows inside the card, never a second
 nested card: the body already is the container, and a row with its own border
 reads as a floating box.
 
-A size row carries the three figures an operator actually compares as
-MICRO-BADGES on the name line, each with its icon (download · RAM · VRAM) so the
-column reads without labels: download bytes, the engine's planned system RAM,
-and the VRAM this size would occupy on THIS machine. The last one is the
-engine's own placement (`gpu_fit.fit`), not a gateway estimate: the console
-sends the detected `ramGb`/`vramGb`, the bundle computes `vram_use_gb` and its
-`fits` / `tight` / `spills` verdict, and a `spills` verdict (part of the experts
-read from the SSD) adds an amber warning chip. The machine is part of the catalog
-cache key, so a memory upgrade re-reads instead of serving the old verdict. The
-NEED fed to `fit()` is the vendor's memory figure — Gyro's total (`mem_total` +
-`ram_gb`), else the experts' bytes (`arena_gb`), else the plan — never the
-download size: a Flash-Next download carries the 28.8 GB n-gram table that is
-read from the SSD per token and never resident, so the download as the need
-marked every size `spills` on a machine the vendor says fits.
+A size row carries the two figures an operator actually compares as MICRO-BADGES
+on the name line, each with its icon (download · RAM) so the column reads without
+labels: download bytes and the engine's planned system RAM. A per-host VRAM
+estimate and a `fits` / `tight` / `spills` verdict were REMOVED with the
+extractor: the committed table is machine-independent, no overlay exists, and a
+badge whose source can never produce it is dead UI. The
+machine's own numbers stay where they are measured — the plan preview and the run
+page — and download is still gated per host by `requires` / `minEngine`, which the
+table does declare.
 
 The per-size copy and provenance are **hidden by default**. An expanded family isa comparison table — pick a size by its numbers — and a two-line description
 under every row turned twelve sizes into a wall of 10px text whose own ellipsis
@@ -842,3 +869,956 @@ selected value always survives so a hand-typed path outside the models root is
 not erased). The paired draft path shows as a one-line status; the path input
 stays behind "Edit path". Estimated speed carries a note that draft
 acceleration is not in that number — Measure is.
+
+## Amendment — 2026-12-06: archive resolution is a PINNED TABLE; the vendor feed is gone
+
+The install resolvers used to read `releases/latest/download/strata-feed.json`.
+That read is one small JSON GET only in principle — GitHub answers it with a
+redirect to `release-assets.githubusercontent.com`, so the round trip is
+CONNECT + TLS + redirect + a second TLS leg + the body, and over the market's
+outbound proxy (`localTransport`, ADR-0022) it failed often enough that shapes
+were uninstallable on ordinary links. A read whose only job is to repeat three
+asset-name lists also gave the gateway a second source of truth next to the
+releases themselves, with its own failure taxonomy
+(`timeout` / `refused` / `http` / `parse` / `network`), its own disk SWR cache,
+its own `feed.local.json` escape hatch and its own 15 s deadline.
+
+The replacement is the shape the catalog already took: a GENERATED table,
+`backend/src/local/strata-assets.ts`, one row per installable archive —
+`(kind, shape, platform, variant) → version, tag, asset, size, sha256`.
+`scripts/gen-strata-index.ts` (the model table's generator) reads the GitHub
+releases API, which returns `size` and `digest: sha256:…` per asset, keeps the
+newest archive per key, and rewrites the table on `--write`; a dry run reports
+drift and `--check` exits non-zero on it. Resolution is a memory read, so no
+install and no availability row can hang on a vendor edge.
+
+The two tables have independent sources, so `--assets` refreshes ONLY the
+archive table and reads no Hub listing — a mirror that is down must not block a
+release refresh (and a release sweep must not be the reason a hundred model-file
+reads time out).
+
+Three facts the table makes explicit that the feed obscured:
+
+- **Each archive is addressed on its OWN tag** (`strataPackageUrl(row)`), never
+  on the newest app tag. Engine 0.1.73 lives on v0.2.25 while the front-end
+  0.1.75.2 lives on v0.2.28.
+- **The digest is part of the row.** `ResolvedRelease.digests` carries the
+  vendor's published sha256 per asset and the engine, companion and shape legs
+  all pass it into `downloadAssetToFile`, so a download is verified before it is
+  unpacked. (The feed carried digests too, but the old resolver dropped them and
+  installed unverified bytes.)
+- **The console tag is the newest front-end release** (`strataReleaseTag()`),
+  while an engine version is parsed from its matched asset name. The two were
+  already independent; a table makes that a property rather than a coincidence
+  of whichever package list arrived first.
+
+`probeEngineAvailability` reads the same table through `resolveRelease`, so a
+Strata availability row needs no network read at all. `strata-shapes.ts` matches
+`kind === 'shape'` rows by normalized shape name (`q4-lite` ≡ `q4_lite`) +
+platform + variant, so the archive spelling and the catalog component id agree
+without a hand-written alias. `llama.cpp` is unaffected: its `resolveRelease`
+still walks the release list under `ENGINE_RELEASE_TIMEOUT_MS` (25 s), which is
+what that budget was for.
+
+Deleted with the feed: `strata-control.ts` (online → disk SWR →
+`feed.local.json`), `strata-feed-url.ts` and `strata-feed-swr.test.ts`. An
+operator-maintained `feed.local.json` is no longer read — a private mirror is a
+`--proxy` / `HF_ENDPOINT` concern for the GENERATOR, not a runtime override.
+
+One load-time fact survives unchanged: Strata's `EngineDef.runtime` stays a
+GETTER, because the `strata` module is in the cycle (`strata` → `strata-shapes` →
+`engines` → `strata`) and reading `STRATA_RUNTIME` while the engine object
+literal evaluates is a TDZ error whenever a `strata/*` module is the entry.
+
+Regression surface: `backend/tests/local/engines.test.ts` (table resolution,
+per-row digests, availability rows), `backend/tests/local/fresh-install.test.ts`
+(a pinned row with a live digest through the whole install: engine archive on
+one tag, front-end on another) and `backend/tests/local/strata-runtime.test.ts`.
+
+## Amendment — 2026-12-06: shape engines are per-family COMPONENTS, installed beside the general engine
+
+A shape family (Qwen4-35B-A3B, Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air) is not
+an option of `strata-engine`: each is compiled for one model geometry and
+refuses a GGUF of another, and the vendor's own Control installs it as a
+component at `<components>/shapes/<shape>/engine/<version>-<platform>-<backend>/`
+beside `engine/`, never inside it. The gateway does the same under its own
+home — `<ocrHome>/engines/strata/shapes/<component>/<version>-<target>/`,
+recorded in `shape-components.json` and re-scanned from disk so an unpack that
+never wrote state still counts. The catalog gate (`shape-engine-required`) reads
+that set. The download route does NOT install it as a side effect of a model
+click: a missing component refuses with that code and the console links to the
+engine card that installs it (see the second 2026-12-07 amendment below).
+
+The front-end is the OTHER piece a shape family needs, and it is not implied by
+the general engine being absent: a shape binary is never spawned directly — the
+Python front-end starts it as its child — so weights on a machine without it are
+weights nothing can launch. The tree resolves from the same table's
+`kind: 'control'` rows for this host and is installable from the engine card
+like any other asset (`ensureControlBundle` is what that button runs); a present
+tree is a no-op there, because the installer CLEARS its destination before
+extracting and a reinstall must not delete a working front-end. The catalog
+reports `front-end-required` when the tree is absent — for EVERY layout, not
+only a shape family, because every Strata launch goes through it. A host the
+table carries no control row for refuses by name (`unsupported-platform`) instead
+of offering an archive it cannot run.
+
+Installing is not the same as being launchable. The runner resolves a target
+from `installed-engines.json`, and a shape component is deliberately NOT an
+entry there — it is not the general engine, and the engine card's "installed"
+state has to keep meaning exactly that. Without a second source a shape-only
+machine would install successfully and then be told "strata is not installed".
+The runtime therefore declares `launchTargets()`: one row per installed
+component (`strata-hy4` → its target, directory, binaries and version), read
+synchronously from the shape state. It is an extension point, not a Strata
+branch — `/api/admin/local-models/engines` reports the rows BESIDE `installs`,
+and the runner consults them ONLY when no install record exists: an install
+whose binary is gone stays `binary-missing` instead of silently launching a
+different target. Asked with a model, the engine answers only with that
+model's geometry (`catalogFamilyFor`), so a machine holding two shape families
+never offers the other family's component; asked by the console's engine list,
+with no model, it answers every row. The picker is addressed by engine +
+target, so a target appears ONCE (an install wins, the component rides the
+tooltip) and the binary that actually runs is still resolved by the engine from
+the model. A model still has to pass the engine's own `serves()` verdict first,
+so the rows widen the picker, never the gate.
+
+The SOURCE is the pinned archive table's `kind: 'shape'` rows in
+`strata-assets.ts` (per-row `shape` / `platform` / `variant` / `asset` / `size` /
+`sha256`), matched by the same target the general engine uses; each install is
+digest-verified. The docs' `docs/data/release.json` is NOT a
+source: it is a docs version pin that lists file NAMES only (no digest, no
+signature) and mixes installers with every engine channel; its presence in a
+checkout says nothing about what this machine can verify. `strata-dsv41` is
+never offered — the vendor lists the name in `shape_engine.RESERVED`, its feed
+member is frozen "for Strata 0.2.13 and earlier", and this Control's `retired.py`
+says it does not read it.
+
+Two vendor facts the gateway reads instead of guessing:
+
+- **Each family's launch vocabulary is its own.** The table records the flags
+  the family module declares (`strata-q4-lite`: `--native` / `--max-context`
+  with `--ple-gguf` and a gated `--kv`; Hy4: `--native` / `--max-context` with
+  `--engram`; Inkling: `--native` / `--max-context`; Ling-3.2: `--model` /
+  `--ctx`), and the generated `args` use only what the family declared. An
+  unknown flag ends these engines' start, so the pack template
+  (`--pack` / `--expert-cache` / `--prefill`) is never written for them.
+- **A shape family's weights come from its own repository.** The table's rows
+  pin `strata-engine/<Family>-Strata` for the native builds (Qwen4-35B-A3B,
+  Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air) and name the publisher's own GGUF
+  repository where the docs do (Inkling's GSQ build at ISTA-DASLab, its Unsloth
+  UD build at `unsloth/Inkling-2-Mini-GGUF`). The build-to-file mapping is the
+  vendor's `build_file()` / `files_of()`: a build the vendor does not publish
+  (Hy4's GGUF quant names) is not offered, rather than anchored on its Engram
+  sidecar, and a pack published as several PARTS is listed as those parts
+  (Ling-3.2-Air's SQ-96 is `.strata.part-aa` + `.part-ab`) instead of a
+  single-file name that never existed.
+
+Regression surface: `backend/tests/local/strata-index.test.ts` (shape layout rows
+present with their declared flags), `backend/tests/local/strata-runtime.test.ts`
+(per-family argv, no pack template), `backend/tests/local/engines.test.ts`
+(the gate clears only with the installed set, and reports the front-end before
+the general engine), `backend/tests/local/strata-shapes.test.ts` (a component
+and the front-end both resolve from the pinned table; a present front-end tree
+is never re-extracted; an installed component is a launch row),
+`backend/tests/local/engine-registry.test.ts` (a declared launch row stands in
+for a missing install record, and no row at all is still a refusal).
+
+## Amendment — 2026-12-07: the front-end and shape engines are ASSETS on the engine card
+
+The install paths above could already fetch a shape component and the Python
+front-end, but nothing on the engines page LISTED them. The consequence was the
+same class of bug the table itself fixed: an asset that landed during a weight
+download (the 61 MB control bundle a first shape install fetches before the
+weights) sat on disk with no row, no version, no reinstall and no delete — and a
+machine holding a stale or half-broken front-end had no console action that
+could repair it. "Installed" on the engine card also stayed silent about the
+fact that every Strata launch goes THROUGH a tree the card did not show.
+
+The runtime therefore declares its parts, the same way it declares placement and
+a profile:
+
+- `assets?()` — one row per part, present or absent.
+- `installAsset?(assetId, {signal, onEvent, detect})` — always a reinstall of
+  the pinned archive; the console only offers it when something is missing or a
+  newer build is pinned.
+- `removeAsset?(assetId)` — delete what the gateway unpacked.
+
+`EngineAsset` is the vocabulary: `id` (`front-end`, `shape:strata-hy4`) is
+opaque to the console and echoed back verbatim, `kind` is `front-end` or
+`shape`, `label` is an i18n KEY while `name` is a literal (a path or a component
+id, never translated), `component` ties a shape row to the catalog gate it
+clears, `installed` carries `{version?, target?, installDir, installedAt?,
+managed}` and `offered` carries `{version, target?, bytes?}` from the pinned
+table. `version` is absent for a tree the gateway did not unpack: an operator
+checkout has no `.ocr-install.json`, and the console says "installed", not a
+number it cannot know. The control bundle writes that record INSIDE the unpacked
+tree (`<root>/.ocr-install.json`) because the installer clears its destination
+before extracting — a version file anywhere else would outlive the tree it
+describes.
+
+`managed: false` is the operator's own workspace (the `engineSetup.strata`
+pin). The gateway neither reinstalls nor deletes it: install answers
+`{ok: true, fetched: false}` without a dial (unpacking a second tree the
+launcher never reads would be a 60 MB download for nothing) and remove answers
+`pinned-workspace`. Only a `managed` tree has Install/Update/Remove buttons.
+
+The HTTP surface keeps the same shape as the engine install: `assets` rides
+beside `installs` and `launchTargets` on `GET /engines`; install is `POST
+/engines/:id/assets/install` on its OWN NDJSON leg (`asset:<engine>:<asset>`) so
+its bytes never mix with the engine's, and the asset's id must be one the engine
+declared (an unknown id is a stale page → 404, never passed through); remove is
+`DELETE /engines/:id/assets/:asset`. Both actions are refused while a run of that
+engine is live (`engineRunsLive` → 409 `asset-in-use`): a front-end is the
+LAUNCHER, not `run.binary`, so a per-directory check cannot see it; deleting the
+tree under a live run breaks it mid-flight, and the installer CLEARS its
+destination before extracting, so a reinstall is just as destructive. A
+successful install or remove re-derives the per-model verdicts
+(`rescanInstalledModels`) for the same reason the engine install does.
+
+One row per component, not per build directory: an operator manages "the hy4
+engine", and a component installed for several targets reports the preferred
+one. An installed component the pinned table no longer carries still gets a row
+— otherwise it could only be removed by hand.
+
+The progress line separates the prerequisite from the weights: a `prepare`
+event (`{type:'prepare', prepare:'front-end'|'shape', asset, downloaded,
+total}`) belonged to a PREREQUISITE archive. That event and the transfer store's
+own slot for it are gone — the download no longer fetches a prerequisite at all
+(see the next amendment); the only `prepare` left on a download result is the
+post-download pack build.
+
+Regression surface: `backend/tests/local/strata-shapes.test.ts` (a pinned
+component is offered before it is installed; an installed one reports version,
+target, directory and `managed`; removal deletes the tree and the state row;
+the front-end row reports the version it unpacked; a pinned workspace claims no
+version, refuses deletion and answers install without a dial),
+`backend/tests/server/model-removal-guard.test.ts` (the card carries declared
+assets, an undeclared id is refused before any work, a live run refuses both a
+reinstall and a removal, and the files survive).
+
+## Amendment — 2026-12-07: parts are installed in ONE place; a model click downloads weights only
+
+The card could install every part, yet the catalog download STILL fetched the
+front-end and the shape component as its own first legs. Two consequences, and
+the operator named both: a 23 GB model click silently turned into a 23 GB + 61 MB
++ 445 MB operation the model row never announced, and the same part was then
+reachable from two different buttons with two different progress surfaces. A
+missing dependency also could not stay missing, so the "is this machine
+launchable?" verdict never had a stable answer to show.
+
+The rule is now the obvious one: **an engine's parts are installed on the engine
+card and nowhere else.** `/catalog/download` downloads WEIGHTS, and the gates
+travel with the catalog so the console can annotate a size before the click.
+
+A gate is a MESSAGE, not always a veto — `gateBlocksDownload` draws the line:
+
+- **A machine fact** — `needs-nvidia`, and `unknown-requirement`, where the
+  catalog named something this build cannot verify (fail closed) — describes
+  weights that could never run on this host. It answers
+  `409 catalog-not-installable` with the gate code and mutates nothing.
+- **A missing part, or a stale one** — `shape-engine-required`,
+  `front-end-required`, `engine-not-installed`, `engine-too-old` — does NOT
+  refuse. The weights are the expensive half and do not need the part; only the
+  LAUNCH does, and the runtime verdict (`engineRefusal`) is what keeps the model
+  unlaunchable until the part is installed. Refusing here made a 445 MB part a
+  prerequisite for a 23 GB download that the part's absence never affected.
+
+So the market row renders that class as a NOTE beside a download that stays
+offered: the note names exactly what is missing ("The Strata front-end runtime
+(Python) is not installed", "The {component} shape engine is not installed",
+"Missing the {engine} engine", the engine floor it needs), and the link
+(`localModels.catalogInstallDependency`) navigates to
+`/local-engines?asset=<part>#engine-assets-<engineId>` — or, for a gate about
+the ENGINE itself, `#engine-setup-<engineId>` where its target chips and
+install/update button live. Note and link share ONE line with the download
+control (the cell wraps only when the pane is narrow): the message is about the
+launch, so it must not make that row taller than its neighbours beside a
+comparison table. The consoles' routes carry no `/admin` prefix — the console
+is served at the root (`/local-engines`), while `/api/admin/*` names the gateway
+API. The engines page opens that card, scrolls to the
+NAMED part's row rather than the top of its asset list, and rings both the
+fieldset and that row — a bare "Install in Engines" button would leave the
+operator guessing which part to install on a card that lists several. A refusal
+that arrives anyway from the machine class re-reads the gates and repeats the
+gate's own sentence.
+
+`front-end-required` now applies to EVERY layout an engine that declares a
+front-end can install, not only a shape pack. A general Strata family launches
+through the same Python tree, so a gate that asked only the shape branch let a
+general row download weights into a machine that could not start them. The
+state itself comes from the engine's declaration (`assets()` → the row with
+`kind: 'front-end'`), so this route holds no Strata-shaped path test; an engine
+that declares no front-end asset answers `undefined` and the gate does not ask.
+
+With the automatic legs gone, the `prepare` download event and the transfer
+store's separate prerequisite slot went with them: there is no prerequisite
+archive left to count separately. A `prepare` on a download result now means
+only the post-download pack build, which was always a different thing.
+
+Regression surface: `backend/tests/local/engines.test.ts` (the gate reports
+`front-end-required` for a general family too, and
+`catalog gate download classification` pins which codes refuse a transfer),
+`backend/tests/server/model-removal-guard.test.ts` (a machine fact refuses the
+download with its gate code and installs nothing; a missing part is reported as
+a note by the catalog read, and installing it on the card clears that same
+note).
+
+## Amendment — 2026-12-06: browse is a BUILT-IN table, not a transfer
+
+The market's first visit on a machine with no control tree said "loading the
+engine catalog" and never left it. The cause was not the catalog read: the
+control archive is 63 MB, the since-retired `prepareCatalog` seam materialized it
+ON the request path
+with no deadline, and `installArchiveToDest`'s reader awaited a socket that had
+simply stopped delivering (measured: the `.part` sat at 16 MB, then 43 MB, with
+zero further bytes). The HTTP response then never wrote a byte, so the console's
+spinner was fed by a hung request — the failure looked like the console's, and
+every later read queued behind the same promise.
+
+The fix is architectural rather than a timeout: **the table is committed.**
+`backend/src/local/strata-index.ts` carries every family the vendor's own tables
+publish (the control archive's family dump and `docs/MODELS.md`), each model
+pinned to a repository, a 40-hex revision, its file list, per-file size and
+SHA-256, plus the launch layout and role assignments that install and start
+read. `strataCatalog()` is then a memory read of that table; install packages
+come from the sibling pinned table `strata-assets.ts` and no vendor feed is read
+at all. What
+the old path spent on a download and a subprocess is now a module import.
+
+Four rules hold, and each one is a habit to keep rather than a flag:
+
+- **A read never waits on a transfer.** `GET /engines/:id/catalog` answers from
+  the table immediately. Nothing on that path downloads, spawns or mutates a
+  promise the next reader could queue behind, so the console needs no "warming"
+  poll and `EngineRuntime.catalogWarming?()` no longer exists as a seam. An
+  engine that ships no table answers `no-catalog` on its first read, which is a
+  stable answer the operator can act on.
+- **A transfer that stops delivering FAILS.** `downloadAssetToFile`'s body pump
+  carries `BODY_IDLE_TIMEOUT_MS` (30 s without a chunk) and answers
+  `download-incomplete` with the `.part` intact, so the next attempt resumes
+  from the bytes on disk. A deadline alone is not enough: it bounds the total,
+  but the bytes already written are only worth anything if the next attempt asks
+  for the tail.
+- **A vendor release is picked up by REGENERATING the table, never by a request
+  path that can hang.** The generator reads the vendor's tables, not a live
+  socket; no runtime overlay exists, because no network package list is read at
+  runtime and a member that cannot carry a row is not a seam to keep.
+- **The table's integrity is enforced by its own test.** Unique family/model
+  ids, a 40-hex revision on every model, the anchor inside the file list, every
+  role declared by the family layout, and `downloadBytes` equal to the files
+  plus the projector. A row that cannot install is a test failure, not a runtime
+  surprise. Regeneration verified every pinned file against the Hugging Face API
+  at its PINNED revision (a stale revision is legitimate — the vendor pins what
+  it published — while a missing file, a wrong size or a wrong digest is not).
+
+The console has two answers to phrase, and the backend names both: a table (it
+renders) or `no-catalog` (this engine ships none in this build). There is no
+third "unreachable" state on this tab, because no network read stands between
+the operator and the table.
+
+## Amendment — 2026-12-07: a fixable refusal is CODED and carries its jump
+
+A model row and the run page used to render `EngineServeVerdict.reason`
+verbatim. That sentence is English prose minted for logs, so a zh-CN console
+showed English, and the sentence ended with advice ("install it on the Inference
+Engines page") the operator had to act on by finding the page themselves. The
+sentence was also about the wrong subject: `reason` described the generated run
+config rather than the thing that was missing — Strata's Python front-end
+runtime — which is exactly the confusion that sent the first bug report.
+
+A refusal is now two facts, not one:
+
+- `reason` stays the English prose every non-console reader uses (logs, tests,
+  a console older than the code).
+- `code` (+ `param` for a named part) is set ONLY when the refusal is cleared by
+  installing a part the engines page lists — `front-end-required` and
+  `shape-engine-required` today. The console localizes the CLASS
+  (`localModels.engineVerdictFrontEnd` / `engineVerdictShape`, falling back to
+  `reason` for an unknown code, the same rule installer errors follow) and
+  renders `localModels.catalogInstallDependency` as a LINK to
+  `/local-engines?asset=<part>#engine-assets-<engineId>` — the same target the
+  model market's gates use, so one missing part has one destination everywhere.
+  A refusal no page can clear (a dense file, an unreadable header, a pack the
+  engine builds itself) carries no code and offers no link: a button that only
+  changes the subject is worse than a sentence.
+
+Verdicts are cached on the model record, so `META_SCAN_VERSION` moved to 8 — a
+generation-7 row holds the same refusal as prose only and would render
+untranslated with no jump.
+
+Both pages now render a refusal as a STATE, not as one more dim metadata line:
+an amber `AlertTriangle` opens the sentence (the mark the engines page and the
+model market already use), and the installed-model chip that used to read
+`Strata ?` carries that triangle instead — a bare question mark read as a
+typo. The run page's "no engine installed" line takes the same mark, so every
+blocker in the engine picker starts the same way.
+
+A family verdict that refuses always carries `reason`, so the chip's fallback
+tooltip had no reachable branch left — and its copy (`strataProfileMissing`)
+still described the pre-amendment "the row names the missing file" state. The
+key is deleted rather than kept as prose for a branch that cannot run.
+
+The same pass closed a gate contradiction the code comment had already stated:
+`serves()` refused every non-`.gguf` path before looking at the family, while
+the shape branch directly below it exists precisely for a `.strata` anchor the
+shape engine reads. A shape family whose anchor is a `.strata` pack was therefore
+unservable. The GGUF guard now skips when the file's family layout IS
+`shape-pack`; the role files and the shape binary remain the assertion.
+
+Regression surface: `backend/tests/local/strata-runtime.test.ts` (the front-end
+refusal is coded; a shape family with no component is coded and names the
+component; a dense refusal is not coded),
+`frontend/src/lib/local-engine-verdict.test.ts` (code → translated copy + jump,
+unknown code → raw sentence and no jump).
+
+## Amendment — 2026-12-07: a shape family's tokenizer is BUILT, not assumed
+
+server.py owns the tokenizer (§12), and it refuses to start a `strata` run
+without one: `the model's tokenizer is missing …/tokenizer/vocab.json; run setup
+again`, exit 2. That gate is satisfied by the vendor's own `setup.py`, which the
+gateway does not run — so the first shape-family launch failed three times in a
+row on a model that "served" perfectly by every other measure. The gap was not
+in the front-end or the layout; it was that nothing on this side ever produced
+the directory the launch reads.
+
+A shape pack's Section 0 carries the chat template but NOT the vocabulary, and
+the vendors ship the vocabulary as ordinary Hugging Face files beside the
+weights (`tokenizer.json`, `chat_template.jinja`). Two facts follow:
+
+- **The catalog pins those files.** A shape family's sizes now declare the
+  companion with role `tokenizer` (and `template` where the converter needs one),
+  so an install fetches it with the weights and a REINSTALL of an existing row
+  fetches only the bytes it is missing. The anchor is unchanged: the pack file
+  is still what the launch names, and a companion is never an anchor.
+- **The family declares how the converter is driven, not the engine.** Two
+  vendored families need two different entry points (`inkling_tokenizer.py`
+  takes the `.strata` file plus `--hf-json` and reads the template from Section
+  0; `strata_tokenizer.py`'s CLI converts a GGUF only, so its `extract_hf` is
+  called directly with the family's pre-tokenizer name). That declaration lives
+  in the catalog layout as `tokenizer: { tool, via, pre? }` — the same rule as
+  every other engine fact: the package decides, the engine executes. A new
+  family adds a converter by adding data.
+
+Layout resolution now treats the tokenizer as a launch precondition. A pack that
+ships a complete `<pack>/tokenizer` still wins (nothing changes for those), and
+otherwise the launch reads the per-model home `<data>/packs/<model folder>/
+tokenizer` — one model, one prepared directory, whether the weights were packed,
+read in place, or shipped as a `.strata` file. "Complete" is the vendor's own
+done-test, `vocab.json` AND `chat_template.jinja`: a half-written directory is
+the exact case that "looks prepared" while the engine still lacks the template.
+
+A missing tokenizer is a refusal that carries `buildable` when the two inputs
+`build()` needs are really on disk (the companion beside the weights, the
+converter in the runtime), so download-auto-prepare (`prepareAfterDownload`) and
+the console's Prepare button both act without a form. When the size's files carry
+NO companion, the refusal says so instead of promising a reinstall: some
+community GGUF rows are built from a repository that has no tokenizer at all,
+and a fix that cannot work is worse than a plain statement (a hand-placed
+`tokenizer.json` beside the weights still makes the row buildable).
+
+`build()` gained the leg this implies and lost one it never should have had: a
+`shape-pack` build is a TOKENIZER-ONLY job — the packer must never run on a
+`.strata` anchor, which the previous `kind !== 'ready-pack'` guard would have
+done. `skipIf` is the same complete-directory test, so a finished build costs no
+process and a failure stays `buildable` (the retry path above). The `hf` leg's
+driver script exits non-zero when the output directory is incomplete, so a silent
+no-op cannot mark the job done.
+
+Verdicts are cached, so `META_SCAN_VERSION` moved to 9 — a generation-8 row says
+`serves: true` for a model whose launch exits 2, and `strataDiskStale` never
+re-resolves a serving row.
+
+Regression surface: `backend/tests/local/strata-runtime.test.ts` (the refusal
+offers the build only with both inputs on disk; a size with no companion says
+so; the build is one tokenizer leg with the declared converter, driven through
+its CLI or its module; a complete directory is `nothing-to-do`; the config names
+the prepared directory), `backend/tests/local/strata-index.test.ts` (the
+companions are pinned, with roles the family's layout declares).
+
+## Amendment — 2026-12-07: a family's draft sidecar is a CATALOG FILE
+
+A shape family's vocabulary is not the only thing its Section 0 lacks. Qwen4's
+draft layer is a separate 375 MB `.strata` sidecar published in the same
+repository, and the vendor's own launcher passes it as `--mtp <file> --spec 2`
+on the `.strata` build (`STRATA_SPEC_ARGS`; measured 1.08–1.59× decode). The
+gateway never wrote that pair: the general engine's `mtp/rt` FOLDER is the GGUF
+build's drafter, so a `.strata` family had no drafting at all — a silent loss of
+speed, not a failure, which is exactly the kind of gap a launch log cannot show.
+
+The sidecar is therefore a pinned catalog file with role `mtp`, downloaded with
+the weights (a reinstall fetches only the missing 375 MB). Three declarations
+must agree, and the index test enforces all three: a file of role `mtp`, the
+flags that name it (`--mtp` / `--spec` in the family's `ShapeEngineFlags`), and
+`mtpSpec` — the vendor's own measured K for that build. `strataEngineArgs`
+writes the pair only when the file resolved, so a family that publishes none
+keeps its plain launch (an engine that does not take `--mtp` exits 2 on it), and
+the console's `drafting: off` still removes it.
+
+A missing sidecar is never a refusal: the launch is slower, not broken, so it is
+absent from `missing` — the same rule the vendor applies by dropping the flag.
+
+Not pinned, deliberately: Qwen4's `Vision.strata` (the standalone build sets
+`STRATA_BUILD_FLAG_READY["vision"] = False` — the engine does not take `--vision`
+yet, so the file would be dead weight) and the Q8_0 PLE table (a quality
+choice that doubles the size rows; the Q4 table is what every row pins).
+
+Regression surface: `backend/tests/local/strata-runtime.test.ts` (the argv
+carries `--mtp <file> --spec 2` at the family's depth; `drafting: off` and a
+missing file both drop it), `backend/tests/local/strata-index.test.ts` (a
+sidecar without its flags or depth fails).
+
+## Amendment — 2026-12-07: ONE engine id, FOUR layout ADAPTERS; capabilities are per MODEL
+
+Strata is one engine id and will stay one: its `installed.json` key, its
+`runs.json` rows, its provider registration and its card are keyed by `strata`,
+and splitting it into `strata-gguf` / `strata-strata` would fork all four for a
+fact that lives one layer down. What differs across the families is not WHICH
+program runs (that was always `serve/server.py`) and not WHICH weights are read
+(that was always the model file) — it is HOW the launch input is produced and
+WHICH parameters the engine will accept for it. Those are four mechanisms, and
+`EngineCatalogLayout.kind` already named them: a pack this gateway builds
+(`gguf-pack`), the GGUF read in place on the engine's own path (`gguf-inplace`),
+the engine's internal format already (`ready-pack`), and a vendor `.strata` pack
+that needs its own compiled component (`shape-pack`).
+
+That discrimination used to be re-tested at six places in one 2 000-line module
+(`resolveStrataLayout`, `strataEngineArgs`, `serves`, `build`,
+`canBuildDraftLayer`, `mtpChain`, `legs`), and the answers drifted: the run form
+rendered one global capability table, so a shape family that takes no `--kv`
+still offered the knob, and a family with no drafter still offered MTP /
+DFlash2. A control that changes nothing is the defect ADR-0043's "preview ≠
+launch" rule exists to prevent.
+
+`backend/src/local/strata/` is now one module per responsibility — `helpers`
+(disk + catalog facts), `registry` (the table), `adapters/*` (one mechanism
+each), `config` (the generated run config), `profile` (the form + declared
+summary), `assets`, `runtime` — behind `strata/index.ts`, which every caller and
+test imports as `strata/index.js` (the old single `strata.ts` is gone; no
+re-export shim keeps the retired spelling alive). `layout.kind` is matched
+ONLY in `registry.ts`; an adapter answers for one kind:
+
+```ts
+interface StrataLayoutAdapter {
+  kind: StrataLayoutKind;
+  resolve(ctx): StrataLayoutResult;
+  args(layout, family, opts): StrataArgPlan;      // argv + ctxFlag + kv
+  weightsLeg(ctx, jobId, prepared): StrataBuildStep | null;
+  prepared(ctx): boolean;
+  tokenizerLeg(ctx, jobId): StrataBuildStep | null;
+  drafts: { buildable(ctx): boolean; legs(ctx, jobId): EngineLeg[] };
+  controls(family): EngineRunControls;
+  fields(family): EngineFieldSpec[];
+  configExtras(family, drafting): Record<string, unknown>;
+}
+```
+
+The shared tail of the engine argv (the expert cache, `--spec` / `--mtp`, the
+ctx flag, `--kv`, `--vram-reserve-mib`, extra args) stays in `registry.ts`'s
+`strataEngineArgs`: a flag every mechanism writes does not belong to a
+mechanism. A family difference is DATA on `layout` (`flags`, `roles`,
+`component`, `packProfile`, `tokenizer`, `mtpSpec`), never a per-family branch.
+
+### The contract grows a per-model answer
+
+`EngineRuntime.acceptsFor?(input): EngineRunControls` and
+`EngineProfileSpec.fieldsFor?(where): EngineProfileGroup[] | null` are
+ADDITIONS, not replacements: `accepts` / `groups` remain the engine-card
+default, an engine whose parameters do not vary simply omits the new members,
+and its answer is the old one. The `/plan` declared response therefore carries
+`accepts` (this model's) and, when the engine narrows it, `fields` (this model's
+form groups); `/engines` keeps the static table. The console prefers the plan's
+answer and falls back to the engine card — one code path, two sources, and no
+client table of engine or family names.
+
+The capability truth for Strata is now the adapter's:
+
+- `kv` — a shape family reads its own `flags.kv` (Q4-lite takes `--kv`; Hy4 /
+  Inkling / Ling-3.2 do not), the other three mechanisms take it.
+- `vision` — a shape family only when its roles include `vision`; the other
+  three discover a projector. Q4-lite gained the role on 2026-12-07 with the
+  projector file its releases already shipped (see the tag section below), so
+  the switch appears there too. The PATH row does not: a shape family's
+  projector is a pinned role file, so `fieldsFor` offers the toggle alone (see
+  the 2026-12-07 vision amendment).
+- `spec` / `drafting` — only where a drafter exists (packed / ready: the
+  general `mtp/rt` ladder incl. DFlash2; in-place: `off` only, the drafter is
+  the block inside its own file; shape: `mtp` + `off` when the family publishes
+  a sidecar).
+- `ngl` / `threads` / `flashAttn` / `reasoning` — false everywhere: the
+  generated config owns the placement and the KV type.
+
+Regression surface: `backend/tests/local/strata-adapters.test.ts` (kind
+dispatch, the capability truth table above, per-family field rows),
+`backend/tests/local/strata-runtime.test.ts` (args / build legs / config per
+kind, unchanged), `backend/tests/local/strata-shapes.test.ts`.
+
+### A layout component is not a model
+
+The same discrimination settles a second question that used to be answered by
+extension alone: a ready-made pack anchors on its DENSE half, and that file is
+a `.gguf` — so llama.cpp's `serves()` claimed it and the console offered a
+launch that loads half a model (the experts live in `pack/experts.bin`): no
+error, no warning, a quiet quality failure. A PLE table (`ple-fp8.gguf`) and a
+family's pinned projector are `.gguf` files with the same problem.
+
+The fact that settles it is the DECLARING catalog's role, never a filesystem
+sniff inside another engine (an engine knows its own layout, not a neighbour's
+directory conventions — and a readiness probe on every row would put a stat
+call on the listing path). `layoutComponentFor(filePath)` in `engines.ts` folds
+every launchable engine's `catalog()` once, memoised by the catalog OBJECT,
+into a basename → `{ engineId, family, role }` map: a file whose role is not
+`pack` (the anchor by definition — a shape family's `.strata` pack, or the GGUF
+shard a `.gguf` layout reads in place) is a part of a model, and a pinned
+`mmproj` is one too. `engineSupportFor` asks it once and refuses every engine
+that did not declare the file, before that engine's own `serves()` runs; the
+declaring engine still answers for itself. The aggregate fold keeps ZERO engine
+names, so a newly registered engine inherits the rule.
+
+`META_SCAN_VERSION` is bumped (9 → 10): `runnable` is cached on the registry
+row and is what the row's Run button and badges read, so a generation-9 row
+would keep llama.cpp listed for a dense half.
+
+Regression surface: `backend/tests/local/gguf.test.ts` (`engineSupportFor`: a
+pack's dense half and a PLE table are refused for every non-declaring engine,
+the anchor of a shape family stays runnable, an unremarkable GGUF is untouched,
+and the rule follows the catalog in force).
+
+The module cycle is unchanged: `strata` → `strata-shapes` → `engines` →
+`strata`, so `engines.ts` still reads `STRATA_RUNTIME` through a GETTER.
+
+## Amendment — 2026-12-07: registry order is Strata first, llama.cpp second
+
+§5 makes the console name no engine, and windowing a model's choices by
+`serves()` already keeps an engine out when it cannot load the file. The
+remaining question is which of several serving engines is the DEFAULT, and the
+registry is the only lever for that: an explicitly ranked list would be a second
+ranking system beside it.
+
+For a MoE checkpoint both engines usually serve (`runnable = [strata,
+llamacpp]` now, see `backend/tests/local/gguf.test.ts`). Strata only reaches
+that list when its front-end runtime and layout resolve on disk — the operator
+deliberately set it up — and it owns placement for exactly those models, so it
+is the default; llama.cpp is the permissive fallback and sits SECOND. This also
+keeps a ready-made pack's dense anchor from defaulting to llama.cpp, which would
+load half a model quietly (§A "A layout component is not a model").
+
+Nothing else changes: `engineSupportFor` still folds every engine's own
+`serves()`, the console still iterates the catalog order, and no branch says
+`engine === 'strata'`. Consequences worth naming:
+
+- `/local-run` defaults to the Strata build when Strata serves the model, and
+  the picker lists it above llama.cpp.
+- Inside one engine, CPU builds are listed LAST: they can run anything but
+  slowly, and the install list is sorted by target id, so `cpu` would otherwise
+  lead the picker. GPU builds keep the engine's own target order.
+- Installed Models' `runnable` badges render in registry order.
+- The `/plan` and `POST /runs` fallbacks (`launchableEngines()[0]`) resolve to
+  Strata; the former still prefers the first engine that SERVES the model, so a
+  dense file keeps falling through to llama.cpp.
+- `META_SCAN_VERSION` is bumped (10 → 11): `runnable` is cached on the registry
+  row, and a generation-10 row would keep the old llama.cpp-first order the
+  badges read.
+
+Regression surface: `backend/tests/local/gguf.test.ts` (`runnable` is
+`['strata', 'llamacpp']` for a MoE both engines serve).
+
+## Amendment — 2026-12-07: a projector is a ROLE file; a reading is REMEMBERED; Tune searches the drafter
+
+Three questions the run page could not answer for a `.strata` pack, and the one
+rule each answer follows.
+
+**Vision.** A shape family ships its projector beside the pack as
+`<name>-Vision.strata` (Hy4, Inkling, Ling, Q4-lite), but the layout adapter
+asked only the entry's per-model `mmproj` pin and then the generic
+`mmproj-*.gguf` scan, neither of which can match a `.strata` file: a silent
+text-only launch. `shapeRolePaths` now returns the family's `vision` role as
+its own field, and WHICH PROGRAM the component ships decides how it is handed
+over. A geometry-named binary (`strata-hy4`, `-inkling`, `-ling32`, and
+q4-lite on NVIDIA/AMD) reads the projector itself — `--vision <file>` in its
+own argv — and ships no encoder. The one exception is q4-lite on macOS: that
+component ships the general `strata` program plus `strata-vision`, because its
+`.strata` tiers are converted for Metal, and there the reader is the generated
+config's `vision` block, exactly as for a GGUF pack. The program's NAME is the
+fact, not the pack's extension: a shape engine would never spawn an encoder it
+does not carry.
+
+The projector question is answered in ONE place (`resolveMmproj`) for all four
+adapters, in a fixed order:
+
+1. `mmproj: 'off'` — the console's switch, which outranks everything;
+2. the operator's TYPED `profile.mmproj`, when it is on disk — the layouts that
+   OFFER that row (GGUF / ready packs, where several projector files may be
+   legitimate, so discovery needs an override). A field that renders but is
+   always shadowed by a catalog pin would be a dead control;
+3. the entry's per-model `mmproj` pin;
+4. the family's `vision` ROLE file;
+5. discovery of an `mmproj-*.gguf`, and ONLY where a GGUF layout can read one.
+
+A `shape-pack` layout deliberately SKIPS step 2 as well as step 5. Its projector
+is a catalog role artefact with a pinned path and digest — the same class as the
+pack and the drafter sidecar — and the engine reads nothing else: a `.gguf`
+projector is unreadable by it, and a different `.strata` would be a reader that
+does not match these weights. So the run form offers the SWITCH and no path
+(`fieldsFor` omits `mmproj`), and the adapter ignores a stored value — including
+one left behind by a profile saved before this rule — except for `off`. Reading
+a value the launch would ignore, or obey wrongly, is the worse of the two: the
+form and the launch answer the same question in the same way, and the operator's
+recourse is the toggle.
+
+Step 5 is `discover: false` for `shape-pack`. A shape engine cannot read a
+`.gguf` projector at all, and the scan scores by filename tokens — so with a
+second model's projector on the machine it silently paired the WRONG tower
+(a shape launch was measured picking up `mmproj-Swift-MoE-BF16.gguf`). Wrong
+vision is a quality bug that looks like a model bug, so "no projector" is the
+correct answer instead. A typed path that is not on disk falls through the
+order, but the launch still cannot silently use another file: `paths()` names
+the layout's `mmproj`, so `profile-path-missing` refuses it before the launch.
+A MISSING projector is never a refusal — it costs the capability, not the
+launch. Q4-lite declared no `vision` role until 2026-12-07, when the projector
+file its releases had shipped all along was finally listed in the catalog.
+
+**Speed.** `estimateStrataRun` can only price a layout it can measure, and a
+`.strata` pack has no header to read, so the card showed `—`. The honest answer
+already existed — the Speed button measures the engine — it just was not
+remembered: `InstalledModel.benchmarks[engineId]` (`ModelBenchmark`:
+`tokPerSec`, `tokens`, `ms`, `ctx`, `headroom`, `at`) records the last reading
+per engine, `benchmarkFor` reads it, and `recordModelBenchmark` writes it from
+both paths that measure (the Speed route and a finished Tune). It is a HOST
+fact, not a catalog fact: display-only, never read by routing or the planner,
+and a header re-scan (`metaFor`) leaves it alone. `/plan` carries it as
+`benchmark`, and the run page shows it under its own heading with the ctx it was
+taken at — a reading from a different context is not a prediction for this one.
+
+**Tuning.** `TuneAxes` opts into extra single-variable searches. `drafting`
+adds ONE candidate at the baseline ctx/mode with the drafter switched off, so
+the comparison prices what the drafter is actually buying; it is offered only
+when the engine's own `fieldsFor` declares a `drafting` field with an `off`
+option (a family whose drafter is mandatory has nothing to measure).
+`parallel` is deliberately NOT an axis: its benefit is concurrency, and the
+single-request benchmark would report roughly the same number either way — a
+"search" that cannot see its own axis is worse than none. A candidate's axis
+patch is TRANSIENT: `startLocalRun` takes `profileOverride` (never persisted on
+the run record, so adoption and crash-respawn fall back to the stored profile)
+and the registry is written only for the WINNER. Its reading lands in
+`benchmarks` like a Speed measurement. The candidate cap moves 4 → 6 to leave
+room for the axis.
+
+An axis candidate must be one the launch will HONOUR. `legs` reads the profile
+through the engine's own `normalize`, so a profile spec whose form offers `off`
+but whose normalizer drops the key would measure the SAME configuration twice
+and label the second one "drafting off" — a wrong answer the operator cannot
+see through. `candidatesFor` therefore runs the patch through that same
+normalizer and offers the candidate only when the value survives; a registered
+engine that drifts that way gets a transcript line instead of a silent no-op.
+"Already off" is read through the normalizer too — a stored legacy
+`mtp: 'off'` folds into `drafting: 'off'`, and the raw blob would buy a second
+full model load measuring the same thing.
+
+Saving the winner is ALL-OR-NOTHING, and the claim must match the write:
+`persisted` is true only when the normalizer keeps BOTH ctx and the resource
+mode; otherwise nothing is written (a profile carrying one but not the other
+claims a shape the tune never validated), `launchDefaults` still remembers the
+pair, and the transcript names what could not be saved. The axis needs no such
+check — the offer guard above already proved the normalizer keeps it.
+
+The landing launch passes the winner's profile as `profileOverride`, so the run
+left serving IS the candidate that measured fastest, not whatever the saved
+profile happens to say. This binds exactly when the save was skipped but the
+axis is storable (ctx/mode dropped, drafter choice kept): without the override
+the live run would silently drop the switch the tune just proved faster while
+the report claims it.
+
+**Catalog gate facts.** The gate knew about installed shape components because a
+core route imported `installedShapeComponents()` from `strata-shapes.ts`. The
+fact belongs to the engine: `EngineRuntime.assets()` declares each part (`id`,
+`kind`, `name`, `component`, `installed`), so `catalogModelGate` takes that table
+(`assets`, typed `CatalogPartFacts` — a `Pick` of `EngineAsset`) and reads two
+rows: the one whose `component` the layout names, and the one whose `kind` is
+`front-end`. The ROUTE passes `assets: engine.runtime?.assets?.() ?? []`
+unchanged. That also retires the last vendor word in core: the old
+`ownBinary = layout.kind === 'shape-pack'` asked a mechanism NAME, while the
+trigger is the component the layout declares (`component?: string`,
+`launchedBy(layout)`) — a fifth mechanism participates by naming one, and no
+branch here knows what a shape is.
+
+Regression surface: `backend/tests/local/strata-runtime.test.ts` (the shape
+projector role, `off` winning, a stored typed path being IGNORED for a shape
+family, discovery NOT pairing a foreign projector, a missing role not refusing
+the launch), `backend/tests/local/strata-adapters.test.ts` (every field the run
+form offers survives `normalize`; a shape family offers the vision switch and no
+projector path), `backend/tests/local/tune.test.ts` (the
+drafter axis launching with the switch off, the axis doing nothing without an
+`off` option, an engine whose normalizer drops the switch getting no axis
+candidate and a transcript line, the winner's reading remembered on the row, a
+winning axis surviving a profile that cannot keep ctx so the landing launch
+still runs it), `backend/tests/local/engines.test.ts` (the gate asking the
+engine's own asset table for an installed component and for the front-end).
+
+## Amendment — 2026-12-07: capability badges are the ENGINE's declaration
+
+§A made the RUN FORM per-model (`acceptsFor`), which answers "may the operator
+turn this on" for the model in front of them. It does not answer the question
+the Installed Models LIST asks — "what does this file do" — without opening a
+run page per row. The list has no engine context of its own, so the answer
+must come from the same verdict block it already caches: `EngineServeVerdict`
+grows ONE optional member,
+
+```ts
+capabilities?: string[];   // open vocabulary; `vision` today
+```
+
+declared by the engine that claims the file, on the return site where it says
+`serves: true`. It is a claim about THIS model, not about the engine in
+general: Strata sets `['vision']` exactly when the layout `resolveMmproj`
+already resolved carries a projector (`layout.mmproj` non-empty) — so the
+`off` sentinel, a missing role file and a `discover: false` shape layout all
+drop the tag with no second probe and no second source of truth. The console
+folds the union across the engines whose verdict serves the row and names them
+in the chip's tooltip; it holds a COPY table for tags it knows (`vision`) and
+SKIPS a tag it does not, so a newer engine may declare more without an engine
+edit or an engine-id branch. llama.cpp declares none: it never passes
+`--mmproj`, and "the build could run an encoder" is not a fact about this
+headline file.
+
+Consequences worth naming:
+
+- `LocalEngineVerdict` mirrors `capabilities` by the backend contract name; no
+  derived flag is stored on `InstalledModelMeta` — the verdict block is the
+  one place the fact lives.
+- A model whose projector is missing shows NO vision chip. That is deliberate:
+  the chip answers "image inputs are accepted by the launch this gateway will
+  build", and a silent text-only fallback must not look capable.
+- `META_SCAN_VERSION` is bumped (12 → 13): `engines` is cached on the registry
+  row, and a generation-12 verdict predates the field the chips read.
+
+Regression surface: `backend/tests/local/strata-runtime.test.ts` (a serving
+verdict declares `vision`; the `off` sentinel removes it).
+
+### The encoder is a BUILD companion, and it is now visible
+
+A chip can only be honest if the thing it promises can actually launch. The
+general `strata` program's vision leg needs `strata-vision` beside the server
+binary: the front-end spawns it as a child when the generated config has a
+`vision` block, and `buildStrataConfig` writes that block only when the file is
+on disk. So a deleted — or never-extracted — encoder costs the feature with no
+error and no refused launch: exactly the silent class this ADR keeps closing. A
+geometry-named shape engine is not this case: it reads the projector itself
+(`--vision <file>`), and its build ships no encoder to go missing.
+
+`EngineDef.companionBinaries` declares it (`['strata-vision']` for Strata, absent
+for llama.cpp, which has no encoder leg), and `missingCompanionBinaries` stats
+beside the server binary at READ time — the same directory the adapters resolve
+auxiliaries from — so the console's answer follows the disk rather than a stale
+install record. Three consequences worth naming:
+
+- General builds report it on their own build row (`installedEnginesFor` adds a
+  derived `missing`, never written back); shape builds report it on their shape
+  asset row, gated to components whose catalog family declares a `vision` role
+  AND whose installed program is the general `strata` one. That is the only
+  build that spawns an encoder; a geometry-named engine has none to miss, so
+  flagging it would be an amber row the operator can never clear.
+- The fix is the row's own reinstall: a reinstall wipes and re-extracts the
+  archive, companions included. No new install path exists for one file.
+- The capability CHIP still ignores it. The chip is a fact about the model's
+  projector; the encoder is a fact about the installation, shared by every model
+  that launch serves.
+
+Regression surface: `backend/tests/local/engines.test.ts` (a declared companion
+missing/present, an engine that declares none, a record with no binary),
+`backend/tests/local/strata-shapes.test.ts` (a GGUF-pack vision family's shape
+row reports the encoder; a `.strata` family and a component with no vision role
+stay quiet).
+
+### The use-case tag is DECLARED, the vision tag is DERIVED (2026-12-07)
+
+The "Recommended" tab wore chat / code / vision / reasoning tags while the
+engine's own catalog wore none, because the first tab's tags were hand-written
+next to its curated list and the second had no place to put them. So the family
+grows ONE declared field — `tags?: EngineCatalogTag[]`, `EngineCatalogTag =
+'chat' | 'code' | 'reasoning'` — hand-curated copy beside `about`: "what this
+family is FOR" is a judgement about a model line, not a fact any byte can state.
+
+`vision` is deliberately NOT a member. It IS derivable — a pinned `mmproj` or a
+`role: 'vision'` file — and deriving it is what keeps the badge from outrunning
+the download set: the console reads the family's sizes, shows the tag when some
+size carries a projector, and puts an eye badge on each size that actually does
+(so the family-level claim stays inspectable per row). Both tabs now read the
+same `CAT_KEY` / `CAT_TAG` tables, and the catalog tab carries the same pills,
+filtered over the derived list (`filterCatalogFamilies`) on its own state axis.
+
+Deriving the tag immediately exposed two rows whose COPY promised pictures while
+their FILES carried no projector — the same silent class as the encoder above:
+
+- `qwen4-35b-a3b` — the vendor repository ships `Qwen4-35B-A3B-Vision.strata`
+  (893 MB; the vendor's SHA-256), but no row listed it and the family declared no
+  `vision` role, so every .strata build launched text-only while the family's
+  `about` said "reads pictures". Added to Compact / Balanced / Ultra and
+  `vision` to the family roles (the test below requires the role once a file
+  claims it).
+- `ling-3.2-air` — the family declared the `vision` role but the row listed no
+  file, so the run form's projector input resolved nothing: a control that
+  matched the copy and changed nothing. Added `Ling-3.2-Air-Vision.strata`
+  (869 MB). The same repository's MTP sidecar stays OUT of the download set:
+  this engine is told about it through a config KEY (`ling32_mtp`), not the
+  family's argv, and the table fetches a sidecar only where the family declares
+  the argv spelling and depth — so the license line promising it "in the default
+  download set" was copy for a file nothing downloaded, and is gone.
+
+The generator stays the arbiter: `gen-strata-index.ts --check` re-reads every
+pinned file at its revision (the four entries above were verified this way), so
+a hand-typed size or digest cannot survive the next run.
+
+Regression surface: `backend/tests/local/strata-index.test.ts` (a family whose
+copy promises pictures must ship a projector in some size's files).
+
+## Amendment — 2026-12-07: the code picks the words, the part picks the jump
+
+The coded-refusal amendment above left two halves of one fact in core: a CLOSED
+`EngineRefusalCode` union (`front-end-required` | `shape-engine-required`) and a
+`param` string the console turned into a jump target (`shape:${param}`,
+`'front-end'`). Both were Strata spelling written into a contract every engine
+shares, so a fourth engine could be refused by the gateway and still render an
+English sentence with no link — the console knew only the two codes that existed
+when it shipped. The fields now split along the line they always had:
+
+```ts
+type EngineRefusalCode = string;              // open: an engine may mint one
+interface EngineRefusalPart { asset: string; name: string }
+```
+
+- The CODE selects COPY. The console translates the two codes it has words for
+  and renders a generic part sentence (`localModels.engineVerdictPart` /
+  `catalogGatePart`) for any other — so a new code needs no console edit.
+- The PART selects the JUMP. `asset` is an `EngineAsset.id` from the refusing
+  engine's own `assets()` table, which is also what the engines page lists and
+  what the install route parses, so the link always lands on a row that exists.
+  `name` is the literal identifier (`strata-q4-lite`, `serve/server.py`), never a
+  translated string. `EngineServeVerdict.param` is gone: it existed only to carry
+  the shape component, and `part.name` carries it now.
+
+The same table feeds the catalog gate, so the two surfaces cannot disagree about
+a part's id: `catalogModelGate` takes `assets` (`CatalogPartFacts`) and answers
+`part: { asset: row.id, name }` from the row it found. The shape trigger is the
+layout's `component` (via `launchedBy`), not `kind === 'shape-pack'`. A refusal
+whose part has no row on any page (a component the engine's table does not
+offer) carries NO part — the console shows prose rather than a link that 404s.
+
+One spelling per id, minted once: `STRATA_FRONT_ASSET_ID` (`'front-end'`) and
+`shapeAssetId()` / `shapeComponentOf()` live in `strata-shapes.ts` beside the
+entry they name, and the asset row, both install/remove branches and the refusal
+all read them. The console's jump is `part.asset` verbatim — it builds nothing.
+
+`LocalRunPage` flattens a verdict by SPREAD rather than field by field, so the
+next verdict member reaches the blocked-engine row without a second edit there.
+
+A cached verdict from before this change carries `param` and no `part`, so it
+renders prose with no jump; `META_SCAN_VERSION` 13 (bumped for the capability
+chips in the amendment above) re-derives it in the same pass.
+
+Regression surface: `frontend/src/lib/local-engine-verdict.test.ts` (a code the
+build has never seen still renders the part sentence AND the install jump — the
+machine proof that a new engine needs no console edit; no part → raw prose and
+no jump), `backend/tests/local/engine-registry.test.ts` (a runtime-registered
+engine's own asset ids — `stub-runtime`, `stub-npu` — reach both gate branches),
+`backend/tests/local/engines.test.ts` (the component trigger without a `kind`,
+the front-end row, a component no page installs naming no part).

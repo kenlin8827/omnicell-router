@@ -169,17 +169,17 @@ export async function startTransfer<T>(
   entries.set(leg, { phase: 'active', ...(opts.initial ? { run: opts.initial } : {}) });
   commit();
 
-  const patch = (view: Partial<TransferView>): void => {
+  const patch = (event: LocalInstallProgress): void => {
     const entry = entries.get(leg);
     if (!entry || entry.phase !== 'active') return;
     const prev = entry.run;
     entry.run = {
-      stage: view.stage ?? prev?.stage ?? 'download',
-      asset: view.asset ?? prev?.asset ?? '',
-      downloaded: view.downloaded ?? prev?.downloaded ?? 0,
-      total: view.total ?? prev?.total ?? 0,
-      assetIndex: view.assetIndex ?? prev?.assetIndex ?? 1,
-      assetTotal: view.assetTotal ?? prev?.assetTotal ?? 1,
+      stage: event.stage ?? prev?.stage ?? 'download',
+      asset: event.asset ?? prev?.asset ?? '',
+      downloaded: event.downloaded ?? prev?.downloaded ?? 0,
+      total: event.total ?? prev?.total ?? 0,
+      assetIndex: event.assetIndex ?? prev?.assetIndex ?? 1,
+      assetTotal: event.assetTotal ?? prev?.assetTotal ?? 1,
     };
     commit();
   };
@@ -201,9 +201,7 @@ export async function startTransfer<T>(
   };
 
   try {
-    const result = await opts.request(controller.signal, (event) => {
-      patch({ stage: event.stage, asset: event.asset, downloaded: event.downloaded, total: event.total, assetIndex: event.assetIndex, assetTotal: event.assetTotal });
-    });
+    const result = await opts.request(controller.signal, patch);
     settleIfCurrent('ok');
     opts.onOk?.(result);
   } catch (err) {

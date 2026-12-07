@@ -25,7 +25,7 @@ export interface LlamaLaunchFacts {
   host: string;
   ctx: number;
   ngl: number;
-  /** The operator-chosen model name (ADR-0044 §7) — served as `--alias`. */
+  /** The model's registered name (ADR-0044 §7) — served as `--alias`. */
   servedName?: string;
   options: LlamaRunOptionsLike;
   /** Already validated (`llamaDraftArgs`). Empty when the draft is off. */

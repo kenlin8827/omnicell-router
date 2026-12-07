@@ -10,7 +10,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, PackageOpen, Pencil, Play, Power, PowerOff, Trash2 } from 'lucide-react';
+import { AlertTriangle, Eye, FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, PackageOpen, Pencil, Play, Power, PowerOff, Trash2 } from 'lucide-react';
 import {
   api,
   type LocalBuildJob,
@@ -21,6 +21,7 @@ import {
   type LocalModelsListResponse,
 } from '../lib/api';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
+import { engineRefusal } from '../lib/local-engine-verdict';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -65,6 +66,14 @@ function draftChipLabels(model: LocalInstalledModel, t: (key: string) => string)
 const fmtSize = (bytes: number): string => {
   if (bytes >= 1_073_741_824) return fmtGiB(bytes);
   return `${(bytes / 1_048_576).toFixed(0)} MB`;
+};
+
+/** Capability tags an engine may declare for a served model, and the copy the
+ *  console renders. The vocabulary is the ENGINE's (ADR-0045) — a tag missing
+ *  here is skipped, never guessed, so a newer engine can declare more without
+ *  the console inventing a label for it. */
+const CAPABILITY_CHIPS: Record<string, { label: string; hint: string }> = {
+  vision: { label: 'localModels.capVision', hint: 'localModels.capVisionHint' },
 };
 
 /** Hard cap on row action buttons per line on a WIDE layout. Enforced by
@@ -162,8 +171,9 @@ export const InstalledModelsPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [toggling, setToggling] = useState<string | null>(null);
   /** Inline rename state (ADR-0044 §7): the row being named + the draft.
-   *  Opening an unnamed row prefills the file stem (the pre-naming display
-   *  identity); an empty draft on save CLEARS the name. */
+   *  Every row HAS a name, so opening prefills the current one; saving an empty
+   *  draft RESETS to the automatically derived name (never a nameless record —
+   *  the displayed name and the registered id tail are one token). */
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -255,7 +265,7 @@ export const InstalledModelsPage: React.FC = () => {
   };
 
   const models = installed?.models ?? [];
-  // Filter over every field a row shows — filename, operator name, repo,
+  // Filter over every field a row shows — filename, model name, repo,
   // quant and the header name — so a pasted model name lands on its whole
   // quant family. The status filter is an AND on top of it (a disabled model
   // only shows under 'disabled' or 'all').
@@ -308,11 +318,11 @@ export const InstalledModelsPage: React.FC = () => {
     }
   };
 
-  /** Save (or clear, on an empty draft) the operator name of one row. The
-   *  backend answer carries the re-registered gateway id and the config spots
-   *  that still reference the OLD id (tier rules / combos / key access /
-   *  settings) — the rename is applied, the references are a loud warning,
-   *  never a silent rewrite (ADR-0044 §7). */
+  /** Save (or RESET, on an empty draft, to the automatically derived name) the
+   *  name of one row. The backend answer carries the re-registered gateway id
+   *  and the config spots that still reference the OLD id (tier rules / combos /
+   *  key access / settings) — the rename is applied, the references are a loud
+   *  warning, never a silent rewrite (ADR-0044 §7). */
   const saveRename = async (model: LocalInstalledModel) => {
     if (renaming) return;
     setRenaming(true);
@@ -552,8 +562,25 @@ export const InstalledModelsPage: React.FC = () => {
                 const verdict = model.meta?.engines?.[engine.id];
                 return verdict?.family === true && verdict.serves !== true;
               });
+              /* Capability tags are the ENGINE's declaration (ADR-0045): the row
+                 chips the union over the engines that CAN serve the file, and
+                 the tooltip names the declaring engines. Nothing is inferred
+                 from the filename — a projector the engine does not pair with
+                 these weights declares nothing, so no badge is earned. */
+              const capabilities = new Map<string, string[]>();
+              for (const engine of engines) {
+                const verdict = model.meta?.engines?.[engine.id];
+                if (verdict?.serves !== true) continue;
+                for (const tag of verdict.capabilities ?? []) {
+                  capabilities.set(tag, [...(capabilities.get(tag) ?? []), engine.name]);
+                }
+              }
               const hasBadges =
-                !!model.quant || (model.meta?.runnable.length ?? 0) > 0 || !!model.meta?.moe || gapEngines.length > 0;
+                !!model.quant ||
+                (model.meta?.runnable.length ?? 0) > 0 ||
+                !!model.meta?.moe ||
+                gapEngines.length > 0 ||
+                capabilities.size > 0;
               /* Action tray inputs: what the row can do, and what it still has
                  to build first (ADR-0045 §9 — import → Pack → Run). A model
                  that already RUNS can still be `preparable` (Strata's draft
@@ -657,8 +684,9 @@ export const InstalledModelsPage: React.FC = () => {
               <div key={model.id} className="sub-card installed-row">
                 <div className="installed-row-main">
                   {renameId === model.id ? (
-                    /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels,
-                       draft starts as name-or-stem; an empty value clears. */
+                    /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels.
+                       The draft starts at the current name (never blank); an
+                       empty value resets to the automatically derived name. */
                     <div
                       style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                       onKeyDown={(e) => {
@@ -684,18 +712,17 @@ export const InstalledModelsPage: React.FC = () => {
                     </div>
                   ) : (
                   <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                    {/* The primary id (ADR-0044 §7): a NAMED model leads with
-                        its operator name — the name IS the gateway id
-                        (`local/<name>`, hover shows it), so it owns the title
-                        spot and the file drops to the tertiary line below. An
-                        unnamed model keeps the file stem as its title
-                        (`localModelDisplayName`).
+                    {/* The title IS the model name (ADR-0044 §7), and that name
+                        is also the registered gateway id tail (`local/<name>`,
+                        shown on hover): the two planes can never disagree
+                        because there is only one token. The file moves to the
+                        tertiary line below at all times.
                         Never ellipsized: GGUF names carry their identity in the
                         tail (quant, shard, size), so the full token wraps
                         instead of hiding the part that tells two files apart. */}
                     <span
                       style={{ fontSize: 'var(--text-sm)', fontWeight: 600, fontFamily: 'var(--font-mono)', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}
-                      title={model.name ? localModelGatewayId(model) : model.filePath}
+                      title={localModelGatewayId(model)}
                     >
                       {localModelDisplayName(model)}
                     </span>
@@ -706,8 +733,8 @@ export const InstalledModelsPage: React.FC = () => {
                       title={t('localModels.modelNameAction')}
                       onClick={() => {
                         setRenameId(model.id);
-                        // Unnamed → stem (the current display identity); never
-                        // leave the field blank so Save can promote it as-is.
+                        // Prefill the current name — the display identity is
+                        // exactly the token a client addresses.
                         setRenameDraft(localModelDisplayName(model));
                       }}
                     >
@@ -715,16 +742,14 @@ export const InstalledModelsPage: React.FC = () => {
                     </button>
                   </div>
                   )}
-                  {/* A NAMED model's file is its own tertiary line (ADR-0044
-                      §7): the name took the title spot, and folding the file
-                      into the source/size/date line would make it run long.
-                      Wraps rather than truncates — the quant suffix lives at
-                      the end of the filename. Hover still shows the full path. */}
-                  {model.name && (
-                    <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }} title={model.filePath}>
-                      {model.filename}
-                    </div>
-                  )}
+                  {/* The file is its own tertiary line (ADR-0044 §7): the name
+                      owns the title spot, and folding the file into the
+                      source/size/date line would make it run long. Wraps rather
+                      than truncates — the quant suffix lives at the end of the
+                      filename. Hover still shows the full path. */}
+                  <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }} title={model.filePath}>
+                    {model.filename}
+                  </div>
                   {/* Capability chips, inline in the info block (quant / which
                       engines can serve it / MoE). They used to sit in their own
                       status column, but the only true STATE it carried — the
@@ -749,16 +774,38 @@ export const InstalledModelsPage: React.FC = () => {
                           MoE{model.meta.experts ? ` · ${model.meta.expertsUsed ?? '?'}⁄${model.meta.experts}` : ''}
                         </span>
                       )}
+                      {[...capabilities.entries()].map(([tag, owners]) => {
+                        const copy = CAPABILITY_CHIPS[tag];
+                        if (!copy) return null;
+                        return (
+                          <span
+                            key={tag}
+                            className="badge"
+                            style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                            title={t(copy.hint, { engines: owners.join(' · ') })}
+                          >
+                            <Eye size={10} style={{ flexShrink: 0 }} />
+                            {t(copy.label)}
+                          </span>
+                        );
+                      })}
                       {gapEngines.map((engine) => {
                         const verdict = model.meta?.engines?.[engine.id];
+                        const refusal = engineRefusal(verdict, engine.id, t);
                         return (
                           <span
                             key={engine.id}
                             className="badge"
                             style={{ fontSize: 'var(--text-2xs)' }}
-                            title={verdict?.reason || t('localModels.strataProfileMissing')}
+                            title={refusal?.message}
                           >
-                            {engine.name}{verdict?.buildable ? '' : ' ?'}
+                            {/* A refusal is a STATE, not a fact: the bare " ?"
+                                suffix read as a typo, so the amber triangle
+                                carries it (same mark the engines page uses). */}
+                            {!verdict?.buildable && (
+                              <AlertTriangle size={10} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+                            )}
+                            {engine.name}
                           </span>
                         );
                       })}
@@ -781,9 +828,27 @@ export const InstalledModelsPage: React.FC = () => {
                   {gapEngines.map((engine) => {
                     const verdict = model.meta?.engines?.[engine.id];
                     if (!verdict?.reason || verdict.buildable) return null;
+                    const refusal = engineRefusal(verdict, engine.id, t);
                     return (
-                      <div key={engine.id} style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', overflowWrap: 'anywhere' }}>
-                        {engine.name}: {verdict.reason}
+                      <div key={engine.id} style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', alignItems: 'flex-start', gap: 5, overflowWrap: 'anywhere' }}>
+                        {/* A refusal is a STATE, not another metadata line — the
+                            amber triangle is the same mark the engines page and
+                            the model market use for a missing part. */}
+                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0, marginTop: 1 }} />
+                        <span style={{ minWidth: 0 }}>
+                          {engine.name}: {refusal?.message}
+                          {/* The part is installed on the engines page (ADR-0045
+                              §7) — this row jumps there instead of describing a
+                              page the operator would have to find. */}
+                          {refusal?.jump && (
+                            <>
+                              {' '}
+                              <Link to={refusal.jump.to} title={refusal.jump.hint} style={{ color: 'var(--accent)' }}>
+                                {refusal.jump.label}
+                              </Link>
+                            </>
+                          )}
+                        </span>
                       </div>
                     );
                   })}

@@ -36,6 +36,11 @@ const STUB_ID = 'stub-guard-engine';
 const TEST_KEY = 'sk-ocr-guard-fixture';
 const alivePids = new Set<number>();
 
+/** Where the stub's declared installation asset lands on disk. */
+function probeDir(): string {
+  return path.join(getOcrHomeDir(), 'stub-probe');
+}
+
 function registerStub(): void {
   registerEngine({
     id: STUB_ID,
@@ -62,6 +67,64 @@ function registerStub(): void {
         cwd: path.dirname(facts.binary),
         aux: false,
       }],
+      // Installation assets (ADR-0045 §7): one front-end bundle the engine
+      // declares, so the console lists/installs/removes it generically.
+      assets: () => [{
+        id: 'probe-bundle',
+        kind: 'front-end' as const,
+        label: 'localModels.assetFrontEnd',
+        name: 'probe/server.py',
+        ...(fs.existsSync(probeDir())
+          ? { installed: { version: 'v1', installDir: probeDir(), managed: true } }
+          : {}),
+        offered: { version: 'v1', bytes: 1 },
+      }],
+      installAsset: async (assetId: string) => {
+        if (assetId !== 'probe-bundle') {
+          return { ok: false as const, code: 'unknown-asset', error: `unknown asset '${assetId}'` };
+        }
+        fs.mkdirSync(probeDir(), { recursive: true });
+        fs.writeFileSync(path.join(probeDir(), 'server.py'), '');
+        return { ok: true as const, fetched: true };
+      },
+      removeAsset: async (assetId: string) => {
+        if (assetId !== 'probe-bundle') {
+          return { ok: false as const, code: 'unknown-asset', error: `unknown asset '${assetId}'` };
+        }
+        if (!fs.existsSync(probeDir())) {
+          return { ok: false as const, code: 'asset-missing', error: 'probe-bundle is not installed' };
+        }
+        fs.rmSync(probeDir(), { recursive: true, force: true });
+        return { ok: true as const, fetched: false };
+      },
+      // One catalog family, so the download route's gate is reachable: a general
+      // layout (not a shape pack) that still cannot launch without the declared
+      // front-end.
+      catalog: () => ({
+        families: [{
+          id: 'stub-family',
+          title: 'Stub family',
+          by: 'test',
+          about: 'test double',
+          layout: { kind: 'gguf-inplace' as const },
+          models: [{
+            id: 'stub-size',
+            about: 'test double',
+            repo: 'example/stub-weights',
+            files: [{ path: 'weights.gguf', size: 4, sha256: '0'.repeat(64) }],
+            downloadBytes: 4,
+          }, {
+            // A requirement this build cannot verify: the gate fails closed, so
+            // the route refuses BEFORE any transfer (the only class that does).
+            id: 'stub-unverifiable',
+            about: 'test double',
+            repo: 'example/stub-unverifiable',
+            requires: ['npu'],
+            files: [{ path: 'weights.gguf', size: 4, sha256: '1'.repeat(64) }],
+            downloadBytes: 4,
+          }],
+        }],
+      }),
       profile: {
         intro: 'localModels.strataProfileIntro',
         groups: [{
@@ -204,6 +267,46 @@ describe('a live run makes the row refuse destruction', () => {
   });
 });
 
+describe('a catalog download installs weights only', () => {
+  const catalogUrl = (): string => `/api/admin/local-models/engines/${STUB_ID}/catalog`;
+  const downloadUrl = `/api/admin/local-models/engines/${STUB_ID}/catalog/download`;
+
+  test('a machine fact refuses the click, and a missing part stays a note', async () => {
+    // Advisory: the front-end is absent, and the catalog says so — but the
+    // weights do not need it, so the row keeps its download and gains the jump
+    // to the part (`backends/tests/local/engines.test.ts` pins the split, and
+    // the download itself is exercised by the machine-fact case below, which is
+    // the ONLY one the route refuses).
+    fs.rmSync(probeDir(), { recursive: true, force: true });
+    const catalog = await app.inject({ method: 'GET', url: catalogUrl(), headers: auth() });
+    expect(catalog.statusCode).toBe(200);
+    expect(JSON.parse(catalog.body).gates['stub-family']['stub-size'].code).toBe('front-end-required');
+
+    // Installing the part is what clears the note — the same fact the card's
+    // asset row reads. A cleared row is simply ABSENT from `gates` (the map
+    // carries entries with something to say only).
+    fs.mkdirSync(probeDir(), { recursive: true });
+    fs.writeFileSync(path.join(probeDir(), 'server.py'), '');
+    const cleared = await app.inject({ method: 'GET', url: catalogUrl(), headers: auth() });
+    expect(JSON.parse(cleared.body).gates['stub-family']?.['stub-size']).toBeUndefined();
+
+    // Blocking: a requirement this build cannot verify is a property of the
+    // weights, not of one installation — refused before the transfer, with the
+    // gate named so the console can say why.
+    const blocked = await app.inject({
+      method: 'POST',
+      url: downloadUrl,
+      headers: auth(),
+      payload: { family: 'stub-family', model: 'stub-unverifiable' },
+    });
+    expect(blocked.statusCode).toBe(409);
+    const refused = JSON.parse(blocked.body);
+    expect(refused.code).toBe('catalog-not-installable');
+    expect(refused.gate.code).toBe('unknown-requirement');
+    expect(Object.values(readInstalledModels()).some((row) => row.repo === 'example/stub-unverifiable')).toBe(false);
+  });
+});
+
 describe('an engine build a live run is serving', () => {
   test('DELETE /engines/:id?target= is refused, and the build survives', async () => {
     // The install record names the ABSOLUTE binary path, so deleting the build
@@ -253,5 +356,156 @@ describe('an engine build a live run is serving', () => {
     });
     expect(after.statusCode).toBe(200);
     expect(fs.existsSync(dir)).toBe(false);
+  });
+});
+
+describe('installation assets an engine declares', () => {
+  async function stubRow(): Promise<{
+    assets: {
+      id: string;
+      offered?: { version: string; bytes?: number };
+      installed?: { installDir: string; managed: boolean; version?: string };
+    }[];
+  }> {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/admin/local-models/engines',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(200);
+    return JSON.parse(res.body).engines.find((row: { id: string }) => row.id === STUB_ID);
+  }
+
+  test('the card carries the declared rows, offered until installed', async () => {
+    fs.rmSync(probeDir(), { recursive: true, force: true });
+    const offered = await stubRow();
+    expect(offered.assets.map((asset) => asset.id)).toEqual(['probe-bundle']);
+    expect(offered.assets[0]?.offered).toEqual({ version: 'v1', bytes: 1 });
+    expect(offered.assets[0]?.installed).toBeUndefined();
+
+    fs.mkdirSync(probeDir(), { recursive: true });
+    fs.writeFileSync(path.join(probeDir(), 'server.py'), '');
+    const installed = await stubRow();
+    expect(installed.assets[0]?.installed?.installDir).toBe(probeDir());
+    expect(installed.assets[0]?.installed?.managed).toBe(true);
+  });
+
+  test('an install request is refused before any work when it cannot be honoured', async () => {
+    // An id the engine never declared: the console echoes ids from the same
+    // list, so this is a stale page, not something to pass through.
+    const undeclared = await app.inject({
+      method: 'POST',
+      url: `/api/admin/local-models/engines/${STUB_ID}/assets/install`,
+      headers: auth(),
+      payload: { asset: 'not-declared' },
+    });
+    expect(undeclared.statusCode).toBe(404);
+
+    const missing = await app.inject({
+      method: 'POST',
+      url: `/api/admin/local-models/engines/${STUB_ID}/assets/install`,
+      headers: auth(),
+      payload: {},
+    });
+    expect(missing.statusCode).toBe(400);
+
+    const unknownEngine = await app.inject({
+      method: 'POST',
+      url: '/api/admin/local-models/engines/no-such-engine/assets/install',
+      headers: auth(),
+      payload: { asset: 'probe-bundle' },
+    });
+    expect(unknownEngine.statusCode).toBe(404);
+
+    // An engine that declares no assets answers the capability, not a 404 —
+    // the route is right, the engine has nothing to install.
+    const noAssets = await app.inject({
+      method: 'POST',
+      url: '/api/admin/local-models/engines/llamacpp/assets/install',
+      headers: auth(),
+      payload: { asset: 'front-end' },
+    });
+    expect(noAssets.statusCode).toBe(400);
+  });
+
+  test('a live run refuses removal, and the files survive', async () => {
+    // The previous suite uninstalled the engine build; restore it so this run
+    // really launches through the stub.
+    const dir = path.join(getOcrHomeDir(), 'engines', STUB_ID, 'v0-cpu');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'stub-guard-server.exe'), '');
+    writeInstalledEngines({
+      [`${STUB_ID}:cpu`]: {
+        engine: STUB_ID,
+        version: 'v0',
+        target: 'cpu',
+        installDir: dir,
+        binaries: [path.join(dir, 'stub-guard-server.exe')],
+        installedAt: Date.now(),
+      },
+    });
+    const modelDir = modelsRoot();
+    fs.mkdirSync(modelDir, { recursive: true });
+    const file = path.join(modelDir, 'guard-assets.stub');
+    fs.writeFileSync(file, 'stub');
+    const id = 'local-import/guard-assets.stub';
+    const state = readInstalledModels();
+    state[id] = {
+      id,
+      repo: 'local-import',
+      filename: 'guard-assets.stub',
+      filePath: file,
+      size: 4,
+      downloadedAt: Date.now(),
+      profiles: { [STUB_ID]: { root: path.join(getOcrHomeDir(), 'stub-guard-root') } },
+    } as never;
+    fs.writeFileSync(path.join(modelDir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+
+    fs.mkdirSync(probeDir(), { recursive: true });
+    fs.writeFileSync(path.join(probeDir(), 'server.py'), '');
+
+    const run = await startLocalRun({ modelId: id, engine: STUB_ID, options: { ...DEFAULT_RUN_OPTIONS } });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+
+    // The installer clears its destination before extracting, so a reinstall is
+    // refused exactly like a removal while the engine still serves.
+    const reinstall = await app.inject({
+      method: 'POST',
+      url: `/api/admin/local-models/engines/${STUB_ID}/assets/install`,
+      headers: auth(),
+      payload: { asset: 'probe-bundle' },
+    });
+    expect(reinstall.statusCode).toBe(409);
+    expect(JSON.parse(reinstall.body).code).toBe('asset-in-use');
+    expect(fs.existsSync(path.join(probeDir(), 'server.py'))).toBe(true);
+
+    const live = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/local-models/engines/${STUB_ID}/assets/probe-bundle`,
+      headers: auth(),
+    });
+    expect(live.statusCode).toBe(409);
+    expect(JSON.parse(live.body).code).toBe('asset-in-use');
+    expect(fs.existsSync(path.join(probeDir(), 'server.py'))).toBe(true);
+
+    stopLocalRun(run.run.id);
+    const after = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/local-models/engines/${STUB_ID}/assets/probe-bundle`,
+      headers: auth(),
+    });
+    expect(after.statusCode).toBe(200);
+    expect(fs.existsSync(probeDir())).toBe(false);
+
+    // An id the engine does not declare surfaces the engine's own refusal code
+    // instead of a bare message.
+    const undeclared = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/local-models/engines/${STUB_ID}/assets/not-declared`,
+      headers: auth(),
+    });
+    expect(undeclared.statusCode).toBe(400);
+    expect(JSON.parse(undeclared.body).code).toBe('unknown-asset');
   });
 });

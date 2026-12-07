@@ -45,8 +45,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 44px;
-  height: 44px;
+  width: 52px;
+  height: 52px;
   border-radius: 12px;
   background: var(--well-bg);
   border: 1px solid var(--divider);
@@ -58,7 +58,7 @@
    luminance points, its rim by 9 — so inside a 30 px mark the rim was the
    loudest thing there, and it stacked a third parallel hairline against the
    row's own frame (frame, plate rim, path baseline). Dropping it keeps the
-   well, which still separates because every row is an outlined card. The 44 px
+   well, which still separates because every row is an outlined card. The 52 px
    card tile keeps its rim: there the plate is an object on a card, not a mark
    inside one. */
 .client-plate--sm {
@@ -77,9 +77,9 @@
 .client-tile {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 14px;
   flex-grow: 1;
-  padding: 14px 16px 13px;
+  padding: 18px 18px 16px;
   box-sizing: border-box;
   cursor: pointer;
   user-select: none;
@@ -95,7 +95,7 @@
 .client-tile__body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   flex: 1;
 }
@@ -107,6 +107,12 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+/* The tile is the roomy surface, so its name carries the rank; the list row
+   keeps the shared 14 px (it is the dense, table-like view). */
+.client-tile .client-name {
+  font-size: var(--text-lg);
 }
 
 .client-name {
@@ -143,12 +149,12 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  /* The body gap alone (4 px) was sized for a THREE-line tile, where the
-     products line did the separating. A single client now has two lines, so
-     the fact row needs its own breathing room or the version chip hangs off
-     the name. Kept as a margin on the facts (not a bigger body gap) so the
-     name → products stay tight when that line exists. */
-  margin-top: 4px;
+  /* The body gap alone was sized for a THREE-line tile, where the products
+     line did the separating. A single client has two lines, so the fact row
+     needs its own breathing room or the version chip hangs off the name. Kept
+     as a margin on the facts (not a bigger body gap) so the name → products
+     stay tight when that line exists. */
+  margin-top: 6px;
 }
 
 /* ── List row ──────────────────────────────────────────────────────────── */

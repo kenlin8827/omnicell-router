@@ -29,11 +29,13 @@
 
 运行页的引擎选择器为每个已安装的 `(engine, target)` 对列一行——运行时选引擎选的是这个对，永远不是裸引擎 id。
 
+并发以 **leg** 与**目标路径**为界，从不以页面为界。`liveTransfers`（网关的取消登记表）以 leg 为键，`withAssetLock` 以最终文件或安装目录为键，因此两个引擎构建、同一仓库的两个模型文件、前端包与形状引擎都可以并排传输——各自有独立的进度、取消与 `.part`。控制台因此只应禁用**持有活跃 leg 的那个控件**（该卡片下 `engine:<id>:*` / `asset:<id>:*` 行为活跃时）；引擎页曾经全局“同一时间只允许一个传输”的门是漂移，不是契约，它让操作者白白串行等待成 GB 的数据。
+
 某个发布**实际**提供哪些目标是运行时事实，不是目录知识：`GET /engines/availability` 解析每个引擎的当前发布（缓存 10 分钟），通过与安装器同一个 `matchAssets` 回答每个目标的可用性，因此发布没有携带某目标资产时，控制台直接禁用对应 chip，而不是等安装点击才失败。探测失败是软失败——离线机器保持所有 chip 可用。（Strata 的 CUDA 尾部 `cuda-<variant>` 就在这里：资产 `…-cuda-cuda13.tar.gz` 对应目标 `cuda13`；hip/sycl/metal 的尾部等于目标 id。）
 
 llama.cpp 的发布遍历只把携带 `llama-<tag>-bin-*` 资产的发布算作有效：稳定版 `v*` tag 只带一个 `nightly-tag.txt` 指针文件，且发布当天排在发布列表**最前**，若按“有任意资产即算数”就会解析到这个指针发布，把所有构建目标报为不可用（2026-11-26 的 v1.1.0 事件）。`listTags` 应用同一过滤，版本选择器永远不会给出任何目标都无法安装的 tag。
 
-Strata 的发布通道需要同一纪律，但原因不同：自 v0.2.27 起，应用发布只携带安装器、控制包和更新 feed；引擎归档仍固定在构建它的那次发布上（通用 `strata-engine` 0.1.73 在 v0.2.25，Qwen4 `strata-q4-lite` 家族在 v0.2.26，`strata-hy4` 在 v0.2.21），因此解析 `/releases/latest` 并匹配**该发布自己**的资产名，会把每个目标都报为不可用（2026-12-05 的 v0.2.27 事件）。`resolveRelease` 因此读取厂商 feed（`strata-feed.json`，`schema_version` 1，经稳定的 `releases/latest/download/` URL 提供），由其 `engine.packages` 加 `control.packages` 构造发布：tag 用 feed 的应用版本（`v0.2.27`）供展示，每个包在 `ResolvedRelease.assetUrls` 中保留自己的 URL——安装器绝不为 feed 钉住的归档猜测 `releases/download/<tag>/<asset>`。feed 不可达或格式错误时回退到发布列表遍历，且只接受携带 `strata-engine-` 归档的发布——只有应用/控制包的 tag 以及模型专用的 `q4-lite` / `hy4` / `inkling` / `ling32` 通道都会跳过。控制包的版本与引擎独立（0.1.74.4 与 0.1.73 并列），因此伴随包查找优先取与引擎版本完全一致的归档，否则取匹配平台的最新前端。
+Strata 的发布通道需要同一纪律，但原因不同：自 v0.2.27 起，应用发布只携带安装器和控制包；引擎归档仍固定在构建它的那次发布上（通用 `strata-engine` 0.1.73 在 v0.2.25，Qwen4 `strata-q4-lite` 家族在 v0.2.26，`strata-hy4` 在 v0.2.21），因此解析 `/releases/latest` 并匹配**该发布自己**的资产名，会把每个目标都报为不可用（2026-12-05 的 v0.2.27 事件）。`resolveRelease` 因此读取生成的归档表（`strata-assets.ts`，ADR-0045）：每个可安装归档一行，带**自己的** tag、大小与 sha256，由 `engine` 与 `control` 行构造发布。展示用的 tag 是最新的前端发布；每行在 `ResolvedRelease.assetUrls` 中保留自己的 URL、在 `ResolvedRelease.digests` 中保留自己的摘要——安装器绝不为钉住的归档猜测 `releases/download/<tag>/<asset>`，也不会装进未校验的字节。运行期没有可回退的发布遍历：表改由 GitHub releases API 重新生成（`scripts/gen-strata-index.ts --write`），所以一次安装根本不读网络。控制包的版本与引擎独立（0.1.75.2 与 0.1.73 并列），因此伴随包查找优先取与引擎版本完全一致的归档，否则取匹配平台的最新前端。
 
 ### 2a. 更新即重装，升级会回收被替换的版本
 
@@ -147,7 +149,7 @@ HuggingFace 读穿窗口以 `(leg, url)` 为键，且设置 PUT 在出口变化�
 
 现在每个 Hub 元数据请求都由**一个**截止时间约束（`local/hf.ts` 的 `HF_READ_TIMEOUT_MS` = 15 秒），它与调用方传入的 abort **组合**而不是替代——取消的下载腿必须立刻取消。超时以点名 endpoint 与代理设置的消息拒绝；现有的逐读取错误路径将其呈现（精选卡片上的错误行、搜索答案上的 `message`），这正是重点：读取必须**落地或失败**，绝不能挂起。截止时间按单个 HTTP 请求计，不按页面或标签页计，因此并行的精选读取各自在同一上限处独立失败。
 
-控制台另有自己的兜底（`frontend/src/lib/api.ts` 的 `fetchWithDeadline`，20 秒——比后端松一个往返），用于两条 Hub 读取路径，使网关自身卡死时也无法拖住页面的 spinner。该截止时间**不**用于 `/detect`（服务端自带逐 CLI 超时）与引擎目录读取（在 `strata-catalog.ts` 的 60 秒上限内执行已安装包）。
+控制台另有自己的兜底（`frontend/src/lib/api.ts` 的 `fetchWithDeadline`，20 秒——比后端松一个往返），用于两条 Hub 读取路径，使网关自身卡死时也无法拖住页面的 spinner。该截止时间**不**用于 `/detect`（服务端自带逐 CLI 超时）与引擎目录读取（对提交表的一次内存读，没有可等待的传输）。
 
 由 `backend/tests/local/hf-cache.test.ts` 钉住（「挂起的读取在截止时间处拒绝而不是挂住页面」「调用方 abort 保留自己的原因」）。
 

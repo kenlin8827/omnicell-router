@@ -26,7 +26,7 @@ import type { CallCredential, LLMProvider, UpstreamEventContext } from '../provi
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../ir/types.js';
 import type { ModelRegistration, ProviderConfig } from '../config/types.js';
 import { activeRunFor, servedNameFor, type LocalRun } from './runner.js';
-import { beginRequest, completeRequest, failRequest, markFirstDelta, skipRequest } from './run-stats.js';
+import { beginRequest, completeRequest, failRequest, markGeneratedDelta, skipRequest } from './run-stats.js';
 import { listInstalledModels, readInstalledModels, type InstalledModel } from './model-store.js';
 
 /** The reserved provider id. Core-owned: never in `providers.json`. */
@@ -39,10 +39,14 @@ export const LOCAL_PROVIDER_ID = 'local';
  */
 export const LOCAL_BASE_SENTINEL = 'http://127.0.0.1:0/v1';
 
-/** Registry id for one installed model: `local/<name>` when the operator named
- *  the record (ADR-0044 §7), else `local/<repo>/<file>`. The unnamed spelling
- *  carries more than one slash — accepted deliberately: the provider field is
- *  explicit everywhere, and a flattened id would collide across owners. */
+/** Registry id for one installed model: `local/<name>`. A record written by
+ *  this build always carries a name (assigned at install/import, backfilled at
+ *  boot by `migrateModelNames`), so the id tail IS the console's display name.
+ *  The `local/<repo>/<filename>` spelling remains only as the legacy fallback
+ *  for a registry file that still lacks a name (a hand-edited or pre-backfill
+ *  record) — that spelling carries more than one slash, accepted deliberately:
+ *  the provider field is explicit everywhere, and a flattened id would collide
+ *  across owners. */
 export function localModelId(model: InstalledModel): string {
   const name = model.name?.trim();
   return `${LOCAL_PROVIDER_ID}/${name || model.id}`;
@@ -50,8 +54,9 @@ export function localModelId(model: InstalledModel): string {
 
 /**
  * Registry-side model id → the installed-model row id, or null. The tail is
- * resolved against the registry: an operator name maps to its record first,
- * then a literal row id. An unresolvable tail still comes back as the slice —
+ * resolved against the registry: a name maps to its record first, then a
+ * literal row id (the legacy spelling of a record written before automatic
+ * naming, ADR-0044 §7). An unresolvable tail still comes back as the slice —
  * the registration only exists while the record does, so this path serves the
  * "registered but stopped" error, and a foreign id never reaches it.
  */
@@ -268,8 +273,20 @@ async function* wrapStream(
   };
   try {
     for await (const event of inner) {
-      if (event.type === 'response.output_text.delta') markFirstDelta(mark);
-      else if (event.type === 'response.usage') {
+      // EVERY generated carrier opens the window (ADR-0046 §3): a thinking
+      // model emits its reasoning as `response.reasoning.delta`, and the engine
+      // counts those tokens in `usage.outputTokens`. Opening the window only at
+      // the first answer token divided reasoning-inclusive tokens by an
+      // answer-only window and reported a rate several times the real one.
+      if (
+        event.type === 'response.output_text.delta' ||
+        event.type === 'response.reasoning.delta' ||
+        event.type === 'response.reasoning_summary.delta' ||
+        event.type === 'response.refusal.delta' ||
+        event.type === 'response.function_call.arguments.delta'
+      ) {
+        markGeneratedDelta(mark);
+      } else if (event.type === 'response.usage') {
         usage = {
           inputTokens: event.usage?.inputTokens,
           outputTokens: event.usage?.outputTokens,

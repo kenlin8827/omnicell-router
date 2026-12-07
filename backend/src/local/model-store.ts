@@ -24,7 +24,7 @@ import { engineById, engineSupportFor } from './engines.js';
 import type { EngineServeVerdict } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { llamaDraftChoiceUsable, matchDraftsOnDisk, strataDraftingUsable, type DraftMatch } from './draft-match.js';
-import { resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata.js';
+import { catalogFamilyFor, resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
 
@@ -66,12 +66,19 @@ export interface InstalledModel {
   /** Registry key: `<repo>/<filename>` — unique, and the delete route's id. */
   id: string;
   /**
-   * Operator-chosen short name (ADR-0044 §7). When set, the model's gateway
-   * registration id is `local/<name>` instead of `local/<repo>/<filename>`,
-   * and it is the name the launched server answers as (`servedNameFor`).
-   * Optional: an unset name keeps the registry-id spelling. The registry key
-   * above never changes — runs, profiles and the file on disk stay anchored
-   * to it, so a rename touches only the gateway-visible id.
+   * The model's short name (ADR-0044 §7) — ALWAYS present on a record written
+   * by this build: assigned automatically from the file stem at install/import
+   * (`deriveModelName`) and backfilled for older records at boot
+   * (`migrateModelNames`). The gateway registration id is `local/<name>`, the
+   * console's display name is the same token, and it is the name the launched
+   * server answers as (`servedNameFor`) — one name, three planes.
+   *
+   * Optional on the TYPE only because a registry file written by an older
+   * build (or hand-edited) can still lack it before the next boot backfill;
+   * that window still routes through the legacy `local/<repo>/<filename>`
+   * spelling. The registry key above never changes — runs, profiles and the
+   * file on disk stay anchored to it, so a rename touches only the
+   * gateway-visible id.
    */
   name?: string;
   repo: string;
@@ -123,6 +130,12 @@ export interface InstalledModel {
    * its profile still reopens the form where the last Start / tune left it.
    */
   launchDefaults?: Record<string, LaunchDefaults>;
+  /**
+   * The last Speed / Tune reading per engine, measured on this host. Display
+   * only: nothing in routing or the planner reads it, and a header re-scan
+   * leaves it alone (it is not a `meta` fact).
+   */
+  benchmarks?: Record<string, ModelBenchmark>;
   /**
    * @deprecated Single-engine spelling kept for records written before
    * ADR-0045. Always read profiles through `profilesOf`/`profileFor`; the next
@@ -186,10 +199,73 @@ export function profileFor(row: InstalledModel, engineId: string): unknown {
   return profilesOf(row)[engineId];
 }
 
-/** Last-successful-launch form for one engine, or undefined when unset. */
+/**
+ * Last-successful-launch form for one engine, or undefined when unset.
+ */
 export function launchDefaultsFor(row: InstalledModel, engineId: string): LaunchDefaults | undefined {
   const raw = row.launchDefaults?.[engineId];
   return raw ? normalizeLaunchDefaults(raw) ?? undefined : undefined;
+}
+
+/**
+ * One real decode reading on THIS host — what the Speed button and Tune
+ * measure. A measurement is a HOST fact (ADR-0045: the catalog carries no
+ * machine-specific numbers), so it lives on the registry row, keyed by engine:
+ * two engines can launch the same file at different speeds, and a header
+ * re-scan (`metaFor`) never rewrites this field.
+ */
+export interface ModelBenchmark {
+  tokPerSec: number;
+  tokens: number;
+  ms: number;
+  /** The ctx the reading was taken at — a number out of a different ctx is not
+   *  a prediction for this launch, and the card says which one it is. */
+  ctx: number;
+  /** The resource mode it was taken in. */
+  headroom: boolean;
+  at: number;
+}
+
+/** The reading one engine has measured for this model, when one exists. */
+export function benchmarkFor(row: InstalledModel, engineId: string): ModelBenchmark | undefined {
+  const raw = row.benchmarks?.[engineId];
+  return raw && typeof raw.tokPerSec === 'number' && Number.isFinite(raw.tokPerSec) && raw.tokPerSec > 0
+    ? raw
+    : undefined;
+}
+
+/**
+ * Remember one measurement. Write failures are reported, never thrown: a Speed
+ * reading the console cannot persist is still a valid answer on screen.
+ */
+export function recordModelBenchmark(
+  modelId: string,
+  engineId: string,
+  value: { tokPerSec: number; tokens: number; ms: number; ctx: number; headroom: boolean; at?: number },
+): { ok: true } | { ok: false; error: string } {
+  if (!Number.isFinite(value.tokPerSec) || value.tokPerSec <= 0) {
+    return { ok: false, error: 'the reading has no valid tok/s value' };
+  }
+  const state = readInstalledModels();
+  const record = state[modelId];
+  if (!record) return { ok: false, error: `model '${modelId}' is not installed` };
+  record.benchmarks = {
+    ...(record.benchmarks ?? {}),
+    [engineId]: {
+      tokPerSec: value.tokPerSec,
+      tokens: value.tokens,
+      ms: value.ms,
+      ctx: value.ctx,
+      headroom: value.headroom,
+      at: value.at ?? Date.now(),
+    },
+  };
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'could not persist the measurement' };
+  }
+  return { ok: true };
 }
 
 /** Clamp one stored launch-defaults blob into a form the run page can seed. */
@@ -284,8 +360,40 @@ export function setLaunchDefaults(
  * 7: a runnable model reports `preparable` (the draft layer it can still
  * build). Generation 6 was written by builds that predate the flag, so their
  * rows would never offer that build until something else re-derived them.
+ *
+ * 8: a refusal whose fix is an installation part carries `code` (+ the part it
+ * clears), so the console translates it and links to the engines page. A
+ * generation-7 row holds the same refusal as English prose only — the console
+ * would fall back to an untranslated sentence and offer no jump until the row
+ * was re-derived.
+ *
+ * 9: a shape family's tokenizer became a launch precondition (ADR-0045 §9 —
+ * its files carry no vocabulary, so the gateway builds one). A generation-8 row
+ * says `serves: true` for a model whose launch exits 2, and `strataDiskStale`
+ * never re-resolves a serving row, so those rows would keep offering a launch
+ * that cannot work until something else re-derived them.
+ *
+ * 10: a file another engine's catalog declares as a layout COMPONENT is no
+ * longer a model for anybody else (`layoutComponentFor`). A generation-9 row
+ * for a ready-made pack's dense half lists llama.cpp as runnable, and that
+ * membership is what the row's own Run button and badges read.
+ *
+ * 11: the engine registry now reads Strata before llama.cpp (same set, new
+ * order), so a cached `runnable` array keeps the old llama.cpp-first order that
+ * the Installed Models badges render. Re-derive once so the row matches the
+ * picker's ordering.
+ *
+ * 12: the part a refusal clears became `part: { asset, name }` — the console
+ * links by the asset id the engines page installs rather than rebuilding it from
+ * `param`, and a code it has no copy for renders the generic part sentence with
+ * the same jump. A generation-11 row carries `param` only, so an engine the
+ * console never heard of would show prose with no way to install its fix.
+ *
+ * 13: a serving verdict may declare `capabilities` (ADR-0045) — the console
+ * chips a provider from the union over the engines that serve it, and a cached
+ * generation-12 verdict has the fact but not the field.
  */
-export const META_SCAN_VERSION = 7;
+export const META_SCAN_VERSION = 13;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -311,6 +419,21 @@ function strataDiskStale(row: InstalledModel): boolean {
   if (again.ok) return true;
   if (Boolean(again.buildable) !== Boolean(verdict.buildable)) return true;
   return again.reason !== verdict.reason;
+}
+
+/**
+ * Whether a registry row's meta block can be derived (and re-derived).
+ *
+ * A `.gguf` is the ordinary case. A Strata shape-pack family anchors on a
+ * native `.strata` (or a shape GGUF) that the engine reads DIRECTLY — the
+ * engine's `serves()` resolves it from the layout, and the pinned catalog name
+ * is what proves the file is that family's anchor. Gating the scan on `.gguf`
+ * alone left those rows with NO verdict at all, so the console showed
+ * "no engine can run this model" for a model the engine serves.
+ */
+function metaScannable(filePath: string): boolean {
+  if (filePath.toLowerCase().endsWith('.gguf')) return true;
+  return catalogFamilyFor(filePath) !== undefined;
 }
 
 /** Read + cache the GGUF header facts for one record (badges, planner). */
@@ -360,7 +483,7 @@ export function listInstalledModels(): InstalledModel[] {
   // showing a verdict the current code would no longer give.
   for (const row of rows) {
     const stale = !row.meta || !row.meta.engines || row.meta.scanVersion !== META_SCAN_VERSION || strataDiskStale(row);
-    if (stale && row.filePath.toLowerCase().endsWith('.gguf')) {
+    if (stale && metaScannable(row.filePath)) {
       row.meta = metaFor(row);
       state[row.id] = row;
       dirty = true;
@@ -722,7 +845,12 @@ function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): Downloa
   const installed: InstalledModel = { ...model, downloadedAt: Date.now() };
   try {
     const state = readInstalledModels();
+    const previous = state[installed.id];
+    // A re-install (resume, upgrade) keeps the name the operator already sees
+    // — only a record that never had one is named here.
+    if (previous?.name !== undefined) installed.name = previous.name;
     state[installed.id] = installed;
+    if (installed.name === undefined) deriveModelName(state, installed);
     writeInstalledModels(state);
     try {
       const refreshed = refreshDraftMatches().find((row) => row.id === installed.id);
@@ -1052,15 +1180,100 @@ export function setEngineProfile(
 }
 
 /**
- * The shape of an operator-chosen model name (ADR-0044 §7): a single URL- and
- * config-safe token — it becomes the tail of the gateway id (`local/<name>`),
- * so slashes, whitespace and shell-ish characters are out. Starts with a
- * letter or digit; 1-64 chars.
+ * The shape of a model name (ADR-0044 §7): a single URL- and config-safe token
+ * — it becomes the tail of the gateway id (`local/<name>`) AND the console's
+ * row title, so slashes, whitespace and shell-ish characters are out. Starts
+ * with a letter or digit; 1-64 chars.
  */
 export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
- * Set (or, with an empty string / null, clear) one model's operator name.
+ * The base token an automatically assigned name is derived from: the file stem
+ * with its transport suffix removed. A split model registers anchored at shard
+ * one, so `-00001-of-00002` is transport detail, not identity; a Strata
+ * shape-pack row anchors on a `.strata` file whose name is the family variant
+ * (`Qwen4-35B-A3B-Compact`), not the extension.
+ */
+function nameBaseFor(filename: string): string {
+  return path.basename(filename).replace(SHARD_RE, '$1').replace(/\.(gguf|strata)$/i, '');
+}
+
+/**
+ * Coerce an arbitrary file stem into a `MODEL_NAME_RE` token. Anything outside
+ * the allowed alphabet collapses to one `-`, a leading run of punctuation is
+ * trimmed (the RE demands an alphanumeric head), and the token is capped at 64
+ * chars. A stem with no ASCII alphanumerics at all (a pure-CJK filename) falls
+ * back to the literal `model` — a record is never left nameless, and the
+ * `-2`/`-3` dedup suffix keeps even that fallback unique.
+ */
+export function sanitizeModelNameBase(raw: string): string {
+  const trimmed = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 64);
+  return trimmed.length > 0 ? trimmed : 'model';
+}
+
+/**
+ * Assign one record its automatically derived name (install, import and the
+ * boot backfill all come through here), mutating the record — the caller owns
+ * persistence. Uniqueness is case-insensitive across the registry, the same
+ * rule `setModelName` enforces: the name is a gateway-visible id tail, and two
+ * tails differing only by case would route differently per surface. A clash
+ * appends `-2`, `-3`, … (the base is truncated so the token stays ≤64).
+ * Because the name is PERSISTED once assigned, the suffix never moves again —
+ * deleting the model that caused the clash leaves this one's name alone.
+ */
+export function deriveModelName(state: Record<string, InstalledModel>, record: InstalledModel): string {
+  const base = sanitizeModelNameBase(nameBaseFor(record.filename));
+  let candidate = base;
+  for (let n = 2; ; n += 1) {
+    const taken = Object.values(state).some(
+      (row) => row.id !== record.id && row.name !== undefined && row.name.toLowerCase() === candidate.toLowerCase()
+    );
+    if (!taken) break;
+    const suffix = `-${n}`;
+    candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+  }
+  record.name = candidate;
+  return candidate;
+}
+
+/**
+ * Backfill a name for every record that predates automatic naming (ADR-0044
+ * §7). Runs ONCE at gateway boot, before the pool is built: from then on every
+ * record carries a name, so `local/<name>` is the only registration shape and
+ * the console's display name and the registered id cannot disagree.
+ *
+ * Deliberately a LOUD migration, not a compatibility alias: the retired id
+ * (`local/<repo>/<filename>`) stops being registered, so a stale client config
+ * fails visibly instead of silently routing. Each assignment is returned for
+ * the boot log; a write failure leaves the records on their old ids (the
+ * legacy spelling still routes) rather than losing the operator's registry.
+ */
+export function migrateModelNames(): {
+  assigned: Array<{ id: string; name: string }>;
+  /** Present when the backfill could not be persisted; the records keep their
+   *  current (legacy) ids, which still route — a failed write never costs the
+   *  operator a registry. */
+  error?: string;
+} {
+  const state = readInstalledModels();
+  const assigned: Array<{ id: string; name: string }> = [];
+  for (const record of Object.values(state)) {
+    if (record.name?.trim()) continue;
+    assigned.push({ id: record.id, name: deriveModelName(state, record) });
+  }
+  if (assigned.length === 0) return { assigned };
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { assigned: [], error: err instanceof Error ? err.message : 'state write failed' };
+  }
+  return { assigned };
+}
+
+/**
+ * Set (or, with an empty string / null, RESET to the automatically derived
+ * name) one model's name. A record is never left nameless: the name is what the
+ * console shows and what a client addresses.
  *
  * Uniqueness is case-insensitive across the registry: the name becomes a
  * gateway-visible id tail, and two ids differing only by case would route
@@ -1080,8 +1293,11 @@ export function setModelName(
   const name = typeof raw === 'string' ? raw.trim() : '';
   const previousName = record.name;
   if (!name) {
-    if (record.name === undefined) return { ok: true, model: record };
-    delete record.name;
+    // An empty value RESETS to the automatically derived name rather than
+    // clearing it: a record always carries a name (ADR-0044 §7), so the
+    // display name and the registered id can never drift apart.
+    record.name = deriveModelName(state, record);
+    if (record.name === previousName) return { ok: true, model: record };
   } else {
     if (!MODEL_NAME_RE.test(name)) {
       return {
@@ -1151,7 +1367,7 @@ export function setModelEnabled(
 export function rescanModelMeta(id: string): void {
   const state = readInstalledModels();
   const record = state[id];
-  if (!record || !record.filePath.toLowerCase().endsWith('.gguf')) return;
+  if (!record || !metaScannable(record.filePath)) return;
   record.meta = metaFor(record);
   try {
     writeInstalledModels(state);
@@ -1160,13 +1376,14 @@ export function rescanModelMeta(id: string): void {
   }
 }
 
-/** Re-derive every GGUF row. An engine install changes the disk the verdicts
- *  read (the control bundle, the binary) without touching the model files. */
+/** Re-derive every scannable row (a GGUF, or a Strata shape-pack anchor). An
+ *  engine install changes the disk the verdicts read (the control bundle, the
+ *  binary, a shape component) without touching the model files. */
 export function rescanInstalledModels(): void {
   const state = readInstalledModels();
   let dirty = false;
   for (const record of Object.values(state)) {
-    if (!record.filePath.toLowerCase().endsWith('.gguf')) continue;
+    if (!metaScannable(record.filePath)) continue;
     record.meta = metaFor(record);
     dirty = true;
   }
@@ -1346,6 +1563,7 @@ function importLocalFile(
       downloadedAt: Math.round(stat.mtimeMs),
     };
     state[model.id] = model;
+    deriveModelName(state, model);
     return { kind: 'imported', model };
   } catch (err) {
     return { kind: 'error', error: `${absPath}: ${err instanceof Error ? err.message : 'stat failed'}` };

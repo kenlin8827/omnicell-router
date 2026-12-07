@@ -130,7 +130,7 @@ verdict (`engines[id].family`). What survives here is the console contract:*
   gateway keeps dialing loopback either way (`localBaseFor`). Diagnosing a
   engine belongs to the console's own API testing, not to a bypass listener. So
   the console shows the loopback endpoint as debug info only and points external
-  callers at the gateway identity (`local/<name ?? installedId>`, §7). Nothing about local
+  callers at the gateway identity (`local/<name>`, §7). Nothing about local
   models depends on `host` reaching `EngineLegFacts` with any other value.
   Loopback stays direct in the egress policy (ADR-0018), so a local leg never
   crosses a proxy.
@@ -155,7 +155,7 @@ config for Strata), so "automatic by default, tunable after" remains one
 surface — the `autostart` URL flag and its one-shot consumer are retired.
 
 **A ready run advertises the GATEWAY, not the engine.** The ready block leads
-with the model's gateway id (`local/<name ?? installedId>`, §7), the gateway base URL and
+with the model's gateway id (`local/<name>`, §7), the gateway base URL and
 a copyable cURL quick call — the registration rides every pool rebuild (§1),
 so the id is callable the moment the run reports ready, with routing, capture
 and protocol conversion applied. The raw engine endpoint is demoted to a debug
@@ -183,26 +183,50 @@ run start all land through the SAME builder, so there is no second registry
 surface to keep in sync and no "local models went stale after a config save"
 class of bug.
 
-### 7. Operator-chosen names (2026-11-26)
+### 7. Automatic model names — one token, three planes (2026-12, supersedes 2026-11-26)
 
-A registry record may carry an optional `name`: a short operator-chosen token
-(`MODEL_NAME_RE` — 1–64 chars of letters, digits, `.`, `_`, `-`, starting with
-a letter or digit), unique case-insensitively across the registry. The name is
-a gateway-facing alias ONLY:
+A registry record ALWAYS carries a `name`: a short token (`MODEL_NAME_RE` —
+1–64 chars of letters, digits, `.`, `_`, `-`, starting with a letter or digit),
+unique case-insensitively across the registry. The name is not an optional
+alias; it is the model's identity, and three planes read the SAME string:
 
+- **The display name** — the console's row title, picker labels, run lists.
+- **The registration id** — `localModelId(record)` is `local/<name>`.
+- **The served alias** — llama.cpp gets `--alias <name>`, Strata's generated
+  config gets `model_name: <name>`, so the upstream `model` the gateway sends
+  matches what the server advertises (`servedNameFor`).
+
+2026-11-26 made the name optional and the console showed an unnamed record under
+its file stem while it registered as `local/<repo>/<filename>` — a title a
+client could not address. That split is the reason this rule is automatic:
+
+- **Assigned, never asked for first.** `deriveModelName` runs on every write
+  that creates a record: the file stem minus its transport suffix
+  (`-00001-of-00002` is transport detail, not identity), sanitized into
+  `MODEL_NAME_RE` (runs outside the alphabet → `-`, a punctuation head trimmed,
+  ≤64 chars, a stem with no ASCII alphanumerics falls back to `model`), then
+  deduped case-insensitively with `-2`, `-3`, … So a download, an in-place
+  import — or any future source — is addressable the moment it lands. The name
+  is PERSISTED: the suffix is assigned once and never moves again, so deleting
+  the model that caused a clash leaves the surviving name alone.
+- **Boot backfills older records.** `migrateModelNames` runs once at boot,
+  before the pool is built, and returns every assignment for the boot log. It
+  is a LOUD migration: the retired id (`local/<repo>/<filename>`) stops being
+  registered, so a stale client config fails visibly ("model not registered")
+  instead of silently routing. A failed write leaves the records on their old
+  ids — a registry is never lost.
+- **A re-install keeps the name.** A resumed or upgraded download preserves the
+  name already on the record; only a record that has none is named.
+- **An empty rename RESETS to the derived name.** A record never goes nameless,
+  so the rename route's empty value rederives (`deriveModelName`) instead of
+  clearing. Clearing was the 2026-11-26 spelling; it would reopen the split.
 - **The registry key never moves.** `installed.json` stays keyed by
   `<repo>/<filename>`; runs, profiles, build jobs and the file on disk stay
   anchored to it. A rename touches exactly one field on the record.
-- **The registration id follows the name.** `localModelId(record)` is
-  `local/<name>` when set, else `local/<repo>/<filename>`. Reverse resolution
-  (`installedIdFromLocal`) matches an operator name against the registry FIRST,
-  then falls back to the literal slice — so `local/<name>` routes to the record
-  and the unnamed spelling keeps working for records without a name.
-- **The engine answers as the name.** The served alias rides the launch facts
-  (`servedName`): llama.cpp gets `--alias <name>`, Strata's generated config
-  gets `model_name: <name>`, so the upstream `model` the gateway sends matches
-  what the server advertises. `servedNameFor` reads the operator name before
-  any engine-profile spelling and before the file stem.
+- **Reverse resolution** (`installedIdFromLocal`) matches a name against the
+  registry FIRST, then falls back to the literal slice: the fallback serves a
+  registry file written before the backfill (and the "registered but stopped"
+  error path) and stops being reachable once every record is named.
 - **A rename is loud, never silent-rewriting.** The rename route scans the
   config for references to the OLD gateway id (tier members and excludes,
   combos, API-key model access, classifier and default-model settings) and

@@ -1,5 +1,5 @@
 /**
- * Local Models — engine management for locally-hosted inference.
+ * Local Engines — engine management for locally-hosted inference.
  *
  * One card per engine (llama.cpp, Strata): the catalog row lists every build
  * target this platform can run, the dependency probe says which runtimes this
@@ -15,12 +15,13 @@
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
-import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, Package, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   type DrafterStatus,
   type LocalDepCheck,
   type LocalDetectResponse,
+  type LocalEngineAsset,
   type LocalEngineAvailabilityRow,
   type LocalEngineCatalogRow,
   type LocalEnginesResponse,
@@ -130,11 +131,15 @@ const DrafterRow: React.FC = () => {
   );
 };
 
-/** `#engine-setup-<id>` is the local-settings jump target for one installed engine. */
-function engineSetupHash(hash: string): string | null {
-  const match = /^#engine-setup-(.+)$/.exec(hash);
+/** `#engine-setup-<id>` is the local-settings jump target for one installed
+ *  engine; `#engine-assets-<id>` is the model market's jump target for a missing
+ *  runtime part. Both open the same card and scroll to their block; the market
+ *  also names the part (`?asset=<id>`) so the scroll lands on its row. */
+function engineDeepLink(hash: string): { id: string; block: 'setup' | 'assets' } | null {
+  const match = /^#engine-(setup|assets)-(.+)$/.exec(hash);
   if (!match) return null;
-  try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+  const block = match[1] === 'assets' ? 'assets' : 'setup';
+  try { return { id: decodeURIComponent(match[2]), block }; } catch { return { id: match[2], block }; }
 }
 
 /** scrollIntoView leaves a nested pane alone when the target is already
@@ -185,6 +190,9 @@ const INSTALL_ERROR_KEYS: Record<string, string> = {
 /** Full transfer-store leg for one engine:target install. */
 const engineLeg = (engineId: string, target: string): string => `engine:${engineId}:${target}`;
 
+/** Full transfer-store leg for one installation asset (front-end / shape). */
+const assetLeg = (engineId: string, assetId: string): string => `asset:${engineId}:${assetId}`;
+
 /**
  * Picked build target per engine, kept OUTSIDE the component: live install
  * state already survives route switches (`lib/transferStore`), and leaving the
@@ -194,7 +202,7 @@ const engineLeg = (engineId: string, target: string): string => `engine:${engine
  */
 let selectedTargets: Record<string, string> = {};
 
-export const LocalModelsPage: React.FC = () => {
+export const LocalEnginesPage: React.FC = () => {
   const { t } = useI18n();
   const location = useLocation();
   const toast = useToast();
@@ -254,10 +262,10 @@ export const LocalModelsPage: React.FC = () => {
 
   // Live install view state lives at module scope (`lib/transferStore`), so a
   // route switch neither cancels an install nor loses its progress readout.
-  // Only `engine:` legs gate this page: a marketplace GGUF download has its
-  // own asset lock and must not grey every install button here.
+  // Each card reads its OWN legs (`engine:<id>:*`, `asset:<id>:*`): a build on
+  // one card is that card's business, never a reason to grey out another
+  // engine's buttons. The gateway serialises per destination, not globally.
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
-  const busyLeg = Object.entries(transfers).find(([key, entry]) => entry.phase === 'active' && key.startsWith('engine:'))?.[0] ?? null;
 
   const refresh = useCallback(async () => {
     try {
@@ -272,28 +280,38 @@ export const LocalModelsPage: React.FC = () => {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  // A link from /local-settings lands on one installed engine's setup. The
-  // card is folded once the engine is installed, so open it, then scroll the
-  // pane — once per arrival, so a later collapse stays collapsed.
-  const setupTarget = engineSetupHash(location.hash);
+  // A link from /local-settings (setup fields) or from the model market (a
+  // missing front-end / shape engine) lands on one engine's card. The card is
+  // folded once the engine is installed, so open it, then scroll the pane —
+  // once per arrival, so a later collapse stays collapsed. `?asset=<id>` names
+  // the PART the market said was missing, so the ring lands on its row.
+  const deepLink = engineDeepLink(location.hash);
+  const setupTarget = deepLink?.id ?? null;
+  const setupBlock = deepLink?.block ?? 'setup';
+  const assetFocus = new URLSearchParams(location.search).get('asset');
   const setupJumped = useRef<string | null>(null);
   useEffect(() => {
     if (!setupTarget || !catalog) return;
     const engine = catalog.engines.find((row) => row.id === setupTarget);
-    if (!engine?.runtime?.setup) return;
+    if (!engine) return;
+    // The assets block exists on every engine that declares parts (installed or
+    // not); the setup block needs a setup schema.
+    if (setupBlock === 'setup' && !engine.runtime?.setup) return;
+    const jumpKey = `${setupTarget}:${setupBlock}${assetFocus ? `:${assetFocus}` : ''}`;
     const opened = openOverrides[setupTarget] ?? engine.installs.length === 0;
     if (!opened) {
       setOpenOverrides((prev) => (prev[setupTarget] ? prev : { ...prev, [setupTarget]: true }));
       return;
     }
-    if (setupJumped.current === setupTarget) return;
+    if (setupJumped.current === jumpKey) return;
     // The fold opens on the next commit; measuring before that lands the
-    // scroll on the summary. Wait until the setup block has a box.
+    // scroll on the summary. Wait until the block has a box.
     let frames = 0;
     let raf = 0;
     const tick = () => {
       const card = document.getElementById(`engine-${setupTarget}`) as HTMLDetailsElement | null;
-      const el = document.getElementById(`engine-setup-${setupTarget}`);
+      const el = document.getElementById(`engine-${setupBlock}-${setupTarget}`);
+      const part = assetFocus ? document.getElementById(`engine-asset-${setupTarget}-${assetFocus}`) : null;
       if (!card?.open || !el || el.getBoundingClientRect().height === 0) {
         if (frames < 10) {
           frames += 1;
@@ -301,15 +319,27 @@ export const LocalModelsPage: React.FC = () => {
         }
         return;
       }
-      setupJumped.current = setupTarget;
-      scrollPaneTo(el);
-      el.classList.remove('settings-jump-flash');
-      void el.offsetWidth;
-      el.classList.add('settings-jump-flash');
+      setupJumped.current = jumpKey;
+      // Scroll to the NAMED part when the link names one: the operator asked to
+      // install that piece, not to read the card's first row.
+      scrollPaneTo(part ?? el);
+      // `jump-flash` is the shared "landed here" ring (styles/index.css) — the
+      // old `settings-jump-flash` spelling had no rule at all, so neither jump
+      // ever flashed.
+      const flash = (target: HTMLElement | null) => {
+        if (!target) return;
+        target.classList.remove('jump-flash');
+        void target.offsetWidth;
+        target.classList.add('jump-flash');
+      };
+      flash(el);
+      // The part the link named gets its own ring, so "install THIS" is where
+      // the eye lands on a card that lists several parts.
+      flash(part);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [setupTarget, catalog, openOverrides]);
+  }, [setupTarget, setupBlock, assetFocus, catalog, openOverrides]);
 
   // Release availability probe on mount: drives chip state, fails silently —
   // an offline machine keeps every chip enabled and discovers at install time.
@@ -511,6 +541,53 @@ export const LocalModelsPage: React.FC = () => {
       void refresh();
     } else {
       toast.error(result.message || t('localModels.installFailed'));
+    }
+  };
+
+  /** Install / repair one part of the INSTALLATION (a front-end runtime, a
+   *  shape engine). It rides its own transfer leg, so its bytes and its cancel
+   *  are independent of any engine or model transfer. */
+  const installAsset = (engine: LocalEngineCatalogRow, asset: LocalEngineAsset) => {
+    const leg = assetLeg(engine.id, asset.id);
+    setOpenOverrides((prev) => ({ ...prev, [engine.id]: true }));
+    setErrors((prev) => ({ ...prev, [leg]: '' }));
+    void startTransfer<LocalInstallResult>(leg, {
+      initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
+      request: (signal, onEvent) => api.installLocalEngineAsset(engine.id, asset.id, { onEvent, signal }),
+      onOk: (result) => {
+        if (result.ok) {
+          toast.success(t('localModels.assetInstallDone', { name: asset.name }));
+        } else if (result.code === 'download-aborted') {
+          toast.info(t('localModels.installCancelled'));
+        } else {
+          toast.error(result.error || result.message || t('localModels.assetInstallFailed', { name: asset.name }));
+        }
+        void refresh();
+      },
+      onCancelled: () => {
+        toast.info(t('localModels.installCancelled'));
+        void refresh();
+      },
+      onError: (message) => {
+        toast.error(message);
+        void refresh();
+      },
+    });
+  };
+
+  const removeAsset = async (engine: LocalEngineCatalogRow, asset: LocalEngineAsset) => {
+    const ok = await confirmDialog({
+      title: t('localModels.assetRemoveConfirmTitle', { name: asset.name }),
+      description: t('localModels.assetRemoveConfirmDesc'),
+      confirmLabel: t('localModels.assetRemove'),
+    });
+    if (!ok) return;
+    const result = await api.removeLocalEngineAsset(engine.id, asset.id);
+    if (result.status === 'ok') {
+      toast.success(t('localModels.assetRemoved', { name: asset.name }));
+      void refresh();
+    } else {
+      toast.error(result.message || t('localModels.assetRemoveFailed'));
     }
   };
 
@@ -723,7 +800,7 @@ export const LocalModelsPage: React.FC = () => {
                   {isOutdated && item.target !== picked && (
                     <button
                       className="btn btn-sm btn-primary"
-                      disabled={busyLeg !== null}
+                      disabled={busyHere}
                       title={t('localModels.updateHint')}
                       onClick={() => install(engine, item.target, true)}
                     >
@@ -735,6 +812,29 @@ export const LocalModelsPage: React.FC = () => {
                 {item.binaries.length > 0 && (
                   <div>{t('localModels.binariesLabel')}: {item.binaries.map((bin) => bin.split(/[\\/]/).pop()).join(', ')}</div>
                 )}
+                {/* A declared companion this build should ship is gone from
+                    disk (ADR-0045): the feature it powers degrades silently, so
+                    the row says it and offers the one fix — reinstall this
+                    build, which re-extracts the archive over it. */}
+                {item.missing?.length ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+                    <span title={t('localModels.buildMissingHint', { part: item.missing.join(', ') })}>
+                      {t('localModels.buildMissing', { part: item.missing.join(', ') })}
+                    </span>
+                    {item.target !== picked && (
+                      <button
+                        className="btn btn-sm"
+                        disabled={busyHere}
+                        title={t('localModels.buildMissingHint', { part: item.missing.join(', ') })}
+                        onClick={() => install(engine, item.target)}
+                      >
+                        <RefreshCw size={12} />
+                        <span>{t('localModels.reinstall')}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : null}
                 <div>{t('localModels.installedAt')}: {formatTimestamp(item.installedAt)}</div>
               </div>
             );
@@ -755,7 +855,7 @@ export const LocalModelsPage: React.FC = () => {
                 const targetAvail = availabilityOf(target.id);
                 const isUnavailable = targetAvail !== null && !targetAvail.available;
                 const missingDeps = unmetDeps(target.requires);
-                const chipDisabled = busyLeg !== null || isUnavailable || missingDeps.length > 0;
+                const chipDisabled = busyHere || isUnavailable || missingDeps.length > 0;
                 return (
                   <button
                     key={target.id}
@@ -838,7 +938,7 @@ export const LocalModelsPage: React.FC = () => {
               <>
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={busyLeg !== null || engine.targets.length === 0 || pickedUnavailable || pickedMissingDeps.length > 0}
+                  disabled={busyHere || engine.targets.length === 0 || pickedUnavailable || pickedMissingDeps.length > 0}
                   onClick={() => install(engine, undefined, pickedOutdated)}
                   title={
                     pickedMissingDeps.length > 0
@@ -864,7 +964,7 @@ export const LocalModelsPage: React.FC = () => {
                   </span>
                 )}
                 {pickedInstall && (
-                  <button className="btn btn-sm" disabled={busyLeg !== null} onClick={() => void uninstall(engine, picked)}>
+                  <button className="btn btn-sm" disabled={busyHere} onClick={() => void uninstall(engine, picked)}>
                     <Trash2 size={13} />
                     <span>{t('localModels.uninstall')} · {picked}</span>
                   </button>
@@ -888,6 +988,156 @@ export const LocalModelsPage: React.FC = () => {
                 <span>{fmtMB(run.downloaded)} / {fmtMB(run.total)}</span>
               </div>
             </div>
+          )}
+
+          {/* Installation assets (ADR-0045 §7): the front-end runtime every
+              launch goes through, and the per-geometry shape engines. They are
+              parts of the INSTALLATION, not of any model — listed here so
+              nothing the engine needs can sit on disk invisible or stay when it
+              is no longer wanted. */}
+          {engine.assets.length > 0 && (
+            <fieldset id={`engine-assets-${engine.id}`} style={{ border: '1px solid var(--divider)', borderRadius: 10, padding: '12px 14px', margin: 0, display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+              <legend style={{ ...sectionTitle, fontSize: 'var(--text-xs)', padding: '0 6px' }}>
+                <Package size={13} />
+                <span>{t('localModels.assetTitle')}</span>
+              </legend>
+              <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {t('localModels.assetHint')}
+              </div>
+              {engine.assets.map((asset, index) => {
+                const assetLegKey = assetLeg(engine.id, asset.id);
+                const assetEntry = transfers[assetLegKey];
+                const assetRun = assetEntry?.phase === 'active' ? assetEntry.run : undefined;
+                const assetBusy = assetEntry?.phase === 'active';
+                const installed = asset.installed;
+                const offered = asset.offered;
+                // A tree with no recorded version came from outside this
+                // gateway's installer; an offered build only reads as newer
+                // when there is a version to compare it with.
+                const outdated = !!(installed && offered
+                  && (!installed.version || isNewerVersion(offered.version, installed.version)));
+                const assetPct = assetRun && assetRun.total > 0
+                  ? Math.min(100, Math.floor((assetRun.downloaded / assetRun.total) * 100))
+                  : 0;
+                return (
+                  <div
+                    key={asset.id}
+                    id={`engine-asset-${engine.id}-${asset.id}`}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, ...(index > 0 ? { borderTop: '1px solid var(--divider)', paddingTop: 10 } : {}) }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'var(--text-xs)' }}>
+                      <span style={{ fontWeight: 'var(--font-semibold)' }}>{t(asset.label)}</span>
+                      <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>{asset.name}</span>
+                      {installed ? (
+                        <span className="badge badge-success">
+                          <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />
+                          {t('localModels.installed')}
+                        </span>
+                      ) : (
+                        <span className="badge badge-warning">
+                          <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-amber)', flexShrink: 0 }} />
+                          {t('localModels.notInstalled')}
+                        </span>
+                      )}
+                      {installed && (
+                        <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)', textTransform: 'none' }}>
+                            {installed.version ?? t('localModels.assetVersionUnknown')}
+                          </span>
+                          {installed.target && (
+                            <>
+                              <span aria-hidden style={{ opacity: 0.45 }}>·</span>
+                              {installed.target}
+                            </>
+                          )}
+                        </span>
+                      )}
+                      {!installed && offered && (
+                        <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
+                          {offered.target ? `${offered.target} · ` : ''}
+                          {offered.bytes ? `~${fmtMB(offered.bytes)}` : offered.version}
+                        </span>
+                      )}
+                      {installed && outdated && offered && (
+                        <span className="badge badge-info" title={t('localModels.updateAvailableHint', { from: installed.version ?? asset.name, to: offered.version })}>
+                          → {offered.version}
+                        </span>
+                      )}
+                    </div>
+                    {installed && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{installed.installDir}</span>
+                        {!installed.managed && <span title={t('localModels.assetPinnedHint')}>{t('localModels.assetPinned')}</span>}
+                      </div>
+                    )}
+                    {installed && asset.missing?.length ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+                        <span title={t('localModels.buildMissingHint', { part: asset.missing.join(', ') })}>
+                          {t('localModels.buildMissing', { part: asset.missing.join(', ') })}
+                        </span>
+                      </div>
+                    ) : null}
+                    {assetBusy ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ height: 4, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
+                          <div style={{ width: `${assetPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                          <span>
+                            {assetRun?.stage === 'extract'
+                              ? (assetRun.total > 0 ? t('localModels.stageExtractPct', { asset: assetRun.asset, pct: assetPct }) : t('localModels.stageExtract', { asset: assetRun.asset }))
+                              : assetRun?.stage === 'finalize'
+                                ? t('localModels.stageFinalize')
+                                : t('localModels.stageDownload', { asset: assetRun?.asset || asset.name })}
+                          </span>
+                          <span>{fmtMB(assetRun?.downloaded ?? 0)} / {fmtMB(assetRun?.total ?? 0)}</span>
+                        </div>
+                        <button
+                          className="btn btn-sm"
+                          style={{ alignSelf: 'flex-start' }}
+                          disabled={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize'}
+                          title={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
+                          onClick={() => cancelTransfer(assetLegKey)}
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        {offered && (!installed || outdated || installed.managed) && (
+                          <button
+                            className={installed && !outdated ? 'btn btn-sm' : 'btn btn-sm btn-primary'}
+                            disabled={assetBusy}
+                            onClick={() => installAsset(engine, asset)}
+                          >
+                            {installed
+                              ? (outdated ? <ArrowUpCircle size={12} /> : <RefreshCw size={12} />)
+                              : <Download size={12} />}
+                            <span>
+                              {installed
+                                ? (outdated ? t('localModels.update') : t('localModels.reinstall'))
+                                : t('localModels.install')}
+                            </span>
+                          </button>
+                        )}
+                        {installed?.managed && (
+                          <button className="btn btn-sm" disabled={assetBusy} onClick={() => void removeAsset(engine, asset)}>
+                            <Trash2 size={12} />
+                            <span>{t('localModels.assetRemove')}</span>
+                          </button>
+                        )}
+                        {!offered && (
+                          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)' }}>
+                            {t('localModels.assetNoArchive')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </fieldset>
           )}
 
           {/* Engine setup (ADR-0045 §10): installation-level facts, one set per
@@ -1012,7 +1262,7 @@ export const LocalModelsPage: React.FC = () => {
             <button
               className="btn btn-sm"
               onClick={() => { void refresh(); void runProbe(); }}
-              disabled={busyLeg !== null || probing}
+              disabled={probing}
             >
               <RefreshCw size={13} aria-hidden style={probing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('localModels.refresh')}</span>

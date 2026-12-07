@@ -2487,7 +2487,14 @@ export const ClientsPage: React.FC = () => {
             ...(viewMode === 'card' && !focusedClient && activeTab !== 'manual'
               ? {
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                  // At most THREE columns: a tile is a two-line identity block,
+                  // so an uncapped `minmax(300px, 1fr)` packed four of them
+                  // into a wide roster and each one became a 4:1 strip with
+                  // most of its width empty beside a short name. The track
+                  // floor rises with the column count so the third column
+                  // appears only when 340 px each actually fits (`min(100%, …)`
+                  // keeps a narrow roster from overflowing instead of stacking).
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, max(340px, calc((100% - 28px) / 3))), 1fr))',
                   // Without an explicit max-content row the tracks get squeezed
                   // into the scroll container's height and clip every tile.
                   gridAutoRows: 'max-content',
@@ -2577,7 +2584,7 @@ export const ClientsPage: React.FC = () => {
                   }}
                 >
                   <span className="client-plate">
-                    <BrandIcon name={c.icon ?? c.name} size={24} />
+                    <BrandIcon name={c.icon ?? c.name} size={28} />
                   </span>
                   <div className="client-tile__body">
                     <div className="client-tile__title">

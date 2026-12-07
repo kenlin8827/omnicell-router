@@ -95,8 +95,8 @@ self-report:
 
 | Metric | Basis | Why this window |
 | --- | --- | --- |
-| TTFT (ms) | request start → first streamed `response.output_text.delta` (or the response's completion time on a buffered leg) | The operator's perceived wait. A buffered leg has no first-chunk instant, so its TTFT is "the whole thing" and is flagged as such — never silently omitted. |
-| Decode (tok/s) | output tokens ÷ (first-delta → stream end) | The same boundary `decodeRate()` in `frontend/src/lib/format.ts` already uses for the capture chips, so a local model's number is comparable to a cloud model's on the same page family. |
+| TTFT (ms) | request start → first GENERATED delta of any kind (`response.reasoning.delta`, `response.reasoning_summary.delta`, `response.refusal.delta`, `response.function_call.arguments.delta` or `response.output_text.delta`) — or, on a buffered leg, the response's completion time | The operator's perceived wait. A thinking model emits reasoning first and may emit no answer text at all; opening the window at answer text alone reported the whole stream as its TTFT. A buffered leg has no first-chunk instant, so its TTFT is "the whole thing" and is flagged as such — never silently omitted. A streamed leg that relayed NO generated delta folds nothing: an empty answer's duration is not a first-token wait. |
+| Decode (tok/s) | output tokens ÷ (first generated delta → stream end), only when at least TWO generated deltas were relayed | The same boundary `decodeRate()` in `frontend/src/lib/format.ts` already uses for the capture chips, so a local model's number is comparable to a cloud model's on the same page family. Reasoning tokens are counted in `outputTokens`, so the window must span reasoning too — otherwise a thinking model's rate reads several times too high. A single delta (or a response the upstream coalesced into one chunk) has no interval to divide by, and reporting the relay latency as a decode window yields a figure no engine can reach; such a leg contributes no rate sample rather than a fabricated one. |
 
 Both are kept as a rolling aggregate plus a most-recent sample: an average over
 the run's lifetime answers "is this model slow in general", the latest sample
@@ -104,7 +104,8 @@ answers "is it slow *right now*". A single number cannot answer both, and
 conflating them is how a 2-hour-old good average hides a just-started thrash.
 
 The aggregate carries its own sample count so a page can say "3 samples" instead
-of presenting a 1-request average as a trend.
+of presenting a 1-request average as a trend — and a single sample states that it
+is one (the tooltip says so), because a lone outlier reads as the model's speed.
 
 **One measurement sits outside this rule, deliberately:** the console's
 "measure speed" probe (`benchmarkLocalRun`) dials the engine's own OpenAI surface
@@ -120,8 +121,16 @@ in isolation. Comparing them is the point.
 
 `GET /api/admin/local-models/monitor` returns, per known run, the registry's
 `LocalRun` merged with its counters block, plus a machine summary (in-flight
-total, live run count, and the gateway's own port so the page can say where
-clients should point).
+total, live run count, the window's own start `countersSince`, and the gateway's
+own port so the page can say where clients should point).
+
+A row's counters block is **`null`, never a zero-filled struct**, when this
+process never observed the run — a record adopted from an earlier boot, or a live
+run whose first request has not landed. Null is not zero: printing "0 requests"
+over a record that served plenty under a previous process states the opposite of
+the truth. The page renders such a row as unmeasured (dated with
+`countersSince`) instead of as a zero. A LIVE row's zeros are different and
+honest: the process IS counting it, and it has genuinely served nothing.
 
 Counters live **beside** the run record, not inside its persisted JSON:
 
@@ -194,8 +203,9 @@ gateway.
   construction (ADR-0044 §4).
 - The counters are process-local. A gateway restart zeroes them while the run
   keeps serving (adopted runs). The page states the window rather than
-  pretending the numbers are lifetime figures. Host readings follow the same
-  rule.
+  pretending the numbers are lifetime figures — and a row this process never
+  observed answers `null`, not zeros (§4), so history cannot claim a
+  restart-era record served nothing. Host readings follow the same rule.
 - Host sampling is reader-driven: no console open means no sampler, and a box
   with no discrete GPU costs one failed probe every minute rather than one every
   six seconds.

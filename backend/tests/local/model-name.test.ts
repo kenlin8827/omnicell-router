@@ -1,7 +1,10 @@
 /**
- * Operator-chosen model names (ADR-0044 §7): `setModelName` validates the
- * token shape, enforces case-insensitive uniqueness across the registry, and
- * persists (or clears) the name without touching the registry key.
+ * Model names (ADR-0044 §7, 2026-12): a record ALWAYS carries a name, so
+ * `setModelName` validates the token shape, enforces case-insensitive
+ * uniqueness across the registry, and persists the value without touching the
+ * registry key — an EMPTY value resets to the automatically derived name
+ * instead of clearing, because the name is also what the console shows and
+ * what a client addresses.
  */
 import '../helpers/sandbox-home.js';
 import { describe, expect, test, beforeAll } from 'bun:test';
@@ -97,20 +100,22 @@ describe('setModelName', () => {
     if (result.ok) expect(result.model.name).toBe('padded');
   });
 
-  test('an empty value clears the name', () => {
+  test('an empty value resets to the automatically derived name', () => {
     const result = setModelName(FIRST_ID, '');
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.model.name).toBeUndefined();
+      // Derived from the file stem (`first.gguf` → `first`), never a name-less
+      // record: the display name and the registered id can never drift apart.
+      expect(result.model.name).toBe('first');
       expect(result.previousName).toBe('padded');
     }
-    expect(readInstalledModels()[FIRST_ID]?.name).toBeUndefined();
+    expect(readInstalledModels()[FIRST_ID]?.name).toBe('first');
   });
 
-  test('clearing an unnamed record is a no-op success', () => {
+  test('resetting an already-derived name is a no-op success', () => {
     const result = setModelName(FIRST_ID, null);
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.previousName).toBeUndefined();
+    if (result.ok) expect(result.model.name).toBe('first');
   });
 
   test('a missing model is reported, never created', () => {

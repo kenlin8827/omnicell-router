@@ -21,6 +21,8 @@
  * entry, with zero edits to the runner, the routes or the console.
  */
 import type { GgufMeta } from './gguf.js';
+import type { EngineDetectSummary } from './engines.js';
+import type { InstallEvent } from './install.js';
 
 /** What a runtime is asked about a file before anything is spawned. */
 export interface EngineServeInput {
@@ -54,8 +56,50 @@ export interface EngineServeVerdict {
    *  missing pack — so "works, but unfinished" is a state the operator can see
    *  and finish instead of a silent difference in speed. */
   preparable?: boolean;
+  /**
+   * Capability tags the ENGINE declares for THIS model when it serves it, in an
+   * open vocabulary the console renders as chips (`vision` today). A tag is a
+   * claim about the model, not about the engine in general: `vision` means a
+   * projector the engine can pair with these weights is part of the resolved
+   * launch input (a catalog `vision` role file, a pinned `mmproj`, a discovered
+   * `mmproj-*.gguf`) — never "this engine's build has an encoder". The console
+   * skips a tag it has no copy for, so a newer engine may declare more without
+   * an edit here.
+   */
+  capabilities?: string[];
+  /** A refusal the operator CLEARS by installing a declared part. The console
+   *  translates a code it knows and falls back to the generic `part` sentence
+   *  for one it does not; `reason` stays the English prose every other reader
+   *  uses (logs, tests, a console older than the code). */
+  code?: EngineRefusalCode;
+  /** The installation part `code` clears — the ONE field that makes the refusal
+   *  actionable. The console links to `part.asset` on the engines page, so a
+   *  refusal from an engine the console has never heard of still carries its
+   *  fix; a refusal without a part is prose only. */
+  part?: EngineRefusalPart;
   /** Operator-facing refusal; required when `serves` is false. */
   reason?: string;
+}
+
+/**
+ * A refusal code. The gateway mints two (`front-end-required`,
+ * `shape-engine-required`) that the console translates into its own copy; the
+ * type stays OPEN on purpose — a second engine (or a new core gate) names its
+ * own refusal without editing this contract or the console, and an unknown code
+ * renders the generic `part` sentence with the same install jump.
+ */
+export type EngineRefusalCode = string;
+
+/**
+ * The installation part one refusal names. `asset` is an `EngineAsset.id` from
+ * the refusing engine's own `assets()` table, which the console echoes back to
+ * the install route; `name` is the literal identifier shown when the console has
+ * no better word for the part (`strata-q4-lite`, `serve/server.py`) — never a
+ * translated string.
+ */
+export interface EngineRefusalPart {
+  asset: string;
+  name: string;
 }
 
 /** One spawnable process of a run. The engine leg is first, aux legs follow. */
@@ -114,11 +158,10 @@ export interface EngineRunFacts {
   /** Stored profile for this engine (engine-owned shape). */
   profile: unknown;
   /**
-   * The operator-chosen model name (ADR-0044 §7), when one is set. An engine
-   * that can name its served model (llama.cpp's `--alias`, Strata's
-   * `model_name`) honors it, so the name the server answers as IS the tail of
-   * the gateway id — a client and the console never disagree. Absent = the
-   * engine's own default naming.
+   * The model's registered name (ADR-0044 §7) — always present. An engine that
+   * can name its served model (llama.cpp's `--alias`, Strata's `model_name`)
+   * honors it, so the name the server answers as IS the tail of the gateway id
+   * and the console's row title: a client and the console never disagree.
    */
   servedName?: string;
   port: number;
@@ -212,7 +255,76 @@ export type EngineCatalogLayout =
     kind: 'ready-pack';
     /** Roles present in this family (`pack`, `dense`, `ple`, `embd`). */
     roles: string[];
+  }
+  /**
+   * A vendor `.strata` pack that needs a SHAPE engine component
+   * (`strata-q4-lite`, `strata-hy4`, …) — not the general `strata-engine` this
+   * gateway installs. Browseable; download gated until that component lands.
+   */
+  | {
+    kind: 'shape-pack';
+    roles: string[];
+    /** Feed/component id the launch needs (`strata-q4-lite`). */
+    component: string;
+    /** The vendor's own architecture name for the run config (`hy4flash`). */
+    arch?: string;
+    /** The engine's own flag spellings, read from its vendor module. */
+    flags?: ShapeEngineFlags;
+    /** Set when the family's files carry no tokenizer of their own, so the run's
+     *  tokenizer directory has to be BUILT from the Hugging Face files shipped
+     *  beside the weights. Absent = the files ship a tokenizer folder. */
+    tokenizer?: EngineTokenizerRecipe;
+    /** Speculative depth for this family's MTP sidecar (`--spec N`), when the
+     *  family publishes one as a catalog file (role `mtp`). The number is the
+     *  vendor's own measured K for that build, never a gateway default. */
+    mtpSpec?: number;
   };
+
+/**
+ * How a shape family's tokenizer directory is built (ADR-0045 §9): the
+ * vendor's own converter, driven the way that converter is written. The
+ * declaration is the family's, never a gateway heuristic — the two families
+ * whose Section 0 carries no vocabulary need two different entry points.
+ */
+export interface EngineTokenizerRecipe {
+  /** `tools/<tool>` under the workspace (the vendor's converter). */
+  tool: string;
+  /**
+   * - `manifest`: the tool's own CLI takes
+   *   `--strata <model> --hf-json <tokenizer.json> --out <dir>`, and the chat
+   *   template comes from Section 0 (Inkling).
+   * - `hf`: the module's `extract_hf(<hf dir>, <pack dir>, <pre>)` is called
+   *   directly, because its CLI reads a GGUF only (Qwen4).
+   */
+  via: 'manifest' | 'hf';
+  /** The converter's own pre-tokenizer name (`hf` only; `qwen35`). */
+  pre?: string;
+}
+
+/**
+ * Per-family flag vocabulary of a shape engine: the families are separate
+ * compiled engines, not options of one binary, and their command lines differ
+ * (`strata-q4-lite` takes `--model`/`--max-ctx`, Ling-3.2 `--model`/`--ctx`,
+ * Hy4 calls the PLE `--engram`). The extractor reads them from the vendor
+ * modules; a missing field means the engine is not given that option.
+ */
+export interface ShapeEngineFlags {
+  /** The model/pack argument (`--native` / `--model`). */
+  model?: string;
+  /** The PLE / engram table argument, when the family has one. */
+  ple?: string;
+  /** The context-window argument (`--max-context` / `--max-ctx` / `--ctx`). */
+  ctx?: string;
+  /** Whether this engine takes `--kv <word>` today. */
+  kv?: boolean;
+  /** The speculative sidecar argument (`--mtp`), when this engine takes one. */
+  mtp?: string;
+  /** The speculative-depth argument (`--spec`); written only beside a sidecar. */
+  spec?: string;
+  /** The picture-projector argument (`--vision`), when this engine reads
+   *  images itself. Never a sibling encoder: a shape build has none. */
+  vision?: string;
+}
 
 export interface EngineCatalogFile {
   /** Repo-relative path (a repo may keep its sizes in per-model folders). */
@@ -223,19 +335,6 @@ export interface EngineCatalogFile {
    *  A ready-pack family is launched from these roles, so dropping them would
    *  leave the launch guessing which GGUF is the dense half. */
   role?: string;
-}
-
-/**
- * The machine facts an engine's catalog projection may read. A catalog that
- * answers "how much of the card does this size take, and does it spill to the
- * SSD" needs the machine — and the ENGINE computes that, never the console
- * (its fit rules are the vendor's, `gpu_fit.py`).
- */
-export interface EngineCatalogMachine {
-  /** Physical system RAM, GB. */
-  ramGb?: number;
-  /** Total discrete VRAM of the card the engine would use, GB. */
-  vramGb?: number;
 }
 
 /**
@@ -264,11 +363,6 @@ export interface EngineCatalogModel {
   downloadBytes: number;
   /** System RAM the ENGINE plans for, GB (its own number, not a gateway guess). */
   ramGb?: number;
-  /** VRAM this size would occupy on THIS machine, GB — the engine's own
-   *  placement (`gpu_fit.fit`). Absent = the machine was not named. */
-  vramGb?: number;
-  /** The engine's fit verdict for this machine. */
-  fit?: 'fits' | 'tight' | 'spills' | 'unknown';
   /** The first engine version that reads it. */
   minEngine?: string;
   /**
@@ -280,6 +374,15 @@ export interface EngineCatalogModel {
   requires?: string[];
 }
 
+/**
+ * What a catalog family is FOR, in the console's own use-case vocabulary.
+ * `vision` is deliberately absent: it is not copy but a mechanical fact about
+ * the artefacts (a pinned `mmproj`, a `vision` role file), so the console
+ * DERIVES it per model — a family whose copy says "reads pictures" can never
+ * wear a badge its download set cannot honour.
+ */
+export type EngineCatalogTag = 'chat' | 'code' | 'reasoning';
+
 /** One family (a model line) of an engine catalog. */
 export interface EngineCatalogFamily {
   id: string;
@@ -287,6 +390,9 @@ export interface EngineCatalogFamily {
   by: string;
   about: string;
   license?: string;
+  /** Use-case tags the table declares for the whole family (see
+   *  `EngineCatalogTag`); absent = nothing to say beyond what `about` does. */
+  tags?: EngineCatalogTag[];
   /** HOW this family's weights become a launch (pack the GGUFs / read them in
    *  place / they are the engine's format already). Every install and launch
    *  path is chosen from this — there is no family allowlist. */
@@ -294,7 +400,7 @@ export interface EngineCatalogFamily {
   models: EngineCatalogModel[];
 }
 
-/** An engine's model catalog, read from its own installed bundle. */
+/** An engine's model catalog (`strata-index.ts` for Strata; not a runtime read). */
 export interface EngineCatalog {
   /** The bundle version the catalog came from. */
   version?: string;
@@ -428,6 +534,11 @@ export interface EngineProfileSpec {
   /** i18n key of the drawer's intro paragraph. */
   intro: string;
   groups: EngineProfileGroup[];
+  /** Per-model groups, when one engine serves several load mechanisms whose
+   *  inputs differ (Strata: a packed family has no tokenizer fields, a shape
+   *  family has no draft-depth field). Absent, or answering `null`, means the
+   *  static `groups` are the whole form. */
+  fieldsFor?(where: EngineProfileWhere): EngineProfileGroup[] | null;
   /** Validate + normalise one raw blob. Unknown keys are dropped, not folded. */
   normalize(raw: unknown): { ok: true; profile: unknown } | { ok: false; code: string; error: string };
   /** Every path the profile names; the runner preflights existence for all of
@@ -487,10 +598,107 @@ export interface EngineSetupSpec {
   resolve?(ctx: { binary?: string }): Record<string, string>;
 }
 
+/**
+ * A launch row the engine itself can start WITHOUT owning an entry in
+ * `installed-engines.json`. Strata compiles one engine per model geometry
+ * (`strata-hy4`, `strata-q4-lite`, …) and unpacks it beside the general
+ * `strata-engine`, so a machine that installed only shape components has no
+ * general record — the run console and the runner read these rows instead of
+ * reporting "not installed" (ADR-0045 §7).
+ */
+export interface EngineLaunchTarget {
+  /** Target id the launch reports (`cuda13`), same vocabulary as `targets()`. */
+  target: string;
+  version: string;
+  installDir: string;
+  binaries: string[];
+  installedAt: number;
+  /** The component/slot this row is (`strata-hy4`); absent = the engine itself. */
+  component?: string;
+}
+
+/**
+ * An artefact an engine keeps BESIDE its install records and manages on its own
+ * terms. Two kinds exist:
+ *
+ * - `front-end` — ONE runtime every launch of this engine goes through
+ *   (Strata's `serve/server.py`). Without it the engine cannot start at all.
+ * - `shape` — a peer engine compiled for one model geometry (Strata's
+ *   `strata-hy4`), unpacked beside the general engine. Any number may be
+ *   present, and a model family names the one it needs.
+ *
+ * The console renders this list generically (install / update / remove per
+ * row), so a new engine ships its parts by declaring them — the console never
+ * learns an engine id. Nothing here is a model: sizes and versions come from
+ * the engine's own pinned table.
+ */
+export interface EngineAsset {
+  /** Stable id the console sends back on install/remove (`front-end`,
+   *  `shape:strata-hy4`). Opaque to the console beyond being echoed. */
+  id: string;
+  kind: 'front-end' | 'shape';
+  /** i18n key of the row's title. */
+  label: string;
+  /** Literal name shown beside the title (`serve/server.py`, `strata-hy4`) —
+   *  a path or a component id, never translated. */
+  name: string;
+  /** The catalog component whose gate this asset clears (shapes only). */
+  component?: string;
+  /** Absent = not on disk. */
+  installed?: EngineAssetInstallation;
+  /**
+   * Declared companion files this installation is MISSING (derived at read
+   * time, never stored). A companion is a file the engine ships beside its
+   * server binary that a declared feature needs; nothing about a launch is
+   * refused for its absence, so the only place the gap can surface is here —
+   * beside the install, with the reinstall action that puts it back.
+   */
+  missing?: string[];
+  /** What this host can install from the engine's pinned table; absent = no
+   *  archive matches this platform/target, so no install action is offered. */
+  offered?: EngineAssetOffer;
+}
+
+/** One asset's presence on disk, as the console shows it. */
+export interface EngineAssetInstallation {
+  /** Version the archive stated at install time; absent for a tree the gateway
+   *  did not unpack (an operator's own checkout, or a pre-state install). */
+  version?: string;
+  /** Build target it was unpacked for (`cuda13`); absent when target-less. */
+  target?: string;
+  /** Absolute directory on the gateway machine. */
+  installDir: string;
+  installedAt?: number;
+  /**
+   * False = the operator's own tree (a setup pin). The gateway will neither
+   * reinstall nor delete it: it did not create that directory and cannot know
+   * what else lives there.
+   */
+  managed: boolean;
+}
+
+/** The pinned archive this host could install for one asset. */
+export interface EngineAssetOffer {
+  version: string;
+  /** Build target the archive is compiled for, when the table states one. */
+  target?: string;
+  /** Archive size, bytes. */
+  bytes?: number;
+}
+
+export type EngineAssetResult =
+  | { ok: true; fetched: boolean }
+  | { ok: false; code: string; error: string };
+
 /** The whole runtime an engine ships. */
 export interface EngineRuntime {
   placement: EnginePlacementMode;
   accepts: EngineRunControls;
+  /** The controls for THIS model, when one engine serves several load
+   *  mechanisms (Strata: `--kv` and drafting only where the layout has them).
+   *  The console asks this per model; the static `accepts` is the engine card's
+   *  default. Absent = `accepts` answers for every model. */
+  acceptsFor?(input: EngineServeInput): EngineRunControls;
   /** Can this runtime load the file? Asked for every registered engine. */
   serves(input: EngineServeInput): EngineServeVerdict;
   /** Context for an engine-owned placement, and for the plan preview. */
@@ -507,14 +715,12 @@ export interface EngineRuntime {
   /** Installation-level settings (ADR-0045 §10); absent = nothing to set up. */
   setup?: EngineSetupSpec;
   /**
-   * The models this engine officially offers, read from its own installed
-   * bundle (Strata: `setup.py`'s family tables). Absent = the engine ships no
-   * catalog and the console shows no catalog tab. Blocking: it runs the
-   * bundle's interpreter once, cached by the bundle's mtime and the machine.
-   * `machine` lets the engine project its own placement for this host (VRAM use
-   * and the fits/tight/spills verdict); omit it and those fields are absent.
+   * The models this engine officially offers. Absent = the engine ships no
+   * catalog and the console shows no catalog tab. Strata's table is a committed
+   * module (`strata-index.ts`), so a read is synchronous and never touches the
+   * network; an engine whose table must be computed may cache it internally.
    */
-  catalog?(machine?: EngineCatalogMachine): EngineCatalog | null;
+  catalog?(): EngineCatalog | null;
   /**
    * This engine runs on an optional drafter artefact the gateway can fetch for
    * it (Strata: the DFlash2 pack). `true` makes the console offer the drafter
@@ -523,4 +729,41 @@ export interface EngineRuntime {
    * capability instead of matching an engine id.
    */
   drafter?: boolean;
+  /**
+   * Launch rows this engine provides outside its install records (Strata: the
+   * per-geometry shape components). They are offered in the console's engine
+   * picker and resolved by the runner exactly like an install once the engine's
+   * own record for that target is absent. Read synchronously, and only from
+   * disk — never a network call.
+   *
+   * A caller that knows WHICH model it is launching passes it, so the engine
+   * answers with the rows for that model's geometry only (a machine with two
+   * shape families installed must not offer the other family's component); the
+   * console's engine list asks without a model and gets every row.
+   */
+  launchTargets?(query?: { modelPath?: string; arch?: string }): EngineLaunchTarget[];
+  /**
+   * Artefacts this engine keeps beside its installs: a front-end runtime every
+   * launch goes through, and per-geometry engines unpacked beside the general
+   * one. Read synchronously, and only from disk + the pinned table — never a
+   * network call. Absent = the engine has none, and the console renders no
+   * asset block for it.
+   */
+  assets?(): EngineAsset[];
+  /**
+   * Install (or reinstall) one asset. `detect` is the machine summary the
+   * caller already resolved, so an engine that picks a build target does not
+   * run the vendor probes a second time.
+   */
+  installAsset?(assetId: string, opts: {
+    signal?: AbortSignal;
+    onEvent?: (event: InstallEvent) => void;
+    detect?: EngineDetectSummary;
+  }): Promise<EngineAssetResult>;
+  /**
+   * Delete one asset from disk. Callers refuse this while the engine has a live
+   * run (the route answers 409 before getting here); an engine must still
+   * refuse a directory it does not own (a setup pin).
+   */
+  removeAsset?(assetId: string): Promise<EngineAssetResult>;
 }

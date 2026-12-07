@@ -34,7 +34,7 @@ import { AutoPage } from './pages/AutoPage';
 import { CombosPage } from './pages/CombosPage';
 import { RouteEntriesPage } from './pages/RouteEntriesPage';
 import { YamlPage } from './pages/YamlPage';
-import { LocalModelsPage } from './pages/LocalModelsPage';
+import { LocalEnginesPage } from './pages/LocalEnginesPage';
 import { LocalMonitorPage } from './pages/LocalMonitorPage';
 import { ModelMarketPage } from './pages/ModelMarketPage';
 import { InstalledModelsPage } from './pages/InstalledModelsPage';
@@ -137,8 +137,21 @@ export const App: React.FC = () => {
         <Route path="providers" element={<KeysPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="catalog" element={<CatalogSourcesPage />} />
-        <Route path="local-models" element={<LocalModelsPage />} />
-        <Route path="model-market" element={<ModelMarketPage />} />
+        <Route path="local-engines" element={<LocalEnginesPage />} />
+        {/* The market's three views are ROUTES, not view state: each keeps its
+            own bookmark, Back entry and deep link, and the page (egress switch,
+            transfer strip, caches) stays mounted across a tab change because it
+            is one element. A view's segment names WHAT it reads (`catalog` =
+            an engine's own table, `huggingface` = the Hub); the bare path and
+            an unknown segment normalize to `recommended` inside the page. */}
+        <Route path="model-market/:tab?" element={<ModelMarketPage />} />
+        {/* Segments this page shipped under while the views were being split,
+            one hop each: `official` named the catalog view by its authority,
+            `strata` by the one engine that published a table, and `search`
+            named the mechanism instead of the source. */}
+        <Route path="model-market/official" element={<Navigate to="/model-market/catalog" replace />} />
+        <Route path="model-market/strata" element={<Navigate to="/model-market/catalog" replace />} />
+        <Route path="model-market/search" element={<Navigate to="/model-market/huggingface" replace />} />
         <Route path="installed-models" element={<InstalledModelsPage />} />
         <Route path="local-run" element={<LocalRunPage />} />
         <Route path="local-monitor" element={<LocalMonitorPage />} />
@@ -182,6 +195,10 @@ export const App: React.FC = () => {
         <Route path="ingress-proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
         <Route path="egress-proxy" element={<Navigate to="/proxy/egress" replace />} />
         <Route path="proxy-mihomo" element={<Navigate to="/proxy/clash" replace />} />
+        {/* /local-models was the engine-management page's address before the
+            local-model registry moved to /installed-models; the path still
+            described the old contents, so it became /local-engines. */}
+        <Route path="local-models" element={<Navigate to="/local-engines" replace />} />
         <Route path="token-saver" element={<TokenSaverPage />} />
         <Route path="clients" element={<ClientsPage />} />
         <Route path="guardrails" element={<GuardrailsPage />} />
