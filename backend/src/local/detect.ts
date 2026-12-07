@@ -39,6 +39,10 @@ export interface DetectReport {
   /** Currently FREE discrete VRAM in MiB (NVIDIA only) — the machine panel's
    *  "available" readout. */
   vramFreeMb?: number;
+  /** NVIDIA compute capabilities (`8.6`, `12.0`), absent when nvidia-smi does
+   *  not report them. Baseline engines need this to refuse pre-Blackwell GPUs
+   *  before a multi-hundred-GB download. */
+  computeCaps?: number[];
   /** Physical system RAM in MiB — the fit a catalog model's RAM figure is
    *  checked against (an engine that keeps experts in RAM is bounded by it). */
   ramMb: number;
@@ -57,22 +61,45 @@ function run(command: string, args: string[], timeoutMs = 6000): Promise<{ ok: b
   });
 }
 
-async function detectNvidia(): Promise<{ present: boolean; gpus: string[]; driver: string; cudaVersion?: string; vramMb?: number; vramFreeMb?: number }> {
-  const res = await run('nvidia-smi', []);
-  if (!res.ok || !res.stdout.trim()) return { present: false, gpus: [], driver: '' };
-  const out = res.stdout;
-  const driver = /\bDriver Version:\s*([0-9.]+)/.exec(out)?.[1] ?? '';
-  const cudaVersion = /\bCUDA Version:\s*([0-9.]+)/.exec(out)?.[1];
+/**
+ * Parse the default `nvidia-smi` banner. Factored out because the banner is the
+ * only place the driver and the driver's max CUDA version appear, and its field
+ * names move between releases: older drivers print `Driver Version: 566.36` and
+ * `CUDA Version: 12.7`, while 600-series drivers print `NVIDIA-SMI 621.14` /
+ * `KMD Version: 621.14` and `CUDA UMD Version: 13.5`. Reading only one spelling
+ * reported "CUDA version not reported" on the very hardware a Blackwell engine
+ * targets, which blocked the install target it requires.
+ */
+export function parseNvidiaBanner(out: string): { gpus: string[]; driver: string; cudaVersion?: string } {
+  const driver = /\bDriver Version:\s*([0-9.]+)/.exec(out)?.[1] ?? /\bNVIDIA-SMI\s+([0-9.]+)/.exec(out)?.[1] ?? '';
+  const cudaVersion = /\bCUDA(?: UMD)? Version:\s*([0-9.]+)/.exec(out)?.[1];
   const gpus: string[] = [];
   for (const line of out.split('\n')) {
-    // The process table also names GPUs; only the device rows start with an
-    // index. Match the `0  NVIDIA GeForce ...` shape before the MiB columns.
-    const match = /^\s*(\d+)\s+(\S[^|]*?)\s{2,}[\d.]+MiB/.exec(line);
+    // The device table row starts with the index, optionally inside the table's
+    // `|` border, carries the driver model (WDDM/TCC) as its last cell, and is
+    // followed by the bus id — that trailing bus id is what separates a device
+    // row from a process row, which also begins with a number. The driver-model
+    // cell is never part of the product name.
+    const match = /^\s*\|?\s*(\d+)\s+(\S[^|]*?)\s{2,}(?:[A-Za-z]{3,5}\s*)?\|\s*[0-9A-Fa-f]{8}:/.exec(line);
     if (match) gpus.push(match[2].trim());
   }
   if (gpus.length === 0 && /NVIDIA/i.test(out)) gpus.push('NVIDIA GPU');
+  return { gpus, driver, ...(cudaVersion ? { cudaVersion } : {}) };
+}
+
+async function detectNvidia(): Promise<{ present: boolean; gpus: string[]; driver: string; cudaVersion?: string; vramMb?: number; vramFreeMb?: number; computeCaps?: number[] }> {
+  const res = await run('nvidia-smi', []);
+  if (!res.ok || !res.stdout.trim()) return { present: false, gpus: [], driver: '' };
+  const out = res.stdout;
+  const { gpus, driver, cudaVersion } = parseNvidiaBanner(out);
   // Fit-hint metric: sum every GPU's frame buffer (csv keeps the parse dull).
-  const vram = await run('nvidia-smi', ['--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits'], 6000);
+  // The compute-capability query is separate on purpose: `compute_cap` is a
+  // newer field, and folding it into this call would make an older nvidia-smi
+  // reject the WHOLE query and lose VRAM too.
+  const [vram, caps] = await Promise.all([
+    run('nvidia-smi', ['--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits'], 6000),
+    run('nvidia-smi', ['--query-gpu=compute_cap', '--format=csv,noheader,nounits'], 6000),
+  ]);
   let vramMb: number | undefined;
   let vramFreeMb: number | undefined;
   if (vram.ok) {
@@ -88,7 +115,22 @@ async function detectNvidia(): Promise<{ present: boolean; gpus: string[]; drive
       if (Number.isFinite(free) && free >= 0) vramFreeMb = (vramFreeMb ?? 0) + free;
     }
   }
-  return { present: gpus.length > 0, gpus, driver, ...(cudaVersion ? { cudaVersion } : {}), ...(vramMb != null ? { vramMb } : {}), ...(vramFreeMb != null ? { vramFreeMb } : {}) };
+  const computeCaps: number[] = [];
+  if (caps.ok) {
+    for (const line of caps.stdout.split('\n')) {
+      const value = Number(line.trim());
+      if (Number.isFinite(value) && value > 0) computeCaps.push(value);
+    }
+  }
+  return {
+    present: gpus.length > 0,
+    gpus,
+    driver,
+    ...(cudaVersion ? { cudaVersion } : {}),
+    ...(vramMb != null ? { vramMb } : {}),
+    ...(vramFreeMb != null ? { vramFreeMb } : {}),
+    ...(computeCaps.length > 0 ? { computeCaps } : {}),
+  };
 }
 
 async function detectVulkan(): Promise<boolean> {
@@ -118,6 +160,7 @@ export async function detectDependencies(): Promise<DetectReport> {
   const isMac = process.platform === 'darwin';
   const checks: DepCheck[] = [];
   const gpus: string[] = [...nvidia.gpus, ...rocm.gpus];
+  const cudaMajor = nvidia.cudaVersion ? Number(nvidia.cudaVersion.split('.')[0]) || 0 : 0;
 
   checks.push({
     id: 'nvidia-driver',
@@ -127,6 +170,29 @@ export async function detectDependencies(): Promise<DetectReport> {
       ? `${nvidia.gpus.join(', ')}${nvidia.driver ? ` · driver ${nvidia.driver}` : ''}${nvidia.cudaVersion ? ` · CUDA ${nvidia.cudaVersion}` : ''}`
       : 'nvidia-smi not found',
   });
+  // Only meaningful beside an NVIDIA stack. An absent row would read as a
+  // failure on every AMD/Mac machine; present-but-false is the honest answer
+  // for "this GPU exists and is too old".
+  if (nvidia.present) {
+    const caps = nvidia.computeCaps ?? [];
+    const blackwell = caps.some((cap) => cap >= 12);
+    checks.push({
+      id: 'nvidia-blackwell',
+      ok: blackwell,
+      label: 'NVIDIA Blackwell (sm_120)',
+      detail: blackwell
+        ? `compute capability ${caps.filter((cap) => cap >= 12).map((cap) => cap.toFixed(1)).join(', ')}`
+        : caps.length > 0
+          ? `compute capability ${caps.map((cap) => cap.toFixed(1)).join(', ')} — Blackwell (12.x) required`
+          : 'nvidia-smi did not report compute capability',
+    });
+    checks.push({
+      id: 'nvidia-cuda13',
+      ok: cudaMajor >= 13,
+      label: 'CUDA 13',
+      detail: cudaMajor >= 13 ? `driver reports CUDA ${nvidia.cudaVersion}` : nvidia.cudaVersion ? `driver reports CUDA ${nvidia.cudaVersion}; CUDA 13 required` : 'CUDA version not reported',
+    });
+  }
   if (!isMac) {
     checks.push({ id: 'vulkan', ok: vulkan, label: 'Vulkan runtime', detail: vulkan ? 'vulkaninfo reports a GPU' : 'vulkaninfo not found' });
     checks.push({
@@ -148,6 +214,7 @@ export async function detectDependencies(): Promise<DetectReport> {
     ...(nvidia.cudaVersion ? { cudaVersion: nvidia.cudaVersion } : {}),
     ...(nvidia.vramMb != null ? { vramMb: nvidia.vramMb } : {}),
     ...(nvidia.vramFreeMb != null ? { vramFreeMb: nvidia.vramFreeMb } : {}),
+    ...(nvidia.computeCaps ? { computeCaps: nvidia.computeCaps } : {}),
     ramMb: Math.round(os.totalmem() / 1_048_576),
     checks,
   };
@@ -165,6 +232,7 @@ export function summarizeDetect(report: DetectReport): EngineDetectSummary {
     arch: report.arch,
     nvidia: ok('nvidia-driver'),
     cudaMajor,
+    blackwell: ok('nvidia-blackwell'),
     amdRocm: ok('amd-rocm'),
     vulkan: ok('vulkan'),
   };

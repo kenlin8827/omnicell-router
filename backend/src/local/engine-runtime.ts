@@ -807,6 +807,13 @@ export interface EngineRuntime {
   acceptsFor?(input: EngineServeInput): EngineRunControls;
   /** Can this runtime load the file? Asked for every registered engine. */
   serves(input: EngineServeInput): EngineServeVerdict;
+  /**
+   * Whether a `/health` body means the run can serve a request. Absent = any
+   * 200 answer is ready (llama.cpp loads before it opens the port). Basalt
+   * pages up before the pack is resident and reports `loading:true` meanwhile,
+   * so a status code alone would mark it ready too early.
+   */
+  ready?(health: unknown): boolean;
   /** Context for an engine-owned placement, and for the plan preview. */
   resolveCtx?(input: { requested: number; profile: unknown; meta: GgufMeta | null }): number;
   /** The spawn plan for one launch: the engine's process first, auxiliary
@@ -822,12 +829,20 @@ export interface EngineRuntime {
   /** Installation-level settings (ADR-0045 §10); absent = nothing to set up. */
   setup?: EngineSetupSpec;
   /**
-   * The models this engine officially offers. Absent = the engine ships no
-   * catalog and the console shows no catalog tab. Strata's table is a committed
-   * module (`strata-index.ts`), so a read is synchronous and never touches the
-   * network; an engine whose table must be computed may cache it internally.
+   * The models this engine officially offers, as a COMMITTED table. Absent = the
+   * engine ships no catalog and the console shows no catalog tab. Strata's table
+   * is a module (`strata-index.ts`), so a read is synchronous and never touches
+   * the network — which is also what `layoutComponentFor` relies on: it indexes
+   * part ownership for every model scan, and a dial there would fire on each one.
    */
   catalog?(): EngineCatalog | null;
+  /**
+   * The engine's market table when the VENDOR publishes it (Basalt: the
+   * `jesdga/*` Hub owner), which is newer than any committed table. Absent or a
+   * failed read = the market falls back to `catalog()`. Only the catalog route
+   * awaits this; nothing on a model-scan path calls it.
+   */
+  catalogLive?(): Promise<EngineCatalog | null>;
   /**
    * This engine runs on an optional drafter artefact the gateway can fetch for
    * it (Strata: the DFlash2 pack). `true` makes the console offer the drafter

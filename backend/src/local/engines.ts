@@ -48,6 +48,7 @@ import type {
   EngineServeVerdict,
 } from './engine-runtime.js';
 import type { GgufMeta } from './gguf.js';
+import { BASALT_RUNTIME } from './basalt/index.js';
 import { LLAMACPP_RUNTIME } from './llamacpp.js';
 import { STRATA_RUNTIME, strataRuntimeDir } from './strata/index.js';
 import { strataPackages, strataPackageUrl, strataReleaseTag } from './strata-assets.js';
@@ -58,7 +59,7 @@ import { localTransport } from './transport.js';
  * adding an engine must not require editing a union in three files (catalog,
  * routes, console). The registry below is the single source of truth.
  */
-export type EngineId = 'llamacpp' | 'strata' | (string & {});
+export type EngineId = 'llamacpp' | 'strata' | 'basalt' | (string & {});
 
 /** The machine facts a target recommendation reads (detect.ts builds it). */
 export interface EngineDetectSummary {
@@ -68,6 +69,8 @@ export interface EngineDetectSummary {
   nvidia: boolean;
   /** Driver-reported CUDA major version (0 without an NVIDIA stack). */
   cudaMajor: number;
+  /** An NVIDIA GPU with compute capability 12.x (sm_120 / sm_121). */
+  blackwell?: boolean;
   /** A ROCm/HIP userspace was found. */
   amdRocm: boolean;
   /** A Vulkan loader was found. */
@@ -75,7 +78,15 @@ export interface EngineDetectSummary {
 }
 
 /** Where a dependency check's result came from. */
-export type EngineDep = 'nvidia-driver' | 'vulkan' | 'amd-rocm' | 'intel-sycl' | 'apple-metal' | 'cpu';
+export type EngineDep =
+  | 'nvidia-driver'
+  | 'nvidia-blackwell'
+  | 'nvidia-cuda13'
+  | 'vulkan'
+  | 'amd-rocm'
+  | 'intel-sycl'
+  | 'apple-metal'
+  | 'cpu';
 
 export interface EngineTarget {
   /** Stable id the console sends back (`vulkan-x64`, `cuda12`, `hip-rdna3`). */
@@ -544,6 +555,118 @@ function strataTargetLabel(id: string): string {
 }
 
 /* ------------------------------------------------------------------------- *
+ * Basalt
+ * ------------------------------------------------------------------------- */
+
+/** The vendor repository, declared ONCE: `EngineDef.repo` builds the download
+ *  URL and the release lookup reads the same string. These used to disagree
+ *  (`jesdga/basalt` for the lookup, `jesdga95/basalt` for the archive), so
+ *  every install failed at the version read with a 404 before any bytes moved. */
+const BASALT_REPO = 'jesdga95/basalt';
+
+/** Release archive sizes measured on v0.7.1 (console-only display). */
+const BASALT_ASSET_BYTES: Record<string, number> = {
+  'windows-x64': 113_947_537,
+  'linux-x64': 116_262_205,
+  'linux-arm64': 114_541_740,
+};
+
+/** Published sha256 for the archives this build knows; a newer release's
+ *  digest comes from the GitHub API's `digest` field. */
+const BASALT_RELEASE_DIGESTS: Record<string, string> = {
+  'basalt-v0.7.1-windows-x64.zip': 'bc39b60e2929ca274f693b7c7a76e988698a052a37c36f90765d9bac1aebe65c',
+  'basalt-v0.7.1-linux-x64.tar.gz': 'fe705db232cc5c79ca892654d883a2350acd5d9d451d6326186e9e8f57dbb332',
+  'basalt-v0.7.1-linux-arm64.tar.gz': '3107ab4d3bf323c0e22cd127d12a354bb54ff530709621ab65ec1f0b427a3dd9',
+};
+
+/** The archive-name tail for one platform/arch (`-windows-x64.zip`). */
+function basaltAssetSuffix(platform: string, arch: string): string | null {
+  if (platform === 'win32') return arch === 'x64' ? '-windows-x64.zip' : null;
+  if (platform === 'linux') {
+    if (arch === 'x64') return '-linux-x64.tar.gz';
+    if (arch === 'arm64') return '-linux-arm64.tar.gz';
+  }
+  return null;
+}
+
+/** Basalt ships Blackwell-only CUDA 13 builds; every target needs the same
+ *  three machine facts, so the table has one row per supported platform. */
+function basaltTarget(platform: NodeJS.Platform, arch: string): EngineTarget | null {
+  const suffix = basaltAssetSuffix(platform, arch);
+  if (!suffix) return null;
+  return {
+    id: 'cuda13',
+    backend: 'cuda',
+    label: 'CUDA 13 (Blackwell)',
+    requires: ['nvidia-driver', 'nvidia-blackwell', 'nvidia-cuda13'],
+    approxBytes: BASALT_ASSET_BYTES[suffix.slice(1).replace(/\.(zip|tar\.gz)$/, '')] ?? 0,
+  };
+}
+
+const BASALT: EngineDef = {
+  id: 'basalt',
+  name: 'Basalt',
+  repo: BASALT_REPO,
+  description: 'Blackwell-native inference engine with .basalt packs; OpenAI/Anthropic-compatible API',
+  descriptionKey: 'localModels.descBasalt',
+  binaryNames: ['basalt'],
+  targets: (platform, arch) => {
+    const target = basaltTarget(platform, arch);
+    return target ? [target] : [];
+  },
+  matchAssets: ({ platform, arch, assets }) => {
+    const suffix = basaltAssetSuffix(platform, arch);
+    if (!suffix) return null;
+    const candidates: Array<{ name: string; version: string }> = [];
+    for (const asset of assets) {
+      if (!asset.startsWith('basalt-') || !asset.endsWith(suffix)) continue;
+      const version = asset.slice('basalt-'.length, -suffix.length).replace(/^v/, '');
+      if (!/^\d+(?:\.\d+)*$/.test(version)) continue;
+      candidates.push({ name: asset, version });
+    }
+    if (candidates.length === 0) return null;
+    // One archive per platform: the newest release wins if a tag carried two.
+    candidates.sort((a, b) => compareVersions(b.version, a.version));
+    const matched = candidates[0];
+    const digest = BASALT_RELEASE_DIGESTS[matched.name];
+    return { assets: [matched.name], version: matched.version, ...(digest ? { digests: { [matched.name]: digest } } : {}) };
+  },
+  resolveRelease: async (fetchImpl, signal) => {
+    const res = await fetchImpl(`https://api.github.com/repos/${BASALT_REPO}/releases/latest`, {
+      headers: githubHeaders(),
+      signal: releaseDeadline(signal),
+    });
+    if (!res.ok) throw new Error(`Basalt release lookup failed (HTTP ${res.status})`);
+    const body = (await res.json()) as {
+      tag_name?: unknown;
+      assets?: Array<{ name?: unknown; digest?: unknown }>;
+    };
+    const tag = typeof body.tag_name === 'string' ? body.tag_name.trim() : '';
+    if (!tag) throw new Error('Basalt release has no tag');
+    const assets: string[] = [];
+    const digests: Record<string, string> = {};
+    for (const asset of Array.isArray(body.assets) ? body.assets : []) {
+      const name = typeof asset.name === 'string' ? asset.name : '';
+      if (!name) continue;
+      assets.push(name);
+      const digest = typeof asset.digest === 'string' && asset.digest.startsWith('sha256:')
+        ? asset.digest.slice('sha256:'.length)
+        : BASALT_RELEASE_DIGESTS[name];
+      if (digest) digests[name] = digest;
+    }
+    return { tag, assets, ...(Object.keys(digests).length > 0 ? { digests } : {}) };
+  },
+  // Lazy for the same load-time cycle Strata has: basalt/* → engines.
+  get runtime() {
+    return BASALT_RUNTIME;
+  },
+  recommendTarget: ({ platform, arch, nvidia, cudaMajor, blackwell }) => {
+    if (!nvidia || blackwell !== true || cudaMajor < 13) return null;
+    return basaltAssetSuffix(platform, arch) ? 'cuda13' : null;
+  },
+};
+
+/* ------------------------------------------------------------------------- *
  * The registry
  * ------------------------------------------------------------------------- */
 
@@ -558,7 +681,7 @@ function strataTargetLabel(id: string): string {
 // resolves, so when both engines serve a MoE checkpoint the run page defaults to
 // the specialized engine and llama.cpp (the permissive fallback) sits behind it.
 // Order is the only ranking knob the console reads — never an engine-id branch.
-const ENGINE_REGISTRY: EngineDef[] = [STRATA, LLAMACPP];
+const ENGINE_REGISTRY: EngineDef[] = [STRATA, BASALT, LLAMACPP];
 
 /** The registry as the catalog endpoint reads it. Mutated by `registerEngine`. */
 export const ENGINES: EngineDef[] = ENGINE_REGISTRY;
@@ -869,6 +992,11 @@ export function catalogModelGate(
       if (!opts.machine.nvidia) return { ok: false, code: 'needs-nvidia' };
       continue;
     }
+    if (token === 'nvidia-blackwell') {
+      if (!opts.machine.nvidia) return { ok: false, code: 'needs-nvidia' };
+      if (opts.machine.blackwell !== true) return { ok: false, code: 'needs-blackwell' };
+      continue;
+    }
     // Fail CLOSED on a token this build cannot verify: the requirement exists
     // because the model breaks without it, so guessing "probably fine" would
     // reinstate exactly the silent failure the field prevents.
@@ -886,7 +1014,7 @@ export function catalogModelGate(
  * runtime verdict already says so.
  */
 export function gateBlocksDownload(gate: CatalogGate): boolean {
-  return !gate.ok && (gate.code === 'needs-nvidia' || gate.code === 'unknown-requirement');
+  return !gate.ok && (gate.code === 'needs-nvidia' || gate.code === 'needs-blackwell' || gate.code === 'unknown-requirement');
 }
 
 /** The version this gateway installed for one engine, when it did. */

@@ -145,6 +145,11 @@ export const App: React.FC = () => {
             an engine's own table, `huggingface` = the Hub); the bare path and
             an unknown segment normalize to `recommended` inside the page. */}
         <Route path="model-market/:tab?" element={<ModelMarketPage />} />
+        {/* A catalog tab names WHICH engine's table it reads, because several
+            engines can publish one (Basalt's Hub owner beside the Strata index).
+            The bare `catalog` segment still resolves, to the first declared
+            engine, and the page rewrites it to the qualified URL. */}
+        <Route path="model-market/:tab/:engine" element={<ModelMarketPage />} />
         {/* Segments this page shipped under while the views were being split,
             one hop each: `official` named the catalog view by its authority,
             `strata` by the one engine that published a table, and `search`

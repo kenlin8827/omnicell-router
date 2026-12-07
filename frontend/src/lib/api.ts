@@ -3116,7 +3116,7 @@ export interface UpdateCheckResponse {
 
 /** Known ids keep autocomplete; the registry is the source of truth, so any
  *  engine id a newer gateway reports is accepted (ADR-0045). */
-export type LocalEngineId = 'llamacpp' | 'strata' | (string & {});
+export type LocalEngineId = 'llamacpp' | 'strata' | 'basalt' | (string & {});
 
 /** One operator profile input, as the engine declares it (ADR-0045). */
 export interface LocalEngineProfileField {
@@ -3424,6 +3424,8 @@ export interface LocalInstallResult {
   /** A pre-stream refusal (409 asset-in-use, 404 unknown asset) carries this
    *  instead of `error`; the console shows whichever arrived. */
   message?: string;
+  /** `target-requirements-unmet` payload: the check ids this machine failed. */
+  missing?: string[];
   version?: string;
   target?: string;
   resumedFrom?: number;

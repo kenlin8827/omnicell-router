@@ -28,7 +28,7 @@ import {
   type EngineAvailability,
   type EngineDef,
 } from '../local/engines.js';
-import type { EngineAsset, EngineCatalogLayout } from '../local/engine-runtime.js';
+import type { EngineAsset, EngineCatalog, EngineCatalogLayout } from '../local/engine-runtime.js';
 import { fetchHfModelFiles, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
 import {
   downloadCatalogModel,
@@ -157,6 +157,25 @@ function engineAssets(engine: EngineDef): readonly EngineAsset[] {
  */
 function launchedBy(layout: EngineCatalogLayout): string | undefined {
   return 'component' in layout ? layout.component : undefined;
+}
+
+/**
+ * The table the market shows for one engine: the vendor's LIVE listing when the
+ * engine declares one (`catalogLive`), otherwise its committed table. A live read
+ * that throws falls back rather than failing the tab — an unreachable Hub must
+ * not make the operator's own vendor catalog disappear.
+ */
+async function marketCatalogFor(engine: EngineDef): Promise<EngineCatalog | null> {
+  const live = engine.runtime?.catalogLive;
+  if (live) {
+    try {
+      const table = await live();
+      if (table) return table;
+    } catch {
+      // Fall through to the committed table.
+    }
+  }
+  return engine.runtime?.catalog?.() ?? null;
 }
 
 /**
@@ -329,15 +348,19 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // The engine's OWN model catalog (ADR-0045 §5). Strata's table is committed
-  // (`strata-index.ts`), so this route is a memory read: no network, no
-  // materialization, nothing a request can hang on. The gates travel with it so
-  // the console can annotate a size with what it still needs, BEFORE the click.
+  // (`strata-index.ts`), so its read is a memory read: no network, no
+  // materialization, nothing a request can hang on. An engine whose vendor
+  // publishes its packs on the Hub declares `catalogLive` (Basalt: the
+  // `jesdga/*` owner) and that read is the market's authority — a pack uploaded
+  // after this build shipped stays reachable — with the committed table as the
+  // fallback when the dial fails. The gates travel with the table so the console
+  // can annotate a size with what it still needs, BEFORE the click.
   app.get('/api/admin/local-models/engines/:id/catalog', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
-    let catalog = null;
+    let catalog: EngineCatalog | null = null;
     try {
-      catalog = engine.runtime?.catalog?.() ?? null;
+      catalog = (await marketCatalogFor(engine)) ?? null;
     } catch (err) {
       return { status: 'ok' as const, catalog: null, message: err instanceof Error ? err.message : 'catalog read failed' };
     }
@@ -378,20 +401,40 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.post('/api/admin/local-models/engines/:id/catalog/download', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
-    const catalog = engine.runtime?.catalog?.() ?? null;
-    if (!catalog) {
+    const body = (req.body ?? {}) as { family?: unknown; model?: unknown };
+    const familyId = typeof body.family === 'string' ? body.family : '';
+    const modelId = typeof body.model === 'string' ? body.model : '';
+    let family = undefined as EngineCatalog['families'][number] | undefined;
+    let model = undefined as EngineCatalog['families'][number]['models'][number] | undefined;
+    const committed = engine.runtime?.catalog?.() ?? null;
+    const live = engine.runtime?.catalogLive;
+    if (!committed && !live) {
       return reply.status(404).send({
         status: 'error',
         code: 'no-catalog',
         message: 'this engine ships no model table',
       });
     }
-    const body = (req.body ?? {}) as { family?: unknown; model?: unknown };
-    const familyId = typeof body.family === 'string' ? body.family : '';
-    const modelId = typeof body.model === 'string' ? body.model : '';
-    const family = catalog.families.find((row) => row.id === familyId);
+    const lookup = (table: EngineCatalog | null): boolean => {
+      const hit = table?.families.find((row) => row.id === familyId);
+      const size = hit?.models.find((row) => row.id === modelId);
+      if (!hit || !size) return false;
+      family = hit;
+      model = size;
+      return true;
+    };
+    // The committed table answers without a dial: that is the table a click
+    // almost always came from, and a download must not wait on the Hub to find
+    // a row it already knew. Only a row the committed table does not list — i.e.
+    // one rendered from a live read — costs the second lookup.
+    if (!lookup(committed) && live) {
+      try {
+        lookup(await live());
+      } catch {
+        // The row is then simply not installable, which the 400 below says.
+      }
+    }
     if (!family) return reply.status(400).send({ status: 'error', message: `unknown catalog family '${familyId}'` });
-    const model = family.models.find((row) => row.id === modelId);
     if (!model) return reply.status(400).send({ status: 'error', message: `unknown catalog model '${modelId}'` });
     // Every layout is installable: a family the engine reads in place needs only
     // its GGUF (the tokenizer is prepared by the build), a ready-pack family

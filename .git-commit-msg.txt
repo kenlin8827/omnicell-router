@@ -1,0 +1,24 @@
+feat(local): register Basalt as a fourth engine behind its Python front-end
+
+Basalt (jesdga95/basalt) is a Blackwell-native engine forked from Strata that
+reads single-file .basalt packs. It registers an EngineRuntime like any other
+(ADR-0048): the spawn plan drives the vendor front-end (serve/server.py
+--config <generated v2 json> --engine-bin basalt.exe), never the bare binary;
+readiness parses /health's loading flag so a multi-minute cold load reads
+starting until the port can answer; the market is anchored on the vendor's Hub
+owner with a committed-table fallback; profiles, the CUDA 13 target and the
+.venv asset follow the ADR-0045 asset/profile machinery.
+
+The archive ships no CUDA libraries, so a machine without them died at the
+engine's first CUDA call inside a crash-restart loop: a preflight now finds a
+CUDA 13 runtime (OCR_BASALT_CUDA pin, PATH, toolkit roots) before the
+front-end is consulted, answers cuda-runtime-required when none exists, and
+prepends a found off-PATH directory onto the spawn env. The engines page runs
+dependency detection on mount and localizes target-requirements-unmet instead
+of surprising with a 409 at click time.
+
+Machine gates (needs-nvidia / needs-blackwell) refuse downloads before bytes
+move; .basalt is a scannable weight file at META_SCAN_VERSION 14; model names
+derive from the pack stem behind the core-owned local provider. ADR-0045 gains
+the runtime-contract amendments (release retry budget, egress-inherited pip,
+engine asset sweep); ADR-0048 documents the whole decision, en + zh-CN.

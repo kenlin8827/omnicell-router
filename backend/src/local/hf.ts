@@ -180,6 +180,94 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
   return request;
 }
 
+/**
+ * Every repository an OWNER publishes, most recently modified first.
+ *
+ * An engine whose weights live in one org (Basalt: `jesdga/*`) anchors its
+ * market on that org instead of a committed list: a new pack the vendor uploads
+ * appears without waiting for a gateway release. No `filter=gguf` here on
+ * purpose — a `.basalt` pack is not a GGUF, and the Hub would hide every repo
+ * this read exists to find.
+ */
+export async function listHfOrgModels(owner: string, limit = 100, signal?: AbortSignal): Promise<HfModelSummary[]> {
+  const name = owner.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,94}$/.test(name)) throw new Error('invalid Hub owner');
+  const url = new URL(`${hfEndpoint()}/api/models`);
+  url.searchParams.set('author', name);
+  url.searchParams.set('limit', String(Math.min(Math.max(limit, 1), 100)));
+  url.searchParams.set('sort', 'lastModified');
+  url.searchParams.set('direction', '-1');
+  const raw = await hfJson<Array<Record<string, unknown>>>(url.toString(), HF_SEARCH_TTL_MS, signal);
+  if (!Array.isArray(raw)) return [];
+  return raw.map((row) => ({
+    id: typeof row.id === 'string' ? row.id : '',
+    likes: typeof row.likes === 'number' ? row.likes : 0,
+    downloads: typeof row.downloads === 'number' ? row.downloads : 0,
+    tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 8) : [],
+    ...(typeof row.pipeline_tag === 'string' ? { pipelineTag: row.pipeline_tag } : {}),
+    ...(typeof row.lastModified === 'string' ? { lastModified: row.lastModified } : {}),
+    ...(row.gated === true ? { gated: true } : {}),
+  })).filter((model) => model.id);
+}
+
+/** One repository's commit, file table and card facts, in a single read. */
+export interface HfRepoInfo {
+  /** Default-branch commit — the revision a pinned download should name. */
+  sha?: string;
+  files: HfFileEntry[];
+  license?: string;
+  downloads: number;
+  likes: number;
+  lastModified?: string;
+}
+
+/**
+ * `/api/models/<repo>?blobs=true` answers the commit, every file's size and its
+ * LFS sha256 together, so a catalog can be built from N repos with N reads
+ * instead of two per repo (info + tree). `license` is normalized out of
+ * `cardData.license_name` / `cardData.license` / `license:` tags because the
+ * three spell it differently.
+ */
+export async function fetchHfRepoInfo(repo: string, signal?: AbortSignal): Promise<HfRepoInfo> {
+  if (!isValidRepoId(repo)) throw new Error('invalid model id');
+  const raw = await hfJson<Record<string, unknown>>(`${hfEndpoint()}/api/models/${repo}?blobs=true`, HF_TREE_TTL_MS, signal);
+  const rows = Array.isArray(raw?.siblings) ? raw.siblings as Array<Record<string, unknown>> : [];
+  const files: HfFileEntry[] = [];
+  for (const row of rows) {
+    const filePath = typeof row.rfilename === 'string' ? row.rfilename : '';
+    if (!filePath) continue;
+    const lfs = (row.lfs ?? null) as { size?: unknown; sha256?: unknown; oid?: unknown } | null;
+    const size = typeof lfs?.size === 'number' ? lfs.size : typeof row.size === 'number' ? row.size : 0;
+    const digest = [lfs?.sha256, lfs?.oid].find((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
+    const isGguf = filePath.toLowerCase().endsWith('.gguf');
+    files.push({
+      path: filePath,
+      size,
+      ...(digest ? { sha256: digest } : {}),
+      ...(isGguf ? { quant: parseGgufQuant(filePath) } : {}),
+      ...(isGguf ? { paramsB: parseParamsB(filePath) ?? parseParamsB(repo) } : {}),
+    });
+  }
+  const card = (raw?.cardData ?? null) as { license?: unknown; license_name?: unknown } | null;
+  const tags = Array.isArray(raw?.tags) ? raw.tags.filter((tag): tag is string => typeof tag === 'string') : [];
+  // HF spells a custom license as `license: other` plus the vendor's own name in
+  // `license_name` (Qwen's packs: `other` / `qwen-community-1.0`). Reading the
+  // slug alone would render every such pack as "other".
+  const license = typeof card?.license_name === 'string' && card.license_name.trim()
+    ? card.license_name.trim()
+    : typeof card?.license === 'string'
+      ? card.license
+      : tags.find((tag) => tag.startsWith('license:'))?.slice('license:'.length);
+  return {
+    ...(typeof raw?.sha === 'string' && /^[0-9a-f]{7,40}$/.test(raw.sha) ? { sha: raw.sha } : {}),
+    files,
+    ...(license ? { license } : {}),
+    downloads: typeof raw?.downloads === 'number' ? raw.downloads : 0,
+    likes: typeof raw?.likes === 'number' ? raw.likes : 0,
+    ...(typeof raw?.lastModified === 'string' ? { lastModified: raw.lastModified } : {}),
+  };
+}
+
 /** Search GGUF-serving model cards, most-downloaded first. */
 export async function searchHfModels(query: string, limit = 24, signal?: AbortSignal): Promise<HfModelSummary[]> {
   const q = query.trim();

@@ -2468,3 +2468,81 @@ nothing serving).
 
 
 
+
+## Amendment — 2026-12-07: a runtime may read the health BODY
+
+A 200 on `/health` is not universally the same claim. llama-server only opens
+the port once the model is resident, so the status code is enough; Basalt's
+front-end opens the page while the pack is still loading and reports it in the
+body as `loading: true` (ADR-0048). A status-only probe marked that run READY
+before it could answer a request — a launch that looks successful and then
+queues or fails.
+
+`EngineRuntime.ready?(health)` is the additive hook: when declared, the runner
+parses the 200 body and lets the engine decide. Absent means the status code is
+the whole answer, so every existing engine is unchanged. A body this build
+cannot parse is still READY, because the engine did answer 200 and a readiness
+probe that hangs on an unfamiliar payload is worse than an early one.
+
+## Amendment — 2026-12-07: a market may be anchored on the vendor's own listing
+
+The 2026-11-28 rule that a catalog read never waits on a network was written
+against the Strata path's failure: a live vendor feed that could hang left the
+tab on "loading the engine catalog" for minutes. The rule it produced — a
+committed table, regenerated in a code review — is right for a table whose only
+job is to describe files this build already knows how to install.
+
+It is wrong for a table whose job is to answer "what does the vendor publish
+today". A committed list anchors on the day it was generated: a pack uploaded
+afterwards is invisible until a gateway release, which is a market that stops
+working precisely when the vendor is active. Basalt publishes every pack under
+one Hub owner (`jesdga/*`, ADR-0048), so the vendor's own listing IS the market.
+
+The seam is therefore two methods, and the split is the point:
+
+- `catalog?()` stays **synchronous and committed**. `layoutComponentFor` indexes
+  that table on every model scan, so a method that dials cannot be `catalog()`:
+  the scan would wait on the Hub, and a scan is not allowed to depend on the
+  network. A curated table also keeps a row's identity stable across reloads,
+  which is what an installed model's layout is matched against.
+- `catalogLive?(): Promise<EngineCatalog | null>` is the optional live table.
+  The route awaits it (a failed or empty read answers the committed table), and
+  `POST .../catalog/download` searches the live table AND the committed one, so
+  a size the console rendered from a live read still resolves after a dial
+  failure.
+
+A live table is bound by the same four rules, sharpened:
+
+- **A deadline, not a hang.** `fetchHfJson` bounds every Hub read (15 s), and the
+  whole owner fan-out carries its own 20 s budget (`AbortSignal.timeout`), so
+  twelve repositories four at a time cannot hold the tab for a minute. The
+  per-egress cache holds a successful answer for ten minutes.
+- **An unreachable vendor is NOT a third state on screen.** The read falls back
+  to the committed table, so the tab always renders a table; its `version` says
+  which — a `jesdga/<date>` stamp means the live owner answered, the committed
+  `version` means it did not. A stale-looking table is the readable signal.
+- **One repo's failure is not the owner's answer.** A 404 or a malformed card
+  drops that repository's rows, never the whole table. A curated family is
+  dropped only when the owner's card for its repository answers with NO
+  `.basalt` file — that is the vendor removing the pack. A card that failed, a
+  budget that ran out, or a repository the listing never mentions (a curated
+  family published from another account) keeps its committed rows, because the
+  absence of a listing is not a statement of deletion.
+- **A row the gateway cannot install is still dropped.** A pack without an LFS
+  digest, or with a zero size, is not offered: an unverifiable download is not a
+  row, live or committed. The committed table remains the enrichment source
+  (title, `by`, about, tags) and the license fallback — the Hub card wins when
+  it states one, because a relicense must not be masked by a stale table; a
+  custom license is read from `cardData.license_name`, since HF pairs the
+  vendor's name with a generic `license: other` slug.
+- **A download click does not dial for a row it already knows.**
+  `POST .../catalog/download` looks the committed table up first and only calls
+  `catalogLive()` when the id is not there, which is exactly the case of a row
+  rendered from a live read.
+
+Regression surface: `backend/tests/local/basalt-catalog-live.test.ts` (owner
+listing → families, curated enrichment and order, digest-less file dropped, one
+bad repo skipped, unreachable Hub → committed table) and the `author=` /
+no-`filter=gguf` shape in `backend/tests/local/hf-cache.test.ts`.
+
+

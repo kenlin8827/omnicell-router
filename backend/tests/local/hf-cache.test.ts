@@ -9,8 +9,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   fetchHfJson,
   fetchHfModelFiles,
+  fetchHfRepoInfo,
   HF_SEARCH_TTL_MS,
   HF_TREE_TTL_MS,
+  listHfOrgModels,
   resetHfCache,
   searchHfModels,
 } from '../../src/local/hf.js';
@@ -102,6 +104,43 @@ describe('the HuggingFace read-through window', () => {
     process.env.HF_ENDPOINT = 'https://hf-mirror.com';
     await searchHfModels('');
     expect(fetches).toBe(2);
+  });
+});
+
+describe('an owner listing and a repo card', () => {
+  test('an owner read asks by author and does NOT filter to GGUF', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input instanceof Request ? input.url : input));
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    await listHfOrgModels('jesdga');
+    expect(urls[0]).toContain('author=jesdga');
+    // A `.basalt` pack is not a GGUF, so the shared search default would hide
+    // every Basalt row this read exists to find.
+    expect(urls[0]).not.toContain('filter=gguf');
+  });
+
+  test('a repo card yields digested pack files and a license', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          sha: 'd'.repeat(40),
+          siblings: [
+            { rfilename: 'Model-Q4.basalt', lfs: { size: 700, oid: 'e'.repeat(64) } },
+            { rfilename: 'README.md', size: 12 },
+          ],
+          cardData: { license: 'apache-2.0' },
+          downloads: 3,
+          likes: 1,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch;
+    const info = await fetchHfRepoInfo('jesdga/Model-Basalt');
+    expect(info.sha).toBe('d'.repeat(40));
+    expect(info.license).toBe('apache-2.0');
+    expect(info.files.map((f) => f.path)).toEqual(['Model-Q4.basalt', 'README.md']);
+    expect(info.files[0]).toMatchObject({ size: 700, sha256: 'e'.repeat(64) });
   });
 });
 

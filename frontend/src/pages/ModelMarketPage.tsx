@@ -292,6 +292,12 @@ type TabId = 'recommended' | 'catalog' | 'search';
  * `catalog` is an engine's own table (ADR-0045 §5 — it holds both general GGUF
  * families and that engine's native packs, so it is named after the table, not
  * after a format), and `huggingface` is the Hub search.
+ *
+ * `catalog` is the one segment that needs a SECOND component: several engines
+ * ship a table (`BASALT_CATALOG` beside the Strata index), so the tab names
+ * WHICH engine's table it reads — `/model-market/catalog/<engineId>`. Without
+ * that qualifier the console had to pick one engine, and every table after the
+ * first in registry order was silently unreachable.
  */
 const TAB_SEGMENT: Record<TabId, string> = {
   recommended: 'recommended',
@@ -303,6 +309,12 @@ const TAB_SEGMENT: Record<TabId, string> = {
 const TAB_FROM_SEGMENT = new Map<string, TabId>(
   (Object.entries(TAB_SEGMENT) as [TabId, string][]).map(([id, segment]) => [segment, id]),
 );
+
+/** One catalog tab's URL. Omitted id = the bare segment, which the page
+ *  resolves to the default engine and rewrites (a bookmark from before the
+ *  qualifier existed still lands on a real table). */
+const catalogPath = (engineId?: string): string =>
+  `/model-market/${TAB_SEGMENT.catalog}${engineId ? `/${encodeURIComponent(engineId)}` : ''}`;
 
 /**
  * A metric micro-badge: icon + value, with the label in the tooltip. Three of
@@ -343,29 +355,39 @@ const FitChip: React.FC<{ pressed: boolean; disabled: boolean; onToggle: () => v
 let place: { detailRepo: string | null } = { detailRepo: null };
 
 /**
- * The machine probe, the engine that ships a catalog and that catalog's table,
+ * The machine probe, the engines that ship a catalog and each catalog's table,
  * remembered at module scope like `place`. The probe shells out to vendor CLIs
- * (seconds) and the catalog is a gateway memory read. Held here, a route switch
- * back paints the tab bar and the table on the first frame; the mount still
+ * (seconds) and a catalog may be a live Hub read. Held here, a route switch back
+ * paints the tab bar and the table on the first frame; the mount still
  * revalidates in the background, so a reinstalled engine lands without a reload.
  */
-interface CatalogMemory {
-  detect: LocalDetectResponse | null;
-  engine: { id: string; name: string } | null;
-  /** `/engines` answered at least once: "no catalog engine" is a FACT then,
-   *  not "not asked yet" — the remembered-tab reset depends on the difference. */
-  answered: boolean;
-  /** An engine was named but its table has not landed yet (the operator left
-   *  the page mid-read). Remembered so the revisit shows the spinner, not the
-   *  "this engine ships no catalog" answer it has not earned. */
-  pending: boolean;
+interface CatalogTable {
   catalog: LocalEngineCatalog | null;
   gates: LocalCatalogGates;
   error: string | null;
+  /** The read has not landed yet (the operator left the page mid-read), so the
+   *  revisit shows the spinner instead of the "ships no catalog" answer it has
+   *  not earned. */
+  pending: boolean;
+}
+interface CatalogMemory {
+  detect: LocalDetectResponse | null;
+  /** Every engine whose `/engines` row declares a catalog, in registry order.
+   *  A tab per entry: the console names no engine and picks no favourite. */
+  engines: { id: string; name: string }[];
+  /** `/engines` answered at least once: "no catalog engine" is a FACT then,
+   *  not "not asked yet" — the remembered-tab reset depends on the difference. */
+  answered: boolean;
+  tables: Record<string, CatalogTable>;
 }
 let catalogMemory: CatalogMemory | null = null;
 const rememberCatalog = (patch: Partial<CatalogMemory>): void => {
-  catalogMemory = { detect: null, engine: null, answered: false, pending: false, catalog: null, gates: {}, error: null, ...catalogMemory, ...patch };
+  catalogMemory = { detect: null, engines: [], answered: false, tables: {}, ...catalogMemory, ...patch };
+};
+const rememberedTable = (engineId: string): CatalogTable | undefined => catalogMemory?.tables[engineId];
+const rememberTable = (engineId: string, patch: Partial<CatalogTable>): void => {
+  const current = rememberedTable(engineId) ?? { catalog: null, gates: {}, error: null, pending: false };
+  rememberCatalog({ tables: { ...(catalogMemory?.tables ?? {}), [engineId]: { ...current, ...patch } } });
 };
 
 export const ModelMarketPage: React.FC = () => {
@@ -378,7 +400,7 @@ export const ModelMarketPage: React.FC = () => {
   // tab change because it is the same element — there is no second layout to
   // lose state to. `place.detailRepo` is the only browsing context still held
   // at module scope (see above).
-  const { tab: tabParam } = useParams();
+  const { tab: tabParam, engine: engineParam } = useParams();
   const tab: TabId = (tabParam && TAB_FROM_SEGMENT.get(tabParam)) || 'recommended';
   const navigate = useNavigate();
   const [market, setMarket] = useState<LocalHfSearchResponse | null>(null);
@@ -404,20 +426,29 @@ export const ModelMarketPage: React.FC = () => {
   const [fileFilter, setFileFilter] = useState('');
   /** Detection runs once on mount, silently: it feeds fit hints + speed estimates. */
   const [detect, setDetect] = useState<LocalDetectResponse | null>(catalogMemory?.detect ?? null);
-  /** The engine whose OWN catalog this console can offer (ADR-0045 §5). The
-   *  market names no engine: it shows the tab when `/engines` reports one, and
-   *  labels it with the engine's own name. */
-  const [catalogEngine, setCatalogEngine] = useState<{ id: string; name: string } | null>(catalogMemory?.engine ?? null);
-  const [catalog, setCatalog] = useState<LocalEngineCatalog | null>(catalogMemory?.catalog ?? null);
+  /** Every engine whose OWN catalog this console can offer (ADR-0045 §5), in
+   *  registry order — one tab each. The market names no engine: the tabs appear
+   *  because `/engines` declares them and carry the engines' own names. */
+  const [catalogEngines, setCatalogEngines] = useState<{ id: string; name: string }[]>(catalogMemory?.engines ?? []);
+  /** The engine the URL names, resolved against the declared list; a bare
+   *  `/catalog` (a bookmark from before the qualifier existed) falls back to
+   *  the first one and the redirect effect gives it the qualified URL. */
+  const catalogEngine = catalogEngines.find((engine) => engine.id === engineParam) ?? catalogEngines[0] ?? null;
+  const [catalog, setCatalog] = useState<LocalEngineCatalog | null>(null);
   /** Entries the gateway has already resolved as unrunnable on THIS machine
    *  (the catalog's own `minEngine` / `requires` checked against the host), so
    *  a 129 GB download never starts for an engine that will refuse at launch. */
-  const [catalogGates, setCatalogGates] = useState<LocalCatalogGates>(catalogMemory?.gates ?? {});
-  /** Starts true only until `/engines` has answered once (or while a remembered
-   *  read is still owed): the "no engine here" reset below must not fire before
-   *  that answer, or a remembered catalog-tab visit bounces back. */
-  const [catalogLoading, setCatalogLoading] = useState(!catalogMemory?.answered || catalogMemory?.pending === true);
-  const [catalogError, setCatalogError] = useState<string | null>(catalogMemory?.error ?? null);
+  const [catalogGates, setCatalogGates] = useState<LocalCatalogGates>({});
+  /** Starts true only until `/engines` has answered once: the "no engine here"
+   *  reset below must not fire before that answer, or a remembered catalog-tab
+   *  visit bounces back. */
+  const [catalogLoading, setCatalogLoading] = useState(catalogMemory?.answered !== true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  /** The engine whose table is on screen, readable from a callback that must not
+   *  be re-created per engine (a read in flight for engine A must not paint A's
+   *  families after the operator switched to B). */
+  const selectedEngineId = useRef<string | null>(null);
+  selectedEngineId.current = catalogEngine?.id ?? null;
   /** The catalog family currently expanded — a SINGLE-OPEN accordion (see
    *  `toggleFamily`): at most one family's sizes are on screen, so the cards
    *  below it never get pushed past the fold by a second body. `null` = all
@@ -566,51 +597,51 @@ export const ModelMarketPage: React.FC = () => {
     }
   }, []);
 
-  /** WHICH engine ships a catalog — a registry read with no host probing, so
-   *  the tab can render from this answer alone while its table is still
-   *  loading. Returns the engine id, or null when this build offers none. */
-  const resolveCatalogEngine = useCallback(async (): Promise<string | null> => {
+  /** WHICH engines ship a catalog — a registry read with no host probing, so
+   *  the tab bar can render from this answer alone while a table is still
+   *  loading. Returns the engine ids, in registry order. */
+  const resolveCatalogEngines = useCallback(async (): Promise<string[]> => {
     setCatalogError(null);
     try {
       const engines = await api.getLocalEngines();
-      const withCatalog = engines.engines.find((engine) => engine.runtime?.catalog === true);
-      if (!withCatalog) {
-        setCatalogEngine(null);
-        setCatalog(null);
-        setCatalogLoading(false);
-        rememberCatalog({ engine: null, answered: true, pending: false, catalog: null, gates: {}, error: null });
-        return null;
-      }
-      const engine = { id: withCatalog.id, name: withCatalog.name };
-      setCatalogEngine(engine);
-      // A DIFFERENT engine's remembered table is not this engine's answer: drop
-      // it (and say a read is owed) rather than render the wrong families.
-      const sameEngine = catalogMemory?.engine?.id === engine.id;
-      if (!sameEngine) {
+      const withCatalog = engines.engines
+        .filter((engine) => engine.runtime?.catalog === true)
+        .map((engine) => ({ id: engine.id, name: engine.name }));
+      setCatalogEngines(withCatalog);
+      rememberCatalog({ engines: withCatalog, answered: true });
+      if (withCatalog.length === 0) {
         setCatalog(null);
         setCatalogGates({});
+        setCatalogLoading(false);
       }
-      rememberCatalog(sameEngine
-        ? { engine, answered: true, pending: false }
-        : { engine, answered: true, pending: true, catalog: null, gates: {}, error: null });
-      return withCatalog.id;
+      return withCatalog.map((engine) => engine.id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setCatalogEngine(null);
+      setCatalogEngines([]);
       setCatalog(null);
       setCatalogGates({});
       setCatalogError(message);
       setCatalogLoading(false);
-      rememberCatalog({ engine: null, answered: true, pending: false, catalog: null, gates: {}, error: message });
-      return null;
+      rememberCatalog({ engines: [], answered: true, tables: {} });
+      return [];
     }
   }, []);
 
-  /** The engine's own catalog table (a gateway memory read over the committed
-   *  module table, ADR-0045 §5). */
+  /** One engine's catalog table (a gateway read: a committed module table for
+   *  Strata, the vendor's Hub owner for Basalt), ADR-0045 §5. */
   const loadCatalog = useCallback(async (engineId: string) => {
-    setCatalogLoading(true);
-    rememberCatalog({ pending: true });
+    if (selectedEngineId.current === engineId) setCatalogLoading(true);
+    rememberTable(engineId, { pending: true });
+    const paint = (table: CatalogTable) => {
+      rememberTable(engineId, table);
+      // A read that lands for an engine the operator already left must not paint
+      // that engine's families on the tab they are looking at.
+      if (selectedEngineId.current !== engineId) return;
+      setCatalog(table.catalog);
+      setCatalogGates(table.gates);
+      setCatalogError(table.error);
+      setCatalogLoading(false);
+    };
     try {
       const answer = await api.getLocalEngineCatalog(engineId);
       // `code` answers "this engine published no table" — a state the console
@@ -621,22 +652,32 @@ export const ModelMarketPage: React.FC = () => {
         : answer.code === 'no-catalog'
           ? answer.code
           : answer.message ?? null;
-      setCatalog(answer.catalog);
-      setCatalogGates(answer.gates ?? {});
-      if (!answer.catalog) setCatalogError(message);
-      else setCatalogError(null);
-      rememberCatalog({ catalog: answer.catalog, gates: answer.gates ?? {}, error: message });
+      paint({ catalog: answer.catalog, gates: answer.gates ?? {}, error: message, pending: false });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setCatalog(null);
-      setCatalogGates({});
-      setCatalogError(message);
-      rememberCatalog({ catalog: null, gates: {}, error: message });
-    } finally {
-      setCatalogLoading(false);
-      rememberCatalog({ pending: false });
+      paint({ catalog: null, gates: {}, error: err instanceof Error ? err.message : String(err), pending: false });
     }
   }, []);
+
+  // Switching tabs between two engines is a memory paint: each declared table
+  // was read once on mount, and coming back to one must never flash the other
+  // engine's families.
+  useEffect(() => {
+    const engineId = catalogEngine?.id;
+    if (!engineId) {
+      setCatalog(null);
+      setCatalogGates({});
+      setCatalogError(null);
+      return;
+    }
+    const remembered = rememberedTable(engineId);
+    setCatalog(remembered?.catalog ?? null);
+    setCatalogGates(remembered?.gates ?? {});
+    setCatalogError(remembered?.error ?? null);
+    setCatalogLoading(remembered ? remembered.pending : true);
+    if (!remembered) void loadCatalog(engineId);
+    // `catalogEngine` is derived from the list + URL; the id is the whole key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogEngine?.id, loadCatalog]);
 
   useEffect(() => {
     // The engine registry answers in-process, the host probe runs vendor CLIs:
@@ -646,11 +687,12 @@ export const ModelMarketPage: React.FC = () => {
     // revalidation — it replaces what the server no longer says (a reinstalled
     // bundle, a different engine) and nothing else.
     void (async () => {
-      const engineId = await resolveCatalogEngine();
+      const engineIds = await resolveCatalogEngines();
       void runDetect();
       void runSearch('');
-      if (!engineId) return;
-      await loadCatalog(engineId);
+      // Every declared table is read once: the tab bar paints instantly and a
+      // switch between two engines' tables is a memory read.
+      for (const engineId of engineIds) void loadCatalog(engineId);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -664,13 +706,24 @@ export const ModelMarketPage: React.FC = () => {
     }
   }, [tabParam, navigate]);
 
-  // A `catalog` URL on a build whose engine publishes no table must not
-  // strand the operator on a tab this build does not offer.
+  // A `catalog` URL on a build whose engines publish no table must not strand
+  // the operator on a tab this build does not offer — and a `catalog/<id>` URL
+  // naming an engine this build does not have lands on a real table instead of
+  // an empty one.
   useEffect(() => {
-    if (tab === 'catalog' && !catalogLoading && !catalogEngine) {
+    if (tab !== 'catalog' || catalogLoading) return;
+    if (catalogEngines.length === 0) {
       navigate(`/model-market/${TAB_SEGMENT.recommended}`, { replace: true });
+      return;
     }
-  }, [tab, catalogLoading, catalogEngine, navigate]);
+    if (engineParam && !catalogEngines.some((engine) => engine.id === engineParam)) {
+      navigate(catalogPath(catalogEngines[0]!.id), { replace: true });
+      return;
+    }
+    // The bare segment names no engine: give it the qualified URL so the tab
+    // the operator is on always says WHICH table it shows.
+    if (!engineParam) navigate(catalogPath(catalogEngines[0]!.id), { replace: true });
+  }, [tab, catalogLoading, catalogEngines, engineParam, navigate]);
 
   // Recommended tab: probe every curated repo up-front so each card shows its
   // quant dropdown immediately.
@@ -700,10 +753,13 @@ export const ModelMarketPage: React.FC = () => {
       return;
     }
     if (tab === 'catalog') {
-      // The engine list AND its table: a reinstalled bundle or a new catalog
-      // release is exactly what this button exists to pick up.
-      const engineId = await resolveCatalogEngine();
-      if (engineId) await loadCatalog(engineId);
+      // The engine list AND every declared table: a reinstalled bundle, a new
+      // catalog release or a fresh vendor upload is exactly what this button
+      // exists to pick up.
+      const engineIds = await resolveCatalogEngines();
+      // Forget the remembered tables so the reload really re-reads them.
+      rememberCatalog({ tables: {} });
+      await Promise.all(engineIds.map((engineId) => loadCatalog(engineId)));
       return;
     }
     // Search: an open detail view re-reads that repo's tree; the list re-runs
@@ -713,7 +769,7 @@ export const ModelMarketPage: React.FC = () => {
       return;
     }
     await runSearch(marketQuery);
-  }, [tab, marketQuery, loadRepoFiles, resolveCatalogEngine, loadCatalog, runSearch]);
+  }, [tab, marketQuery, loadRepoFiles, resolveCatalogEngines, loadCatalog, runSearch]);
 
   /** The active tab's own in-flight flag, so the header shows one spinner. */
   const refreshing = tab === 'recommended'
@@ -1177,7 +1233,7 @@ export const ModelMarketPage: React.FC = () => {
         : gate.code === 'front-end-required'
           ? t('localModels.catalogGateFrontEnd')
           : gate.code === 'engine-not-installed'
-            ? t('localModels.catalogGateEngineMissing', { engine: catalogEngine?.name ?? 'Strata' })
+            ? t('localModels.catalogGateEngineMissing', { engine: catalogEngine?.name ?? '—' })
             : gate.code === 'engine-too-old'
               ? t('localModels.catalogGateEngineOld', { version: gate.param ?? '—' })
               : gate.part
@@ -1187,9 +1243,11 @@ export const ModelMarketPage: React.FC = () => {
       ? null
       : gate.code === 'needs-nvidia'
         ? t('localModels.catalogGateNeedsNvidia')
-        : gate.code === 'unknown-requirement'
-          ? t('localModels.catalogGateRequirement', { requirement: gate.param ?? '—' })
-          : null;
+        : gate.code === 'needs-blackwell'
+          ? t('localModels.catalogGateNeedsBlackwell')
+          : gate.code === 'unknown-requirement'
+            ? t('localModels.catalogGateRequirement', { requirement: gate.param ?? '—' })
+            : null;
     /** The engines page, at the card's asset list — and, when the gate named
      *  one part, at that part's row: the operator lands on the button that
      *  installs exactly what the row said was missing. A gate about the ENGINE
@@ -1371,7 +1429,15 @@ export const ModelMarketPage: React.FC = () => {
             which put the 27px toggle ~4px below the 18px text's centre. */}
         <div className="catalog-toolbar">
           <span className="catalog-toolbar-hint">{t('localModels.catalogHint')}</span>
-          {catalog.version && <span className="badge catalog-toolbar-version">v{catalog.version}</span>}
+          {/* The chip is the table's PROVENANCE, not always a version number: a
+              table anchored on a live vendor read stamps `<owner>/<date>`, and
+              prefixing that with `v` produced `vjesdga/2026-12-07`. A bare
+              version token keeps the `v`. */}
+          {catalog.version && (
+            <span className="badge catalog-toolbar-version">
+              {/^\d/.test(catalog.version) ? `v${catalog.version}` : catalog.version}
+            </span>
+          )}
           {/* Per-size copy and provenance are hidden by default; this is the
               only way to bring them back, so it is a labelled control with its
               pressed state visible — never an unmarked icon. */}
@@ -1723,12 +1789,32 @@ export const ModelMarketPage: React.FC = () => {
     );
   };
 
-  const tabs: { id: TabId; label: string }[] = [
-    { id: 'recommended', label: t('localModels.tabRecommended') },
-    // The engine's own catalog, labelled with the engine's own name — the
-    // console adds no product name of its own (ADR-0045 §5).
-    ...(catalogEngine ? [{ id: 'catalog' as const, label: t('localModels.tabOfficial', { engine: catalogEngine.name }) }] : []),
-    { id: 'search', label: t('localModels.tabSearch') },
+  /** The tab bar: the two fixed views plus one tab per declared catalog, with
+   *  the Hub search directly after the curated picks so the two general views
+   *  stay adjacent and the engine tables follow. A catalog tab's identity is its
+   *  ENGINE, not the shared `catalog` segment, so two engines' tables are two
+   *  tabs rather than one that changes underneath. */
+  const tabs: { key: string; label: string; to: string; active: boolean }[] = [
+    {
+      key: 'recommended',
+      label: t('localModels.tabRecommended'),
+      to: `/model-market/${TAB_SEGMENT.recommended}`,
+      active: tab === 'recommended',
+    },
+    {
+      key: 'search',
+      label: t('localModels.tabSearch'),
+      to: `/model-market/${TAB_SEGMENT.search}`,
+      active: tab === 'search',
+    },
+    // Labelled with the engine's own name — the console adds no product name of
+    // its own and picks no favourite (ADR-0045 §5).
+    ...catalogEngines.map((engine) => ({
+      key: `catalog:${engine.id}`,
+      label: t('localModels.tabOfficial', { engine: engine.name }),
+      to: catalogPath(engine.id),
+      active: tab === 'catalog' && catalogEngine?.id === engine.id,
+    })),
   ];
 
   /** Aggregated downloads-in-flight strip: every in-flight marketplace download pinned in
@@ -1870,20 +1956,20 @@ export const ModelMarketPage: React.FC = () => {
           <div style={{ display: 'flex', gap: 2 }}>
             {tabs.map((item) => (
               <Link
-                key={item.id}
-                to={`/model-market/${TAB_SEGMENT[item.id]}`}
-                aria-current={tab === item.id ? 'page' : undefined}
+                key={item.key}
+                to={item.to}
+                aria-current={item.active ? 'page' : undefined}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   background: 'transparent',
                   border: 'none',
-                  borderBottom: `2px solid ${tab === item.id ? 'var(--accent)' : 'transparent'}`,
+                  borderBottom: `2px solid ${item.active ? 'var(--accent)' : 'transparent'}`,
                   padding: '8px 12px',
                   marginBottom: -1,
                   fontSize: 'var(--text-sm)',
-                  fontWeight: tab === item.id ? 'var(--font-semibold)' : 'var(--font-regular)',
-                  color: tab === item.id ? 'var(--text-main)' : 'var(--text-dim)',
+                  fontWeight: item.active ? 'var(--font-semibold)' : 'var(--font-regular)',
+                  color: item.active ? 'var(--text-main)' : 'var(--text-dim)',
                   cursor: 'pointer',
                   textDecoration: 'none',
                   whiteSpace: 'nowrap',

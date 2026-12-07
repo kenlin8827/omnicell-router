@@ -404,8 +404,12 @@ export function setLaunchDefaults(
  * 13: a serving verdict may declare `capabilities` (ADR-0045) — the console
  * chips a provider from the union over the engines that serve it, and a cached
  * generation-12 verdict has the fact but not the field.
+ *
+ * 14: Basalt joined the registry and reads `.basalt` packs. A generation-13
+ * row carries no Basalt verdict, so the console would report "no engine can
+ * run this model" for a pack the engine serves (ADR-0048).
  */
-export const META_SCAN_VERSION = 13;
+export const META_SCAN_VERSION = 14;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -445,6 +449,10 @@ function strataDiskStale(row: InstalledModel): boolean {
  */
 function metaScannable(filePath: string): boolean {
   if (filePath.toLowerCase().endsWith('.gguf')) return true;
+  // A Basalt pack is an engine-native single file, not a family anchor in the
+  // Strata table; the extension is the scan gate and `serves()` proves the
+  // magic. Without this an imported pack kept no verdict at all.
+  if (filePath.toLowerCase().endsWith('.basalt')) return true;
   return catalogFamilyFor(filePath) !== undefined;
 }
 
@@ -1292,7 +1300,7 @@ export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
  * (`Qwen4-35B-A3B-Compact`), not the extension.
  */
 function nameBaseFor(filename: string): string {
-  return path.basename(filename).replace(SHARD_RE, '$1').replace(/\.(gguf|strata)$/i, '');
+  return path.basename(filename).replace(SHARD_RE, '$1').replace(/\.(gguf|strata|basalt)$/i, '');
 }
 
 /**
@@ -1621,9 +1629,10 @@ function resolveShardGroups(files: string[], errors: string[]): Array<{ primary:
   return resolved;
 }
 
-/** Register one on-disk .gguf file into `state` (not persisted here).
+/** Register one on-disk weight file into `state` (not persisted here).
  *  `filenameOverride` lets content-addressed blobs (Ollama) register under a
- *  human name that still ends in `.gguf`. */
+ *  human name that still ends in `.gguf`. Basalt's engine-native `.basalt`
+ *  packs take the same path: they are single files with no shard spelling. */
 function importLocalFile(
   absPath: string,
   state: Record<string, InstalledModel>,
@@ -1639,13 +1648,14 @@ function importLocalFile(
       return { kind: 'duplicate' };
     }
     const filename = (filenameOverride?.trim() || path.basename(absPath));
-    if (!filename.toLowerCase().endsWith('.gguf')) return { kind: 'error', error: `${absPath}: not a .gguf file` };
+    const ext = filename.toLowerCase().endsWith('.gguf') ? '.gguf' : filename.toLowerCase().endsWith('.basalt') ? '.basalt' : null;
+    if (!ext) return { kind: 'error', error: `${absPath}: not a .gguf or .basalt file` };
     // Quant/params live in the base name; the shard suffix is noise for both.
     const baseName = filename.replace(SHARD_RE, '$1');
     // Unique key even when two folders hold the same filename.
     let id = `${IMPORT_REPO}/${filename}`;
     let n = 2;
-    while (state[id]) id = `${IMPORT_REPO}/${filename.replace(/\.gguf$/i, '')}-${n++}.gguf`;
+    while (state[id]) id = `${IMPORT_REPO}/${filename.slice(0, -ext.length)}-${n++}${ext}`;
     const model: InstalledModel = {
       id,
       repo: IMPORT_REPO,
@@ -1668,11 +1678,12 @@ function importLocalFile(
 }
 
 /**
- * Import .gguf files that already exist on this machine. `target` may be one
- * file or a directory (walked up to depth 4, 200-file cap). Records point at
- * the original paths — nothing is copied or moved. Split weights
- * (`-00001-of-00002.gguf` …) collapse into ONE row anchored at the first
- * shard, with the size of all shards combined.
+ * Import weight files that already exist on this machine (`.gguf` and Basalt's
+ * engine-native `.basalt` packs). `target` may be one file or a directory
+ * (walked up to depth 4, 200-file cap). Records point at the original paths —
+ * nothing is copied or moved. Split GGUF weights (`-00001-of-00002.gguf` …)
+ * collapse into ONE row anchored at the first shard, with the size of all
+ * shards combined.
  */
 export function importLocalModels(target: string): ImportLocalResult {
   const abs = path.resolve(target);
@@ -1722,13 +1733,13 @@ export function importLocalModels(target: string): ImportLocalResult {
         if (files.length >= 200) return;
         const child = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(child, depth + 1);
-        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.gguf')) files.push(child);
+        else if (entry.isFile() && /\.(gguf|basalt)$/i.test(entry.name)) files.push(child);
       }
     };
     walk(abs, 0);
   }
   if (files.length === 0) {
-    errors.push(`${abs}: no .gguf files found`);
+    errors.push(`${abs}: no .gguf or .basalt files found`);
     return { imported, skipped, errors };
   }
 

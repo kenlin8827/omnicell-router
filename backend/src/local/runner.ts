@@ -630,15 +630,27 @@ function pidVerdict(run: { id: string }, pid: number): 'ours' | 'stranger' | 'un
  * Health + ports
  * ------------------------------------------------------------------------- */
 
-async function healthProbe(port: number): Promise<boolean> {
+async function healthProbe(port: number, engineId?: string): Promise<boolean> {
   const impl = dep('healthProbe');
   if (impl) return impl(port);
   const fetchImpl = dep('fetchImpl') ?? fetch;
   try {
     // llama-server answers /health 200 once the model is loaded (503 while
-    // loading); /v1/models is the fallback for builds without /health.
+    // loading); /v1/models is the fallback for builds without /health. Basalt
+    // pages up BEFORE the pack is resident, so its runtime reads the body and
+    // keeps a `loading:true` row `starting`.
     const res = await fetchImpl(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) });
-    if (res.ok) return true;
+    if (res.ok) {
+      const ready = engineId ? engineById(engineId)?.runtime?.ready : undefined;
+      if (!ready) return true;
+      try {
+        return ready(await res.json());
+      } catch {
+        // A body this build cannot parse is not evidence of loading; the
+        // engine answered 200, so treat it as ready rather than hang.
+        return true;
+      }
+    }
     if (res.status !== 503) {
       const alt = await fetchImpl(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(1500) });
       return alt.ok;
@@ -1341,7 +1353,7 @@ async function maybeReadoptClosedRun(record: LocalRun): Promise<LocalRun | null>
     persist(record);
     return null;
   }
-  const healthy = await healthProbe(record.port);
+  const healthy = await healthProbe(record.port, record.engine);
   if (!healthy) return null;
   // The process survived and its endpoint answers — the previous verdict was
   // wrong, and the row was one boot sweep away from never being looked at
@@ -1374,7 +1386,7 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
     seen.add(run.id);
     if (run.status === 'starting' || run.status === 'ready') {
       const alive = run.pid != null && pidAlive(run.pid);
-      const healthy = alive && (await healthProbe(run.port));
+      const healthy = alive && (await healthProbe(run.port, run.engine));
       if (healthy && run.status === 'starting') {
         run.status = 'ready';
         run.readyAt = Date.now();
@@ -1726,7 +1738,7 @@ export function servedNameFor(model: InstalledModel): string {
     const name = spec.servedName(profile, { modelPath: model.filePath });
     if (name) return name;
   }
-  return path.basename(model.filePath).replace(/\.gguf$/i, '');
+  return path.basename(model.filePath).replace(/\.(gguf|basalt)$/i, '');
 }
 
 export function stopSpawnedLocalRunsSync(): void {

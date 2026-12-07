@@ -4312,6 +4312,9 @@ hiddenBadge: string;
     errReleaseLookup: string;
     errUnpackFailed: string;
     errUnsupportedPlatform: string;
+    /** The 409 pre-stream refusal: the target's `requires` were not all met
+     *  ({deps} is the check-id list). The backend message is English prose. */
+    errTargetRequirements: string;
     stageDownload: string;
     stageExtract: string;
     stageExtractPct: string;
@@ -4330,6 +4333,8 @@ hiddenBadge: string;
     assetHint: string;
     /** Shared row titles; the engine's declaration names the key. */
     assetFrontEnd: string;
+    /** A front-end asset installed by running a package manager (Basalt's venv). */
+    assetPythonEnv: string;
     assetShape: string;
     assetVersionUnknown: string;
     assetPinned: string;
@@ -4344,6 +4349,7 @@ hiddenBadge: string;
     assetInstallFailed: string;
     descLlamacpp: string;
     descStrata: string;
+    descBasalt: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: string;
     marketSource: string;
@@ -4403,6 +4409,9 @@ hiddenBadge: string;
     engineVerdictFrontEnd: string;
     /** Same, for a shape family's compiled engine ({component} is its id). */
     engineVerdictShape: string;
+    /** Same, for an engine whose vendor archive ships no CUDA libraries and the
+     *  machine has none on the library path. */
+    engineVerdictCudaRuntime: string;
     /** Same, for a refusal whose code this build has no copy for ({part} is the
      *  part's literal name). */
     engineVerdictPart: string;
@@ -4416,6 +4425,8 @@ hiddenBadge: string;
     catalogGateEngineMissing: string;
     catalogGateEngineOld: string;
     catalogGateNeedsNvidia: string;
+    /** This size needs an NVIDIA Blackwell GPU (sm_120 / sm_121). */
+    catalogGateNeedsBlackwell: string;
     catalogGateRequirement: string;
     catalogRam: string;
     catalogRamHint: string;
@@ -4856,6 +4867,20 @@ hiddenBadge: string;
     runDeclaredNoVision: string;
     strataProfileSave: string;
     strataProfileIntro: string;
+    basaltProfileIntro: string;
+    basaltSectionCore: string;
+    basaltGpu: string;
+    basaltGpuHint: string;
+    basaltGpuMode: string;
+    basaltGpuModeHint: string;
+    basaltKv: string;
+    basaltKvHint: string;
+    basaltMaxRunning: string;
+    basaltMaxRunningHint: string;
+    basaltVision: string;
+    basaltVisionHint: string;
+    basaltVisionOff: string;
+    basaltEngineDefault: string;
     llamacppProfileIntro: string;
     strataWorkspace: string;
     strataWorkspaceHint: string;

@@ -38,6 +38,19 @@ import { localTransport } from './transport.js';
 const MAX_ASSET_BYTES = 4 * 1024 * 1024 * 1024;
 const USER_AGENT = 'omnicell-router';
 
+/** Release-lookup retries: a small idempotent GET that decides the whole
+ *  install, so one socket reset on a flaky route must not fail a click the
+ *  operator already waited for. An ANSWER (even a 404/5xx) is not retried —
+ *  repeating the vendor's status changes nothing.
+ *
+ *  Measured on the operator's machine: back-to-back reads to
+ *  `api.github.com` reset three times in a row and then succeeded, while the
+ *  same read spaced ~1s apart never failed. The backoff therefore has to
+ *  out-last that burst, which is why this is four attempts (~3.6s worst case)
+ *  rather than two or three. */
+const RELEASE_LOOKUP_ATTEMPTS = 4;
+const RELEASE_LOOKUP_BACKOFF_MS = 600;
+
 export type InstallStage = 'resolve' | 'download' | 'extract' | 'finalize';
 
 export type InstallEvent =
@@ -303,6 +316,42 @@ async function installCompanion(
   return null;
 }
 
+/**
+ * Resolve a release with a bounded retry on THROWN failures only.
+ *
+ * A release lookup is one tiny idempotent GET, but it gates the entire install:
+ * a socket reset (the shape a filtered or flapping route produces) failed the
+ * whole click before a byte moved. An engine's own `HTTP <status>` error is an
+ * ANSWER and is rethrown at once — repeating it would only delay the same
+ * verdict. The caller's abort is never retried either: the operator cancelled.
+ */
+async function resolveReleaseWithRetry(engine: EngineDef, signal?: AbortSignal): Promise<ResolvedRelease> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= RELEASE_LOOKUP_ATTEMPTS; attempt += 1) {
+    if (signal?.aborted) throw lastError ?? new Error('release lookup aborted');
+    try {
+      return await engine.resolveRelease(localTransport(), signal);
+    } catch (err) {
+      lastError = err;
+      const answered = err instanceof Error && /HTTP \d{3}/.test(err.message);
+      if (answered || attempt === RELEASE_LOOKUP_ATTEMPTS) throw err;
+      // Abort-aware: a cancel must not sit out the backoff before the click
+      // reports itself stopped.
+      await new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = (): void => {
+          if (timer !== undefined) clearTimeout(timer);
+          signal?.removeEventListener('abort', done);
+          resolve();
+        };
+        timer = setTimeout(done, RELEASE_LOOKUP_BACKOFF_MS * attempt);
+        signal?.addEventListener('abort', done, { once: true });
+      });
+    }
+  }
+  throw lastError ?? new Error('release lookup failed');
+}
+
 export async function installEngine(opts: InstallEngineOptions): Promise<InstallEngineResult> {
   const engine = engineById(opts.engineId);
   if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${opts.engineId}'` };
@@ -319,7 +368,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     emit({ type: 'stage', stage: 'resolve' });
     let release: ResolvedRelease;
     try {
-      release = await engine.resolveRelease(localTransport(), opts.signal);
+      release = await resolveReleaseWithRetry(engine, opts.signal);
     } catch (err) {
       const aborted = opts.signal?.aborted;
       const message = err instanceof Error ? err.message : 'release lookup failed';

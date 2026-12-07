@@ -186,6 +186,7 @@ const INSTALL_ERROR_KEYS: Record<string, string> = {
   'release-lookup-failed': 'localModels.errReleaseLookup',
   'unpack-failed': 'localModels.errUnpackFailed',
   'unsupported-platform': 'localModels.errUnsupportedPlatform',
+  'target-requirements-unmet': 'localModels.errTargetRequirements',
 };
 
 /** Full transfer-store id for one engine:target install. */
@@ -443,6 +444,16 @@ export const LocalEnginesPage: React.FC = () => {
     }
   }, [toast]);
 
+  // Dependency detection on the same mount: chips that need a runtime the
+  // machine lacks disable immediately instead of surprising with a 409 at
+  // click time. Re-detection stays manual (the button above the chips).
+  const detectRef = useRef(false);
+  useEffect(() => {
+    if (detectRef.current) return;
+    detectRef.current = true;
+    void runDetect();
+  }, [runDetect]);
+
   /** The target an install will use: the operator's pick, else a build that is
    *  ALREADY on disk (a GPU build before a cpu one — the same preference the
    *  plan route states), else the detected recommendation, else the catalog's
@@ -510,7 +521,13 @@ export const LocalEnginesPage: React.FC = () => {
           setErrors((prev) => ({ ...prev, [transferId]: t('localModels.installCancelled') }));
         } else {
           const key = result.code ? INSTALL_ERROR_KEYS[result.code] : undefined;
-          const message = (key ? t(key) : '') || result.error || t('localModels.installFailed');
+          // `message` is the backend's reason for a PRE-STREAM refusal (the
+          // 409 that names the missing runtime facts, e.g. `needs-blackwell`).
+          // Reading only `error` threw that sentence away and left the operator
+          // with a bare "install failed" and nothing to act on.
+          const params = result.missing?.length ? { deps: result.missing.join(', ') } : undefined;
+          const message =
+            (key ? t(key, params) : '') || result.error || result.message || t('localModels.installFailed');
           toast.error(message);
           setErrors((prev) => ({ ...prev, [transferId]: message }));
         }
