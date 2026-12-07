@@ -708,6 +708,9 @@ export const Layout: React.FC = () => {
             <button className="app-icon-button" onClick={handleRestartGateway} title={t('header.restart')} aria-label={t('header.restart')}>
               <RotateCcw size={16} />
             </button>
+            <button className="app-icon-button" onClick={() => navigate('/tiers')} title={t('nav.rules')} aria-label={t('nav.rules')}>
+              <Network size={16} />
+            </button>
             <button className="app-icon-button header-breaker" onClick={() => navigate('/guardrails')} title={t('nav.guardrails')} aria-label={t('nav.guardrails')}>
               <ShieldAlert size={16} />{trippedBreakers > 0 && <span>{trippedBreakers}</span>}
             </button>
