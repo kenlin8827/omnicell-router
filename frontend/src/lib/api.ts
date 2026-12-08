@@ -3475,6 +3475,8 @@ export interface LocalHfModelFilesResponse {
   status: 'ok';
   repo: string;
   files: LocalHfFileEntry[];
+  /** Strata compatibility tier provable from the tree + config (absent = unknown). */
+  strata?: { tier: 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported' } | null;
   message?: string;
 }
 

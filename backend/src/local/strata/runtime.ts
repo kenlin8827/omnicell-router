@@ -194,6 +194,7 @@ export const STRATA_RUNTIME: EngineRuntime = {
       return {
         serves: false,
         family: true,
+        code: 'merged-tensors',
         reason: 'this file uses llama.cpp\'s merged tensors (attn_qkv_gate and friends); their expert rows cannot be packed for Strata — the quant super-blocks do not survive the split. Serve it with llama.cpp.',
       };
     }

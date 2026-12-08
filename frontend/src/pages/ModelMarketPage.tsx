@@ -40,6 +40,7 @@ import {
   type LocalEngineCatalogFamily,
   type LocalEngineCatalogModel,
   type LocalHfFileEntry,
+  type LocalHfModelFilesResponse,
   type LocalHfModelSummary,
   type LocalHfSearchResponse,
   type LocalModelDownloadResult,
@@ -101,6 +102,10 @@ const fmtBytes = (bytes: number): string => {
   if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
   return `${Math.max(0, Math.round(bytes / 1024))} KB`;
 };
+
+/** Quick-search chips on the marketplace's search tab: one click fills the
+ *  query and runs the search. Family names the Hub's GGUF index answers well. */
+const HF_HOT_KEYWORDS = ['qwen3', 'llama', 'deepseek', 'gemma', 'gpt-oss', 'glm', 'mistral', 'unsloth'];
 
 /**
  * The file a catalog row anchors at. The catalog reader resolves it once
@@ -251,6 +256,36 @@ const CURATED: CuratedRepo[] = [
   { repo: 'unsloth/SmolLM3-3B-GGUF', name: 'SmolLM3 3B', vendor: 'HuggingFace', cats: ['chat'], desc: { zh: '小巧全能，低配电脑友好', en: 'Tiny all-rounder; friendly to low-end machines' } },
 ];
 
+/** The Strata compatibility badge, one per repo row (recommended card and
+ *  search row). The tier is what the tree + config + header PROVE
+ *  (`HfStrataCompat`). FIXED label `Strata`; the tier shows ONLY in the
+ *  border/text tone (green = native/inplace, accent = header-verified
+ *  packable, amber = config-hint possible) and the exact meaning in the
+ *  per-tier hover tooltip. A `no` renders nothing: a negative is not a
+ *  compatibility claim. */
+const StrataCompatBadge: React.FC<{ tier: 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported' | null }> = ({ tier }) => {
+  const { t } = useI18n();
+  if (!tier || tier === 'unsupported') return null;
+  const tone =
+    tier === 'possible' ? 'var(--accent-amber)'
+    : tier === 'verified' ? 'var(--accent)'
+    : 'var(--accent-emerald)';
+  const tip =
+    tier === 'native' ? 'localModels.strataNativeTip'
+    : tier === 'inplace' ? 'localModels.strataInplaceTip'
+    : tier === 'verified' ? 'localModels.strataVerifiedTip'
+    : 'localModels.strataPossibleTip';
+  return (
+    <span
+      className="badge badge-tone"
+      style={{ '--badge-tone': tone, flexShrink: 0 } as React.CSSProperties}
+      title={t(tip)}
+    >
+      Strata
+    </span>
+  );
+};
+
 /** Default-quant preference — Q4_K_M first (the community default), then
  *  4-bit variants, then the fidelity ladder; shards only as last resort. */
 const QUANT_PREF = ['Q4_K_M', 'UD-Q4_K_XL', 'Q4_K_XL', 'IQ4_XS', 'Q4_0', 'Q5_K_M', 'Q6_K', 'Q8_0'];
@@ -390,9 +425,11 @@ export const ModelMarketPage: React.FC = () => {
   /** Use-case axis of the HuggingFace search tab. Separate from `cat` for the
    *  same reason as `catalogCat`: the three tabs filter apart. */
   const [searchCat, setSearchCat] = useState<'all' | CatKey>('all');
+  /** Search tab: show only repos the compat badge proves Strata-capable. */
+  const [strataOnly, setStrataOnly] = useState(false);
   const [tabLoading, setTabLoading] = useState(true);
   /** Repo → GGUF tree cache, shared by both tabs. */
-  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[] }>>({});
+  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; strata?: LocalHfModelFilesResponse['strata'] }>>({});
   const inFlight = useRef<Set<string>>(new Set());
   /** Selected quant (file path) per repo. */
   const [selectedFile, setSelectedFile] = useState<Record<string, string>>({});
@@ -402,6 +439,15 @@ export const ModelMarketPage: React.FC = () => {
   const setDetailRepo = (next: string | null) => { place.detailRepo = next; setDetailRepoState(next); };
   /** Version-filter text inside the detail view. */
   const [fileFilter, setFileFilter] = useState('');
+  /** Scrollspy state for the folder-group anchors: the index of the group
+   *  currently in view (null = none observed / not grouped). */
+  const [activeAnchor, setActiveAnchor] = useState<number | null>(null);
+  /** Suppresses spy updates while a click-driven scrollIntoView is in flight,
+   *  so the observer's interim picks as the scroll crosses groups do not
+   *  repaint a chip other than the one clicked. */
+  const spySuppressUntil = useRef(0);
+  /** The scrolling list container, to observe from and to compute visibility. */
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   /** Detection runs once on mount, silently: it feeds fit hints + speed estimates. */
   const [detect, setDetect] = useState<LocalDetectResponse | null>(catalogMemory?.detect ?? null);
   /** The engine whose OWN catalog this console can offer (ADR-0045 §5). The
@@ -495,7 +541,7 @@ export const ModelMarketPage: React.FC = () => {
       const data = await api.getHfModelFiles(repo);
       setRepoFiles((prev) => ({
         ...prev,
-        [repo]: { loading: false, files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')) },
+        [repo]: { loading: false, files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')), strata: data.strata ?? null },
       }));
       markRead();
     } catch (err) {
@@ -509,6 +555,7 @@ export const ModelMarketPage: React.FC = () => {
   const openRepo = useCallback((repo: string) => {
     setDetailRepo(repo);
     setFileFilter('');
+    setActiveAnchor(null);
     void loadRepoFiles(repo);
   }, [loadRepoFiles]);
 
@@ -516,14 +563,18 @@ export const ModelMarketPage: React.FC = () => {
     setMarketLoading(true);
     setMarket(null); // drop the previous result list while the new one loads
     try {
-      setMarket(await api.searchHfModels(query));
+      const results = await api.searchHfModels(query);
+      setMarket(results);
       markRead();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      // Compat prefetch: the badge belongs ON the search row (the operator
+      // decides from it before opening), and the tier needs the tree the
+      // detail view loads anyway — fire one shared read per result; failures
+      // stay silent (a repo that cannot be read simply shows no badge).
+      void Promise.allSettled(results.models.map((m) => loadRepoFiles(m.id)));
     } finally {
       setMarketLoading(false);
     }
-  }, [toast, markRead]);
+  }, [toast, markRead, loadRepoFiles]);
 
   /**
    * Flip the market's egress. This SAVES and repaints — nothing else.
@@ -1007,6 +1058,7 @@ export const ModelMarketPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{name}</span>
             {badges}
+            <StrataCompatBadge tier={repoFiles[repo]?.strata?.tier ?? null} />
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
             {metaLine}
@@ -1512,6 +1564,7 @@ export const ModelMarketPage: React.FC = () => {
         {model.gated && (
           <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>gated</span>
         )}
+        <StrataCompatBadge tier={repoFiles[model.id]?.strata?.tier ?? null} />
         {hfModelCats(model).map((k) => (
           <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
         ))}
@@ -1550,8 +1603,36 @@ export const ModelMarketPage: React.FC = () => {
     </div>
   );
 
-  /** The view `localModels.viewVersions` opens (like the reference product): back bar + repo
-   *  header with stats, then one card listing every GGUF version. */
+  /** Scrollspy for the folder-group anchors (detail view, `groups.size > 4`).
+   *  The effect watches every `[data-hf-group]` block inside the scrolling
+   *  list; the group whose block crosses the container's upper half becomes
+   *  the pressed chip. Suppressed while a click-driven scrollIntoView flies
+   *  (the pass-through groups would repaint the wrong chip mid-flight); the
+   *  effect re-runs on `detailRepo` and the filter text because both rebuild
+   *  the observed set. */
+  useEffect(() => {
+    const container = listScrollRef.current;
+    if (!container || detailRepo == null) return;
+    const blocks = Array.from(container.querySelectorAll<HTMLElement>('[data-hf-group]'));
+    if (blocks.length === 0) return;
+    const pick = () => {
+      if (performance.now() < spySuppressUntil.current) return;
+      const box = container.getBoundingClientRect();
+      const mid = box.top + box.height / 2;
+      let current: number | null = null;
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].getBoundingClientRect().top <= mid) current = i;
+        else break;
+      }
+      setActiveAnchor(current);
+    };
+    pick();
+    container.addEventListener('scroll', pick, { passive: true });
+    return () => container.removeEventListener('scroll', pick);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- repoFiles[detailRepo] is the async tree read; its arrival rebuilds the observed blocks
+  }, [detailRepo, fileFilter, detailRepo ? repoFiles[detailRepo]?.files : null]);
+
+
   const renderRepoDetail = (repo: string) => {
     const state = repoFiles[repo];
     const files = state?.files;
@@ -1607,7 +1688,7 @@ export const ModelMarketPage: React.FC = () => {
         {sorted.length > 0 && (
           <SearchInput
             value={fileFilter}
-            onChange={setFileFilter}
+            onChange={(v) => { setFileFilter(v); setActiveAnchor(null); }}
             placeholder={t('localModels.filterVersions')}
             style={{ flex: '0 0 auto' }}
           />
@@ -1630,7 +1711,32 @@ export const ModelMarketPage: React.FC = () => {
         {files && files.length === 0 && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.filesNone')}</div>
         )}
-        <div style={LIST_SCROLL}>
+        {/* Quick anchors: one chip per folder group, so a repo whose tree
+            spans many model folders is jumped into without scrolling the whole
+            list looking for the header. Sits in the fixed header column (the
+            same plane as the filter input), never scrolls with the list. The
+            pressed chip is the SCROLLSPY's (the group in view), not a click
+            latch: scrolling updates it live. */}
+        {grouped && groups.size > 4 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flex: '0 0 auto' }}>
+            {[...groups.keys()].map((dir, i) => (
+              <button
+                key={dir || '_root'}
+                className="chip"
+                aria-pressed={activeAnchor === i}
+                onClick={() => {
+                  spySuppressUntil.current = performance.now() + 1000;
+                  setActiveAnchor(i);
+                  document.getElementById(`hf-group-${i}`)?.scrollIntoView({ block: 'start' });
+                }}
+                title={dir || repo}
+              >
+                {dir || repo}
+              </button>
+            ))}
+          </div>
+        )}
+        <div style={LIST_SCROLL} ref={listScrollRef}>
           {matched.length > 0 && !grouped && (
             <div className="sub-card" style={{ padding: '4px 16px' }}>
               {matched.map((file, i) => renderVersionRow(repo, file, i === matched.length - 1))}
@@ -1638,16 +1744,20 @@ export const ModelMarketPage: React.FC = () => {
           )}
           {matched.length > 0 && grouped && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {[...groups.entries()].map(([dir, entries]) => (
-                <div key={dir || '_root'} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {[...groups.entries()].map(([dir, entries], i) => (
+                <div key={dir || '_root'} id={`hf-group-${i}`} data-hf-group={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, scrollMarginTop: 8 }}>
                   {dir && (
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                       <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>{dir}</span>
                       <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{entries.length}</span>
                     </div>
                   )}
+                  {/* Group members read small→large: within one folder the
+                      size ladder IS the fidelity ladder, so quants ascend
+                      instead of jumping around the preferred-quant tier list
+                      the flat list uses for its default-first order. */}
                   <div className="sub-card" style={{ padding: '4px 16px' }}>
-                    {entries.map((file, i) => renderVersionRow(repo, file, i === entries.length - 1))}
+                    {[...entries].sort((a, b) => a.size - b.size).map((file, j) => renderVersionRow(repo, file, j === entries.length - 1))}
                   </div>
                 </div>
               ))}
@@ -1662,8 +1772,32 @@ export const ModelMarketPage: React.FC = () => {
     if (detailRepo) return renderRepoDetail(detailRepo);
     const results = market?.models ?? [];
     const models = results.filter((model) => searchCat === 'all' || hfModelCats(model).includes(searchCat));
+    // Strata filter: ON means "show only repos a badge proves compatible" —
+    // the same tiers the row badge renders (a `no` or unknown row is filtered
+    // out, since the badge itself renders nothing there).
+    const strataOk = (repo: string) => {
+      const tier = repoFiles[repo]?.strata?.tier;
+      return tier === 'native' || tier === 'inplace' || tier === 'verified' || tier === 'possible';
+    };
+    const visible = strataOnly ? models.filter((model) => strataOk(model.id)) : models;
     return (
       <div style={TAB_COLUMN}>
+        {/* The tag a result row wears is filterable here too, the same pills the
+            recommended and catalog tabs carry — otherwise the badge is decoration. */}
+        <div className="chip-row" role="group" aria-label={t('localModels.marketHot')}>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', alignSelf: 'center' }}>{t('localModels.marketHot')}</span>
+          {HF_HOT_KEYWORDS.map((keyword) => (
+            <Chip
+              key={keyword}
+              label={keyword}
+              pressed={marketQuery === keyword}
+              onToggle={() => {
+                setMarketQuery(keyword);
+                if (!marketLoading) void runSearch(keyword);
+              }}
+            />
+          ))}
+        </div>
         <div
           style={{ display: 'flex', gap: 10, alignItems: 'center' }}
           onKeyDown={(e) => {
@@ -1681,9 +1815,14 @@ export const ModelMarketPage: React.FC = () => {
             <span>{t('localModels.searchAction')}</span>
           </button>
         </div>
-        {/* The tag a result row wears is filterable here too, the same pills the
-            recommended and catalog tabs carry — otherwise the badge is decoration. */}
         <div className="chip-row" role="group" aria-label={t('localModels.catalogCatLabel')}>
+          <Chip
+            label={t('localModels.strataOnlyChip')}
+            pressed={strataOnly}
+            onToggle={() => setStrataOnly((v) => !v)}
+            title={t('localModels.strataVerifiedTip')}
+          />
+          <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
           {CAT_PILLS.map((key) => (
             <Chip
               key={key}
@@ -1703,18 +1842,22 @@ export const ModelMarketPage: React.FC = () => {
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{market.message}</div>
         )}
         <div style={LIST_SCROLL}>
-          {!marketLoading && models.length > 0 && (
+          {!marketLoading && visible.length > 0 && (
             <div style={{ borderTop: '1px solid var(--divider)' }}>
-              {models.map(renderSearchRow)}
+              {visible.map(renderSearchRow)}
             </div>
           )}
-          {market && models.length === 0 && !market.message && !marketLoading && (
-            // The pills filtered everything out of a NON-empty answer: the query
+          {market && visible.length === 0 && !market.message && !marketLoading && (
+            // A pill filtered everything out of a NON-empty answer: the query
             // matched, so pointing at the keyword would send the operator in
             // circles. Only a genuinely empty answer blames the search term.
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-              {searchCat !== 'all' && results.length > 0
-                ? t('localModels.marketCatEmpty', { cat: t(`localModels.${CAT_KEY[searchCat]}`) })
+              {results.length > 0
+                ? strataOnly
+                  ? t('localModels.strataOnlyEmpty')
+                  : searchCat !== 'all'
+                    ? t('localModels.marketCatEmpty', { cat: t(`localModels.${CAT_KEY[searchCat]}`) })
+                    : t('localModels.strataOnlyEmpty')
                 : t('localModels.marketEmpty')}
             </div>
           )}
@@ -1863,11 +2006,12 @@ export const ModelMarketPage: React.FC = () => {
         {renderTransferStrip()}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 18, borderBottom: '1px solid var(--divider)' }}>
-          {/* Same geometry as the plugin family strip (`PluginFamilyNav`): a tab
-              is a padded target, not a run of plain text with a 2px seam. The
-              2px horizontal padding made the label the target (a 4-char tab was
-              52px wide), which read as inline links beside the search box. */}
-          <div style={{ display: 'flex', gap: 2 }}>
+          {/* A tab is a padded target, not a run of plain text with a 2px
+              seam — deliberately LARGER than the plugin family strip's
+              `8px 12px` geometry, since this strip sits alone at the top of
+              the market page (no sidebar-level nav above it) and is the
+              page's first touch point. */}
+          <div style={{ display: 'flex', gap: 4 }}>
             {tabs.map((item) => (
               <Link
                 key={item.id}
@@ -1879,9 +2023,9 @@ export const ModelMarketPage: React.FC = () => {
                   background: 'transparent',
                   border: 'none',
                   borderBottom: `2px solid ${tab === item.id ? 'var(--accent)' : 'transparent'}`,
-                  padding: '8px 12px',
+                  padding: '11px 18px',
                   marginBottom: -1,
-                  fontSize: 'var(--text-sm)',
+                  fontSize: 'var(--text-md)',
                   fontWeight: tab === item.id ? 'var(--font-semibold)' : 'var(--font-regular)',
                   color: tab === item.id ? 'var(--text-main)' : 'var(--text-dim)',
                   cursor: 'pointer',

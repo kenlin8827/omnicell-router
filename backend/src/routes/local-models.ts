@@ -29,7 +29,7 @@ import {
   type EngineDef,
 } from '../local/engines.js';
 import type { EngineAsset, EngineCatalogLayout } from '../local/engine-runtime.js';
-import { fetchHfModelFiles, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
+import { fetchHfModelFiles, fetchHfStrataCompat, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
 import {
   downloadCatalogModel,
   downloadHfModel,
@@ -755,6 +755,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
     try {
       const files = await fetchHfModelFiles(repo);
+      // Compat rides the tree response: the expand is the decision moment, and
+      // the tier needs exactly the files this route already fetched.
+      const strata = await fetchHfStrataCompat(repo, files);
       const grouped = groupHfShards(files).map((group) => {
         if (group.parts.length === 1) return group.primary;
         const { sha256: _shardSha, ...primary } = group.primary;
@@ -765,7 +768,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           parts: group.parts.map((part) => ({ path: part.path, size: part.size, ...(part.sha256 ? { sha256: part.sha256 } : {}) })),
         };
       });
-      return { status: 'ok' as const, repo, files: grouped };
+      return { status: 'ok' as const, repo, files: grouped, strata };
     } catch (err) {
       return reply.status(502).send({ status: 'error', message: err instanceof Error ? err.message : 'tree lookup failed' });
     }

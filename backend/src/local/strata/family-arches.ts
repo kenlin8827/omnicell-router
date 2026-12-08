@@ -18,3 +18,33 @@ export const STRATA_FAMILY_ARCHES: ReadonlySet<string> = new Set([
   'glm4moe',
   'gpt-oss',
 ]);
+
+/**
+ * Map a HF repo's `config.json` `model_type` to the GGUF arch string llama.cpp's
+ * converter writes into the header. Evidence-driven pairs only — each entry is
+ * either a catalog family's own repo (the converter output this gateway has
+ * scanned in the field) or a convert-table identity. A `model_type` with no
+ * entry maps to undefined: the compat badge answers "unknown", never a guess.
+ */
+const MODEL_TYPE_TO_ARCH: Readonly<Record<string, string>> = {
+  // Qwen3.8-Flash-Next (linear attention + MoE): the base repo behind the
+  // catalog's GSQ quant repos publishes no config.json, so this pair is
+  // convert-table-derived, not field-verified; the tier it feeds is
+  // "possible" and the download probe closes it.
+  qwen3_next: 'qwen4exp',
+  // Qwen3.6-35B-A3B / Ornith-1.5-35B-A3B MoE: HF spells the model_type
+  // `qwen3_moe`, which is AMBIGUOUS — a Qwen3-30B-A3B (plain `qwen3moe` GGUF
+  // arch, no engine compile) declares the same model_type. The tier this
+  // feeds is "possible", not "supported": the serve-time gate reads the
+  // GGUF header's own arch, and that is the decider, not this map.
+  // Field check: unsloth/Qwen3-30B-A3B-GGUF config.json says qwen3_moe.
+  qwen3_moe: 'qwen35moe',
+  qwen3moe_router: 'qwen35moe',
+};
+
+export function familyArchForModelType(modelType: unknown): string | undefined {
+  if (typeof modelType !== 'string') return undefined;
+  const arch = MODEL_TYPE_TO_ARCH[modelType];
+  if (!arch) return undefined;
+  return STRATA_FAMILY_ARCHES.has(arch) ? arch : undefined;
+}

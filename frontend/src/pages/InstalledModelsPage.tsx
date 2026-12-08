@@ -869,33 +869,6 @@ export const InstalledModelsPage: React.FC = () => {
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsNone')}</span>
                     )}
                   </div>
-                  {gapEngines.map((engine) => {
-                    const verdict = model.meta?.engines?.[engine.id];
-                    if (!verdict?.reason || verdict.buildable) return null;
-                    const refusal = engineRefusal(verdict, engine.id, t);
-                    return (
-                      <div key={engine.id} style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', alignItems: 'flex-start', gap: 5, overflowWrap: 'anywhere' }}>
-                        {/* A refusal is a STATE, not another metadata line — the
-                            amber triangle is the same mark the engines page and
-                            the model market use for a missing part. */}
-                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0, marginTop: 1 }} />
-                        <span style={{ minWidth: 0 }}>
-                          {engine.name}: {refusal?.message}
-                          {/* The part is installed on the engines page (ADR-0045
-                              §7) — this row jumps there instead of describing a
-                              page the operator would have to find. */}
-                          {refusal?.jump && (
-                            <>
-                              {' '}
-                              <Link to={refusal.jump.to} title={refusal.jump.hint} style={{ color: 'var(--accent)' }}>
-                                {refusal.jump.label}
-                              </Link>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                    );
-                  })}
                 </div>
                 {/* Provenance facts — size / origin / date — in their OWN
                     column instead of a fourth line under the title. Stacked so

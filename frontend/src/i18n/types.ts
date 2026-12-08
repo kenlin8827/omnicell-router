@@ -4351,6 +4351,8 @@ hiddenBadge: string;
     marketSource: string;
     marketSearchPlaceholder: string;
     marketHint: string;
+    /** Search tab: label before the hot-keyword quick-search chips. */
+    marketHot: string;
     searchAction: string;
     /** Shown (with a spinner) while a market search is in flight. */
     searching: string;
@@ -4405,6 +4407,8 @@ hiddenBadge: string;
     engineVerdictFrontEnd: string;
     /** Same, for a shape family's compiled engine ({component} is its id). */
     engineVerdictShape: string;
+    /** Same, for a file llama.cpp merged its tensors in — not installable, so no part. */
+    engineVerdictMergedTensors: string;
     /** Same, for a refusal whose code this build has no copy for ({part} is the
      *  part's literal name). */
     engineVerdictPart: string;
@@ -4823,6 +4827,18 @@ hiddenBadge: string;
     /** Toast: the pack finished; the model row now offers Run. */
     packDone: string;
     runLogs: string;
+    /** Search tab: the Strata-only filter chip label. */
+    strataOnlyChip: string;
+    /** Search tab: empty state when the Strata filter removed every row. */
+    strataOnlyEmpty: string;
+    /** Marketplace badge hover: the tree ships the engine's own `.strata` files. */
+    strataNativeTip: string;
+    /** Marketplace badge hover: a catalog inplace family — the engine reads the GGUFs directly. */
+    strataInplaceTip: string;
+    /** Marketplace badge hover: repo config suggests a compatible arch; verified after download. */
+    strataPossibleTip: string;
+    /** Marketplace badge hover: the GGUF header arch IS the served set — pack build is the only step left. */
+    strataVerifiedTip: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
