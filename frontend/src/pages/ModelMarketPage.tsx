@@ -256,8 +256,8 @@ const CURATED: CuratedRepo[] = [
   { repo: 'unsloth/SmolLM3-3B-GGUF', name: 'SmolLM3 3B', vendor: 'HuggingFace', cats: ['chat'], desc: { zh: '小巧全能，低配电脑友好', en: 'Tiny all-rounder; friendly to low-end machines' } },
 ];
 
-/** The Strata compatibility badge, one per repo row (recommended card and
- *  search row). The tier is what the tree + config + header PROVE
+/** The Strata compatibility badge, one per repo row (recommended card,
+ *  search row and detail-view header). The tier is what the tree + config + header PROVE
  *  (`HfStrataCompat`). FIXED label `Strata`; the tier shows ONLY in the
  *  border/text tone (green = native/inplace, accent = header-verified
  *  packable, amber = config-hint possible) and the exact meaning in the
@@ -1675,6 +1675,7 @@ export const ModelMarketPage: React.FC = () => {
           >
             <ExternalLink size={14} />
           </a>
+          <StrataCompatBadge tier={repoFiles[repo]?.strata?.tier ?? null} />
           {summary?.gated && <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>gated</span>}
           {summary && hfModelCats(summary).map((k) => (
             <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
