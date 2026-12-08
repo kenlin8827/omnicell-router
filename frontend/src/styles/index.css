@@ -488,18 +488,6 @@ td, th {
   padding: 1px 6px;
   white-space: nowrap;
 }
-.catalog-blocked-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  font-size: var(--text-xs);
-  color: var(--accent-amber);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 220px;
-}
 /* The warning glyph that opens a gate note: amber, never shrinkable (a squeezed
    icon reads as a bullet, which is the opposite of "something is missing"). */
 .catalog-warn-icon {

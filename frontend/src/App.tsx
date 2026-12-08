@@ -138,13 +138,20 @@ export const App: React.FC = () => {
         <Route path="models" element={<ModelsPage />} />
         <Route path="catalog" element={<CatalogSourcesPage />} />
         <Route path="local-engines" element={<LocalEnginesPage />} />
-        {/* The market's three views are ROUTES, not view state: each keeps its
+        {/* The market's views are ROUTES, not view state: each keeps its
             own bookmark, Back entry and deep link, and the page (egress switch,
             transfer strip, caches) stays mounted across a tab change because it
             is one element. A view's segment names WHAT it reads (`catalog` =
             an engine's own table, `huggingface` = the Hub); the bare path and
             an unknown segment normalize to `recommended` inside the page. */}
+        <Route path="model-market/catalog/:engine" element={<ModelMarketPage />} />
         <Route path="model-market/:tab?" element={<ModelMarketPage />} />
+        {/* The catalog tab is PER ENGINE (`catalog/llm-asm`): the registry may
+            report several engines with `catalog: true`, and the page renders
+            one official tab per engine. The engine segment is REQUIRED — an
+            optional one would swallow the bare `catalog` URL (which must keep
+            carrying `tab=catalog` so the page can normalize it to the first
+            engine) — and a bare `catalog` normalizes inside the page. */}
         {/* Segments this page shipped under while the views were being split,
             one hop each: `official` named the catalog view by its authority,
             `strata` by the one engine that published a table, and `search`
