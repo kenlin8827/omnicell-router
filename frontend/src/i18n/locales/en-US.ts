@@ -4356,7 +4356,7 @@ export const enUS: TranslationDict = {
     runBuildDoneShort: 'Built',
     runBuildFailed: 'Build failed',
     runBuildLogs: 'Build logs',
-    packAction: 'Build pack',
+    packAction: 'Build {engine} pack',
     packStarted: 'Pack build started',
     packDone: 'Pack built — the model can run now',
     runLogs: 'Run logs',

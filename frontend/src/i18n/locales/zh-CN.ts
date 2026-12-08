@@ -4307,7 +4307,7 @@ export const zhCN: TranslationDict = {
     runBuildDoneShort: '已构建',
     runBuildFailed: '构建失败',
     runBuildLogs: '构建日志',
-    packAction: '构建 Pack',
+    packAction: '构建 {engine} 包',
     packStarted: 'Pack 构建已开始',
     packDone: 'Pack 构建完成——现在可以运行了',
     runLogs: '运行日志',

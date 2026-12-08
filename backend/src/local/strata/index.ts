@@ -32,6 +32,8 @@ export {
   strataControlRoot,
   strataDataDir,
   strataDraftLayerPresent,
+  isDir,
+  packFolderName,
   strataFrontEndReady,
   strataPackTarget,
   strataPython,

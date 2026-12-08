@@ -30,7 +30,7 @@ import {
   strataDraftingUsable,
   type DraftMatch,
 } from './draft-match.js';
-import { catalogFamilyFor, resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
+import { catalogFamilyFor, isDir, packFolderName, resolveStrataLayout, strataDataDir, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
 
@@ -405,7 +405,7 @@ export function setLaunchDefaults(
  * chips a provider from the union over the engines that serve it, and a cached
  * generation-12 verdict has the fact but not the field.
  */
-export const META_SCAN_VERSION = 13;
+export const META_SCAN_VERSION = 14;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -422,7 +422,12 @@ function strataDiskStale(row: InstalledModel): boolean {
   const verdict = row.meta?.engines?.strata;
   if (!verdict || verdict.family !== true) return false;
   if (verdict.serves === true) {
-    if (verdict.preparable !== true) return false;
+    // The pack IS the launch input for a packed row: deleting it on disk (an
+    // operator cleanup) leaves a serving row whose next launch answers
+    // local_run_inactive — the same stale-verdict class the draft-layer probe
+    // below guards. One stat, never a directory scan.
+    if (isDir(path.join(strataDataDir(), 'packs', packFolderName(row.filePath)))) return false;
+    if (verdict.preparable !== true) return true;
     // One cheap probe (a few stats), never a full lookahead: this runs on every
     // list call for every runnable Strata model.
     return strataDraftLayerPresent(profileFor(row, 'strata'));
@@ -450,7 +455,9 @@ function metaScannable(filePath: string): boolean {
 
 /** Read + cache the GGUF header facts for one record (badges, planner). */
 function metaFor(row: InstalledModel): InstalledModelMeta {
-  const parsed = readGgufMeta(row.filePath);
+  // The merged-tensor walk costs one extra header pass and gates Strata's
+  // Build Pack offer; no other engine reads this field.
+  const parsed = readGgufMeta(row.filePath, { mergedTensors: true });
   const support = engineSupportFor(row.filePath, parsed.ok ? parsed : null, profilesOf(row));
   return {
     at: Date.now(),

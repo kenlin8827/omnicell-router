@@ -137,7 +137,7 @@ const PackActionButton: React.FC<{
       onClick={onStart}
     >
       {building ? <Loader2 size={12} style={SPIN} /> : <Hammer size={12} />}
-      <span>{label ?? (building ? t('localModels.runBuilding') : t('localModels.packAction'))}</span>
+      <span>{building ? t('localModels.runBuilding') : t('localModels.packAction', { engine: label ?? '' })}</span>
     </button>
   );
 };
@@ -664,7 +664,7 @@ export const InstalledModelsPage: React.FC = () => {
                 primaryPack ? (
                   <PackActionButton
                     key="pack-primary"
-                    label={packable.length > 1 ? engineName(primaryPack.id) : null}
+                    label={engineName(primaryPack.id)}
                     building={builds.some(
                       (b) => b.modelId === model.id && b.engine === primaryPack.id && b.status === 'building'
                     )}
@@ -702,7 +702,7 @@ export const InstalledModelsPage: React.FC = () => {
                 ...trailingPacks.map((engine) => (
                   <PackActionButton
                     key={`pack-${engine.id}`}
-                    label={packable.length > 1 ? engineName(engine.id) : null}
+                    label={engineName(engine.id)}
                     building={builds.some(
                       (b) => b.modelId === model.id && b.engine === engine.id && b.status === 'building'
                     )}

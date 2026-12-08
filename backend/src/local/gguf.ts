@@ -74,6 +74,9 @@ export interface GgufMeta {
   vocab?: number;
   /** A metadata key contained `nextn` — the file carries MTP heads. */
   hasNextn?: boolean;
+  /** The file carries llama.cpp's merged tensors (`attn_qkv_gate` and friends).
+   *  Present only when the read was asked to walk the tensor directory. */
+  mergedTensors?: boolean;
 }
 
 /** Scalar kv pairs collected during the scan (arrays are skipped). */
@@ -84,6 +87,11 @@ export interface GgufReadOptions {
   /** Report `vocab` by walking `tokenizer.ggml.tokens`. Off by default (the
    *  walk is megabytes of strings; only the drafter pairing needs it). */
   vocab?: boolean;
+  /** Walk the tensor directory looking for llama.cpp's merged-tensor names.
+   *  Off by default: the tensor records sit between the metadata section and
+   *  the data section, so the walk costs one more header pass — only the
+   *  Strata pack gate needs it. */
+  mergedTensors?: boolean;
 }
 
 /** The small tokenizer keys a writer emits BEFORE the `tokens` array, so a
@@ -247,6 +255,105 @@ function skipArray(reader: HeaderReader, onCount?: (count: number) => void): boo
   if (width == null) return false;
   return reader.skip(width * count);
 }
+/** Tensor names llama.cpp merges into single rows (q/k/v + gate, Mamba SSM
+ *  parameters, hyper-connections). Their presence means the expert rows a
+ *  pack would slice start mid quant super-block. */
+const MERGED_TENSOR_RE = /attn_qkv_gate|ssm_beta_alpha|hc_.*_down_inject/;
+
+/**
+ * Walk a GGUF's kv section positionally and scan the tensor directory that
+ * follows it for merged-tensor names. Streams with positional reads and no
+ * buffer cap: the tokenizer arrays sit between the metadata section and the
+ * tensor records and run past MAX_HEADER_BYTES, so the buffered header reader
+ * cannot reach the directory. Unknown (undefined) on any malformed structure —
+ * never a guess.
+ */
+function probeMergedTensors(filePath: string): boolean | undefined {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return undefined;
+  }
+  try {
+    let pos = 0;
+    const fixed = (n: number): Buffer | null => {
+      const b = Buffer.alloc(n);
+      const read = fs.readSync(fd, b, 0, n, pos);
+      if (read < n) return null;
+      pos += n;
+      return b;
+    };
+    const u32 = (): number | null => fixed(4)?.readUInt32LE(0) ?? null;
+    const u64 = (): number | null => {
+      const v = fixed(8)?.readBigUInt64LE(0);
+      return v != null && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+    };
+    // Length-only skip: payload bytes are never read, so the vocabulary
+    // arrays (megabytes) advance as a seek instead of a per-string read.
+    const skipStr = (): boolean => {
+      const len = u64();
+      if (len == null || len > 100_000_000) return false;
+      pos += len;
+      return true;
+    };
+    const str = (): string | null => {
+      const len = u64();
+      if (len == null || len > 1_000_000) return null;
+      const b = fixed(len);
+      return b ? b.toString('utf8') : null;
+    };
+    const skipKv = (): boolean => {
+      const type = u32();
+      if (type == null) return false;
+      if (type === T_STRING) return str() != null;
+      if (type === T_ARRAY) {
+        const elemType = u32();
+        const count = u64();
+        if (elemType == null || count == null || count > 100_000_000) return false;
+        if (elemType === T_STRING) {
+          for (let i = 0; i < count; i++) if (skipStr() == null) return false;
+          return true;
+        }
+        const width = scalarWidth(elemType);
+        if (width == null) return false;
+        pos += width * count;
+        return true;
+      }
+      const width = scalarWidth(type);
+      return width != null && fixed(width) != null;
+    };
+
+    const magic = fixed(4);
+    if (!magic || magic.readUInt32LE(0) !== GGUF_MAGIC) return undefined;
+    const version = u32();
+    if (version == null || version < 2 || version > 3) return undefined;
+    const tensorCount = u64();
+    const kvCount = u64();
+    if (tensorCount == null || kvCount == null || kvCount > 1_000_000) return undefined;
+    for (let i = 0; i < kvCount; i++) {
+      if (str() == null || !skipKv()) return undefined;
+    }
+    // The tensor directory: names only — dims/type/offset are parsed to
+    // advance and discarded. A merged tensor ends the walk at the first hit.
+    for (let i = 0; i < tensorCount; i++) {
+      const name = str();
+      if (name == null) return undefined;
+      if (MERGED_TENSOR_RE.test(name)) return true;
+      const dims = u32();
+      if (dims == null || dims > 8 || !fixed(dims * 8 + 4 + 8)) return undefined;
+    }
+    return false;
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // A close failure changes nothing.
+    }
+  }
+}
 
 /**
  * True when the file opens with the GGUF magic. Used by library importers that
@@ -329,7 +436,14 @@ export function readGgufMeta(filePath: string, opts?: GgufReadOptions): GgufMeta
         if (!(wantVocab && vocab == null && PRE_TOKENS_KEYS.has(key))) break;
       }
     }
-
+    // The merged-tensor probe runs as its own positional pass
+    // (`probeMergedTensors`, below): the tensor directory sits behind the
+    // tokenizer arrays, which run past MAX_HEADER_BYTES, so this buffered
+    // reader cannot reach it — the probe streams the kv section positionally
+    // instead of extending the header cap.
+    const mergedTensors = opts?.mergedTensors === true
+      ? probeMergedTensors(filePath)
+      : undefined;
     const arch = typeof scalars.get('general.architecture') === 'string'
       ? (scalars.get('general.architecture') as string)
       : undefined;
@@ -365,6 +479,7 @@ export function readGgufMeta(filePath: string, opts?: GgufReadOptions): GgufMeta
     else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);
     if (hasNextn) meta.hasNextn = true;
     if (vocab != null && vocab > 0) meta.vocab = vocab;
+    if (mergedTensors !== undefined) meta.mergedTensors = mergedTensors;
     return meta;
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : 'parse failed' };
