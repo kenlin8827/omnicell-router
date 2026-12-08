@@ -2543,9 +2543,11 @@ The runtime itself is the flattest this ADR has admitted: `profile: null` (§7's
 absorbed — nothing derives, no generated config, no sidecars), all-false `accepts`, and ONE
 spawn spec for the facade binary. Its refusals reuse the existing coded contract: an unbuilt
 install answers `front-end-required` — a code the console already translates — with no part,
-because no asset row installs what is missing: the install IS the build. `META_SCAN_VERSION`
-moved to 15: a generation-14 row's cached `runnable` array would keep every model list
-without the new engine.
+because no asset row installs what is missing: the install IS the build.
+`META_SCAN_VERSION` moved to 15: a generation-14 row's cached `runnable` array would keep
+every model list without the new engine, and a generation-14 row's switch-refusal verdicts
+carry no `switchRefused` stamp (the live-check lazy scan needs the stamp to tell a real
+"cannot serve" from a frozen switch state), so a bump re-derives every row once.
 
 The catalog llm-asm ships is small and single-file by nature: four families (Qwen3.5 MoE,
 Qwen3-30B MoE, dense Qwen3, Llama 3), ten GGUFs, every one `gguf-inplace` — the engine reads
@@ -2581,41 +2583,30 @@ operator who never uses an engine had no way to say so.
   install, catalog download, asset install, build jobs, tune jobs and launch
   (`resolveLocalLaunch`, preview included) answer `engine-disabled` (400) before
   any transfer starts, and `engineSupportFor` folds the switch in BEFORE the
-  engine's own `serves()` — the verdict answers false with a named reason, so
-  `runnable` drops the engine's files everywhere and run pickers exclude it
-  without a second list.
-- **The console shows it once:** the Local Settings page renders the switch
-  card for EVERY registered engine — a disabled engine must stay visible and
-  re-enableable where it was disabled. The Local Engines page hides disabled
-  rows instead of badge-ing them: their buttons would all fail, and the switch
-  card is the one control surface. Cards there are also collapsed by default
-  now; a deep link or an install still pins its own card open.
-## Amendment — 2026-12-08: engines are OPTIONAL — the per-engine console switch
-
-The engine registry (§4) registers every engine the build ships, and every
-registered engine was permanently on the machine's answer set: llm-asm, a
-niche Linux-x64 + Ampere/Blackwell source build, cost every operator a catalog
-row, a verdict pass and a Local Engines card it would almost never answer. An
-operator who never uses an engine had no way to say so.
-
-- **The switch lives in `local-settings.json` under `engines[engineId]`, one
-  row per engine: `{ enabled: boolean }`.** The settings PUT
-  (`/api/admin/local-models/settings`, `body.engines`) accepts only an explicit
-  boolean keyed by a registered engine id — the same no-typo rule as the model
-  enabled route — and applies immediately, no restart.
-- **A row is stored only when it DIVERGES from the engine's default state.**
-  The default is enabled for every engine except `llm-asm`
-  (`isEngineEnabledByDefault`, the literal id — settings.ts is imported BY
-  engines.ts, and importing back closes a load-time cycle). Absence always
-  reads as the default, never a stale override, and a hand-edited junk value
-  reads as the default too.
-- **A disabled engine stays registered and keeps its files, but refuses work:**
-  install, catalog download, asset install, build jobs, tune jobs and launch
-  (`resolveLocalLaunch`, preview included) answer `engine-disabled` (400) before
-  any transfer starts, and `engineSupportFor` folds the switch in BEFORE the
-  engine's own `serves()` — the verdict answers false with a named reason, so
-  `runnable` drops the engine's files everywhere and run pickers exclude it
-  without a second list.
+  engine's own `serves()`.
+- **A flip NEVER rescans the installed models.** (This reverses an earlier
+  shape of this amendment, which had the settings PUT re-derive every cached
+  verdict synchronously before answering — measured as a multi-second hang on
+  the console switch: the rescan walked every GGUF tensor directory on the
+  event loop, and the reply waited behind it.) The cached verdicts in
+  `installed.json` are display-only: every enforcement point asks
+  `resolveEngineEnabled` itself, so a disabled engine is refused on the click
+  regardless of what any cache says, and the console pages (installed-models
+  badges and Pack offer, run picker, profile drawer) read the engine catalog's
+  `enabled` flag beside the cached verdicts — the flag is the live half of the
+  verdict, updated with the next catalog read. The one input this cannot leave
+  cached is the switch refusal itself: a verdict written while an engine was
+  disabled would pin that refusal forever (the flip never rescans), so the
+  switch gate stamps its verdict `switchRefused: true` and the lazy scan in
+  `listInstalledModels` re-derives any row whose stored verdicts disagree with
+  the CURRENT switch state (`engineSwitchStale`) — a re-enabled engine's files
+  re-enter the picker on the next list, with no explicit rescan. A rescan is a
+  DISK-change business (an engine install, a finished pack, an asset install),
+  never an operator toggle's. The hang shaped two hardening facts that survive:
+  `metaFor` reads through `readGgufMetaCached` (keyed by path + size + mtime,
+  so a genuine rescan re-parses only changed files), and
+  `rescanInstalledModels` skips a row whose re-derived meta is factually
+  unchanged instead of rewriting every row of `installed.json` unconditionally.
 - **The console shows it once:** the Local Settings page renders the switch
   card for EVERY registered engine — a disabled engine must stay visible and
   re-enableable where it was disabled. The Local Engines page hides disabled

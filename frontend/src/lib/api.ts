@@ -3600,6 +3600,8 @@ export interface LocalInstalledModel {
    * ngl / … from this when there is no active run.
    */
   launchDefaults?: Record<string, LocalLaunchDefaults>;
+  /** Recent successful launches, newest first, LRU-capped at 100 (display data). */
+  launchHistory?: LocalLaunchHistoryEntry[];
   /** Strata's profile, when the operator supplied one (legacy spelling). */
   strata?: LocalStrataProfile;
   /** Operator enable/disable switch: `false` retires the gateway id but keeps
@@ -3619,6 +3621,13 @@ export interface LocalLaunchDefaults {
   headroom: boolean;
   threads: number;
   extraArgs: string[];
+}
+
+/** One remembered successful launch (mirrors backend `LaunchHistoryEntry`). */
+export interface LocalLaunchHistoryEntry extends LocalLaunchDefaults {
+  engine: string;
+  target: string;
+  at: number;
 }
 
 export interface LocalModelsListResponse {

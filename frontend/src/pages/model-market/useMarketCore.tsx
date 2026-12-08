@@ -178,12 +178,24 @@ export function useMarketCore(
   const [detect, setDetect] = useState<LocalDetectResponse | null>(catalogMemory?.detect ?? null);
   /** EVERY engine the registry reports `catalog: true` for — the market
    *  renders one official tab per entry, each labelled with the engine's own
-   *  name (ADR-0045 §5: the console adds no product name of its own). */
-  const [catalogEngines, setCatalogEngines] = useState<{ id: string; name: string }[]>(catalogMemory?.engines ?? []);
+   *  name (ADR-0045 §5: the console adds no product name of its own).
+   *
+   *  A deep link (`/catalog/strata`) must show its tab on the FIRST frame,
+   *  not after `/engines` answers: the URL itself already names one engine,
+   *  so before any remembered answer exists it is seeded optimistically with
+   *  that id (label = id until the registry's answer upgrades it to the
+   *  engine's own name). Seeding also starts the engine's table read on the
+   *  first frame instead of behind the engines fetch. A registry answer that
+   *  does not include the seeded id redirects exactly as before — the seed
+   *  never overrides what the registry says. */
+  const [catalogEngines, setCatalogEngines] = useState<{ id: string; name: string }[]>(
+    catalogMemory?.engines ?? (engineParam ? [{ id: engineParam, name: engineParam }] : []),
+  );
   /** The tab the route names (`catalog/<engineId>`); a bare `catalog` or an
    *  id the registry no longer reports normalizes to the first engine — the
    *  same replace rule the unknown-tab redirect below applies to the tab
-   *  segment itself. */
+   *  segment itself. (Before the registry answers, the optimistic seed above
+   *  makes the URL's own engine the match.) */
   const catalogEngine = catalogEngines.find((e) => e.id === engineParam) ?? catalogEngines[0] ?? null;
   const initialTable = engineParam ? catalogMemory?.tables[engineParam] : undefined;
   const [catalog, setCatalog] = useState<LocalEngineCatalog | null>(initialTable?.catalog ?? null);
@@ -303,8 +315,11 @@ export function useMarketCore(
   const resolveCatalogEngines = useCallback(async (): Promise<{ id: string; name: string }[]> => {
     try {
       const engines = await api.getLocalEngines();
+      // The per-engine console switch (ADR-0045 §10): a disabled engine ships
+      // no tab — its download route refuses anyway, so a browsable table whose
+      // every install click fails is the worse lie.
       const list = engines.engines
-        .filter((engine) => engine.runtime?.catalog === true)
+        .filter((engine) => engine.enabled !== false && engine.runtime?.catalog === true)
         .map((engine) => ({ id: engine.id, name: engine.name }));
       setCatalogEngines(list);
       rememberCatalog({ engines: list, answered: true });

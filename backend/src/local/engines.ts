@@ -728,6 +728,7 @@ export function engineSupportFor(
         serves: false,
         family: false,
         reason: `${engine.name} is disabled in local settings — enable it there to run this file`,
+        switchRefused: true,
       };
       continue;
     }

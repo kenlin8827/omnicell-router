@@ -4472,6 +4472,12 @@ hiddenBadge: string;
     modelDownloadFailed: string;
     modelRemove: string;
     modelRemoveConfirmTitle: string;
+    /** Confirm body for DOWNLOAD-installed rows: the delete is physical
+     *  (weights, shards, packs and sidecars) and cannot be undone. */
+    modelRemoveBody: string;
+    /** Confirm body for imported rows (repo `local-import`): only the
+     *  registry entry is dropped — the file on disk is never touched. */
+    modelRemoveImportedBody: string;
     modelRemoved: string;
     /** Row action: rename the model (the name IS the gateway id `local/<name>`
      *  and the row title — one token, ADR-0044 §7). */
@@ -4504,6 +4510,8 @@ hiddenBadge: string;
     installedDraftsEmpty: string;
     installedDraftsDone: string;
     installedNone: string;
+    /** Skeleton line while the registry read is still in flight — the page shell renders before it. */
+    installedLoading: string;
     /** Filter box on the installed-models list. */
     installedSearchPlaceholder: string;
     installedSearchEmpty: string;
@@ -4822,6 +4830,7 @@ hiddenBadge: string;
     /** Models-page pack action: the engine builds its missing launch input
      *  (the pack) WITHOUT launching — Run appears once it finishes (ADR-0045 §9). */
     packAction: string;
+    runNotRunnableHint: string;
     /** Toast: the pack build job started from the models page. */
     packStarted: string;
     /** Toast: the pack finished; the model row now offers Run. */
@@ -4889,7 +4898,6 @@ hiddenBadge: string;
     engineSetupTitle: string;
     engineSwitchesTitle: string;
     engineSwitchesHint: string;
-    engineDisabledBadge: string;
     /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: string;
     /** Tooltip of a setup field's directory-picker button. */

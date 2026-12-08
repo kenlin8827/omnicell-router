@@ -10,12 +10,14 @@ import React from 'react';
  * (4px/9px padding, 11px) for a control that sits INSIDE a labelled form row,
  * where the md block overpowers the 11px field label next to it.
  *
- * `embedded`: the group is one ZONE of a `.input-group` frame — a mode switch
+ * `embedded`: the group is one ZONE of a larger frame — a mode switch
  * sitting on ONE SIDE of the field it governs ('start' before the field,
- * 'end' after it). The frame already draws the outer border, radius and the
- * focus ring, so the group drops its own chrome and keeps only the divider on
- * the side that faces the neighbouring control — two visible frames inside one
- * frame read as two controls.
+ * 'end' after it), or one of ADJACENT zones ('none': no divider of its own;
+ * the neighbouring zone draws the shared divider). The outer frame already
+ * draws the outer border, radius and the focus ring, so the group drops its
+ * own chrome and keeps only the divider on the side that faces the
+ * neighbouring control — two visible frames inside one frame read as two
+ * controls.
  */
 /** Per-size metrics: 'sm' sits inside a labelled form row, 'md' is the
  *  standalone toolbar default, 'lg' is a page-level primary mode switch.
@@ -34,9 +36,11 @@ export const SegGroup: React.FC<{
   /** `icon` renders before the label; omit `label` for an icon-only switch (the title becomes the
    *  accessible name). `disabled` greys the segment out (e.g. a ctx step above the
    *  planner's ceiling) — the option stays visible but cannot be picked. */
-  options: { value: string; label?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
+  options: { value: string; label?: string; /** Second half of a SPLIT segment (`label` = engine, `label2` = build): one
+   *  option still, rendered as left half │ right half with a thin internal
+   *  divider — a compound fact reads as one button, not two. */ label2?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
   size?: 'sm' | 'md' | 'lg';
-  embedded?: 'start' | 'end';
+  embedded?: 'start' | 'end' | 'none';
   /** Fixed control height (px or CSS length). Only for a row where the NEIGHBOURS are pinned to the
    *  same number (`HarnessPage`'s header band sets it on its `.btn-sm`s too). To merely share a row
    *  with `.btn`/`.input`, put `alignItems: 'stretch'` on the row instead and leave this unset: a
@@ -126,6 +130,16 @@ export const SegGroup: React.FC<{
         >
           {o.icon}
           {o.label}
+          {o.label2 != null && (
+            /* The split's internal divider: stretches the segment's full height,
+             *  tinted from the segment's own text color so it stays visible on
+             *  both the active (primary-bg) and inactive fill. */
+            <span
+              aria-hidden
+              style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px 0 6px' }}
+            />
+          )}
+          {o.label2}
         </button>
       );
     })}

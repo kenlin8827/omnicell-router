@@ -14,10 +14,12 @@ import {
   type EngineDef,
 } from '../../src/local/engines.js';
 import {
+  LAUNCH_HISTORY_MAX,
   launchDefaultsFor,
   modelsRoot,
   normalizeLaunchDefaults,
   readInstalledModels,
+  recordLaunchHistory,
   setLaunchDefaults,
 } from '../../src/local/model-store.js';
 import {
@@ -173,6 +175,55 @@ describe('launchDefaults', () => {
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     expect(launchDefaultsFor(readInstalledModels()[modelId]!, ENGINE)).toBeUndefined();
+    stopLocalRun(started.run.id);
+  });
+
+  test('recordLaunchHistory keeps an LRU list capped at 100, newest first', () => {
+    const before = readInstalledModels()[modelId]!.launchHistory ?? [];
+    const res = recordLaunchHistory(modelId, ENGINE, 'cpu', { ctx: 4096, headroom: false });
+    expect(res.ok).toBe(true);
+    const after = readInstalledModels()[modelId]!.launchHistory!;
+    expect(after.length).toBe(before.length + 1);
+    expect(after[0]).toMatchObject({ engine: ENGINE, target: 'cpu', ctx: 4096, headroom: false });
+
+    // An identical re-launch touches the entry to the front instead of duplicating it.
+    const count = after.length;
+    const again = recordLaunchHistory(modelId, ENGINE, 'cpu', { ctx: 4096, headroom: false });
+    expect(again.ok).toBe(true);
+    const deduped = readInstalledModels()[modelId]!.launchHistory!;
+    expect(deduped.length).toBe(count);
+    expect(deduped[0]!.at).toBeGreaterThanOrEqual(after[0]!.at);
+
+    // A differing form for the same engine+target is a NEW entry, not a replace.
+    const variant = recordLaunchHistory(modelId, ENGINE, 'cpu', { ctx: 8192 });
+    expect(variant.ok).toBe(true);
+    expect(readInstalledModels()[modelId]!.launchHistory!.length).toBe(count + 1);
+
+    // LRU eviction: stuffing past the cap drops the least recently used tail.
+    for (let i = 0; i < LAUNCH_HISTORY_MAX + 10; i++) {
+      recordLaunchHistory(modelId, ENGINE, 'cpu', { ctx: 100_000 + i, threads: 1 });
+    }
+    const capped = readInstalledModels()[modelId]!.launchHistory!;
+    expect(capped.length).toBe(LAUNCH_HISTORY_MAX);
+    expect(capped.some((e) => e.ctx === 4096 && e.threads === 0)).toBe(false); // evicted
+    expect(capped[0]!.ctx).toBe(100_000 + LAUNCH_HISTORY_MAX + 9); // newest survives
+  });
+
+  test('startLocalRun records a history entry (even as a tune candidate)', async () => {
+    const before = readInstalledModels()[modelId]!.launchHistory?.length ?? 0;
+    const started = await startLocalRun({
+      modelId,
+      engine: ENGINE,
+      options: { ...DEFAULT_RUN_OPTIONS, ctx: 7777, threads: 4 },
+      rememberDefaults: false,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const history = readInstalledModels()[modelId]!.launchHistory!;
+    // The list was already at the cap from the eviction test above — a new
+    // entry evicts the LRU tail, so the length stays at LAUNCH_HISTORY_MAX.
+    expect(history.length).toBe(LAUNCH_HISTORY_MAX);
+    expect(history[0]).toMatchObject({ engine: ENGINE, ctx: 7777, threads: 4 });
     stopLocalRun(started.run.id);
   });
 });

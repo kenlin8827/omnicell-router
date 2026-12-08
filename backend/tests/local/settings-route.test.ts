@@ -13,6 +13,7 @@
 import '../helpers/sandbox-home.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
+import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerLocalModelRoutes } from '../../src/routes/local-models.js';
 import {
@@ -21,6 +22,8 @@ import {
   localSettingsFile,
   readLocalModelSettings,
 } from '../../src/local/settings.js';
+import { modelsRoot, listInstalledModels, readInstalledModels } from '../../src/local/model-store.js';
+import { buildGguf } from '../helpers/gguf-builder.js';
 
 let app: FastifyInstance;
 
@@ -190,5 +193,92 @@ describe('engine console switches', () => {
     res = await save({ engines: { strata: { enabled: 'off' } } });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toContain("engine 'strata' needs an explicit enabled boolean");
+  });
+
+  test('a flip does NOT rescan the installed models — the catalog flag is the live half', async () => {
+    // A seeded GGUF whose meta was scanned while BOTH engines were enabled.
+    // The verdicts were derived under one switch state; a flip leaves the
+    // cached row standing on purpose: every enforcement point (launch, install,
+    // build, tune) asks `resolveEngineEnabled` itself, and the console pages
+    // read the engine catalog's `enabled` flag beside the cached verdicts, so
+    // a display-only refresh can never justify a full meta re-derivation.
+    const dir = modelsRoot();
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, 'rescan-probe.gguf');
+    fs.writeFileSync(filePath, buildGguf([
+      { key: 'general.architecture', type: 'string', value: 'llama' },
+      { key: 'llama.block_count', type: 'uint32', value: 4 },
+      { key: 'llama.context_length', type: 'uint32', value: 4096 },
+      { key: 'llama.embedding_length', type: 'uint32', value: 512 },
+      { key: 'llama.attention.head_count', type: 'uint32', value: 8 },
+      { key: 'llama.attention.head_count_kv', type: 'uint32', value: 8 },
+    ]));
+    const id = 'local-import/rescan-probe.gguf';
+    fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify({
+      [id]: { id, repo: 'local-import', filename: 'rescan-probe.gguf', filePath, size: fs.statSync(filePath).size, downloadedAt: Date.now() },
+    }, null, 2)}\n`);
+    const model = () => readInstalledModels()[id];
+    // A seeded record carries no meta block: the lazy scan fills it on the
+    // first list read, and that is the state a real operator's row is in.
+    listInstalledModels();
+    expect(model().meta?.engines?.llamacpp?.serves).toBe(true);
+
+    // Disabling llama.cpp answers ok and stores the switch, but the cached
+    // verdict is untouched — the PUT is a settings write, not a scan.
+    let res = await save({ engines: { llamacpp: { enabled: false } } });
+    expect(res.statusCode).toBe(200);
+    expect(model().meta?.engines?.llamacpp?.serves).toBe(true);
+    const catalog = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/local-models/engines' })).body);
+    expect(catalog.engines.find((e: { id: string }) => e.id === 'llamacpp').enabled).toBe(false);
+
+    // Re-enabling stores the absence row; the verdict was never disturbed.
+    res = await save({ engines: { llamacpp: { enabled: true } } });
+    expect(res.statusCode).toBe(200);
+    expect(model().meta?.engines?.llamacpp?.serves).toBe(true);
+
+    fs.rmSync(filePath, { force: true });
+    fs.rmSync(path.join(dir, 'installed.json'), { force: true });
+  });
+
+  test('a lazy list re-derives verdicts frozen while the engine was disabled', async () => {
+    // The production bug this guards: a verdict scanned while Strata (or any
+    // engine) was switch-disabled carries `serves: false` with the disabled
+    // reason; a flip never rescans, so the frozen refusal pinned the engine
+    // out of the run picker forever — the backend would have served.
+    const dir = modelsRoot();
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, 'frozen-verdict.gguf');
+    fs.writeFileSync(filePath, buildGguf([
+      { key: 'general.architecture', type: 'string', value: 'llama' },
+      { key: 'llama.block_count', type: 'uint32', value: 4 },
+      { key: 'llama.context_length', type: 'uint32', value: 4096 },
+      { key: 'llama.embedding_length', type: 'uint32', value: 512 },
+      { key: 'llama.attention.head_count', type: 'uint32', value: 8 },
+      { key: 'llama.attention.head_count_kv', type: 'uint32', value: 8 },
+    ]));
+    const id = 'local-import/frozen-verdict.gguf';
+    // Scan under the disabled state first.
+    let res = await save({ engines: { llamacpp: { enabled: false } } });
+    expect(res.statusCode).toBe(200);
+    fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify({
+      [id]: { id, repo: 'local-import', filename: 'frozen-verdict.gguf', filePath, size: fs.statSync(filePath).size, downloadedAt: Date.now() },
+    }, null, 2)}\n`);
+    const model = () => readInstalledModels()[id];
+    listInstalledModels();
+    expect(model().meta?.engines?.llamacpp?.serves).toBe(false);
+
+    // Re-enable WITHOUT any rescan — the exact shape a switch flip leaves.
+    res = await save({ engines: { llamacpp: { enabled: true } } });
+    expect(res.statusCode).toBe(200);
+    expect(model().meta?.engines?.llamacpp?.serves).toBe(false); // still frozen
+
+    // The next lazy list sees the stored refusal disagreeing with the live
+    // switch and re-derives: the picker recovers with no explicit rescan.
+    listInstalledModels();
+    expect(model().meta?.engines?.llamacpp?.serves).toBe(true);
+    expect(model().meta?.engines?.llamacpp?.switchRefused).toBeUndefined();
+
+    fs.rmSync(filePath, { force: true });
+    fs.rmSync(path.join(dir, 'installed.json'), { force: true });
   });
 });

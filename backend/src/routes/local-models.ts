@@ -1225,6 +1225,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // DIVERGE from the engine's default state are stored: for a default-on
     // engine `true` deletes the entry, for a default-off one (llm-asm) `false`
     // does — absence always means the default, never a stale override.
+    //
+    // A flip deliberately does NOT rescan the installed models. The cached
+    // verdicts in `installed.json` are display-only: every enforcement point
+    // (launch, install, build, tune) asks `resolveEngineEnabled` itself, so a
+    // disabled engine is refused on the click regardless of what any cache
+    // says. The console pages read the engine catalog's `enabled` flag beside
+    // the cached verdicts, so the badge/picker updates with the next catalog
+    // read — no full meta re-derivation can be justified by a display refresh.
     if (body.engines !== undefined) {
       if (!body.engines || typeof body.engines !== 'object' || Array.isArray(body.engines)) {
         return reply.status(400).send({ status: 'error', message: 'engines must be an object keyed by engine id' });

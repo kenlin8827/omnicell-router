@@ -89,7 +89,13 @@ const commandLineOf = (cmd: string, args: readonly string[]): string =>
  */
 interface EngineChoice {
   engine: string;
+  /** The engine's display name (`llama.cpp`); the first segment of the
+   *  two-axis engine pick reads it, one row per ENGINE, not per build. */
+  engineName: string;
   target: string;
+  /** The target's own label (`CUDA 13.5`, `CPU`) — the second segment of the
+   *  two-axis pick, where the engine name is already the first row. */
+  targetLabel: string;
   backend: string;
   label: string;
   /** The component that provides this target without an install record
@@ -107,6 +113,10 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
   const out: EngineChoice[] = [];
   for (const engine of catalog.engines) {
     if (!engine.runtime) continue;
+    // The per-engine console switch (ADR-0045 §10): a disabled engine never
+    // lands in the picker, whatever a cached meta verdict says — the backend
+    // refuses the launch anyway, so offering it is a dead choice.
+    if (engine.enabled === false) continue;
     if (model.meta?.engines?.[engine.id]?.serves !== true) continue;
     // A declared launch row (a Strata shape component) is a launch choice even
     // though the engine itself has no install record. The launch is addressed by
@@ -119,7 +129,9 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
       const target = engine.targets.find((item) => item.id === row.target);
       out.push({
         engine: engine.id,
+        engineName: engine.name,
         target: row.target,
+        targetLabel: target?.label ?? row.target,
         backend: target?.backend ?? 'cpu',
         label: `${engine.name} · ${target?.label ?? row.target}`,
         ...(row.component ? { component: row.component } : {}),
@@ -351,6 +363,11 @@ export const LocalRunPage: React.FC = () => {
     const out: Array<LocalEngineVerdict & { id: string; name: string; reason: string }> = [];
     for (const engine of engines.engines) {
       if (!engine.runtime || (engine.installs.length === 0 && engine.launchTargets.length === 0)) continue;
+      // The per-engine console switch (ADR-0045 §10): a disabled engine is
+      // hidden outright — the engines page, the run picker and the market
+      // tabs all hide it, and a refusal row for a state the operator chose
+      // is noise, not information.
+      if (engine.enabled === false) continue;
       const verdict = selectedModel.meta?.engines?.[engine.id];
       if (!verdict || verdict.serves) continue;
       if (!verdict.family && !verdict.needsSetup && !verdict.buildable) continue;
@@ -387,6 +404,9 @@ export const LocalRunPage: React.FC = () => {
     if (picked?.runtime?.profile) return picked;
     for (const engine of engines.engines) {
       if (!engine.runtime?.profile) continue;
+      // A disabled engine never owns the profile drawer: the switch is the
+      // live half of the cached verdict (a flip never rescans).
+      if (engine.enabled === false) continue;
       if (selectedModel.meta?.engines?.[engine.id]?.needsSetup) return engine;
     }
     return null;
@@ -1006,11 +1026,6 @@ export const LocalRunPage: React.FC = () => {
       // the only signal that separates "start it" from "already serving".
       ...localRunBadge(liveStates.get(m.id), t),
     }));
-  const engineOptions: ComboboxOption[] = launchableChoices.map((c) => ({
-    value: `${c.engine}:${c.target}`,
-    label: c.label,
-    meta: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
-  }));
 
   // The placement half of the plan response (null until the planner answered,
   // and ALWAYS null for an engine-owned placement — ADR-0044 §5).
@@ -1424,34 +1439,26 @@ export const LocalRunPage: React.FC = () => {
                   <Cpu size={13} />
                   <span>{t('localModels.runEngine')}</span>
                 </legend>
-                {/* Engine pick — one row per installed (engine, target) build. */}
+                {/* Engine pick — one SPLIT button per installed (engine,
+                 *  target) build: the engine name is the left half, the build
+                 *  target the right, one thin internal divider between. The
+                 *  button is still ONE option — clicking anywhere picks that
+                 *  engine+target pair — but the two facts stay visually
+                 *  separable when many builds share one engine name. */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {launchableChoices.length > 0 ? (
-                    /* A handful of installed builds is a choice you SEE, not one
-                     * you open: the engine switch re-plans the plan column live,
-                     * so a wrapping SegGroup keeps every option one click away,
-                     * at toolbar size. Only a big install list (many builds)
-                     * falls back to the searchable Combobox. */
-                    launchableChoices.length <= 6 ? (
-                      <SegGroup
-                        size="md"
-                        wrap
-                        value={choice ? `${choice.engine}:${choice.target}` : ''}
-                        onChange={setEnginePick}
-                        options={launchableChoices.map((c) => ({
-                          value: `${c.engine}:${c.target}`,
-                          label: c.label,
-                          title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
-                        }))}
-                      />
-                    ) : (
-                      <Combobox
-                        options={engineOptions}
-                        value={choice ? `${choice.engine}:${choice.target}` : ''}
-                        onChange={setEnginePick}
-                        style={{ height: 34 }}
-                      />
-                    )
+                    <SegGroup
+                      size="md"
+                      wrap
+                      value={choice ? `${choice.engine}:${choice.target}` : ''}
+                      onChange={setEnginePick}
+                      options={launchableChoices.map((c) => ({
+                        value: `${c.engine}:${c.target}`,
+                        label: c.engineName,
+                        label2: c.targetLabel,
+                        title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
+                      }))}
+                    />
                   ) : (
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <AlertTriangle size={12} style={{ flexShrink: 0 }} />

@@ -210,11 +210,12 @@ export const LocalEnginesPage: React.FC = () => {
   const confirmDialog = useConfirm();
 
   const [catalog, setCatalog] = useState<LocalEnginesResponse | null>(null);
-  /** The rows the page renders. An engine switched off on the settings page is
-   *  infrastructure the operator has withdrawn: it refuses install/build/launch
-   *  server-side, so its card would only advertise buttons that all fail —
-   *  hidden here, and the per-engine switch card on /local-settings is the one
-   *  place it stays visible and re-enableable. */
+  /** The switch row at the top carries EVERY registered engine — including
+   *  switched-off ones, or a disabled engine would have no way back — while
+   *  the cards below render only the enabled ones: an engine the operator
+   *  has withdrawn refuses install/build/launch server-side, so its card
+   *  would only advertise buttons that all fail. */
+  const allEngines = catalog?.engines ?? null;
   const visibleEngines = catalog ? catalog.engines.filter((row) => row.enabled) : null;
   const [loading, setLoading] = useState(true);
   const [detect, setDetect] = useState<LocalDetectResponse | null>(null);
@@ -276,6 +277,27 @@ export const LocalEnginesPage: React.FC = () => {
   // one card is that card's business, never a reason to grey out another
   // engine's buttons. The gateway serialises per destination, not globally.
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
+
+  /** Per-engine enable switch (ADR-0045 §10) — the same flag the settings
+   *  page's switch card writes, applied optimistically the same way: the
+   *  switch is the acknowledgment, not the network; a refusal rolls the row
+   *  back. Nothing server-side depends on the flag beyond storing it. */
+  const setEngineEnabled = useCallback(
+    async (engineId: string, enabled: boolean) => {
+      setCatalog((prev) => (prev
+        ? { ...prev, engines: prev.engines.map((row) => (row.id === engineId ? { ...row, enabled } : row)) }
+        : prev));
+      try {
+        await api.updateLocalModelSettings({ engines: { [engineId]: { enabled } } });
+      } catch (err) {
+        setCatalog((prev) => (prev
+          ? { ...prev, engines: prev.engines.map((row) => (row.id === engineId ? { ...row, enabled: !enabled } : row)) }
+          : prev));
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [toast],
+  );
 
   const refresh = useCallback(async () => {
     try {
@@ -766,14 +788,10 @@ export const LocalEnginesPage: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            {/* The per-engine console switch (ADR-0045 §10) lives on the local
-                settings page; the card only reports the state, so the operator
-                sees WHY install/launch refuse before clicking. */}
-            {!engine.enabled && (
-              <span className="badge badge-warning" title={t('localModels.engineSwitchesHint')}>
-                {t('localModels.engineDisabledBadge')}
-              </span>
-            )}
+            {/* The per-engine console switch (ADR-0045 §10) lives in the row of
+                switches at the top of the page, not on the card: a disabled
+                engine's card is hidden entirely, so a card-mounted switch
+                could never be reached to re-enable it. */}
             {installs.length > 0 ? (
               <>
                 <span className="badge badge-success">
@@ -1326,6 +1344,55 @@ export const LocalEnginesPage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* The row of engine switches (ADR-0045 §10): one chip per registered
+            engine, INCLUDING the disabled ones — this row is the only place a
+            disabled engine is still visible, so it is also the way back. A
+            flip writes the same stored flag the settings page's switch card
+            writes, optimistically; a refusal rolls the chip back. */}
+        {allEngines && allEngines.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}>
+              {t('localModels.engineSwitchesTitle')}:
+            </span>
+            {allEngines.map((engine) => (
+              <button
+                key={engine.id}
+                type="button"
+                role="switch"
+                aria-checked={engine.enabled}
+                title={t('localModels.engineSwitchesHint')}
+                onClick={() => void setEngineEnabled(engine.id, !engine.enabled)}
+                className="badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 'var(--text-xs)',
+                  boxShadow: 'inset 0 0 0 1px var(--divider)',
+                  opacity: engine.enabled ? 1 : 0.75,
+                  transition: 'opacity 0.15s ease',
+                }}
+              >
+                <span
+                  aria-hidden
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    flexShrink: 0,
+                    background: engine.enabled ? 'var(--accent-emerald)' : 'var(--divider)',
+                  }}
+                />
+                <span>{engine.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         <div data-pane-scroll style={CONTENT_SCROLL}>
           {/* Dependency probe: one card, one button, results stay until the next

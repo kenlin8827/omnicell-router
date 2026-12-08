@@ -261,19 +261,20 @@ export const LocalSettingsPage: React.FC = () => {
   }, [toast, t, load]);
 
   /** The per-engine console switch (ADR-0045 §10): one PUT per flip, applied
-   *  immediately. The catalog row carries the current state; the switch writes
-   *  the explicit boolean, so a stale page can never silently disable. */
+   *  optimistically — the switch is the acknowledgment, not the network. A
+   *  refusal rolls the row back; nothing server-side depends on the flag
+   *  beyond storing it, so there is no pending state worth gating on. */
   const setEngineEnabled = useCallback(
     async (engine: LocalEngineCatalogRow, enabled: boolean) => {
+      setEngines((rows) => rows.map((row) => (row.id === engine.id ? { ...row, enabled } : row)));
       try {
         await api.updateLocalModelSettings({ engines: { [engine.id]: { enabled } } });
-        setEngines((rows) => rows.map((row) => (row.id === engine.id ? { ...row, enabled } : row)));
-        toast.success(t('localModels.savedToast'));
       } catch (err) {
+        setEngines((rows) => rows.map((row) => (row.id === engine.id ? { ...row, enabled: engine.enabled } : row)));
         toast.error(err instanceof Error ? err.message : String(err));
       }
     },
-    [toast, t]
+    [toast]
   );
 
   return (

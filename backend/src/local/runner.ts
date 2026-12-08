@@ -67,7 +67,7 @@ import {
 import type { EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
-import { profileFor, profilesOf, readInstalledModels, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
+import { profileFor, profilesOf, readInstalledModels, recordLaunchHistory, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
 import { detectDependencies, type DetectReport } from './detect.js';
 
 export { llamaServerArgs } from './llamacpp.js';
@@ -938,6 +938,9 @@ export async function startLocalRun(opts: ResolveLocalLaunchInput & {
   if (opts.rememberDefaults !== false) {
     setLaunchDefaults(opts.modelId, engine.id, options);
   }
+  // Every successful launch — including tune candidates (rememberDefaults:
+  // false) — lands in the LRU history; it is display data, never form-seeding.
+  recordLaunchHistory(opts.modelId, engine.id, row.target, options);
   return { ok: true, run };
 }
 
