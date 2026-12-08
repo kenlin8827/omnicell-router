@@ -300,6 +300,11 @@ export const LocalEnginesPage: React.FC = () => {
   const setupBlock = deepLink?.block ?? 'setup';
   const assetFocus = new URLSearchParams(location.search).get('asset');
   const setupJumped = useRef<string | null>(null);
+  const setupOpened = useRef<string | null>(null);
+  /** The hash the jump refs were last minted for. A→B→A must count A as a NEW
+   *  arrival, so the refs reset whenever the hash differs from the one they
+   *  were minted for — a re-clicked link re-opens the fold. */
+  const setupHash = useRef<string | null>(null);
   useEffect(() => {
     if (!setupTarget || !catalog) return;
     const engine = visibleEngines?.find((row) => row.id === setupTarget);
@@ -308,12 +313,24 @@ export const LocalEnginesPage: React.FC = () => {
     // not); the setup block needs a setup schema.
     if (setupBlock === 'setup' && !engine.runtime?.setup) return;
     const jumpKey = `${setupTarget}:${setupBlock}${assetFocus ? `:${assetFocus}` : ''}`;
+    if (setupHash.current !== location.hash) {
+      // New arrival (or a return to this hash): mint fresh guards so the fold
+      // force-opens and scrolls again. openOverrides-driven re-runs keep them.
+      setupHash.current = location.hash;
+      setupJumped.current = null;
+      setupOpened.current = null;
+    }
+    if (setupJumped.current === jumpKey) return;
     const opened = openOverrides[setupTarget] ?? false;
     if (!opened) {
+      // Force the fold open ONCE per arrival (see setupOpened above): a later
+      // accordion change — the operator opening another card or closing this
+      // one — must win over the stale deep link.
+      if (setupOpened.current === jumpKey) return;
+      setupOpened.current = jumpKey;
       setOpenOverrides((prev) => (prev[setupTarget] ? prev : { [setupTarget]: true }));
       return;
     }
-    if (setupJumped.current === jumpKey) return;
     // The fold opens on the next commit; measuring before that lands the
     // scroll on the summary. Wait until the block has a box.
     let frames = 0;

@@ -28,7 +28,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Gauge, Plus, Save, Settings, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Gauge, Plus, Save, Settings, X } from 'lucide-react';
 import {
   api,
   type HfMirrorPreset,
@@ -299,10 +299,11 @@ export const LocalSettingsPage: React.FC = () => {
                   <Link
                     key={engine.id}
                     to={`/local-engines#engine-setup-${encodeURIComponent(engine.id)}`}
-                    className="btn"
-                    style={{ padding: '2px 8px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', textDecoration: 'none' }}
+                    className="link-quiet"
+                    style={{ fontSize: 'var(--text-xs)' }}
                   >
                     {engine.name}
+                    <ArrowRight size={12} />
                   </Link>
                 ))}
               </div>
