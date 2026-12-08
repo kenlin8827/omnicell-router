@@ -99,7 +99,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
    *  split model definitions from model routing. */
   { id: 'grp-traffic', headingKey: 'nav.grpTraffic', shortKey: 'nav.shortTraffic', icon: Shuffle, items: [
     { to: '/combos', labelKey: 'nav.combos', icon: Layers },
-    { to: '/tiers', labelKey: 'nav.rules', icon: Network },
+    { to: '/tiers', labelKey: 'nav.tiers', icon: Network },
     { to: '/auto', labelKey: 'nav.auto', icon: BrainCircuit },
     { to: '/route-entries', labelKey: 'nav.routeEntries', icon: Waypoints },
   ] },
@@ -151,7 +151,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
 
 const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = {
   '/': { groupKey: 'nav.grpOverview', titleKey: 'nav.overview' },
-  '/tiers': { groupKey: 'nav.grpTraffic', titleKey: 'nav.rules' },
+  '/tiers': { groupKey: 'nav.grpTraffic', titleKey: 'nav.tiers' },
   '/route-entries': { groupKey: 'nav.grpTraffic', titleKey: 'nav.routeEntries' },
   '/auto': { groupKey: 'nav.grpTraffic', titleKey: 'nav.auto' },
   '/combos': { groupKey: 'nav.grpTraffic', titleKey: 'nav.combos' },
@@ -707,6 +707,9 @@ export const Layout: React.FC = () => {
             <span className="header-separator" />
             <button className="app-icon-button" onClick={handleRestartGateway} title={t('header.restart')} aria-label={t('header.restart')}>
               <RotateCcw size={16} />
+            </button>
+            <button className="app-icon-button" onClick={() => navigate('/tiers')} title={t('nav.tiers')} aria-label={t('nav.tiers')}>
+              <Network size={16} />
             </button>
             <button className="app-icon-button header-breaker" onClick={() => navigate('/guardrails')} title={t('nav.guardrails')} aria-label={t('nav.guardrails')}>
               <ShieldAlert size={16} />{trippedBreakers > 0 && <span>{trippedBreakers}</span>}

@@ -373,7 +373,7 @@ export const SettingsPage: React.FC = () => {
     },
   });
 
-  // In-page nav — same pattern as /tiers (RulesPage): chips sit in the header
+  // In-page nav — same pattern as /tiers (TiersPage): chips sit in the header
   // card and the content below is its own scroll region, so the chips stay
   // visible without any sticky/fixed hacks.
   const NAV = [
@@ -432,7 +432,7 @@ export const SettingsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Internal scroll region (RulesPage pattern): only the cards scroll. */}
+      {/* Internal scroll region (TiersPage pattern): only the cards scroll. */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
           {/* Section 1: Server & Network */}

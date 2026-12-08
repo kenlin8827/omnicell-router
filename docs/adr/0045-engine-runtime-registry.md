@@ -673,15 +673,16 @@ inside Strata, because each one is a fact about engines in general:
   as "no work" rather than a failure, so no toast promises a preparation that
   will not happen.
 - **A catalog entry carries what it NEEDS, and the gateway decides.** A model
-  now declares `requires?: string[]` (the machine vocabulary target
-  recommendation already uses: `nvidia`) and `minEngine` was already declared;
+  declares `requires?: string[]` (the machine vocabulary target
+  recommendation already uses: `nvidia`) and `minEngine`;
   `catalogModelGate()` resolves both against this host and the INSTALLED engine,
-  the catalog read annotates the gated rows (`gates`), and the download route
-  refuses a MACHINE fact with `409 catalog-not-installable` (see the 2026-12-07
-  amendment: a missing part is a note, not a refusal). An unknown requirement
-  token fails CLOSED — the field exists because the model breaks without it.
-  This is the 129 GB download that an AMD box would otherwise refuse only at
-  launch.
+  and the catalog read annotates the gated rows (`gates`). Every gate is a
+  MESSAGE beside a download that stays offered — the 2026-12-08 amendment
+  removed the download veto entirely (an engine couples to the PLATFORM; the
+  weights are engine-agnostic bytes that another engine — llama.cpp on CPU — or
+  another machine can use), and the runtime launch verdict is what keeps an
+  incompatible size unlaunchable. An unknown requirement token still fails
+  CLOSED for the LAUNCH — the field exists because the model breaks without it.
 - **One anchor, resolved once.** `EngineCatalogModel.anchor` is computed by the
   catalog reader (a ready pack's dense half; shard 1 for everything else), so
   the install route and the console register and display the same transfer
@@ -1126,27 +1127,33 @@ The rule is now the obvious one: **an engine's parts are installed on the engine
 card and nowhere else.** `/catalog/download` downloads WEIGHTS, and the gates
 travel with the catalog so the console can annotate a size before the click.
 
-A gate is a MESSAGE, not always a veto — `gateBlocksDownload` draws the line:
+A gate is a MESSAGE, never a veto — and since the 2026-12-08 amendment, never a
+download veto at all. The engine couples to the PLATFORM (its target table
+decides what installs where); a model's compatibility with THIS host is the
+runtime launch verdict's business, not the download button's. The weights are
+engine-agnostic bytes — a GGUF row downloaded on a machine with no NVIDIA GPU
+still runs under another engine (llama.cpp on CPU) or on another machine — so
+refusing the transfer took away the expensive half for no protective gain:
 
 - **A machine fact** — `needs-nvidia`, and `unknown-requirement`, where the
-  catalog named something this build cannot verify (fail closed) — describes
-  weights that could never run on this host. It answers
-  `409 catalog-not-installable` with the gate code and mutates nothing.
+  catalog named something this build cannot verify (fail closed, for the
+  LAUNCH) — rides the `gates` map as a note with no jump: nothing on any page
+  installs a GPU. The download click is accepted.
 - **A missing part, or a stale one** — `shape-engine-required`,
-  `front-end-required`, `engine-not-installed`, `engine-too-old` — does NOT
-  refuse. The weights are the expensive half and do not need the part; only the
-  LAUNCH does, and the runtime verdict (`engineRefusal`) is what keeps the model
-  unlaunchable until the part is installed. Refusing here made a 445 MB part a
+  `front-end-required`, `engine-not-installed`, `engine-too-old` — is a note
+  WITH the jump: the weights do not need the part; only the LAUNCH does, and
+  the runtime verdict (`engineRefusal`) is what keeps the model unlaunchable
+  until the part is installed. Refusing here once made a 445 MB part a
   prerequisite for a 23 GB download that the part's absence never affected.
 
-So the market row renders that class as a NOTE beside a download that stays
-offered: the note names exactly what is missing ("The Strata front-end runtime
-(Python) is not installed", "The {component} shape engine is not installed",
-"Missing the {engine} engine", the engine floor it needs), and the link
-(`localModels.catalogInstallDependency`) navigates to
-`/local-engines?asset=<part>#engine-assets-<engineId>` — or, for a gate about
-the ENGINE itself, `#engine-setup-<engineId>` where its target chips and
-install/update button live. Note and link share ONE line with the download
+The market row renders both classes the same way — a NOTE beside a download
+that stays offered. The note names exactly what is missing ("The Strata
+front-end runtime (Python) is not installed", "The {component} shape engine is
+not installed", "Missing the {engine} engine", the engine floor it needs), and
+when a part was named the link (`localModels.catalogInstallDependency`)
+navigates to `/local-engines?asset=<part>#engine-assets-<engineId>` — or, for a
+gate about the ENGINE itself, `#engine-setup-<engineId>` where its target chips
+and install/update button live. Note and link share ONE line with the download
 control (the cell wraps only when the pane is narrow): the message is about the
 launch, so it must not make that row taller than its neighbours beside a
 comparison table. The consoles' routes carry no `/admin` prefix — the console
@@ -1154,9 +1161,7 @@ is served at the root (`/local-engines`), while `/api/admin/*` names the gateway
 API. The engines page opens that card, scrolls to the
 NAMED part's row rather than the top of its asset list, and rings both the
 fieldset and that row — a bare "Install in Engines" button would leave the
-operator guessing which part to install on a card that lists several. A refusal
-that arrives anyway from the machine class re-reads the gates and repeats the
-gate's own sentence.
+operator guessing which part to install on a card that lists several.
 
 `front-end-required` now applies to EVERY layout an engine that declares a
 front-end can install, not only a shape pack. A general Strata family launches
@@ -1172,12 +1177,13 @@ archive left to count separately. A `prepare` on a download result now means
 only the post-download pack build, which was always a different thing.
 
 Regression surface: `backend/tests/local/engines.test.ts` (the gate reports
-`front-end-required` for a general family too, and
-`catalog gate download classification` pins which codes refuse a transfer),
-`backend/tests/server/model-removal-guard.test.ts` (a machine fact refuses the
-download with its gate code and installs nothing; a missing part is reported as
-a note by the catalog read, and installing it on the card clears that same
-note).
+`front-end-required` for a general family too; the machine-fact codes are
+pinned as GATE answers, not download verdicts),
+`backend/tests/server/model-removal-guard.test.ts` (a machine fact annotates
+the catalog read and the download click is ACCEPTED — it installs nothing,
+because the nonexistent repo fails the transfer, not the gate; a missing part
+is reported as a note by the catalog read, and installing it on the card
+clears that same note).
 
 ## Amendment — 2026-12-06: browse is a BUILT-IN table, not a transfer
 
@@ -2468,3 +2474,142 @@ nothing serving).
 
 
 
+## Amendment — 2026-12-08: the fourth engine is a SOURCE build; the dial rewrites what the engine cannot be told
+
+§5's six seams assumed an engine arrives as binaries. llm-asm (`alesha-pro/llm.asm` — pure
+x86-64 NASM + hand-written NVIDIA SASS inference (Ampere GA10x production, Blackwell GB20x
+dense-only bring-up), a Linux static ELF with an OpenAI-compatible HTTP/SSE endpoint)
+publishes no releases: **the repository is the
+distribution**, and the machine that installs it compiles it. Three seams grew one member
+each, and none of them learned the engine's name:
+
+- **`EngineDef.postInstall?` is the installer's one new hook.** It runs once on the unpacked
+  install directory BEFORE any binary is looked for, and `InstallStage` gained `'build'` for
+  it. The build's own output streams as `build-log` events — one line each — on the SAME
+  NDJSON install stream the download ticks use, so the console renders the compiler's tail in
+  the install drawer and a failure carries the engine's own words, not a bare "build failed".
+  A refusal aborts the install with the engine's own code
+  (`build-toolchain-missing` / `source-tree-missing` / `build-failed`): every toolchain fact
+  is probed at install time, never assumed. An engine that declares no hook is untouched —
+  ready binaries, and nothing at all runs between unpack and the record write.
+  llm-asm's hook runs the engine's OWN `make -C 00-engine TARGET=nvidia-ga10x` (nasm + GNU
+  `ld`; no C toolchain, no CUDA toolkit). `resolveRelease` therefore pins the current `main`
+  commit and the codeload tarball is the ONE declared asset — the binaries do not exist until
+  the hook runs. The commit-pinned URL keeps every install reproducible from the displayed
+  version (the short sha), and the target's `approxBytes: 0` says what the asset is: source,
+  not a toolkit.
+- **`EngineRuntime.upstreamModelId?` is the dial-time rewrite of the upstream `model` field**
+  (the contract grows by amendment, as `catalog`, `drafter` and `assets` did), for engines
+  that cannot be TOLD their served id. llm-asm's facade derives its advertised id from the
+  `--model` path it was launched with — there is no `--alias` — and answers 404 for any other
+  spelling. The rewrite sends what the launch was given; the registration's served name —
+  what the console shows and clients address — is unchanged. It is transport, not identity:
+  no catalog row, no provider registration and no route learns a path from it.
+- **`EngineDetectSummary.gpuNames` is the fact silicon-exactness needs.** Hand-assembled SASS
+  is not portable the way PTX is, so llm-asm's `recommendTarget` answers by GPU FAMILY, not
+  by vendor presence: `sm86` (NVIDIA Ampere GA10x, the vendor's production target) when an
+  Ampere name is present, `sm120` (NVIDIA Blackwell GB20x — dense kernels only, the vendor's
+  Linux-static bring-up validated on an RTX 5090) when an RTX 50xx name is present, and
+  `null` for a card matching neither table, which is present but cannot run any kernel pack.
+  The target TABLE (`LLM_ASM_TARGET_SPECS`, one row per the vendor's `targets/*.mk`) is the
+  adaptation point: a vendor port (SM89 Ada is scaffolded; RDNA3/Xe are help-wanted) lands
+  there as data, never as a new branch — and the gateway declares only targets the vendor
+  can build TODAY, because a hand-written kernel pack is not something the gateway can
+  "adapt". Serving is gated PER TARGET: the install row's target decides which GGUF
+  architectures it serves (`qwen35moe`/`qwen3moe` need the SM86 pack; dense arches serve on
+  both), so an SM120 install on an SM86 machine refuses the MoE families by name instead of
+  dying in a live `gpu_init`. Recommending nothing beats recommending an install that can
+  never serve. `detect.ts` still only reports machine facts (§2); the decision stays on the
+  engine.
+- **`EngineDef.targetTable?` declares the vendor's FULL target list** — ordered as the
+  vendor presents it, rows the vendor cannot build INCLUDED (`sm89` scaffold, RDNA3/Xe
+  help-wanted, the CPU phase) — each with this machine's verdict (`installable` /
+  `unusable` / `no-kernels`) and the vendor's own words as the reason. Hiding a mainstream
+  target teaches the operator nothing: the silicon-exactness that gates INSTALL also gets
+  to say WHY an RTX 5090 in a dense-only world, or a CPU-only box, is unsupported. The
+  machine verdict reads the same cached detect probe the `/detect` route uses; the console
+  renders the rows verbatim, no client-side re-sort. Display-only — what can be installed
+  is still `targets()`' verdict, and the installable rows appear as chips, not twice.
+
+**Registry order is `[STRATA, LLMASM, LLAMACPP]`.** The rule the 2026-12-07 order amendment
+stated survives its second specialist: llm-asm sits between the layout-gated specialist and
+the permissive fallback because its `serves()` gates on the GGUF architecture AND a built
+install — it competes only for the architectures its kernels were written for, and a model it
+cannot take falls through to llama.cpp exactly as before. Nothing else changes: the picker,
+the `/plan` fallbacks and the `runnable` badges keep reading the registry order they already
+read, and no branch says `engine === 'llm-asm'`.
+
+The runtime itself is the flattest this ADR has admitted: `profile: null` (§7's lesson
+absorbed — nothing derives, no generated config, no sidecars), all-false `accepts`, and ONE
+spawn spec for the facade binary. Its refusals reuse the existing coded contract: an unbuilt
+install answers `front-end-required` — a code the console already translates — with no part,
+because no asset row installs what is missing: the install IS the build.
+`META_SCAN_VERSION` moved to 15: a generation-14 row's cached `runnable` array would keep
+every model list without the new engine, and a generation-14 row's switch-refusal verdicts
+carry no `switchRefused` stamp (the live-check lazy scan needs the stamp to tell a real
+"cannot serve" from a frozen switch state), so a bump re-derives every row once.
+
+The catalog llm-asm ships is small and single-file by nature: four families (Qwen3.5 MoE,
+Qwen3-30B MoE, dense Qwen3, Llama 3), ten GGUFs, every one `gguf-inplace` — the engine reads
+the GGUF in place and refuses split archives.
+
+Its limits are stated, not hidden: the upstream is a TEXT-ONLY chat API — no tool
+definitions, no content parts, 64-message / 64 KiB request caps, `max_tokens` ≤ 2048. Prompt
+and tool integrity is preserved because the gateway strips nothing, but an agent-loop client
+cannot drive tool calls through this engine. It is Linux-x64-only (a non-matching host is
+refused by name), and the engine's bare-metal UEFI mode is out of scope: the gateway installs
+and launches the Linux ELF, nothing else.
+
+## Amendment — 2026-12-08: engines are OPTIONAL — the per-engine console switch
+
+The engine registry (§4) registers every engine the build ships, and every
+registered engine was permanently on the machine's answer set: llm-asm, a
+niche Linux-x64 + Ampere/Blackwell source build, cost every operator a catalog
+row, a verdict pass and a Local Engines card it would almost never answer. An
+operator who never uses an engine had no way to say so.
+
+- **The switch lives in `local-settings.json` under `engines[engineId]`, one
+  row per engine: `{ enabled: boolean }`.** The settings PUT
+  (`/api/admin/local-models/settings`, `body.engines`) accepts only an explicit
+  boolean keyed by a registered engine id — the same no-typo rule as the model
+  enabled route — and applies immediately, no restart.
+- **A row is stored only when it DIVERGES from the engine's default state.**
+  The default is enabled for every engine except `llm-asm`
+  (`isEngineEnabledByDefault`, the literal id — settings.ts is imported BY
+  engines.ts, and importing back closes a load-time cycle). Absence always
+  reads as the default, never a stale override, and a hand-edited junk value
+  reads as the default too.
+- **A disabled engine stays registered and keeps its files, but refuses work:**
+  install, catalog download, asset install, build jobs, tune jobs and launch
+  (`resolveLocalLaunch`, preview included) answer `engine-disabled` (400) before
+  any transfer starts, and `engineSupportFor` folds the switch in BEFORE the
+  engine's own `serves()`.
+- **A flip NEVER rescans the installed models.** (This reverses an earlier
+  shape of this amendment, which had the settings PUT re-derive every cached
+  verdict synchronously before answering — measured as a multi-second hang on
+  the console switch: the rescan walked every GGUF tensor directory on the
+  event loop, and the reply waited behind it.) The cached verdicts in
+  `installed.json` are display-only: every enforcement point asks
+  `resolveEngineEnabled` itself, so a disabled engine is refused on the click
+  regardless of what any cache says, and the console pages (installed-models
+  badges and Pack offer, run picker, profile drawer) read the engine catalog's
+  `enabled` flag beside the cached verdicts — the flag is the live half of the
+  verdict, updated with the next catalog read. The one input this cannot leave
+  cached is the switch refusal itself: a verdict written while an engine was
+  disabled would pin that refusal forever (the flip never rescans), so the
+  switch gate stamps its verdict `switchRefused: true` and the lazy scan in
+  `listInstalledModels` re-derives any row whose stored verdicts disagree with
+  the CURRENT switch state (`engineSwitchStale`) — a re-enabled engine's files
+  re-enter the picker on the next list, with no explicit rescan. A rescan is a
+  DISK-change business (an engine install, a finished pack, an asset install),
+  never an operator toggle's. The hang shaped two hardening facts that survive:
+  `metaFor` reads through `readGgufMetaCached` (keyed by path + size + mtime,
+  so a genuine rescan re-parses only changed files), and
+  `rescanInstalledModels` skips a row whose re-derived meta is factually
+  unchanged instead of rewriting every row of `installed.json` unconditionally.
+- **The console shows it once:** the Local Settings page renders the switch
+  card for EVERY registered engine — a disabled engine must stay visible and
+  re-enableable where it was disabled. The Local Engines page hides disabled
+  rows instead of badge-ing them: their buttons would all fail, and the switch
+  card is the one control surface. Cards there are also collapsed by default
+  now; a deep link or an install still pins its own card open.

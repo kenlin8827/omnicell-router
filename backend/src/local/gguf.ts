@@ -74,6 +74,9 @@ export interface GgufMeta {
   vocab?: number;
   /** A metadata key contained `nextn` — the file carries MTP heads. */
   hasNextn?: boolean;
+  /** The file carries llama.cpp's merged tensors (`attn_qkv_gate` and friends).
+   *  Present only when the read was asked to walk the tensor directory. */
+  mergedTensors?: boolean;
 }
 
 /** Scalar kv pairs collected during the scan (arrays are skipped). */
@@ -84,6 +87,11 @@ export interface GgufReadOptions {
   /** Report `vocab` by walking `tokenizer.ggml.tokens`. Off by default (the
    *  walk is megabytes of strings; only the drafter pairing needs it). */
   vocab?: boolean;
+  /** Walk the tensor directory looking for llama.cpp's merged-tensor names.
+   *  Off by default: the tensor records sit between the metadata section and
+   *  the data section, so the walk costs one more header pass — only the
+   *  Strata pack gate needs it. */
+  mergedTensors?: boolean;
 }
 
 /** The small tokenizer keys a writer emits BEFORE the `tokens` array, so a
@@ -95,13 +103,15 @@ const PRE_TOKENS_KEYS: ReadonlySet<string> = new Set([
   'tokenizer.ggml.precompiled_charsmap',
 ]);
 
-/** Cursor over the growing header buffer; `ensure` pulls more file bytes. */
+/** Cursor over the growing header buffer; `ensure` pulls more source bytes.
+ *  The source is either an open file (incremental 1 MiB reads) or an
+ *  in-memory window (a remote Range probe that already holds the bytes). */
 class HeaderReader {
   private buf = Buffer.alloc(0);
   private pos = 0;
   private eof = false;
 
-  constructor(private fd: number) {}
+  constructor(private source: number | Buffer) {}
 
   /** Bytes consumed so far (the parse position). */
   get offset(): number {
@@ -111,9 +121,16 @@ class HeaderReader {
   private ensure(need: number): boolean {
     while (this.buf.length - this.pos < need) {
       if (this.eof || this.buf.length >= MAX_HEADER_BYTES) return false;
+      if (Buffer.isBuffer(this.source)) {
+        // The window is all we have: anything past its end is EOF.
+        const take = Math.min(this.source.length, MAX_HEADER_BYTES);
+        this.buf = this.buf.length === 0 ? Buffer.from(this.source.subarray(0, take)) : Buffer.concat([this.buf, this.source.subarray(this.buf.length, take)]);
+        if (this.buf.length >= take) this.eof = true;
+        return this.buf.length - this.pos >= need;
+      }
       const want = Math.min(READ_CHUNK, MAX_HEADER_BYTES - this.buf.length);
       const chunk = Buffer.alloc(want);
-      const read = fs.readSync(this.fd, chunk, 0, want, this.buf.length);
+      const read = fs.readSync(this.source, chunk, 0, want, this.buf.length);
       if (read <= 0) {
         this.eof = true;
         return this.buf.length - this.pos >= need;
@@ -247,6 +264,105 @@ function skipArray(reader: HeaderReader, onCount?: (count: number) => void): boo
   if (width == null) return false;
   return reader.skip(width * count);
 }
+/** Tensor names llama.cpp merges into single rows (q/k/v + gate, Mamba SSM
+ *  parameters, hyper-connections). Their presence means the expert rows a
+ *  pack would slice start mid quant super-block. */
+const MERGED_TENSOR_RE = /attn_qkv_gate|ssm_beta_alpha|hc_.*_down_inject/;
+
+/**
+ * Walk a GGUF's kv section positionally and scan the tensor directory that
+ * follows it for merged-tensor names. Streams with positional reads and no
+ * buffer cap: the tokenizer arrays sit between the metadata section and the
+ * tensor records and run past MAX_HEADER_BYTES, so the buffered header reader
+ * cannot reach the directory. Unknown (undefined) on any malformed structure —
+ * never a guess.
+ */
+function probeMergedTensors(filePath: string): boolean | undefined {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return undefined;
+  }
+  try {
+    let pos = 0;
+    const fixed = (n: number): Buffer | null => {
+      const b = Buffer.alloc(n);
+      const read = fs.readSync(fd, b, 0, n, pos);
+      if (read < n) return null;
+      pos += n;
+      return b;
+    };
+    const u32 = (): number | null => fixed(4)?.readUInt32LE(0) ?? null;
+    const u64 = (): number | null => {
+      const v = fixed(8)?.readBigUInt64LE(0);
+      return v != null && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
+    };
+    // Length-only skip: payload bytes are never read, so the vocabulary
+    // arrays (megabytes) advance as a seek instead of a per-string read.
+    const skipStr = (): boolean => {
+      const len = u64();
+      if (len == null || len > 100_000_000) return false;
+      pos += len;
+      return true;
+    };
+    const str = (): string | null => {
+      const len = u64();
+      if (len == null || len > 1_000_000) return null;
+      const b = fixed(len);
+      return b ? b.toString('utf8') : null;
+    };
+    const skipKv = (): boolean => {
+      const type = u32();
+      if (type == null) return false;
+      if (type === T_STRING) return str() != null;
+      if (type === T_ARRAY) {
+        const elemType = u32();
+        const count = u64();
+        if (elemType == null || count == null || count > 100_000_000) return false;
+        if (elemType === T_STRING) {
+          for (let i = 0; i < count; i++) if (skipStr() == null) return false;
+          return true;
+        }
+        const width = scalarWidth(elemType);
+        if (width == null) return false;
+        pos += width * count;
+        return true;
+      }
+      const width = scalarWidth(type);
+      return width != null && fixed(width) != null;
+    };
+
+    const magic = fixed(4);
+    if (!magic || magic.readUInt32LE(0) !== GGUF_MAGIC) return undefined;
+    const version = u32();
+    if (version == null || version < 2 || version > 3) return undefined;
+    const tensorCount = u64();
+    const kvCount = u64();
+    if (tensorCount == null || kvCount == null || kvCount > 1_000_000) return undefined;
+    for (let i = 0; i < kvCount; i++) {
+      if (str() == null || !skipKv()) return undefined;
+    }
+    // The tensor directory: names only — dims/type/offset are parsed to
+    // advance and discarded. A merged tensor ends the walk at the first hit.
+    for (let i = 0; i < tensorCount; i++) {
+      const name = str();
+      if (name == null) return undefined;
+      if (MERGED_TENSOR_RE.test(name)) return true;
+      const dims = u32();
+      if (dims == null || dims > 8 || !fixed(dims * 8 + 4 + 8)) return undefined;
+    }
+    return false;
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // A close failure changes nothing.
+    }
+  }
+}
 
 /**
  * True when the file opens with the GGUF magic. Used by library importers that
@@ -286,7 +402,6 @@ export function fileLooksLikeGguf(filePath: string): boolean {
  * needs the count, and the scan that runs on every import must stay cheap.
  */
 export function readGgufMeta(filePath: string, opts?: GgufReadOptions): GgufMeta {
-  const wantVocab = opts?.vocab === true;
   let fd: number;
   try {
     fd = fs.openSync(filePath, 'r');
@@ -294,78 +409,7 @@ export function readGgufMeta(filePath: string, opts?: GgufReadOptions): GgufMeta
     return { ok: false, reason: err instanceof Error ? err.message : 'open failed' };
   }
   try {
-    const reader = new HeaderReader(fd);
-    const magic = reader.u32();
-    if (magic == null) return { ok: false, reason: 'unreadable' };
-    if (magic !== GGUF_MAGIC) return { ok: false, reason: 'not-gguf' };
-    const version = reader.u32();
-    if (version == null || version < 2 || version > 3) return { ok: false, reason: `unsupported-gguf-version` };
-    reader.u64(); // tensor count — not needed for placement
-    const kvCount = reader.u64();
-    if (kvCount == null || kvCount > 1_000_000) return { ok: false, reason: 'truncated' };
-
-    const scalars: ScalarMap = new Map();
-    let hasNextn = false;
-    let vocab: number | undefined;
-    for (let i = 0; i < kvCount; i++) {
-      const key = reader.str();
-      if (key == null) return { ok: false, reason: 'truncated' };
-      if (/nextn/i.test(key)) hasNextn = true;
-      const type = reader.u32();
-      if (type == null) return { ok: false, reason: 'truncated' };
-      if (type === T_ARRAY) {
-        const isTokens = wantVocab && key === 'tokenizer.ggml.tokens';
-        if (!skipArray(reader, isTokens ? (count) => { vocab = count; } : undefined)) return { ok: false, reason: 'truncated' };
-      } else {
-        const value = readScalar(reader, type);
-        if (value == null) return { ok: false, reason: 'truncated' };
-        scalars.set(key, value);
-      }
-      // The tokenizer section is emitted last by every writer in the wild and
-      // is the bulk of the section; nothing the console needs lives past it.
-      // A vocab read must reach `tokenizer.ggml.tokens` first, so it continues
-      // through the few small keys that precede that array.
-      if (key.startsWith('tokenizer.') && scalars.has('general.architecture')) {
-        if (!(wantVocab && vocab == null && PRE_TOKENS_KEYS.has(key))) break;
-      }
-    }
-
-    const arch = typeof scalars.get('general.architecture') === 'string'
-      ? (scalars.get('general.architecture') as string)
-      : undefined;
-    const num = (key: string): number | undefined => {
-      const v = scalars.get(key);
-      return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
-    };
-    const first = (...keys: string[]): number | undefined => {
-      for (const key of keys) {
-        const v = num(key);
-        if (v != null) return v;
-      }
-      return undefined;
-    };
-    const prefix = arch ? `${arch}.` : '';
-    const heads = arch ? first(`${prefix}attention.head_count`) : undefined;
-    const embedding = arch ? first(`${prefix}embedding_length`) : undefined;
-    const meta: GgufMeta = {
-      ok: true,
-      ...(arch ? { arch } : {}),
-      ...(typeof scalars.get('general.name') === 'string' ? { name: scalars.get('general.name') as string } : {}),
-      ...(num('general.file_type') != null ? { fileType: num('general.file_type') } : {}),
-      ...(arch && first(`${prefix}block_count`) != null ? { layers: first(`${prefix}block_count`) } : {}),
-      ...(arch && first(`${prefix}context_length`) != null ? { maxCtx: first(`${prefix}context_length`) } : {}),
-      ...(embedding != null ? { embedding } : {}),
-      ...(arch && first(`${prefix}expert_count`) != null ? { experts: first(`${prefix}expert_count`) } : {}),
-      ...(arch && first(`${prefix}expert_used_count`) != null ? { expertsUsed: first(`${prefix}expert_used_count`) } : {}),
-      ...(heads != null ? { heads } : {}),
-      ...(arch && first(`${prefix}attention.head_count_kv`) != null ? { kvHeads: first(`${prefix}attention.head_count_kv`) } : {}),
-    };
-    const keyLen = arch ? first(`${prefix}attention.key_length`) : undefined;
-    if (keyLen != null) meta.headDim = keyLen;
-    else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);
-    if (hasNextn) meta.hasNextn = true;
-    if (vocab != null && vocab > 0) meta.vocab = vocab;
-    return meta;
+    return parseGgufHeader(new HeaderReader(fd), { ...opts, filePath });
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : 'parse failed' };
   } finally {
@@ -375,6 +419,113 @@ export function readGgufMeta(filePath: string, opts?: GgufReadOptions): GgufMeta
       // A close failure after a successful read changes nothing.
     }
   }
+}
+
+/**
+ * One GGUF header's metadata, parsed from a byte WINDOW (a remote Range
+ * probe). The window must contain the whole metadata section up to and
+ * including `general.architecture` (or the tokenizer stop rule fires first);
+ * a short window answers `truncated`, the same verdict a truncated file gets
+ * — an unknown arch, never a guess.
+ */
+export function readGgufMetaFromBytes(buf: Buffer, opts?: GgufReadOptions): GgufMeta {
+  try {
+    return parseGgufHeader(new HeaderReader(buf), opts);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : 'parse failed' };
+  }
+}
+
+/** The shared header walk behind both entry points: file descriptor and
+ *  memory window feed the SAME reader, so remote evidence is parsed by the
+ *  code the local scan already proved in the field. */
+function parseGgufHeader(reader: HeaderReader, opts?: GgufReadOptions & { filePath?: string }): GgufMeta {
+  const wantVocab = opts?.vocab === true;
+  const magic = reader.u32();
+  if (magic == null) return { ok: false, reason: 'unreadable' };
+  if (magic !== GGUF_MAGIC) return { ok: false, reason: 'not-gguf' };
+  const version = reader.u32();
+  if (version == null || version < 2 || version > 3) return { ok: false, reason: `unsupported-gguf-version` };
+  reader.u64(); // tensor count — not needed for placement
+  const kvCount = reader.u64();
+  if (kvCount == null || kvCount > 1_000_000) return { ok: false, reason: 'truncated' };
+
+  const scalars: ScalarMap = new Map();
+  let hasNextn = false;
+  let vocab: number | undefined;
+  for (let i = 0; i < kvCount; i++) {
+    const key = reader.str();
+    if (key == null) return { ok: false, reason: 'truncated' };
+    if (/nextn/i.test(key)) hasNextn = true;
+    const type = reader.u32();
+    if (type == null) return { ok: false, reason: 'truncated' };
+    if (type === T_ARRAY) {
+      const isTokens = wantVocab && key === 'tokenizer.ggml.tokens';
+      if (!skipArray(reader, isTokens ? (count) => { vocab = count; } : undefined)) return { ok: false, reason: 'truncated' };
+    } else {
+      const value = readScalar(reader, type);
+      if (value == null) return { ok: false, reason: 'truncated' };
+      scalars.set(key, value);
+    }
+    // The tokenizer section is emitted last by every writer in the wild and
+    // is the bulk of the section; nothing the console needs lives past it.
+    // A vocab read must reach `tokenizer.ggml.tokens` first, so it continues
+    // through the few small keys that precede that array.
+    if (key.startsWith('tokenizer.') && scalars.has('general.architecture')) {
+      if (!(wantVocab && vocab == null && PRE_TOKENS_KEYS.has(key))) break;
+    }
+  }
+  return finishGgufMeta(
+    scalars,
+    { hasNextn, ...(vocab != null ? { vocab } : {}) },
+    opts?.mergedTensors === true && opts?.filePath ? probeMergedTensors(opts.filePath) : undefined,
+  );
+}
+
+/** Assemble the reported fields from the walked scalars (the tail both entry
+ *  points share). */
+function finishGgufMeta(
+  scalars: ScalarMap,
+  extra: { hasNextn: boolean; vocab?: number },
+  mergedTensors?: boolean,
+): GgufMeta {
+  const arch = typeof scalars.get('general.architecture') === 'string'
+    ? (scalars.get('general.architecture') as string)
+    : undefined;
+  const num = (key: string): number | undefined => {
+    const v = scalars.get(key);
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const first = (...keys: string[]): number | undefined => {
+    for (const key of keys) {
+      const v = num(key);
+      if (v != null) return v;
+    }
+    return undefined;
+  };
+  const prefix = arch ? `${arch}.` : '';
+  const heads = arch ? first(`${prefix}attention.head_count`) : undefined;
+  const embedding = arch ? first(`${prefix}embedding_length`) : undefined;
+  const meta: GgufMeta = {
+    ok: true,
+    ...(arch ? { arch } : {}),
+    ...(typeof scalars.get('general.name') === 'string' ? { name: scalars.get('general.name') as string } : {}),
+    ...(num('general.file_type') != null ? { fileType: num('general.file_type') } : {}),
+    ...(arch && first(`${prefix}block_count`) != null ? { layers: first(`${prefix}block_count`) } : {}),
+    ...(arch && first(`${prefix}context_length`) != null ? { maxCtx: first(`${prefix}context_length`) } : {}),
+    ...(embedding != null ? { embedding } : {}),
+    ...(arch && first(`${prefix}expert_count`) != null ? { experts: first(`${prefix}expert_count`) } : {}),
+    ...(arch && first(`${prefix}expert_used_count`) != null ? { expertsUsed: first(`${prefix}expert_used_count`) } : {}),
+    ...(heads != null ? { heads } : {}),
+    ...(arch && first(`${prefix}attention.head_count_kv`) != null ? { kvHeads: first(`${prefix}attention.head_count_kv`) } : {}),
+  };
+  const keyLen = arch ? first(`${prefix}attention.key_length`) : undefined;
+  if (keyLen != null) meta.headDim = keyLen;
+  else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);
+  if (extra.hasNextn) meta.hasNextn = true;
+  if (extra.vocab != null && extra.vocab > 0) meta.vocab = extra.vocab;
+  if (mergedTensors !== undefined) meta.mergedTensors = mergedTensors;
+  return meta;
 }
 
 /** Bounded memo of header reads. A header read is the only expensive part of

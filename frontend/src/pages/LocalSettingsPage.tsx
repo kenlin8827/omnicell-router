@@ -11,6 +11,14 @@
  * fall back), the token only saves when typed — a small clear button drops it.
  * Changes apply on the next request; no gateway restart.
  *
+ * The engines card below holds the per-engine console switch (ADR-0045 §10):
+ * a disabled engine keeps its install but refuses install, build and launch,
+ * its `serves()` verdict answers false so its models fall back to other
+ * engines, and the engines page hides its card. llm-asm is DISABLED BY
+ * DEFAULT; every other engine (llama.cpp, Strata) defaults to enabled. A row
+ * is stored only when the operator's choice diverges from that default —
+ * absence always reads as the default, never a stale override.
+ *
  * The mirror preset list holds the two built-ins plus the operator's own rows
  * (`hfEndpointPresets`), each added through a small dialog that asks for the
  * URL and a chip label (≤10 characters — the row needs a name, the built-ins
@@ -20,7 +28,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Gauge, Plus, Save, Settings, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Gauge, Plus, Save, Settings, X } from 'lucide-react';
 import {
   api,
   type HfMirrorPreset,
@@ -89,6 +97,8 @@ export const LocalSettingsPage: React.FC = () => {
   /** Installed engines that declare a setup form. The link jumps to that
    *  form; an engine with nothing to configure is not listed. */
   const [installedEngines, setInstalledEngines] = useState<LocalEngineCatalogRow[]>([]);
+  /** Every registered engine, for the per-engine console switch below. */
+  const [engines, setEngines] = useState<LocalEngineCatalogRow[]>([]);
   /** Operator-added mirror rows, persisted in local-settings.json. Local state
    *  so add/remove does not re-read the form and wipe a half-typed URL. */
   const [customPresets, setCustomPresets] = useState<HfMirrorPreset[]>([]);
@@ -120,8 +130,10 @@ export const LocalSettingsPage: React.FC = () => {
       }
       try {
         const catalog = await api.getLocalEngines();
+        setEngines(catalog.engines);
         setInstalledEngines(catalog.engines.filter((engine) => engine.installs.length > 0 && engine.runtime?.setup));
       } catch {
+        setEngines([]);
         setInstalledEngines([]);
       }
     } finally {
@@ -248,6 +260,23 @@ export const LocalSettingsPage: React.FC = () => {
     }
   }, [toast, t, load]);
 
+  /** The per-engine console switch (ADR-0045 §10): one PUT per flip, applied
+   *  optimistically — the switch is the acknowledgment, not the network. A
+   *  refusal rolls the row back; nothing server-side depends on the flag
+   *  beyond storing it, so there is no pending state worth gating on. */
+  const setEngineEnabled = useCallback(
+    async (engine: LocalEngineCatalogRow, enabled: boolean) => {
+      setEngines((rows) => rows.map((row) => (row.id === engine.id ? { ...row, enabled } : row)));
+      try {
+        await api.updateLocalModelSettings({ engines: { [engine.id]: { enabled } } });
+      } catch (err) {
+        setEngines((rows) => rows.map((row) => (row.id === engine.id ? { ...row, enabled: engine.enabled } : row)));
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [toast]
+  );
+
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
@@ -271,10 +300,11 @@ export const LocalSettingsPage: React.FC = () => {
                   <Link
                     key={engine.id}
                     to={`/local-engines#engine-setup-${encodeURIComponent(engine.id)}`}
-                    className="btn"
-                    style={{ padding: '2px 8px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', textDecoration: 'none' }}
+                    className="link-quiet"
+                    style={{ fontSize: 'var(--text-xs)' }}
                   >
                     {engine.name}
+                    <ArrowRight size={12} />
                   </Link>
                 ))}
               </div>
@@ -473,6 +503,58 @@ export const LocalSettingsPage: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Per-engine console switch (ADR-0045 §10). Every registered engine
+            gets a row — including ones with nothing installed, so an engine
+            can be switched off before its first 500 MB download. */}
+        {engines.length > 0 && (
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.engineSwitchesTitle')}</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.engineSwitchesHint')}</span>
+            </div>
+            {engines.map((engine) => (
+              <div key={engine.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{engine.name}</span>
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    {engine.descriptionKey ? t(engine.descriptionKey) : engine.description}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={engine.enabled}
+                  onClick={() => void setEngineEnabled(engine, !engine.enabled)}
+                  style={{
+                    flexShrink: 0,
+                    width: 38,
+                    height: 22,
+                    borderRadius: 999,
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: engine.enabled ? 'var(--accent)' : 'var(--divider)',
+                    position: 'relative',
+                    transition: 'background 0.15s ease',
+                  }}
+                >
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: 2,
+                      left: engine.enabled ? 18 : 2,
+                      width: 18,
+                      height: 18,
+                      borderRadius: '50%',
+                      background: 'var(--bg-card, #fff)',
+                      transition: 'left 0.15s ease',
+                    }}
+                  />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       {addOpen && (
         <Dialog

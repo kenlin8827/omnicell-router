@@ -19,6 +19,7 @@ type T = (key: string, vars?: Record<string, string | number>) => string;
 const VERDICT_KEYS: Record<string, string> = {
   'front-end-required': 'localModels.engineVerdictFrontEnd',
   'shape-engine-required': 'localModels.engineVerdictShape',
+  'merged-tensors': 'localModels.engineVerdictMergedTensors',
 };
 
 export interface EngineRefusalPart {

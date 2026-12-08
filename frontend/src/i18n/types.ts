@@ -319,7 +319,7 @@ export interface TranslationDict {
   playgroundPresets: PlaygroundPreset[];
   nav: {
     overview: string;
-    rules: string;
+    tiers: string;
     routeEntries: string;
     providers: string;
     models: string;
@@ -579,6 +579,8 @@ export interface TranslationDict {
     effortMapEditTitle: string;
     effortPassthrough: string;
     effortMapHint: string;
+    /** One-click floor fill in the effort-map dialog. */
+    minEffortBtn: string;
     clearEffortMap: string;
     moveUp: string;
     moveDown: string;
@@ -4349,6 +4351,8 @@ hiddenBadge: string;
     marketSource: string;
     marketSearchPlaceholder: string;
     marketHint: string;
+    /** Search tab: label before the hot-keyword quick-search chips. */
+    marketHot: string;
     searchAction: string;
     /** Shown (with a spinner) while a market search is in flight. */
     searching: string;
@@ -4403,6 +4407,8 @@ hiddenBadge: string;
     engineVerdictFrontEnd: string;
     /** Same, for a shape family's compiled engine ({component} is its id). */
     engineVerdictShape: string;
+    /** Same, for a file llama.cpp merged its tensors in — not installable, so no part. */
+    engineVerdictMergedTensors: string;
     /** Same, for a refusal whose code this build has no copy for ({part} is the
      *  part's literal name). */
     engineVerdictPart: string;
@@ -4466,6 +4472,12 @@ hiddenBadge: string;
     modelDownloadFailed: string;
     modelRemove: string;
     modelRemoveConfirmTitle: string;
+    /** Confirm body for DOWNLOAD-installed rows: the delete is physical
+     *  (weights, shards, packs and sidecars) and cannot be undone. */
+    modelRemoveBody: string;
+    /** Confirm body for imported rows (repo `local-import`): only the
+     *  registry entry is dropped — the file on disk is never touched. */
+    modelRemoveImportedBody: string;
     modelRemoved: string;
     /** Row action: rename the model (the name IS the gateway id `local/<name>`
      *  and the row title — one token, ADR-0044 §7). */
@@ -4498,6 +4510,8 @@ hiddenBadge: string;
     installedDraftsEmpty: string;
     installedDraftsDone: string;
     installedNone: string;
+    /** Skeleton line while the registry read is still in flight — the page shell renders before it. */
+    installedLoading: string;
     /** Filter box on the installed-models list. */
     installedSearchPlaceholder: string;
     installedSearchEmpty: string;
@@ -4816,11 +4830,24 @@ hiddenBadge: string;
     /** Models-page pack action: the engine builds its missing launch input
      *  (the pack) WITHOUT launching — Run appears once it finishes (ADR-0045 §9). */
     packAction: string;
+    runNotRunnableHint: string;
     /** Toast: the pack build job started from the models page. */
     packStarted: string;
     /** Toast: the pack finished; the model row now offers Run. */
     packDone: string;
     runLogs: string;
+    /** Search tab: the Strata-only filter chip label. */
+    strataOnlyChip: string;
+    /** Search tab: empty state when the Strata filter removed every row. */
+    strataOnlyEmpty: string;
+    /** Marketplace badge hover: the tree ships the engine's own `.strata` files. */
+    strataNativeTip: string;
+    /** Marketplace badge hover: a catalog inplace family — the engine reads the GGUFs directly. */
+    strataInplaceTip: string;
+    /** Marketplace badge hover: repo config suggests a compatible arch; verified after download. */
+    strataPossibleTip: string;
+    /** Marketplace badge hover: the GGUF header arch IS the served set — pack build is the only step left. */
+    strataVerifiedTip: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
@@ -4869,6 +4896,8 @@ hiddenBadge: string;
     strataPythonHint: string;
     /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
     engineSetupTitle: string;
+    engineSwitchesTitle: string;
+    engineSwitchesHint: string;
     /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: string;
     /** Tooltip of a setup field's directory-picker button. */

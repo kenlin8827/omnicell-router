@@ -66,3 +66,12 @@ frontend/.vite/
 # Local rollback snapshots (not source; never part of the tree).
 /.recovery/
 /.openidea/
+
+# A dev tree that accidentally runs with OCR_HOME pointed at the checkout
+# materializes its runtime home at the root (ADR-0006 credential truth +
+# ADR-0010 provider defs). Live secrets — never commit.
+/credentials.json
+/credential-store.json
+/credential-sync.json
+/providers.json
+/envs/

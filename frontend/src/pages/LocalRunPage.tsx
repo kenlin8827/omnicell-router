@@ -89,7 +89,13 @@ const commandLineOf = (cmd: string, args: readonly string[]): string =>
  */
 interface EngineChoice {
   engine: string;
+  /** The engine's display name (`llama.cpp`); the first segment of the
+   *  two-axis engine pick reads it, one row per ENGINE, not per build. */
+  engineName: string;
   target: string;
+  /** The target's own label (`CUDA 13.5`, `CPU`) — the second segment of the
+   *  two-axis pick, where the engine name is already the first row. */
+  targetLabel: string;
   backend: string;
   label: string;
   /** The component that provides this target without an install record
@@ -107,6 +113,10 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
   const out: EngineChoice[] = [];
   for (const engine of catalog.engines) {
     if (!engine.runtime) continue;
+    // The per-engine console switch (ADR-0045 §10): a disabled engine never
+    // lands in the picker, whatever a cached meta verdict says — the backend
+    // refuses the launch anyway, so offering it is a dead choice.
+    if (engine.enabled === false) continue;
     if (model.meta?.engines?.[engine.id]?.serves !== true) continue;
     // A declared launch row (a Strata shape component) is a launch choice even
     // though the engine itself has no install record. The launch is addressed by
@@ -119,7 +129,9 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
       const target = engine.targets.find((item) => item.id === row.target);
       out.push({
         engine: engine.id,
+        engineName: engine.name,
         target: row.target,
+        targetLabel: target?.label ?? row.target,
         backend: target?.backend ?? 'cpu',
         label: `${engine.name} · ${target?.label ?? row.target}`,
         ...(row.component ? { component: row.component } : {}),
@@ -153,6 +165,15 @@ const runGroup: React.CSSProperties = {
 /** The legend rides the group's border, so it carries the caption the inner
  *  heading used to own; it takes the border's own padding to sit on the line. */
 const runLegend: React.CSSProperties = { ...sectionTitle, fontSize: 'var(--text-xs)', padding: '0 6px' };
+
+/** One capability panel INSIDE a group frame: a tinted inset that separates
+ *  the group's features from each other without a full sub-card (which would
+ *  outweigh the hairline fieldset that contains them). */
+const runSub: React.CSSProperties = {
+  display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0,
+  background: 'var(--bg-elev)', border: '1px solid var(--divider)',
+  borderRadius: 8, padding: '10px 12px',
+};
 
 /** One residency bar of the plan panel (GPU / RAM / disk). */
 const PlanBar: React.FC<{
@@ -189,10 +210,15 @@ const ToggleRow: React.FC<{
   on: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
-}> = ({ label, hint, on, onChange, disabled }) => (
+  /** Optional leading icon — used by bare rows (no section header above). */
+  icon?: React.ReactNode;
+}> = ({ label, hint, on, onChange, disabled, icon }) => (
   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{label}</span>
+      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
+        {icon}
+        {label}
+      </span>
       {hint && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{hint}</span>}
     </div>
     <button
@@ -337,6 +363,11 @@ export const LocalRunPage: React.FC = () => {
     const out: Array<LocalEngineVerdict & { id: string; name: string; reason: string }> = [];
     for (const engine of engines.engines) {
       if (!engine.runtime || (engine.installs.length === 0 && engine.launchTargets.length === 0)) continue;
+      // The per-engine console switch (ADR-0045 §10): a disabled engine is
+      // hidden outright — the engines page, the run picker and the market
+      // tabs all hide it, and a refusal row for a state the operator chose
+      // is noise, not information.
+      if (engine.enabled === false) continue;
       const verdict = selectedModel.meta?.engines?.[engine.id];
       if (!verdict || verdict.serves) continue;
       if (!verdict.family && !verdict.needsSetup && !verdict.buildable) continue;
@@ -373,6 +404,9 @@ export const LocalRunPage: React.FC = () => {
     if (picked?.runtime?.profile) return picked;
     for (const engine of engines.engines) {
       if (!engine.runtime?.profile) continue;
+      // A disabled engine never owns the profile drawer: the switch is the
+      // live half of the cached verdict (a flip never rescans).
+      if (engine.enabled === false) continue;
       if (selectedModel.meta?.engines?.[engine.id]?.needsSetup) return engine;
     }
     return null;
@@ -992,11 +1026,6 @@ export const LocalRunPage: React.FC = () => {
       // the only signal that separates "start it" from "already serving".
       ...localRunBadge(liveStates.get(m.id), t),
     }));
-  const engineOptions: ComboboxOption[] = launchableChoices.map((c) => ({
-    value: `${c.engine}:${c.target}`,
-    label: c.label,
-    meta: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
-  }));
 
   // The placement half of the plan response (null until the planner answered,
   // and ALWAYS null for an engine-owned placement — ADR-0044 §5).
@@ -1410,34 +1439,26 @@ export const LocalRunPage: React.FC = () => {
                   <Cpu size={13} />
                   <span>{t('localModels.runEngine')}</span>
                 </legend>
-                {/* Engine pick — one row per installed (engine, target) build. */}
+                {/* Engine pick — one SPLIT button per installed (engine,
+                 *  target) build: the engine name is the left half, the build
+                 *  target the right, one thin internal divider between. The
+                 *  button is still ONE option — clicking anywhere picks that
+                 *  engine+target pair — but the two facts stay visually
+                 *  separable when many builds share one engine name. */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {launchableChoices.length > 0 ? (
-                    /* A handful of installed builds is a choice you SEE, not one
-                     * you open: the engine switch re-plans the plan column live,
-                     * so a wrapping SegGroup keeps every option one click away,
-                     * at toolbar size. Only a big install list (many builds)
-                     * falls back to the searchable Combobox. */
-                    launchableChoices.length <= 6 ? (
-                      <SegGroup
-                        size="md"
-                        wrap
-                        value={choice ? `${choice.engine}:${choice.target}` : ''}
-                        onChange={setEnginePick}
-                        options={launchableChoices.map((c) => ({
-                          value: `${c.engine}:${c.target}`,
-                          label: c.label,
-                          title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
-                        }))}
-                      />
-                    ) : (
-                      <Combobox
-                        options={engineOptions}
-                        value={choice ? `${choice.engine}:${choice.target}` : ''}
-                        onChange={setEnginePick}
-                        style={{ height: 34 }}
-                      />
-                    )
+                    <SegGroup
+                      size="md"
+                      wrap
+                      value={choice ? `${choice.engine}:${choice.target}` : ''}
+                      onChange={setEnginePick}
+                      options={launchableChoices.map((c) => ({
+                        value: `${c.engine}:${c.target}`,
+                        label: c.engineName,
+                        label2: c.targetLabel,
+                        title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
+                      }))}
+                    />
                   ) : (
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <AlertTriangle size={12} style={{ flexShrink: 0 }} />
@@ -1686,7 +1707,7 @@ export const LocalRunPage: React.FC = () => {
                     the picked type live in the advanced drawer, which the plan
                     narrows to the rows that type actually reads. */}
                 {specField && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={runSub}>
                     <div style={sectionTitle}>
                       <button
                         type="button"
@@ -1818,7 +1839,7 @@ export const LocalRunPage: React.FC = () => {
 
                 {/* Vision sidecar — same capability-driven rule as the draft. */}
                 {activeAccepts?.vision && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={runSub}>
                     <div style={sectionTitle}>
                       <ImageIcon size={13} />
                       <span>{t('localModels.runVision')}</span>
@@ -1867,19 +1888,24 @@ export const LocalRunPage: React.FC = () => {
                   </div>
                 )}
 
-                <ToggleRow
-                  label={t('localModels.runThinking')}
-                  hint={t('localModels.runThinkingHint')}
-                  on={thinking}
-                  onChange={setThinking}
-                />
+                {/* Thinking mode — a bare switch row, so the panel carries its
+                    own icon caption and the tint groups it with its siblings. */}
+                <div style={runSub}>
+                  <ToggleRow
+                    icon={<BrainCircuit size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
+                    label={t('localModels.runThinking')}
+                    hint={t('localModels.runThinkingHint')}
+                    on={thinking}
+                    onChange={setThinking}
+                  />
+                </div>
 
                 {/* Inference speed & stability — collapsible summary. An engine
                     that takes neither switch (Strata: its run config owns the KV
                     type) hides the whole block rather than offering a control
                     that changes nothing (ADR-0043 preview ≠ launch). */}
                 {(activeAccepts?.flashAttn !== false || activeAccepts?.kv !== false) && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={runSub}>
                     <button
                       type="button"
                       onClick={() => setShowAccel((v) => !v)}
@@ -1897,9 +1923,9 @@ export const LocalRunPage: React.FC = () => {
                       })}
                     </span>
                     {showAccel && (
-                      /* A plain block, not a sub-card: this body already sits
-                         inside the group's hairline frame, and a filled card
-                         here would out-weigh the group that contains it. */
+                      /* The expanded switches stay plain (no inset of their
+                         own): they live INSIDE the accel panel's tint, and a
+                         second frame there would double the chrome. */
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 2 }}>
                         <ToggleRow label="Flash Attention" on={flashAttn} onChange={setFlashAttn} />
                         <ToggleRow label={t('localModels.runKvQ8')} hint={t('localModels.runKvQ8Hint')} on={kvQ8} onChange={setKvQ8} />
@@ -1909,7 +1935,9 @@ export const LocalRunPage: React.FC = () => {
                   </div>
                 )}
                 {(activeAccepts?.flashAttn === false && activeAccepts?.kv === false) && (
-                  <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                  <div style={runSub}>
+                    <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                  </div>
                 )}
               </fieldset>
 

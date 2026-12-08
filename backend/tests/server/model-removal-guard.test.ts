@@ -114,8 +114,9 @@ function registerStub(): void {
             files: [{ path: 'weights.gguf', size: 4, sha256: '0'.repeat(64) }],
             downloadBytes: 4,
           }, {
-            // A requirement this build cannot verify: the gate fails closed, so
-            // the route refuses BEFORE any transfer (the only class that does).
+            // A requirement this build cannot verify: the gate fails closed
+            // into a NOTE — the download click is accepted (2026-12-08), only
+            // the launch verdict refuses.
             id: 'stub-unverifiable',
             about: 'test double',
             repo: 'example/stub-unverifiable',
@@ -271,12 +272,10 @@ describe('a catalog download installs weights only', () => {
   const catalogUrl = (): string => `/api/admin/local-models/engines/${STUB_ID}/catalog`;
   const downloadUrl = `/api/admin/local-models/engines/${STUB_ID}/catalog/download`;
 
-  test('a machine fact refuses the click, and a missing part stays a note', async () => {
+  test('a machine fact annotates but never refuses the click; a missing part stays a note', async () => {
     // Advisory: the front-end is absent, and the catalog says so — but the
     // weights do not need it, so the row keeps its download and gains the jump
-    // to the part (`backends/tests/local/engines.test.ts` pins the split, and
-    // the download itself is exercised by the machine-fact case below, which is
-    // the ONLY one the route refuses).
+    // to the part (`backends/tests/local/engines.test.ts` pins the split).
     fs.rmSync(probeDir(), { recursive: true, force: true });
     const catalog = await app.inject({ method: 'GET', url: catalogUrl(), headers: auth() });
     expect(catalog.statusCode).toBe(200);
@@ -290,20 +289,29 @@ describe('a catalog download installs weights only', () => {
     const cleared = await app.inject({ method: 'GET', url: catalogUrl(), headers: auth() });
     expect(JSON.parse(cleared.body).gates['stub-family']?.['stub-size']).toBeUndefined();
 
-    // Blocking: a requirement this build cannot verify is a property of the
-    // weights, not of one installation — refused before the transfer, with the
-    // gate named so the console can say why.
-    const blocked = await app.inject({
-      method: 'POST',
-      url: downloadUrl,
-      headers: auth(),
-      payload: { family: 'stub-family', model: 'stub-unverifiable' },
-    });
-    expect(blocked.statusCode).toBe(409);
-    const refused = JSON.parse(blocked.body);
-    expect(refused.code).toBe('catalog-not-installable');
-    expect(refused.gate.code).toBe('unknown-requirement');
-    expect(Object.values(readInstalledModels()).some((row) => row.repo === 'example/stub-unverifiable')).toBe(false);
+    // Annotated, not refused: a machine fact (a requirement this build cannot
+    // verify) rides the `gates` map as a note, and the download click is
+    // ACCEPTED — the engine couples to the platform, the weights are
+    // engine-agnostic bytes, and only the runtime launch verdict owns
+    // compatibility. The stream starts (no 409); the transfer itself fails
+    // against a closed port (nothing in this suite may dial the real hub), so
+    // no model row is registered.
+    const annotated = await app.inject({ method: 'GET', url: catalogUrl(), headers: auth() });
+    expect(JSON.parse(annotated.body).gates['stub-family']['stub-unverifiable'].code).toBe('unknown-requirement');
+    process.env.HF_ENDPOINT = 'http://127.0.0.1:9';
+    try {
+      const blocked = await app.inject({
+        method: 'POST',
+        url: downloadUrl,
+        headers: auth(),
+        payload: { family: 'stub-family', model: 'stub-unverifiable' },
+      });
+      expect(blocked.statusCode).toBe(200);
+      expect(blocked.body).toContain('"status":"error"');
+      expect(Object.values(readInstalledModels()).some((row) => row.repo === 'example/stub-unverifiable')).toBe(false);
+    } finally {
+      delete process.env.HF_ENDPOINT;
+    }
   });
 });
 

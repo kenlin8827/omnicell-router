@@ -79,6 +79,13 @@ export interface EngineServeVerdict {
   part?: EngineRefusalPart;
   /** Operator-facing refusal; required when `serves` is false. */
   reason?: string;
+  /** The refusal IS the per-engine console switch (ADR-0045 §10): the engine
+   *  never gave its own answer — the gate refused before asking. A cached
+   *  verdict carrying this flag is a DISPLAY fact about a switch state that
+   *  may have moved since the scan (a flip never rescans), so the lazy scan
+   *  re-derives any row whose stored verdicts disagree with the CURRENT
+   *  switch state instead of trusting a frozen refusal. */
+  switchRefused?: boolean;
 }
 
 /**

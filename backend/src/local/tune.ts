@@ -23,6 +23,7 @@
 import { LOCAL_DEFAULT_CTX, LOCAL_RUN_READY_TIMEOUT_MS } from '../config/defaults.js';
 import { detectDependencies } from './detect.js';
 import { engineById, installedEnginesFor } from './engines.js';
+import { resolveEngineEnabled } from './settings.js';
 import { readGgufMeta } from './gguf.js';
 import { launchDefaultsFor, profileFor, readInstalledModels, recordModelBenchmark, setEngineProfile } from './model-store.js';
 import { autoCtx, CTX_LADDER, KV_ELEM_Q8_0 } from './plan.js';
@@ -669,6 +670,9 @@ export function startTuneJob(input: { modelId: string; engine: string; headroom:
     return { ok: false, code: 'model-disabled', error: `model '${input.modelId}' is disabled — enable it on the installed-models page first` };
   }
   if (!engineById(input.engine)?.runtime) return { ok: false, code: 'unknown-engine', error: `unknown engine '${input.engine}'` };
+  if (!resolveEngineEnabled(input.engine)) {
+    return { ok: false, code: 'engine-disabled', error: `engine '${input.engine}' is disabled in local settings — enable it there before tuning` };
+  }
   // ONE measurement per machine at a time. Two tunes overlap their model loads,
   // so each candidate would be measured with the other job's model resident —
   // numbers that describe two engines on one card and that the noise band then

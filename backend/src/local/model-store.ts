@@ -21,8 +21,9 @@ import {
 } from '../egress-proxy/asset-download.js';
 import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from './hf.js';
 import { engineById, engineSupportFor } from './engines.js';
+import { resolveEngineEnabled } from './settings.js';
 import type { EngineServeVerdict } from './engine-runtime.js';
-import { readGgufMeta, readGgufMetaCached, type GgufMeta } from './gguf.js';
+import { readGgufMetaCached, type GgufMeta } from './gguf.js';
 import {
   draftCandidateFiles,
   llamaDraftChoiceUsable,
@@ -30,7 +31,7 @@ import {
   strataDraftingUsable,
   type DraftMatch,
 } from './draft-match.js';
-import { catalogFamilyFor, resolveStrataLayout, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
+import { catalogFamilyFor, isDir, packFolderName, resolveStrataLayout, strataDataDir, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
 
@@ -137,6 +138,14 @@ export interface InstalledModel {
    */
   launchDefaults?: Record<string, LaunchDefaults>;
   /**
+   * Recent successful launches, newest first, LRU-capped (LAUNCH_HISTORY_MAX).
+   * Each entry is one (engine, target) + the submitted form, so an operator can
+   * look back at parameter combinations that worked. Display/restore data
+   * only: nothing in routing or the planner reads it, and `launchDefaults`
+   * stays the single form-seeding source.
+   */
+  launchHistory?: LaunchHistoryEntry[];
+  /**
    * The last Speed / Tune reading per engine, measured on this host. Display
    * only: nothing in routing or the planner reads it, and a header re-scan
    * leaves it alone (it is not a `meta` fact).
@@ -165,6 +174,17 @@ export interface LaunchDefaults {
   headroom: boolean;
   threads: number;
   extraArgs: string[];
+}
+
+/** LRU cap for `launchHistory` — at most this many remembered launches per model. */
+export const LAUNCH_HISTORY_MAX = 100;
+
+/** One remembered successful launch: engine + target + the submitted form. */
+export interface LaunchHistoryEntry extends LaunchDefaults {
+  engine: string;
+  target: string;
+  /** Wall-clock when the launch succeeded (ms epoch). LRU recency field. */
+  at: number;
 }
 
 export function modelsRoot(): string {
@@ -341,6 +361,38 @@ export function setLaunchDefaults(
 }
 
 /**
+ * Remember one successful launch in the model's LRU history: an existing entry
+ * with the same (engine, target) and identical form is touched to the front,
+ * a differing one is re-inserted, and the list is trimmed to LAUNCH_HISTORY_MAX
+ * (LRU — the least recently used entry is evicted first). Best-effort: a write
+ * failure is reported, never thrown — the launch itself already succeeded.
+ */
+export function recordLaunchHistory(
+  id: string,
+  engineId: string,
+  target: string,
+  raw: unknown,
+  at = Date.now()
+): { ok: true } | { ok: false; error: string } {
+  const state = readInstalledModels();
+  const record = state[id];
+  if (!record) return { ok: false, error: `model '${id}' is not installed` };
+  const form = normalizeLaunchDefaults(raw);
+  if (!form) return { ok: false, error: 'launch form is not a valid object' };
+
+  const rest = (record.launchHistory ?? []).filter(
+    (e) => !(e.engine === engineId && e.target === target && deepEqual(normalizeLaunchDefaults(e) ?? {}, form))
+  );
+  record.launchHistory = [{ engine: engineId, target, at, ...form }, ...rest].slice(0, LAUNCH_HISTORY_MAX);
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'could not persist launch history' };
+  }
+  return { ok: true };
+}
+
+/**
  * Current header-scan generation; see `InstalledModelMeta.scanVersion`.
  *
  * 3: Strata's verdict stopped depending on a stored profile and started
@@ -405,7 +457,7 @@ export function setLaunchDefaults(
  * chips a provider from the union over the engines that serve it, and a cached
  * generation-12 verdict has the fact but not the field.
  */
-export const META_SCAN_VERSION = 13;
+export const META_SCAN_VERSION = 15;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -418,11 +470,36 @@ export const META_SCAN_VERSION = 13;
  * Left alone, the row would keep offering a Pack that answers `nothing-to-do`
  * forever — the dead button this module exists to avoid.
  */
+/** Whether any stored verdict's switch-refusal disagrees with the CURRENT
+ *  switch state. A verdict that says "disabled" for an engine now enabled
+ *  (or the reverse) is stale by definition — the switch is the one verdict
+ *  input that changes without touching the disk, so it is checked live. */
+function engineSwitchStale(engines: NonNullable<InstalledModelMeta['engines']>): boolean {
+  for (const [engineId, verdict] of Object.entries(engines)) {
+    if (!engineById(engineId)) continue;
+    if (Boolean(verdict.switchRefused) === resolveEngineEnabled(engineId)) return true;
+  }
+  return false;
+}
+
 function strataDiskStale(row: InstalledModel): boolean {
   const verdict = row.meta?.engines?.strata;
   if (!verdict || verdict.family !== true) return false;
+  // A code-carrying refusal comes from a SHORT-CIRCUIT branch of `serves()`
+  // (merged tensors, a layout component, the front-end probe) that never
+  // consulted `resolveStrataLayout` — re-resolving here would answer a layout
+  // the verdict never used, disagree with it, and re-derive the row on EVERY
+  // list call (a 43 GB header re-walk per request, measured). A code names an
+  // installation fact the engines page fixes, and every fix path already
+  // calls `rescanInstalledModels()`, which re-derives the row outright.
+  if (verdict.code) return false;
   if (verdict.serves === true) {
-    if (verdict.preparable !== true) return false;
+    // The pack IS the launch input for a packed row: deleting it on disk (an
+    // operator cleanup) leaves a serving row whose next launch answers
+    // local_run_inactive — the same stale-verdict class the draft-layer probe
+    // below guards. One stat, never a directory scan.
+    if (isDir(path.join(strataDataDir(), 'packs', packFolderName(row.filePath)))) return false;
+    if (verdict.preparable !== true) return true;
     // One cheap probe (a few stats), never a full lookahead: this runs on every
     // list call for every runnable Strata model.
     return strataDraftLayerPresent(profileFor(row, 'strata'));
@@ -450,7 +527,14 @@ function metaScannable(filePath: string): boolean {
 
 /** Read + cache the GGUF header facts for one record (badges, planner). */
 function metaFor(row: InstalledModel): InstalledModelMeta {
-  const parsed = readGgufMeta(row.filePath);
+  // The merged-tensor walk costs one extra header pass and gates Strata's
+  // Build Pack offer; no other engine reads this field.
+  // Cached read: the cache is keyed by path + size + mtime, so a replaced or
+  // grown file is re-read instead of answering a stale header. The rescan
+  // paths below call this for EVERY installed model while the header itself
+  // has not changed — without the cache a toggle flip re-walks every tensor
+  // directory on the event loop (the /local-settings switch hang).
+  const parsed = readGgufMetaCached(row.filePath, { mergedTensors: true });
   const support = engineSupportFor(row.filePath, parsed.ok ? parsed : null, profilesOf(row));
   return {
     at: Date.now(),
@@ -471,6 +555,29 @@ function metaFor(row: InstalledModel): InstalledModelMeta {
     // `strataFamily` is deliberately not re-derived: every family claim now
     // lives in the per-engine verdict, so no shared field names an engine.
   };
+}
+
+/** Whether two meta blocks differ in any fact that matters. The `at` stamp is
+ *  bookkeeping, not a fact — comparing everything else lets a rescan skip a
+ *  row whose verdicts the new scan re-derived identically. */
+function metaDiffers(a: InstalledModelMeta | undefined, b: InstalledModelMeta): boolean {
+  if (!a) return true;
+  if (a.scanVersion !== b.scanVersion) return true;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof InstalledModelMeta>;
+  for (const key of keys) {
+    if (key === 'at') continue;
+    if (!deepEqual(a[key], b[key])) return true;
+  }
+  return false;
+}
+
+function deepEqual(x: unknown, y: unknown): boolean {
+  if (x === y) return true;
+  if (typeof x !== 'object' || typeof y !== 'object' || x === null || y === null) return false;
+  const ak = Object.keys(x as object);
+  const bk = Object.keys(y as object);
+  if (ak.length !== bk.length) return false;
+  return ak.every((k) => k in (y as object) && deepEqual((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
 }
 
 /** Drop registry rows whose file vanished (manual cleanup keeps the list honest). */
@@ -494,7 +601,14 @@ export function listInstalledModels(): InstalledModel[] {
   // (ADR-0045 §6), is re-derived once, so an upgrade never leaves the console
   // showing a verdict the current code would no longer give.
   for (const row of rows) {
-    const stale = !row.meta || !row.meta.engines || row.meta.scanVersion !== META_SCAN_VERSION || strataDiskStale(row);
+    const stale = !row.meta || !row.meta.engines || row.meta.scanVersion !== META_SCAN_VERSION || strataDiskStale(row)
+      // A switch-refused verdict is a fact about the switch state AT SCAN TIME,
+      // not about the disk: a flip never rescans, so the lazy scan re-derives
+      // any row whose stored verdicts disagree with the CURRENT switch state.
+      // (Without this, a verdict written while an engine was disabled pins that
+      // refusal forever — the engine is re-enabled, the backend would serve,
+      // and the console picker still reads the frozen "disabled".)
+      || engineSwitchStale(row.meta.engines);
     if (stale && metaScannable(row.filePath)) {
       row.meta = metaFor(row);
       state[row.id] = row;
@@ -1475,13 +1589,20 @@ export function rescanModelMeta(id: string): void {
 
 /** Re-derive every scannable row (a GGUF, or a Strata shape-pack anchor). An
  *  engine install changes the disk the verdicts read (the control bundle, the
- *  binary, a shape component) without touching the model files. */
+ *  binary, a shape component) without touching the model files.
+ *
+ *  Rows whose re-derived meta is factually unchanged are skipped: the rescan
+ *  is a background refresh, not a compulsory rewrite — the caller (an engine
+ *  toggle) may flip nothing at all, and rewriting every row would both dirty
+ *  `installed.json` for nothing and force every reader off their cache. */
 export function rescanInstalledModels(): void {
   const state = readInstalledModels();
   let dirty = false;
   for (const record of Object.values(state)) {
     if (!metaScannable(record.filePath)) continue;
-    record.meta = metaFor(record);
+    const next = metaFor(record);
+    if (!metaDiffers(record.meta, next)) continue;
+    record.meta = next;
     dirty = true;
   }
   if (!dirty) return;

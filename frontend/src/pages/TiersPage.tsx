@@ -15,7 +15,7 @@ import { Dialog } from '../components/Dialog';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
-import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
+import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 import { memberRuleMatch } from '../lib/glob';
 import { fmtLatency } from '../lib/format';
 import { sortModelOptions, modelOption } from '../lib/model-options';
@@ -111,19 +111,14 @@ const REASON_LABEL_KEY: Record<string, string> = {
   exclude: 'tierPolicy.reasonExclude',
 };
 
-/** Uniform height for every small button/input on this page. Heights are
- *  content-derived (padding × 2 + font-size × line-height), and this page
- *  mixes line-height 1 (icon+text buttons, keeps the glyph on the text's
- *  visual center) with the inherited 1.6 (icon-only buttons, inputs) — so
- *  otherwise identically-styled controls land ~6–8px apart in the same row.
- *  Pin them all and let flex center the content. The height matches the global
- *  `.btn-sm` floor (30px) so this page's controls are the same size as every
- *  other compact button in the console; `minHeight` must repeat the height —
- *  the `.btn` floor (34px in shell.css) beats an inline `height` alone, which
- *  made a primary sibling grow 4px past the secondary one. */
-const CTRL_H = { height: 30, minHeight: 30, boxSizing: 'border-box' as const };
+/** Uniform height for every small button/input on this page.
+ *  Removed: the page's controls used to be pinned to 30px with line-height 1
+ *  and 2-4px paddings, a size below every other page's controls — buttons
+ *  now ride the STANDARD .btn scale (34px, line-height 1.1, text-sm) and
+ *  compact ones use .btn-sm, exactly like the rest of the console. The
+ *  constant is gone; only member-row-rails.ts pins an explicit input height. */
 
-export const RulesPage: React.FC = () => {
+export const TiersPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const confirmDialog = useConfirm();
@@ -807,6 +802,30 @@ export const RulesPage: React.FC = () => {
       return next;
     });
 
+  /** Fill a thinking FLOOR as effortMap rows: every client level BELOW the
+   *  chosen minimum maps to it; at-or-above levels keep their existing
+   *  mapping (untouched = the operator's own table wins). Choosing a level
+   *  also clears the `none` row's passthrough (none → min) — that is the
+   *  whole point of a floor. Re-picking a LOWER minimum does not un-map
+   *  higher rows; "Clear all mappings" resets. */
+  const applyMinEffort = (tier: Tier, index: number, raw: string) => {
+    if (!(EFFORT_LEVELS as readonly string[]).includes(raw)) return;
+    const min = raw as ReasoningEffort;
+    const minRank = EFFORT_LEVELS.indexOf(min);
+    patchDraftMembers(tier, (members) => {
+      if (!members[index]) return members;
+      const next = [...members];
+      const row = { ...next[index] };
+      const map = { ...row.effortMap };
+      for (const lvl of EFFORT_LEVELS) {
+        if (EFFORT_LEVELS.indexOf(lvl) < minRank) map[lvl] = min;
+      }
+      row.effortMap = map;
+      next[index] = row;
+      return next;
+    });
+  };
+
   /** One real minimal completion through the production pipeline, pinned to
    * the tier via the auto-<tier> virtual entry — the same force_tier path a
    * client's request takes. Only the SELECTED member (default credential / round-robin
@@ -999,14 +1018,14 @@ export const RulesPage: React.FC = () => {
               <button
                 key={navTier}
                 className="btn"
-                style={{ padding: '4px 10px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', color: navColor, ...CTRL_H }}
+                style={{ color: navColor, flexShrink: 0 }}
                 disabled={loading}
                 onClick={() => {
                   document.getElementById(`tier-card-${navTier}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   startEdit(navTier);
                 }}
               >
-                <NavIcon size={12} />
+                <NavIcon size={13} />
                 <span>{t(navLabel)}</span>
               </button>
             ))}
@@ -1156,22 +1175,22 @@ export const RulesPage: React.FC = () => {
                         </span>
                       )}
                       <button
-                        className="btn btn-sm"
-                        style={{ padding: '3px 18px', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-none)', minWidth: '82px', flexShrink: 0, ...CTRL_H }}
+                        className="btn"
+                        style={{ minWidth: '82px', flexShrink: 0 }}
                         title={t('tierPolicy.testBtnHint')}
                         disabled={isTesting}
                         onClick={() => void handleTierTest(tier)}
                       >
-                        {isTesting ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Activity size={12} />}
+                        {isTesting ? <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Activity size={13} />}
                         <span>{t('tierPolicy.testBtn')}</span>
                       </button>
                       <button
-                        className="btn btn-primary btn-sm"
-                        style={{ padding: '3px 18px', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-none)', minWidth: '82px', flexShrink: 0, ...CTRL_H }}
+                        className="btn btn-primary"
+                        style={{ minWidth: '82px', flexShrink: 0 }}
                         disabled={loading}
                         onClick={() => startEdit(tier)}
                       >
-                        <Pencil size={12} />
+                        <Pencil size={13} />
                         <span>{t('tierPolicy.editBtn')}</span>
                       </button>
                     </>
@@ -1210,9 +1229,9 @@ export const RulesPage: React.FC = () => {
                     <button
                       key={s}
                       type="button"
-                      // Compact rail (30px), same as every other in-body control —
-                      // the commit bar must stay the tallest action in the dialog.
-                      className={`btn btn-sm ${f.selection === s ? 'btn-primary' : ''}`}
+                      // STANDARD rail (34px), same as the combo editor's
+                      // strategy toggle — the commit bar never out-sizes it.
+                      className={`btn ${f.selection === s ? 'btn-primary' : ''}`}
                       aria-pressed={f.selection === s}
                       style={{ fontSize: 'var(--text-sm)', flex: 1 }}
                       onClick={() => updateDraft(tier, { selection: s })}
@@ -1247,11 +1266,11 @@ export const RulesPage: React.FC = () => {
                       <button
                         className="btn btn-danger btn-sm"
                         data-tip={t('tierPolicy.clearMembersHint')}
-                        style={{ padding: '3px 10px', lineHeight: 'var(--leading-none)', flexShrink: 0, ...CTRL_H }}
+                        style={{ flexShrink: 0 }}
                         disabled={savingTier !== null || loading}
                         onClick={() => void clearMembers(tier)}
                       >
-                        <Trash2 size={11} />
+                        <Trash2 size={13} />
                         <span>{t('tierPolicy.clearMembers')}</span>
                       </button>
                     )}
@@ -1380,7 +1399,7 @@ export const RulesPage: React.FC = () => {
                                 {isComboRef ? m.pattern.slice('combo:'.length) : m.pattern}
                               </span>
                             </span>
-                            {m.weight != null && (
+                            {f.selection === 'weighted_round_robin' && m.weight != null && (
                               <span
                                 data-tip={t('tierPolicy.memberWeightHint')}
                                 style={{ flexShrink: 0, fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}
@@ -1407,6 +1426,11 @@ export const RulesPage: React.FC = () => {
                           alignItems: 'center',
                           gap: '6px',
                           padding: '4px 6px',
+                          // Same wrap contract as the combo editor: a narrow
+                          // viewport wraps the picker onto its own full-width
+                          // line instead of cramming five flexShrink:0 controls
+                          // into a row that cannot fit them.
+                          flexWrap: 'wrap',
                           // Dragged row = dimmed + accent outline; the flashed
                           // row plays the one-shot ocr-flash highlight
                           // (index.css). Text selection stays possible except
@@ -1473,31 +1497,41 @@ export const RulesPage: React.FC = () => {
                           onChange={(v) => setMemberPattern(tier, i, v)}
                           options={memberRowOptions(memberPool, tier, i)}
                           panelMinWidth={320}
-                          style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px', ...CTRL_H }}
+                          // Full-height picker (36px, the .input floor) — a
+                          // pinned 30px height would read cramped next to
+                          // the page's other pickers; it keeps the same wrapped
+                          // line the combo editor's rows use.
+                          style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px' }}
                         />
-                        {/* Weight ranks the chain first (higher first, ties by
-                            list order) under EVERY strategy, so it is always
-                            editable. Under `weighted_round_robin` it is also
-                            the rotation share; `priority` serves the resulting
-                            chain head and `round_robin` serves equal turns. */}
-                        <input
-                          type="number"
-                          min={1}
-                          max={MEMBER_WEIGHT_MAX}
-                          step={1}
-                          className="input"
-                          data-tip={t('tierPolicy.memberWeightHint')}
-                          style={MEMBER_WEIGHT_INPUT}
-                          value={m.weight ?? 1}
-                          onChange={(e) => updateWeight(tier, i, e.target.value)}
-                        />
+                        {/* Weight is the rotation share — it only means
+                            something under `weighted_round_robin`. Chain
+                            order under `priority` comes from the list order
+                            (drag), and `round_robin` forces all weights to 1. */}
+                        {f.selection === 'weighted_round_robin' && (
+                          <label
+                            style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}
+                          >
+                            {t('combos.weight')}
+                            <input
+                              type="number"
+                              min={1}
+                              max={MEMBER_WEIGHT_MAX}
+                              step={1}
+                              className="input"
+                              data-tip={t('tierPolicy.memberWeightHint')}
+                              style={MEMBER_WEIGHT_INPUT}
+                              value={m.weight ?? 1}
+                              onChange={(e) => updateWeight(tier, i, e.target.value)}
+                            />
+                          </label>
+                        )}
                         <button
-                          className="btn"
-                          style={{ padding: '2px 8px', fontSize: 'var(--text-2xs)', lineHeight: 'var(--leading-none)', display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0, ...CTRL_H }}
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0 }}
                           data-tip={t('tierPolicy.effortMapHint')}
                           onClick={() => setMapTarget({ tier, index: i })}
                         >
-                          <ArrowRightLeft size={10} />
+                          <ArrowRightLeft size={13} />
                           <span>{mapped > 0 ? `${t('tierPolicy.effortMapBtn')} ${mapped}` : t('tierPolicy.effortMapBtn')}</span>
                         </button>
                         {/* Fixed-width action cluster (same rails as the combo
@@ -1507,30 +1541,30 @@ export const RulesPage: React.FC = () => {
                             columns end on the same x. */}
                         <span style={{ display: 'flex', gap: '4px', width: actionCellW, justifyContent: 'space-between', flexShrink: 0 }}>
                           <button
-                            className="btn"
-                            style={{ padding: '3px 6px', lineHeight: 'var(--leading-none)', flexShrink: 0, ...CTRL_H }}
+                            className="btn btn-icon"
+                            style={{ flexShrink: 0 }}
                             disabled={i === 0}
                             data-tip={t('tierPolicy.moveUp')}
                             onClick={() => moveMember(tier, i, -1)}
                           >
-                            <ArrowUp size={11} />
+                            <ArrowUp size={13} />
                           </button>
                           <button
-                            className="btn"
-                            style={{ padding: '3px 6px', lineHeight: 'var(--leading-none)', flexShrink: 0, ...CTRL_H }}
+                            className="btn btn-icon"
+                            style={{ flexShrink: 0 }}
                             disabled={i === f.members.length - 1}
                             data-tip={t('tierPolicy.moveDown')}
                             onClick={() => moveMember(tier, i, 1)}
                           >
-                            <ArrowDown size={11} />
+                            <ArrowDown size={13} />
                           </button>
                           <button
-                            className="btn"
-                            style={{ padding: '3px 6px', lineHeight: 'var(--leading-none)', flexShrink: 0, ...CTRL_H }}
+                            className="btn btn-icon"
+                            style={{ flexShrink: 0 }}
                             data-tip={t('tierPolicy.removeMember')}
                             onClick={() => removeMember(tier, i)}
                           >
-                            <Trash2 size={11} />
+                            <Trash2 size={13} />
                           </button>
                         </span>
                       </div>
@@ -1551,9 +1585,12 @@ export const RulesPage: React.FC = () => {
                     padding: '4px 6px',
                     // The combo editor's add-row: a dashed slot that is an
                     // input, not data — it never joins the member list.
+                    // flexWrap: the row is one control wide on a narrow
+                    // viewport, not a squeezed 180px sliver squeezed beside
+                    // its rail cells.
+                    flexWrap: 'wrap',
                     border: '1px dashed var(--divider)',
                     borderRadius: 6,
-                    flexShrink: 0,
                   }}
                 >
                   {/* The rail is empty except for this icon, so center it —
@@ -1573,13 +1610,13 @@ export const RulesPage: React.FC = () => {
                     placeholder={t('tierPolicy.pickModelBtn')}
                     panelMinWidth={320}
                     forceFilter
-                    style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px', ...CTRL_H }}
+                    style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px' }}
                   />
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', width: actionCellW, flexShrink: 0 }}>
                     <button
                       ref={(el) => { quickBtnRefs.current[tier] = el; }}
                       className="btn"
-                      style={{ gap: '5px', whiteSpace: 'nowrap', flexShrink: 0, padding: '3px 8px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', ...CTRL_H }}
+                      style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                       data-tip={t('tierPolicy.membersHint')}
                       onClick={() => {
                         if (quick?.tier === tier) {
@@ -1590,7 +1627,7 @@ export const RulesPage: React.FC = () => {
                         setQuick({ tier });
                       }}
                     >
-                      <Wand2 size={11} />
+                      <Wand2 size={13} />
                       <span>{t('tierPolicy.quickAdd')}</span>
                     </button>
                   </span>
@@ -1620,8 +1657,8 @@ export const RulesPage: React.FC = () => {
                         <Wand2 size={13} />
                         {t('tierPolicy.quickAdd')}
                       </span>
-                      <button className="btn" style={{ padding: '2px 6px', ...CTRL_H }} onClick={closeQuick} title={t('common.cancel')}>
-                        <X size={11} />
+                      <button className="btn btn-icon" onClick={closeQuick} title={t('common.cancel')}>
+                        <X size={13} />
                       </button>
                     </div>
                     <input
@@ -1687,7 +1724,7 @@ export const RulesPage: React.FC = () => {
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.5 }}>{t('tierPolicy.membersHint')}</span>
                     )}
                     <button
-                      className="btn btn-sm"
+                      className="btn"
                       style={{ alignSelf: 'flex-end' }}
                       disabled={!quickMatch || quickMatch.exists}
                       onClick={commitQuick}
@@ -1733,8 +1770,8 @@ export const RulesPage: React.FC = () => {
                       ? `${t('tierPolicy.poolTitle')} ${poolInfo.pool.length} · ${t('tierPolicy.excludedTitle')} ${poolInfo.excluded.length}`
                       : `${t('tierPolicy.poolTitle')} …`}
                 </span>
-                <button className="btn" style={{ padding: '3px 10px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', flexShrink: 0, ...CTRL_H }} onClick={() => openPoolModal(tier)}>
-                  <Eye size={11} />
+                <button className="btn" style={{ flexShrink: 0 }} onClick={() => openPoolModal(tier)}>
+                  <Eye size={13} />
                   <span>{t('tierPolicy.viewPool')}</span>
                 </button>
               </div>
@@ -1819,7 +1856,7 @@ export const RulesPage: React.FC = () => {
           headerActions={
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 0, border: '1px solid var(--card-border)', borderRadius: 6, padding: 2, height: 30, minHeight: 30, boxSizing: 'border-box' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 0, border: '1px solid var(--card-border)', borderRadius: 6, padding: 3, height: 36, minHeight: 36, boxSizing: 'border-box' }}>
                     {(['preview', 'live'] as const).map((m) => (
                       <button
                         key={m}
@@ -1830,7 +1867,7 @@ export const RulesPage: React.FC = () => {
                           else void loadPools();
                         }}
                         className={poolMode === m ? 'btn btn-primary' : 'btn'}
-                        style={{ padding: '3px 10px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', borderRadius: 4, height: 24, minHeight: 24, boxSizing: 'border-box', flexShrink: 0, border: 'none' }}
+                        style={{ padding: '7px 13px', fontSize: 'var(--text-sm)', borderRadius: 4, height: 30, minHeight: 30, boxSizing: 'border-box', flexShrink: 0, border: 'none' }}
                         data-tip={t(m === 'preview' ? 'tierPolicy.poolTabPreviewHint' : 'tierPolicy.poolTabLiveHint')}
                       >
                         {t(m === 'preview' ? 'tierPolicy.poolTabPreview' : 'tierPolicy.poolTabLive')}
@@ -1868,14 +1905,14 @@ export const RulesPage: React.FC = () => {
                     </span>
                   )}
                   <button
-                    className="btn btn-sm"
-                    style={{ lineHeight: 'var(--leading-none)', opacity: poolsLoadingMode === poolMode ? 0.7 : 1, flexShrink: 0, ...CTRL_H }}
+                    className="btn"
+                    style={{ opacity: poolsLoadingMode === poolMode ? 0.7 : 1, flexShrink: 0 }}
                     data-tip={t('tierPolicy.refreshHint')}
                     disabled={poolsLoadingMode !== null}
                     onClick={() => void (poolMode === 'live' ? loadLivePools() : loadPools())}
                   >
                     <RefreshCw
-                      size={11}
+                      size={13}
                       style={poolsLoadingMode === poolMode ? { animation: 'ocr-spin 0.9s linear infinite' } : undefined}
                     />
                     <span>{t('tierPolicy.refresh')}</span>
@@ -1925,11 +1962,11 @@ export const RulesPage: React.FC = () => {
                   </span>
                   <button
                     className="btn"
-                    style={{ padding: '3px 10px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', flexShrink: 0, ...CTRL_H }}
+                    style={{ flexShrink: 0 }}
                     disabled={poolsLoadingMode !== null}
                     onClick={() => void loadPools()}
                   >
-                    <RefreshCw size={11} />
+                    <RefreshCw size={13} />
                     <span>{t('tierPolicy.poolRetry')}</span>
                   </button>
                 </div>
@@ -2049,12 +2086,12 @@ export const RulesPage: React.FC = () => {
                                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('tierPolicy.alreadyExcluded')}</span>
                                 ) : (
                                   <button
-                                    className="btn"
-                                    style={{ padding: '2px 8px', fontSize: 'var(--text-2xs)', lineHeight: 'var(--leading-none)', ...CTRL_H }}
+                                    className="btn btn-sm"
+                                    style={{ flexShrink: 0 }}
                                     data-tip={t('tierPolicy.excludeBtnHint')}
                                     onClick={() => addToExclude(m.id)}
                                   >
-                                    <X size={10} />
+                                    <X size={12} />
                                     <span>{t('tierPolicy.excludeBtn')}</span>
                                   </button>
                                 )}
@@ -2191,17 +2228,34 @@ export const RulesPage: React.FC = () => {
               closeLabel={t('common.close')}
               width={460}
               footerLeft={
-                <button
-                  className="btn"
-                  style={{ padding: '5px 12px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', ...CTRL_H }}
-                  onClick={() => clearEffortMap(mapTarget.tier, mapTarget.index)}
-                >
-                  <X size={11} />
-                  <span>{t('tierPolicy.clearEffortMap')}</span>
-                </button>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  {/* Thinking FLOOR as a one-click map fill: pick a minimum,
+                      every client level below it maps to that level. Pure
+                      effortMap — no separate floor field. The picker resets
+                      after each fill (value pinned to ''). */}
+                  <Combobox
+                    value={''}
+                    onChange={(v) => applyMinEffort(mapTarget.tier, mapTarget.index, v)}
+                    placeholder={t('tierPolicy.minEffortBtn')}
+                    clearable={false}
+                    options={EFFORT_LEVELS.filter((l) => l !== 'none' && l !== 'minimal').map((l) => ({
+                      value: l,
+                      label: `${l} ${t(`op.${EFFORT_I18N_KEY[l as ReasoningEffort]}`)}`,
+                    }))}
+                    style={{ width: 170, fontSize: 'var(--text-sm)', padding: '4px 8px' }}
+                    panelMinWidth={200}
+                  />
+                  <button
+                    className="btn"
+                    onClick={() => clearEffortMap(mapTarget.tier, mapTarget.index)}
+                  >
+                    <X size={13} />
+                    <span>{t('tierPolicy.clearEffortMap')}</span>
+                  </button>
+                </div>
               }
               footerRight={
-                <button className="btn btn-primary" style={{ padding: '5px 14px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)', ...CTRL_H }} onClick={() => setMapTarget(null)}>
+                <button className="btn btn-primary" onClick={() => setMapTarget(null)}>
                   {t('common.confirm')}
                 </button>
               }

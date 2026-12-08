@@ -10,7 +10,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Eye, FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, PackageOpen, Pencil, Play, Power, PowerOff, Trash2 } from 'lucide-react';
+import { AlertTriangle, Eye, FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, Pencil, Play, Power, PowerOff, Trash2 } from 'lucide-react';
 import {
   api,
   type LocalBuildJob,
@@ -276,10 +276,19 @@ export const InstalledModelsPage: React.FC = () => {
 
 
   const removeModel = async (model: LocalInstalledModel) => {
+    // Downloaded rows delete the weights from disk (shards, packs and
+    // sidecars go with the anchor) — a destructive action that deserves the
+    // danger styling and an explicit cost statement. Imported rows only
+    // unregister: the file is the user's own and is never touched, so a
+    // plain confirmation states what actually happens instead of scaring.
+    const imported = model.repo === IMPORT_REPO;
     const ok = await confirmDialog({
       title: t('localModels.modelRemoveConfirmTitle'),
-      description: `${model.filename} · ${fmtSize(model.size)}`,
+      description: imported
+        ? `${model.filename} · ${fmtSize(model.size)}\n${t('localModels.modelRemoveImportedBody')}`
+        : `${model.filename} · ${fmtSize(model.size)}\n${t('localModels.modelRemoveBody')}`,
       confirmLabel: t('localModels.modelRemove'),
+      danger: !imported,
     });
     if (!ok) return;
     const result = await api.removeLocalModel(model.id);
@@ -543,9 +552,12 @@ export const InstalledModelsPage: React.FC = () => {
         )}
 
         {loading ? (
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            <PackageOpen size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
-            …
+          /* The shell above (title, actions, import strip) is already live:
+             only the list waits for the registry read, and it says so instead
+             of holding the whole page hostage to a slow scan. */
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            <Loader2 size={13} style={SPIN} />
+            <span>{t('localModels.installedLoading')}</span>
           </div>
         ) : models.length === 0 ? (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.installedNone')}</div>
@@ -584,8 +596,14 @@ export const InstalledModelsPage: React.FC = () => {
               /* Family-locked engines that CANNOT serve yet: the family match
                  is what makes them worth offering, the `?` names the gap
                  (ADR-0045 §8). A serving engine is already named by the
-                 runnable badges — rendering it here too would duplicate it. */
+                 runnable badges — rendering it here too would duplicate it.
+                 A disabled engine is skipped outright: the cached verdicts
+                 were derived under whatever switch state held at scan time
+                 (a flip never rescans — the backend refuses the work anyway),
+                 so the catalog's `enabled` flag is the live half of the
+                 verdict. */
               const gapEngines = engines.filter((engine) => {
+                if (engine.enabled === false) return false;
                 const verdict = model.meta?.engines?.[engine.id];
                 return verdict?.family === true && verdict.serves !== true;
               });
@@ -596,28 +614,35 @@ export const InstalledModelsPage: React.FC = () => {
                  these weights declares nothing, so no badge is earned. */
               const capabilities = new Map<string, string[]>();
               for (const engine of engines) {
+                if (engine.enabled === false) continue;
                 const verdict = model.meta?.engines?.[engine.id];
                 if (verdict?.serves !== true) continue;
                 for (const tag of verdict.capabilities ?? []) {
                   capabilities.set(tag, [...(capabilities.get(tag) ?? []), engine.name]);
                 }
               }
+              /* Action tray inputs: what the row can do, and what it still has
+                 to build first (ADR-0045 §9 — import → Pack → Run). A model
+                 that already RUNS can still be `preparable` (Strata's draft
+                 layer, ~2× decode): that build rides the second line, so the
+                 difference in speed is visible and finable instead of silent.
+                 `runnable`/`packable` read the cached verdicts through the
+                 catalog's enabled filter (a flip never rescans). */
+              const runnableEngines = (model.meta?.runnable ?? []).filter(
+                (id) => engines.find((engine) => engine.id === id)?.enabled !== false,
+              );
+              const runnable = runnableEngines.length > 0;
               const liveState = liveRuns.get(model.id);
               const liveChip = localRunBadge(liveState, t);
               const hasBadges =
                 !!liveChip.badge ||
                 !!model.quant ||
-                (model.meta?.runnable.length ?? 0) > 0 ||
+                runnableEngines.length > 0 ||
                 !!model.meta?.moe ||
                 gapEngines.length > 0 ||
                 capabilities.size > 0;
-              /* Action tray inputs: what the row can do, and what it still has
-                 to build first (ADR-0045 §9 — import → Pack → Run). A model
-                 that already RUNS can still be `preparable` (Strata's draft
-                 layer, ~2× decode): that build rides the second line, so the
-                 difference in speed is visible and finable instead of silent. */
-              const runnable = (model.meta?.runnable.length ?? 0) > 0;
               const packable = engines.filter((engine) => {
+                if (engine.enabled === false) return false;
                 const verdict = model.meta?.engines?.[engine.id];
                 return verdict?.buildable === true || verdict?.preparable === true;
               });
@@ -629,38 +654,50 @@ export const InstalledModelsPage: React.FC = () => {
               /* The tray's buttons in visual order; `chunk` below enforces the
                  three-per-line cap, so this is the whole action list. */
               const rowActions: React.ReactNode[] = [
-                runnable ? (
-                  /* Navigation only: the row lands on the run page with the
-                     model preselected, and the LAUNCH stays an explicit click
-                     there (the planner's automatic parameter set is already the
-                     default, so nothing is lost by the extra step). A DISABLED
-                     model has no run to reach — the run page's picker omits it —
-                     so the button is withheld and the enable switch is the only
-                     forward path. It renders as a non-link: a keyboard user
-                     must not be able to activate a path the mouse cannot. */
-                  model.enabled === false ? (
-                    <span
-                      key="run"
-                      className="btn btn-sm btn-primary"
-                      aria-disabled="true"
-                      style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
-                      title={t('localModels.modelDisabledHint')}
-                    >
-                      <Play size={12} />
-                      <span>{t('localModels.runAction')}</span>
-                    </span>
-                  ) : (
-                    <Link
-                      key="run"
-                      to={`/local-run?model=${encodeURIComponent(model.id)}`}
-                      className="btn btn-sm btn-primary"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      <Play size={12} />
-                      <span>{t('localModels.runAction')}</span>
-                    </Link>
-                  )
-                ) : null,
+                /* Navigation only: the row lands on the run page with the
+                   model preselected, and the LAUNCH stays an explicit click
+                   there (the planner's automatic parameter set is already the
+                   default, so nothing is lost by the extra step). The button
+                   is FIXED on every row and states WHY it cannot be clicked:
+                   a DISABLED model points at the enable switch (the run page's
+                   picker omits it), and a NOT-RUNNABLE model has no engine to
+                   serve it yet — its Pack build (or an engine install) is the
+                   forward path, so the tip names that instead of vanishing.
+                   Both render as non-links: a keyboard user must not be able
+                   to activate a path the mouse cannot. */
+                model.enabled === false ? (
+                  <span
+                    key="run"
+                    className="btn btn-sm btn-primary"
+                    aria-disabled="true"
+                    style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
+                    title={t('localModels.modelDisabledHint')}
+                  >
+                    <Play size={12} />
+                    <span>{t('localModels.runAction')}</span>
+                  </span>
+                ) : runnable ? (
+                  <Link
+                    key="run"
+                    to={`/local-run?model=${encodeURIComponent(model.id)}`}
+                    className="btn btn-sm btn-primary"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <Play size={12} />
+                    <span>{t('localModels.runAction')}</span>
+                  </Link>
+                ) : (
+                  <span
+                    key="run"
+                    className="btn btn-sm btn-primary"
+                    aria-disabled="true"
+                    style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
+                    title={t('localModels.runNotRunnableHint')}
+                  >
+                    <Play size={12} />
+                    <span>{t('localModels.runAction')}</span>
+                  </span>
+                ),
                 primaryPack ? (
                   <PackActionButton
                     key="pack-primary"
@@ -803,8 +840,9 @@ export const InstalledModelsPage: React.FC = () => {
                       )}
                       {model.quant && <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{model.quant}</span>}
                       {/* Runnable-engine badges: which engines can serve this
-                          file, straight from the verdict block of the header scan. */}
-                      {model.meta?.runnable.map((engine) => (
+                          file, from the verdict block of the header scan —
+                          minus engines the operator has switched off. */}
+                      {runnableEngines.map((engine) => (
                         <span key={engine} className="badge badge-success" style={{ fontSize: 'var(--text-2xs)' }}>
                           {engineName(engine)}
                         </span>
@@ -869,43 +907,29 @@ export const InstalledModelsPage: React.FC = () => {
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsNone')}</span>
                     )}
                   </div>
-                  {gapEngines.map((engine) => {
-                    const verdict = model.meta?.engines?.[engine.id];
-                    if (!verdict?.reason || verdict.buildable) return null;
-                    const refusal = engineRefusal(verdict, engine.id, t);
-                    return (
-                      <div key={engine.id} style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', alignItems: 'flex-start', gap: 5, overflowWrap: 'anywhere' }}>
-                        {/* A refusal is a STATE, not another metadata line — the
-                            amber triangle is the same mark the engines page and
-                            the model market use for a missing part. */}
-                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0, marginTop: 1 }} />
-                        <span style={{ minWidth: 0 }}>
-                          {engine.name}: {refusal?.message}
-                          {/* The part is installed on the engines page (ADR-0045
-                              §7) — this row jumps there instead of describing a
-                              page the operator would have to find. */}
-                          {refusal?.jump && (
-                            <>
-                              {' '}
-                              <Link to={refusal.jump.to} title={refusal.jump.hint} style={{ color: 'var(--accent)' }}>
-                                {refusal.jump.label}
-                              </Link>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                    );
-                  })}
                 </div>
                 {/* Provenance facts — size / origin / date — in their OWN
                     column instead of a fourth line under the title. Stacked so
                     the column's height matches the facts block beside it, and
                     every row scans the same way: what it is, how big/fresh,
-                    what can be done with it. A downloaded row keeps its repo id
-                    on the origin label's hover. */}
-                <div className="installed-row-facts" title={model.repo === IMPORT_REPO ? undefined : model.repo}>
+                    what can be done with it. A downloaded row shows its HF
+                    repo id as a direct link to the model page; an imported row
+                    has no upstream to jump to. */}
+                <div className="installed-row-facts">
                   <span className="installed-row-size">{fmtSize(model.size)}</span>
-                  <span>{model.repo === IMPORT_REPO ? t('localModels.importedRepo') : t('localModels.downloadedRepo')}</span>
+                  {model.repo === IMPORT_REPO ? (
+                    <span>{t('localModels.importedRepo')}</span>
+                  ) : (
+                    <a
+                      href={`https://huggingface.co/${model.repo}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: 'var(--accent)', overflowWrap: 'anywhere' }}
+                      title={model.repo}
+                    >
+                      {model.repo}
+                    </a>
+                  )}
                   <span>{formatTimestamp(model.downloadedAt)}</span>
                 </div>
                 {/* Action tray — its OWN column (grid area `actions`), rendered

@@ -36,6 +36,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { githubHeaders } from '../harness/common/github.js';
+import { resolveEngineEnabled } from './settings.js';
 import type {
   EngineAsset,
   EngineCatalog,
@@ -563,6 +564,23 @@ const ENGINE_REGISTRY: EngineDef[] = [STRATA, LLAMACPP];
 /** The registry as the catalog endpoint reads it. Mutated by `registerEngine`. */
 export const ENGINES: EngineDef[] = ENGINE_REGISTRY;
 
+/** The order the CONSOLE lists engines in — llama.cpp first (the default,
+ *  every-platform engine), then Strata, then the niche Linux-only source
+ *  build; a registered-but-unlisted engine (a test plugin) keeps its registry
+ *  position at the end. DISPLAY order only: the registry order above is the
+ *  RANKING that decides which engine a model defaults to (Strata must stay
+ *  ahead of the permissive llama.cpp fallback) and must never be used to
+ *  paint lists — this table is the one place lists get their order. */
+const CONSOLE_ENGINE_ORDER = ['llamacpp', 'strata', 'llm-asm'];
+
+export function sortEnginesForConsole<T extends { id: string }>(rows: T[]): T[] {
+  const at = (id: string) => {
+    const index = CONSOLE_ENGINE_ORDER.indexOf(id);
+    return index === -1 ? CONSOLE_ENGINE_ORDER.length : index;
+  };
+  return [...rows].sort((a, b) => at(a.id) - at(b.id));
+}
+
 export function engineById(id: string): EngineDef | null {
   return ENGINE_REGISTRY.find((engine) => engine.id === id) ?? null;
 }
@@ -701,6 +719,19 @@ export function engineSupportFor(
   const runnable: string[] = [];
   const component = layoutComponentFor(filePath);
   for (const engine of launchableEngines()) {
+    // The per-engine console switch (ADR-0045 §10) is asked BEFORE the engine's
+    // own answer: a disabled engine answers like any other cannot-serve, so it
+    // never lands in `runnable` and the console's verdict list still shows WHY
+    // it said no. The refusal names the switch, not the architecture.
+    if (!resolveEngineEnabled(engine.id)) {
+      verdicts[engine.id] = {
+        serves: false,
+        family: false,
+        reason: `${engine.name} is disabled in local settings — enable it there to run this file`,
+        switchRefused: true,
+      };
+      continue;
+    }
     if (component && component.engineId !== engine.id) {
       const owner = engineById(component.engineId)?.name ?? component.engineId;
       verdicts[engine.id] = {
@@ -765,21 +796,25 @@ export function recommendTargets(detect: EngineDetectSummary): Record<string, st
 /**
  * Why one catalog entry cannot RUN on this machine as it stands, in the
  * catalog's own vocabulary — or `ok`. Resolved before the click, because the
- * failure it prevents is expensive: an NVFP4 size is a 129 GB download that an
- * AMD or SYCL engine refuses only when it tries to start.
+ * failure it prevents is expensive: a launch refused only when it tries to
+ * start spends minutes of setup on a verdict a sentence could have given.
  *
- * The codes fall into two classes, and the difference decides whether a
- * DOWNLOAD is offered (`gateBlocksDownload`):
+ * EVERY gate is a MESSAGE, never a download veto (the 2026-12-08 amendment):
+ * the engine couples to the PLATFORM (its target table decides what installs),
+ * and the model's compatibility with THIS machine is the runtime launch
+ * verdict's business. The weights are engine-agnostic bytes — a GGUF row
+ * downloaded here runs under another engine (llama.cpp on CPU) or on another
+ * machine — so the catalog read annotates the gated rows (`gates`) and the
+ * download route accepts every click. What differs per code is only the note:
  *
- * - a MACHINE fact — `needs-nvidia`, and `unknown-requirement`, where the
- *   catalog named something this build cannot verify (fail closed) — describes
- *   weights that could never run here, so the transfer is refused.
  * - a MISSING PART or a stale one — `front-end-required`,
- *   `shape-engine-required`, `engine-not-installed`, `engine-too-old` — is
- *   something the engines page installs or updates. Those weights are still
- *   worth having (they are the expensive half), so the download is offered and
- *   the gate is a note beside it; the runtime verdict is what keeps the model
- *   unlaunchable until the part is there.
+ *   `shape-engine-required`, `engine-not-installed`, `engine-too-old` — names
+ *   something the engines page installs or updates, and the console links to
+ *   that install button.
+ * - a MACHINE fact — `needs-nvidia`, and `unknown-requirement`, where the
+ *   catalog named something this build cannot verify (fail closed: the
+ *   requirement exists because the model breaks without it) — names a host
+ *   property no click changes; the note says so and offers no jump.
  *
  * The tokens are MACHINE facts (the same ones target recommendation reads),
  * never engine names, and the engine version floor is the catalog's own
@@ -875,18 +910,6 @@ export function catalogModelGate(
     return { ok: false, code: 'unknown-requirement', param: token };
   }
   return { ok: true };
-}
-
-/**
- * Whether a gate should refuse a DOWNLOAD, not merely annotate it.
- *
- * Only a machine fact does: no NVIDIA driver, or a requirement this build
- * cannot verify. Every other code names a part the engines page installs (or a
- * build it updates) — the weights do not need it, only the LAUNCH does, and the
- * runtime verdict already says so.
- */
-export function gateBlocksDownload(gate: CatalogGate): boolean {
-  return !gate.ok && (gate.code === 'needs-nvidia' || gate.code === 'unknown-requirement');
 }
 
 /** The version this gateway installed for one engine, when it did. */

@@ -210,6 +210,13 @@ export const LocalEnginesPage: React.FC = () => {
   const confirmDialog = useConfirm();
 
   const [catalog, setCatalog] = useState<LocalEnginesResponse | null>(null);
+  /** The switch row at the top carries EVERY registered engine — including
+   *  switched-off ones, or a disabled engine would have no way back — while
+   *  the cards below render only the enabled ones: an engine the operator
+   *  has withdrawn refuses install/build/launch server-side, so its card
+   *  would only advertise buttons that all fail. */
+  const allEngines = catalog?.engines ?? null;
+  const visibleEngines = catalog ? catalog.engines.filter((row) => row.enabled) : null;
   const [loading, setLoading] = useState(true);
   const [detect, setDetect] = useState<LocalDetectResponse | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -227,10 +234,13 @@ export const LocalEnginesPage: React.FC = () => {
   };
   /** Installer error message per transfer; cleared when that install restarts. */
   const [errors, setErrors] = useState<Record<string, string>>({});
-  /** Per-engine fold override; absent = the derived default (an engine with
-   *  nothing on disk opens, because that card IS the install form; one already
-   *  installed folds to its one-line status). A live install outranks this map
-   *  and holds the card open — see `open` in renderEngine. */
+  /** Per-engine fold override, ACCORDION style: the map holds at most one
+   *  entry — the card the operator last opened; expanding one card replaces
+   *  the map, collapsing it empties it. Absent = the derived default (every
+   *  card starts collapsed; the summary row carries the state, so a folded
+   *  card still answers "what is here and is it moving"). A deep link or a
+   *  started install writes the same map, so their card opens and the others
+   *  close in one commit. */
   const [openOverrides, setOpenOverrides] = useState<Record<string, boolean>>({});
   /** Engine-level setup (ADR-0045 §10): stored values per engine id, the
    *  edited drafts beside them, and a saving flag per engine. `setupResolved`
@@ -268,6 +278,27 @@ export const LocalEnginesPage: React.FC = () => {
   // engine's buttons. The gateway serialises per destination, not globally.
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
 
+  /** Per-engine enable switch (ADR-0045 §10) — the same flag the settings
+   *  page's switch card writes, applied optimistically the same way: the
+   *  switch is the acknowledgment, not the network; a refusal rolls the row
+   *  back. Nothing server-side depends on the flag beyond storing it. */
+  const setEngineEnabled = useCallback(
+    async (engineId: string, enabled: boolean) => {
+      setCatalog((prev) => (prev
+        ? { ...prev, engines: prev.engines.map((row) => (row.id === engineId ? { ...row, enabled } : row)) }
+        : prev));
+      try {
+        await api.updateLocalModelSettings({ engines: { [engineId]: { enabled } } });
+      } catch (err) {
+        setCatalog((prev) => (prev
+          ? { ...prev, engines: prev.engines.map((row) => (row.id === engineId ? { ...row, enabled: !enabled } : row)) }
+          : prev));
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [toast],
+  );
+
   const refresh = useCallback(async () => {
     try {
       const data = await api.getLocalEngines();
@@ -291,20 +322,37 @@ export const LocalEnginesPage: React.FC = () => {
   const setupBlock = deepLink?.block ?? 'setup';
   const assetFocus = new URLSearchParams(location.search).get('asset');
   const setupJumped = useRef<string | null>(null);
+  const setupOpened = useRef<string | null>(null);
+  /** The hash the jump refs were last minted for. A→B→A must count A as a NEW
+   *  arrival, so the refs reset whenever the hash differs from the one they
+   *  were minted for — a re-clicked link re-opens the fold. */
+  const setupHash = useRef<string | null>(null);
   useEffect(() => {
     if (!setupTarget || !catalog) return;
-    const engine = catalog.engines.find((row) => row.id === setupTarget);
+    const engine = visibleEngines?.find((row) => row.id === setupTarget);
     if (!engine) return;
     // The assets block exists on every engine that declares parts (installed or
     // not); the setup block needs a setup schema.
     if (setupBlock === 'setup' && !engine.runtime?.setup) return;
     const jumpKey = `${setupTarget}:${setupBlock}${assetFocus ? `:${assetFocus}` : ''}`;
-    const opened = openOverrides[setupTarget] ?? engine.installs.length === 0;
-    if (!opened) {
-      setOpenOverrides((prev) => (prev[setupTarget] ? prev : { ...prev, [setupTarget]: true }));
-      return;
+    if (setupHash.current !== location.hash) {
+      // New arrival (or a return to this hash): mint fresh guards so the fold
+      // force-opens and scrolls again. openOverrides-driven re-runs keep them.
+      setupHash.current = location.hash;
+      setupJumped.current = null;
+      setupOpened.current = null;
     }
     if (setupJumped.current === jumpKey) return;
+    const opened = openOverrides[setupTarget] ?? false;
+    if (!opened) {
+      // Force the fold open ONCE per arrival (see setupOpened above): a later
+      // accordion change — the operator opening another card or closing this
+      // one — must win over the stale deep link.
+      if (setupOpened.current === jumpKey) return;
+      setupOpened.current = jumpKey;
+      setOpenOverrides((prev) => (prev[setupTarget] ? prev : { [setupTarget]: true }));
+      return;
+    }
     // The fold opens on the next commit; measuring before that lands the
     // scroll on the summary. Wait until the block has a box.
     let frames = 0;
@@ -494,10 +542,10 @@ export const LocalEnginesPage: React.FC = () => {
     if (!target) return;
     const transferId = engineTransferId(engine.id, target);
     setSelected((prev) => ({ ...prev, [engine.id]: target }));
-    // Pin the card open across the install: `installs` growing 0→1 flips the
-    // fold DEFAULT to collapsed, which would close the card at the exact
-    // moment the operator wants to read where the build landed.
-    setOpenOverrides((prev) => ({ ...prev, [engine.id]: true }));
+    // Accordion: open THIS card and close the others in one commit — the
+    // operator asked to read where the build landed, not to keep the previous
+    // card up. The folded cards' summaries still carry their live percentages.
+    setOpenOverrides({ [engine.id]: true });
     setErrors((prev) => ({ ...prev, [transferId]: '' }));
     void startTransfer<LocalInstallResult>(transferId, {
       initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
@@ -550,7 +598,8 @@ export const LocalEnginesPage: React.FC = () => {
    *  are independent of any engine or model transfer. */
   const installAsset = (engine: LocalEngineCatalogRow, asset: LocalEngineAsset) => {
     const transferId = assetTransferId(engine.id, asset.id);
-    setOpenOverrides((prev) => ({ ...prev, [engine.id]: true }));
+    // Accordion, same as `install`: this card opens, the others close.
+    setOpenOverrides({ [engine.id]: true });
     setErrors((prev) => ({ ...prev, [transferId]: '' }));
     void startTransfer<LocalInstallResult>(transferId, {
       initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
@@ -682,18 +731,17 @@ export const LocalEnginesPage: React.FC = () => {
       ? run.stage === 'resolve' ? t('localModels.stageResolve')
         : run.stage === 'extract' ? (run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset }))
           : run.stage === 'finalize' ? t('localModels.stageFinalize')
-            : t('localModels.stageDownload', { asset: run.asset })
+                          : t('localModels.stageDownload', { asset: run.asset })
       : '';
     // Multi-asset install (llama.cpp CUDA = main + cudart): without the
     // position marker the second asset's 0→100% looks like a restart.
     const assetPosition = run && run.assetTotal > 1 ? ` · ${run.assetIndex}/${run.assetTotal}` : '';
-    // Fold default: an engine with nothing on disk IS the install form, so it
-    // stays open; one that is already installed folds to a one-line status and
-    // the operator opens it only to add/replace a build. The summary carries
-    // the live percentage, so folding mid-download costs the bar, not the fact.
-    // An override is only kept while a transfer runs: the operator's own
-    // expand/collapse wins everywhere else.
-    const engineOpen = openOverrides[engine.id] ?? installs.length === 0;
+    // Fold default: COLLAPSED for every engine (operator request), and the
+    // page is an ACCORDION — at most one card open at a time, managed by the
+    // single-entry override map. The summary row carries the state the
+    // operator needs without expanding (installed / not-installed, live
+    // progress percentage), so a folded card still answers "is it moving".
+    const engineOpen = openOverrides[engine.id] ?? false;
     // The picked target and the version the current release would install for
     // it: the install button reads "Update" only when the newer build is
     // actually reachable — an offline probe must not promise an update.
@@ -711,8 +759,13 @@ export const LocalEnginesPage: React.FC = () => {
         onToggle={(e) => {
           // React nulls SyntheticEvent.currentTarget after dispatch and the
           // state updater runs later (batched render) — read `open` NOW.
+          // Accordion: opening one card REPLACES the map (the others close).
+          // A collapse only clears the map when THIS engine is the one it
+          // names: the browser also fires `toggle` for the previous card when
+          // React forces it closed after another opened, and clearing there
+          // would close the newly opened card too.
           const open = e.currentTarget.open;
-          setOpenOverrides((prev) => ({ ...prev, [engine.id]: open }));
+          setOpenOverrides((prev) => (open ? { [engine.id]: true } : prev[engine.id] ? {} : prev));
         }}
       >
         {/* The summary IS the card: engine name, repo link, install state and —
@@ -735,6 +788,10 @@ export const LocalEnginesPage: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            {/* The per-engine console switch (ADR-0045 §10) lives in the row of
+                switches at the top of the page, not on the card: a disabled
+                engine's card is hidden entirely, so a card-mounted switch
+                could never be reached to re-enable it. */}
             {installs.length > 0 ? (
               <>
                 <span className="badge badge-success">
@@ -816,8 +873,8 @@ export const LocalEnginesPage: React.FC = () => {
                   {isOutdated && item.target !== picked && (
                     <button
                       className="btn btn-sm btn-primary"
-                      disabled={busyHere}
-                      title={t('localModels.updateHint')}
+                      disabled={busyHere || !engine.enabled}
+                      title={!engine.enabled ? t('localModels.engineSwitchesHint') : t('localModels.updateHint')}
                       onClick={() => install(engine, item.target, true)}
                     >
                       <ArrowUpCircle size={12} />
@@ -841,8 +898,8 @@ export const LocalEnginesPage: React.FC = () => {
                     {item.target !== picked && (
                       <button
                         className="btn btn-sm"
-                        disabled={busyHere}
-                        title={t('localModels.buildMissingHint', { part: item.missing.join(', ') })}
+                        disabled={busyHere || !engine.enabled}
+                        title={!engine.enabled ? t('localModels.engineSwitchesHint') : t('localModels.buildMissingHint', { part: item.missing.join(', ') })}
                         onClick={() => install(engine, item.target)}
                       >
                         <RefreshCw size={12} />
@@ -954,12 +1011,14 @@ export const LocalEnginesPage: React.FC = () => {
               <>
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={busyHere || engine.targets.length === 0 || pickedUnavailable || pickedMissingDeps.length > 0}
+                  disabled={busyHere || engine.targets.length === 0 || pickedUnavailable || pickedMissingDeps.length > 0 || !engine.enabled}
                   onClick={() => install(engine, undefined, pickedOutdated)}
                   title={
-                    pickedMissingDeps.length > 0
-                      ? t('localModels.targetNeeds', { deps: pickedMissingDeps.join(', ') })
-                      : pickedOutdated ? t('localModels.updateHint') : undefined
+                    !engine.enabled
+                      ? t('localModels.engineSwitchesHint')
+                      : pickedMissingDeps.length > 0
+                        ? t('localModels.targetNeeds', { deps: pickedMissingDeps.join(', ') })
+                        : pickedOutdated ? t('localModels.updateHint') : undefined
                   }
                 >
                   {pickedOutdated ? <ArrowUpCircle size={13} /> : <Download size={13} />}
@@ -1005,7 +1064,6 @@ export const LocalEnginesPage: React.FC = () => {
               </div>
             </div>
           )}
-
           {/* Installation assets (ADR-0045 §7): the front-end runtime every
               launch goes through, and the per-geometry shape engines. They are
               parts of the INSTALLATION, not of any model — listed here so
@@ -1124,7 +1182,8 @@ export const LocalEnginesPage: React.FC = () => {
                         {offered && (!installed || outdated || installed.managed) && (
                           <button
                             className={installed && !outdated ? 'btn btn-sm' : 'btn btn-sm btn-primary'}
-                            disabled={assetBusy}
+                            disabled={assetBusy || !engine.enabled}
+                            title={!engine.enabled ? t('localModels.engineSwitchesHint') : undefined}
                             onClick={() => installAsset(engine, asset)}
                           >
                             {installed
@@ -1286,6 +1345,55 @@ export const LocalEnginesPage: React.FC = () => {
           </div>
         </div>
 
+        {/* The row of engine switches (ADR-0045 §10): one chip per registered
+            engine, INCLUDING the disabled ones — this row is the only place a
+            disabled engine is still visible, so it is also the way back. A
+            flip writes the same stored flag the settings page's switch card
+            writes, optimistically; a refusal rolls the chip back. */}
+        {allEngines && allEngines.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}>
+              {t('localModels.engineSwitchesTitle')}:
+            </span>
+            {allEngines.map((engine) => (
+              <button
+                key={engine.id}
+                type="button"
+                role="switch"
+                aria-checked={engine.enabled}
+                title={t('localModels.engineSwitchesHint')}
+                onClick={() => void setEngineEnabled(engine.id, !engine.enabled)}
+                className="badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 'var(--text-xs)',
+                  boxShadow: 'inset 0 0 0 1px var(--divider)',
+                  opacity: engine.enabled ? 1 : 0.75,
+                  transition: 'opacity 0.15s ease',
+                }}
+              >
+                <span
+                  aria-hidden
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    flexShrink: 0,
+                    background: engine.enabled ? 'var(--accent-emerald)' : 'var(--divider)',
+                  }}
+                />
+                <span>{engine.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div data-pane-scroll style={CONTENT_SCROLL}>
           {/* Dependency probe: one card, one button, results stay until the next
               probe — the answer ages with the machine, not with the page. */}
@@ -1319,7 +1427,7 @@ export const LocalEnginesPage: React.FC = () => {
                   <span>
                     {t('localModels.recommended')}:
                     {' '}
-                    {catalog.engines.map((engine, index) => (
+                    {visibleEngines?.map((engine, index) => (
                       <React.Fragment key={engine.id}>
                         {index > 0 ? ' · ' : ''}
                         {engine.name} = {detect.recommended[engine.id] ?? t('localModels.recommendNone')}
@@ -1331,7 +1439,7 @@ export const LocalEnginesPage: React.FC = () => {
             )}
           </div>
 
-          {catalog.engines.map(renderEngine)}
+          {visibleEngines?.map(renderEngine)}
         </div>
       </div>
 

@@ -181,6 +181,23 @@ export const STRATA_RUNTIME: EngineRuntime = {
         reason: `this file's GGUF header could not be read${why}, so the engine's layout for it cannot be resolved — check that it is shard 1 of the model`,
       };
     }
+    // llama.cpp's merged tensors (attn_qkv_gate / ssm_beta_alpha /
+    // hc_*_down_inject) cannot become a pack: the trunk-view split cuts the
+    // gate/up rows out of a concatenated quant row, and every K-family slice
+    // starts mid super-block — the engine's layout loader refuses the result
+    // ("expert geometry is not whole blocks", measured on AD-Q5_K_M). The
+    // packer itself accepts the file, so without this gate the console offered
+    // a Build Pack button whose build ended in engine refusal after minutes.
+    // A published file with independent expert tensors (every catalog family)
+    // never reaches this branch: mergedTensors is false there.
+    if (meta.mergedTensors === true) {
+      return {
+        serves: false,
+        family: true,
+        code: 'merged-tensors',
+        reason: 'this file uses llama.cpp\'s merged tensors (attn_qkv_gate and friends); their expert rows cannot be packed for Strata — the quant super-blocks do not survive the split. Serve it with llama.cpp.',
+      };
+    }
     const experts = meta.experts ?? 0;
     const arch = meta.arch ?? '';
     if (experts <= 0) {

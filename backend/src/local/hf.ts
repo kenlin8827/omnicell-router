@@ -25,6 +25,10 @@
 const USER_AGENT = 'omnicell-router';
 
 import { resolveHfEndpoint, resolveHfToken, resolveLocalEgress } from './settings.js';
+import path from 'node:path';
+import { readGgufMetaFromBytes } from './gguf.js';
+import { familyArchForModelType, STRATA_FAMILY_ARCHES } from './strata/family-arches.js';
+import { strataCatalog } from './strata/helpers.js';
 import { localTransport } from './transport.js';
 
 /**
@@ -313,6 +317,125 @@ export async function fetchHfModelFiles(repo: string, signal?: AbortSignal): Pro
     });
   }
   return files;
+}
+
+/**
+ * Strata compatibility the repo tree can prove BEFORE any download. Evidence
+ * tiers, strongest first:
+ *  - `native` — the tree ships `.strata` files (the engine's own format;
+ *    Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air publish these).
+ *  - `inplace` — the tree matches a catalog `gguf-inplace` family's pinned
+ *    files: the engine reads those GGUFs directly, no split/pack step, no
+ *    merged-tensor risk.
+ *  - `verified` — the shard's GGUF header declares an arch inside
+ *    STRATA_FAMILY_ARCHES (the engine parses exactly this string), so the
+ *    only step left is the pack build; no "maybe" about it running.
+ *  - `possible` — the repo's `config.json` `model_type` maps into
+ *    STRATA_FAMILY_ARCHES. WEAK evidence: one model_type spelling covers
+ *    several engines' arches (qwen3_moe is both the served Qwen3.6 line and
+ *    the plain Qwen3-30B arch no compile exists for), so the real arch is
+ *    known only when the serve gate reads the header.
+ *  - `unsupported` — a readable model_type or header arch maps outside the
+ *    set (a decidable NO).
+ *  null — nothing provable: silence, never a guess.
+ */
+export interface HfStrataCompat {
+  tier: 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported';
+}
+
+/** The config read rides the tree's window: one Hub quota, one cache. */
+const HF_COMPAT_TTL_MS = HF_TREE_TTL_MS;
+
+/**
+ * Remote GGUF arch probe. Many quant repos strip `config.json` (the GSQ/
+ * RCO community uploads do), so the only pre-download arch evidence left is
+ * the GGUF header itself — `general.architecture` sits in the metadata
+ * section of shard 1, and the Hub honors Range reads. The bytes are parsed
+ * by `readGgufMetaFromBytes` (gguf.ts — the ONE GGUF format implementation,
+ * proven against every local model scan), never a second hand-rolled walk.
+ */
+const GGUF_PROBE_BYTES = 16 * 1024 * 1024;
+
+async function probeGgufArch(url: string, signal?: AbortSignal): Promise<string | null> {
+  const key = `${resolveLocalEgress().egress}|arch|${url}`;
+  const now = Date.now();
+  const hit = hfCache.get(key);
+  if (hit && now - hit.at < HF_COMPAT_TTL_MS) return (hit.data as string) || null;
+  try {
+    const res = await localTransport()(url, {
+      headers: { 'User-Agent': USER_AGENT, Range: `bytes=0-${GGUF_PROBE_BYTES - 1}` },
+      signal: signal ?? AbortSignal.timeout(HF_READ_TIMEOUT_MS),
+    });
+    if (!res.ok && res.status !== 206) return null;
+    const window = Buffer.from(await res.arrayBuffer());
+    // Consume the rest so the connection returns to the pool cleanly.
+    await res.body?.cancel().catch(() => undefined);
+    const meta = readGgufMetaFromBytes(window);
+    const arch = meta.ok && typeof meta.arch === 'string' ? meta.arch : null;
+    hfCache.set(key, { at: now, data: arch ?? '' });
+    return arch;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchHfStrataCompat(repo: string, files: HfFileEntry[], signal?: AbortSignal): Promise<HfStrataCompat | null> {
+  const lower = (p: string) => p.toLowerCase();
+  // Native evidence, strongest first: a `.strata` single-file pack, or the
+  // directory pack layout whose completion marker `pack/native_experts.txt`
+  // is published LAST by the packer (ADR-0045 §9) — a half-built pack never
+  // matches, so the marker is the proof, not the `pack/` directory.
+  if (files.some((file) => lower(file.path).endsWith('.strata')) ||
+      files.some((file) => lower(file.path) === 'pack/native_experts.txt')) {
+    return { tier: 'native' };
+  }
+  if (!files.some((file) => file.path.toLowerCase().endsWith('.gguf'))) {
+    return null;
+  }
+  // A gguf-inplace family's repo is recognized by the family's PINNED file
+  // names — the same matcher the serve gate uses, against the catalog's own
+  // file lists.
+  const catalog = strataCatalog();
+  const inplace = catalog?.families.find((family) =>
+    family.layout.kind === 'gguf-inplace' &&
+    files.some((file) =>
+      family.models.some((model) =>
+        model.files.some((f) => path.basename(f.path).toLowerCase() === file.path.toLowerCase())
+      )
+    )
+  );
+  if (inplace) return { tier: 'inplace' };
+  try {
+    const config = await hfJson<Record<string, unknown>>(`${hfEndpoint()}/${repo}/resolve/main/config.json`, HF_COMPAT_TTL_MS, signal);
+    const arch = familyArchForModelType(config.model_type);
+    // The config's model_type is WEAK evidence: several engines' files share
+    // one spelling (qwen3_moe covers both the served Qwen3.6 line and the
+    // plain Qwen3-30B arch no engine compile exists for), so it says
+    // "possible" — the serve gate's own arch read stays the decider.
+    if (arch) return { tier: 'possible' };
+    // A readable config whose model_type maps outside the set is a decidable
+    // no; an unreadable/gated one stays unknown (null).
+    return typeof config.model_type === 'string' ? { tier: 'unsupported' } : null;
+  } catch {
+    // No config.json (most community quant repos): the GGUF header of shard 1
+    // is the next-strongest evidence — the arch string llama.cpp wrote, read
+    // over a Range probe, not a name guess.
+    // Shard 1 of the MODEL, not the smallest GGUF — an imatrix or calibration
+    // dump is smaller than any weight shard and its header proves nothing
+    // about the model. The `-00001-of-` name is the writer's own shard mark.
+    const ggufs = files.filter((file) => lower(file.path).endsWith('.gguf'));
+    const shard1 = ggufs.find((file) => /-00001-of-\d+\.gguf$/i.test(file.path))
+      ?? ggufs.find((file) => !/-\d+-of-\d+\.gguf$/i.test(file.path) && !/imatrix|calibrat/i.test(file.path))
+      ?? ggufs[0];
+    if (!shard1) return null;
+    const arch = await probeGgufArch(hfFileUrl(repo, shard1.path), signal);
+    if (!arch) return null;
+    if (!STRATA_FAMILY_ARCHES.has(arch)) return { tier: 'unsupported' };
+    // The header arch IS the file's own identity: the engine parses exactly
+    // this string, so a whitelisted arch here is VERIFIED — the pack build
+    // is the only step left, never an "maybe it runs".
+    return { tier: 'verified' };
+  }
 }
 
 /**

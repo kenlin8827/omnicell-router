@@ -16,6 +16,9 @@ const TIME_RANGE_OPTIONS: { value: string; labelKey: string; hours: number }[] =
 ];
 
 /** Header metrics for the summary table — a plain first row, never a floating sticky head. */
+// Column tracks for the scoped (per-session / per-model) request grid — the
+// header row and the scrolling body MUST share one template or columns drift.
+const SCOPED_GRID = '64px 64px 30px minmax(90px, 1fr) 56px 56px 60px 86px 52px 44px';
 const TH_STYLE: React.CSSProperties = {
   padding: '10px 14px',
 };
@@ -244,22 +247,28 @@ export const UsagePage: React.FC = () => {
       </div>
 
       {scoped ? (
-        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+        <div className="card" style={{ padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
           {scopedTraces.length === 0 ? (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-md)' }}>
               {t('usage.empty')}
             </div>
           ) : (
-            <div style={{ overflowX: 'auto', padding: '16px 20px' }}>
-              {/* Session per-request table — same column set as the sessions modal detail grid. */}
+            // Horizontal padding only on the flex wrapper: vertical padding on a
+            // flex column with minHeight 0 eats the scroll body's space to zero.
+            <div style={{ padding: '0 20px', flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+              {/* Session per-request table — same column set as the sessions modal detail grid.
+                  The head is a NORMAL ROW outside the scrolling body (ScrollTable convention:
+                  never a sticky head); the body scrolls vertically once rows overflow. */}
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '64px 64px 30px minmax(90px, 1fr) 56px 56px 60px 86px 52px 44px',
+                  gridTemplateColumns: SCOPED_GRID,
                   columnGap: '8px',
                   rowGap: '6px',
                   fontSize: 'var(--text-xs)',
                   fontFamily: FONT_MONO,
+                  padding: '16px 0 6px',
+                  flexShrink: 0,
                 }}
               >
                 {[
@@ -278,6 +287,18 @@ export const UsagePage: React.FC = () => {
                     {label}
                   </span>
                 ))}
+              </div>
+              <div style={{ overflowY: 'auto', flex: '1 1 auto', minHeight: 0, padding: '6px 0 16px' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: SCOPED_GRID,
+                  columnGap: '8px',
+                  rowGap: '6px',
+                  fontSize: 'var(--text-xs)',
+                  fontFamily: FONT_MONO,
+                }}
+              >
                 {scopedTraces.map(tr => (
                   <React.Fragment key={tr.requestId}>
                     <span style={{ color: 'var(--text-dim)' }}>{new Date(tr.timestamp).toLocaleTimeString()}</span>
@@ -322,6 +343,7 @@ export const UsagePage: React.FC = () => {
                     <span title={t('usage.toksTip')}>{formatRate(decodeRate(tr.finops.outputTokens, tr.execution.genMs))}</span>
                   </React.Fragment>
                 ))}
+              </div>
               </div>
             </div>
           )}

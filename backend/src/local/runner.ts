@@ -53,6 +53,7 @@ import {
   LOCAL_RUN_RESTART_WINDOW_MS,
 } from '../config/defaults.js';
 import { getOcrHomeDir } from '../cli/paths.js';
+import { resolveEngineEnabled } from './settings.js';
 import { EventRing, MIHOMO_LOG_RING_CAPACITY, nextRingEventId } from '../utils/event-ring.js';
 import {
   engineById,
@@ -66,7 +67,7 @@ import {
 import type { EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
 import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
-import { profileFor, profilesOf, readInstalledModels, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
+import { profileFor, profilesOf, readInstalledModels, recordLaunchHistory, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
 import { detectDependencies, type DetectReport } from './detect.js';
 
 export { llamaServerArgs } from './llamacpp.js';
@@ -756,6 +757,12 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
   }
   const engine = engineById(input.engine);
   if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${input.engine}'` };
+  // The per-engine console switch (ADR-0045 §10): a disabled engine refuses
+  // every launch BEFORE any install/verdict work, with its own code so the
+  // console names the switch instead of a generic cannot-serve.
+  if (!resolveEngineEnabled(engine.id)) {
+    return { ok: false, code: 'engine-disabled', error: `${engine.name} is disabled in local settings — enable it there before launching` };
+  }
   const runtime = engine.runtime;
   if (!runtime) return { ok: false, code: 'engine-not-launchable', error: `${engine.name} is install-only; the gateway cannot launch it` };
 
@@ -931,6 +938,9 @@ export async function startLocalRun(opts: ResolveLocalLaunchInput & {
   if (opts.rememberDefaults !== false) {
     setLaunchDefaults(opts.modelId, engine.id, options);
   }
+  // Every successful launch — including tune candidates (rememberDefaults:
+  // false) — lands in the LRU history; it is display data, never form-seeding.
+  recordLaunchHistory(opts.modelId, engine.id, row.target, options);
   return { ok: true, run };
 }
 
