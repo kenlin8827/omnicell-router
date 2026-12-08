@@ -74,7 +74,7 @@ const CHECKS: FrozenLiteral[] = [
     breaks: 'console install row key',
   },
   {
-    file: 'frontend/src/pages/ModelMarketPage.tsx',
+    file: 'frontend/src/pages/model-market/useMarketCore.tsx',
     needle: '`model:${',
     breaks: 'console download row key',
   },
