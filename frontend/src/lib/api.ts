@@ -3277,6 +3277,16 @@ export interface LocalEngineTarget {
   approxBytes: number;
 }
 
+/** One row of an engine's FULL target table (backend EngineTargetTable) — the
+ *  vendor's own list, ordered, with this machine's verdict. Display-only:
+ *  installable rows already appear as chips in `targets`. */
+export interface LocalEngineTargetTableRow {
+  id: string;
+  label: string;
+  state: 'installable' | 'unusable' | 'no-kernels';
+  reason: string;
+}
+
 /** The persisted install record for one engine, absent when not installed. */
 export interface LocalEngineInstall {
   engine: LocalEngineId;
@@ -3303,6 +3313,9 @@ export interface LocalEngineCatalogRow {
   descriptionKey?: string;
   binaryNames: string[];
   targets: LocalEngineTarget[];
+  /** The vendor's full target table with a per-machine verdict; present only
+   *  for engines that declare one (llm-asm). */
+  targetTable?: LocalEngineTargetTableRow[];
   /** Every build target installed for this engine (a CPU fallback beside the
    *  GPU build); the run console offers each as a launch choice. */
   installs: LocalEngineInstall[];
@@ -3407,8 +3420,11 @@ export interface LocalDetectResponse {
 
 /** NDJSON install stream: stage changes, byte progress per asset, one result. */
 export type LocalInstallProgress = {
-  stage?: 'resolve' | 'download' | 'extract' | 'finalize';
+  stage?: 'resolve' | 'download' | 'extract' | 'build' | 'finalize';
   asset?: string;
+  /** One line of the engine's own post-unpack build output (`build-log` NDJSON
+   *  events); the page keeps the last few visible under the stage label. */
+  build?: string;
   downloaded?: number;
   total?: number;
   /** Position in a multi-asset install (1-based); absent on progress events. */

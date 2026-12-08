@@ -4318,6 +4318,7 @@ hiddenBadge: string;
     stageExtract: string;
     stageExtractPct: string;
     stageFinalize: string;
+    stageBuild: string;
     installingPct: string;
     installingSize: string;
     installDone: string;
@@ -4346,6 +4347,8 @@ hiddenBadge: string;
     assetInstallFailed: string;
     descLlamacpp: string;
     descStrata: string;
+    /** llm.asm engine card description. */
+    descLlmAsm: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: string;
     marketSource: string;

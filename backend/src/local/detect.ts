@@ -167,5 +167,6 @@ export function summarizeDetect(report: DetectReport): EngineDetectSummary {
     cudaMajor,
     amdRocm: ok('amd-rocm'),
     vulkan: ok('vulkan'),
+    gpuNames: report.gpus,
   };
 }

@@ -2468,3 +2468,87 @@ nothing serving).
 
 
 
+## Amendment — 2026-12-08: the fourth engine is a SOURCE build; the dial rewrites what the engine cannot be told
+
+§5's six seams assumed an engine arrives as binaries. llm-asm (`alesha-pro/llm.asm` — pure
+x86-64 NASM + hand-written NVIDIA SASS inference (Ampere GA10x production, Blackwell GB20x
+dense-only bring-up), a Linux static ELF with an OpenAI-compatible HTTP/SSE endpoint)
+publishes no releases: **the repository is the
+distribution**, and the machine that installs it compiles it. Three seams grew one member
+each, and none of them learned the engine's name:
+
+- **`EngineDef.postInstall?` is the installer's one new hook.** It runs once on the unpacked
+  install directory BEFORE any binary is looked for, and `InstallStage` gained `'build'` for
+  it. The build's own output streams as `build-log` events — one line each — on the SAME
+  NDJSON install stream the download ticks use, so the console renders the compiler's tail in
+  the install drawer and a failure carries the engine's own words, not a bare "build failed".
+  A refusal aborts the install with the engine's own code
+  (`build-toolchain-missing` / `source-tree-missing` / `build-failed`): every toolchain fact
+  is probed at install time, never assumed. An engine that declares no hook is untouched —
+  ready binaries, and nothing at all runs between unpack and the record write.
+  llm-asm's hook runs the engine's OWN `make -C 00-engine TARGET=nvidia-ga10x` (nasm + GNU
+  `ld`; no C toolchain, no CUDA toolkit). `resolveRelease` therefore pins the current `main`
+  commit and the codeload tarball is the ONE declared asset — the binaries do not exist until
+  the hook runs. The commit-pinned URL keeps every install reproducible from the displayed
+  version (the short sha), and the target's `approxBytes: 0` says what the asset is: source,
+  not a toolkit.
+- **`EngineRuntime.upstreamModelId?` is the dial-time rewrite of the upstream `model` field**
+  (the contract grows by amendment, as `catalog`, `drafter` and `assets` did), for engines
+  that cannot be TOLD their served id. llm-asm's facade derives its advertised id from the
+  `--model` path it was launched with — there is no `--alias` — and answers 404 for any other
+  spelling. The rewrite sends what the launch was given; the registration's served name —
+  what the console shows and clients address — is unchanged. It is transport, not identity:
+  no catalog row, no provider registration and no route learns a path from it.
+- **`EngineDetectSummary.gpuNames` is the fact silicon-exactness needs.** Hand-assembled SASS
+  is not portable the way PTX is, so llm-asm's `recommendTarget` answers by GPU FAMILY, not
+  by vendor presence: `sm86` (NVIDIA Ampere GA10x, the vendor's production target) when an
+  Ampere name is present, `sm120` (NVIDIA Blackwell GB20x — dense kernels only, the vendor's
+  Linux-static bring-up validated on an RTX 5090) when an RTX 50xx name is present, and
+  `null` for a card matching neither table, which is present but cannot run any kernel pack.
+  The target TABLE (`LLM_ASM_TARGET_SPECS`, one row per the vendor's `targets/*.mk`) is the
+  adaptation point: a vendor port (SM89 Ada is scaffolded; RDNA3/Xe are help-wanted) lands
+  there as data, never as a new branch — and the gateway declares only targets the vendor
+  can build TODAY, because a hand-written kernel pack is not something the gateway can
+  "adapt". Serving is gated PER TARGET: the install row's target decides which GGUF
+  architectures it serves (`qwen35moe`/`qwen3moe` need the SM86 pack; dense arches serve on
+  both), so an SM120 install on an SM86 machine refuses the MoE families by name instead of
+  dying in a live `gpu_init`. Recommending nothing beats recommending an install that can
+  never serve. `detect.ts` still only reports machine facts (§2); the decision stays on the
+  engine.
+- **`EngineDef.targetTable?` declares the vendor's FULL target list** — ordered as the
+  vendor presents it, rows the vendor cannot build INCLUDED (`sm89` scaffold, RDNA3/Xe
+  help-wanted, the CPU phase) — each with this machine's verdict (`installable` /
+  `unusable` / `no-kernels`) and the vendor's own words as the reason. Hiding a mainstream
+  target teaches the operator nothing: the silicon-exactness that gates INSTALL also gets
+  to say WHY an RTX 5090 in a dense-only world, or a CPU-only box, is unsupported. The
+  machine verdict reads the same cached detect probe the `/detect` route uses; the console
+  renders the rows verbatim, no client-side re-sort. Display-only — what can be installed
+  is still `targets()`' verdict, and the installable rows appear as chips, not twice.
+
+**Registry order is `[STRATA, LLMASM, LLAMACPP]`.** The rule the 2026-12-07 order amendment
+stated survives its second specialist: llm-asm sits between the layout-gated specialist and
+the permissive fallback because its `serves()` gates on the GGUF architecture AND a built
+install — it competes only for the architectures its kernels were written for, and a model it
+cannot take falls through to llama.cpp exactly as before. Nothing else changes: the picker,
+the `/plan` fallbacks and the `runnable` badges keep reading the registry order they already
+read, and no branch says `engine === 'llm-asm'`.
+
+The runtime itself is the flattest this ADR has admitted: `profile: null` (§7's lesson
+absorbed — nothing derives, no generated config, no sidecars), all-false `accepts`, and ONE
+spawn spec for the facade binary. Its refusals reuse the existing coded contract: an unbuilt
+install answers `front-end-required` — a code the console already translates — with no part,
+because no asset row installs what is missing: the install IS the build. `META_SCAN_VERSION`
+moved to 15: a generation-14 row's cached `runnable` array would keep every model list
+without the new engine.
+
+The catalog llm-asm ships is small and single-file by nature: four families (Qwen3.5 MoE,
+Qwen3-30B MoE, dense Qwen3, Llama 3), ten GGUFs, every one `gguf-inplace` — the engine reads
+the GGUF in place and refuses split archives.
+
+Its limits are stated, not hidden: the upstream is a TEXT-ONLY chat API — no tool
+definitions, no content parts, 64-message / 64 KiB request caps, `max_tokens` ≤ 2048. Prompt
+and tool integrity is preserved because the gateway strips nothing, but an agent-loop client
+cannot drive tool calls through this engine. It is Linux-x64-only (a non-matching host is
+refused by name), and the engine's bare-metal UEFI mode is out of scope: the gateway installs
+and launches the Linux ELF, nothing else.
+

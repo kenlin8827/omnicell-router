@@ -49,6 +49,9 @@ export interface TransferView {
   /** Position in a multi-asset install (1-based); 1/1 for single assets. */
   assetIndex: number;
   assetTotal: number;
+  /** Tail of the engine's build output (one `build-log` line per event,
+   *  newest last) — shown under the stage label while the compile runs. */
+  build?: string[];
 }
 
 export type TransferPhase = 'active' | 'ok' | 'cancelled' | 'error';
@@ -180,6 +183,9 @@ export async function startTransfer<T>(
       total: event.total ?? prev?.total ?? 0,
       assetIndex: event.assetIndex ?? prev?.assetIndex ?? 1,
       assetTotal: event.assetTotal ?? prev?.assetTotal ?? 1,
+      build: event.build === undefined
+        ? prev?.build
+        : [...(prev?.build ?? []), event.build].slice(-5),
     };
     commit();
   };

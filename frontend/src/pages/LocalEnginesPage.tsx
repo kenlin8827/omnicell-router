@@ -682,7 +682,8 @@ export const LocalEnginesPage: React.FC = () => {
       ? run.stage === 'resolve' ? t('localModels.stageResolve')
         : run.stage === 'extract' ? (run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset }))
           : run.stage === 'finalize' ? t('localModels.stageFinalize')
-            : t('localModels.stageDownload', { asset: run.asset })
+            : run.stage === 'build' ? t('localModels.stageBuild')
+              : t('localModels.stageDownload', { asset: run.asset })
       : '';
     // Multi-asset install (llama.cpp CUDA = main + cudart): without the
     // position marker the second asset's 0→100% looks like a restart.
@@ -903,6 +904,31 @@ export const LocalEnginesPage: React.FC = () => {
                   </button>
                 );
               })}
+              {/* The vendor's FULL target table: rows this card's chips do NOT
+                  cover (a different silicon class, a vendor port that does not
+                  exist yet, the CPU phase) render as inert badges in the
+                  vendor's own order — declared, never hidden, each saying WHY
+                  it is not clickable. Installable rows are already chips
+                  above, so they do not repeat here. */}
+              {(engine.targetTable ?? [])
+                .filter((row) => row.state !== 'installable' && !engine.targets.some((target) => target.id === row.id))
+                .map((row) => (
+                  <span
+                    key={row.id}
+                    className="badge"
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '5px',
+                      background: 'var(--chip-bg)', color: 'var(--text-dim)',
+                      opacity: 0.55,
+                      padding: '3px 10px', fontSize: 'var(--text-xs)', textTransform: 'none', letterSpacing: 'normal',
+                      cursor: 'help',
+                    }}
+                    title={row.reason}
+                  >
+                    {row.state === 'no-kernels' && <CircleX size={11} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
+                    {row.label}
+                  </span>
+                ))}
             </div>
           </div>
 
@@ -928,7 +954,9 @@ export const LocalEnginesPage: React.FC = () => {
                       ? run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset })
                       : run.stage === 'finalize'
                         ? t('localModels.stageFinalize')
-                        : run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing')}</span>
+                        : run.stage === 'build'
+                          ? t('localModels.stageBuild')
+                          : run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing')}</span>
                 </button>
                 {/* The point of no return: extraction cannot be interrupted
                     (extractTarGz takes no signal) and the gateway finishes what
@@ -1005,6 +1033,16 @@ export const LocalEnginesPage: React.FC = () => {
               </div>
             </div>
           )}
+          {/* Source-built engines (llm-asm) stream their own compile output:
+              keep the last few lines under the stage label so a long `make`
+              still answers "is it moving, and where". */}
+          {busyHere && run?.build?.length ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+              {run.build.map((line, index) => (
+                <span key={`${index}:${line}`} style={{ wordBreak: 'break-all' }}>{line}</span>
+              ))}
+            </div>
+          ) : null}
 
           {/* Installation assets (ADR-0045 §7): the front-end runtime every
               launch goes through, and the per-geometry shape engines. They are
@@ -1105,7 +1143,9 @@ export const LocalEnginesPage: React.FC = () => {
                               ? (assetRun.total > 0 ? t('localModels.stageExtractPct', { asset: assetRun.asset, pct: assetPct }) : t('localModels.stageExtract', { asset: assetRun.asset }))
                               : assetRun?.stage === 'finalize'
                                 ? t('localModels.stageFinalize')
-                                : t('localModels.stageDownload', { asset: assetRun?.asset || asset.name })}
+                                : assetRun?.stage === 'build'
+                                  ? t('localModels.stageBuild')
+                                  : t('localModels.stageDownload', { asset: assetRun?.asset || asset.name })}
                           </span>
                           <span>{fmtMB(assetRun?.downloaded ?? 0)} / {fmtMB(assetRun?.total ?? 0)}</span>
                         </div>

@@ -166,10 +166,11 @@ describe('the decorator is the accounting seam', () => {
           yield { type: 'response.usage', usage: { inputTokens: 3, outputTokens: 4 } } as StreamEvent;
         })(),
     };
-    // The decorator resolves its inner executor from the run's base; stub it so
-    // this test exercises accounting, not dialing.
     (provider as unknown as { innerAt: () => typeof inner }).innerAt = () => inner;
-    (provider as unknown as { baseline: () => string }).baseline = () => 'http://127.0.0.1:1/v1';
+    // The decorator resolves its inner executor from the run's base; stub the
+    // resolution seam so this test exercises accounting, not dialing.
+    (provider as unknown as { resolve: () => { base: string; upstream: typeof MODEL } }).resolve =
+      () => ({ base: 'http://127.0.0.1:1/v1', upstream: MODEL });
 
     const request = { messages: [] } as unknown as CanonicalRequest;
 
@@ -206,7 +207,8 @@ describe('the decorator is the accounting seam', () => {
         })(),
     };
     (provider as unknown as { innerAt: () => typeof inner }).innerAt = () => inner;
-    (provider as unknown as { baseline: () => string }).baseline = () => 'http://127.0.0.1:1/v1';
+    (provider as unknown as { resolve: () => { base: string; upstream: typeof MODEL } }).resolve =
+      () => ({ base: 'http://127.0.0.1:1/v1', upstream: MODEL });
 
     const stream = await provider.createStream({ messages: [] } as unknown as CanonicalRequest, MODEL);
     for await (const _event of stream) {
@@ -228,7 +230,8 @@ describe('the decorator is the accounting seam', () => {
         })(),
     };
     (provider as unknown as { innerAt: () => typeof inner }).innerAt = () => inner;
-    (provider as unknown as { baseline: () => string }).baseline = () => 'http://127.0.0.1:1/v1';
+    (provider as unknown as { resolve: () => { base: string; upstream: typeof MODEL } }).resolve =
+      () => ({ base: 'http://127.0.0.1:1/v1', upstream: MODEL });
 
     const stream = await provider.createStream({ messages: [] } as unknown as CanonicalRequest, MODEL);
     // Break out early — the consumer went away mid-stream.
@@ -247,7 +250,8 @@ describe('the decorator is the accounting seam', () => {
       },
     };
     (provider as unknown as { innerAt: () => typeof inner }).innerAt = () => inner;
-    (provider as unknown as { baseline: () => string }).baseline = () => 'http://127.0.0.1:1/v1';
+    (provider as unknown as { resolve: () => { base: string; upstream: typeof MODEL } }).resolve =
+      () => ({ base: 'http://127.0.0.1:1/v1', upstream: MODEL });
 
     await expect(provider.createCompletion({ messages: [] } as unknown as CanonicalRequest, MODEL)).rejects.toThrow(
       'engine said no'
@@ -265,7 +269,7 @@ describe('the decorator is the accounting seam', () => {
     // blamed the engine for something the operator chose.
     const provider = new LocalDialProvider();
     const { LocalRunInactiveError } = await import('../../src/local/local-provider.js');
-    (provider as unknown as { baseline: () => string }).baseline = () => {
+    (provider as unknown as { resolve: () => { base: string; upstream: typeof MODEL } }).resolve = () => {
       throw new LocalRunInactiveError(MODEL.id, null);
     };
     await expect(

@@ -36,6 +36,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { githubHeaders } from '../harness/common/github.js';
+import { buildLlmAsmSource, LLM_ASM_TARGET_SPECS } from './llmasm/install.js';
+import { LLM_ASM_RUNTIME, llmAsmTargetForGpu, llmAsmTargetTable } from './llmasm/runtime.js';
 import type {
   EngineAsset,
   EngineCatalog,
@@ -52,7 +54,7 @@ import { LLAMACPP_RUNTIME } from './llamacpp.js';
 import { STRATA_RUNTIME, strataRuntimeDir } from './strata/index.js';
 import { strataPackages, strataPackageUrl, strataReleaseTag } from './strata-assets.js';
 import { localTransport } from './transport.js';
-
+import type { InstallEvent } from './install.js';
 /**
  * Known engine ids keep their autocomplete, but any registry id is accepted:
  * adding an engine must not require editing a union in three files (catalog,
@@ -72,9 +74,30 @@ export interface EngineDetectSummary {
   amdRocm: boolean;
   /** A Vulkan loader was found. */
   vulkan: boolean;
+  /** Driver-reported GPU names (nvidia-smi), for engines whose kernels are
+   *  silicon-EXACT (hand-assembled SASS is not portable the way PTX is) and
+   *  must recommend by GPU family, not merely by vendor presence. */
+  gpuNames: string[];
 }
 
-/** Where a dependency check's result came from. */
+/**
+ * One row of an engine's FULL target table — the vendor's own target list,
+ * ordered as the vendor presents it, each with a per-machine verdict. Rows the
+ * vendor cannot build are DECLARED, not hidden: the console can say WHY a
+ * mainstream card or a CPU-only box is unsupported instead of showing nothing.
+ * Display-only — what can actually be installed stays gated by `targets()`.
+ */
+export interface EngineTargetTable {
+  /** The vendor's target id (an install record's `target` when buildable). */
+  id: string;
+  label: string;
+  /** `installable` — this machine can build AND run it. `unusable` — the
+   *  vendor ships it, but it cannot serve HERE (platform, no matching GPU).
+   *  `no-kernels` — the vendor has not written the pack for it. */
+  state: 'installable' | 'unusable' | 'no-kernels';
+  reason: string;
+}
+
 export type EngineDep = 'nvidia-driver' | 'vulkan' | 'amd-rocm' | 'intel-sycl' | 'apple-metal' | 'cpu';
 
 export interface EngineTarget {
@@ -130,6 +153,22 @@ export interface EngineDef {
    */
   listTags?: (fetchImpl: typeof fetch, signal?: AbortSignal) => Promise<string[]>;
   /**
+   * The engine's own build, run ONCE on the unpacked install directory before
+   * any binary is looked for (ADR-0045 §5). Some engines ship as SOURCE — a
+   * release with no binaries for any target — and compile with their own
+   * toolchain (`nasm`, `make`) at install time. Absent = the release carries
+   * ready binaries, and nothing runs between unpack and the record write. A
+   * refusal aborts the install with the engine's own code; progress lines go
+   * out as `build-log` events on the same stream the download ticks use.
+   */
+  postInstall?: (ctx: {
+    installDir: string;
+    version: string;
+    target: string;
+    emit: (event: InstallEvent) => void;
+    signal?: AbortSignal;
+  }) => Promise<{ ok: true } | { ok: false; code: string; error: string }>;
+  /**
    * How this engine is LAUNCHED: file gate, placement authority, argv, and the
    * operator profile it needs. Absent means the engine is install-only (the
    * console lists it but the run page never offers it).
@@ -137,6 +176,9 @@ export interface EngineDef {
   runtime?: EngineRuntime;
   /** Default build target for this machine; null = nothing detected. */
   recommendTarget?: (detect: EngineDetectSummary) => string | null;
+  /** The vendor's FULL target table with a per-machine verdict (see
+   *  EngineTargetTable). Absent = the `targets()` list is the whole story. */
+  targetTable?: (detect: EngineDetectSummary) => EngineTargetTable[];
 }
 
 export interface AssetMatchContext {
@@ -544,6 +586,74 @@ function strataTargetLabel(id: string): string {
 }
 
 /* ------------------------------------------------------------------------- *
+ * llm.asm — pure-assembly SM86 engine, installed as SOURCE (ADR-0045 §5)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * The repository IS the distribution: no GitHub releases, so `resolveRelease`
+ * pins the current `main` commit and `postInstall` runs the engine's own
+ * `make`. The commit-pinned codeload URL keeps every install reproducible
+ * from the displayed version (the short sha).
+ */
+const LLMASM: EngineDef = {
+  id: 'llm-asm',
+  name: 'llm.asm',
+  repo: 'alesha-pro/llm.asm',
+  description: 'Pure x86-64 NASM + hand-written NVIDIA SASS inference engine (Ampere SM86 production, Blackwell SM120 dense); Linux static ELF with an OpenAI-compatible HTTP/SSE endpoint.',
+  descriptionKey: 'localModels.descLlmAsm',
+  binaryNames: ['llm-asm'],
+  companionBinaries: [], // the build's own output set is target-scoped (see llmasm/install.ts)
+  targets: (platform, arch) => platform === 'linux' && arch === 'x64'
+    ? Object.values(LLM_ASM_TARGET_SPECS).map((spec) => ({
+        id: spec.id,
+        backend: 'cuda' as const,
+        label: spec.id === 'sm86' ? 'NVIDIA Ampere (SM86, source build)' : 'NVIDIA Blackwell (SM120, source build)',
+        requires: ['nvidia-driver'],
+        approxBytes: 0,
+      }))
+    : [],
+  matchAssets: ({ platform, arch, targetId, tag }) => {
+    if (platform !== 'linux' || arch !== 'x64' || !(targetId in LLM_ASM_TARGET_SPECS)) return null;
+    // ONE declared asset: the source archive itself. The binaries do not
+    // exist until postInstall runs; there is nothing else to match.
+    return { assets: [`llm-asm-${tag}-source.tar.gz`], version: tag };
+  },
+  resolveRelease: async (fetchImpl, signal) => {
+    const res = await fetchImpl('https://api.github.com/repos/alesha-pro/llm.asm/commits/main', {
+      headers: githubHeaders(),
+      ...(signal ? { signal } : {}),
+    });
+    if (!res.ok) {
+      throw new Error(`llm.asm commit lookup failed (${res.status})`);
+    }
+    const commit = (await res.json()) as { sha?: unknown };
+    const sha = typeof commit.sha === 'string' ? commit.sha : '';
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('llm.asm commit lookup returned no commit sha');
+    const tag = sha.slice(0, 7);
+    const asset = `llm-asm-${tag}-source.tar.gz`;
+    return { tag, assets: [asset], assetUrls: { [asset]: `https://codeload.github.com/alesha-pro/llm.asm/tar.gz/${sha}` } };
+  },
+  postInstall: ({ installDir, emit, signal, target }) => buildLlmAsmSource({ installDir, target, emit, ...(signal ? { signal } : {}) }),
+  get runtime() {
+    return LLM_ASM_RUNTIME;
+  },
+  recommendTarget: ({ platform, arch, nvidia, gpuNames }) => {
+    if (platform !== 'linux' || arch !== 'x64' || !nvidia) return null;
+    // SASS is silicon-exact: the GPU NAME decides the ISA. A card matching
+    // neither table is present but cannot run any target — recommend nothing
+    // rather than an install that can never serve.
+    for (const name of gpuNames) {
+      const target = llmAsmTargetForGpu(name);
+      if (target) return target;
+    }
+    return null;
+  },
+  // The FULL vendor table — production, bring-up, scaffolds and the CPU
+  // phase — each with this machine's verdict, rendered on the engines page.
+  targetTable: llmAsmTargetTable,
+};
+
+/* ------------------------------------------------------------------------- *
  * The registry
  * ------------------------------------------------------------------------- */
 
@@ -557,8 +667,11 @@ function strataTargetLabel(id: string): string {
 // Strata FIRST on purpose: it only enters a model's choices when its layout
 // resolves, so when both engines serve a MoE checkpoint the run page defaults to
 // the specialized engine and llama.cpp (the permissive fallback) sits behind it.
-// Order is the only ranking knob the console reads — never an engine-id branch.
-const ENGINE_REGISTRY: EngineDef[] = [STRATA, LLAMACPP];
+// llm-asm is the same idea one step down: its serves() gates on the GGUF
+// architecture AND a built install, so it only competes for the arches its
+// kernels were written for. Order is the only ranking knob the console reads —
+// never an engine-id branch.
+const ENGINE_REGISTRY: EngineDef[] = [STRATA, LLMASM, LLAMACPP];
 
 /** The registry as the catalog endpoint reads it. Mutated by `registerEngine`. */
 export const ENGINES: EngineDef[] = ENGINE_REGISTRY;

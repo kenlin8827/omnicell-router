@@ -38,7 +38,7 @@ import { localTransport } from './transport.js';
 const MAX_ASSET_BYTES = 4 * 1024 * 1024 * 1024;
 const USER_AGENT = 'omnicell-router';
 
-export type InstallStage = 'resolve' | 'download' | 'extract' | 'finalize';
+export type InstallStage = 'resolve' | 'download' | 'extract' | 'build' | 'finalize';
 
 export type InstallEvent =
   | { type: 'stage'; stage: 'resolve' }
@@ -47,6 +47,11 @@ export type InstallEvent =
   | { type: 'download-start'; asset: string; total: number }
   | { type: 'progress'; asset: string; downloaded: number; total: number }
   | { type: 'stage'; stage: 'extract'; asset: string; assetIndex: number; assetTotal: number }
+  | { type: 'stage'; stage: 'build' }
+  /** One output line of the engine's own post-unpack build (a source
+   *  distribution that compiles itself, ADR-0045 §5). The console shows the
+   *  tail in the install drawer; a failed build's reason lands in the result. */
+  | { type: 'build-log'; line: string }
   | { type: 'stage'; stage: 'finalize' };
 
 export interface InstallEngineOptions {
@@ -420,6 +425,22 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
       return { ok: false, code: 'install-failed', error: message };
     }
 
+    // The engine's own post-unpack build (ADR-0045 §5): a source distribution
+    // compiles itself with its own toolchain before any binary exists. Nothing
+    // here knows a compiler name — the hook is the engine's declaration, the
+    // events are the generic build stage, and a refusal aborts the install with
+    // the engine's own code so the console renders it like any other failure.
+    if (engine.postInstall) {
+      emit({ type: 'stage', stage: 'build' });
+      const built = await engine.postInstall({
+        installDir,
+        version: matched.version,
+        target: target.id,
+        emit,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+      if (!built.ok) return built;
+    }
     emit({ type: 'stage', stage: 'finalize' });
     if (process.platform !== 'win32') {
       // tar modes may arrive masked; make anything executable-looking runnable.

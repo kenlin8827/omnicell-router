@@ -255,6 +255,11 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // `installs` carries EVERY build target installed for the engine (a CPU
   // fallback beside the GPU build) — the run console picks among them.
   app.get('/api/admin/local-models/engines', async () => {
+    // An engine that declares a full target table reads machine facts (GPU
+    // names decide silicon-exact rows), through the same cached probe the
+    // /detect route uses — one shell-out per minute, shared.
+    const needsDetect = ENGINES.some((engine) => engine.targetTable);
+    const machine = needsDetect ? await cachedDetect().then(summarizeDetect) : null;
     return {
       status: 'ok' as const,
       platform: process.platform,
@@ -270,6 +275,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         ...(engine.descriptionKey ? { descriptionKey: engine.descriptionKey } : {}),
         binaryNames: engine.binaryNames,
         targets: engine.targets(process.platform, process.arch),
+        ...(engine.targetTable && machine ? { targetTable: engine.targetTable(machine) } : {}),
         installs: installedEnginesFor(engine.id),
         // Rows the engine starts WITHOUT an install record (Strata's per-geometry
         // shape components, ADR-0045 §7). Kept beside `installs` on purpose: the

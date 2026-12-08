@@ -28,6 +28,7 @@ import type { ModelRegistration, ProviderConfig } from '../config/types.js';
 import { activeRunFor, servedNameFor, type LocalRun } from './runner.js';
 import { beginRequest, completeRequest, failRequest, markGeneratedDelta, skipRequest } from './run-stats.js';
 import { listInstalledModels, readInstalledModels, type InstalledModel } from './model-store.js';
+import { engineById } from './engines.js';
 
 /** The reserved provider id. Core-owned: never in `providers.json`. */
 export const LOCAL_PROVIDER_ID = 'local';
@@ -129,7 +130,7 @@ export class LocalDialProvider implements LLMProvider {
   public readonly name = LOCAL_PROVIDER_ID;
   private readonly cache = new Map<string, OpenAIChatProvider>();
 
-  private baseline(model: ModelRegistration): string {
+  private resolve(model: ModelRegistration): { base: string; upstream: ModelRegistration } {
     const installedId = installedIdFromLocal(model.id);
     const resolved = installedId ? localBaseFor(installedId) : null;
     if (!resolved) {
@@ -138,8 +139,25 @@ export class LocalDialProvider implements LLMProvider {
       if (!installedId) throw new Error(`provider '${LOCAL_PROVIDER_ID}' cannot serve '${model.id}' (not a local model id)`);
       throw new LocalRunInactiveError(model.id, activeRunFor(installedId));
     }
-    return resolved.base;
+    // Some engines cannot be TOLD their served model id (ADR-0045 §3): a
+    // facade that derives its advertised id from the `--model` path it was
+    // launched with answers 404 for any other spelling. The upstream `model`
+    // field is rewritten to the path; the registration's served name — what
+    // the console shows and clients address — is unchanged.
+    const rewrite = engineById(resolved.run.engine)?.runtime?.upstreamModelId;
+    if (rewrite && installedId) {
+      const record = readInstalledModels()[installedId];
+      const upstreamModel = rewrite({
+        modelPath: record?.filePath ?? '',
+        ...(record?.name ? { name: record.name } : {}),
+      });
+      if (upstreamModel && upstreamModel !== model.upstreamModel) {
+        return { base: resolved.base, upstream: { ...model, upstreamModel } };
+      }
+    }
+    return { base: resolved.base, upstream: model };
   }
+
 
   private innerAt(base: string): OpenAIChatProvider {
     let inner = this.cache.get(base);
@@ -152,7 +170,7 @@ export class LocalDialProvider implements LLMProvider {
 
   dialBaseFor(model: ModelRegistration): string | undefined {
     try {
-      return this.baseline(model);
+      return this.resolve(model).base;
     } catch {
       // Egress reporting must never throw — an unserved model has no dial.
       return undefined;
@@ -177,8 +195,11 @@ export class LocalDialProvider implements LLMProvider {
     const runId = this.runIdFor(model);
     const mark = beginRequest(runId);
     let base: string;
+    let upstream: ModelRegistration;
     try {
-      base = this.baseline(model);
+      const resolved = this.resolve(model);
+      base = resolved.base;
+      upstream = resolved.upstream;
     } catch (err) {
       // `local_run_inactive` is an operator state, not a failure: release the
       // gauge and count NOTHING (ADR-0046 §2). Any other refusal is a real error.
@@ -189,7 +210,7 @@ export class LocalDialProvider implements LLMProvider {
     try {
       const response = await this.innerAt(base).createCompletion(
         request,
-        model,
+        upstream,
         upstreamEventContext,
         credential
       );
@@ -224,15 +245,18 @@ export class LocalDialProvider implements LLMProvider {
     const runId = this.runIdFor(model);
     const mark = beginRequest(runId);
     let base: string;
+    let upstream: ModelRegistration;
     try {
-      base = this.baseline(model);
+      const resolved = this.resolve(model);
+      base = resolved.base;
+      upstream = resolved.upstream;
     } catch (err) {
       if (err instanceof LocalRunInactiveError) skipRequest(runId, mark);
       else failRequest(runId, mark, err);
       throw err;
     }
     return this.innerAt(base)
-      .createStream(request, model, upstreamEventContext, credential)
+      .createStream(request, upstream, upstreamEventContext, credential)
       .then((inner) => wrapStream(inner, runId, mark))
       .catch((err: unknown) => {
         failRequest(runId, mark, err);
@@ -240,7 +264,7 @@ export class LocalDialProvider implements LLMProvider {
       });
   }
 
-  /** The run that will answer `model` — the same resolution `baseline()` dials.
+  /** The run that will answer `model` — the same resolution `resolve()` dials.
    *  Falls back to the model id when no run is resolvable, which only happens
    *  on a path that then throws `LocalRunInactiveError` before any upstream
    *  call (so the counters are released by `catch`). */

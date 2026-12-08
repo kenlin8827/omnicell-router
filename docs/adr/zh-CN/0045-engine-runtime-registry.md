@@ -796,3 +796,32 @@ Tune 是一连串**完整的模型加载**，所以它的数字好坏完全取�
 仍然保持致命、刻意如此：上一个启动停不下来（`stopActive` 的 60 秒裁决）。那不是候选的属性——它意味着两台引擎要共享一块卡，之后的每个读数都会给「测量本就要排除的争用」计价。
 
 回归面：`backend/tests/local/tune.test.ts`（被拒绝的档位被跳过、带着引擎的原因记录在案，其余候选照常排名并落地；全部候选被拒 → 任务以该原因失败且不留下任何服务中的运行）。
+
+## 修订 —— 2026-12-08：第四个引擎以**源码**发行；拨号重写引擎无法被告知的那个名字
+
+§5 的六道接缝都默认引擎以二进制到达。llm-asm（`alesha-pro/llm.asm`——纯 x86-64 NASM +
+手写 NVIDIA SASS 的推理引擎（Ampere GA10x 生产目标；Blackwell GB20x 仅 dense 的
+bring-up），Linux 静态 ELF，自带 OpenAI 兼容的 HTTP/SSE 端点）不发布任何 release：**仓库本身就是发行版**，安装它的机器负责把它编译出来。三道接缝各长了一个成员，而没有任何一处学到引擎的名字：
+
+- **`EngineDef.postInstall?` 是安装器唯一的新钩子。** 它在解包后的安装目录上、在寻找任何二进制**之前**运行一次；`InstallStage` 为它新增 `'build'`。构建自己的输出以 `build-log` 事件——每次一行——流在同一条 NDJSON 安装流上（下载进度走的那条），于是控制台把编译器尾部渲染进安装抽屉，失败时携带的是引擎自己的原话，而不是一句光秃秃的「构建失败」。拒绝会以引擎自己的 code 中止安装（`build-toolchain-missing` / `source-tree-missing` / `build-failed`）：每一个工具链事实都在安装时探测，绝不臆断。声明了无钩子的引擎不受影响——现成二进制，解包与写记录之间什么都不跑。
+  llm-asm 的钩子按安装的目标运行引擎**自己的** `make -C 00-engine TARGET=<target>`
+  （`nvidia-ga10x` / `nvidia-gb20x`；nasm + GNU `ld`；不需要 C 工具链，也不需要 CUDA
+  toolkit）。
+  因此 `resolveRelease` 钉住当前 `main`
+  提交，codeload tarball 是**唯一**声明的资产——二进制在钩子跑完之前根本不存在。按提交钉死的 URL 保证每次安装都能由展示的版本（短 sha）复现；目标的 `approxBytes: 0` 说明了资产是什么：是源码，不是工具包。
+- **`EngineRuntime.upstreamModelId?` 是拨号时对上游 `model` 字段的重写**（契约按修订增长，如 `catalog`、`drafter` 与 `assets`），面向那些无法被**告知**自己服务 id 的引擎。llm-asm 的门面从启动时给它的 `--model` 路径推导它对外宣告的 id——没有 `--alias`——对任何别的拼法一律回 404。重写送出的正是启动收到的那个值；注册的服务名——控制台显示、客户端指向的那个——不变。这是传输层的事，不是身份：任何目录行、provider 注册与路由都不从它这里学到一个路径。
+- **`EngineDetectSummary.gpuNames` 是「内核与硅片逐一对应」需要的事实。** 手工汇编的 SASS
+  不像 PTX 那样可移植，所以 llm-asm 的 `recommendTarget` 按 GPU **家族**作答，而不是按厂商存在与否：出现 GA10x Ampere 名字时答 `sm86`（厂商的生产目标）；出现 RTX 50xx 名字时答 `sm120`（Blackwell GB20x——仅 dense 内核，厂商在 RTX 5090 上验证过的 Linux 静态 bring-up）；两者都不匹配的卡答 `null`——卡在，但没有任何内核跑得动。目标**表**（`LLM_ASM_TARGET_SPECS`，一行对应厂商仓库的一个 `targets/*.mk`）是适配点：厂商的移植（SM89 Ada 已有脚手架；RDNA3/Xe 求助中）以数据落地，绝不是新分支——而且网关只声明厂商**今天**就能构建的目标，手写内核包不是网关能「适配」出来的东西。服务按**目标**门控：安装行的 target 决定它能服务哪些 GGUF 架构（`qwen35moe`/`qwen3moe` 需要 SM86 包；dense 架构两个目标都能服务），于是一台装了 SM120 构建的机器按名字拒绝 MoE 家族，而不是死在运行时的 `gpu_init` 里。什么都不推荐，好过推荐一个永远无法服务的安装。`detect.ts` 仍然只上报机器事实（§2）；决定留在引擎上。
+- **`EngineDef.targetTable?` 声明厂商的**完整**目标清单**——按厂商自己呈现的顺序,连厂商还建不出来的行也一并声明(`sm89` 脚手架、RDNA3/Xe 求助中、CPU 阶段)——每行带上本机的判定(`installable` / `unusable` / `no-kernels`)与厂商自己的原话作为理由。把一个主流目标藏起来,操作者什么也学不到:门控安装的那套「内核与硅片逐一对应」,同样有资格说出**为什么**一台只有 RTX 5090 的机器、或一台纯 CPU 的机器不被支持。机器判定读的是 `/detect` 路由同一条缓存探测;控制台按原样渲染,不在客户端重排。仅作展示——能安装什么仍由 `targets()` 裁决,可安装的行以 chip 出现,不重复渲染。
+
+**注册表顺序是 `[STRATA, LLMASM, LLAMACPP]`。** 2026-12-07 顺序修订立下的规则在第二个特化引擎身上依旧成立：llm-asm 坐在「按布局门控的特化引擎」与「宽松的兜底」之间，因为它的
+`serves()` 同时以 GGUF 架构**和**已构建的安装为门——它只为自己的内核写过的那些架构参与竞争，它接不了的模型照旧落给 llama.cpp。其余一切不变：选择器、`/plan` 兜底与 `runnable` 徽章继续读它们本就在读的注册表顺序，也没有任何分支写 `engine === 'llm-asm'`。
+
+这个运行时是本 ADR 收录过的最平的一个：`profile: null`（§7 的教训被吸收——什么都不推导，没有生成的配置，没有 sidecar），`accepts` 全 false，以及**一条**门面二进制的 spawn spec。它的拒绝复用既有的 coded 契约：未构建的安装答 `front-end-required`——控制台已会翻译的 code——不带 part，因为没有任何资产行能装上缺的东西：安装**就是**那次构建。`META_SCAN_VERSION` 移到 15：第 14 代的缓存 `runnable` 数组会让每个模型列表都看不见新引擎。
+
+llm-asm 自带的目录天然小而单文件：四个家族（Qwen3.5 MoE、Qwen3-30B MoE、稠密
+Qwen3、Llama 3），十个 GGUF，全部 `gguf-inplace`——引擎就地读 GGUF，拒绝分卷压缩包。
+
+它的上限是**写明的**，不是藏起来的：上游是一个**纯文本**的聊天 API——没有工具定义、没有
+content parts、请求上限 64 条消息 / 64 KiB、`max_tokens` ≤ 2048。提示词与工具完整性有保障，因为网关什么也不剥离；但 agent 循环类客户端无法经由这个引擎驱动工具调用。它仅限
+Linux x64（不匹配的主机按名字拒绝），引擎的裸机 UEFI 模式不在范围内：网关安装并启动的是那个 Linux ELF，别无其它。

@@ -837,6 +837,18 @@ export interface EngineRuntime {
    */
   drafter?: boolean;
   /**
+   * The `model` id this engine's HTTP surface REQUIRES in upstream requests,
+   * when the engine cannot be TOLD one. A server that derives its advertised
+   * id from the launch argv (llm-asm's front-end takes `--model <path>` and
+   * answers 404 for any other spelling) has no alias flag to receive the
+   * registry name with, so the dial must send what the launch was given.
+   * Asked at DIAL time with the record the run serves; the runner's
+   * `servedName` (the operator-facing name, ADR-0044 §7) stays untouched —
+   * this is the request rewrite, not the display name. Absent = the engine
+   * accepts the served name like any OpenAI-compatible server.
+   */
+  upstreamModelId?(input: { modelPath: string; name?: string }): string | undefined;
+  /**
    * Launch rows this engine provides outside its install records (Strata: the
    * per-geometry shape components). They are offered in the console's engine
    * picker and resolved by the runner exactly like an install once the engine's

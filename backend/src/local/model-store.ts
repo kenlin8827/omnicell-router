@@ -404,8 +404,12 @@ export function setLaunchDefaults(
  * 13: a serving verdict may declare `capabilities` (ADR-0045) — the console
  * chips a provider from the union over the engines that serve it, and a cached
  * generation-12 verdict has the fact but not the field.
+ *
+ * 15: a new engine entered the registry (llm-asm, arch-gated, installed as
+ * source), so a cached `runnable` array would keep offering every row's engine
+ * list without it. Re-derive once so the picker offers it where it serves.
  */
-export const META_SCAN_VERSION = 14;
+export const META_SCAN_VERSION = 15;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
