@@ -137,7 +137,7 @@ const PackActionButton: React.FC<{
       onClick={onStart}
     >
       {building ? <Loader2 size={12} style={SPIN} /> : <Hammer size={12} />}
-      <span>{building ? t('localModels.runBuilding') : t('localModels.packAction', { engine: label ?? '' })}</span>
+      <span>{label ?? (building ? t('localModels.runBuilding') : t('localModels.packAction'))}</span>
     </button>
   );
 };
@@ -664,7 +664,7 @@ export const InstalledModelsPage: React.FC = () => {
                 primaryPack ? (
                   <PackActionButton
                     key="pack-primary"
-                    label={engineName(primaryPack.id)}
+                    label={packable.length > 1 ? engineName(primaryPack.id) : null}
                     building={builds.some(
                       (b) => b.modelId === model.id && b.engine === primaryPack.id && b.status === 'building'
                     )}
@@ -702,7 +702,7 @@ export const InstalledModelsPage: React.FC = () => {
                 ...trailingPacks.map((engine) => (
                   <PackActionButton
                     key={`pack-${engine.id}`}
-                    label={engineName(engine.id)}
+                    label={packable.length > 1 ? engineName(engine.id) : null}
                     building={builds.some(
                       (b) => b.modelId === model.id && b.engine === engine.id && b.status === 'building'
                     )}
@@ -901,11 +901,24 @@ export const InstalledModelsPage: React.FC = () => {
                     column instead of a fourth line under the title. Stacked so
                     the column's height matches the facts block beside it, and
                     every row scans the same way: what it is, how big/fresh,
-                    what can be done with it. A downloaded row keeps its repo id
-                    on the origin label's hover. */}
-                <div className="installed-row-facts" title={model.repo === IMPORT_REPO ? undefined : model.repo}>
+                    what can be done with it. A downloaded row shows its HF
+                    repo id as a direct link to the model page; an imported row
+                    has no upstream to jump to. */}
+                <div className="installed-row-facts">
                   <span className="installed-row-size">{fmtSize(model.size)}</span>
-                  <span>{model.repo === IMPORT_REPO ? t('localModels.importedRepo') : t('localModels.downloadedRepo')}</span>
+                  {model.repo === IMPORT_REPO ? (
+                    <span>{t('localModels.importedRepo')}</span>
+                  ) : (
+                    <a
+                      href={`https://huggingface.co/${model.repo}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: 'var(--accent)', overflowWrap: 'anywhere' }}
+                      title={model.repo}
+                    >
+                      {model.repo}
+                    </a>
+                  )}
                   <span>{formatTimestamp(model.downloadedAt)}</span>
                 </div>
                 {/* Action tray — its OWN column (grid area `actions`), rendered

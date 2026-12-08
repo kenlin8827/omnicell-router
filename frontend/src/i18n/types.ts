@@ -579,6 +579,8 @@ export interface TranslationDict {
     effortMapEditTitle: string;
     effortPassthrough: string;
     effortMapHint: string;
+    /** One-click floor fill in the effort-map dialog. */
+    minEffortBtn: string;
     clearEffortMap: string;
     moveUp: string;
     moveDown: string;

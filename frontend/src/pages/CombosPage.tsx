@@ -19,7 +19,7 @@ import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import { memberRuleMatch } from '../lib/glob';
-import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
+import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 
 import { FONT_MONO } from '../lib/fonts';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
@@ -306,6 +306,20 @@ const ComboDialog: React.FC<{
       const next = { ...prev.models[prev.models.length - 1], ...p };
       return { ...prev, models: next.id.trim() ? withAddRow([...real, next]) : [...real, next] };
     });
+
+  /** Fill a thinking FLOOR as effortMap rows — same one-click fill as the
+   *  tier editor: every client level BELOW the chosen minimum maps to it;
+   *  at-or-above levels keep their existing mapping. */
+  const applyMinEffort = (idx: number, raw: string) => {
+    if (!(EFFORT_LEVELS as readonly string[]).includes(raw)) return;
+    const min = raw as ReasoningEffort;
+    const minRank = EFFORT_LEVELS.indexOf(min);
+    patchMember(idx, {
+      effortMap: Object.fromEntries(
+        EFFORT_LEVELS.filter(lvl => EFFORT_LEVELS.indexOf(lvl) < minRank).map(lvl => [lvl, min]),
+      ),
+    });
+  };
   const removeMember = (idx: number) =>
     setWork(prev => ({ ...prev, models: withAddRow(realMembers(prev.models).filter((_, j) => j !== idx)) }));
   const moveMember = (idx: number, dir: -1 | 1) =>
@@ -885,15 +899,31 @@ const ComboDialog: React.FC<{
             closeLabel={t('common.close')}
             width={460}
             footerLeft={
-              <button
-                className="btn"
-                style={{ padding: '5px 12px', fontSize: 'var(--text-xs)' }}
-                onClick={() => patchMember(mapIdx, { effortMap: {} })}
-                disabled={mapped === 0}
-              >
-                <X size={11} />
-                <span style={{ marginLeft: 4 }}>{t('tierPolicy.clearEffortMap')}</span>
-              </button>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                {/* Thinking FLOOR as a one-click map fill — same as the tier
+                    editor's dialog. The picker resets after each fill. */}
+                <Combobox
+                  value={''}
+                  onChange={(v) => applyMinEffort(mapIdx, v)}
+                  placeholder={t('tierPolicy.minEffortBtn')}
+                  clearable={false}
+                  options={EFFORT_LEVELS.filter((l) => l !== 'none' && l !== 'minimal').map((l) => ({
+                    value: l,
+                    label: `${l} ${t(`op.${EFFORT_I18N_KEY[l as ReasoningEffort]}`)}`,
+                  }))}
+                  style={{ width: 170, fontSize: 'var(--text-sm)', padding: '4px 8px' }}
+                  panelMinWidth={200}
+                />
+                <button
+                  className="btn"
+                  style={{ padding: '5px 12px', fontSize: 'var(--text-xs)' }}
+                  onClick={() => patchMember(mapIdx, { effortMap: {} })}
+                  disabled={mapped === 0}
+                >
+                  <X size={11} />
+                  <span style={{ marginLeft: 4 }}>{t('tierPolicy.clearEffortMap')}</span>
+                </button>
+              </div>
             }
             footerRight={
               <button className="btn btn-primary" style={{ padding: '5px 14px', fontSize: 'var(--text-xs)' }} onClick={() => setMapIdx(null)}>

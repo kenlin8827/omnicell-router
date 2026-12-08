@@ -15,7 +15,7 @@ import { Dialog } from '../components/Dialog';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
-import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel } from '../lib/effort';
+import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 import { memberRuleMatch } from '../lib/glob';
 import { fmtLatency } from '../lib/format';
 import { sortModelOptions, modelOption } from '../lib/model-options';
@@ -802,6 +802,30 @@ export const TiersPage: React.FC = () => {
       return next;
     });
 
+  /** Fill a thinking FLOOR as effortMap rows: every client level BELOW the
+   *  chosen minimum maps to it; at-or-above levels keep their existing
+   *  mapping (untouched = the operator's own table wins). Choosing a level
+   *  also clears the `none` row's passthrough (none → min) — that is the
+   *  whole point of a floor. Re-picking a LOWER minimum does not un-map
+   *  higher rows; "Clear all mappings" resets. */
+  const applyMinEffort = (tier: Tier, index: number, raw: string) => {
+    if (!(EFFORT_LEVELS as readonly string[]).includes(raw)) return;
+    const min = raw as ReasoningEffort;
+    const minRank = EFFORT_LEVELS.indexOf(min);
+    patchDraftMembers(tier, (members) => {
+      if (!members[index]) return members;
+      const next = [...members];
+      const row = { ...next[index] };
+      const map = { ...row.effortMap };
+      for (const lvl of EFFORT_LEVELS) {
+        if (EFFORT_LEVELS.indexOf(lvl) < minRank) map[lvl] = min;
+      }
+      row.effortMap = map;
+      next[index] = row;
+      return next;
+    });
+  };
+
   /** One real minimal completion through the production pipeline, pinned to
    * the tier via the auto-<tier> virtual entry — the same force_tier path a
    * client's request takes. Only the SELECTED member (default credential / round-robin
@@ -1375,7 +1399,7 @@ export const TiersPage: React.FC = () => {
                                 {isComboRef ? m.pattern.slice('combo:'.length) : m.pattern}
                               </span>
                             </span>
-                            {m.weight != null && (
+                            {f.selection === 'weighted_round_robin' && m.weight != null && (
                               <span
                                 data-tip={t('tierPolicy.memberWeightHint')}
                                 style={{ flexShrink: 0, fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}
@@ -1479,22 +1503,28 @@ export const TiersPage: React.FC = () => {
                           // line the combo editor's rows use.
                           style={{ flex: 1, minWidth: '180px', fontSize: 'var(--text-sm)', padding: '4px 8px' }}
                         />
-                        {/* Weight ranks the chain first (higher first, ties by
-                            list order) under EVERY strategy, so it is always
-                            editable. Under `weighted_round_robin` it is also
-                            the rotation share; `priority` serves the resulting
-                            chain head and `round_robin` serves equal turns. */}
-                        <input
-                          type="number"
-                          min={1}
-                          max={MEMBER_WEIGHT_MAX}
-                          step={1}
-                          className="input"
-                          data-tip={t('tierPolicy.memberWeightHint')}
-                          style={MEMBER_WEIGHT_INPUT}
-                          value={m.weight ?? 1}
-                          onChange={(e) => updateWeight(tier, i, e.target.value)}
-                        />
+                        {/* Weight is the rotation share — it only means
+                            something under `weighted_round_robin`. Chain
+                            order under `priority` comes from the list order
+                            (drag), and `round_robin` forces all weights to 1. */}
+                        {f.selection === 'weighted_round_robin' && (
+                          <label
+                            style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}
+                          >
+                            {t('combos.weight')}
+                            <input
+                              type="number"
+                              min={1}
+                              max={MEMBER_WEIGHT_MAX}
+                              step={1}
+                              className="input"
+                              data-tip={t('tierPolicy.memberWeightHint')}
+                              style={MEMBER_WEIGHT_INPUT}
+                              value={m.weight ?? 1}
+                              onChange={(e) => updateWeight(tier, i, e.target.value)}
+                            />
+                          </label>
+                        )}
                         <button
                           className="btn btn-sm"
                           style={{ flexShrink: 0 }}
@@ -2198,13 +2228,31 @@ export const TiersPage: React.FC = () => {
               closeLabel={t('common.close')}
               width={460}
               footerLeft={
-                <button
-                  className="btn"
-                  onClick={() => clearEffortMap(mapTarget.tier, mapTarget.index)}
-                >
-                  <X size={13} />
-                  <span>{t('tierPolicy.clearEffortMap')}</span>
-                </button>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  {/* Thinking FLOOR as a one-click map fill: pick a minimum,
+                      every client level below it maps to that level. Pure
+                      effortMap — no separate floor field. The picker resets
+                      after each fill (value pinned to ''). */}
+                  <Combobox
+                    value={''}
+                    onChange={(v) => applyMinEffort(mapTarget.tier, mapTarget.index, v)}
+                    placeholder={t('tierPolicy.minEffortBtn')}
+                    clearable={false}
+                    options={EFFORT_LEVELS.filter((l) => l !== 'none' && l !== 'minimal').map((l) => ({
+                      value: l,
+                      label: `${l} ${t(`op.${EFFORT_I18N_KEY[l as ReasoningEffort]}`)}`,
+                    }))}
+                    style={{ width: 170, fontSize: 'var(--text-sm)', padding: '4px 8px' }}
+                    panelMinWidth={200}
+                  />
+                  <button
+                    className="btn"
+                    onClick={() => clearEffortMap(mapTarget.tier, mapTarget.index)}
+                  >
+                    <X size={13} />
+                    <span>{t('tierPolicy.clearEffortMap')}</span>
+                  </button>
+                </div>
               }
               footerRight={
                 <button className="btn btn-primary" onClick={() => setMapTarget(null)}>
