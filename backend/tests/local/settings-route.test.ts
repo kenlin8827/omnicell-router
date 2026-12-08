@@ -152,3 +152,43 @@ describe('mirror presets', () => {
     expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).hfEndpointPresets.length).toBeGreaterThan(HF_MIRROR_PRESETS_MAX);
   });
 });
+
+describe('engine console switches', () => {
+  test('engines answer enabled by default in console order', async () => {
+    const catalog = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/local-models/engines' })).body);
+    // CONSOLE display order: llama.cpp (the default engine) first, then
+    // Strata — independent of the registry's ranking. An id the registry
+    // does not carry (a default-off niche engine on another branch) simply
+    // does not appear.
+    expect(catalog.engines.map((e: { id: string }) => e.id)).toEqual(['llamacpp', 'strata']);
+    const rows = Object.fromEntries(catalog.engines.map((e: { id: string; enabled: boolean }) => [e.id, e.enabled]));
+    expect(rows['llamacpp']).toBe(true);
+    expect(rows['strata']).toBe(true);
+  });
+
+  test('a flip is stored only when it diverges from the default', async () => {
+    // strata is default-on: disabling STORES, re-enabling deletes.
+    let res = await save({ engines: { strata: { enabled: false } } });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engines).toEqual({ strata: { enabled: false } });
+
+    res = await save({ engines: { strata: { enabled: true } } });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engines).toBeUndefined();
+
+    // The catalog reports the flip either way.
+    const catalog = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/local-models/engines' })).body);
+    const strata = catalog.engines.find((e: { id: string }) => e.id === 'strata');
+    expect(strata.enabled).toBe(true);
+  });
+
+  test('an unknown engine and a non-boolean value are refused', async () => {
+    let res = await save({ engines: { nope: { enabled: false } } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("unknown engine 'nope'");
+
+    res = await save({ engines: { strata: { enabled: 'off' } } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("engine 'strata' needs an explicit enabled boolean");
+  });
+});

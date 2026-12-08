@@ -16,6 +16,7 @@
 import { spawn } from 'node:child_process';
 import { EventRing, MIHOMO_LOG_RING_CAPACITY, nextRingEventId } from '../utils/event-ring.js';
 import type { EngineSpawnSpec } from './engine-runtime.js';
+import { resolveEngineEnabled } from './settings.js';
 import { engineById, readInstalledEngines } from './engines.js';
 import { profileFor, readInstalledModels, rescanModelMeta } from './model-store.js';
 import { readGgufMeta } from './gguf.js';
@@ -114,6 +115,9 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
   if (!model) return { ok: false, code: 'model-missing', error: `model '${opts.modelId}' is not in the registry` };
   const engine = engineById(opts.engine);
   if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${opts.engine}'` };
+  if (!resolveEngineEnabled(engine.id)) {
+    return { ok: false, code: 'engine-disabled', error: `${engine.name} is disabled in local settings — enable it there before building` };
+  }
   const build = engine.runtime?.build;
   if (!build) return { ok: false, code: 'engine-cannot-build', error: `${engine.name} has no launch input it can build` };
   // One active build per (model, engine): two packers writing one pack dir

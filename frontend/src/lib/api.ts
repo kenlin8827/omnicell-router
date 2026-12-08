@@ -3298,6 +3298,9 @@ export interface LocalEngineCatalogRow {
   id: LocalEngineId;
   name: string;
   repo: string;
+  /** The per-engine console switch (ADR-0045 §10): false = disabled — the
+   *  engine keeps its card but refuses install/build/launch. */
+  enabled: boolean;
   description: string;
   /** i18n key of the description; the engine supplies its own card text. */
   descriptionKey?: string;
@@ -3632,14 +3635,11 @@ export interface LocalModelDownloadResult {
   ok?: boolean;
   code?: string;
   error?: string;
-  /** Refusals answered before the stream starts carry their sentence here
-   *  (`catalog-not-installable` names the gate that refused, e.g. engine
-   *  version or missing NVIDIA). */
+  /** Refusals answered before the stream starts carry their sentence here.
+   *  No catalog gate refuses a download any more (2026-12-08: every gate is a
+   *  note beside the control; the runtime launch verdict owns compatibility),
+   *  so what remains is a genuinely bad request (unknown family/model). */
   message?: string;
-  /** The gate behind `catalog-not-installable`. Only a MACHINE fact refuses a
-   *  download (`needs-nvidia`, an unverifiable `requires` token); a missing
-   *  engine part is a note beside the row, never a refusal. */
-  gate?: LocalCatalogGate;
   installed?: LocalInstalledModel;
   resumedFrom?: number;
   /** The prepare step the gateway started on its own when the model's launch
@@ -3707,6 +3707,9 @@ export interface LocalModelSettingsResponse {
   proxyEndpointConfigured: boolean;
   /** Engine-level setup values per engine id (ADR-0045 §10). */
   engineSetup: Record<string, Record<string, string>>;
+  /** The per-engine console switch (ADR-0045 §10): only DISABLED rows are
+   *  stored (`{ enabled: false }`); an absent engine = enabled. */
+  engines: Record<string, { enabled?: boolean }>;
   /** Per-engine auto-discovered setup values (no stored override consulted) —
    *  the setup form pre-fills these so the operator pins a real path. */
   engineSetupResolved: Record<string, Record<string, string>>;
@@ -7066,7 +7069,7 @@ export const api = {
    *  engineSetup entry replaces that engine's setup ({} clears it), and
    *  hfEndpointPresets replaces the WHOLE operator preset list (add and
    *  remove are both a list write). */
-  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>> }): Promise<{ status: string; message?: string }> {
+  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }> }): Promise<{ status: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

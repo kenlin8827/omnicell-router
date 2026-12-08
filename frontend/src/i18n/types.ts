@@ -4887,6 +4887,9 @@ hiddenBadge: string;
     strataPythonHint: string;
     /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
     engineSetupTitle: string;
+    engineSwitchesTitle: string;
+    engineSwitchesHint: string;
+    engineDisabledBadge: string;
     /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: string;
     /** Tooltip of a setup field's directory-picker button. */

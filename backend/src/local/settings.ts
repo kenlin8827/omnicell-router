@@ -47,6 +47,13 @@ export interface LocalModelSettings {
    *  Keys and values are validated by the owning engine's `setup.normalize`;
    *  this store keeps only string maps. */
   engineSetup?: Record<string, Record<string, string>>;
+  /** Per-engine console switch (ADR-0045 §10): a disabled engine stays
+   *  REGISTERED (its card, its files, its verdict vocabulary all survive) but
+   *  refuses to install, build or launch, and its `serves()` verdict answers
+   *  false so it never lands in a model's `runnable` list. Only DISABLED rows
+   *  are stored — the flag mirrors `InstalledModel.enabled`, and absence is
+   *  the one spelling of "enabled". */
+  engines?: Record<string, { enabled?: boolean }>;
 }
 
 /** The market's egress: `direct` uses the runtime's own fetch, `proxy` the
@@ -159,6 +166,21 @@ export function readLocalModelSettings(): LocalModelSettings {
       }
       if (Object.keys(clean).length > 0) out.engineSetup = clean;
     }
+    // Engine console switches: a row stores an explicit boolean that DIVERGES
+    // from the engine's default state (see ENGINES_DISABLED_BY_DEFAULT). Any
+    // other value (junk, a string) reads as the default so a hand-edited file
+    // can never hide an engine by accident.
+    const engines = parsed.engines;
+    if (engines && typeof engines === 'object' && !Array.isArray(engines)) {
+      const clean: Record<string, { enabled?: boolean }> = {};
+      for (const [engineId, blob] of Object.entries(engines as Record<string, unknown>)) {
+        if (!blob || typeof blob !== 'object' || Array.isArray(blob)) continue;
+        const enabled = (blob as { enabled?: unknown }).enabled;
+        if (enabled === false) clean[engineId] = { enabled: false };
+        else if (enabled === true && ENGINES_DISABLED_BY_DEFAULT.includes(engineId)) clean[engineId] = { enabled: true };
+      }
+      if (Object.keys(clean).length > 0) out.engines = clean;
+    }
     return out;
   } catch {
     return {};
@@ -204,4 +226,28 @@ export function resolveLocalEgress(): { egress: LocalEgress; source: 'setting' |
   const stored = readLocalModelSettings().egress;
   if (stored) return { egress: stored, source: 'setting' };
   return { egress: 'direct', source: 'default' };
+}
+
+/** Engines switched OFF unless the operator explicitly enables them.
+ *  llm-asm is a niche combination (Linux x64 + Ampere/Blackwell NVIDIA,
+ *  source-built): out of the box it costs every operator a catalog entry and
+ *  a verdict pass it will almost never answer. The literal id, not the
+ *  engines.ts constant — this module is imported BY engines.ts, and importing
+ *  back would close a load-time cycle. */
+const ENGINES_DISABLED_BY_DEFAULT = ['llm-asm'];
+
+/** The engine's OUT-OF-BOX state: enabled, except ENGINES_DISABLED_BY_DEFAULT.
+ *  The settings PUT stores a row only when the operator's choice diverges from
+ *  this, so absence always reads as the default — never a stale override. */
+export function isEngineEnabledByDefault(engineId: string): boolean {
+  return !ENGINES_DISABLED_BY_DEFAULT.includes(engineId);
+}
+
+/** The per-engine console switch: a disabled engine stays registered but
+ *  refuses to install/build/launch (ADR-0045 §10). Absent = the engine's
+ *  default state (enabled, except ENGINES_DISABLED_BY_DEFAULT). */
+export function resolveEngineEnabled(engineId: string): boolean {
+  const stored = readLocalModelSettings().engines?.[engineId]?.enabled;
+  if (typeof stored === 'boolean') return stored;
+  return !ENGINES_DISABLED_BY_DEFAULT.includes(engineId);
 }

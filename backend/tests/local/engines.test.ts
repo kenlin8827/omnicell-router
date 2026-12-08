@@ -10,8 +10,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { catalogModelGate, compareVersions, engineById, gateBlocksDownload, missingCompanionBinaries, probeEngineAvailability } from '../../src/local/engines.js';
-import type { CatalogGate, CatalogPartFacts } from '../../src/local/engines.js';
+import { catalogModelGate, compareVersions, engineById, missingCompanionBinaries, probeEngineAvailability } from '../../src/local/engines.js';
+import type { CatalogPartFacts } from '../../src/local/engines.js';
 import { localTransport } from '../../src/local/transport.js';
 
 const STRATA = engineById('strata')!;
@@ -445,31 +445,6 @@ describe('catalog install gate', () => {
       engineInstalled: true,
       assets: [],
     }).ok).toBe(true);
-  });
-});
-
-/**
- * A gate is a MESSAGE, not always a veto. Only a machine fact (no NVIDIA
- * driver, a requirement this build cannot verify) refuses the download: the
- * bytes could never run on this host. Everything the engines page installs or
- * updates is a note beside an offered download — the weights do not need the
- * part, only the LAUNCH does.
- */
-describe('catalog gate download classification', () => {
-  const cases: Array<[CatalogGate, boolean]> = [
-    [{ ok: false, code: 'front-end-required' }, false],
-    [{ ok: false, code: 'shape-engine-required', part: { asset: 'shape:strata-q4-lite', name: 'strata-q4-lite' } }, false],
-    [{ ok: false, code: 'engine-not-installed' }, false],
-    [{ ok: false, code: 'engine-too-old', param: '0.1.44' }, false],
-    [{ ok: false, code: 'needs-nvidia' }, true],
-    [{ ok: false, code: 'unknown-requirement', param: 'npu' }, true],
-    [{ ok: true }, false],
-  ];
-
-  test('only a machine fact refuses the transfer', () => {
-    for (const [gate, blocks] of cases) {
-      expect(gateBlocksDownload(gate)).toBe(blocks);
-    }
   });
 });
 

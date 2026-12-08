@@ -18,13 +18,13 @@ import {
   catalogModelGate,
   engineById,
   engineRuntimeInfo,
-  gateBlocksDownload,
   installedEngineVersion,
   installedEngineFor,
   installedEnginesFor,
   launchableEngines,
   probeEngineAvailability,
   recommendTargets,
+  sortEnginesForConsole,
   type EngineAvailability,
   type EngineDef,
 } from '../local/engines.js';
@@ -86,9 +86,11 @@ import {
   HF_MIRROR_PRESETS_MAX,
   HF_MIRROR_PRESET_LABEL_MAX,
   defaultModelsDir,
+  isEngineEnabledByDefault,
   isMirrorUrl,
   normalizeMirrorUrl,
   readLocalModelSettings,
+  resolveEngineEnabled,
   resolveHfEndpoint,
   resolveHfToken,
   resolveLocalEgress,
@@ -250,6 +252,12 @@ function parseRunOptions(body: Record<string, unknown>): Partial<LocalRunOptions
   };
 }
 
+/** The one refusal text for a disabled engine's write actions (ADR-0045 §10): the
+ *  code names the switch, the message names the page that owns it. */
+function engineDisabledMessage(engine: { name: string }): string {
+  return `${engine.name} is disabled in local settings — enable it there before installing, building or launching`;
+}
+
 export function registerLocalModelRoutes(app: FastifyInstance): void {
   // Catalog + install state: everything the engine cards render in one read.
   // `installs` carries EVERY build target installed for the engine (a CPU
@@ -262,10 +270,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // Abandoned archives staged under `engines/downloads`, before the
       // retention sweep reclaims them (ADR-0022).
       partialBytes: engineDownloadPartBytes(),
-      engines: ENGINES.map((engine) => ({
+      engines: sortEnginesForConsole(ENGINES).map((engine) => ({
         id: engine.id,
         name: engine.name,
         repo: engine.repo,
+        // The per-engine console switch (ADR-0045 §10): a disabled engine keeps
+        // its card but refuses install/build/launch, so the console can dim the
+        // actions instead of letting the click discover the refusal.
+        enabled: resolveEngineEnabled(engine.id),
         description: engine.description,
         ...(engine.descriptionKey ? { descriptionKey: engine.descriptionKey } : {}),
         binaryNames: engine.binaryNames,
@@ -378,6 +390,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.post('/api/admin/local-models/engines/:id/catalog/download', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
+    if (!resolveEngineEnabled(engine.id)) {
+      return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
+    }
     const catalog = engine.runtime?.catalog?.() ?? null;
     if (!catalog) {
       return reply.status(404).send({
@@ -401,34 +416,12 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // (`model.anchor`), so this route and the console cannot disagree.
     const anchorPath = model.anchor ?? (model.files.find((file) => file.role === 'dense') ?? model.files[0]).path;
     const anchor = model.files.find((file) => file.path === anchorPath) ?? model.files[0];
-    // What the size NEEDS is the catalog's declaration, checked against this
-    // machine and this install BEFORE the transfer starts. Only a MACHINE fact
-    // refuses (`gateBlocksDownload`): an NVFP4 size is a 129 GB download an AMD
-    // box could never run. A missing PART — the front-end runtime, a shape
-    // component, the engine itself, an engine below the catalog's floor — does
-    // NOT refuse: the weights are the expensive half, the console shows the note
-    // and the jump to the part, and the runtime verdict keeps the model
-    // unlaunchable until it is installed. This route downloads WEIGHTS; it never
-    // installs an engine's parts as a side effect of a model click (ADR-0045).
-    const detect = summarizeDetect(await cachedDetect());
-    const engineVersion = installedEngineVersion(engine.id);
-    const engineInstalled = installedEnginesFor(engine.id).length > 0;
-    const assets = engineAssets(engine);
-    const preGate = catalogModelGate(model, {
-      ...(engineVersion ? { engineVersion } : {}),
-      machine: detect,
-      component: launchedBy(family.layout),
-      engineInstalled,
-      assets,
-    });
-    if (!preGate.ok && gateBlocksDownload(preGate)) {
-      return reply.status(409).send({
-        status: 'error',
-        code: 'catalog-not-installable',
-        gate: preGate,
-        message: `this size cannot run on this machine: ${preGate.code}${preGate.param ? ` (${preGate.param})` : ''}`,
-      });
-    }
+    // What the size NEEDS is annotated by the catalog read (`gates`) and the
+    // console shows it beside the control; the download itself is NEVER gated
+    // (ADR-0045, 2026-12-08 amendment): the engine couples to the platform, the
+    // weights are engine-agnostic bytes, and only the runtime launch verdict
+    // decides compatibility. This route downloads WEIGHTS; it never installs an
+    // engine's parts as a side effect of a model click.
 
     reply.hijack();
     const raw = reply.raw;
@@ -505,6 +498,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const engine = engineById(engineId);
     if (!engine) {
       return reply.status(404).send({ status: 'error', message: 'unknown engine' });
+    }
+    if (!resolveEngineEnabled(engine.id)) {
+      return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
     }
     const body = (req.body ?? {}) as { target?: unknown; version?: unknown };
     const target = typeof body.target === 'string' && body.target.trim() ? body.target.trim() : undefined;
@@ -634,6 +630,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.post('/api/admin/local-models/engines/:id/assets/install', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
+    if (!resolveEngineEnabled(engine.id)) {
+      return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
+    }
     if (!engine.runtime?.installAsset) {
       return reply.status(400).send({ status: 'error', message: `${engine.name} declares no installable assets` });
     }
@@ -1102,6 +1101,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       /** Engine-level setup values per engine id (ADR-0045 §10), validated on
        *  write by the owning engine's `setup.normalize`. */
       engineSetup: stored.engineSetup ?? {},
+      /** The per-engine console switch (ADR-0045 §10). Only disabled rows are
+       *  stored — the console reads this map for the switches' current state. */
+      engines: stored.engines ?? {},
       /** The path each engine uses when nothing is pinned — the console shows
        *  these in the setup form, so the operator sees the directory a launch
        *  will use. Computed by each engine's own setup.resolve. */
@@ -1216,6 +1218,31 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       }
       if (Object.keys(next).length > 0) stored.engineSetup = next;
       else delete stored.engineSetup;
+    }
+    // Engine console switches (ADR-0045 §10): per-engine `{ enabled: boolean }`,
+    // explicit boolean only (the same rule as the model enabled route — a typo
+    // must not read as `false` and silently disable an engine). Only rows that
+    // DIVERGE from the engine's default state are stored: for a default-on
+    // engine `true` deletes the entry, for a default-off one (llm-asm) `false`
+    // does — absence always means the default, never a stale override.
+    if (body.engines !== undefined) {
+      if (!body.engines || typeof body.engines !== 'object' || Array.isArray(body.engines)) {
+        return reply.status(400).send({ status: 'error', message: 'engines must be an object keyed by engine id' });
+      }
+      const next = { ...(stored.engines ?? {}) };
+      for (const [engineId, raw] of Object.entries(body.engines as Record<string, unknown>)) {
+        if (!engineById(engineId)) {
+          return reply.status(400).send({ status: 'error', message: `unknown engine '${engineId}'` });
+        }
+        const enabled = (raw as { enabled?: unknown } | null)?.enabled;
+        if (typeof enabled !== 'boolean') {
+          return reply.status(400).send({ status: 'error', message: `engine '${engineId}' needs an explicit enabled boolean` });
+        }
+        if (isEngineEnabledByDefault(engineId) === enabled) delete next[engineId];
+        else next[engineId] = { enabled };
+      }
+      if (Object.keys(next).length > 0) stored.engines = next;
+      else delete stored.engines;
     }
     try {
       writeLocalModelSettings(stored);
