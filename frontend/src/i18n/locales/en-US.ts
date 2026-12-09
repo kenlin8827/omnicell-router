@@ -789,6 +789,7 @@ export const enUS: TranslationDict = {
     apiKeyPlaceholder: 'API Key',
     idAndUrlRequired: 'Provider ID and Base URL are required',
     emptyConnected: 'No providers connected yet — connect one from the catalog or create a custom one.',
+    emptyFiltered: 'No connected provider matches the current filters — {n} hidden by them.',
     pmManage: 'Manage models',
     providerDisable: 'Disable provider',
     providerEnable: 'Enable provider',

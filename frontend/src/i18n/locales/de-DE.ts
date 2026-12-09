@@ -789,6 +789,7 @@ export const deDE: TranslationDict = {
     apiKeyPlaceholder: 'API-Key',
     idAndUrlRequired: 'Anbieter-ID und Base-URL sind erforderlich',
     emptyConnected: 'Noch keine Anbieter verbunden — aus dem Katalog verbinden oder einen benutzerdefinierten anlegen.',
+    emptyFiltered: 'Kein verbundener Anbieter entspricht den aktuellen Filtern — {n} ausgeblendet.',
     pmManage: 'Modelle verwalten',
     providerDisable: 'Anbieter deaktivieren',
     providerEnable: 'Anbieter aktivieren',

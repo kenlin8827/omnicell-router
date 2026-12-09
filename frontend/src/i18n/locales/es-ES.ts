@@ -787,6 +787,7 @@ export const esES: TranslationDict = {
     apiKeyPlaceholder: 'Clave API',
     idAndUrlRequired: 'Se requieren ID de proveedor y URL base',
     emptyConnected: 'Aún no hay proveedores conectados — conecta uno del catálogo o crea uno personalizado.',
+    emptyFiltered: 'Ningún proveedor conectado coincide con los filtros actuales — {n} oculto(s).',
     pmManage: 'Gestionar modelos',
     providerDisable: 'Desactivar proveedor',
     providerEnable: 'Activar proveedor',

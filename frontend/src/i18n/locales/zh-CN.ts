@@ -777,6 +777,7 @@ export const zhCN: TranslationDict = {
     apiKeyPlaceholder: 'API 密钥',
     idAndUrlRequired: '请先填写 Provider ID 和 Base URL',
     emptyConnected: '还没有已连接的服务商 —— 可从模型目录连接或创建自定义。',
+    emptyFiltered: '没有符合当前筛选条件的已连接服务商 —— 有 {n} 个被筛选条件隐藏。',
     pmManage: '维护模型',
     providerDisable: '禁用服务商',
     providerEnable: '启用服务商',

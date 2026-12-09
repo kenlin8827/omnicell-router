@@ -780,6 +780,8 @@ export interface TranslationDict {
     apiKeyPlaceholder: string;
     idAndUrlRequired: string;
     emptyConnected: string;
+    /** Connected tab empty state when a filter (status / origin / query) hides every connected provider; {n} = count hidden. */
+    emptyFiltered: string;
     pmManage: string;
     /** Provider-level operator takedown (whole provider out of routing). */
     providerDisable: string;

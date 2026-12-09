@@ -789,6 +789,7 @@ export const koKR: TranslationDict = {
     apiKeyPlaceholder: 'API 키',
     idAndUrlRequired: '공급자 ID 와 베이스 URL 이 필요합니다',
     emptyConnected: '연결된 공급자가 아직 없습니다 — 카탈로그에서 연결하거나 사용자 지정으로 만드세요.',
+    emptyFiltered: '현재 필터와 일치하는 연결된 공급자가 없습니다 — {n}개가 숨겨져 있습니다.',
     pmManage: '모델 관리',
     providerDisable: '공급자 비활성화',
     providerEnable: '공급자 활성화',

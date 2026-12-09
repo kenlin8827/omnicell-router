@@ -789,6 +789,7 @@ export const jaJP: TranslationDict = {
     apiKeyPlaceholder: 'API キー',
     idAndUrlRequired: 'プロバイダー ID とベース URL は必須です',
     emptyConnected: '接続済みのプロバイダーはまだありません — カタログから接続するか、カスタムで作成してください。',
+    emptyFiltered: '現在のフィルターに一致する接続済みプロバイダーはありません — {n} 件が非表示です。',
     pmManage: 'モデルを管理',
     providerDisable: 'プロバイダーを無効化',
     providerEnable: 'プロバイダーを有効化',

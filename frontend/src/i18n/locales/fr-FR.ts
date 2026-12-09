@@ -791,6 +791,7 @@ export const frFR: TranslationDict = {
     apiKeyPlaceholder: 'Clé API',
     idAndUrlRequired: 'L’ID du fournisseur et l’URL de base sont requis',
     emptyConnected: 'Aucun fournisseur connecté pour l’instant — connectez-en un depuis le catalogue ou créez-en un personnalisé.',
+    emptyFiltered: 'Aucun fournisseur connecté ne correspond aux filtres actuels — {n} masqué(s).',
     pmManage: 'Gérer les modèles',
     providerDisable: 'Désactiver le fournisseur',
     providerEnable: 'Activer le fournisseur',

@@ -789,6 +789,7 @@ export const ptBR: TranslationDict = {
     apiKeyPlaceholder: 'Chave de API',
     idAndUrlRequired: 'ID do provedor e URL base são obrigatórios',
     emptyConnected: 'Ainda não há provedores conectados — conecte um do catálogo ou crie um personalizado.',
+    emptyFiltered: 'Nenhum provedor conectado corresponde aos filtros atuais — {n} oculto(s).',
     pmManage: 'Gerenciar modelos',
     providerDisable: 'Desativar provedor',
     providerEnable: 'Ativar provedor',

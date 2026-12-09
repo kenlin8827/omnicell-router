@@ -1428,7 +1428,7 @@ export const KeysPage: React.FC = () => {
   // Takedown filter for the Connected tab: disabled providers stay listed
   // (they are not deleted), so the tab needs an explicit all/enabled/disabled
   // selector instead of relying on the badge as the only signal.
-  const [connectedStatus, setConnectedStatus] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [connectedStatus, setConnectedStatus] = useState<'all' | 'enabled' | 'disabled'>('enabled');
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState(CATALOG_PAGE_SIZE);
   const [connectedPage, setConnectedPage] = useState(1);
@@ -1898,7 +1898,7 @@ export const KeysPage: React.FC = () => {
     setActiveTab('connected');
     setConnectedQuery('');
     setConnectedOrigin('all');
-    setConnectedStatus('all');
+    setConnectedStatus('enabled');
     setConnectedPage(1);
     setFocusProviderId(id);
   };
@@ -2940,7 +2940,11 @@ export const KeysPage: React.FC = () => {
             );
           })}
           {connectedResults.length === 0 && !ocError && (
-            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('op.emptyConnected')}</div>
+            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
+              {keyedProviders.length === 0
+                ? t('op.emptyConnected')
+                : t('op.emptyFiltered', { n: keyedProviders.length })}
+            </div>
           )}
         </div>
         </div>
