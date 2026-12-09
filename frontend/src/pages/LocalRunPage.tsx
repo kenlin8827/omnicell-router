@@ -36,6 +36,7 @@ import {
   type LocalEnginesResponse,
   type LocalEngineVerdict,
   type LocalInstalledModel,
+  type LocalLaunchDefaults,
   type LocalPlanResponse,
   type LocalRun,
   type LocalRunLogLine,
@@ -54,6 +55,8 @@ import { engineRefusal } from '../lib/local-engine-verdict';
 import { LOCAL_CTX_LADDER } from '../lib/defaults';
 import { draftFileLabel, draftOptionOffered, offeredDraftValues, pickLlamaAutoDraft } from '../lib/local-draft';
 import { useI18n } from '../i18n/I18nContext';
+import { pickLocaleText } from '../lib/plugin-config';
+import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
@@ -99,11 +102,11 @@ interface EngineChoice {
   backend: string;
   label: string;
   /** The component that provides this target without an install record
-   *  (`strata-hy4`); rides the tooltip, never the label. */
+   *  (a shape component); rides the tooltip, never the label. */
   component?: string;
 }
 
-/** GPU build over CPU. Catalog order breaks ties, and that order puts Strata
+/** GPU build over CPU. Catalog order breaks ties, and that order puts the
  *  (the specialized engine) ahead of llama.cpp — no per-engine ranking here. */
 function bestEngineChoice(choices: readonly EngineChoice[]): EngineChoice | null {
   return choices.find((c) => c.backend !== 'cpu') ?? choices[0] ?? null;
@@ -118,16 +121,17 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
     // refuses the launch anyway, so offering it is a dead choice.
     if (engine.enabled === false) continue;
     if (model.meta?.engines?.[engine.id]?.serves !== true) continue;
-    // A declared launch row (a Strata shape component) is a launch choice even
+    // A declared launch row (a shape component) is a launch choice even
     // though the engine itself has no install record. The launch is addressed by
     // engine + target only, so a target is offered ONCE and an install wins:
     // the component that serves THIS model is resolved by the engine, not here.
     const seen = new Set<string>();
+    const engineChoices: EngineChoice[] = [];
     for (const row of [...engine.installs, ...engine.launchTargets]) {
       if (seen.has(row.target)) continue;
       seen.add(row.target);
       const target = engine.targets.find((item) => item.id === row.target);
-      out.push({
+      engineChoices.push({
         engine: engine.id,
         engineName: engine.name,
         target: row.target,
@@ -137,12 +141,15 @@ function engineChoicesFor(catalog: LocalEnginesResponse, model: LocalInstalledMo
         ...(row.component ? { component: row.component } : {}),
       });
     }
+    // CPU builds are the fallback: they run anything, slowly. Inside ONE
+    // engine they come LAST (ADR-0045) — the install list is sorted by
+    // target id, so "cpu" would otherwise lead — while that engine's GPU
+    // builds keep its own target order. The partition is per engine, NOT a
+    // global CPU-last pass, so one engine's builds stay adjacent in the
+    // picker instead of being split by another engine's GPU build.
+    out.push(...engineChoices.filter((c) => c.backend !== 'cpu'), ...engineChoices.filter((c) => c.backend === 'cpu'));
   }
-  // CPU builds are the fallback: they run anything, slowly. Keep them LAST in
-  // the picker (the install list itself is sorted by target id, so "cpu" would
-  // otherwise lead), while every GPU build keeps the catalog order — engine
-  // registry order first, the engine's own targets second.
-  return [...out.filter((c) => c.backend !== 'cpu'), ...out.filter((c) => c.backend === 'cpu')];
+  return out;
 }
 
 /** Section caption row (mirrors the engines page's sectionTitle). */
@@ -203,7 +210,7 @@ const PlanBar: React.FC<{
   );
 };
 
-/** A labelled switch row (thinking mode / LAN access / the acceleration toggles). */
+/** A labelled switch row (LAN access / the KV-cache switch / crash restart). */
 const ToggleRow: React.FC<{
   label: string;
   hint?: string;
@@ -244,7 +251,7 @@ const ToggleRow: React.FC<{
 );
 
 export const LocalRunPage: React.FC = () => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   // The gateway's listen port, for the ready-state gateway snippet (the same
@@ -264,8 +271,6 @@ export const LocalRunPage: React.FC = () => {
   const [enginePick, setEnginePick] = useState(''); // `engine:target`
   const [ctxPick, setCtxPick] = useState<number>(0); // 0 = auto
   const [nglPick, setNglPick] = useState<number>(-1); // -1 = auto
-  const [thinking, setThinking] = useState(false);
-  const [flashAttn, setFlashAttn] = useState(true);
   const [kvQ8, setKvQ8] = useState(true);
   const [autoRestart, setAutoRestart] = useState(true);
   // The resource switch: true = leave room for the desktop (the planner's
@@ -274,14 +279,15 @@ export const LocalRunPage: React.FC = () => {
   /** Bumped after a capability switch (spec/vision) writes the profile, so
    *  the plan — and with it the engine's declaration chips — re-resolves. */
   const [planNonce, setPlanNonce] = useState(0);
-  const [threads, setThreads] = useState(0);
   const [extraArgs, setExtraArgs] = useState('');
   const [detectingDrafts, setDetectingDrafts] = useState(false);
   /** Hand-edit the paired draft GGUF path (hidden until asked). */
   const [editDraftPath, setEditDraftPath] = useState(false);
   /** Server-side path picker for draft GGUF / mmproj overrides. */
   const [pathPicker, setPathPicker] = useState<null | { field: 'draftModel' | 'mmproj'; path: string }>(null);
-  /** The last measured speed (the engine's reading, not the estimate). */
+  /** Blocked-engine rows below the picker fold away by default (operator
+   *  request): one toggle row carries the count, expanding shows the reasons. */
+  const [showBlocked, setShowBlocked] = useState(false);
   const [benchmarking, setBenchmarking] = useState(false);
   const [benchSpeed, setBenchSpeed] = useState<number | null>(null);
   /** Cleared on unmount so the tune poll loop stops calling setState/navigating. */
@@ -305,9 +311,9 @@ export const LocalRunPage: React.FC = () => {
   /** Search the drafter axis too: measure the same (ctx, mode) with it off.
    *  Off by default — it adds a full model load for one comparison. */
   const [tuneDrafting, setTuneDrafting] = useState(false);
-  /** Closed by default: the engine derives its own launch inputs, so threads /
-   *  extra args / the engine profile are the exception path, and four open
-   *  control rows would stretch the form for a value most launches never set.
+  /** Closed by default: the engine derives its own launch inputs, so extra
+   *  args and the engine profile are the exception path, and open control rows
+   *  would stretch the form for a value most launches never set.
    *  Shut is not hidden — the trigger line still reports the overrides the next
    *  Start will reuse, and `needsSetup` opens it from the unlock row. */
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -416,10 +422,19 @@ export const LocalRunPage: React.FC = () => {
   const activeRuntime = catalogOf(choice?.engine)?.runtime ?? null;
 
   /** The controls THIS model's launch honours. The plan answers per model when
-   *  the gateway narrows them (one engine, several load mechanisms — Strata: a
+   *  the gateway narrows them (one engine, several load mechanisms — a
    *  shape family takes no `--kv` and has no draft depth); the engine card's
    *  static table is the fallback, and is what an older gateway can send. */
   const activeAccepts = plan?.accepts ?? activeRuntime?.accepts ?? null;
+  /** The shared ctx ladder reaches this launch at all. Absent on an older
+   *  gateway = yes; `false` means the engine resolves the window itself, so a
+   *  picker here would be a number the launch never reads. */
+  const showCtxLadder = activeRuntime?.ctxInput !== false;
+  const showResourceMode = activeRuntime?.placement === 'gateway' || activeAccepts?.resources === true;
+  const showLayerPick = activeAccepts?.ngl !== false && activeRuntime?.placement !== 'engine' && choice?.backend !== 'cpu';
+  /** The whole WHAT-IT-COSTS frame is those three inputs; an engine that owns
+   *  all of them leaves nothing to put here, so the frame goes with them. */
+  const showResourceGroup = showCtxLadder || showResourceMode || showLayerPick;
 
   /** Active run of the selected model (latest first from the backend). */
   const activeRun: LocalRun | null = useMemo(
@@ -592,9 +607,6 @@ export const LocalRunPage: React.FC = () => {
         headroom,
         // The launch options that change the engine argv, so the plan's
         // command panel describes the launch the Start button would fire.
-        flashAttn,
-        reasoning: thinking,
-        threads,
         extraArgs: extraArgs.trim() ? extraArgs.trim().split(/\s+/).slice(0, 32) : [],
       }).then((data) => {
         setPlan(data);
@@ -607,7 +619,7 @@ export const LocalRunPage: React.FC = () => {
     return () => {
       if (planTimer.current) clearTimeout(planTimer.current);
     };
-  }, [modelId, choice, ctxPick, nglPick, kvQ8, headroom, flashAttn, thinking, threads, extraArgs, planNonce]);
+  }, [modelId, choice, ctxPick, nglPick, kvQ8, headroom, extraArgs, planNonce]);
 
   /** Write one run's recorded launch back into the form. `options.ctx === 0`
    *  and `options.ngl < 0` stay "auto" — those are what the operator submitted;
@@ -619,35 +631,19 @@ export const LocalRunPage: React.FC = () => {
     if (!o) return;
     setCtxPick(o.ctx ?? 0);
     setNglPick(o.ngl ?? -1);
-    setThinking(o.reasoning ?? false);
-    setFlashAttn(o.flashAttn ?? true);
     setKvQ8(o.kvCacheQ8 ?? true);
     setAutoRestart(o.autoRestart ?? true);
     setHeadroom(o.headroom ?? true);
-    setThreads(o.threads ?? 0);
     setExtraArgs(o.extraArgs?.length ? o.extraArgs.join(' ') : '');
   };
 
   /** Seed the form from host-side launchDefaults (last successful Start / tune). */
-  const fillFromDefaults = (defaults: {
-    ctx: number;
-    ngl: number;
-    flashAttn: boolean;
-    kvCacheQ8: boolean;
-    reasoning: boolean;
-    autoRestart: boolean;
-    headroom: boolean;
-    threads: number;
-    extraArgs: string[];
-  }) => {
+  const fillFromDefaults = (defaults: LocalLaunchDefaults) => {
     setCtxPick(defaults.ctx ?? 0);
     setNglPick(defaults.ngl ?? -1);
-    setThinking(defaults.reasoning ?? false);
-    setFlashAttn(defaults.flashAttn ?? true);
     setKvQ8(defaults.kvCacheQ8 ?? true);
     setAutoRestart(defaults.autoRestart ?? true);
     setHeadroom(defaults.headroom ?? true);
-    setThreads(defaults.threads ?? 0);
     setExtraArgs(defaults.extraArgs?.length ? defaults.extraArgs.join(' ') : '');
   };
 
@@ -657,6 +653,11 @@ export const LocalRunPage: React.FC = () => {
 
   const pickModel = (id: string) => {
     stickToRunEngine.current = false;
+    // A MANUAL pick wins over the tune-follow loop: the loop applies a result
+    // only while `shownModelId` still names the job's model, so updating it
+    // HERE is what keeps a running tune from rewriting a form the operator
+    // just pointed at a different model.
+    shownModelId.current = id;
     setModelId(id);
     setParams(id ? { model: id } : {}, { replace: true });
     const model = models.find((m) => m.id === id);
@@ -700,12 +701,9 @@ export const LocalRunPage: React.FC = () => {
         ctx: ctxPick,
         // A cpu build never layers; the manual pick only rides GPU backends.
         ngl: chosen.backend === 'cpu' ? -1 : nglPick,
-        flashAttn,
         kvCacheQ8: kvQ8,
-        reasoning: thinking,
         autoRestart,
         headroom,
-        threads,
         extraArgs: extraArgs.trim() ? extraArgs.trim().split(/\s+/).slice(0, 32) : [],
       });
       if (result.status !== 'ok') {
@@ -947,7 +945,7 @@ export const LocalRunPage: React.FC = () => {
 
   /**
    * Build & run (ADR-0045 §9): the engine builds the launch input it derives
-   * (Strata: the pack, by the workspace's own packer); when the job finishes
+   * (the pack, by the workspace's own packer); when the job finishes
    * the model's verdict flips to runnable and the launch fires with the
    * automatic parameter set. One click, no packer command line.
    */
@@ -1075,7 +1073,7 @@ export const LocalRunPage: React.FC = () => {
 
   // When there is no active run on this engine, seed the form from host-side
   // launchDefaults (last successful Start / tune winner). Fall back to an
-  // engine profile's resourceMode when nothing was remembered yet (Strata).
+  // engine profile's resourceMode when nothing was remembered yet.
   // An active run's fillFromRun owns the form and must not be overridden.
   useEffect(() => {
     if (!choice || !selectedModel) return;
@@ -1182,9 +1180,9 @@ export const LocalRunPage: React.FC = () => {
       : '';
   // Empty = auto. For display of "will use X" and the paired file, resolve
   // the llama.cpp-shaped select (`specType`) the same way the launch does —
-  // branch on the field key, never on `engine === 'llamacpp'` (ADR-0045).
+  // branch on the field key, never on the engine id (ADR-0045).
   const autoPick = !specValue && specField?.key === 'specType'
-    ? pickLlamaAutoDraft(selectedModel?.draftMatch)
+    ? pickLlamaAutoDraft(choice?.engine ?? '', selectedModel?.draftMatch)
     : null;
   const effectiveSpec = specValue || autoPick?.specType || '';
   /** One label rule for the select's rows, the auto badge and the collapsed
@@ -1192,7 +1190,7 @@ export const LocalRunPage: React.FC = () => {
   const specOptionLabel = (value: string): string => {
     const option = specField?.options?.find((candidate) => candidate.value === value);
     if (!option) return value;
-    return option.labelKey ? t(option.labelKey) : option.label;
+    return option.labelKey ? (typeof option.labelKey === 'string' ? t(option.labelKey) : pickLocaleText(option.labelKey, lang) ?? '') : option.label ?? '';
   };
   /** Extra `--spec-type` values stored beside the primary pick (llama.cpp's
    *  comma-separated list). They live on the same profile, so the file row and
@@ -1220,18 +1218,18 @@ export const LocalRunPage: React.FC = () => {
     : null;
   const specOptions = specField
     ? [
-        { value: '', label: t(specField.placeholderKey ?? 'localModels.runSpecAuto') },
+        { value: '', label: typeof specField.placeholderKey === 'string' ? t(specField.placeholderKey) : pickLocaleText(specField.placeholderKey ?? {}, lang) ?? '' },
         ...(specField.options ?? [])
           .filter((option) => draftOptionOffered(option, offered))
           .map((option) => ({
             value: option.value,
-            label: option.labelKey ? t(option.labelKey) : option.label,
+            label: option.labelKey ? (typeof option.labelKey === 'string' ? t(option.labelKey) : pickLocaleText(option.labelKey, lang) ?? '') : option.label ?? '',
           })),
       ]
     : [];
   /** The drafter axis Tune can search: only when THIS launch's form offers an
    *  explicit `off`, so the extra candidate compares "what I have" with "without
-   *  the draft layer". Found by declaration (llama.cpp's `specType`, Strata's
+   *  the draft layer". Found by declaration (llama.cpp's `specType`, the
    *  `drafting`), never by engine id. A family whose drafter is mandatory has
    *  nothing to measure, and its form would not render the switch either.
    *  `drafterPossible` is the other half: auto with nothing paired drafts
@@ -1329,7 +1327,7 @@ export const LocalRunPage: React.FC = () => {
     "messages": [{"role": "user", "content": "Hello!"}]
   }'`;
 
-  // First-load readout: an engine that declares its eager bytes (Strata maps
+  // First-load readout: an engine that declares its eager bytes (maps
   // the pack's dense half, not the whole GGUF) names the base; everything
   // else loads the whole file. ONE display rate for both (no drift twin).
   const firstLoadMin = selectedModel
@@ -1444,7 +1442,8 @@ export const LocalRunPage: React.FC = () => {
                  *  target the right, one thin internal divider between. The
                  *  button is still ONE option — clicking anywhere picks that
                  *  engine+target pair — but the two facts stay visually
-                 *  separable when many builds share one engine name. */}
+                 *  separable only when the engine actually offers SEVERAL
+                 *  builds in this picker; a lone build shows the name alone. */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {launchableChoices.length > 0 ? (
                     <SegGroup
@@ -1452,12 +1451,20 @@ export const LocalRunPage: React.FC = () => {
                       wrap
                       value={choice ? `${choice.engine}:${choice.target}` : ''}
                       onChange={setEnginePick}
-                      options={launchableChoices.map((c) => ({
-                        value: `${c.engine}:${c.target}`,
-                        label: c.engineName,
-                        label2: c.targetLabel,
-                        title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
-                      }))}
+                      options={launchableChoices.map((c) => {
+                        // Split the button ONLY when this engine actually
+                        // offers several builds HERE — an engine with one
+                        // installed build (or one declared target) has no
+                        // axis to separate, so the segment shows the name
+                        // alone instead of a constant tail.
+                        const several = launchableChoices.filter((o) => o.engine === c.engine).length > 1;
+                        return {
+                          value: `${c.engine}:${c.target}`,
+                          label: c.engineName,
+                          label2: several ? c.targetLabel : undefined,
+                          title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
+                        };
+                      })}
                     />
                   ) : (
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1468,71 +1475,83 @@ export const LocalRunPage: React.FC = () => {
                       </span>
                     </div>
                   )}
-                  {/* An installed engine that cannot serve this file says WHY,
-                      in its own words, instead of disappearing from the picker. */}
-                  {blockedEngines.map((engine) => {
-                    const refusal = engineRefusal(engine, engine.id, t);
-                    return (
-                    <div
-                      key={engine.id}
-                      style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
-                    >
-                      {/* One mark for every blocked state on this card: a refusal
-                          the operator cannot act on from here would read as
-                          ordinary metadata without it. */}
-                      <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
-                      <span className="badge" style={{ fontSize: 'var(--text-2xs)', opacity: 0.7 }}>{engine.name}</span>
-                      <span style={{ flex: '1 1 220px', minWidth: 0 }}>{refusal?.message ?? engine.reason}</span>
-                      {/* A refusal an INSTALLATION PART clears carries that part —
-                          prose alone left the operator with a sentence and no
-                          button. The link target is the engine's own asset id. */}
-                      {refusal?.jump && (
-                        <Link
-                          to={refusal.jump.to}
-                          title={refusal.jump.hint}
-                          style={{ color: 'var(--accent)', fontSize: 'inherit', flexShrink: 0, textDecoration: 'none' }}
+                  {/* Blocked engines COLLAPSE by default (operator request): the
+                      refusal rows are information, not controls, and the picker
+                      above is the decision this group is about. One toggle row
+                      carries the count; expanding shows EVERY blocked engine —
+                      the reason plus, where this page can clear it, the action
+                      (add profile / build the pack). */}
+                  {blockedEngines.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowBlocked((prev) => !prev)}
+                        style={{
+                          background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                          color: 'var(--text-dim)', fontSize: 'var(--text-2xs)', fontFamily: 'inherit',
+                          display: 'inline-flex', alignItems: 'center', gap: 5, alignSelf: 'flex-start',
+                        }}
+                      >
+                        {showBlocked ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)' }} />
+                        <span>{t('localModels.runBlockedCount', { count: blockedEngines.length })}</span>
+                      </button>
+                      {showBlocked && blockedEngines.map((engine) => {
+                        const refusal = engineRefusal(engine, engine.id, t, lang);
+                        return (
+                        <div
+                          key={engine.id}
+                          style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}
                         >
-                          {refusal.jump.label}
-                        </Link>
-                      )}
-                      {engine.needsSetup && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAdvanced(true)}
-                          style={{
-                            background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-                            color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
-                          }}
-                        >
-                          {t('localModels.runAddProfile')}
-                        </button>
-                      )}
-                      {/* The missing piece is one the engine builds itself (the
-                          pack): offer the build, never a form (ADR-0045 §9). */}
-                      {engine.buildable && (
-                        activeBuild && activeBuild.engine === engine.id ? (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent)', flexShrink: 0 }}>
-                            <Loader2 size={11} style={SPIN} />
-                            {t('localModels.runBuilding')}
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void buildAndRun(engine.id)}
-                            style={{
-                              background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-                              color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
-                              display: 'inline-flex', alignItems: 'center', gap: 4,
-                            }}
-                          >
-                            <Hammer size={11} />
-                            {t('localModels.runBuild')}
-                          </button>
-                        )
-                      )}
+                          <span className="badge" style={{ fontSize: 'var(--text-2xs)', opacity: 0.7 }}>{engine.name}</span>
+                          <span style={{ flex: '1 1 220px', minWidth: 0 }}>{refusal?.message ?? engine.reason}</span>
+                          {refusal?.jump && (
+                            <Link
+                              to={refusal.jump.to}
+                              title={refusal.jump.hint}
+                              style={{ color: 'var(--accent)', fontSize: 'inherit', flexShrink: 0, textDecoration: 'none' }}
+                            >
+                              {refusal.jump.label}
+                            </Link>
+                          )}
+                          {engine.needsSetup && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAdvanced(true)}
+                              style={{
+                                background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                                color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
+                              }}
+                            >
+                              {t('localModels.runAddProfile')}
+                            </button>
+                          )}
+                          {engine.buildable && (
+                            activeBuild && activeBuild.engine === engine.id ? (
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent)', flexShrink: 0 }}>
+                                <Loader2 size={11} style={SPIN} />
+                                {t('localModels.runBuilding')}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void buildAndRun(engine.id)}
+                                style={{
+                                  background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                                  color: 'var(--accent)', fontSize: 'inherit', fontFamily: 'inherit', flexShrink: 0,
+                                  display: 'inline-flex', alignItems: 'center', gap: 4,
+                                }}
+                              >
+                                <Hammer size={11} />
+                                {t('localModels.runBuild')}
+                              </button>
+                            )
+                          )}
+                        </div>
+                        );
+                      })}
                     </div>
-                    );
-                  })}
+                  )}
                 </div>
               </fieldset>
 
@@ -1540,15 +1559,17 @@ export const LocalRunPage: React.FC = () => {
                   the layer split are the three inputs the plan column's GPU /
                   RAM bars are computed from, so they share one frame: the plan
                   on the right is literally this group resolved. */}
+              {showResourceGroup && (
               <fieldset style={runGroup}>
                 <legend style={runLegend}>
                   <Gauge size={13} />
                   <span>{t('localModels.runGroupResources')}</span>
                 </legend>
-                {/* Context ladder. An engine that declares its own placement
-                    writes the picked ctx into the run config it generates, so the
-                    picker is a real control here — not a number the launch
-                    ignores. */}
+                {/* Context ladder. Offered only to a launch that reads it:
+                    `accepts.ctx === false` means the engine resolves the window
+                    itself, so a picker here would be a number the launch
+                    ignores (and `/plan` answers the launch's own ctx). */}
+                {showCtxLadder && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={sectionTitle}>
                     <span>{t('localModels.runCtxTitle', { n: effectiveCtx > 0 ? fmtCtxK(effectiveCtx) : '—' })}</span>
@@ -1595,13 +1616,14 @@ export const LocalRunPage: React.FC = () => {
                   </div>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runCtxHint')}</span>
                 </div>
+                )}
 
                 {/* Resource mode — the planner's budget switch, or an engine that
-                    maps the switch to its own flags (Strata: pool workers / VRAM
+                    maps the switch to its own flags (pool workers / VRAM
                     reserve / RAM to keep free). An engine-owned placement that
                     does NOT map it budgets itself, so there is nothing to offer
                     (ADR-0044 §5). */}
-                {(activeRuntime?.placement === 'gateway' || activeAccepts?.resources === true) && (
+                {showResourceMode && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={sectionTitle}>
                       <Gauge size={13} />
@@ -1623,9 +1645,9 @@ export const LocalRunPage: React.FC = () => {
 
                 {/* GPU layer count — only an engine that takes `-ngl` has one: a
                     cpu build never layers, and an engine-owned placement
-                    (Strata's `--expert-cache`) has no layer knob at all
+                    (its `--expert-cache`) has no layer knob at all
                     (ADR-0044 §5 / ADR-0045). */}
-                {activeAccepts?.ngl !== false && activeRuntime?.placement !== 'engine' && choice?.backend !== 'cpu' && (
+                {showLayerPick && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={sectionTitle}>
                       <span>{t('localModels.runNglTitle', { n: effectiveNgl != null ? String(effectiveNgl) : '—' })}</span>
@@ -1688,6 +1710,7 @@ export const LocalRunPage: React.FC = () => {
                   </div>
                 )}
               </fieldset>
+              )}
 
               {/* Group 3 — WHAT IT CAN DO: the model-level features and the
                   engine-level switches. One frame, because these are all
@@ -1770,7 +1793,7 @@ export const LocalRunPage: React.FC = () => {
                     {showSpec && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <Combobox value={specValue} onChange={onSpecChange} options={specOptions} />
-                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(specField.hint ?? 'localModels.runSpecHint')}</span>
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{engineText(specField.hint, { t, lang }) ?? t('localModels.runSpecHint')}</span>
                         {/* Step two, and only when step one reads weights: MTP (heads in
                             the main GGUF), the n-gram variants and `off` read no file,
                             so the row does not exist for them. One file serves every
@@ -1857,7 +1880,7 @@ export const LocalRunPage: React.FC = () => {
                             className="input"
                             key={`${choice?.engine ?? ''}:${selectedModel?.id ?? ''}:${shownProjector}`}
                             defaultValue={shownProjector}
-                            placeholder={t('localModels.strataMmproj')}
+                            placeholder={t('localModels.runMmprojPath')}
                             spellCheck={false}
                             onBlur={(e) => {
                               const next = e.target.value.trim();
@@ -1882,63 +1905,49 @@ export const LocalRunPage: React.FC = () => {
                             <FolderOpen size={13} />
                           </button>
                         </div>
-                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.strataMmprojHint')}</span>
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runMmprojHint')}</span>
                       </>
                     )}
                   </div>
                 )}
 
-                {/* Thinking mode — a bare switch row, so the panel carries its
-                    own icon caption and the tint groups it with its siblings. */}
+                {/* Inference speed & stability — the two shared controls whose
+                    value reaches the argv of every engine: the KV cache type
+                    (`kv`) and crash restart. An engine that does not read the
+                    KV boolean never gets a switch that changes nothing; it
+                    sees only the restart row (ADR-0043 preview ≠ launch). */}
                 <div style={runSub}>
-                  <ToggleRow
-                    icon={<BrainCircuit size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
-                    label={t('localModels.runThinking')}
-                    hint={t('localModels.runThinkingHint')}
-                    on={thinking}
-                    onChange={setThinking}
-                  />
-                </div>
-
-                {/* Inference speed & stability — collapsible summary. An engine
-                    that takes neither switch (Strata: its run config owns the KV
-                    type) hides the whole block rather than offering a control
-                    that changes nothing (ADR-0043 preview ≠ launch). */}
-                {(activeAccepts?.flashAttn !== false || activeAccepts?.kv !== false) && (
-                  <div style={runSub}>
-                    <button
-                      type="button"
-                      onClick={() => setShowAccel((v) => !v)}
-                      style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
-                    >
-                      <Zap size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
-                      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
-                      {showAccel ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
-                    </button>
-                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                      {t('localModels.runAccelSummary', {
-                        fa: flashAttn ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
-                        kv: kvQ8 ? 'Q8' : 'F16',
-                        rs: autoRestart ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
-                      })}
-                    </span>
-                    {showAccel && (
-                      /* The expanded switches stay plain (no inset of their
-                         own): they live INSIDE the accel panel's tint, and a
-                         second frame there would double the chrome. */
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 2 }}>
-                        <ToggleRow label="Flash Attention" on={flashAttn} onChange={setFlashAttn} />
-                        <ToggleRow label={t('localModels.runKvQ8')} hint={t('localModels.runKvQ8Hint')} on={kvQ8} onChange={setKvQ8} />
-                        <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
-                      </div>
-                    )}
-                  </div>
-                )}
-                {(activeAccepts?.flashAttn === false && activeAccepts?.kv === false) && (
-                  <div style={runSub}>
+                  {activeAccepts?.kv === false ? (
                     <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
-                  </div>
-                )}
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowAccel((v) => !v)}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+                      >
+                        <Zap size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
+                        {showAccel ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
+                      </button>
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                        {t('localModels.runAccelSummary', {
+                          kv: kvQ8 ? 'Q8' : 'F16',
+                          rs: autoRestart ? t('localModels.runToggleOn') : t('localModels.runToggleOff'),
+                        })}
+                      </span>
+                      {showAccel && (
+                        /* The expanded switches stay plain (no inset of their
+                           own): they live INSIDE the accel panel's tint, and a
+                           second frame there would double the chrome. */
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 2 }}>
+                          <ToggleRow label={t('localModels.runKvQ8')} hint={t('localModels.runKvQ8Hint')} on={kvQ8} onChange={setKvQ8} />
+                          <ToggleRow label={t('localModels.runAutoRestart')} on={autoRestart} onChange={setAutoRestart} />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </fieldset>
 
               {/* Advanced: launch arguments — ONE drawer for every engine. It shows
@@ -1950,7 +1959,12 @@ export const LocalRunPage: React.FC = () => {
                   body the operator has not asked to see. Shut by default — the
                   engine fills these in, so only an override is worth the height —
                   and while shut its header carries that override in one line. */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignSelf: 'flex-start', minWidth: 0, maxWidth: '100%' }}>
+              {/* The drawer STRETCHES to the column: its card carries the shared
+                  extra-arguments field, which is a full-width input. Only the
+                  trigger hugs its own text (alignSelf below), so a profile with
+                  no fields (an engine that derives every launch input) still
+                  leaves a card as wide as the groups above it. */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, maxWidth: '100%' }}>
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
@@ -1968,39 +1982,15 @@ export const LocalRunPage: React.FC = () => {
                     </span>
                   )}
                 </button>
-                {/* Collapsed, the header still reports the overrides it holds:
-                    threads / extra args are seeded from the last successful Start
-                    or tune, so a shut drawer must not hide a value the next Start
-                    will reuse. Only shown while shut — open, the inputs say it
-                    better (same rule as the draft drawer's badges). */}
-                {!showAdvanced && (threads > 0 || extraArgs.trim() !== '') && (
+                {!showAdvanced && extraArgs.trim() !== '' && (
                   <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                    {threads > 0 && <span style={{ flexShrink: 0 }}>{t('localModels.runAdvancedThreads', { n: threads })}</span>}
-                    {threads > 0 && extraArgs.trim() !== '' && <span aria-hidden style={{ opacity: 0.45 }}>·</span>}
-                    {extraArgs.trim() !== '' && (
-                      <code style={{ fontFamily: 'var(--font-mono)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {extraArgs.trim()}
-                      </code>
-                    )}
+                    <code style={{ fontFamily: 'var(--font-mono)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {extraArgs.trim()}
+                    </code>
                   </span>
                 )}
                 {showAdvanced && (
                   <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
-                    {/* The thread knob belongs to the engine that has one. */}
-                    {activeAccepts?.threads !== false && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runThreads')}</span>
-                        <input
-                          className="input"
-                          type="number"
-                          min={0}
-                          max={512}
-                          value={threads}
-                          onChange={(e) => setThreads(Math.max(0, Math.min(512, Number(e.target.value) || 0)))}
-                          style={{ width: 120, fontSize: 'var(--text-sm)' }}
-                        />
-                      </div>
-                    )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runExtraArgs')}</span>
                       <input
@@ -2017,7 +2007,7 @@ export const LocalRunPage: React.FC = () => {
                         model={selectedModel}
                         engine={profileEngine.id}
                         engineName={profileEngine.name}
-                        intro={profileEngine.runtime.profile.intro}
+                        intro={engineText(profileEngine.runtime.profile.intro, { t, lang }) ?? ''}
                         groups={profileGroups}
                         onSaved={(updated) => {
                           // The saved record carries the re-derived meta (the
@@ -2184,7 +2174,7 @@ export const LocalRunPage: React.FC = () => {
                     <PlanBar
                       plain
                       label={t('localModels.runDiskLabel')}
-                      used={pp.diskStreamed ? fmtGiB(Math.max(0, pp.ramBytes - pp.ramTotalBytes)) : '0.0 GB'
+                      used={pp.diskStreamed ? fmtGiB(Math.max(0, pp.ramBytes - pp.ramTotalBytes)) : '0.0 GiB'
                       }
                       detail={pp.diskStreamed ? t('localModels.runDiskStream') : t('localModels.runDiskNone')}
                       ratio={pp.diskStreamed ? 0.35 : 0}
@@ -2198,7 +2188,7 @@ export const LocalRunPage: React.FC = () => {
                   built by the runner's own plan path (ADR-0045), so what is
                   shown is exactly what Start executes. This panel stays ONE
                   line: the header clips the first argv and opens everything in
-                  a dialog, where a long command line (and Strata's generated
+                  a dialog, where a long command line (and a generated
                   config) can be read at full width or maximized instead of
                   scrolling inside a short box. An engine that owns placement
                   also declares its capability chips here. */}
@@ -2699,7 +2689,7 @@ export const LocalRunPage: React.FC = () => {
                 {`$ ${commandLineOf(proc.cmd, proc.args)}`}
               </pre>
               {/* A `--config <file>` argv hides the engine command line inside a
-                  file the launch writes (Strata); the dialog shows the bytes it
+                  file the launch writes; the dialog shows the bytes it
                   will land, because that file IS the engine's argv. */}
               {proc.derived?.map((file) => (
                 <div key={file.path} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

@@ -68,7 +68,7 @@ builds a card. One validator, so what you test is what ships.
   "id": "acme-models",
   "name": "Acme Models",
   "version": "0.1.0",
-  "apiVersion": 2,
+  "apiVersion": 3,
   "type": "model-service",
   "wires": ["acme"],
   "description": {
@@ -82,9 +82,12 @@ builds a card. One validator, so what you test is what ships.
 The two fields a first-time author gets wrong:
 
 - **`apiVersion` is the plugin CONTRACT version, not your semantic version.**
-  It is one integer, and today it is `2` (ADR-0036). Declare the contract you
-  developed against; a package declaring a retired or unknown one is refused at
-  install and listed as a disabled `incompatible` row.
+  It is one integer, and today it is `3` (ADR-0036; engine 3 is the generation
+  that added ADR-0049's `local-engine` axis). The gateway also still implements
+  contract `2`, so an existing `apiVersion: 2` package keeps loading unchanged —
+  do NOT republish an old plugin just to bump this field. Declare the contract
+  you developed against; a package declaring a retired (`1`) or unknown (`4`+)
+  one is parked as a disabled `incompatible` row.
 - **`version` is yours** and must be a version the gateway can compare
   (`0.1.0`, `1.4.2-rc.1`). The market's update check compares this against what
   is installed, so a version string that does not parse silently disables
@@ -419,7 +422,7 @@ package this host would refuse:
   `plugin.json`;
 - the logo is fetched once and cached under `<ocrHome>/plugins/market-cache/`;
 - `compatible: false` is shown BEFORE an install click when your `apiVersion`
-  does not match this host;
+  falls outside this host's supported window (`2–3` today);
 - your repository's current version feeds the plugin update monitor, so pushes
   and releases become visible as "upgrade available".
 
@@ -432,7 +435,7 @@ manual refresh) — you do not need to ask for a re-listing.
 ## 7. Checklist before you publish
 
 - [ ] `plugin.json` id equals the repository directory name, is a lowercase slug
-- [ ] `apiVersion` is the contract you developed against (`2` today)
+- [ ] `apiVersion` is the contract you developed against (`3` today; `2` still loads)
 - [ ] `version` parses as a version — the update monitor compares it
 - [ ] every byte you dial goes through `host.fetch`
 - [ ] refusals use `host.UpstreamError` / `host.IrUnsupportedError`

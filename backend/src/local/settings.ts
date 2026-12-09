@@ -8,6 +8,9 @@
  * - hfEndpoint: the HuggingFace base URL (a mirror such as hf-mirror.com).
  *   Env: HF_ENDPOINT / OCR_HF_ENDPOINT; default: the public hub.
  * - hfToken: bearer token for gated repos. Env: HF_TOKEN / OCR_HF_TOKEN.
+ * GitHub API token (raises the anonymous 60/h limit) is NOT here — it is a
+ * NEUTRAL integration credential owned by `integrations/github.ts`, read by
+ * the harness, plugin market and engine releases alike (ADR-0037).
  * - modelsDir: where GGUF weights are stored; default `<ocrHome>/models`.
  *
  * `hfEndpointPresets` is the operator's own mirror list (console-only): extra
@@ -43,7 +46,7 @@ export interface LocalModelSettings {
    *  Absent = `direct`. */
   egress?: LocalEgress;
   /** Engine-level setup values, per engine id (ADR-0045 §10) — optional pins
-   *  over the directories the gateway owns (Strata: workspace/dataRoot/python).
+   *  over the directories the gateway owns (workspace / dataRoot / python).
    *  Keys and values are validated by the owning engine's `setup.normalize`;
    *  this store keeps only string maps. */
   engineSetup?: Record<string, Record<string, string>>;
@@ -166,18 +169,18 @@ export function readLocalModelSettings(): LocalModelSettings {
       }
       if (Object.keys(clean).length > 0) out.engineSetup = clean;
     }
-    // Engine console switches: a row stores an explicit boolean that DIVERGES
-    // from the engine's default state (see ENGINES_DISABLED_BY_DEFAULT). Any
-    // other value (junk, a string) reads as the default so a hand-edited file
-    // can never hide an engine by accident.
+    // Engine console switches: a row holds an explicit boolean; which value is
+    // the DIVERGENT one depends on the engine's own `enabledByDefault`, which
+    // this module cannot know (engines.ts imports settings.ts). Any other
+    // value (junk, a string) reads as the default so a hand-edited file can
+    // never hide an engine by accident.
     const engines = parsed.engines;
     if (engines && typeof engines === 'object' && !Array.isArray(engines)) {
       const clean: Record<string, { enabled?: boolean }> = {};
       for (const [engineId, blob] of Object.entries(engines as Record<string, unknown>)) {
         if (!blob || typeof blob !== 'object' || Array.isArray(blob)) continue;
         const enabled = (blob as { enabled?: unknown }).enabled;
-        if (enabled === false) clean[engineId] = { enabled: false };
-        else if (enabled === true && ENGINES_DISABLED_BY_DEFAULT.includes(engineId)) clean[engineId] = { enabled: true };
+        if (typeof enabled === 'boolean') clean[engineId] = { enabled };
       }
       if (Object.keys(clean).length > 0) out.engines = clean;
     }
@@ -228,26 +231,20 @@ export function resolveLocalEgress(): { egress: LocalEgress; source: 'setting' |
   return { egress: 'direct', source: 'default' };
 }
 
-/** Engines switched OFF unless the operator explicitly enables them.
- *  llm-asm is a niche combination (Linux x64 + Ampere/Blackwell NVIDIA,
- *  source-built): out of the box it costs every operator a catalog entry and
- *  a verdict pass it will almost never answer. The literal id, not the
- *  engines.ts constant — this module is imported BY engines.ts, and importing
- *  back would close a load-time cycle. */
-const ENGINES_DISABLED_BY_DEFAULT = ['llm-asm'];
-
-/** The engine's OUT-OF-BOX state: enabled, except ENGINES_DISABLED_BY_DEFAULT.
- *  The settings PUT stores a row only when the operator's choice diverges from
- *  this, so absence always reads as the default — never a stale override. */
-export function isEngineEnabledByDefault(engineId: string): boolean {
-  return !ENGINES_DISABLED_BY_DEFAULT.includes(engineId);
+/** The engine's OUT-OF-BOX state: enabled unless its `EngineDef` declares
+ *  `enabledByDefault: false` (ADR-0045 §10). Core holds no engine-id list —
+ *  the declaration travels with the engine, so a package states its own
+ *  default. The settings PUT stores a row only when the operator's choice
+ *  diverges from this, so absence always reads as the default. */
+export function isEngineEnabledByDefault(enabledByDefault = true): boolean {
+  return enabledByDefault !== false;
 }
 
 /** The per-engine console switch: a disabled engine stays registered but
- *  refuses to install/build/launch (ADR-0045 §10). Absent = the engine's
- *  default state (enabled, except ENGINES_DISABLED_BY_DEFAULT). */
-export function resolveEngineEnabled(engineId: string): boolean {
+ *  refuses to install/build/launch (ADR-0045 §10). `enabledByDefault` is the
+ *  engine's OWN declaration; a stored operator row always wins. */
+export function resolveEngineEnabled(engineId: string, enabledByDefault = true): boolean {
   const stored = readLocalModelSettings().engines?.[engineId]?.enabled;
   if (typeof stored === 'boolean') return stored;
-  return !ENGINES_DISABLED_BY_DEFAULT.includes(engineId);
+  return enabledByDefault !== false;
 }

@@ -54,7 +54,7 @@ export const ModelMarketPage: React.FC = () => {
   // tab change because it is the same element — there is no second layout to
   // lose state to. `place.detailRepo` is the only browsing context still held
   // at module scope (see above).
-  // The per-engine route (`catalog/llm-asm`) carries NO `tab` segment — the
+  // The per-engine route (`catalog/<engine>`) carries NO `tab` segment — the
   // engine id IS the tab. Its presence decides the view before the segment
   // map is consulted.
 
@@ -86,6 +86,7 @@ export const ModelMarketPage: React.FC = () => {
     runDetect,
     runSearch,
     loadCatalog,
+    loadCurated,
     refreshTab,
     refreshing,
   } = core;
@@ -140,9 +141,15 @@ export const ModelMarketPage: React.FC = () => {
     // bundle, a different engine) and nothing else. The ACTIVE engine's table
     // is loaded by the route-named effect below, keyed on the engine id.
     void (async () => {
-      await resolveCatalogEngines();
+      // The registry read (`/engines`) decides the tab bar and every catalog
+      // tab, so its request is DISPATCHED first; the curated HF burst starts
+      // after it and can never queue in front of it (see loadCurated's
+      // comment). Only the dispatch is ordered — the reads then run together.
+      const enginesRead = resolveCatalogEngines();
+      void loadCurated();
       void runDetect();
       void runSearch('');
+      await enginesRead;
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -166,7 +173,7 @@ export const ModelMarketPage: React.FC = () => {
   }, [tab, catalogEngines.length, navigate]);
 
   // The catalog tab is PER ENGINE: the segment names the engine
-  // (`catalog/llm-asm`). A bare `catalog` or an id the registry no longer
+  // (`catalog/<engine>`). A bare `catalog` or an id the registry no longer
   // reports normalizes to the first engine's address (`replace`, like the
   // unknown-tab redirect), and the named engine's own table is loaded once
   // per engine — a remembered read swaps in on the first frame and only a
@@ -194,16 +201,19 @@ export const ModelMarketPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, engineParam, catalogEngine?.id, catalogEngines, navigate]);
 
-  /** ONE official tab per catalog engine, each labelled with the engine's own
-   *  name — the console adds no product name of its own (ADR-0045 §5). The
-   *  segment names the engine (`catalog/llm-asm`), so each table keeps its own
-   *  bookmark, Back entry and deep link. */
+  /** ONE catalog tab per engine, each labelled with the engine's own name —
+   *  the console adds no product name of its own (ADR-0045 §5). The suffix is
+   *  "engine", not "official": this is a table the ENGINE VENDOR declares, not
+   *  a gateway endorsement, and "official" also collides with the plugin
+   *  market's own "official registry" badge. The segment names the engine
+   *  (`catalog/<engine>`), so each table keeps its own bookmark, Back entry and
+   *  deep link. */
   const tabs: { id: TabId; label: string; segment: string }[] = [
     { id: 'recommended', label: t('localModels.tabRecommended'), segment: TAB_SEGMENT.recommended },
     { id: 'search', label: t('localModels.tabSearch'), segment: TAB_SEGMENT.search },
     ...catalogEngines.map((e) => ({
       id: 'catalog' as const,
-      label: t('localModels.tabOfficial', { engine: e.name }),
+      label: t('localModels.tabEngine', { engine: e.name }),
       segment: `catalog/${e.id}`,
     })),
   ];
@@ -311,7 +321,7 @@ export const ModelMarketPage: React.FC = () => {
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 <Sparkles size={12} style={{ color: 'var(--accent-amber)' }} />
                 {detect.report.gpus.length > 0 ? detect.report.gpus[0] : t('localModels.noGpu')}
-                {detect.report.vramMb ? ` · VRAM ${detect.report.vramMb >= 1024 ? `${(detect.report.vramMb / 1024).toFixed(1)} GB` : `${detect.report.vramMb} MB`}` : ''}
+                {detect.report.vramMb ? ` · VRAM ${detect.report.vramMb >= 1024 ? `${(detect.report.vramMb / 1024).toFixed(1)} GiB` : `${detect.report.vramMb} MB`}` : ''}
               </span>
             )}
           </div>

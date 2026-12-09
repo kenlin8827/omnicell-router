@@ -124,15 +124,24 @@ describe('llama.cpp draft preflight', () => {
  */
 describe('llama.cpp draft form rows', () => {
   const keys = (where: Parameters<NonNullable<typeof profile.fieldsFor>>[0]): string[] =>
-    (profile.fieldsFor?.(where) ?? []).flatMap((group) => group.fields.map((field) => field.key));
+    (profile.fieldsFor?.(where) ?? [])
+      .find((group) => group.id === 'draft')
+      ?.fields.map((field) => field.key) ?? [];
 
   test('the group is titled as tuning, not as the picker the run page owns', () => {
     const groups = profile.fieldsFor?.({ modelPath: '/m/a.gguf', profile: {} }) ?? [];
-    expect(groups).toHaveLength(1);
-    expect(groups[0].label).toBe('localModels.runSpecTuning');
+    const draft = groups.find((group) => group.id === 'draft');
+    expect(draft?.label).toBe('localModels.runSpecTuning');
     // The run page paints the select and the file; the drawer must not.
-    expect(groups[0].fields.filter((field) => field.runPageOwned === true).map((field) => field.key))
+    expect(draft?.fields.filter((field) => field.runPageOwned === true).map((field) => field.key))
       .toEqual(['specType', 'draftModel']);
+  });
+
+  test("this launch's private knobs are profile rows with their defaults", () => {
+    const launch = profile.fieldsFor?.({ modelPath: '/m/a.gguf', profile: {} })
+      .find((group) => group.id === 'launch');
+    expect(launch?.fields.map((field) => field.key)).toEqual(['reasoning', 'flashAttn', 'threads']);
+    expect(launch?.fields.find((field) => field.key === 'flashAttn')?.defaultValue).toBe(true);
   });
 
   test('off offers no knobs at all', () => {

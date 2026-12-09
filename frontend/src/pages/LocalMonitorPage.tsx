@@ -485,7 +485,7 @@ const RunCard: React.FC<{
   const endAt = live ? Date.now() : (run.stoppedAt ?? run.startedAt);
   const uptime = Math.max(0, endAt - (run.readyAt ?? run.startedAt));
   const errorCount = stats.errors;
-  // Ready only: Strata binds after READY, and a stopped port is already dead.
+  // Ready only: an engine that binds after READY; a stopped port is already dead.
   // Root is the engine's own page (llama.cpp serves its UI there). Loopback
   // debug for this machine; clients still call the gateway.
   const enginePage = run.status === 'ready'

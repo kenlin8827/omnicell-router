@@ -4,6 +4,7 @@ import { normalizeName } from '../../spi.js';
 import type { TreeEntry } from '../../tree.js';
 import { skillDirs } from '../../tree.js';
 import { githubFetch, type GitHubTransport } from '../../../utils/github.js';
+import { resolveGithubToken } from '../../../integrations/github.js';
 
 /**
  * GitHub source adapter (ADR-0015 §8) — the network half of a skill install.
@@ -84,7 +85,7 @@ export function readTarball(buffer: Buffer): TarEntry[] {
 }
 
 function headers(): Record<string, string> {
-  const token = process.env.GITHUB_TOKEN?.trim();
+  const { token } = resolveGithubToken();
   return {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'omnicellrouter-harness',

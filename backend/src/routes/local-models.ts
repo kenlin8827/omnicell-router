@@ -28,8 +28,8 @@ import {
   type EngineAvailability,
   type EngineDef,
 } from '../local/engines.js';
-import type { EngineAsset, EngineCatalogLayout } from '../local/engine-runtime.js';
-import { fetchHfModelFiles, fetchHfStrataCompat, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
+import { resolveCatalogModel, type EngineAsset, type EngineCatalogLayout } from '../local/engine-runtime.js';
+import { fetchHfModelFiles, fetchHfEngineCompat, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
 import {
   downloadCatalogModel,
   downloadHfModel,
@@ -52,7 +52,6 @@ import {
 } from '../local/model-store.js';
 import { importFromLibrary, listFsPlaces, listLibrarySources, type LibrarySourceId } from '../local/library-import.js';
 import { loadConfig } from '../config/index.js';
-import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
 import { localModelId } from '../local/local-provider.js';
 import { requestPoolRefresh } from '../providers/pool-refresh.js';
 import { installEngine, pruneSupersededInstall, uninstallEngine, type InstallEvent } from '../local/install.js';
@@ -61,7 +60,7 @@ import {
   modelPartBytes,
   startAbandonedPartSweep,
 } from '../local/part-sweep.js';
-import { autoCtx, nglForPlan, planPlacement, CTX_LADDER, KV_ELEM_Q8_0 } from '../local/plan.js';
+import { autoCtx, engineOwnedCtx, nglForPlan, planPlacement, CTX_LADDER, KV_ELEM_Q8_0 } from '../local/plan.js';
 import {
   benchmarkLocalRun,
   deleteLocalRun,
@@ -79,7 +78,6 @@ import {
 } from '../local/runner.js';
 import { buildLogs, listBuildJobs, prepareAfterDownload, startBuildJob } from '../local/build-jobs.js';
 import { cancelTuneJob, getTuneJob, listTuneJobs, startTuneJob } from '../local/tune.js';
-import { cancelDrafterFetch, drafterStatus, startDrafterFetch } from '../local/strata-drafting.js';
 import { countersSince, dropStats, pruneStats, statsFor } from '../local/run-stats.js';
 import { machineSnapshot, touchMachineSampler } from '../local/machine-stats.js';
 import {
@@ -242,12 +240,9 @@ function parseRunOptions(body: Record<string, unknown>): Partial<LocalRunOptions
   return {
     ctx: num('ctx', DEFAULT_RUN_OPTIONS.ctx, 0, 2_000_000),
     ngl: num('ngl', DEFAULT_RUN_OPTIONS.ngl, -1, 10_000),
-    flashAttn: bool('flashAttn', DEFAULT_RUN_OPTIONS.flashAttn),
     kvCacheQ8: bool('kvCacheQ8', DEFAULT_RUN_OPTIONS.kvCacheQ8),
-    reasoning: bool('reasoning', DEFAULT_RUN_OPTIONS.reasoning),
     autoRestart: bool('autoRestart', DEFAULT_RUN_OPTIONS.autoRestart),
     headroom: bool('headroom', DEFAULT_RUN_OPTIONS.headroom),
-    threads: num('threads', DEFAULT_RUN_OPTIONS.threads, 0, 512),
     extraArgs,
   };
 }
@@ -277,14 +272,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         // The per-engine console switch (ADR-0045 §10): a disabled engine keeps
         // its card but refuses install/build/launch, so the console can dim the
         // actions instead of letting the click discover the refusal.
-        enabled: resolveEngineEnabled(engine.id),
+        enabled: resolveEngineEnabled(engine.id, engine.enabledByDefault),
         description: engine.description,
         ...(engine.descriptionKey ? { descriptionKey: engine.descriptionKey } : {}),
         binaryNames: engine.binaryNames,
         targets: engine.targets(process.platform, process.arch),
         installs: installedEnginesFor(engine.id),
-        // Rows the engine starts WITHOUT an install record (Strata's per-geometry
-        // shape components, ADR-0045 §7). Kept beside `installs` on purpose: the
+        // Rows the engine starts WITHOUT an install record (per-geometry shape
+        // components, ADR-0045 §7). Kept beside `installs` on purpose: the
         // engine card's "installed" state must stay about the engine itself,
         // while the run picker offers these as launch choices.
         launchTargets: engine.runtime?.launchTargets?.() ?? [],
@@ -340,16 +335,28 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: rows };
   });
 
-  // The engine's OWN model catalog (ADR-0045 §5). Strata's table is committed
-  // (`strata-index.ts`), so this route is a memory read: no network, no
-  // materialization, nothing a request can hang on. The gates travel with it so
+  // The engine's OWN model catalog (ADR-0045 §5). A package engine's table is
+  // committed in its package, so this route is a memory
+  // read: no network, no materialization, nothing a request can hang on. The gates travel with it so
   // the console can annotate a size with what it still needs, BEFORE the click.
   app.get('/api/admin/local-models/engines/:id/catalog', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
     let catalog = null;
+    let refreshError: string | null = null;
     try {
-      catalog = engine.runtime?.catalog?.() ?? null;
+      // `?refresh=1` (the console's refresh button) asks the engine to re-read
+      // its live sources and WAIT: an engine without the hook, or one whose
+      // refresh fails, falls back to the plain read (the still-served table).
+      if (String((req.query as { refresh?: string }).refresh ?? '') === '1' && engine.runtime?.catalogRefresh) {
+        try {
+          const fresh = await engine.runtime.catalogRefresh({});
+          if (fresh) catalog = fresh;
+        } catch (err) {
+          refreshError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (!catalog) catalog = engine.runtime?.catalog?.() ?? null;
     } catch (err) {
       return { status: 'ok' as const, catalog: null, message: err instanceof Error ? err.message : 'catalog read failed' };
     }
@@ -380,7 +387,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       }
       if (Object.keys(rows).length > 0) gates[family.id] = rows;
     }
-    return { status: 'ok' as const, catalog, gates };
+    return { status: 'ok' as const, catalog, gates, ...(refreshError ? { refreshError } : {}) };
   });
 
   // Install one catalog model: the engine's pinned files, at the engine's
@@ -390,7 +397,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.post('/api/admin/local-models/engines/:id/catalog/download', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
-    if (!resolveEngineEnabled(engine.id)) {
+    if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
       return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
     }
     const catalog = engine.runtime?.catalog?.() ?? null;
@@ -401,13 +408,25 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         message: 'this engine ships no model table',
       });
     }
-    const body = (req.body ?? {}) as { family?: unknown; model?: unknown };
+    const body = (req.body ?? {}) as { family?: unknown; model?: unknown; repo?: unknown };
     const familyId = typeof body.family === 'string' ? body.family : '';
     const modelId = typeof body.model === 'string' ? body.model : '';
-    const family = catalog.families.find((row) => row.id === familyId);
-    if (!family) return reply.status(400).send({ status: 'error', message: `unknown catalog family '${familyId}'` });
-    const model = family.models.find((row) => row.id === modelId);
-    if (!model) return reply.status(400).send({ status: 'error', message: `unknown catalog model '${modelId}'` });
+    const repo = typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined;
+    // A size id is NOT unique inside a family (several repos ship an `NVFP4`
+    // row). `repo` selects the one the console actually showed; without it an
+    // ambiguous request is refused instead of installing the first match.
+    const lookup = resolveCatalogModel(catalog, familyId, modelId, repo);
+    if (!lookup.ok) {
+      const message = lookup.reason === 'unknown-family'
+        ? `unknown catalog family '${familyId}'`
+        : lookup.reason === 'unknown-model'
+          ? `unknown catalog model '${modelId}'`
+          : lookup.reason === 'unknown-repo'
+            ? `repo '${repo}' declares no catalog model '${modelId}'`
+            : `catalog model '${modelId}' is declared by several repositories; a repo is required`;
+      return reply.status(400).send({ status: 'error', message });
+    }
+    const model = lookup.model;
     // Every layout is installable: a family the engine reads in place needs only
     // its GGUF (the tokenizer is prepared by the build), a ready-pack family
     // needs its pinned files in their roles (the download IS the placement), and
@@ -473,7 +492,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // Recent release tags for the version picker. llama.cpp walks its prerelease
-  // stream; Strata has one stable channel, so a single tag comes back.
+  // stream; a single-channel engine answers with its one tag.
   app.get('/api/admin/local-models/engines/:id/releases', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
@@ -490,16 +509,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
   });
 
-  // Streaming install. One NDJSON stream per engine, so a llama.cpp download and
-  // a Strata download can run side by side while two clicks on the SAME engine
-  // serialise inside the installer's lock.
+  // Streaming install. One NDJSON stream per engine, so downloads of DIFFERENT
+  // engines run side by side while two clicks on the SAME engine serialise
+  // inside the installer's lock.
   app.post('/api/admin/local-models/engines/:id/install', async (req, reply) => {
     const engineId = String((req.params as { id?: string }).id ?? '');
     const engine = engineById(engineId);
     if (!engine) {
       return reply.status(404).send({ status: 'error', message: 'unknown engine' });
     }
-    if (!resolveEngineEnabled(engine.id)) {
+    if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
       return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
     }
     const body = (req.body ?? {}) as { target?: unknown; version?: unknown };
@@ -562,8 +581,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // triggered by that result can never resurrect the old version row: by
       // then the record and the directory agree.
       // Verdicts read the runtime the install just wrote. A list that ran
-      // while `serve/server.py` was still absent stays on that refusal until
-      // something re-derives it (ADR-0045 §13).
+      // while the engine's front-end was still absent stays on that refusal
+      // until something re-derives it (ADR-0045 §13).
       if (result.ok) rescanInstalledModels();
       if (result.ok && result.supersededDir) {
         // The usage probe is async (it health-checks live runs), so the
@@ -623,14 +642,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     return { status: 'ok' };
   });
 
-  // Install one part of the INSTALLATION (the Strata front-end runtime, a shape
-  // engine). Same NDJSON protocol as the engine install, on its own stream
+  // Install one part of the INSTALLATION (a front-end runtime, a shape engine). Same NDJSON protocol as the engine install, on its own stream
   // (`asset:<engine>:<asset>`), so it cancels independently and its bytes never
   // mix with the engine's own progress.
   app.post('/api/admin/local-models/engines/:id/assets/install', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
-    if (!resolveEngineEnabled(engine.id)) {
+    if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
       return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
     }
     if (!engine.runtime?.installAsset) {
@@ -756,7 +774,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       const files = await fetchHfModelFiles(repo);
       // Compat rides the tree response: the expand is the decision moment, and
       // the tier needs exactly the files this route already fetched.
-      const strata = await fetchHfStrataCompat(repo, files);
+      const engineCompat = await fetchHfEngineCompat(repo, files);
       const grouped = groupHfShards(files).map((group) => {
         if (group.parts.length === 1) return group.primary;
         const { sha256: _shardSha, ...primary } = group.primary;
@@ -767,7 +785,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           parts: group.parts.map((part) => ({ path: part.path, size: part.size, ...(part.sha256 ? { sha256: part.sha256 } : {}) })),
         };
       });
-      return { status: 'ok' as const, repo, files: grouped, strata };
+      return { status: 'ok' as const, repo, files: grouped, engineCompat };
     } catch (err) {
       return reply.status(502).send({ status: 'error', message: err instanceof Error ? err.message : 'tree lookup failed' });
     }
@@ -938,9 +956,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // ---- Operator launch profiles (ADR-0044 §4 → ADR-0045) ----------------
-  // Some engines' command lines need inputs no GGUF header carries (Strata: a
-  // compiled pack, the MTP draft head, optionally a PLE table and an expert
-  // binary), so the profile is operator data stored ON the model record, keyed
+  // Some engines' command lines need inputs no GGUF header carries (a compiled
+  // pack, the MTP draft head, optionally a PLE table and an expert binary), so
+  // the profile is operator data stored ON the model record, keyed
   // by engine. The engine's runtime owns validation; this route is a transport.
   // Setting one is what turns a family-matching engine from a badge into a
   // runnable choice.
@@ -974,11 +992,6 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.delete<{ Params: { id: string; engine: string } }>('/api/admin/local-models/models/:id/profiles/:engine', async (req) =>
     deleteProfile(req, String(req.params.engine ?? ''))
   );
-
-  // Strata's original spelling, kept so an older console build keeps working.
-  app.put('/api/admin/local-models/models/:id/strata', async (req, reply) => putProfile(req, reply, 'strata'));
-
-  app.delete('/api/admin/local-models/models/:id/strata', async (req) => deleteProfile(req, 'strata'));
 
   // ---- Model name (ADR-0044 §7) ------------------------------------------
   // The name becomes the gateway id tail: `local/<name>`. Renaming RETIRES the
@@ -1222,9 +1235,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // Engine console switches (ADR-0045 §10): per-engine `{ enabled: boolean }`,
     // explicit boolean only (the same rule as the model enabled route — a typo
     // must not read as `false` and silently disable an engine). Only rows that
-    // DIVERGE from the engine's default state are stored: for a default-on
-    // engine `true` deletes the entry, for a default-off one (llm-asm) `false`
-    // does — absence always means the default, never a stale override.
+    // DIVERGE from the engine's default state are stored: for an engine that
+    // is enabled by default `true` deletes the entry, for one whose EngineDef
+    // declares `enabledByDefault: false` `false` does — absence always means
+    // the default, never a stale override.
     //
     // A flip deliberately does NOT rescan the installed models. The cached
     // verdicts in `installed.json` are display-only: every enforcement point
@@ -1239,14 +1253,15 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       }
       const next = { ...(stored.engines ?? {}) };
       for (const [engineId, raw] of Object.entries(body.engines as Record<string, unknown>)) {
-        if (!engineById(engineId)) {
+        const engine = engineById(engineId);
+        if (!engine) {
           return reply.status(400).send({ status: 'error', message: `unknown engine '${engineId}'` });
         }
         const enabled = (raw as { enabled?: unknown } | null)?.enabled;
         if (typeof enabled !== 'boolean') {
           return reply.status(400).send({ status: 'error', message: `engine '${engineId}' needs an explicit enabled boolean` });
         }
-        if (isEngineEnabledByDefault(engineId) === enabled) delete next[engineId];
+        if (isEngineEnabledByDefault(engine.enabledByDefault) === enabled) delete next[engineId];
         else next[engineId] = { enabled };
       }
       if (Object.keys(next).length > 0) stored.engines = next;
@@ -1270,27 +1285,33 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     return { status: 'ok' };
   });
 
-  // The DFlash2 drafter (ADR-0045 §13). A start never downloads it; the Strata
-  // card on the engines page runs the control bundle's own fetch into the
-  // gateway data directory, through the mirror saved in local settings. The
-  // MTP draft layer is not this.
-  app.get('/api/admin/local-models/settings/drafter', async () => ({
-    status: 'ok' as const,
-    ...drafterStatus(),
-  }));
+  // The DFlash2 drafter (ADR-0045 §13), delegated to whichever engine declares
+  // `drafterFetch` — the route holds no engine name (ADR-0049 §2). A start
+  // never downloads the artefact; the engine card on the engines page runs the
+  // engine's own fetch into its data directory. An engine that declares none
+  // answers `no-drafter`, and the console hides the row it never offered.
+  const drafterEngine = () => launchableEngines().find((engine) => engine.runtime?.drafterFetch) ?? null;
+
+  app.get('/api/admin/local-models/settings/drafter', async () => {
+    const fetch = drafterEngine()?.runtime?.drafterFetch;
+    if (!fetch) return { status: 'ok' as const, available: false, present: false, dir: '', job: null, noDrafter: true };
+    return { status: 'ok' as const, ...fetch.status() };
+  });
 
   app.post('/api/admin/local-models/settings/drafter', async (_req, reply) => {
-    const result = startDrafterFetch();
+    const fetch = drafterEngine()?.runtime?.drafterFetch;
+    if (!fetch) return reply.status(409).send({ status: 'error', code: 'no-drafter', message: 'no registered engine offers a drafter fetch' });
+    const result = fetch.start();
     if (!result.ok) {
       return reply.status(409).send({ status: 'error', code: result.code, message: result.error });
     }
     return { status: 'ok' as const, job: result.job };
   });
 
-  app.delete('/api/admin/local-models/settings/drafter', async () => ({
-    status: 'ok' as const,
-    job: cancelDrafterFetch(),
-  }));
+  app.delete('/api/admin/local-models/settings/drafter', async () => {
+    const fetch = drafterEngine()?.runtime?.drafterFetch;
+    return { status: 'ok' as const, job: fetch ? fetch.cancel() : null };
+  });
 
   // Latency probe for the mirror presets (and any custom URL): a HEAD to the
   // base URL with a 4s cap. Server-side on purpose — a browser fetch would
@@ -1424,7 +1445,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.get('/api/admin/local-models/plan', async (req, reply) => {
     const q = req.query as {
       modelId?: unknown; engine?: unknown; target?: unknown; ctx?: unknown; kvq8?: unknown; ngl?: unknown;
-      headroom?: unknown; flashAttn?: unknown; reasoning?: unknown; threads?: unknown; extraArgs?: unknown;
+      headroom?: unknown; extraArgs?: unknown;
     };
     const modelId = String(q.modelId ?? '');
     const stored = readInstalledModels()[modelId];
@@ -1487,25 +1508,20 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     };
     const requestedCtx = Number(q.ctx ?? 0);
     // A real reading this host took (Speed / Tune), per engine. Display only:
-    // it never feeds the planner, but it is the ONLY speed answer a `.strata`
-    // pack has (no header to read, no declared load model), so the card shows
+    // it never feeds the planner, but it is the ONLY speed answer for a pack
+    // the gateway cannot introspect (no header, no declared load model), so the
+    // card shows
     // it instead of an empty estimate.
     const measured = benchmarkFor(model, engineId);
     // The exact process(es) this launch would spawn. Built by the runner's own
     // plan path (ADR-0045) with `preview`, so nothing is written or reserved;
     // a model that cannot launch answers its refusal here instead of failing
     // the whole plan panel.
-    const qBool = (v: unknown, fallback: boolean): boolean =>
-      v === undefined ? fallback : (String(v) !== '0' && String(v) !== 'false');
-    const threadRaw = Number(q.threads ?? 0);
     const previewOptions: Partial<LocalRunOptions> = {
       ctx: Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : 0,
       ngl: (targetDef?.backend ?? 'cpu') === 'cpu' ? -1 : (Number(q.ngl ?? -1) >= 0 ? Math.floor(Number(q.ngl)) : -1),
-      flashAttn: qBool(q.flashAttn, DEFAULT_RUN_OPTIONS.flashAttn),
       kvCacheQ8: kvq8,
-      reasoning: qBool(q.reasoning, DEFAULT_RUN_OPTIONS.reasoning),
       headroom,
-      threads: Number.isFinite(threadRaw) ? Math.min(512, Math.max(0, Math.floor(threadRaw))) : 0,
       extraArgs: typeof q.extraArgs === 'string' && q.extraArgs.trim()
         ? q.extraArgs.trim().split(/\s+/).slice(0, 32)
         : [],
@@ -1524,8 +1540,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const command = preview.ok
       ? { command: preview.command }
       : { command: null, commandError: preview.error };
-    // ADR-0044 §5 / ADR-0045: an engine that owns its own placement (Strata's
-    // `--expert-cache`) has no `-ngl` to preview. Answering with layer bars
+    // ADR-0044 §5 / ADR-0045: an engine that owns its own placement has no
+    // `-ngl` to preview. Answering with layer bars
     // would be a preview of a decision the engine makes internally — the exact
     // "preview ≠ launch" bug ADR-0043 forbids. Such a plan is DECLARED.
     if (engine.runtime?.placement === 'engine') {
@@ -1543,13 +1559,15 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           message: verdict.reason ?? `${engine.name} cannot serve this model`,
         });
       }
-      const ctx = engine.runtime.resolveCtx
-        ? engine.runtime.resolveCtx({ requested: requestedCtx, profile, meta: input.meta })
-        : (Number.isFinite(requestedCtx) && requestedCtx >= 256 ? Math.floor(requestedCtx) : (meta?.maxCtx ?? LOCAL_DEFAULT_CTX));
+      const ctx = engineOwnedCtx(engine.runtime, {
+        requested: previewOptions.ctx ?? 0,
+        profile,
+        meta: input.meta,
+      });
       // The controls and the form rows for THIS model, not just this engine: one
       // engine may serve several load mechanisms whose launch parameters differ
-      // (Strata: a shape family takes no `--kv` and has no draft depth; an
-      // in-place family has no drafter at all). Sending the engine's table here
+      // a shape family may take no `--kv` and have no draft depth; an in-place
+      // family may have no drafter at all). Sending the engine's table here
       // is what stops the run form from offering a switch the launch ignores.
       const where = {
         modelPath: model.filePath,
@@ -1639,7 +1657,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const plan = planPlacement({ ...input, ...draftInput, ctx, ...(gpuLayersOverride != null ? { gpuLayersOverride } : {}) });
     // The profile rows THIS launch reads — narrowed from the stored record (the
     // picked draft type decides which knob groups exist), the same way the
-    // declared branch narrows a Strata family. One form for every placement
+    // declared branch narrows a shape family. One form for every placement
     // mode; the console never matches a field key.
     const modelFields = engine.runtime?.profile?.fieldsFor?.(where) ?? null;
     return {
@@ -1765,7 +1783,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       return reply.status(result.code === 'unknown-run' ? 404 : 400).send({ status: 'error', code: result.code, message: result.error });
     }
     // Remember the reading on the model row: it is the only speed answer a pack
-    // the gateway cannot introspect (`.strata`) will ever have, and the plan
+    // the gateway cannot introspect will ever have, and the plan
     // card shows it as "measured on this machine".
     const recorded = recordModelBenchmark(run.modelId, run.engine, {
       ...result.result,
@@ -1819,8 +1837,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // Engine build jobs (ADR-0045 §9): the engine builds the launch input it
-  // derives — Strata's pack, by the workspace's own tooling — so the operator
-  // never runs the packer by hand. A build is not a run: no port, no health
+  // derives — by the workspace's own tooling — so the operator never runs the
+  // packer by hand. A build is not a run: no port, no health
   // probe; the console polls the job list and the per-job log ring.
   app.post('/api/admin/local-models/builds', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;

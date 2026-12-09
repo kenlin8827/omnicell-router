@@ -19,6 +19,7 @@ import {
   readInstalledEngines,
   registerEngine,
   unregisterEngine,
+  writeInstalledEngines,
 } from '../../src/local/engines.js';
 import { installEngine } from '../../src/local/install.js';
 
@@ -147,5 +148,126 @@ describe('installEngine on an upgrade', () => {
     if (!again.ok) return;
     expect(again.supersededDir).toBeUndefined();
     expect(engineById(ENGINE_ID)).not.toBeNull();
+  }, 60_000);
+});
+
+/** afterInstall: core hands the freshly unpacked dir, and the derivation lands
+ *  BEFORE the install record — a failed derivation must leave no "installed"
+ *  row whose front-end gate would stay red (ADR-0045 amendment 2026-12-09). */
+describe('installEngine post-install derivation', () => {
+  const DERIVE_ID = 'derive-on-install-engine';
+  const DERIVE_BIN = 'derive-server';
+  const MARKER = 'derived.json';
+  const realFetch = globalThis.fetch;
+  let hookCalls: { installDir: string; version: string; target: string }[] = [];
+  let deriveRefuse = false;
+  /** Whether the marker was already on disk when the hook ran. */
+  let recordExistedAtHook = false;
+
+  function releaseAsset(version: string): Buffer {
+    const tar = Buffer.concat([
+      tarEntry(`bin/${DERIVE_BIN}`, Buffer.from(`#!/bin/sh\necho ${version}\n`)),
+      Buffer.alloc(BLOCK * 2),
+    ]);
+    return gzipSync(tar);
+  }
+
+  function registerDeriveEngine(): void {
+    registerEngine({
+      id: DERIVE_ID,
+      name: 'Derive On Install Engine',
+      repo: 'example/derive-install',
+      description: 'test double',
+      binaryNames: [DERIVE_BIN],
+      targets: () => [{ id: 'cpu', backend: 'cpu', label: 'CPU', requires: ['cpu'], approxBytes: 0 }],
+      matchAssets: ({ tag }) => ({ assets: [`derive-engine-${tag}.tar.gz`], version: tag }),
+      resolveRelease: async () => ({ tag: 'd1000', assets: ['derive-engine-d1000.tar.gz'] }),
+      runtime: {
+        placement: 'gateway',
+        accepts: { ngl: false, kv: false, spec: false, vision: false },
+        serves: () => ({ serves: false, reason: 'test double' }),
+        spawnPlan: async () => [],
+        afterInstall: async ({ installDir, version, target }) => {
+          hookCalls.push({ installDir, version, target });
+          recordExistedAtHook = Object.values(readInstalledEngines()).some(
+            (row) => path.resolve(row.installDir) === path.resolve(installDir),
+          );
+          if (deriveRefuse) return { ok: false, code: 'derive-failed', error: 'test refusal' };
+          fs.writeFileSync(path.join(installDir, MARKER), version);
+          return { ok: true };
+        },
+      },
+    });
+  }
+
+  function installFakeFetch(): void {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/releases/latest')) {
+        return new Response(JSON.stringify({ tag_name: 'd1000', assets: ['derive-engine-d1000.tar.gz'] }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('derive-engine-d1000.tar.gz')) {
+        return new Response(releaseAsset('d1000'), {
+          status: 200, headers: { 'content-length': String(releaseAsset('d1000').length) },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+  }
+
+  function rowsForThisEngine() {
+    return Object.values(readInstalledEngines()).filter((row) => row.engine === DERIVE_ID);
+  }
+
+  /** Both cases install the same id/target, so each starts from a clean state. */
+  function clearDeriveState(): void {
+    const state = readInstalledEngines();
+    for (const key of Object.keys(state)) {
+      if (state[key].engine === DERIVE_ID) delete state[key];
+    }
+    // writeInstalledEngines takes the whole state map; import it lazily so this
+    // test double mirrors how the installer persists its record.
+    writeInstalledEngines(state);
+  }
+
+  afterAll(() => {
+    globalThis.fetch = realFetch;
+    unregisterEngine(DERIVE_ID);
+    clearDeriveState();
+  });
+
+  test('derives the marker in the exact unpacked dir before writing the record', async () => {
+    registerDeriveEngine();
+    installFakeFetch();
+    clearDeriveState();
+    hookCalls = [];
+    deriveRefuse = false;
+
+    const result = await installEngine({ engineId: DERIVE_ID, target: 'cpu' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(hookCalls).toHaveLength(1);
+    expect(hookCalls[0]).toEqual({ installDir: result.installed.installDir, version: 'd1000', target: 'cpu' });
+    expect(recordExistedAtHook).toBe(false);
+    expect(fs.readFileSync(path.join(result.installed.installDir, MARKER), 'utf8')).toBe('d1000');
+    expect(rowsForThisEngine()).toHaveLength(1);
+  }, 60_000);
+
+  test('a failed derivation aborts the install and writes no record', async () => {
+    registerDeriveEngine();
+    installFakeFetch();
+    clearDeriveState();
+    hookCalls = [];
+    deriveRefuse = true;
+
+    const result = await installEngine({ engineId: DERIVE_ID, target: 'cpu' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('derive-failed');
+    expect(result.error).toBe('test refusal');
+    expect(hookCalls).toHaveLength(1);
+    expect(rowsForThisEngine()).toHaveLength(0);
   }, 60_000);
 });

@@ -294,7 +294,7 @@ llama.cpp 空的 `specType` 不再表示「关闭」，而是**自动**，与 St
 
 安装解析器过去读 `releases/latest/download/strata-feed.json`。它名义上是一个很小的 JSON GET，但 GitHub 会 302 到 `release-assets.githubusercontent.com`：一次往返包含 CONNECT + TLS + 重定向 + 第二次 TLS + 正文。走模型市场的出站代理（`localTransport`，ADR-0022）时，普通链路就足以让它经常失败，shape 家族因此装不上。一个只负责复述三份资产名清单的读取，还给网关造出了与发布本身并列的第二份真相：它自带失败分类（`timeout` / `refused` / `http` / `parse` / `network`）、磁盘 SWR 缓存、`feed.local.json` 逃生口，以及 15 秒的专用预算。
 
-替代方案沿用目录已经采用过的形状：一张**生成**出来的表 `backend/src/local/strata-assets.ts`，每个可安装归档一行——`(kind, shape, platform, variant) → version, tag, asset, size, sha256`。`scripts/gen-strata-index.ts`（模型表的生成器）读 GitHub releases API（每个资产直接给出 `size` 与 `digest: sha256:…`），按 key 保留最新归档，`--write` 重写表；dry run 报告漂移，`--check` 有漂移则非零退出。解析因此是一次内存读，任何安装或可用性行都不可能挂在厂商的边上。
+替代方案沿用目录已经采用过的形状：一张**生成**出来的表 `strata-assets.ts`(ADR-0049 修正案 A 后位于引擎包 `plugins/strata-engine/` 内)，每个可安装归档一行——`(kind, shape, platform, variant) → version, tag, asset, size, sha256`。`scripts/gen-strata-index.ts`（模型表的生成器）读 GitHub releases API（每个资产直接给出 `size` 与 `digest: sha256:…`），按 key 保留最新归档，`--write` 重写表；dry run 报告漂移，`--check` 有漂移则非零退出。解析因此是一次内存读，任何安装或可用性行都不可能挂在厂商的边上。
 
 两张表的来源互相独立，所以 `--assets` 只刷新归档表、完全不读 Hub 列表：镜像挂了不该挡住一次发布刷新（同理，一次发布扫描也不该成为上百次模型文件读取超时的原因）。
 
@@ -374,7 +374,7 @@ HTTP 面与引擎安装同形：`assets` 与 `installs`、`launchTargets` 并列
 
 在一台没有 control 目录树的机器上，第一次打开市场永远停在「正在载入引擎目录」。根因不在目录读取本身：control 压缩包有 63 MB，已退役的 `prepareCatalog` 接缝在**请求路径上**做实体化且没有任何超时，而 `installArchiveToDest` 的读取循环会一直 await 一个已经停止发送数据的 socket（实测：`.part` 停在 16 MB，之后又停在 43 MB，一字节都不再增长）。于是 HTTP 响应一个字节也写不出去——转圈是「挂住的请求」喂出来的，看上去像控制台的故障，而其后的每一次读取都排在同一个 promise 后面。
 
-修法是架构上的，而不是一个超时：**表本身就提交在仓库里。** `backend/src/local/strata-index.ts` 携带厂商自己的表（control 包里的家族清单与 `docs/MODELS.md`）发布的每个家族，每个模型钉住仓库、40 位 revision、文件清单、每个文件的大小与 SHA-256，外加安装与启动要读的布局与角色。`strataCatalog()` 于是只是对这张表的一次内存读；安装包来自同级的钉表 `strata-assets.ts`，任何厂商 feed 都不再读取。旧路径花在下载和子进程上的时间，现在只是一次模块导入。
+修法是架构上的，而不是一个超时：**表本身就提交在仓库里。** 引擎包内的 `strata-index.ts`(ADR-0049 修正案 A 移入 `plugins/strata-engine/`)携带厂商自己的表（control 包里的家族清单与 `docs/MODELS.md`）发布的每个家族，每个模型钉住仓库、40 位 revision、文件清单、每个文件的大小与 SHA-256，外加安装与启动要读的布局与角色。`strataCatalog()` 于是只是对这张表的一次内存读；安装包来自同级的钉表 `strata-assets.ts`，任何厂商 feed 都不再读取。旧路径花在下载和子进程上的时间，现在只是一次模块导入。
 
 四条规则成立，每一条都是要守住的习惯，而不是一个开关：
 
@@ -443,7 +443,7 @@ Strata 永远是一个引擎 id：`installed.json` 的键、`runs.json` 的行�
 
 这套判别以前在同一个 2 000 行模块的六处重复判定（`resolveStrataLayout`、`strataEngineArgs`、`serves`、`build`、`canBuildDraftLayer`、`mtpChain`、`spawnPlan`），答案随之漂移：运行表单渲染的是一张全局能力表，于是不接受 `--kv` 的 shape 家族仍然给出这个开关，没有 drafter 的家族仍然提供 MTP / DFlash2。一个改了也没效果的控件，正是 ADR-0043「预览 ≠ 启动」要杜绝的缺陷。
 
-`backend/src/local/strata/` 现在按职责拆分——`helpers`（磁盘与目录表事实）、`registry`（适配器表）、`adapters/*`（一种机制一个）、`config`（生成运行配置）、`profile`（表单与声明摘要）、`assets`、`runtime`——对外只暴露 `strata/index.ts`，调用方与测试一律以 `strata/index.js` 导入（原来的单文件 `strata.ts` 已删除，不保留旧的拼写）。`layout.kind` **只在** `registry.ts` 中被判定；一个适配器回答一种 kind：
+引擎的模块树(ADR-0049 修正案 A 后位于 `plugins/strata-engine/`)现在按职责拆分——`helpers`（磁盘与目录表事实）、`registry`（适配器表）、`adapters/*`（一种机制一个）、`config`（生成运行配置）、`profile`（表单与声明摘要）、`assets`、`runtime`——对外只暴露 `strata/index.ts`，调用方与测试一律以 `strata/index.js` 导入（原来的单文件 `strata.ts` 已删除，不保留旧的拼写）。`layout.kind` **只在** `registry.ts` 中被判定；一个适配器回答一种 kind：
 
 ```ts
 interface StrataLayoutAdapter {
@@ -796,3 +796,112 @@ Tune 是一连串**完整的模型加载**，所以它的数字好坏完全取�
 仍然保持致命、刻意如此：上一个启动停不下来（`stopActive` 的 60 秒裁决）。那不是候选的属性——它意味着两台引擎要共享一块卡，之后的每个读数都会给「测量本就要排除的争用」计价。
 
 回归面：`backend/tests/local/tune.test.ts`（被拒绝的档位被跳过、带着引擎的原因记录在案，其余候选照常排名并落地；全部候选被拒 → 任务以该原因失败且不留下任何服务中的运行）。
+
+## 修订 — 2026-12-09：安装后派生，让一次安装就够
+
+从刚解包的二进制计算出来（而非作为独立归档下载）的资产，不该成为第二步手工操作：操作者装完引擎，安装记录落盘时目录的前端门控就该是通的。此前的形态里 Magnitude 的 `installation.json` 只能由 `installAsset()` 写——一个独立的「安装声明」按钮，而且在引擎二进制都不存在时照样亮着，点下去只得到未本地化的 `engine-missing` 错误。目录门控正好链到这里，于是控制台「一键可跑」的承诺止于一条死胡同。
+
+- **`EngineRuntime.afterInstall?({ installDir, version, target })` 是派生接缝。** 核心在安装锁内调用它，时机在 chmod 之后（钩子可能 spawn 二进制读取身份）、写安装记录之前。`installDir` 是核心刚解包的精确目录——引擎必须用它，绝不能从还不存在的记录里反推。缺省 = 该引擎不派生任何东西，安装流程不变。
+- **派生失败即安装失败。** 一个连自己的元数据都产不出来的构建，不该拿到一条前端门控恒红却标着「已安装」的记录；解包目录是可弃的，下次从头再来。拒绝的 `code`/`error` 原样作为安装结果返回。
+- **归档仍走 `installAsset`。** 钩子只负责从已在盘的二进制派生本地元数据，不是第二条下载通道；派生被跳过或损坏时，点资产的安装按钮修复，它和钩子共用同一个写入函数。
+- **Magnitude 是首个使用者。** 它的 `afterInstall` 从解包后的 `magnitude-inference version --json` 读 `native_build`，用与 `installAsset` 同一个函数把 `installation.json` 写到可执行文件旁。装引擎现在就是让模型可启动的那一步；`engine-missing` 分支只在声明被手工删除的修复路径上可达。
+- **核心不含任何引擎知识。** `install.ts` 像调用 `serves()`/`spawnPlan()` 一样按名字调用这个可选能力——不派生任何东西的包在这里不增加分支。
+
+回归面：`backend/tests/local/install-upgrade.test.ts`（派生型运行时被调用时收到精确目录、标记先于记录落盘；派生拒绝则安装失败且不写记录），以及既有的 engine-registry/engines 门控测试。
+
+## 修订 — 2026-12-09：派生资产是状态，不是操作
+
+上面的安装后派生接缝引入了一类既非下载、也不能独立安装的资产：从引擎自身二进制计算、在 `afterInstall` 时写到旁边的身份声明（Magnitude 的 `installation.json`）。最初的形态借用了 `EngineAsset.offered`（语义是"有可下载的固定归档"）来驱动控制台按钮，这在两方面都错：根本没有归档，`installAsset` 只是重写一个本地文件。引擎没装时，它在「安装声明」按钮后抛出未本地化的 `engine-missing` 错误——正是本修订要终结的死胡同。
+
+- **`EngineAsset.derived?` 标记由安装引擎自动产生的资产。** 控制台把它的存在渲染为状态详情（带本地化的「随引擎安装自动生成」提示），不显示任何安装/重装/删除操作，也不显示「无可用归档」。恢复它的方式是重装引擎，而不是再点一次。缺省 = 普通可安装组件，按钮行为不变。
+- **`offered` 只表达真实可下载的归档。** 派生资产不声明它。Magnitude 的声明去掉 `offered`（连同已无用的后台 `icnBaseOffer` 探测），按钮不会因过期的版本比较再次出现。
+- **核心不含引擎知识。** 控制台按引擎声明的 `derived` 标记分支，和 `kind`/`label` 一样——没有针对 Magnitude 的特例。
+- **目录门控仍读声明。** `catalogModelGate` 依据 `kind: 'front-end'` 与 `installed`，两者都不变；派生资产在引擎安装写出它之前照旧拦住启动，其 `part` 仍指向引擎卡片。
+
+回归面：前端全语言的 `assetDerivedHint`；`backend/tests/local/engines.test.ts` 的门控测试（声明的有无行为不变）。
+
+## 修订 — 2026-12-09：自愈钩子到来之前遗留的声明
+
+`afterInstall` 只会为钩子出现**之后**的安装写声明。在修订之前就装好引擎的操作者，二进制完全可用、却没有声明——而派生资产又没有任何安装按钮，于是正好撞上本机制本要消除的死胡同：控制台说声明缺失、却无操作可做，`serves()` 拦住启动。不能指望操作者知道"重装引擎"才是修复方式。
+
+- **派生声明在报告路径上自愈。** `assets()`（目录门控与引擎控制台的数据源）和 `serves()`（启动判定）在检查文件前都调用 `selfHealDeclaration(dir)`。对真实安装（二进制、planner bundle、runtime 齐全）而缺声明的情况，它从二进制读身份并同步写出——与 `afterInstall`/`installAsset` 共用同一函数。下一次读取就看到前端门控变绿，无需点击、无需下载。
+- **每个目录每次进程最多尝试一次。** 报告路径每次轮询都会跑；一个报不出身份的损坏二进制不该每次都被重新 spawn。模块级守卫按目录键使自愈成为一次性；失败被吞掉——资产继续报「未安装」、运行判定继续拒绝，所以真正损坏的安装绝不会被掩盖。装新版本会进入新目录，始终有资格自愈。
+- **核心不含引擎知识。** 这是引擎包自己的同步报告期行为，不是核心钩子；`install.ts` 和路由里不增加分支。它只用本地事实（文件、`--version` 横幅）——无网络、无守护进程。
+- **它与 `afterInstall` 互补，绝不替代。** 全新安装仍在安装时派生，派生失败仍中止安装。自愈只为"再也不会有安装事件"的历史遗留缺口而存在。
+
+回归面：`plugins/magnitude-engine/magnitude.test.ts` —— 历史形态安装（能报身份的二进制、无声明）在首次 `assets()` 读取后获得声明且 `serves()` 转绿；报不出身份的二进制不写任何文件、持续拒绝、且只尝试一次。
+
+## 修订 — 2026-12-09：官方目录锚定官方 HF 账户
+
+早前一轮给 Magnitude 市场加了「权重托管方」过滤（官方组织 / 合作方托管），原因是运行时目录把 `magnitudedev` 名下的 36 个仓库与厂商 `models.json` 声明在合作方账户（unsloth / ISTA-DASLab / nvidia / LiquidAI）下的 20 个仓库混在了一起。这个分类是网关自己造出来的概念：`magnitudedev` 本来就是厂商在 Hugging Face 上的官方账户，没什么可分类的——账户查询本身就是真源。
+
+- **目录锚定 `OFFICIAL_HF_ACCOUNT`（`magnitudedev`），在 `catalog-shared.ts` 里只声明一次。** 静态生成器与运行时 SWR 都把 curated 源过滤到该账户下的仓库，补充扫描用 `author=<该账户>`（运行时再并上已声明的官方仓库）。声明在合作方账户下的仓库不收录、也从不读取。
+- **控制台整条托管方轴撤掉。** `CatalogOwner`、`OFFICIAL_HUB_ORG`、过滤芯片、相关 state / 自动展开组合以及全部 `catalogOwner*` 多语言键一并删除；显示的每一行都是官方，托管方过滤永远只有一个非空选项。curated / Hub 扫描的来源分组不受影响——那条轴讲的是声明，不是托管。
+- **这是数据口径决策，不是渲染决策。** 内置表与刷新后的表都从 56 个仓库（36 官方 + 20 合作方）收窄到 36 个官方仓库；尺寸、摘要与固定 revision 仍从 Hugging Face API 按各仓库的 pinned revision 读取。ADR-0045 的「官方浏览 = 内置表」不变——内置表仍由插件包内的生成器重建，并验证 `no drift`。
+- **核心不含引擎知识。** 锚点常量与过滤都在插件包内，核心无需知道哪个 HF 账户算「官方」。
+
+回归面：`gen-catalog.ts --write` → 8 family / 57 行 / 36 仓库 / 0 合作方；运行时 `refreshMagnitudeCatalog()` → 8 family / 59 行 / 36 仓库 / 0 合作方；`bun run typecheck`、`plugins:check`（10/10）、前端 vitest（226/226）与生成器 dry-run（`no drift`）全通过。
+
+## 修订 — 2026-12-09：目录的 Hub 主机由本地设置决定
+
+生成器与运行时 SWR 各自带着一条模块级常量的回退链（`HF_ENDPOINT` / `OCR_HF_ENDPOINT` → 官方站点），构建命令还手工钉死过某个镜像。这等于在插件内部决定了「用不用镜像、用哪个」，而网关的单一真源是 `backend/src/local/settings.ts` 的 `resolveHfEndpoint()`（控制台 `hfEndpoint` → 环境变量 → 官方站点）。运行时那条常量更糟：设置页里保存的镜像完全不生效，而且不重启就改不了。
+
+- **插件包内只有一处解析。** `catalog-shared.ts` 持有 `resolveHubEndpoint()` / `resolveHubToken()` / `ocrHomeDir()`，读的是**同一份** `<ocrHome>/local-settings.json`（`hfEndpoint`、`hfToken`），优先级与宿主一致，其次环境变量，最后官方站点 / 匿名。插件是 self-contained 包（ADR-0049），不能 import 后端运行时模块，因此读同一份设置**文件**，而不是另造一个真源。命令、注释、常量里都不再出现任何镜像 URL。
+- **每次刷新解析，不在模块加载时解析。** `buildCatalog(hub)` 接收 single-flight 重验捕获的 endpoint；`catalog-cache.json` 把它记为 provenance，另一个镜像下写出的缓存不被采用，`magnitudeCatalog()` 一旦发现生效镜像与产出快照的镜像不同就立即重验。于是设置页保存镜像后，下一次读取即生效，无需重启网关。
+- **`ocrHome` 用宿主的 `getOcrHomeDir()`。** 运行时缓存不再落到凭空写出的 `~/.omnicellrouter`（真实默认是 `~/.omnicell-router`）。
+- **生成器仍保留环境变量通道**（上文「私有镜像属于生成器事项」的决策），但控制台设置同样优先；构建与验证命令一律不传镜像。
+
+回归面：`resolveHubEndpoint()` 返回本地设置保存的镜像（`https://hf-mirror.net`），而环境里的 `HF_ENDPOINT` 是另一个（`https://hf-mirror.com`）；`gen-catalog.ts --write` 与 dry-run 均为 `no drift`；运行时 `refreshMagnitudeCatalog()` → 8 family / 59 行 / 36 个官方仓库，缓存标记 `endpoint: https://hf-mirror.net`；`bun run typecheck`、`plugins:check`（10/10）、前端 vitest（226/226）、`verify:vocabulary` 与 `check:matrix` 全通过。
+
+## 修订 — 2026-12-09：Hub 兼容性按引擎归属，市场过滤器只点名一个引擎
+
+市场的「仅引擎」过滤器此前对**所有**可启动引擎求并集，并给每一行渲染同一个
+通用徽标，因此注册了多个引擎之后语义就含糊了：它保留了另一个引擎能跑的仓库，
+而徽标不指明是哪个引擎。
+
+- **探测结果是 `{ tier, engines }`。** `HfEngineCompat` 同时带整行总档位（任一
+  引擎证明的最强档）和按引擎的映射；没有证明任何档位的引擎**缺席**，绝不默认
+  为 `unsupported`。
+- **只探测声明了 Hub 可读词汇的引擎。** 运行时须声明 `familyArches`、
+  `archForModelType` / 目录 `architectures`，或目录 family 带 `layout`
+  （`shape-pack` 后缀、`gguf-pack` / `gguf-inplace` 的 GGUF 锚点）。都没有的
+  引擎永远无法作答，因此不进入过滤器。
+- **声明是算出来的，不是列出来的。** `engineDeclaresHubCompat(engine)` 从运行
+  时推导，`engineRuntimeInfo().hubCompat` 对外暴露；核心与控制台都不维护按引擎
+  的手写表。
+- **两条证据链各自独立，头部证据压过目录提示。** config 的 `model_type` 是弱证据
+  （`possible`），shard 1 的 GGUF 头部是文件自身的身份（`verified`）。头部探测
+  不能以「没有 config.json」为前提：同时声明映射与架构集的引擎此前一遇到
+  config.json 就停在弱档，而只声明架构集的引擎则完全得不到档位。
+- **控制台按引擎逐枚渲染 chip。** 未选择过滤器时，每个搜索结果行、推荐卡片和
+  详情头都为每个证明过该仓库的引擎显示一枚芯片（文字是引擎名，档位在颜色与
+  悬浮提示里）。选择某个引擎后，结果行与芯片同时收窄到该引擎；下拉框紧跟搜索页
+  的类型 pill 之后，是同一批结果上的下一维过滤。
+
+回归面：`backend/tests/local/hf-compat.test.ts` —— 原生 pack 归属其引擎、
+inplace 锚点归属另一个引擎；只有原生 pack 的树让另一引擎缺席；config.json 映射
+不到架构时，可服务的 GGUF 头部仍给出 `verified`；llama.cpp 不出现过滤器里。
+
+## 修订 — 2026-12-10：上下文梯子只出现在真正读取它的启动上
+
+Magnitude 的运行页把共享的上下文梯子画在一个根本不接收 ctx 输入的启动上：它的运行时声明
+`placement: 'engine'` 且没有 `resolveCtx`，因此 `resolveLocalLaunch` 按
+`min(maxCtx, LOCAL_DEFAULT_CTX)` 加载并忽略 `options.ctx`。而 `/plan` 仍然回显请求值，
+且它自己的回退写法（`maxCtx ?? LOCAL_DEFAULT_CTX`）与 runner 的也不一致——预览承诺了启动
+永远不会加载的上下文，正是 ADR-0043 禁止的 preview ≠ launch。
+
+- **`EngineRuntimeInfo.ctxInput` 是推导出来的，不是声明的：**
+  `placement === 'gateway' || typeof resolveCtx === 'function'`。网关放置自己规划 ctx；
+  引擎自管放置只有通过它自己的钩子才读得到。为 `false` 时控制台隐藏梯子；旧网关缺少该字段
+  时保持可见。
+- **所有读者共用同一个解析器**（`local/plan.ts` 的 `engineOwnedCtx`）：runner、`/plan`
+  与 tune 基线都调用它，因此请求既不会在预览里被回显，也不会在启动时被悄悄忽略。没有该钩子
+  的运行时回答模型自身上限，并以网关默认值封顶。
+- **Magnitude 不声明任何操作者启动输入。** 它那个只有单一选项的 `contextChoice` 下拉是一个
+  改变不了任何东西的控件——引擎的 `spawnPlan` 从不读它——所以 profile 现在带 EMPTY groups
+  （「操作者无需提供任何东西」的正式答案），并且 `pruneProfile` 会丢掉该退役控件的所有已存
+  键。上下文窗口仍由引擎自管。
+
+回归面：`backend/tests/local/plan.test.ts`（`engineOwnedCtx` 无钩子时忽略请求、有钩子时
+交给钩子），`backend/tests/local/engine-registry.test.ts`（`ctxInput` 由运行时推导），
+以及 Magnitude 包自身的 profile/prune 行为。

@@ -365,3 +365,34 @@ refuses to run, not about which packages those are.
 > by turn N of EVERY conversation. The seed now comes from the executor's
 > `sessionId` argument, which core has always passed and these packages ignored;
 > the context supplies only the fields it actually owns.
+
+> **Amendment 5 (2026-12-09): engine 3, and the compatibility floor opens.**
+> ADR-0049 adds a fourth plugin axis, `local-engine`, with a new `createPlugin`
+> branch (a minimal host object) and a new `PluginEntryResult.engine` member.
+> That is a new generation of the surface a package can DECLARE against, so
+> `PLUGIN_ENGINE_VERSION` goes to **3** and `magnitude-engine` — the first
+> package on the new axis — declares `apiVersion: 3`. §5 of ADR-0049 as first
+> written left the integer at 2 because the axis is "purely additive"; that
+> judgement is reversed here: additive for an EXISTING axis is not the same as
+> no new contract, and a generation the gate cannot name is a generation it
+> cannot reason about.
+>
+> What does NOT happen is the Amendment-2 mass refusal. `MIN_SUPPORTED_PLUGIN_API`
+> is unlinked from `SUPPORTED_PLUGIN_API` and pinned at **2** — the first time
+> the lower bound of §2 is used for anything but retirement. Engine 3 still
+> implements everything contract 2 could see: no host method was removed, no
+> answer shape changed, and the new axis is reachable only by a package that
+> declares it. The nine in-tree `apiVersion: 2` packages therefore keep loading
+> byte-for-byte, with no republish, no parked row and no operator action. The
+> gateway owns both implementations, so it is the ONLY party that can say which
+> older contracts it still runs.
+>
+> This is NOT the return of the package-side `engines.plugin` window removed in
+> Amendment 1. A package still declares ONE integer and never asserts
+> compatibility with a later engine it cannot know; `[MIN, SUPPORTED]` is a
+> HOST-side window, read only by `pluginEngineCompatibility()`. Both refusal
+> directions are unchanged: `1` is `contract-too-old` ("update the plugin", now
+> naming `2–3`), `4` is `contract-too-new` ("update OmniCellRouter"). The row
+> shape, the disabled-ledger exemption, install-time parking, and the fixture
+> rule (tests use `SUPPORTED_PLUGIN_API`, never a literal) all stay. Retiring
+> contract 2 later is one edit — raise the floor.

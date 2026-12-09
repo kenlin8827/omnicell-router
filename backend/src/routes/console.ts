@@ -34,6 +34,7 @@ import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGH
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
+import { registerIntegrationRoutes } from './integrations.js';
 import { reconcileMihomoSidecar, getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
@@ -6633,9 +6634,13 @@ export function registerConsoleRoutes(
 
   registerMihomoRoutes(app);
 
-  // Local inference engines (llama.cpp / Strata): catalog, dependency probe,
+  // Local inference engines: catalog, dependency probe,
   // streaming install, uninstall. Under /api/admin/* → covered by webAuth.
   registerLocalModelRoutes(app);
+
+  // Neutral integration credentials (GitHub token) — a cross-subsystem API
+  // secret owned by an integration module, NOT by local-model settings.
+  registerIntegrationRoutes(app);
 
   /* ---------------------------------------------------------------------- *
    * 12b. Request-capture archive browser (CaptureRecorder; opt-in audit log)

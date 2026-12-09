@@ -1,7 +1,7 @@
 /**
  * Local Engines — engine management for locally-hosted inference.
  *
- * One card per engine (llama.cpp, Strata): the catalog row lists every build
+ * One card per engine: the catalog row lists every build
  * target this platform can run, the dependency probe says which runtimes this
  * machine actually has, and the install button streams the release download
  * with live progress (NDJSON, same contract as the mihomo core install — a
@@ -14,8 +14,8 @@
  * page.
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useLocation } from 'react-router-dom';
-import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, Package, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, Package, Puzzle, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   type DrafterStatus,
@@ -40,6 +40,7 @@ import {
   type TransferView,
 } from '../lib/transferStore';
 import { useI18n } from '../i18n/I18nContext';
+import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
@@ -204,7 +205,9 @@ const assetTransferId = (engineId: string, assetId: string): string => `asset:${
 let selectedTargets: Record<string, string> = {};
 
 export const LocalEnginesPage: React.FC = () => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const i18n = { t, lang };
+
   const location = useLocation();
   const toast = useToast();
   const confirmDialog = useConfirm();
@@ -677,9 +680,9 @@ export const LocalEnginesPage: React.FC = () => {
     /** The version the CURRENT release would install for one target. The
      *  probe's `version` is authoritative and the tag only a fallback: the
      *  backend omits `version` when it equals the tag, so llama.cpp (tag IS the
-     *  version) arrives as `tag`, while Strata answers with the engine version
+     *  version) arrives as `tag`, while another engine answers with the engine version
      *  parsed out of the asset name (`0.1.69` under release tag `v0.2.22`).
-     *  Comparing a Strata record against the tag alone would report every
+     *  Comparing such a record against the tag alone would report every
      *  install of it as outdated forever. */
     const offeredVersionFor = (targetId: string): string | null => {
       const row = availabilityOf(targetId);
@@ -852,7 +855,7 @@ export const LocalEnginesPage: React.FC = () => {
           </div>
 
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-            {engine.descriptionKey ? t(engine.descriptionKey) : engine.description}
+            {engineText(engine.descriptionKey, i18n) ?? engine.description}
           </div>
 
           {/* Installed facts: where each target lives and which binary serves it. */}
@@ -914,8 +917,10 @@ export const LocalEnginesPage: React.FC = () => {
           })}
 
           {/* Target picker: pills for every target this platform can run, with a
-              spark on the detected recommendation and a dot on installed ones. */}
-          <div>
+              spark on the detected recommendation and a dot on installed ones.
+              One target = no choice to make, the section is folded away. */}
+          {engine.targets.length > 1 && (
+            <div>
             <div style={{ ...sectionTitle, marginBottom: '6px' }}>
               <Cpu size={13} />
               <span>{t('localModels.targetLabel')}</span>
@@ -951,7 +956,9 @@ export const LocalEnginesPage: React.FC = () => {
                       ? t('localModels.targetUnavailable', { tag: availability?.tag ?? '' })
                       : missingDeps.length > 0
                         ? t('localModels.targetNeeds', { deps: missingDeps.join(', ') })
-                        : target.requires.join(', ')}
+                        : target.note
+                          ? engineText(target.note, i18n)
+                          : target.requires.join(', ')}
                   >
                     {isRecommended && <Sparkles size={11} style={{ color: 'var(--accent-amber)' }} />}
                     {isInstalled && <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />}
@@ -962,6 +969,7 @@ export const LocalEnginesPage: React.FC = () => {
               })}
             </div>
           </div>
+          )}
 
           {error && (
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{error}</div>
@@ -1097,27 +1105,15 @@ export const LocalEnginesPage: React.FC = () => {
                   <div
                     key={asset.id}
                     id={`engine-asset-${engine.id}-${asset.id}`}
-                    style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, ...(index > 0 ? { borderTop: '1px solid var(--divider)', paddingTop: 10 } : {}) }}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, ...(index > 0 ? { borderTop: '1px solid var(--divider)', paddingTop: 8 } : {}) }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'var(--text-xs)' }}>
-                      <span style={{ fontWeight: 'var(--font-semibold)' }}>{t(asset.label)}</span>
+                      <span style={{ fontWeight: 'var(--font-semibold)' }}>{engineText(asset.label, i18n)}</span>
                       <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>{asset.name}</span>
                       {installed ? (
                         <span className="badge badge-success">
                           <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />
-                          {t('localModels.installed')}
-                        </span>
-                      ) : (
-                        <span className="badge badge-warning">
-                          <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-amber)', flexShrink: 0 }} />
-                          {t('localModels.notInstalled')}
-                        </span>
-                      )}
-                      {installed && (
-                        <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                          <span style={{ fontFamily: 'var(--font-mono)', textTransform: 'none' }}>
-                            {installed.version ?? t('localModels.assetVersionUnknown')}
-                          </span>
+                          {installed.version ?? t('localModels.assetVersionUnknown')}
                           {installed.target && (
                             <>
                               <span aria-hidden style={{ opacity: 0.45 }}>·</span>
@@ -1125,11 +1121,10 @@ export const LocalEnginesPage: React.FC = () => {
                             </>
                           )}
                         </span>
-                      )}
-                      {!installed && offered && (
-                        <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                          {offered.target ? `${offered.target} · ` : ''}
-                          {offered.bytes ? `~${fmtMB(offered.bytes)}` : offered.version}
+                      ) : (
+                        <span className="badge badge-warning">
+                          <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-amber)', flexShrink: 0 }} />
+                          {t('localModels.notInstalled')}
                         </span>
                       )}
                       {installed && outdated && offered && (
@@ -1137,76 +1132,81 @@ export const LocalEnginesPage: React.FC = () => {
                           → {offered.version}
                         </span>
                       )}
-                    </div>
-                    {installed && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                        <span style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{installed.installDir}</span>
-                        {!installed.managed && <span title={t('localModels.assetPinnedHint')}>{t('localModels.assetPinned')}</span>}
-                      </div>
-                    )}
-                    {installed && asset.missing?.length ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
-                        <span title={t('localModels.buildMissingHint', { part: asset.missing.join(', ') })}>
+                      {installed && !installed.managed && (
+                        <span title={t('localModels.assetPinnedHint')}>{t('localModels.assetPinned')}</span>
+                      )}
+                      {installed && asset.missing?.length ? (
+                        <span
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--accent-amber)' }}
+                          title={t('localModels.buildMissingHint', { part: asset.missing.join(', ') })}
+                        >
+                          <AlertTriangle size={11} style={{ flexShrink: 0 }} />
                           {t('localModels.buildMissing', { part: asset.missing.join(', ') })}
                         </span>
-                      </div>
-                    ) : null}
-                    {assetBusy ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div style={{ height: 4, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
-                          <div style={{ width: `${assetPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                          <span>
-                            {assetRun?.stage === 'extract'
-                              ? (assetRun.total > 0 ? t('localModels.stageExtractPct', { asset: assetRun.asset, pct: assetPct }) : t('localModels.stageExtract', { asset: assetRun.asset }))
-                              : assetRun?.stage === 'finalize'
-                                ? t('localModels.stageFinalize')
-                                : t('localModels.stageDownload', { asset: assetRun?.asset || asset.name })}
-                          </span>
-                          <span>{fmtMB(assetRun?.downloaded ?? 0)} / {fmtMB(assetRun?.total ?? 0)}</span>
-                        </div>
+                      ) : null}
+                      {asset.derived ? (
+                        // Auto-derived from installing the engine (e.g. a
+                        // declaration written beside its binary): no separate
+                        // archive, no install/remove action. It is a status
+                        // detail, restored by reinstalling the engine itself.
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                          {t('localModels.assetDerivedHint')}
+                        </span>
+                      ) : assetBusy ? (
                         <button
                           className="btn btn-sm"
-                          style={{ alignSelf: 'flex-start' }}
                           disabled={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize'}
                           title={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
                           onClick={() => cancelTransfer(assetTransferKey)}
                         >
                           {t('common.cancel')}
                         </button>
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                        {offered && (!installed || outdated || installed.managed) && (
-                          <button
-                            className={installed && !outdated ? 'btn btn-sm' : 'btn btn-sm btn-primary'}
-                            disabled={assetBusy || !engine.enabled}
-                            title={!engine.enabled ? t('localModels.engineSwitchesHint') : undefined}
-                            onClick={() => installAsset(engine, asset)}
-                          >
-                            {installed
-                              ? (outdated ? <ArrowUpCircle size={12} /> : <RefreshCw size={12} />)
-                              : <Download size={12} />}
-                            <span>
+                      ) : (
+                        <>
+                          {offered && (!installed || outdated || installed.managed) && (
+                            <button
+                              className={installed && !outdated ? 'btn btn-sm' : 'btn btn-sm btn-primary'}
+                              disabled={!engine.enabled}
+                              title={!engine.enabled ? t('localModels.engineSwitchesHint') : undefined}
+                              onClick={() => installAsset(engine, asset)}
+                            >
                               {installed
-                                ? (outdated ? t('localModels.update') : t('localModels.reinstall'))
-                                : t('localModels.install')}
+                                ? (outdated ? <ArrowUpCircle size={12} /> : <RefreshCw size={12} />)
+                                : <Download size={12} />}
+                              <span>
+                                {installed
+                                  ? (outdated ? t('localModels.update') : t('localModels.reinstall'))
+                                  : t('localModels.install')}
+                              </span>
+                            </button>
+                          )}
+                          {installed?.managed && (
+                            <button className="btn btn-sm" onClick={() => void removeAsset(engine, asset)}>
+                              <Trash2 size={12} />
+                              <span>{t('localModels.assetRemove')}</span>
+                            </button>
+                          )}
+                          {!offered && !installed && (
+                            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)' }}>
+                              {t('localModels.assetNoArchive')}
                             </span>
-                          </button>
-                        )}
-                        {installed?.managed && (
-                          <button className="btn btn-sm" disabled={assetBusy} onClick={() => void removeAsset(engine, asset)}>
-                            <Trash2 size={12} />
-                            <span>{t('localModels.assetRemove')}</span>
-                          </button>
-                        )}
-                        {!offered && (
-                          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)' }}>
-                            {t('localModels.assetNoArchive')}
-                          </span>
-                        )}
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {assetBusy && assetRun && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                        <div style={{ flex: 1, height: 4, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
+                          <div style={{ width: `${assetPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
+                        </div>
+                        <span style={{ flexShrink: 0 }}>
+                          {assetRun.stage === 'extract'
+                            ? (assetRun.total > 0 ? t('localModels.stageExtractPct', { asset: assetRun.asset, pct: assetPct }) : t('localModels.stageExtract', { asset: assetRun.asset }))
+                            : assetRun.stage === 'finalize'
+                              ? t('localModels.stageFinalize')
+                              : t('localModels.stageDownload', { asset: assetRun.asset })}
+                        </span>
+                        <span style={{ fontFamily: 'var(--font-mono)', flexShrink: 0 }}>{fmtMB(assetRun.downloaded)} / {fmtMB(assetRun.total)}</span>
                       </div>
                     )}
                   </div>
@@ -1229,11 +1229,11 @@ export const LocalEnginesPage: React.FC = () => {
                 <span>{t('localModels.engineSetupTitle')}</span>
               </legend>
               <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t(engine.runtime.setup.intro)}
+                {engineText(engine.runtime.setup.intro, i18n)}
               </div>
               {engine.runtime.setup.fields.map((field) => (
                 <div key={field.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t(field.label)}</span>
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{engineText(field.label, i18n)}</span>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                       className="input"
@@ -1264,7 +1264,7 @@ export const LocalEnginesPage: React.FC = () => {
                     )}
                   </div>
                   {field.hint && (
-                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(field.hint)}</span>
+                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{engineText(field.hint, i18n)}</span>
                   )}
                 </div>
               ))}
@@ -1391,6 +1391,14 @@ export const LocalEnginesPage: React.FC = () => {
                 <span>{engine.name}</span>
               </button>
             ))}
+            {/* Engines beyond the built-in catalog ship as local-engine
+                packages. The link closes the switch row — the one place that
+                already enumerates every engine — and the type param lands on
+                the filtered system plugins list. */}
+            <Link className="btn btn-sm" to="/plugins/installed?type=local-engine" title={t('pluginPage.typeLocalEngine')}>
+              <Puzzle size={13} aria-hidden />
+              <span>{t('localModels.moreEngines')}</span>
+            </Link>
           </div>
         )}
 

@@ -39,7 +39,7 @@ and nothing else:
 ```ts
 interface EngineRuntime {
   placement: 'gateway' | 'engine';       // who owns ctx / layer split
-  accepts: { ngl; threads; flashAttn; kv; reasoning };  // which shared controls apply
+  accepts: { ngl; kv; spec; vision };  // which shared controls the argv reads
   serves(input): EngineServeVerdict;     // can you load THIS file, and if not why
   resolveCtx?(input): number;            // engine-owned placement only
   spawnPlan(facts, services): Promise<EngineSpawnSpec[] | { error }>;  // what we spawn
@@ -735,7 +735,7 @@ the gateway silently depended on state this machine already had:
   any that escape the destination (skipped, never fatal).
 - **Official browse = a BUILT-IN table, full stop.** The official market table is
   a static module,
-  `backend/src/local/strata-index.ts`, generated from the vendor's own tables
+  `strata-index.ts` (now inside the engine package `plugins/strata-engine/`, moved there by ADR-0049 Amendment A), generated from the vendor's own tables
   (the control archive's family dump and `docs/MODELS.md`) and committed with
   every file's repository, pinned 40-hex revision, size and SHA-256. A catalog
   read is therefore a memory read: no control-archive download, no Python
@@ -753,7 +753,7 @@ the gateway silently depended on state this machine already had:
   the file sizes). `/catalog` answers `no-catalog` only when no table was
   shipped for the engine.
   **Refreshing it is one command, and its numbers are never typed by hand.**
-  `scripts/gen-strata-index.ts` reads every declared file at the row's PINNED
+  `plugins/strata-engine/gen-catalog.ts` reads every declared file at the row's PINNED
   revision (the Hub API at that revision; the LFS digest is the weights' own
   digest, and a small non-LFS file is hashed from its bytes) and rewrites
   `size`, `sha256` and the derived `downloadBytes`. A dry run reports drift,
@@ -901,9 +901,9 @@ releases themselves, with its own failure taxonomy
 its own `feed.local.json` escape hatch and its own 15 s deadline.
 
 The replacement is the shape the catalog already took: a GENERATED table,
-`backend/src/local/strata-assets.ts`, one row per installable archive —
+the engine package's `strata-assets.ts` (moved to `plugins/strata-engine/` by ADR-0049 Amendment A), one row per installable archive —
 `(kind, shape, platform, variant) → version, tag, asset, size, sha256`.
-`scripts/gen-strata-index.ts` (the model table's generator) reads the GitHub
+`plugins/strata-engine/gen-catalog.ts` (the model table's generator) reads the GitHub
 releases API, which returns `size` and `digest: sha256:…` per asset, keeps the
 newest archive per key, and rewrites the table on `--write`; a dry run reports
 drift and `--check` exits non-zero on it. Resolution is a memory read, so no
@@ -1198,7 +1198,7 @@ spinner was fed by a hung request — the failure looked like the console's, and
 every later read queued behind the same promise.
 
 The fix is architectural rather than a timeout: **the table is committed.**
-`backend/src/local/strata-index.ts` carries every family the vendor's own tables
+the engine package's `strata-index.ts` (ADR-0049 Amendment A moved it into `plugins/strata-engine/`) carries every family the vendor's own tables
 publish (the control archive's family dump and `docs/MODELS.md`), each model
 pinned to a repository, a 40-hex revision, its file list, per-file size and
 SHA-256, plus the launch layout and role assignments that install and start
@@ -1411,7 +1411,7 @@ still offered the knob, and a family with no drafter still offered MTP /
 DFlash2. A control that changes nothing is the defect ADR-0043's "preview ≠
 launch" rule exists to prevent.
 
-`backend/src/local/strata/` is now one module per responsibility — `helpers`
+the engine's module tree (now inside `plugins/strata-engine/`, moved there by ADR-0049 Amendment A) is one module per responsibility — `helpers`
 (disk + catalog facts), `registry` (the table), `adapters/*` (one mechanism
 each), `config` (the generated run config), `profile` (the form + declared
 summary), `assets`, `runtime` — behind `strata/index.ts`, which every caller and
@@ -1466,8 +1466,8 @@ The capability truth for Strata is now the adapter's:
   general `mtp/rt` ladder incl. DFlash2; in-place: `off` only, the drafter is
   the block inside its own file; shape: `mtp` + `off` when the family publishes
   a sidecar).
-- `ngl` / `threads` / `flashAttn` / `reasoning` — false everywhere: the
-  generated config owns the placement and the KV type.
+- `ngl` / `kv` — false: the generated config owns the placement and the KV
+  type (the profile's own `kv` select is the only KV control this engine has).
 
 Regression surface: `backend/tests/local/strata-adapters.test.ts` (kind
 dispatch, the capability truth table above, per-family field rows),
@@ -2574,11 +2574,11 @@ operator who never uses an engine had no way to say so.
   boolean keyed by a registered engine id — the same no-typo rule as the model
   enabled route — and applies immediately, no restart.
 - **A row is stored only when it DIVERGES from the engine's default state.**
-  The default is enabled for every engine except `llm-asm`
-  (`isEngineEnabledByDefault`, the literal id — settings.ts is imported BY
-  engines.ts, and importing back closes a load-time cycle). Absence always
-  reads as the default, never a stale override, and a hand-edited junk value
-  reads as the default too.
+  The default is enabled unless the engine's own `EngineDef` declares
+  `enabledByDefault: false` — the declaration travels WITH the engine, so a
+  package states its own default and core holds no engine-id list. Absence
+  always reads as the default, never a stale override, and a hand-edited junk
+  value reads as the default too.
 - **A disabled engine stays registered and keeps its files, but refuses work:**
   install, catalog download, asset install, build jobs, tune jobs and launch
   (`resolveLocalLaunch`, preview included) answer `engine-disabled` (400) before
@@ -2613,3 +2613,198 @@ operator who never uses an engine had no way to say so.
   rows instead of badge-ing them: their buttons would all fail, and the switch
   card is the one control surface. Cards there are also collapsed by default
   now; a deep link or an install still pins its own card open.
+
+## Amendment — 2026-12-09: post-install derivation, so one install is enough
+
+An asset that is COMPUTED from the freshly unpacked binary (rather than DOWNLOADED as its own archive) must not be a second manual step: the operator installs the engine and expects the catalog's front-end gate to be green when the install record lands. The prior shape had Magnitude's `installation.json` written only by `installAsset()` — a separate "install declaration" button that was offered even when the engine binary was absent, where it answered an un-localized `engine-missing` error. The catalog gate already linked there, so the console's "one click to run" promise ended in a dead end.
+
+- **`EngineRuntime.afterInstall?({ installDir, version, target })` is the derivation seam.** Core calls it inside the install lock, AFTER chmod (the hook may spawn the binary to read its identity) and BEFORE the install record is written. `installDir` is the exact directory core extracted — an engine must use it, never re-derive one from a record that does not exist yet. Absent = the engine derives nothing, and install is unchanged.
+- **A failed derivation aborts the install.** A build that cannot produce its own metadata must not get an "installed" row whose front-end gate stays red; the extracted dir is disposable and the next attempt starts clean. The refusal's `code`/`error` flow back as the install result.
+- **Archives still go through `installAsset`.** The hook is for local metadata derived from an already-present binary, not a second download channel; a skipped/corrupt derivation is repaired by clicking the asset's install button, which remains the single writer via a shared helper.
+- **Magnitude is the first user.** Its `afterInstall` reads `native_build` from the unpacked `magnitude-inference version --json` and writes `installation.json` beside the executable from the SAME helper `installAsset` uses. Installing the engine is now the one step that makes models launchable; the `engine-missing` branch survives only as a hand-deleted declaration repair path.
+- **Core holds no engine knowledge.** `install.ts` calls an optional capability by name, as it does `serves()`/`spawnPlan()` — a package that derives nothing adds no branch here.
+
+Regression surface: `backend/tests/local/install-upgrade.test.ts` (a runtime that derives on install is called with the exact dir and its marker lands before the record; a derivation refusal fails the install and writes no record), plus the existing engine-registry/engines gate tests.
+
+## Amendment — 2026-12-09: derived assets are status, not actions
+
+The post-install derivation seam above introduced a class of asset that is neither downloaded nor independently installable: an identity declaration computed from the engine's own binary and written beside it during `afterInstall` (Magnitude's `installation.json`). The first shape reused `EngineAsset.offered` — the field meaning "there is a pinned archive to download" — to drive its console button. That was wrong on both counts: there is no archive, and `installAsset` only rewrote a local file. With no engine installed it surfaced an un-localized `engine-missing` error behind an "Install declaration" button, exactly the dead end this amendment closes.
+
+- **`EngineAsset.derived?` marks an asset auto-produced by installing the engine.** The console renders its presence as a STATUS detail (with a localized "generated automatically" hint) and shows NO install / reinstall / remove action, no "no archive" note. Restoring it is reinstalling the engine; it is not a second click. Absent = an ordinary installable component, whose buttons are unchanged.
+- **`offered` is only for real downloadable archives.** A derived asset declares none. Magnitude's declaration drops `offered` (and the now-dead background `icnBaseOffer` probe with it) so the button cannot reappear from a stale version comparison.
+- **Core holds no engine knowledge.** The console branches on the `derived` flag an engine declares, as it does on `kind` and `label` — no id-specific case for Magnitude.
+- **The catalog gate still reads the declaration.** `catalogModelGate` keys on `kind: 'front-end'` and `installed`, neither of which changes; a derived asset still gates launches until the engine install writes it, and its `part` still links to the engines card.
+
+Regression surface: frontend `assetDerivedHint` across all locales; `backend/tests/local/engines.test.ts` gate tests (unchanged behavior for the declaration's presence/absence).
+
+## Amendment — 2026-12-09: self-heal a declaration left behind by the hook's arrival
+
+`afterInstall` only writes a declaration for installs that happen AFTER the hook exists. An operator who installed the engine before that amendment has a fully working binary and NO declaration — and because derived assets show no install button, they land on the exact dead end this mechanism was meant to remove: the console says the declaration is missing, offers no action, and `serves()` blocks the launch. The operator cannot be expected to know that reinstalling is the repair.
+
+- **A derived declaration self-heals on the report path.** Both `assets()` (the source the catalog gate and engines console read) and `serves()` (the launch verdict) call `selfHealDeclaration(dir)` before checking for the file. For a real install (binary, planner bundle and runtime present) with no declaration, it derives the identity from the binary and writes it synchronously — the SAME helper `afterInstall`/`installAsset` use. The next read sees a green front-end with no click and no download.
+- **At most one attempt per directory per process.** The report path runs on every poll; a damaged binary that cannot report identity must not be re-spawned each time. A module-level guard, keyed by directory, makes the heal one-shot. A failure is swallowed — the asset keeps reporting "not installed" and the run verdict still refuses, so a genuinely broken install is never papered over. A new version installs into a new directory and is always eligible.
+- **Core holds no engine knowledge.** This is an engine package's own synchronous report-time behavior, not a core hook; no branch is added to `install.ts` or the routes. It uses only local facts (a file, a `--version` banner) — no network, no daemon.
+- **This complements, never replaces, `afterInstall`.** Fresh installs still derive at install time and a failed derivation still aborts the install. The heal exists only for the legacy gap where no install event will ever fire again.
+
+Regression surface: `plugins/magnitude-engine/magnitude.test.ts` — a legacy-shaped install (binary that reports identity, no declaration) gains its declaration on the first `assets()` read and `serves()` turns green; a binary with no readable identity writes nothing, keeps refusing, and is attempted once.
+
+## Amendment — 2026-12-09: the official catalog is anchored to the official HF account
+
+An earlier pass added a "weights host" filter to the Magnitude marketplace (official org vs partner-hosted), because the runtime catalog mixed 36 repos under `magnitudedev` with 20 the vendor's `models.json` declares under partner accounts (unsloth / ISTA-DASLab / nvidia / LiquidAI). That classification was a distinction the gateway invented: `magnitudedev` IS the vendor's official Hugging Face account, so there is nothing to classify — the account query is the source of truth.
+
+- **The catalog is anchored to `OFFICIAL_HF_ACCOUNT` (`magnitudedev`), declared once in `catalog-shared.ts`.** Both the static generator and the runtime SWR catalog filter curated sources to repos under that account, and their supplement scan is `author=<that account>` (∪ the declared official repos at runtime). Repos declared under partner accounts are not listed and are never read.
+- **The console drops the host axis entirely.** `CatalogOwner`, `OFFICIAL_HUB_ORG`, the filter chips, its state/auto-open combination and all `catalogOwner*` locale keys are removed; every row shown is official, so a host filter would only ever have one non-empty choice. The curated/Hub-scan provenance grouping is unaffected — that axis is about declaration, not hosting.
+- **This is a data-scope decision, not a rendering one.** The committed seed and the refreshed table both shrink from 56 repos (36 official + 20 partner) to 36 official repos; sizes, digests and pinned revisions are still read from the Hugging Face API at each repo's pinned revision. ADR-0045's "official browse = a built-in table" is unchanged — the seed is still rebuilt by the generator inside the plugin package, with `no drift` verified.
+- **Core holds no engine knowledge.** The anchor constant and the filter live in the plugin package; core never learns which HF account is "official".
+
+Regression surface: `gen-catalog.ts --write` → 8 families / 57 rows / 36 repos / 0 partner repos; a runtime `refreshMagnitudeCatalog()` → 8 families / 59 rows / 36 repos / 0 partner repos; `bun run typecheck`, `plugins:check` (10/10), frontend vitest (226/226) and a generator dry-run (`no drift`) all pass.
+
+## Amendment — 2026-12-09: the catalog's Hub host is the operator's local setting
+
+The generator and the runtime SWR catalog each carried their own fallback chain
+(`HF_ENDPOINT` / `OCR_HF_ENDPOINT` → public Hub) as a module-level constant, and a
+build command pinned one particular mirror by hand. That decided WHETHER a mirror
+is used and WHICH one inside the plugin, while the gateway's single truth is
+`resolveHfEndpoint()` in `backend/src/local/settings.ts` (console `hfEndpoint` →
+environment → public Hub). The runtime constant was worse: it ignored a mirror
+saved on the settings page entirely and could not change without a restart.
+
+- **ONE resolver inside the plugin package.** `catalog-shared.ts` owns
+  `resolveHubEndpoint()` / `resolveHubToken()` / `ocrHomeDir()`, reading the SAME
+  `<ocrHome>/local-settings.json` (`hfEndpoint`, `hfToken`) with the SAME priority
+  as the host, then the environment, then the public Hub / anonymous. A packaged
+  plugin is self-contained (ADR-0049) and cannot import backend runtime modules,
+  so it reads the same settings FILE rather than inventing a second truth. No
+  mirror URL appears in a command, a comment, or a constant.
+- **Resolve per refresh, not per module load.** `buildCatalog(hub)` receives the
+  endpoint captured by the single-flight revalidation; `catalog-cache.json`
+  records it as provenance, a cache written under another mirror is not adopted,
+  and `magnitudeCatalog()` revalidates as soon as the effective endpoint differs
+  from the one that produced the snapshot. Saving a mirror on the settings page
+  takes effect on the next read without restarting the gateway.
+- **`ocrHome` is the host's `getOcrHomeDir()`.** The runtime cache no longer lands
+  in a made-up `~/.omnicellrouter` (the real default is `~/.omnicell-router`).
+- **The generator keeps its environment channel** (the "private mirror is a
+  generator concern" decision above), but the console setting wins there too;
+  build and verification commands pass no mirror at all.
+
+Regression surface: `resolveHubEndpoint()` answers the mirror saved in local
+settings (`https://hf-mirror.net`) while `HF_ENDPOINT` in the environment names a
+different one (`https://hf-mirror.com`); `gen-catalog.ts --write` and a dry-run
+both report `no drift`; a runtime `refreshMagnitudeCatalog()` → 8 families / 59
+rows / 36 official repos with the cache stamped `endpoint: https://hf-mirror.net`;
+`bun run typecheck`, `plugins:check` (10/10), frontend vitest (226/226),
+`verify:vocabulary` and `check:matrix` all pass.
+
+## Amendment — 2026-12-09: `accepts` answers only what the argv reads; the run form keeps the shared slice
+
+The run form had grown switches whose value no engine could act on: Strata's
+generated config owns the KV type, yet accepting `kv: true` painted the shared
+KV-q8 boolean on top of the profile's own `kv` select; flash attention, CPU
+threads and reasoning parsing had no truthful answer on an engine whose profile
+does not declare them. `accepts` therefore shrinks to the four axes an engine
+actually reads — `ngl`, `kv`, `spec`, `vision` (plus `resources` where the
+launcher maps the leave-room switch into real numbers). An engine that reads
+none of the shared launch knobs omits the field entirely; a missing declaration
+is "no answer", never a default `true`.
+
+The split is now one-way:
+
+- **Shared run body** (`LocalRunOptions` / `DEFAULT_RUN_OPTIONS`): `ctx`, `ngl`,
+  `kvCacheQ8`, `autoRestart`, `headroom`, `extraArgs`. These reach every spawn
+  plan (through the planner or the engine's own `options` slice) and are the
+  only fields `LaunchDefaults` remembers.
+- **Engine-private launch knobs**: flash attention, CPU threads and reasoning
+  parsing are declared by the engine that reads them as `EngineFieldSpec` rows
+  in its profile (`flashAttn`, `threads`, `reasoning` for llama.cpp), with a
+  `defaultValue` the console seeds an unset field from so the form shows what
+  will run (`flashAttn` is on even when the stored profile omits it). The
+  llama.cpp spawn plan normalizes that profile before writing the argv; no
+  core module reads `options.flashAttn` / `options.threads` /
+  `options.reasoning` any more.
+
+Placing an engine-private knob in the shared body is the drift twin this ADR
+already forbids: it makes the console promise an effect the engine's spawn plan
+never produces on another engine. Regression surface:
+`backend/tests/local/runner.test.ts` (flash/threads/reasoning flags come from
+the profile, absent values write nothing),
+`backend/tests/local/launch-defaults.test.ts` (normalize drops the retired
+fields), `backend/tests/local/tune.test.ts` (launchDefaults seed only the
+shared slice).
+
+## Amendment — 2026-12-09: Hub compat is per engine; the marketplace filter names one
+
+The marketplace's engine filter answered from a UNION across every launchable
+engine and rendered ONE generic tier on every row, so "Engine only" was
+ambiguous once more than one engine was registered: it kept a repo another
+engine could run and the badge named no engine.
+
+- **The probe answers `{ tier, engines }`.** `HfEngineCompat` carries the row's
+  overall tier (the strongest tier ANY engine proved) plus a per-engine map;
+  an engine that proved nothing is ABSENT, never defaulted to `unsupported`.
+- **Only engines that declare a Hub-readable vocabulary are probed.** The
+  runtime must declare `familyArches`, `archForModelType` / catalog
+  `architectures`, or a catalog whose families carry a `layout`
+  (`shape-pack` suffixes, `gguf-pack` / `gguf-inplace` GGUF pins). An engine
+  with none of those can never answer, so it is not a filter entry.
+- **The declaration is computed, not listed.**
+  `engineDeclaresHubCompat(engine)` derives the fact from the runtime and
+  `engineRuntimeInfo().hubCompat` exposes it, so the console names exactly the
+  engines that can answer without a per-engine table in core or the console.
+- **Both evidence reads run independently; the header outranks the hint.** A
+  config `model_type` is weak ("possible"), the GGUF header of shard 1 is the
+  file's own identity ("verified"). The header probe must not be gated on
+  config.json's absence: an engine with both a map and an arch set used to
+  stop at the weaker verdict whenever config.json existed, and an arches-only
+  engine got no verdict at all then.
+- **The console renders one chip per proving engine.** With no filter selected,
+  every row/card and the detail header show a chip per engine that proved the
+  repo (label = engine name, tier in its tone and tooltip). Selecting an engine
+  narrows both the rows and the chips to that engine; the dropdown sits right
+  after the search tab's category pills, the next filter on the same results.
+
+- **The per-engine console switch gates the probe and the filter.** A disabled
+  engine (ADR-0045 §10) is skipped by `fetchHfEngineCompat` exactly like one
+  that declares no vocabulary, and the console's filter list keeps only
+  `enabled && hubCompat` rows, so a disabled engine neither proves a tier nor
+  appears as a filter entry — a chip or table whose every install click would
+  be refused is the worse lie. The badge renderer additionally renders only
+  the engines the live `/engines` read reports, so evidence cached from before
+  the switch was flipped cannot keep claiming the row.
+
+Regression surface: `backend/tests/local/hf-compat.test.ts` — a native pack is
+attributed to its engine and an inplace pin to a different one; a native-only
+tree leaves the other engine absent; a served GGUF header is `verified` even
+when config.json maps to no arch; llama.cpp stays off the filter; a disabled
+engine contributes no tier even when its pack is in the tree.
+
+## Amendment — 2026-12-10: the ctx ladder is offered only where the launch reads it
+
+Magnitude's run page painted the shared context ladder over a launch that takes
+no ctx input: its runtime declares `placement: 'engine'` with no `resolveCtx`,
+so `resolveLocalLaunch` loads `min(maxCtx, LOCAL_DEFAULT_CTX)` and ignores
+`options.ctx`. `/plan` echoed the request anyway, with its own fallback spelling
+that also differed from the runner's (`maxCtx ?? LOCAL_DEFAULT_CTX`), so the
+preview promised a context the launch never loaded — the preview ≠ launch
+defect ADR-0043 forbids.
+
+- **`EngineRuntimeInfo.ctxInput` is DERIVED, never declared:**
+  `placement === 'gateway' || typeof resolveCtx === 'function'`. A gateway
+  placement plans ctx; an engine-owned placement reaches it only through its own
+  hook. The console hides the ladder when it is false, and an older gateway's
+  absent field keeps it visible.
+- **One resolver for every reader** (`engineOwnedCtx` in `local/plan.ts`): the
+  runner, `/plan` and the tune baseline call it, so a request can neither be
+  echoed in a preview nor silently ignored by a launch. A runtime without the
+  hook answers the model's ceiling, capped by the gateway default.
+- **Magnitude declares no operator launch inputs.** Its single-option
+  `contextChoice` select was a control that changed nothing — the engine's
+  `spawnPlan` never read it — so the profile carries EMPTY groups (the
+  sanctioned "needs nothing from the operator" answer) and `pruneProfile`
+  drops every key stored for the retired control. The context window stays
+  engine-owned.
+
+Regression surface: `backend/tests/local/plan.test.ts` (`engineOwnedCtx`
+ignores the request without a hook and honours it with one),
+`backend/tests/local/engine-registry.test.ts` (`ctxInput` derived from the
+runtime), and the Magnitude package's own profile/prune behaviour.

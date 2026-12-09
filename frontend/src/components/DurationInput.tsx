@@ -24,7 +24,7 @@ interface DurationUnit {
   ms: number;
 }
 
-/** Descending by magnitude; the LAST entry is the raw canonical unit (ms). */
+/** Descending by unit size; the LAST entry is the raw canonical unit (ms). */
 const UNITS: DurationUnit[] = [
   { id: 'h', ms: 3_600_000 },
   { id: 'min', ms: 60_000 },

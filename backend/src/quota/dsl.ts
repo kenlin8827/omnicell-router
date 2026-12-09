@@ -49,11 +49,11 @@ function toFiniteNumber(v: unknown): number | null {
   return null;
 }
 
-// ─── Time parsing (construct: sec/ms magnitude + ISO + date-only) ───────────
+// ─── Time parsing (construct: sec/ms units + ISO + date-only) ───────────────
 
 /**
  * Parse a reset timestamp to epoch ms. Accepts epoch seconds/millis (number
- * or numeric string; the 1e12 boundary discriminates the two magnitudes),
+ * or numeric string; the 1e12 boundary discriminates seconds from millis),
  * ISO datetime strings, date-only strings ("2026-10-20") and duration
  * strings in the rate-limit header convention ("1s", "6m0s", "1h30m",
  * "12ms" — summed segment-wise). Anything else yields null (window survives
@@ -74,7 +74,7 @@ export function parseResetTime(v: unknown): number | null {
       return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
     }
     // Duration string ("6m0s", "1h30m", "12ms"): whole-string match of
-    // one-or-more magnitude segments summed left to right. Date strings
+    // one-or-more unit segments summed left to right. Date strings
     // never match (they carry '-' / ':' separators between digits).
     let totalMs = 0;
     if (/^(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+$/.test(s)) {

@@ -20,13 +20,13 @@
  * Cost is honest: each candidate is a full model load, so the job is
  * cancellable and reports which candidate it is on.
  */
-import { LOCAL_DEFAULT_CTX, LOCAL_RUN_READY_TIMEOUT_MS } from '../config/defaults.js';
+import { LOCAL_RUN_READY_TIMEOUT_MS } from '../config/defaults.js';
 import { detectDependencies } from './detect.js';
 import { engineById, installedEnginesFor } from './engines.js';
 import { resolveEngineEnabled } from './settings.js';
 import { readGgufMeta } from './gguf.js';
 import { launchDefaultsFor, profileFor, readInstalledModels, recordModelBenchmark, setEngineProfile } from './model-store.js';
-import { autoCtx, CTX_LADDER, KV_ELEM_Q8_0 } from './plan.js';
+import { autoCtx, CTX_LADDER, engineOwnedCtx, KV_ELEM_Q8_0 } from './plan.js';
 import {
   activeRunFor,
   benchmarkLocalRun,
@@ -194,10 +194,9 @@ async function autoCtxFor(modelId: string, engineId: string, headroom: boolean):
   const meta = readGgufMeta(model.filePath);
   const metaOk = meta.ok ? meta : null;
   if (runtime.placement === 'engine') {
-    // Strata owns ctx: the same resolver the launch calls answers here.
-    return runtime.resolveCtx
-      ? runtime.resolveCtx({ requested: 0, profile, meta: metaOk })
-      : (metaOk?.maxCtx ? Math.min(metaOk.maxCtx, LOCAL_DEFAULT_CTX) : LOCAL_DEFAULT_CTX);
+    // Engine-owned ctx: the same resolver the launch calls answers here, so a
+    // model whose engine declares no ctx input is measured at the ctx it loads.
+    return engineOwnedCtx(runtime, { requested: 0, profile, meta: metaOk });
   }
   const detect = await detectDependencies();
   const install = installedEnginesFor(engineId).find((i) => i.target !== 'cpu') ?? installedEnginesFor(engineId)[0];
@@ -231,7 +230,7 @@ async function autoCtxFor(modelId: string, engineId: string, headroom: boolean):
 
 /**
  * The run form's draft switch: the run-page-owned select that OFFERS `off`.
- * Found by declaration — llama.cpp calls it `specType`, Strata calls it
+ * Found by declaration — llama.cpp calls it `specType`, other engines call it
  * `drafting` — never by matching an engine id or a field key here. Returns the
  * key plus the value the stored profile already runs with (read through the
  * engine's own normalizer, so a legacy spelling like `mtp: 'off'` is seen as the
@@ -632,8 +631,10 @@ async function runJob(job: TuneJob, candidates: TuneCandidate[]): Promise<void> 
 
   // Leave the winner RUNNING — a tune that ends stopped would make the operator
   // load the model again to use the answer it just found. Seed from the prior
-  // launchDefaults (not stock DEFAULT_RUN_OPTIONS) so flashAttn / kv / reasoning
-  // / ngl / threads / extraArgs the operator already chose survive; only the
+  // launchDefaults (not stock DEFAULT_RUN_OPTIONS) so kv / ngl / extraArgs
+  // the operator already chose survive; the engine-private knobs (flash
+  // attention, threads, reasoning parsing) live in that engine's profile and
+  // are seeded by the form itself. Only
   // two numbers Tune measured are overwritten. Candidates pass
   // rememberDefaults: false; the winner keeps the default on so the next visit
   // seeds from this pair. A losing launch that will not go away blocks the
@@ -670,7 +671,7 @@ export function startTuneJob(input: { modelId: string; engine: string; headroom:
     return { ok: false, code: 'model-disabled', error: `model '${input.modelId}' is disabled — enable it on the installed-models page first` };
   }
   if (!engineById(input.engine)?.runtime) return { ok: false, code: 'unknown-engine', error: `unknown engine '${input.engine}'` };
-  if (!resolveEngineEnabled(input.engine)) {
+  if (!resolveEngineEnabled(input.engine, engineById(input.engine)?.enabledByDefault)) {
     return { ok: false, code: 'engine-disabled', error: `engine '${input.engine}' is disabled in local settings — enable it there before tuning` };
   }
   // ONE measurement per machine at a time. Two tunes overlap their model loads,

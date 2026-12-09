@@ -10,6 +10,7 @@ import { SLOW_CACHE_TTL_MS } from './common/market.js';
 import type { TranslationLang } from '../translation/index.js';
 import { fetchClawHubSkill } from './skill/clawhub.js';
 import { githubFetch } from '../utils/github.js';
+import { resolveGithubToken } from '../integrations/github.js';
 
 /**
  * Market-row detail (ADR-0015 §D6) — the long-form half of a browse answer.
@@ -368,7 +369,7 @@ async function readNpm(pkg: string, fetchImpl: typeof fetch): Promise<ReadOutcom
 }
 
 function githubHeaders(raw = false): Record<string, string> {
-  const token = process.env.GITHUB_TOKEN?.trim();
+  const { token } = resolveGithubToken();
   return {
     Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json',
     'User-Agent': 'omnicellrouter-harness',

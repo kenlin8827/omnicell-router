@@ -51,8 +51,8 @@ import {
 const PART_TTL_MS = 24 * 60 * 60 * 1000;
 /**
  * A body that STOPS arriving is aborted, not awaited forever. Without this the
- * `reader.read()` promise simply never settled on a stalled CDN socket — the
- * 63 MB Strata control bundle sat at 16 MB / 43 MB across attempts and held the
+ * `reader.read()` promise simply never settled on a stalled CDN socket — a
+ * 63 MB control bundle sat at 16 MB / 43 MB across attempts and held the
  * catalog refresh (and every console read queued behind it) until the gateway
  * restarted. The bytes already written are a valid prefix, so the next attempt
  * resumes with a `Range` request and makes progress instead of repeating.

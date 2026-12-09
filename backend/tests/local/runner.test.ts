@@ -5,6 +5,8 @@
  * adopts pid-alive survivors while closing the dead.
  */
 import '../helpers/sandbox-home.js';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,12 +27,12 @@ import {
   stopLocalRun,
   stopSpawnedLocalRunsSync,
   type LocalRun,
-  type LocalRunChildLike,
   type LocalRunSpawnLike,
 } from '../../src/local/runner.js';
+import type { LocalRunChildLike } from '../../src/local/engine-runtime.js';
 import { llamaDraftArgs, normalizeLlamaProfile } from '../../src/local/llamacpp.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
-import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
+import { makeStrataWorkspace, type StrataFixture } from '../../../plugins/strata-engine/tests/strata-fixture.js';
 
 const FAKE_PID = 43210;
 const alivePids = new Set<number>();
@@ -212,6 +214,7 @@ function resetDeps(): void {
 }
 
 beforeAll(() => {
+  installStrataForTests();
   const seeded = seedModel();
   modelId = seeded.id;
   seedEngines();
@@ -221,12 +224,13 @@ beforeAll(() => {
 
 afterAll(() => {
   setLocalRunnerDepsForTests(null);
+  uninstallStrataForTests();
 });
 
 describe('llamaServerArgs', () => {
   test('the plan made literal: model, host, port, ctx, ngl and toggles', () => {
     const args = llamaServerArgs(
-      { port: 4801, host: '127.0.0.1', ctx: 4096, ngl: 0, options: { ...DEFAULT_RUN_OPTIONS, extraArgs: ['--prio', '2'] } },
+      { port: 4801, host: '127.0.0.1', ctx: 4096, ngl: 0, profile: {}, options: { kvCacheQ8: true, extraArgs: ['--prio', '2'] } },
       '/models/tiny.gguf',
     );
     expect(args).toEqual([
@@ -244,7 +248,11 @@ describe('llamaServerArgs', () => {
 
   test('reasoning and threads add their flags only when set', () => {
     const args = llamaServerArgs(
-      { port: 4801, host: '127.0.0.1', ctx: 8192, ngl: 999, options: { ...DEFAULT_RUN_OPTIONS, reasoning: true, threads: 8, flashAttn: false, kvCacheQ8: false, extraArgs: [] } },
+      {
+        port: 4801, host: '127.0.0.1', ctx: 8192, ngl: 999,
+        profile: { reasoning: true, threads: 8, flashAttn: false },
+        options: { kvCacheQ8: false, extraArgs: [] },
+      },
       '/models/tiny.gguf',
     );
     expect(args).toContain('--jinja');
@@ -259,7 +267,7 @@ describe('llamaServerArgs', () => {
     expect(ngram.ok).toBe(true);
     if (ngram.ok) {
       expect(llamaServerArgs(
-        { port: 1, host: '127.0.0.1', ctx: 512, ngl: 0, options: { ...DEFAULT_RUN_OPTIONS, flashAttn: false, kvCacheQ8: false, extraArgs: [] }, draftArgs: ngram.args },
+        { port: 1, host: '127.0.0.1', ctx: 512, ngl: 0, profile: { flashAttn: false }, options: { kvCacheQ8: false, extraArgs: [] }, draftArgs: ngram.args },
         '/m.gguf',
       )).toContain('--spec-type');
     }

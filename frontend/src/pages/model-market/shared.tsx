@@ -7,7 +7,7 @@
  * the tabs — everything else imports from here.
  */
 import React from 'react';
-import { type LocalEngineCatalogFamily, type LocalEngineCatalogModel, type LocalHfFileEntry } from '../../lib/api';
+import { type LocalEngineCatalogFamily, type LocalEngineCatalogModel, type LocalHfEngineCompat, type LocalHfEngineCompatTier, type LocalHfFileEntry } from '../../lib/api';
 import { fmtGiB } from '../../lib/format';
 import { HF_CAT_ORDER, type CatKey } from '../../lib/hf-model-cats';
 import { Chip } from '../../components/Chip';
@@ -92,10 +92,12 @@ export const leadingFamilies = (families: LocalEngineCatalogFamily[]): LocalEngi
  * of a row ("will this run outside this engine?"):
  *  - `general`   — GGUF files: llama.cpp serves them directly, and this engine
  *                  either reads them in place or packs them;
- *  - `dedicated` — engine-native artefacts (the `.strata` pack, the `.bin`
- *                  pack): only the engine that publishes this table runs them.
- * The table is the engine's, so BOTH classes appear in it — which is why the
- * tab is named after the table and this axis is a filter, not a route.
+ *  - `dedicated` — engine-native artefacts (a native pack, the `.bin` pack):
+ *                  only the engine that publishes this table runs them.
+ * Some tables mix both classes (GGUF families beside their own shape/ready
+ * packs); others are entirely one class (every family is GGUF).
+ * The console therefore shows this axis only when the active table has two
+ * classes to separate — a permanently empty chip is not a filter.
  */
 export type CatalogKind = 'general' | 'dedicated';
 export const catalogKindOf = (family: LocalEngineCatalogFamily): CatalogKind =>
@@ -103,7 +105,7 @@ export const catalogKindOf = (family: LocalEngineCatalogFamily): CatalogKind =>
 
 /**
  * Whether ONE size ships a picture reader — a pinned `mmproj`, or the family's
- * `vision` role file (`<name>-Vision.strata`). This is the badge's only
+ * `vision` role file). This is the badge's only
  * evidence: the family's copy may say "reads pictures", but only the artefacts
  * say whether a download can.
  */
@@ -133,6 +135,56 @@ export const catalogFamilyTags = (family: LocalEngineCatalogFamily): CatKey[] =>
  * what survived it. The use-case filter is the family's too, and it reads the
  * same derived tag list the header renders.
  */
+/** One (family, size) pair. A repo can appear in a curated family AND in the
+ *  Hub supplement (its undeclared quants), so the family is kept per row —
+ *  gates and the download call are keyed by it. */
+export interface CatalogModelRow {
+  family: LocalEngineCatalogFamily;
+  model: LocalEngineCatalogModel;
+}
+
+/** Flatten the filtered families into model cards keyed by repository. The
+ *  accordion is MODEL → SIZE, so the family header is gone and a repo appearing
+ *  under two families merges into one card. Cards are NEWEST FIRST by the Hub
+ *  repo's `createdAt` (ISO 8601 — lexical order is chronological order); a
+ *  repo present on both the vendor table and the Hub scan carries the same
+ *  stamp on every row, so the first row speaks for the whole card. Rows without
+ *  a stamp (another engine's table, or an older snapshot) sort LAST and keep
+ *  their relative order, so a partial catalog never invents a date. */
+export const groupCatalogByRepo = (
+  rows: { family: LocalEngineCatalogFamily; models: LocalEngineCatalogModel[] }[],
+): { repo: string; rows: CatalogModelRow[] }[] => {
+  const groups: { repo: string; rows: CatalogModelRow[] }[] = [];
+  const byRepo = new Map<string, number>();
+  for (const { family, models } of rows) {
+    for (const model of models) {
+      let index = byRepo.get(model.repo);
+      if (index === undefined) {
+        index = groups.length;
+        byRepo.set(model.repo, index);
+        groups.push({ repo: model.repo, rows: [] });
+      }
+      groups[index].rows.push({ family, model });
+    }
+  }
+  return groups.sort((a, b) => {
+    const left = a.rows[0]?.model.createdAt;
+    const right = b.rows[0]?.model.createdAt;
+    if (!left && !right) return 0;
+    if (!left) return 1;
+    if (!right) return -1;
+    return right.localeCompare(left);
+  });
+};
+
+/** The first surviving model card, for the accordion auto-open on a filter.
+ *  Must read the SAME order the table renders — sorting lives in
+ *  `groupCatalogByRepo`, so this derives from it rather than from the family
+ *  order (which is the engine's declaration, not the display order). */
+export const firstCatalogModelRepo = (
+  rows: { family: LocalEngineCatalogFamily; models: LocalEngineCatalogModel[] }[],
+): string | null => groupCatalogByRepo(rows)[0]?.repo ?? null;
+
 export const filterCatalogFamilies = (
   families: LocalEngineCatalogFamily[],
   query: string,
@@ -142,16 +194,19 @@ export const filterCatalogFamilies = (
   const ordered = leadingFamilies(families)
     .filter((family) => kind === 'all' || catalogKindOf(family) === kind)
     .filter((family) => useCase === 'all' || catalogFamilyTags(family).includes(useCase));
+  // Drop families with no size rows so an empty card never renders.
+  const owned = ordered.flatMap((family) =>
+    family.models.length > 0 ? [{ family, models: family.models }] : []);
   const needle = query.trim().toLowerCase();
-  if (!needle) return ordered.map((family) => ({ family, models: family.models }));
+  if (!needle) return owned;
   const hits = (...values: (string | undefined)[]) =>
     values.some((value) => (value ?? '').toLowerCase().includes(needle));
-  return ordered.flatMap((family) => {
-    const models = family.models.filter((model) =>
+  return owned.flatMap(({ family, models }) => {
+    const matches = models.filter((model) =>
       hits(model.id, model.about, model.repo, model.minEngine, ...(model.requires ?? [])));
-    if (models.length > 0) return [{ family, models }];
+    if (matches.length > 0) return [{ family, models: matches }];
     const familyHit = hits(family.about, family.by, family.title, family.license, ...catalogLayoutTerms(family));
-    return familyHit ? [{ family, models: family.models }] : [];
+    return familyHit ? [{ family, models }] : [];
   });
 };
 
@@ -208,14 +263,13 @@ export const CURATED: CuratedRepo[] = [
   { repo: 'unsloth/SmolLM3-3B-GGUF', name: 'SmolLM3 3B', vendor: 'HuggingFace', cats: ['chat'], desc: { zh: '小巧全能，低配电脑友好', en: 'Tiny all-rounder; friendly to low-end machines' } },
 ];
 
-/** The Strata compatibility badge, one per repo row (recommended card,
- *  search row and detail-view header). The tier is what the tree + config + header PROVE
- *  (`HfStrataCompat`). FIXED label `Strata`; the tier shows ONLY in the
- *  border/text tone (green = native/inplace, accent = header-verified
- *  packable, amber = config-hint possible) and the exact meaning in the
- *  per-tier hover tooltip. A `no` renders nothing: a negative is not a
- *  compatibility claim. */
-export const StrataCompatBadge: React.FC<{ tier: 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported' | null }> = ({ tier }) => {
+/** One engine's compat badge. The tier is what the tree + config + header
+ *  PROVE for ONE engine, so the label names that engine (several engines can
+ *  prove the same repo — one chip each). The tier shows ONLY in the border /
+ *  text tone (green = native/inplace, accent = header-verified packable,
+ *  amber = config-hint possible) and the exact meaning in the per-tier hover
+ *  tooltip. A `no` renders nothing: a negative is not a compatibility claim. */
+export const EngineCompatBadge: React.FC<{ tier: LocalHfEngineCompatTier | null; engine?: string }> = ({ tier, engine }) => {
   const { t } = useI18n();
   if (!tier || tier === 'unsupported') return null;
   const tone =
@@ -223,18 +277,56 @@ export const StrataCompatBadge: React.FC<{ tier: 'native' | 'inplace' | 'verifie
     : tier === 'verified' ? 'var(--accent)'
     : 'var(--accent-emerald)';
   const tip =
-    tier === 'native' ? 'localModels.strataNativeTip'
-    : tier === 'inplace' ? 'localModels.strataInplaceTip'
-    : tier === 'verified' ? 'localModels.strataVerifiedTip'
-    : 'localModels.strataPossibleTip';
+    tier === 'native' ? 'localModels.engineCompatNativeTip'
+    : tier === 'inplace' ? 'localModels.engineCompatInplaceTip'
+    : tier === 'verified' ? 'localModels.engineCompatVerifiedTip'
+    : 'localModels.engineCompatPossibleTip';
   return (
     <span
       className="badge badge-tone"
       style={{ '--badge-tone': tone, flexShrink: 0 } as React.CSSProperties}
-      title={t(tip)}
+      title={engine ? `${engine} · ${t(tip)}` : t(tip)}
     >
-      Strata
+      {engine ?? t('localModels.engineCompatBadge')}
     </span>
+  );
+};
+
+/** Tiers that ARE a positive compatibility claim — the engine filter keeps
+ *  exactly these rows (the badge renders nothing for `unsupported`). */
+export const POSITIVE_COMPAT_TIERS: Readonly<Partial<Record<LocalHfEngineCompatTier, true>>> = {
+  native: true,
+  inplace: true,
+  verified: true,
+  possible: true,
+};
+
+/** Every engine that proved this repo, one chip each — the marketplace's
+ *  compat evidence is per engine, so collapsing it into one generic badge
+ *  would hide which engine can actually run the row. `engines` is the LIVE
+ *  compat-capable list from `/engines`: it decides WHICH chips may render, so
+ *  an engine the operator disabled (or one a stale payload remembered) stops
+ *  claiming the row even while older evidence sits in the cache. `selected`
+ *  narrows the chips to the filter's engine (the row list is already narrowed
+ *  to it). */
+export const EngineCompatBadges: React.FC<{
+  compat: LocalHfEngineCompat | null | undefined;
+  engines: { id: string; name: string }[];
+  selected?: string;
+}> = ({ compat, engines, selected }) => {
+  if (!compat) return null;
+  const rows = engines
+    .filter((engine) => !selected || engine.id === selected)
+    .map((engine) => ({ id: engine.id, name: engine.name, tier: compat.engines[engine.id] }))
+    .filter((row): row is { id: string; name: string; tier: LocalHfEngineCompatTier } =>
+      row.tier !== undefined && POSITIVE_COMPAT_TIERS[row.tier] === true);
+  if (rows.length === 0) return null;
+  return (
+    <>
+      {rows.map(({ id, name, tier }) => (
+        <EngineCompatBadge key={id} engine={name} tier={tier} />
+      ))}
+    </>
   );
 };
 
@@ -351,6 +443,9 @@ export interface CatalogMemory {
   /** EVERY engine the registry reports `catalog: true` for — the market
    *  renders one tab per entry, not a single official table. */
   engines: { id: string; name: string }[];
+  /** EVERY loaded engine that declares Hub-compat vocabulary — the search
+   *  tab's engine filter, remembered so the control paints with the tab bar. */
+  compatEngines: { id: string; name: string }[];
   /** `/engines` answered at least once: "no catalog engine" is a FACT then,
    *  not "not asked yet" — the remembered-tab reset depends on the difference. */
   answered: boolean;
@@ -358,10 +453,10 @@ export interface CatalogMemory {
 }
 export let catalogMemory: CatalogMemory | null = null;
 export const rememberCatalog = (patch: Partial<Omit<CatalogMemory, 'tables'>>): void => {
-  catalogMemory = { detect: null, engines: [], answered: false, tables: {}, ...catalogMemory, ...patch };
+  catalogMemory = { detect: null, engines: [], compatEngines: [], answered: false, tables: {}, ...catalogMemory, ...patch };
 };
 export const rememberTable = (engineId: string, patch: Partial<CatalogMemoryTable>): void => {
-  const base: CatalogMemory = catalogMemory ?? { detect: null, engines: [], answered: true, tables: {} };
+  const base: CatalogMemory = catalogMemory ?? { detect: null, engines: [], compatEngines: [], answered: true, tables: {} };
   catalogMemory = {
     ...base,
     tables: { ...base.tables, [engineId]: { ...(base.tables[engineId] ?? { pending: false, catalog: null, gates: {}, error: null }), ...patch } },

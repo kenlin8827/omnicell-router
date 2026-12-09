@@ -568,6 +568,26 @@ td, th {
   padding-bottom: 4px;
 }
 
+/* A plain provenance label INSIDE one expanded model — curated quant codes
+   above, Hub-scan path ids below. Not a button: the two-level accordion stays
+   model → size, this only names which naming system the rows use. */
+.catalog-size-group + .catalog-size-group {
+  margin-top: 6px;
+}
+.catalog-size-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.catalog-size-group-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .catalog-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

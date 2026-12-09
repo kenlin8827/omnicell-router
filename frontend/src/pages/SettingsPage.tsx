@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare } from 'lucide-react';
+import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github } from 'lucide-react';
 import { api } from '../lib/api';
 import { sortModelOptions, modelOption } from '../lib/model-options';
-import type { WebAuthConfigView } from '../lib/api';
+import type { WebAuthConfigView, GithubTokenView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -72,6 +72,11 @@ export const SettingsPage: React.FC = () => {
   const [waPassword, setWaPassword] = useState('');
   const [waPassword2, setWaPassword2] = useState('');
   const [waSaving, setWaSaving] = useState(false);
+  // GitHub integration credential — a neutral API secret owned by its own
+  // endpoint, NOT part of the whole-config save (display-safe view only).
+  const [ghToken, setGhToken] = useState<GithubTokenView | null>(null);
+  const [ghTokenDraft, setGhTokenDraft] = useState('');
+  const [ghTokenSaving, setGhTokenSaving] = useState(false);
 
   useEffect(() => {
     api.getConfig().then(data => {
@@ -79,6 +84,7 @@ export const SettingsPage: React.FC = () => {
       setGithubMirrorsText((Array.isArray(data?.github?.mirrors) ? data.github.mirrors : []).join('\n'));
       setLoading(false);
     }).catch(console.error);
+    api.getGithubToken().then(setGhToken).catch(console.error);
     api.getWebAuthConfig().then(res => {
       setWaConfig(res.webAuth);
       setWaEnabled(res.webAuth.enabled);
@@ -173,6 +179,33 @@ export const SettingsPage: React.FC = () => {
       await api.logout();
     } finally {
       window.location.reload();
+    }
+  };
+
+  const saveGithubToken = async () => {
+    if (!ghTokenDraft.trim()) return;
+    setGhTokenSaving(true);
+    try {
+      setGhToken(await api.updateGithubToken(ghTokenDraft.trim()));
+      setGhTokenDraft('');
+      toast.success(t('settings.savedNotice'));
+    } catch (err: any) {
+      toast.error(t('common.failed') + (err?.message || ''));
+    } finally {
+      setGhTokenSaving(false);
+    }
+  };
+
+  const clearGithubToken = async () => {
+    setGhTokenSaving(true);
+    try {
+      setGhToken(await api.updateGithubToken(''));
+      setGhTokenDraft('');
+      toast.success(t('settings.savedNotice'));
+    } catch (err: any) {
+      toast.error(t('common.failed') + (err?.message || ''));
+    } finally {
+      setGhTokenSaving(false);
     }
   };
 
@@ -383,6 +416,7 @@ export const SettingsPage: React.FC = () => {
   // visible without any sticky/fixed hacks.
   const NAV = [
     { key: 'net', label: t('settings.navNet'), icon: Globe, color: 'var(--accent)' },
+    { key: 'github', label: t('settings.navGithub'), icon: Github, color: 'var(--accent)' },
     { key: 'capture', label: t('settings.navCapture'), icon: Archive, color: 'var(--accent)' },
     { key: 'snapshots', label: t('settings.navSnapshots'), icon: MessagesSquare, color: 'var(--accent)' },
     { key: 'responses', label: t('settings.navResponses'), icon: Database, color: 'var(--accent-emerald)' },
@@ -505,6 +539,52 @@ export const SettingsPage: React.FC = () => {
               />
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
                 {t('settings.githubMirrorsHint')}
+              </div>
+            </div>
+          </div>
+
+          {/* GitHub integration credential — a neutral API token shared by the
+              harness, plugin market, engine releases and Clash probe. Owned by
+              its own endpoint; never part of the whole-config save. */}
+          <div id="settings-github" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Github size={14} />
+              {t('settings.githubTitle')}
+            </div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('settings.githubHint')}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.githubTokenLabel')}
+                {ghToken && (
+                  <span style={{ fontSize: 'var(--text-xs)', color: ghToken.githubTokenSet ? 'var(--accent-emerald)' : 'var(--text-dim)' }}>
+                    {ghToken.githubTokenSet
+                      ? `${t('localModels.tokenSetPrefix')} ${ghToken.githubTokenHint}` +
+                        (ghToken.githubTokenSource === 'env' ? ` (${t('localModels.sourceEnv')})` : '')
+                      : t('settings.githubTokenUnset')}
+                  </span>
+                )}
+              </label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  className="input"
+                  type="password"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
+                  value={ghTokenDraft}
+                  onChange={e => setGhTokenDraft(e.target.value)}
+                  placeholder="ghp_..."
+                  autoComplete="new-password"
+                  disabled={ghTokenSaving}
+                />
+                <button className="btn btn-primary btn-sm" style={{ flexShrink: 0 }} disabled={ghTokenSaving || !ghTokenDraft.trim()} onClick={() => void saveGithubToken()}>
+                  {t('settings.githubTokenSave')}
+                </button>
+                {ghToken?.githubTokenSet && (
+                  <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={ghTokenSaving} onClick={() => void clearGithubToken()} title={t('localModels.tokenClear')}>
+                    {t('localModels.tokenClear')}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -744,8 +824,8 @@ export const SettingsPage: React.FC = () => {
               {t('settings.respRestartHint')}
             </div>
             </div>
-          </div>
 
+          </div>
 
           {/* Model settings — the auto-resync switch plus the picks the
               gateway itself spends on, in one group: the System One protocol
@@ -992,6 +1072,7 @@ export const SettingsPage: React.FC = () => {
             </table>
           </Dialog>
         )}
+
         {/* Console Access (webAuth) — narrow group like the siblings; keeps a
             DEDICATED save flow (it is not hot-applied by the header save), see
             handleWebAuthSave. The dirty badge exists because a pending change

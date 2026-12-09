@@ -1,9 +1,8 @@
 /**
- * Asset matching against the REAL Strata release shape: the CUDA tail is
- * `<backend>-<variant>` (`cuda-cuda13`), hip/sycl/metal tails equal the target
- * id. Also pins the release resolution that reads the generated archive table
- * (`strata-assets.ts`) and the availability probe the console's target chips
- * read.
+ * Engine-registry probes that stay engine-agnostic (ADR-0049 §5): llama.cpp's
+ * release shapes, the catalog install gate, build companions and the generic
+ * availability probe. Each package's own release-table spellings live in its
+ * tests (`plugins/<id>/`).
  */
 import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
@@ -14,14 +13,13 @@ import { catalogModelGate, compareVersions, engineById, missingCompanionBinaries
 import type { CatalogPartFacts } from '../../src/local/engines.js';
 import { localTransport } from '../../src/local/transport.js';
 
-const STRATA = engineById('strata')!;
 const LLAMACPP = engineById('llamacpp')!;
-
 /** The parts a Strata-shaped engine declares, as the catalog gate reads them. */
 const frontEndPart = (installed: boolean): CatalogPartFacts => ({
   id: 'front-end',
   kind: 'front-end',
   name: 'serve/server.py',
+  label: 'localModels.assetFrontEnd',
   ...(installed ? { installed: { installDir: '/tmp/strata', managed: true } } : {}),
 });
 const shapePart = (component: string, installed: boolean): CatalogPartFacts => ({
@@ -32,144 +30,11 @@ const shapePart = (component: string, installed: boolean): CatalogPartFacts => (
   ...(installed ? { installed: { installDir: `/tmp/${component}`, managed: true } } : {}),
 });
 
-// Names verbatim from Niko1221/Strata v0.2.22 (2026-11).
-const STRATA_V0222_ASSETS = [
-  'strata-engine-0.1.69-linux-aarch64-cuda-cuda13.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-cuda-cuda12.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-cuda-cuda13.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-hip-halo.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-hip-rx6000.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-hip-rx7900.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-hip-rx9070.tar.gz',
-  'strata-engine-0.1.69-linux-x86_64-sycl.tar.gz',
-  'strata-engine-0.1.69-macos-arm64-metal.tar.gz',
-  'strata-engine-0.1.69-windows-x86_64-cuda-cuda12.tar.gz',
-  'strata-engine-0.1.69-windows-x86_64-cuda-cuda13.tar.gz',
-  'strata-engine-0.1.69-windows-x86_64-hip-rdna2.tar.gz',
-  'strata-engine-0.1.69-windows-x86_64-hip-rdna3.tar.gz',
-  'strata-engine-0.1.69-windows-x86_64-hip-rx9070.tar.gz',
-];
 
-const match = (platform: NodeJS.Platform, arch: string, targetId: string, assets: string[], tag = 'v0.2.22') =>
-  STRATA.matchAssets({ platform, arch, targetId, tag, assets });
-
-describe('strata matchAssets (release v0.2.22 shape)', () => {
-  test('windows cuda targets map onto the cuda-<variant> tail', () => {
-    expect(match('win32', 'x64', 'cuda13', STRATA_V0222_ASSETS)).toEqual({
-      assets: ['strata-engine-0.1.69-windows-x86_64-cuda-cuda13.tar.gz'],
-      version: '0.1.69',
-    });
-    expect(match('win32', 'x64', 'cuda12', STRATA_V0222_ASSETS)).toEqual({
-      assets: ['strata-engine-0.1.69-windows-x86_64-cuda-cuda12.tar.gz'],
-      version: '0.1.69',
-    });
-  });
-
-  test('hip and metal tails equal the target id', () => {
-    expect(match('win32', 'x64', 'hip-rdna3', STRATA_V0222_ASSETS)?.assets[0]).toBe(
-      'strata-engine-0.1.69-windows-x86_64-hip-rdna3.tar.gz',
-    );
-    expect(match('darwin', 'arm64', 'metal', STRATA_V0222_ASSETS)?.version).toBe('0.1.69');
-    expect(match('linux', 'x64', 'sycl', STRATA_V0222_ASSETS)?.assets[0]).toBe(
-      'strata-engine-0.1.69-linux-x86_64-sycl.tar.gz',
-    );
-  });
-
-  test('the control bundle installs beside the engine, into the gateway runtime', () => {
-    const assets = [
-      ...STRATA_V0222_ASSETS,
-      'strata-control-0.1.69-windows-x86_64.zip',
-      'strata-control-0.1.69-linux-x86_64.tar.gz',
-    ];
-    expect(match('win32', 'x64', 'cuda13', assets)?.companions).toEqual([
-      { asset: 'strata-control-0.1.69-windows-x86_64.zip', dest: path.join(getOcrHomeDir(), 'strata', 'runtime') },
-    ]);
-    expect(match('linux', 'x64', 'cuda13', assets)?.companions?.[0]?.asset).toBe(
-      'strata-control-0.1.69-linux-x86_64.tar.gz',
-    );
-    // v0.2.22 has no control archive: the engine still matches, with no companion.
-    expect(match('win32', 'x64', 'cuda13', STRATA_V0222_ASSETS)?.companions).toBeUndefined();
-  });
-
-  test('a target with no asset in the release returns null', () => {
-    expect(match('win32', 'x64', 'cuda13', STRATA_V0222_ASSETS.filter((a) => !a.includes('cuda-cuda13')))).toBeNull();
-  });
-
-  /**
-   * The real v0.2.23 asset list. Two things in it broke a fresh install and
-   * are pinned here: the Linux CUDA build spells its tail `cuda12` (no
-   * duplicated `cuda-`) and ships ONLY a `-noavx2-experimental` variant, and
-   * the front-end archive was renamed `strata-terminal-` on the 0.1.69 line.
-   */
-  const STRATA_V0223_ASSETS = [
-    'install.ps1',
-    'latest.json',
-    'SHA256SUMS.txt',
-    'strata-control-0.1.70-linux-aarch64.tar.gz',
-    'strata-control-0.1.70-linux-x86_64.tar.gz',
-    'strata-control-0.1.70-macos-arm64.tar.gz',
-    'strata-control-0.1.70-windows-x86_64.zip',
-    'strata-engine-0.1.70-linux-x86_64-cuda12-noavx2-experimental.tar.gz',
-    'strata-engine-0.1.70-macos-arm64-metal.tar.gz',
-    'strata-engine-0.1.70-windows-x86_64-cuda-cuda12.tar.gz',
-    'strata-engine-0.1.70-windows-x86_64-cuda-cuda13.tar.gz',
-    'strata-engine-0.1.70-windows-x86_64-hip-rdna2.tar.gz',
-    'strata-engine-0.1.70-windows-x86_64-hip-rdna3.tar.gz',
-    'strata-engine-0.1.70-windows-x86_64-hip-rx9070.tar.gz',
-    // A second engine family on the same release: never matched as ours.
-    'strata-inkling-0.1.71-linux-x86_64-cuda-cuda13.tar.gz',
-    'strata-inkling-0.1.71-windows-x86_64-cuda-cuda13.tar.gz',
-    // A release-side JSON (the retired feed's artifact). The gateway no longer
-    // reads it, but this release really carried it, so the matcher must ignore it.
-    'strata-feed.json',
-  ];
-
-  test('the real v0.2.23 layout: a Linux build variant still matches its target', () => {
-    const linux = match('linux', 'x64', 'cuda12', STRATA_V0223_ASSETS);
-    expect(linux?.assets).toEqual(['strata-engine-0.1.70-linux-x86_64-cuda12-noavx2-experimental.tar.gz']);
-    expect(linux?.version).toBe('0.1.70');
-    expect(linux?.companions?.[0]?.asset).toBe('strata-control-0.1.70-linux-x86_64.tar.gz');
-    // The duplicate spelling still matches where the release uses it.
-    expect(match('win32', 'x64', 'cuda13', STRATA_V0223_ASSETS)?.assets).toEqual([
-      'strata-engine-0.1.70-windows-x86_64-cuda-cuda13.tar.gz',
-    ]);
-    // `cuda12` must not match `cuda1`, and another engine's archive is ignored.
-    expect(match('linux', 'x64', 'cuda1', STRATA_V0223_ASSETS)).toBeNull();
-    expect(match('win32', 'x64', 'cuda13', STRATA_V0223_ASSETS)?.assets[0]).not.toContain('inkling');
-  });
-
-  test('the front-end archive is found under either vendor spelling', () => {
-    const legacy = [
-      'strata-terminal-0.1.69-windows-x86_64.zip',
-      ...STRATA_V0222_ASSETS,
-    ];
-    expect(match('win32', 'x64', 'cuda13', legacy)?.companions?.[0]?.asset).toBe(
-      'strata-terminal-0.1.69-windows-x86_64.zip',
-    );
-  });
-});
-
-/**
- * Strata resolves from the generated archive table (no network at read time):
- * each archive stays pinned to the release that built it, the row carries the
- * vendor's published digest, and the install step verifies it.
- */
 describe('probeEngineAvailability', () => {
   const covered = process.platform === 'win32'
     || process.platform === 'darwin'
     || (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64'));
-
-  test('every catalog target of this platform is reported from the pinned table', async () => {
-    const row = await probeEngineAvailability(STRATA);
-    expect(row.id).toBe('strata');
-    const catalog = STRATA.targets(process.platform, process.arch);
-    expect(Object.keys(row.targets ?? {}).sort()).toEqual(catalog.map((t) => t.id).sort());
-    for (const target of catalog) {
-      if (!covered) continue;
-      // The table ships every catalogued target of every supported platform.
-      expect(row.targets?.[target.id], target.id).toEqual({ available: true, version: '0.1.73' });
-    }
-  });
 
   test('llama.cpp targets match by exact asset name against the release tag', async () => {
     const tag = 'b12728';
@@ -184,7 +49,7 @@ describe('probeEngineAvailability', () => {
   });
 
   test('every catalogued target has a measured size (no zero-byte rows)', () => {
-    for (const engine of [LLAMACPP, STRATA]) {
+    for (const engine of [LLAMACPP]) {
       for (const platform of ['win32', 'linux', 'darwin'] as const) {
         for (const arch of ['x64', 'arm64']) {
           for (const target of engine.targets(platform, arch)) {
@@ -196,71 +61,6 @@ describe('probeEngineAvailability', () => {
   });
 });
 
-/**
- * The v0.2.27 incident (2026-12-05): the app release stopped carrying
- * `strata-engine-` archives — they stay pinned to the releases that built
- * them — so resolving `/releases/latest` and matching that release's own
- * assets reported every target unavailable. The generated table therefore
- * records each archive's OWN tag, and the app tag only labels the row.
- */
-describe('strata release resolution (the pinned table spans releases)', () => {
-  const ENGINE_ASSETS = [
-    'strata-engine-0.1.73-windows-x86_64-cuda-cuda12.tar.gz',
-    'strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz',
-    'strata-engine-0.1.73-windows-x86_64-hip-rdna2.tar.gz',
-    'strata-engine-0.1.73-windows-x86_64-hip-rdna3.tar.gz',
-    'strata-engine-0.1.73-windows-x86_64-hip-rx9070.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-cuda-cuda12.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-cuda-cuda13.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-hip-halo.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-hip-rx6000.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-hip-rx7900.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-hip-rx9070.tar.gz',
-    'strata-engine-0.1.73-linux-x86_64-sycl.tar.gz',
-    'strata-engine-0.1.73-macos-arm64-metal.tar.gz',
-  ];
-  const CONTROL_ASSETS = [
-    'strata-control-0.1.74.4-windows-x86_64.zip',
-    'strata-control-0.1.74.4-linux-x86_64.tar.gz',
-  ];
-  const engineUrl = (name: string) => `https://github.com/Niko1221/Strata/releases/download/v0.2.25/${name}`;
-
-  test('the table names each engine archive on the release that built it, with a digest', async () => {
-    const release = await STRATA.resolveRelease(localTransport());
-    expect(release.assets).toEqual(expect.arrayContaining(ENGINE_ASSETS));
-    expect(release.assets.some((name) => name.startsWith('strata-control-'))).toBe(true);
-    // Every engine row keeps its own tag; the row tag is the app release.
-    for (const name of ENGINE_ASSETS) expect(release.assetUrls?.[name]).toBe(engineUrl(name));
-    for (const name of release.assets) {
-      expect(release.digests?.[name], name).toMatch(/^[0-9a-f]{64}$/);
-    }
-  });
-
-  test('the availability probe reports the engine version under the app tag', async () => {
-    const release = await STRATA.resolveRelease(localTransport());
-    const row = await probeEngineAvailability(STRATA);
-    expect(row.tag).toBe(release.tag);
-    expect(row.targets).toBeDefined();
-    const covered = process.platform === 'win32' || (process.platform === 'linux' && process.arch === 'x64');
-    for (const [targetId, target] of Object.entries(row.targets ?? {})) {
-      if (!covered) continue;
-      expect(target.available, targetId).toBe(true);
-      expect(target.version).toBe('0.1.73');
-    }
-  });
-
-  test('the control bundle may carry its own version beside the engine', () => {
-    // Table pairing: engine 0.1.73 with control 0.1.75.2. The front-end is
-    // still installed, and an exact-version control archive still wins when a
-    // release happens to carry one.
-    const matched = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS], 'v0.2.28');
-    expect(matched?.version).toBe('0.1.73');
-    expect(matched?.companions?.[0]?.asset).toBe('strata-control-0.1.74.4-windows-x86_64.zip');
-
-    const exact = match('win32', 'x64', 'cuda13', [...ENGINE_ASSETS, ...CONTROL_ASSETS, 'strata-control-0.1.73-windows-x86_64.zip']);
-    expect(exact?.companions?.[0]?.asset).toBe('strata-control-0.1.73-windows-x86_64.zip');
-  });
-});
 
 describe('llama.cpp release resolution (pointer-only stable tags)', () => {
   const releaseListFetch = (releases: Array<{ tag: string; assets: string[] }>) =>
@@ -405,7 +205,11 @@ describe('catalog install gate', () => {
     expect(gate.ok).toBe(false);
     if (gate.ok) return;
     expect(gate.code).toBe('front-end-required');
-    expect(gate.part).toEqual({ asset: 'front-end', name: 'serve/server.py' });
+    expect(gate.part).toEqual({
+      asset: 'front-end',
+      name: 'serve/server.py',
+      label: 'localModels.assetFrontEnd',
+    });
     // A missing component is reported first: it is the bigger download, and the
     // row should send the operator to the card that installs both.
     const both = catalogModelGate({}, {
@@ -446,6 +250,30 @@ describe('catalog install gate', () => {
       assets: [],
     }).ok).toBe(true);
   });
+
+  test('a second engine\'s front-end part carries ITS OWN label, not Strata\'s', () => {
+    // Magnitude declares `installation.json` as its front-end asset. The gate
+    // is code-based (no engine branch), so the ONLY way the console can name
+    // the part correctly is for the part to carry the asset's declared label.
+    const gate = catalogModelGate({}, {
+      machine: cudaBox,
+      engineInstalled: true,
+      assets: [{
+        id: 'installation',
+        kind: 'front-end',
+        name: 'installation.json',
+        label: 'localModels.magnitudeDeclaration',
+      }],
+    });
+    expect(gate.ok).toBe(false);
+    if (gate.ok) return;
+    expect(gate.code).toBe('front-end-required');
+    expect(gate.part).toEqual({
+      asset: 'installation',
+      name: 'installation.json',
+      label: 'localModels.magnitudeDeclaration',
+    });
+  });
 });
 
 /**
@@ -462,14 +290,14 @@ describe('build companions', () => {
       const encoder = path.join(dir, process.platform === 'win32' ? 'strata-vision.exe' : 'strata-vision');
       fs.writeFileSync(binary, '');
 
-      expect(missingCompanionBinaries('strata', binary)).toEqual([path.basename(encoder)]);
+      expect(missingCompanionBinaries(['strata-vision'], binary)).toEqual([path.basename(encoder)]);
       fs.writeFileSync(encoder, '');
-      expect(missingCompanionBinaries('strata', binary)).toEqual([]);
+      expect(missingCompanionBinaries(['strata-vision'], binary)).toEqual([]);
 
       // An engine that declares no companions never reports (llama.cpp has no
       // encoder side), and a record with no binary has nothing to read beside.
-      expect(missingCompanionBinaries('llamacpp', binary)).toEqual([]);
-      expect(missingCompanionBinaries('strata', undefined)).toEqual([]);
+      expect(missingCompanionBinaries([], binary)).toEqual([]);
+      expect(missingCompanionBinaries(['strata-vision'], undefined)).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

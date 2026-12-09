@@ -63,8 +63,11 @@ export const formatSpeed = (rate: number | null): string =>
   rate === null ? '—' : rate >= 1000 ? SPEED_COMPACT.format(rate) : formatRate(rate);
 
 /** GiB with one decimal — the unit every model / VRAM / RAM readout uses.
- *  One definition: the local pages used to carry private copies. */
-export const fmtGiB = (bytes: number): string => `${(bytes / 1_073_741_824).toFixed(1)} GB`;
+ *  One definition: the local pages used to carry private copies. The label is
+ *  GiB, not GB: the divisor is 1024^3, and the disk guard reports the same
+ *  unit. Calling it GB made a three-shard 119.9 GiB row read as "needs 130 GB"
+ *  in the install error and look like a false alarm. */
+export const fmtGiB = (bytes: number): string => `${(bytes / 1_073_741_824).toFixed(1)} GiB`;
 
 /**
  * Recorded-cost display: 2–6 fraction digits with trailing zeros trimmed
@@ -90,7 +93,7 @@ export const formatCost = (usd: number | undefined): string =>
  * (that is where precision carries information — $0.000123 vs $0.000124), and
  * dollar-and-above figures stop at 2, because `$267.469544` (11 glyphs) is
  * wider than any sane cost column and the excess decimals never matter at that
- * magnitude. Pair with `formatCost` in the cell's tooltip for the exact value.
+ * scale. Pair with `formatCost` in the cell's tooltip for the exact value.
  */
 export const formatCostCompact = (usd: number | undefined): string =>
   usd === undefined

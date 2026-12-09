@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,10 +7,13 @@ import {
   draftKindOf,
   llamaDraftChoiceUsable,
   matchDrafts,
-  strataDraftingUsable,
 } from '../../src/local/draft-match.js';
 import { pickLlamaAutoDraft, resolveLlamaDraft } from '../../src/local/llamacpp.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+
+beforeAll(() => installStrataForTests());
+afterAll(() => uninstallStrataForTests());
 
 describe('draft match', () => {
   test('a named draft GGUF pairs only with a target that shares its name', () => {
@@ -23,7 +26,7 @@ describe('draft match', () => {
         { filePath: '/drafts/qwen3-8b-eagle3.gguf', filename: 'qwen3-8b-eagle3.gguf', meta: { ok: true, name: 'Qwen3-8B EAGLE3' } },
         { filePath: '/drafts/llama-eagle3.gguf', filename: 'llama-3.1-eagle3.gguf', meta: { ok: true, name: 'Llama 3.1 EAGLE3' } },
       ],
-      strata: { dflash2: true, mtp: true },
+      artefacts: { strata: [] },
     });
     expect(match.choices.llamacpp).toContain('draft-eagle3');
     expect(match.choices.llamacpp).toContain('ngram-simple');
@@ -51,17 +54,17 @@ describe('draft match', () => {
           meta: { ok: true, name: 'DeepSeek-R1-Distill-Qwen-7B EAGLE3' },
         },
       ],
-      strata: { dflash2: false, mtp: false },
+      artefacts: { strata: [] },
     });
     expect(match.files['draft-eagle3']).toBe('/drafts/deepseek-r1-distill-qwen-7b-eagle3.gguf');
   });
 
-  test('MTP metadata and a Strata family with artefacts on disk are usable', () => {
+  test('MTP metadata and injected drafting artefacts are usable', () => {
     const match = matchDrafts({
       filename: 'flash.gguf',
       meta: { ok: true, arch: 'qwen4exp', hasNextn: true, name: 'Qwen3.8 Flash Next' },
       others: [],
-      strata: { dflash2: true, mtp: false },
+      artefacts: { strata: ['dflash2'] },
     });
     expect(match.choices.llamacpp).toContain('draft-mtp');
     expect(match.choices.strata).toEqual(['dflash2']);
@@ -84,15 +87,6 @@ describe('draft match', () => {
     expect(llamaDraftChoiceUsable('draft-eagle3', undefined)).toBe(false);
     expect(llamaDraftChoiceUsable('draft-dspine', '/x.gguf')).toBe(false);
     expect(llamaDraftChoiceUsable(undefined, undefined)).toBe(true);
-
-    // Strata: the vocabulary is the test; artefact presence is the verdict's job
-    // (and a typed `mtp` path is honoured by `findMtp`).
-    expect(strataDraftingUsable('mtp')).toBe(true);
-    expect(strataDraftingUsable('dflash2')).toBe(true);
-    expect(strataDraftingUsable('off')).toBe(true);
-    expect(strataDraftingUsable(undefined)).toBe(true);
-    expect(strataDraftingUsable('llama')).toBe(false);
-    expect(llamaDraftChoiceUsable('off', undefined)).toBe(true);
   });
 
   test('a sibling drafter is found without importing it', () => {
@@ -128,7 +122,7 @@ describe('draft match', () => {
       filename: 'Qwen3-8B-Q4_K_M.gguf',
       meta: { ok: true, arch: 'qwen3', name: 'Qwen3-8B' },
       others: found.map((file) => ({ ...file, meta: { ok: true, name: path.basename(file.filePath, '.gguf') } })),
-      strata: { dflash2: false, mtp: false },
+      artefacts: { strata: [] },
     });
     expect(match.files['draft-eagle3']).toBe(draft);
     // A separately exported head file pairs as MTP, which then launches `-md`.
@@ -168,7 +162,7 @@ describe('draft match', () => {
       filename: 'Qwen3-8B-Q4_K_M.gguf',
       meta: { ok: true, arch: 'qwen3', name: 'Qwen3-8B' },
       others: found.map((file) => ({ ...file, meta: { ok: true, name: path.basename(file.filePath, '.gguf') } })),
-      strata: { dflash2: false, mtp: false },
+      artefacts: { strata: [] },
     });
     expect(match.files['draft-eagle3']).toBe(path.join(drafts, 'Qwen3-8B-eagle3.gguf'));
   });
@@ -180,7 +174,7 @@ describe('draft match', () => {
       others: [
         { filePath: '/drafts/qwen3-8b-dflash2.gguf', filename: 'qwen3-8b-dflash2.gguf', meta: { ok: true, name: 'Qwen3-8B DFlash2' } },
       ],
-      strata: { dflash2: false, mtp: false },
+      artefacts: { strata: [] },
     });
     const picked = pickLlamaAutoDraft(match);
     expect(picked?.specType).toBe('draft-dflash2');
@@ -201,7 +195,7 @@ describe('draft match', () => {
       filename: 'tiny.gguf',
       meta: { ok: true, name: 'tiny' },
       others: [],
-      strata: { dflash2: false, mtp: false },
+      artefacts: { strata: [] },
     });
     expect(pickLlamaAutoDraft(bare)).toBeNull();
     expect(resolveLlamaDraft({}, bare)).toEqual({});
@@ -216,7 +210,7 @@ describe('draft match', () => {
       others: [
         { filePath: '/models/Qwen3-8B-Q8_0.gguf', filename: 'Qwen3-8B-Q8_0.gguf', meta: { ok: true, arch: 'qwen3', name: 'Qwen3-8B' } },
       ],
-      strata: { dflash2: false, mtp: false },
+      artefacts: { strata: [] },
     });
     expect(quant.choices.llamacpp).not.toContain('draft-simple');
     expect(quant.files['draft-simple']).toBeUndefined();

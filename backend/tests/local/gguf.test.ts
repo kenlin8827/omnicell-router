@@ -4,16 +4,18 @@
  * the engine badges derive from the arch (ADR-0043 §3).
  */
 import '../helpers/sandbox-home.js';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { engineSupportFor } from '../../src/local/engines.js';
 import { readGgufMeta, type GgufMeta } from '../../src/local/gguf.js';
 import { listInstalledModels, META_SCAN_VERSION, modelsRoot } from '../../src/local/model-store.js';
-import { setStrataCatalogForTests } from '../../src/local/strata/index.js';
+import { setStrataCatalogForTests } from '../../../plugins/strata-engine/src/index.js';
 import { buildGguf, type GgufKv } from '../helpers/gguf-builder.js';
-import { makeStrataWorkspace } from './strata-fixture.js';
+import { makeStrataWorkspace } from '../../../plugins/strata-engine/tests/strata-fixture.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-gguf-test-'));
 const strataRoots: string[] = [];
@@ -41,6 +43,9 @@ const QWEN3MOE_KVS: GgufKv[] = [
   { key: 'qwen3moe.expert_count', type: 'uint32', value: 128 },
   { key: 'qwen3moe.expert_used_count', type: 'uint32', value: 8 },
 ];
+
+beforeAll(() => installStrataForTests());
+afterAll(() => uninstallStrataForTests());
 
 describe('readGgufMeta', () => {
   test('parses a full MoE header incl. derived headDim', () => {
@@ -347,6 +352,40 @@ describe('engineSupportFor', () => {
     expect(row?.meta?.engines?.strata?.buildable).toBe(true);
     expect(row?.meta?.engines?.strata?.reason).toContain('built pack');
     expect(row?.meta?.engines?.strata?.reason).not.toContain('serve/server.py');
+  });
+  test('a row cached before an engine was registered is re-derived for the current key set', () => {
+    // The registry, not the cache, is the key-set truth: an engine installed
+    // after a scan (or an engine id that moved when a package took ownership)
+    // leaves the row's `engines` block missing that id. The console resolves
+    // verdicts by `engine.id`, so the row must be re-derived instead of
+    // reading as "no engine can run this" for every current engine.
+    const filePath = writeGguf('late-engine.gguf', QWEN3MOE_KVS);
+    const id = 'local-import/late-engine.gguf';
+    const dir = modelsRoot();
+    fs.mkdirSync(dir, { recursive: true });
+    const state = {
+      [id]: {
+        id,
+        repo: 'local-import',
+        filename: 'late-engine.gguf',
+        filePath,
+        size: 1,
+        downloadedAt: 1,
+        meta: {
+          at: 1,
+          scanVersion: META_SCAN_VERSION,
+          arch: 'qwen3moe',
+          runnable: ['llamacpp'],
+          moe: true,
+          engines: {
+            llamacpp: { serves: true, family: true },
+          },
+        },
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+    const row = listInstalledModels().find((item) => item.id === id);
+    expect(Object.keys(row?.meta?.engines ?? {}).sort()).toEqual(['llamacpp', 'strata']);
   });
 
   test('a shape-pack anchor that is not a GGUF still gets a verdict from the registry scan', () => {

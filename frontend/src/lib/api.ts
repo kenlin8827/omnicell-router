@@ -3114,31 +3114,37 @@ export interface UpdateCheckResponse {
 
 /** ---- Local inference engines (Local Models console) ------------------- */
 
-/** Known ids keep autocomplete; the registry is the source of truth, so any
- *  engine id a newer gateway reports is accepted (ADR-0045). */
-export type LocalEngineId = 'llamacpp' | 'strata' | (string & {});
+/** The registry is the single source of truth (ADR-0045): a plugin registers
+ *  its own id at load, so the console mirrors no list. */
+export type LocalEngineId = string;
+
+/** Mirrors backend `EngineText` (`engine-runtime.ts`): an i18n KEY (core
+ *  engines — the console dictionary translates it) or a locale MAP (plugin
+ *  engines — the package carries its own copy, ADR-0049). */
+export type LocalEngineText = string | Record<string, string>;
 
 /** One operator profile input, as the engine declares it (ADR-0045). */
 export interface LocalEngineProfileField {
   /** Dotted path into the profile (`vision.exe`). */
   key: string;
-  /** i18n key of the label. */
-  label: string;
-  /** i18n key of the hint line. */
-  hint?: string;
+  /** Label: i18n KEY or locale MAP (ADR-0049). */
+  label: LocalEngineText;
+  /** Hint line: i18n KEY or locale MAP. */
+  hint?: LocalEngineText;
   /** The wire shape this input edits: text/number scalars, an enum, a toggle
    *  or an argv list (`string[]`, whitespace-separated in the form). */
   kind: 'text' | 'number' | 'select' | 'boolean' | 'list';
   /** Choices for `kind: 'select'` (labels are literal — flag values — unless
    *  `labelKey` names an i18n key, which wins). */
-  options?: Array<{ value: string; label: string; labelKey?: string; needsModel?: boolean }>;
+  options?: Array<{ value: string; label: string; labelKey?: LocalEngineText; needsModel?: boolean }>;
   /** A select that also accepts a typed value (a path override): the console
    *  appends a "custom…" entry that swaps the dropdown for the text input. */
   customizable?: boolean;
   /** Literal ghost text (a number, a path example). Not translated. */
   placeholder?: string;
-  /** i18n key of the ghost text. Wins over `placeholder`. */
-  placeholderKey?: string;
+  /** i18n key (core) or locale map (plugin) of the ghost text. Wins over
+   *  `placeholder`. */
+  placeholderKey?: LocalEngineText;
   mono?: boolean;
   /** A filesystem path the console can offer a picker for. */
   picker?: 'directory' | 'file';
@@ -3151,12 +3157,14 @@ export interface LocalEngineProfileField {
   min?: number;
   max?: number;
   step?: number;
+  /** The value an unset field starts from (the launch's default). */
+  defaultValue?: string | number | boolean;
 }
 
 export interface LocalEngineProfileGroup {
   id: string;
-  /** i18n key of the section title. */
-  label: string;
+  /** Section title: i18n KEY or locale MAP (ADR-0049). */
+  label: LocalEngineText;
   fields: LocalEngineProfileField[];
 }
 
@@ -3170,17 +3178,25 @@ export interface LocalEngineRuntimeInfo {
   /** `resources`: the console's leave-room/full-performance switch reaches this
    *  engine's launch input as real numbers (an engine-owned placement normally
    *  hides the switch; one that maps it keeps it visible). */
-  accepts: { ngl: boolean; threads: boolean; flashAttn: boolean; kv: boolean; reasoning: boolean; spec: boolean; vision: boolean; resources?: boolean };
+  accepts: { ngl: boolean; kv: boolean; spec: boolean; vision: boolean; resources?: boolean };
+  /** Whether the shared context ladder reaches this launch (derived by the
+   *  gateway: a gateway placement plans ctx, an engine-owned one only when it
+   *  maps the request through `resolveCtx`). Absent on an older gateway. */
+  ctxInput?: boolean;
   /** Operator profile inputs; null = this engine needs none. */
-  profile: { intro: string; groups: LocalEngineProfileGroup[] } | null;
+  profile: { intro: LocalEngineText; groups: LocalEngineProfileGroup[] } | null;
   /** Installation-level setup inputs (ADR-0045 §10); absent = nothing to set up. */
-  setup?: { intro: string; fields: LocalEngineProfileField[] };
+  setup?: { intro: LocalEngineText; fields: LocalEngineProfileField[] };
   /** This engine ships its own model catalog; the console offers a catalog tab
    *  fed by `/engines/:id/catalog`. Absent = it does not. */
   catalog?: boolean;
   /** This engine runs on an optional drafter the gateway can fetch (the
    *  engine card's drafter row). Absent = it does not. */
   drafter?: boolean;
+  /** This engine declares Hub-compat vocabulary, so the marketplace's engine
+   *  filter can ask it what a repo proves before download. Absent = it serves
+   *  files without declaring what it serves (llama.cpp accepts any GGUF). */
+  hubCompat?: boolean;
 }
 
 /** One file of an engine-catalog model, exactly as the engine pins it. */
@@ -3192,7 +3208,7 @@ export interface LocalEngineCatalogFile {
   role?: string;
 }
 
-/** One model an engine's own catalog offers (backend/src/local/strata-index.ts). */
+/** One model an engine's own catalog offers (the engine's own catalog source). */
 export interface LocalEngineCatalogModel {
   id: string;
   about: string;
@@ -3210,6 +3226,13 @@ export interface LocalEngineCatalogModel {
   /** Machine capabilities this size needs (`nvidia`), declared by the engine's
    *  catalog and resolved by the gateway against this host. */
   requires?: string[];
+  /** `false` = a Hub-scan row the vendor's curated catalog does not declare.
+   *  Curated rows omit it; the console uses it to separate the two naming
+   *  systems inside one repository's size list. */
+  vendor?: boolean;
+  /** Hub repository creation time (ISO 8601), when the engine ships it.
+   *  Display-only sort key for the model cards; not a weight release date. */
+  createdAt?: string;
 }
 
 /** Why one catalog entry cannot be installed on this machine. `code` is the
@@ -3220,7 +3243,9 @@ export type LocalCatalogGate = {
   param?: string;
   /** The installation part the engines page lists — the console links to
    *  `part.asset` for any code, known or not. */
-  part?: { asset: string; name: string };
+  /** `label` is the part row's i18n key (the engine's own noun); absent = show
+   *  `name`. Two engines can declare a `front-end` part and name it differently. */
+  part?: { asset: string; name: string; label?: string | Record<string, string> };
 };
 
 /** `familyId → modelId → gate`; only entries with something to SAY appear — a
@@ -3274,6 +3299,11 @@ export interface LocalEngineTarget {
   backend: string;
   label: string;
   requires: string[];
+  /** One-line fact about THIS target (backend `EngineTarget.note`): i18n KEY
+   *  or locale MAP (ADR-0049). Shown as the chip's tooltip when no dependency
+   *  gate applies. Optional. */
+  note?: string | Record<string, string>;
+  /** Approximate download size in bytes, 0 when unknown (console display only). */
   approxBytes: number;
 }
 
@@ -3285,8 +3315,8 @@ export interface LocalEngineInstall {
   installDir: string;
   binaries: string[];
   installedAt: number;
-  /** Set on a row the engine declares itself (a Strata shape component such as
-   *  `strata-hy4`) rather than on an install of the engine. */
+  /** Set on a row the engine declares itself (a per-geometry shape component)
+   *  rather than on an install of the engine. */
   component?: string;
   /** Declared companion files this build is missing (read-time stat on the
    *  backend; absent = whole). A missing encoder costs a feature, never a
@@ -3302,14 +3332,15 @@ export interface LocalEngineCatalogRow {
    *  engine keeps its card but refuses install/build/launch. */
   enabled: boolean;
   description: string;
-  /** i18n key of the description; the engine supplies its own card text. */
-  descriptionKey?: string;
+  /** Engine-declared card text: i18n KEY (core) or locale MAP (plugin,
+   *  ADR-0049); the engine supplies its own card text. */
+  descriptionKey?: string | Record<string, string>;
   binaryNames: string[];
   targets: LocalEngineTarget[];
   /** Every build target installed for this engine (a CPU fallback beside the
    *  GPU build); the run console offers each as a launch choice. */
   installs: LocalEngineInstall[];
-  /** Launch rows the engine provides WITHOUT owning an install record (Strata's
+  /** Launch rows the engine provides WITHOUT owning an install record (the
    *  per-geometry shape components, ADR-0045 §7); the run picker offers them
    *  beside `installs`, the engine card's own state does not. */
   launchTargets: LocalEngineInstall[];
@@ -3323,14 +3354,14 @@ export interface LocalEngineCatalogRow {
 
 /** One asset an engine keeps beside its installs (backend `EngineAsset`). */
 export interface LocalEngineAsset {
-  /** Opaque id echoed back on install/remove (`front-end`, `shape:strata-hy4`). */
+  /** Opaque id echoed back on install/remove (`front-end`, `shape:<component>`). */
   id: string;
   /** `front-end` = one runtime every launch goes through; `shape` = an engine
    *  compiled for one model geometry, installed beside the general one. */
   kind: 'front-end' | 'shape';
-  /** i18n key of the row's title. */
-  label: string;
-  /** Literal name (`serve/server.py`, `strata-hy4`) — never translated. */
+  /** Row title: i18n KEY or locale MAP (ADR-0049). */
+  label: LocalEngineText;
+  /** Literal name (`serve/server.py`, a component id) — never translated. */
   name: string;
   /** The catalog component whose gate this asset clears (shapes). */
   component?: string;
@@ -3346,6 +3377,10 @@ export interface LocalEngineAsset {
   };
   /** The pinned archive this host can install; absent = nothing to offer. */
   offered?: { version: string; target?: string; bytes?: number };
+  /** True = auto-derived from installing the engine itself (e.g. a declaration
+   *  written beside its binary); shown as a status detail with NO install or
+   *  remove action. Restored by reinstalling the engine. */
+  derived?: boolean;
   /** Declared companion files this installation is missing (backend read-time
    *  stat; absent = whole). Shown beside the row, whose reinstall restores them. */
   missing?: string[];
@@ -3474,12 +3509,24 @@ export interface LocalHfFileEntry {
   parts?: Array<{ path: string; size: number; sha256?: string }>;
 }
 
+/** One engine's pre-download Hub-compat verdict (backend `HfEngineCompatTier`). */
+export type LocalHfEngineCompatTier = 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported';
+
+export interface LocalHfEngineCompat {
+  /** The strongest evidence any loaded engine proved. */
+  tier: LocalHfEngineCompatTier;
+  /** Per-engine evidence keyed by engine id; an engine that proved nothing is
+   *  absent, and an engine with no declared compat vocabulary never appears. */
+  engines: Record<string, LocalHfEngineCompatTier>;
+}
+
 export interface LocalHfModelFilesResponse {
   status: 'ok';
   repo: string;
   files: LocalHfFileEntry[];
-  /** Strata compatibility tier provable from the tree + config (absent = unknown). */
-  strata?: { tier: 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported' } | null;
+  /** Engine compatibility provable from the tree + config, per engine
+   *  (absent = unknown). */
+  engineCompat?: LocalHfEngineCompat | null;
   message?: string;
 }
 
@@ -3495,7 +3542,7 @@ export interface LocalEngineVerdict {
    *  §9) — the console offers a build action instead of a form. */
   buildable?: boolean;
   /** The model already serves, but the engine can derive something that makes
-   *  it better (Strata: the MTP draft layer, ~2× decode). Same build action. */
+   *  it better (the MTP draft layer, ~2× decode). Same build action. */
   preparable?: boolean;
   /** Capability tags the engine declares for THIS model (ADR-0045): `vision`
    *  means a projector it can pair with these weights is part of the resolved
@@ -3506,9 +3553,10 @@ export interface LocalEngineVerdict {
    *  knows and renders the generic part sentence for one it does not, then links
    *  to the part's row instead of showing `reason`'s English prose. */
   code?: string;
-  /** The part that clears it — the asset id the engines page installs, and the
-   *  literal name to show when this build has no copy for the code. */
-  part?: { asset: string; name: string };
+  /** The part that clears it — the asset id the engines page installs, the
+   *  literal name to show when this build has no copy for the code, and the
+   *  engine-declared i18n label the console prefers when it names the part. */
+  part?: { asset: string; name: string; label?: string | Record<string, string> };
   /** Operator-facing refusal text (English; the fallback for an unknown code). */
   reason?: string;
 }
@@ -3531,45 +3579,6 @@ export interface LocalInstalledModelMeta {
   moe: boolean;
   /** Per-engine verdicts — the console explains blocked engines from here. */
   engines?: Record<string, LocalEngineVerdict>;
-  /** @deprecated ADR-0045: read `engines[id].family` instead. Present only on
-   *  records cached before the migration. */
-  strataFamily?: boolean;
-}
-
-/** The auxiliary vision sidecar of a Strata run (`strata-vision.exe`). */
-export interface LocalStrataVisionProfile {
-  exe: string;
-  mmproj?: string;
-  model?: string;
-  /** Raw argv with `{port}` / `{host}` / `{model}` / `{mmproj}` placeholders. */
-  args?: string[];
-  portFlag?: string;
-}
-
-/**
- * Operator-supplied Strata launch profile (ADR-0044 §4). None of its inputs can
- * be derived from the GGUF header, so this block is what makes `strata` a
- * runnable engine rather than an informational badge.
- */
-export interface LocalStrataProfile {
-  /** The compiled pack directory — it IS the model for Strata. */
-  pack: string;
-  /** The name the engine answers as `model` (Strata's `model_name`). */
-  modelName?: string;
-  native?: string;
-  pleGguf?: string;
-  expertProfile?: string;
-  expertCache?: string;
-  spec?: number;
-  specMinP?: number;
-  mtp?: string;
-  maxContext?: number;
-  kv?: string;
-  poolWorkers?: number;
-  portFlag?: string;
-  hostFlag?: string;
-  extraArgs?: string[];
-  vision?: LocalStrataVisionProfile;
 }
 
 /** The persisted record for one downloaded model file. */
@@ -3602,8 +3611,6 @@ export interface LocalInstalledModel {
   launchDefaults?: Record<string, LocalLaunchDefaults>;
   /** Recent successful launches, newest first, LRU-capped at 100 (display data). */
   launchHistory?: LocalLaunchHistoryEntry[];
-  /** Strata's profile, when the operator supplied one (legacy spelling). */
-  strata?: LocalStrataProfile;
   /** Operator enable/disable switch: `false` retires the gateway id but keeps
    *  the file and the registry row. Absent means enabled (rows written before
    *  the flag existed). */
@@ -3614,12 +3621,9 @@ export interface LocalInstalledModel {
 export interface LocalLaunchDefaults {
   ctx: number;
   ngl: number;
-  flashAttn: boolean;
   kvCacheQ8: boolean;
-  reasoning: boolean;
   autoRestart: boolean;
   headroom: boolean;
-  threads: number;
   extraArgs: string[];
 }
 
@@ -3682,6 +3686,16 @@ export interface LocalLibrarySource {
 /** Where an effective settings value came from (console setting → env → default). */
 export type LocalSettingSource = 'setting' | 'env' | 'default' | 'none';
 
+/** Display-safe view of the neutral GitHub integration token. The clear
+ *  token is NEVER returned — only presence, effective source and a masked
+ *  hint (`••••` + last 4). */
+export interface GithubTokenView {
+  status: 'ok';
+  githubTokenSet: boolean;
+  githubTokenSource: LocalSettingSource;
+  githubTokenHint: string;
+}
+
 /** The market's egress: direct dial, or through the operator's outbound proxy. */
 export type LocalEgress = 'direct' | 'proxy';
 
@@ -3724,7 +3738,7 @@ export interface LocalModelSettingsResponse {
   engineSetupResolved: Record<string, Record<string, string>>;
 }
 
-/** DFlash2 drafter fetch started from the Strata engine card. */
+/** DFlash2 drafter fetch started from an engine card. */
 export interface DrafterJob {
   status: 'fetching' | 'done' | 'failed';
   startedAt: number;
@@ -3832,14 +3846,11 @@ export interface LocalTuneJob {
 export interface LocalRunOptions {
   ctx: number;
   ngl: number;
-  flashAttn: boolean;
   kvCacheQ8: boolean;
-  reasoning: boolean;
   autoRestart: boolean;
   /** Resource mode: true reserves VRAM/RAM headroom for the desktop and OS
    *  ("leave room"), false budgets nearly everything ("full performance"). */
   headroom: boolean;
-  threads: number;
   extraArgs: string[];
 }
 
@@ -4035,7 +4046,7 @@ export interface LocalLaunchProcess {
   aux: boolean;
   port?: number;
   /** Files this process is handed, with the content a preview would write
-   *  (Strata's `--config <file>`). */
+   *  a generated run config). */
   derived?: { path: string; content: string }[];
 }
 
@@ -4095,7 +4106,7 @@ export interface LocalPlanResponse {
     /** Bytes the engine maps eagerly at load; the console applies its own
      *  first-load rate to this fact. */
     firstLoadBytes?: number;
-    /** Bytes this launch must keep resident in RAM (Strata: the expert arena
+    /** Bytes this launch must keep resident in RAM (the expert arena
      *  the pack declares), what the machine can spend on it, and whether that
      *  holds it. `fits: false` means the experts stream off the drive — the
      *  estimate card says so before the launch instead of after a 400 s
@@ -4113,7 +4124,7 @@ export interface LocalPlanResponse {
   /** Why no command could be built (the launch's own refusal, verbatim). */
   commandError?: string;
   /** The shared run controls THIS model's launch honours — one engine may serve
-   *  several load mechanisms whose parameters differ (Strata: a shape family
+   *  several load mechanisms whose parameters differ (a shape family
    *  takes no `--kv`, an own-path family has no drafter). Absent on an older
    *  gateway; the page then falls back to the engine card's `accepts`. */
   accepts?: LocalEngineRuntimeInfo['accepts'];
@@ -7126,6 +7137,28 @@ export const api = {
     return body as { status: string };
   },
 
+  /** GitHub integration token — a NEUTRAL credential shared by the harness,
+   *  plugin market, engine releases and Clash probe (not a local-model field).
+   *  GET/PUT are display-safe: presence + source + masked hint only. */
+  async getGithubToken(): Promise<GithubTokenView> {
+    const res = await fetch('/api/admin/integrations/github-token');
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as GithubTokenView;
+  },
+
+  /** Set (non-empty) or clear (empty string) the GitHub integration token. */
+  async updateGithubToken(token: string): Promise<GithubTokenView> {
+    const res = await fetch('/api/admin/integrations/github-token', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as GithubTokenView;
+  },
+
   /** Whether the DFlash2 drafter is on disk, and the fetch in progress if any. */
   async getDrafter(): Promise<DrafterStatus> {
     const res = await fetch('/api/admin/local-models/settings/drafter');
@@ -7260,11 +7293,12 @@ export const api = {
     return readModelDownloadStream(res, opts.onEvent);
   },
 
-  /** An engine's OWN model catalog (Strata: the committed table in
-   *  `strata-index.ts`). `catalog: null` + `no-catalog` = this engine ships
+  /** An engine's OWN model catalog (the committed table inside its
+   *  package). `catalog: null` + `no-catalog` = this engine ships
    *  none. */
   async getLocalEngineCatalog(
     id: LocalEngineId,
+    refresh?: boolean,
   ): Promise<{
     status: string;
     catalog: LocalEngineCatalog | null;
@@ -7275,8 +7309,10 @@ export const api = {
     code?: 'no-catalog';
     /** Diagnostic text for a genuinely unexpected failure (a thrown read). */
     message?: string;
+    /** A failed forced refresh, reported over the still-served table. */
+    refreshError?: string;
   }> {
-    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog`);
+    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog${refresh ? '?refresh=1' : ''}`);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as {
@@ -7285,6 +7321,7 @@ export const api = {
       gates?: LocalCatalogGates;
       code?: 'no-catalog';
       message?: string;
+      refreshError?: string;
     };
   },
 
@@ -7297,6 +7334,7 @@ export const api = {
     engineId: LocalEngineId,
     family: string,
     model: string,
+    repo: string,
     opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch(
@@ -7304,7 +7342,10 @@ export const api = {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ family, model }),
+        // `repo` disambiguates size ids that repeat across repositories inside
+        // one family (two `NVFP4` rows, 41.7 GiB vs 119.9 GiB). Sending only
+        // the id used to download whichever row the backend found first.
+        body: JSON.stringify({ family, model, repo }),
         signal: opts.signal,
       },
     );
@@ -7429,8 +7470,8 @@ export const api = {
   /** The automatic-layer-plan estimate for one model on one engine target. */
   async getLocalPlan(query: {
     modelId: string; engine?: string; target?: string; ctx?: number; kvq8?: boolean; ngl?: number; headroom?: boolean;
-    /** Launch options the command preview must reflect (they change the argv). */
-    flashAttn?: boolean; reasoning?: boolean; threads?: number; extraArgs?: string[];
+    /** Shared launch options the command preview must reflect (they change the argv). */
+    extraArgs?: string[];
   }): Promise<LocalPlanResponse> {
     const q = new URLSearchParams({ modelId: query.modelId });
     if (query.engine) q.set('engine', query.engine);
@@ -7439,9 +7480,6 @@ export const api = {
     if (query.ngl != null && query.ngl >= 0) q.set('ngl', String(query.ngl));
     if (query.kvq8 === false) q.set('kvq8', '0');
     if (query.headroom === false) q.set('headroom', '0');
-    if (query.flashAttn === false) q.set('flashAttn', '0');
-    if (query.reasoning === true) q.set('reasoning', '1');
-    if (query.threads != null && query.threads > 0) q.set('threads', String(query.threads));
     if (query.extraArgs?.length) q.set('extraArgs', query.extraArgs.join(' '));
     const res = await fetch(`/api/admin/local-models/plan?${q}`);
     const body = await res.json().catch(() => null);
@@ -7573,7 +7611,7 @@ export const api = {
   },
 
   /** Start an engine build job (ADR-0045 §9) — the engine builds the launch
-   *  input it derives (Strata: the pack) with its own tooling. */
+   *  input it derives (the pack) with its own tooling. */
   async startLocalBuild(opts: { modelId: string; engine: string }): Promise<{ status: string; job?: LocalBuildJob; code?: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/builds', {
       method: 'POST',
@@ -7708,6 +7746,9 @@ export interface PluginViewInfo {
   id: string;
   name: string;
   version: string;
+  /** The plugin contract version the package declares (backend `PluginView.apiVersion`,
+   *  manifest `apiVersion` / ADR-0036). The gateway implements contract 3 with a floor of 2. */
+  apiVersion?: number;
   /** Primary part type (`types[0]`) — keep reading this for a single label. */
   type: string;
   /** Every extension axis this package occupies, manifest order (ADR-0028).

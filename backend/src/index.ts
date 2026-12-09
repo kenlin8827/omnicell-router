@@ -13,7 +13,7 @@ import { initProxyConfig } from './utils/proxy.js';
 import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
-import { migrateModelNames } from './local/model-store.js';
+import { migrateLegacyModelFields, migrateModelNames } from './local/model-store.js';
 import { LOCAL_PROVIDER_ID } from './local/local-provider.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
 import { openFinOpsStore } from './trace/persist.js';
@@ -307,6 +307,13 @@ async function main() {
       console.log(
         `[OCR] Plugins: ${loaded.length}/${plugins.length} loaded (${plugins.map((p) => `${p.id}${p.loaded ? '' : ': ' + p.error}`).join(', ')})`
       );
+    }
+    // Retired engine-package fields re-keyed before anything reads a record
+    // (ADR-0049): the pre-package single-engine profile spelling moves into
+    // `profiles` under the engine's own registry id.
+    const legacy = migrateLegacyModelFields();
+    if (legacy.error) {
+      console.warn(`[OCR] local model legacy-field migration failed (records keep their old spelling): ${legacy.error}`);
     }
     // Every installed local model carries a name before the pool is built
     // (ADR-0044 §7): the console's display name, the registered id tail and

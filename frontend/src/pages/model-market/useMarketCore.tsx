@@ -21,6 +21,7 @@ import {
   type LocalEngineCatalogFamily,
   type LocalEngineCatalogModel,
   type LocalHfFileEntry,
+  type LocalHfEngineCompatTier,
   type LocalHfModelFilesResponse,
   type LocalHfSearchResponse,
   type LocalModelDownloadResult,
@@ -35,11 +36,13 @@ import {
   ACTION_BTN_STYLE,
   CURATED,
   SPIN,
-  StrataCompatBadge,
+  EngineCompatBadges,
   activeFraction,
   catalogMemory,
   catalogAnchor,
   filterCatalogFamilies,
+  firstCatalogModelRepo,
+  catalogKindOf,
   fmtBytes,
   fmtSize,
   pickDefaultFile,
@@ -64,11 +67,20 @@ export interface MarketCore {
   // Search-tab filter axes (held here so the refresh button can read them)
   searchCat: 'all' | CatKey;
   setSearchCat: React.Dispatch<React.SetStateAction<'all' | CatKey>>;
-  strataOnly: boolean;
-  setStrataOnly: React.Dispatch<React.SetStateAction<boolean>>;
+  /** Loaded engines that declare Hub-compat vocabulary — the engine filter's
+   *  options. Empty = no engine can prove anything before download, so the
+   *  control stays hidden. */
+  compatEngines: { id: string; name: string }[];
+  /** The engine whose compat tier the filter and every row badge read; `''` =
+   *  the strongest tier across all loaded engines (no filtering). */
+  compatEngine: string;
+  setCompatEngine: React.Dispatch<React.SetStateAction<string>>;
+  /** One repo's compat tier for the selected engine (or the aggregate). */
+  compatTierFor: (repo: string) => LocalHfEngineCompatTier | null;
   // Repo trees + the detail view
-  repoFiles: Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; strata?: LocalHfModelFilesResponse['strata'] }>;
+  repoFiles: Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>;
   loadRepoFiles: (repo: string, opts?: { keepStale?: boolean }) => Promise<void>;
+  loadCurated: (keepStale?: boolean) => Promise<void>;
   detailRepo: string | null;
   setDetailRepo: (next: string | null) => void;
   fileFilter: string;
@@ -99,12 +111,17 @@ export interface MarketCore {
   setCatalogLoading: React.Dispatch<React.SetStateAction<boolean>>;
   catalogError: string | null;
   setCatalogError: React.Dispatch<React.SetStateAction<string | null>>;
-  openFamily: string | null;
-  toggleFamily: (id: string) => void;
+  openModel: string | null;
+  toggleModel: (repo: string) => void;
   catalogQuery: string;
   changeCatalogQuery: (value: string) => void;
-  catalogKind: 'all' | CatalogKind;
   changeCatalogKind: (next: 'all' | CatalogKind) => void;
+  /** False when the active table has only ONE compatibility class — there is
+   *  nothing for the kind chips to separate there (every family is GGUF). */
+  catalogKindFilterable: boolean;
+  /** The kind actually applied: always `all` on a single-class table, so a
+   *  choice kept from another engine's mixed table cannot blank this one. */
+  catalogKindFilter: 'all' | CatalogKind;
   catalogCat: 'all' | CatKey;
   changeCatalogCat: (next: 'all' | CatKey) => void;
   showCatalogDetails: boolean;
@@ -151,11 +168,22 @@ export function useMarketCore(
   /** Use-case axis of the HuggingFace search tab. Separate from `cat` for the
    *  same reason as `catalogCat`: the three tabs filter apart. */
   const [searchCat, setSearchCat] = useState<'all' | CatKey>('all');
-  /** Search tab: show only repos the compat badge proves Strata-capable. */
-  const [strataOnly, setStrataOnly] = useState(false);
+  /** The engine the search tab's compat filter and every row badge read.
+   *  `''` = every loaded engine (the aggregate strongest tier). Options arrive
+   *  with the same `/engines` read that paints the catalog tabs. */
+  const [compatEngines, setCompatEngines] = useState<{ id: string; name: string }[]>(catalogMemory?.compatEngines ?? []);
+  const [compatSelection, setCompatEngine] = useState('');
   const [tabLoading, setTabLoading] = useState(true);
   /** Repo → GGUF tree cache, shared by both tabs. */
-  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; strata?: LocalHfModelFilesResponse['strata'] }>>({});
+  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>>({});
+  /** A selection naming an engine the registry no longer lists falls back to
+   *  the aggregate instead of pinning a filter nothing can satisfy. */
+  const compatEngine = compatEngines.some((engine) => engine.id === compatSelection) ? compatSelection : '';
+  const compatTierFor = useCallback((repo: string): LocalHfEngineCompatTier | null => {
+    const compat = repoFiles[repo]?.engineCompat;
+    if (!compat) return null;
+    return compatEngine ? compat.engines[compatEngine] ?? null : compat.tier;
+  }, [repoFiles, compatEngine]);
   const inFlight = useRef<Set<string>>(new Set());
   /** Selected quant (file path) per repo. */
   const [selectedFile, setSelectedFile] = useState<Record<string, string>>({});
@@ -180,7 +208,7 @@ export function useMarketCore(
    *  renders one official tab per entry, each labelled with the engine's own
    *  name (ADR-0045 §5: the console adds no product name of its own).
    *
-   *  A deep link (`/catalog/strata`) must show its tab on the FIRST frame,
+   *  A deep link (`/catalog/official`) must show its tab on the FIRST frame,
    *  not after `/engines` answers: the URL itself already names one engine,
    *  so before any remembered answer exists it is seeded optimistically with
    *  that id (label = id until the registry's answer upgrades it to the
@@ -208,11 +236,12 @@ export function useMarketCore(
    *  that answer, or a remembered catalog-tab visit bounces back. */
   const [catalogLoading, setCatalogLoading] = useState(!catalogMemory?.answered || initialTable?.pending === true);
   const [catalogError, setCatalogError] = useState<string | null>(initialTable?.error ?? null);
-  /** The catalog family currently expanded — a SINGLE-OPEN accordion (see
-   *  `toggleFamily`): at most one family's sizes are on screen, so the cards
-   *  below it never get pushed past the fold by a second body. `null` = all
-   *  collapsed, which is the default and where every reset returns. */
-  const [openFamily, setOpenFamily] = useState<string | null>(null);
+  /** The catalog MODEL (repository) currently expanded — a SINGLE-OPEN
+   *  accordion (see `toggleModel`): the console is MODEL → SIZE, two levels,
+   *  with no family tier. At most one model's sizes are on screen, so the
+   *  cards below it never get pushed past the fold by a second body. `null` =
+   *  all collapsed, which is the default and where every reset returns. */
+  const [openModel, setOpenModel] = useState<string | null>(null);
   /** Free-text filter over the catalog (family title/by/about, size id/about,
    *  repo, requirements). The table is 12 families × up to 8 sizes, so finding
    *  one row by scrolling means opening every family; a query instead hides the
@@ -225,6 +254,13 @@ export function useMarketCore(
    *  pills the recommended tab carries), separate state so the two tabs filter
    *  apart. */
   const [catalogCat, setCatalogCat] = useState<'all' | CatKey>('all');
+  /** A table whose families are ALL one compatibility class (every family is
+   *  `gguf-inplace` → `general`) has nothing for this axis to separate. Hide
+   *  the chips there; keep them where a table mixes GGUF families with
+   *  engine-native packs. The state stays, so a choice made on a mixed table is
+   *  not lost when the operator switches engine tabs. */
+  const catalogKindFilterable = new Set((catalog?.families ?? []).map(catalogKindOf)).size > 1;
+  const catalogKindFilter = catalogKindFilterable ? catalogKind : 'all';
   /** Per-size copy and provenance, off by default — an expanded family is a
    *  comparison table, not a document. The detail lines stay one click away
    *  (`localModels.catalogDetails`) and always in the row tooltip. */
@@ -269,7 +305,7 @@ export function useMarketCore(
       const data = await api.getHfModelFiles(repo);
       setRepoFiles((prev) => ({
         ...prev,
-        [repo]: { loading: false, files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')), strata: data.strata ?? null },
+        [repo]: { loading: false, files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')), engineCompat: data.engineCompat ?? null },
       }));
       markRead();
     } catch (err) {
@@ -289,9 +325,11 @@ export function useMarketCore(
       markRead();
       // Compat prefetch: the badge belongs ON the search row (the operator
       // decides from it before opening), and the tier needs the tree the
-      // detail view loads anyway — fire one shared read per result; failures
-      // stay silent (a repo that cannot be read simply shows no badge).
-      void Promise.allSettled(results.models.map((m) => loadRepoFiles(m.id)));
+      // detail view loads anyway — one shared read per result. AWAITED: a row
+      // without its engine chip is not a finished answer, so the search stays
+      // busy until this page's repos have answered; failures stay silent (a
+      // repo that cannot be read simply shows no badge).
+      await Promise.allSettled(results.models.map((m) => loadRepoFiles(m.id)));
     } finally {
       setMarketLoading(false);
     }
@@ -309,20 +347,23 @@ export function useMarketCore(
     }
   }, []);
 
-  /** WHICH engines ship a catalog — a registry read with no host probing, so
-   *  the tabs can render from this answer alone while their tables are still
+  /** WHICH engines ship a catalog AND which declare Hub-compat vocabulary —
+   *  ONE registry read with no host probing, so the tabs and the search tab's
+   *  engine filter render from this answer alone while their tables are still
    *  loading. Returns every catalog engine, empty when this build offers none. */
   const resolveCatalogEngines = useCallback(async (): Promise<{ id: string; name: string }[]> => {
     try {
       const engines = await api.getLocalEngines();
       // The per-engine console switch (ADR-0045 §10): a disabled engine ships
-      // no tab — its download route refuses anyway, so a browsable table whose
-      // every install click fails is the worse lie.
-      const list = engines.engines
-        .filter((engine) => engine.enabled !== false && engine.runtime?.catalog === true)
-        .map((engine) => ({ id: engine.id, name: engine.name }));
+      // no tab and no compat-filter entry — its download route refuses anyway,
+      // so a browsable table (or a "runs on X" chip) whose every click fails
+      // is the worse lie. Enabling it brings both back on the next read.
+      const registry = engines.engines.map((engine) => ({ id: engine.id, name: engine.name, enabled: engine.enabled !== false, hubCompat: engine.runtime?.hubCompat === true, catalog: engine.runtime?.catalog === true }));
+      const list = registry.filter((engine) => engine.enabled && engine.catalog).map(({ id, name }) => ({ id, name }));
+      const compat = registry.filter((engine) => engine.enabled && engine.hubCompat).map(({ id, name }) => ({ id, name }));
       setCatalogEngines(list);
-      rememberCatalog({ engines: list, answered: true });
+      setCompatEngines(compat);
+      rememberCatalog({ engines: list, compatEngines: compat, answered: true });
       if (list.length === 0) {
         setCatalog(null);
         setCatalogGates({});
@@ -333,22 +374,23 @@ export function useMarketCore(
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setCatalogEngines([]);
+      setCompatEngines([]);
       setCatalog(null);
       setCatalogGates({});
       setCatalogError(message);
       setCatalogLoading(false);
-      rememberCatalog({ engines: [], answered: true });
+      rememberCatalog({ engines: [], compatEngines: [], answered: true });
       return [];
     }
   }, []);
 
   /** The engine's own catalog table (a gateway memory read over the committed
    *  module table, ADR-0045 §5). */
-  const loadCatalog = useCallback(async (engineId: string) => {
+  const loadCatalog = useCallback(async (engineId: string, refresh?: boolean) => {
     setCatalogLoading(true);
     rememberTable(engineId, { pending: true });
     try {
-      const answer = await api.getLocalEngineCatalog(engineId);
+      const answer = await api.getLocalEngineCatalog(engineId, refresh);
       // `code` answers "this engine published no table" — a state the console
       // phrases in the operator's language (the backend never sends UI prose).
       // `message` stays for a genuinely unexpected failure (a thrown read).
@@ -372,11 +414,19 @@ export function useMarketCore(
     }
   }, []);
 
-  // Recommended tab: probe every curated repo up-front so each card shows its
-  // quant dropdown immediately.
-  useEffect(() => {
+  /** The recommended tab's probe: every curated repo up-front so each card
+   *  shows its quant dropdown immediately. NOT a mount effect — the page's
+   *  mount read (`/engines`, which decides the tab bar and every catalog tab)
+   *  must be the FIRST request this page issues, or a browser's per-origin
+   *  connection limit queues it behind this HF burst and the official tabs
+   *  appear only after the slowest Hub read settles. */
+  const loadCurated = useCallback(async (keepStale?: boolean) => {
     setTabLoading(true);
-    void Promise.all(CURATED.map((c) => loadRepoFiles(c.repo))).finally(() => setTabLoading(false));
+    try {
+      await Promise.all(CURATED.map((c) => loadRepoFiles(c.repo, keepStale ? { keepStale: true } : undefined)));
+    } finally {
+      setTabLoading(false);
+    }
   }, [loadRepoFiles]);
 
   /**
@@ -391,20 +441,17 @@ export function useMarketCore(
    */
   const refreshTab = useCallback(async () => {
     if (tab === 'recommended') {
-      setTabLoading(true);
-      try {
-        await Promise.all(CURATED.map((c) => loadRepoFiles(c.repo, { keepStale: true })));
-      } finally {
-        setTabLoading(false);
-      }
+      await loadCurated(true);
       return;
     }
     if (tab === 'catalog') {
       // The engine list AND the active engine's table: a reinstalled bundle or
       // a new catalog release is exactly what this button exists to pick up.
+      // The re-read carries `refresh`: an engine that keeps its table warm from
+      // live sources (SWR) revalidates NOW, answering with the fresh table.
       const engines = await resolveCatalogEngines();
       const active = engines.find((e) => e.id === catalogEngine?.id) ?? engines[0];
-      if (active) await loadCatalog(active.id);
+      if (active) await loadCatalog(active.id, true);
       return;
     }
     // Search: an open detail view re-reads that repo's tree; the list re-runs
@@ -414,7 +461,7 @@ export function useMarketCore(
       return;
     }
     await runSearch(marketQuery);
-  }, [tab, marketQuery, loadRepoFiles, resolveCatalogEngines, loadCatalog, runSearch, catalogEngine?.id]);
+  }, [tab, marketQuery, loadCurated, resolveCatalogEngines, loadCatalog, runSearch, catalogEngine?.id]);
 
   /** The active tab's own in-flight flag, so the header shows one spinner. */
   const refreshing = tab === 'recommended'
@@ -536,7 +583,7 @@ export function useMarketCore(
     const transferId: `model:${string}` = `model:${model.repo}/${anchor.path}`;
     void startTransfer(transferId, {
       initial: { stage: 'download', asset: anchor.path, downloaded: 0, total: model.downloadBytes, assetIndex: 1, assetTotal: model.files.length },
-      request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, { signal, onEvent }),
+      request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, model.repo, { signal, onEvent }),
       onOk: (result: LocalModelDownloadResult) => {
         if (result.status === 'ok') {
           toast.success(t('localModels.modelDownloadDone'));
@@ -701,7 +748,7 @@ export function useMarketCore(
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{name}</span>
             {badges}
-            <StrataCompatBadge tier={repoFiles[repo]?.strata?.tier ?? null} />
+            <EngineCompatBadges compat={repoFiles[repo]?.engineCompat ?? null} engines={compatEngines} selected={compatEngine} />
           </div>
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
             {metaLine}
@@ -730,11 +777,11 @@ export function useMarketCore(
     );
   };
 
-  const toggleFamily = (id: string) =>
-    setOpenFamily((prev) => (prev === id ? null : id));
+  const toggleModel = (repo: string) =>
+    setOpenModel((prev) => (prev === repo ? null : repo));
 
   /**
-   * The query moves the accordion too: its first surviving family opens so the
+   * The query moves the accordion too: its first surviving MODEL opens so the
    * sizes it matched are visible, and clearing the query folds every body. The
    * open state is set HERE, not in an effect, so the header and the body it
    * reveals land in the same render (no one-frame collapsed flash). An explicit
@@ -743,29 +790,31 @@ export function useMarketCore(
   const changeCatalogQuery = (value: string) => {
     setCatalogQuery(value);
     const first = value.trim() && catalog
-      ? filterCatalogFamilies(catalog.families, value, catalogKind, catalogCat)[0]?.family.id
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, value, catalogKindFilter, catalogCat))
       : undefined;
-    setOpenFamily(first ?? null);
+    setOpenModel(first ?? null);
   };
 
   /** The kind filter moves the accordion exactly as the query does: the first
-   *  family that survives opens, and going back to `all` folds everything. */
+   *  model that survives opens, and going back to `all` folds everything. */
   const changeCatalogKind = (next: 'all' | CatalogKind) => {
     setCatalogKind(next);
-    const first = catalog && (next !== 'all' || catalogCat !== 'all' || catalogQuery.trim())
-      ? filterCatalogFamilies(catalog.families, catalogQuery, next, catalogCat)[0]?.family.id
+    const applied = catalogKindFilterable ? next : 'all';
+    const first = catalog && (applied !== 'all' || catalogCat !== 'all' || catalogQuery.trim())
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, applied, catalogCat))
       : undefined;
-    setOpenFamily(first ?? null);
+    setOpenModel(first ?? null);
   };
 
   /** The use-case pills are the third axis and follow the same rule: the first
-   *  surviving family opens so the sizes behind the header are visible. */
+   *  surviving model opens so the sizes behind the header are visible. All
+   *  three are combined so an auto-open never points at a row another axis hid. */
   const changeCatalogCat = (next: 'all' | CatKey) => {
     setCatalogCat(next);
-    const first = catalog && (next !== 'all' || catalogKind !== 'all' || catalogQuery.trim())
-      ? filterCatalogFamilies(catalog.families, catalogQuery, catalogKind, next)[0]?.family.id
+    const first = catalog && (next !== 'all' || catalogKindFilter !== 'all' || catalogQuery.trim())
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, next))
       : undefined;
-    setOpenFamily(first ?? null);
+    setOpenModel(first ?? null);
   };
 
   /** Scrollspy for the folder-group anchors (detail view, `groups.size > 4`).
@@ -805,10 +854,13 @@ export function useMarketCore(
     runSearch,
     searchCat,
     setSearchCat,
-    strataOnly,
-    setStrataOnly,
+    compatEngines,
+    compatEngine,
+    setCompatEngine,
+    compatTierFor,
     repoFiles,
     loadRepoFiles,
+    loadCurated,
     detailRepo,
     setDetailRepo,
     fileFilter,
@@ -836,12 +888,13 @@ export function useMarketCore(
     setCatalogLoading,
     catalogError,
     setCatalogError,
-    openFamily,
-    toggleFamily,
+    openModel,
+    toggleModel,
     catalogQuery,
     changeCatalogQuery,
-    catalogKind,
     changeCatalogKind,
+    catalogKindFilterable,
+    catalogKindFilter,
     catalogCat,
     changeCatalogCat,
     showCatalogDetails,

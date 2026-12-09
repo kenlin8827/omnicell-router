@@ -2,11 +2,11 @@
  * The local-engine RUNTIME contract — the one interface an inference engine
  * implements to become launchable by the gateway.
  *
- * ADR-0045 generalises ADR-0044's Strata finding: installing an engine and
+ * ADR-0045 generalises the finding that motivated it: installing an engine and
  * RUNNING it are different facts, and the second one is per-engine behaviour
  * the gateway must not know about by name. Before this module every such
- * behaviour was a branch on `engine === 'strata'` spread across gguf.ts,
- * runner.ts, routes/local-models.ts and the console — adding a third engine
+ * behaviour was an engine-name branch spread across gguf.ts,
+ * runner.ts, routes/local-models.ts and the console — adding an engine
  * meant touching all of them. Now each engine ships a `EngineRuntime` and the
  * gateway only asks the questions below:
  *
@@ -23,6 +23,82 @@
 import type { GgufMeta } from './gguf.js';
 import type { EngineDetectSummary } from './engines.js';
 import type { InstallEvent } from './install.js';
+
+// Type vocabulary the contract's own shapes name; re-exported so an engine
+// module in package form (no backend import of gguf/install) types them.
+export type { InstallEvent, GgufMeta, EngineDetectSummary };
+
+
+/** One engine drafter-fetch job's live state (ADR-0045 §13). Structural on
+ *  purpose: the console renders it verbatim and the engine owns the process. */
+export interface EngineDrafterJob {
+  status: 'fetching' | 'done' | 'failed';
+  startedAt: number;
+  finishedAt?: number;
+  /** Child pid, so a poll can notice the process died without an exit event. */
+  pid?: number;
+  step?: string;
+  done?: number;
+  total?: number;
+  error?: string;
+  /** `cancelled` when the operator stopped it. The partial file stays. */
+  errorCode?: string;
+}
+
+export interface EngineDrafterStatus {
+  /** The engine's fetch prerequisites are on disk, so a start can succeed. */
+  available: boolean;
+  /** A packed drafter is already under the engine's data directory. */
+  present: boolean;
+  /** Where the pack lands, for the console's path display. */
+  dir: string;
+  job: EngineDrafterJob | null;
+}
+
+
+/**
+ * The LOCAL-ENGINE host SDK (ADR-0049 §4): the core capabilities a package
+ * engine reads, injected — never imported. Facts cross as data (paths,
+ * settings, GGUF headers); execution crosses as the shared pump/spawn/kill
+ * the runner already owns, so a package engine cancels children with the SAME
+ * identity-checked kill and never grows a second one. The plugin host builds
+ * one per local-engine part and hands it to `createPlugin`.
+ */
+export interface EngineHostSdk {
+  /** The gateway home (`OCR_HOME` aware, created on demand). */
+  ocrHome(): string;
+  /** The engine's default context window (core config default, ADR-0007). */
+  defaultCtx(): number;
+  /** Parsed GGUF header for a local file, or null when unreadable. */
+  readGgufMeta(path: string): GgufMeta | null;
+  /** Local-model settings: engine setup pins and the HF mirror endpoint. */
+  readLocalModelSettings(): { engineSetup?: Record<string, Record<string, string>>; hfMirror?: string };
+  /** Hub credentials: mirror endpoint (setting / env) + optional token. */
+  hfCredentials(): { token?: string; endpoint: string };
+  /** The models root (setting or default) — where sibling projector scans look. */
+  modelsDir(): string;
+  /** Egress proxy env for a spawned helper that dials the Hub (ADR-0018). */
+  proxyEnv(): Record<string, string>;
+  /** Engine install records for one id (a target preference reads them). */
+  installedEngines(engineId: string): Array<{ target: string }>;
+  /** The engines install root (`<ocrHome>/engines`) — install state lives beside it. */
+  engineInstallRoot(): string;
+  /** Install one pinned archive to a destination (download + sha256 + unpack). */
+  installArchive(input: {
+    url: string;
+    dest: string;
+    sha256?: string;
+    size?: number;
+    signal?: AbortSignal;
+    onEvent?: (event: { phase: string; done?: number; total?: number; message?: string }) => void;
+  }): Promise<{ ok: true; dir: string } | { ok: false; code: string; error: string }>;
+  /** Drain one child pipe into whole lines (one spelling for every spawner). */
+  pipeChildLines(pipe: LocalRunChildLike['stdout'], onLine: (line: string) => void): void;
+  /** Spawn one helper child (a drafting fetch, a build step). */
+  spawnChild(cmd: string, args: string[], opts: Record<string, unknown>): LocalRunChildLike;
+  /** Kill a child WE spawned (identity-checked on the caller's side). */
+  killChild(child: { pid?: number; exitCode?: number | null }): void;
+}
 
 /** What a runtime is asked about a file before anything is spawned. */
 export interface EngineServeInput {
@@ -46,12 +122,12 @@ export interface EngineServeVerdict {
   family?: boolean;
   /** Family matched, but an operator-supplied launch input is missing/partial. */
   needsSetup?: boolean;
-  /** The missing launch input is one the ENGINE can build itself (Strata: the
-   *  pack, via the workspace's own tooling) — the console offers a build
-   *  action instead of a form. Only meaningful when `serves` is false. */
+  /** The missing launch input is one the ENGINE can build itself (a pack, via
+   *  the workspace's own tooling) — the console offers a build action instead
+   *  of a form. Only meaningful when `serves` is false. */
   buildable?: boolean;
   /** The model ALREADY serves, but the engine can derive an artefact that makes
-   *  it better (Strata: the MTP draft layer, roughly 2× decode). The console
+   *  it better (a draft layer, roughly 2× decode). The console
    *  offers the build and a catalog install starts it, exactly as it does for a
    *  missing pack — so "works, but unfinished" is a state the operator can see
    *  and finish instead of a silent difference in speed. */
@@ -99,19 +175,23 @@ export type EngineRefusalCode = string;
 
 /**
  * The installation part one refusal names. `asset` is an `EngineAsset.id` from
- * the refusing engine's own `assets()` table, which the console echoes back to
- * the install route; `name` is the literal identifier shown when the console has
- * no better word for the part (`strata-q4-lite`, `serve/server.py`) — never a
- * translated string.
+ * the install route; `name` is the literal identifier shown when the console
+ * has no better word for the part (a component id, a front-end path) — never
+ * a translated string.
  */
 export interface EngineRefusalPart {
   asset: string;
   name: string;
+  /** This part's row title, straight from the engine's `assets()` declaration:
+   *  an i18n KEY or a locale MAP (ADR-0049). The console prefers this title
+   *  when it renders a refusal, so TWO engines declaring a `front-end` part
+   *  never share one hardcoded noun. Absent = the console falls back to `name`. */
+  label?: EngineText;
 }
 
 /**
- * A file the launch DERIVES at spawn time — Strata's generated run config is
- * the engine command line (ADR-0045 §2, §8). A preview reports the path AND the
+ * A file the launch DERIVES at spawn time — a generated run config IS the
+ * engine command line (ADR-0045 §2, §8). A preview reports the path AND the
  * content it would write, so the console can expand a plan whose argv is only
  * `--config <file>`; a real launch writes it and reports the path alone.
  */
@@ -158,16 +238,17 @@ export interface EngineSpawnSpec {
 /**
  * The run-option slice a runtime may read. Structural on purpose: the runner
  * passes its own `LocalRunOptions`, and the runtime never needs the rest
- * (`autoRestart` is the supervisor's, not the engine's).
+ * (`autoRestart` is the supervisor's, not the engine's). Engine-private launch
+ * knobs (flash attention, CPU threads, reasoning parsing) live in the engine's
+ * own profile, so an engine is never handed a control it does not map.
  */
 export interface EngineRunOptions {
-  flashAttn: boolean;
+  /** KV cache quantised to q8_0. The planner reads this same field for its
+   *  KV budget; an engine whose own config owns the KV type ignores it. */
   kvCacheQ8: boolean;
-  reasoning: boolean;
-  threads: number;
   /** The console's resource switch ("leave room" vs "full performance") —
-   *  an engine that maps it (Strata: pool workers / VRAM reserve / RAM
-   *  keep-free) reads it; the rest simply do not. */
+   *  an engine that maps it (pool workers / VRAM reserve / RAM keep-free)
+   *  reads it; the rest simply do not. */
   headroom: boolean;
   /** Raw argv from the launch-parameter drawer, applied verbatim to the engine process. */
   extraArgs: string[];
@@ -183,7 +264,7 @@ export interface EngineRunFacts {
   profile: unknown;
   /**
    * The model's registered name (ADR-0044 §7) — always present. An engine that
-   * can name its served model (llama.cpp's `--alias`, Strata's `model_name`)
+   * can name its served model (llama.cpp's `--alias`, a `model_name` flag)
    * honors it, so the name the server answers as IS the tail of the gateway id
    * and the console's row title: a client and the console never disagree.
    */
@@ -199,8 +280,13 @@ export interface EngineRunFacts {
   target: string;
   binary: string;
   /** Detected total VRAM (MiB) — the machine fact an engine-owned resource
-   *  rule (Strata's reserve floor) reads. Absent = no reading. */
+   *  rule (a reserve floor) reads. Absent = no reading. */
   vramMb?: number;
+  /** The gateway's models root (ADR-0044) — where downloads and imports land.
+   *  An engine that scans its OWN store needs the gateway's tree pointed at
+   *  it, or its inventory is empty and every launch serves no model. Absent =
+   *  the engine scans nothing extra. */
+  modelsRoot?: string;
   /** Drafters currently paired with this model (ADR-0045). llama.cpp reads
    *  it when the profile's draft choice is auto (absent). Absent = no pairing
    *  yet, so auto drafts nothing. */
@@ -208,7 +294,7 @@ export interface EngineRunFacts {
   /**
    * The caller wants the spawn plan as DATA (the console's launch-command
    * panel), not a run. The runtime must not write files or reserve anything:
-   * a derived input (Strata's generated run config) is named by the path the
+   * a derived input (a generated run config) is named by the path the
    * real spawn would write, never written here. Absent on a real launch.
    */
   preview?: boolean;
@@ -229,9 +315,9 @@ export interface EngineBuildRefusal {
 
 /**
  * Facts one build job hands to a runtime (ADR-0045 §9) — already resolved,
- * never re-derived. A build produces the launch input the engine DERIVES:
- * Strata packs the GGUF with the workspace's own tooling, so the operator
- * never runs `iq_pack.py` by hand.
+ * never re-derived. A build produces the launch input the engine DERIVES
+ * (the pack, via the workspace's own tooling), so the operator never runs
+ * the packer by hand.
  */
 export interface EngineBuildInput {
   /** Job id: the build step's key and the log ring's. */
@@ -248,14 +334,14 @@ export interface EngineBuildInput {
  * How a family's weights become a launch — the engine's own declaration, one
  * variant per mechanism the engine actually implements. This is NOT "can we
  * install it": a variant says what the install and the launch DO, so the gateway
- * has one path per kind instead of a family allowlist. The three shapes were all
- * read off the vendor's `setup.py`, which is why they are modelled as data.
+ * has one path per kind instead of a family allowlist. Every kind was read off
+ * a vendor's own install docs, which is why they are modelled as data.
  */
 export type EngineCatalogLayout =
   /**
-   * GGUF shards the engine's packer turns into an internal pack (`iq_pack.py`):
-   * the Flash-Next families. Install = download the pinned shards, then pack;
-   * launch = `--pack <p> --native <shard1> --ple-gguf <shard1>`.
+   * GGUF shards the engine's packer turns into an internal pack: the
+   * Flash-Next families. Install = download the pinned shards, then pack;
+   * the launch flags are the engine's own (`flags` / `packArgs`).
    */
   | {
     kind: 'gguf-pack';
@@ -267,7 +353,7 @@ export type EngineCatalogLayout =
   /**
    * A GGUF the engine reads AS IT IS (its own engine path, no pack): only the
    * tokenizer is prepared. Install = download the GGUF, then run the bundle's
-   * `strata_tokenizer.py`; launch = `--native <gguf> --mtp <n>` with the
+   * tokenizer tool; launch = `--native <gguf> --mtp <n>` with the
    * architecture named on the config, and NO `--pack`.
    */
   | {
@@ -288,14 +374,14 @@ export type EngineCatalogLayout =
     roles: string[];
   }
   /**
-   * A vendor `.strata` pack that needs a SHAPE engine component
-   * (`strata-q4-lite`, `strata-hy4`, …) — not the general `strata-engine` this
-   * gateway installs. Browseable; download gated until that component lands.
+   * A vendor-native pack that needs a SHAPE engine component (one compiled
+   * engine per model geometry) — not the general engine this gateway installs.
+   * Browseable; download gated until that component lands.
    */
   | {
     kind: 'shape-pack';
     roles: string[];
-    /** Feed/component id the launch needs (`strata-q4-lite`). */
+    /** Feed/component id the launch needs, as the vendor names it. */
     component: string;
     /** The vendor's own architecture name for the run config (`hy4flash`). */
     arch?: string;
@@ -322,7 +408,8 @@ export interface EngineTokenizerRecipe {
   tool: string;
   /**
    * - `manifest`: the tool's own CLI takes
-   *   `--strata <model> --hf-json <tokenizer.json> --out <dir>`, and the chat
+   *   the engine's model flag, `--hf-json <tokenizer.json> --out <dir>`, and
+   *   the chat
    *   template comes from Section 0 (Inkling).
    * - `hf`: the module's `extract_hf(<hf dir>, <pack dir>, <pre>)` is called
    *   directly, because its CLI reads a GGUF only (Qwen4).
@@ -335,8 +422,8 @@ export interface EngineTokenizerRecipe {
 /**
  * Per-family flag vocabulary of a shape engine: the families are separate
  * compiled engines, not options of one binary, and their command lines differ
- * (`strata-q4-lite` takes `--model`/`--max-ctx`, Ling-3.2 `--model`/`--ctx`,
- * Hy4 calls the PLE `--engram`). The extractor reads them from the vendor
+ * one family takes `--model`/`--max-ctx`, another `--model`/`--ctx`, a third
+ * calls the PLE `--engram`). The extractor reads them from the vendor
  * modules; a missing field means the engine is not given that option.
  */
 export interface ShapeEngineFlags {
@@ -403,6 +490,20 @@ export interface EngineCatalogModel {
    * engine start instead of at the click is the failure this prevents.
    */
   requires?: string[];
+  /**
+   * Provenance: `false` = the vendor's curated catalog does not declare this
+   * row; it was discovered by scanning the vendor's Hub organization. The
+   * console marks it as such and no other declaration (drafter, projector,
+   * quant semantics) is implied. Absent (or `true`) = vendor-curated.
+   */
+  vendor?: boolean;
+  /**
+   * Hub repository creation time (ISO 8601, from the Hub API at generation /
+   * refresh time). Purely a DISPLAY key: the console sorts model cards newest
+   * first. Not a release date of the weights — a repo may be updated long after
+   * it was created — and absent on engines that ship no such datum.
+   */
+  createdAt?: string;
 }
 
 /**
@@ -424,6 +525,13 @@ export interface EngineCatalogFamily {
   /** Use-case tags the table declares for the whole family (see
    *  `EngineCatalogTag`); absent = nothing to say beyond what `about` does. */
   tags?: EngineCatalogTag[];
+  /** GGUF `general.architecture` values this family's engine build runs.
+   *  Declared by the engine's own catalog (the vendor's family table). The
+   *  serve gate reads the union BEFORE any launch, so a file whose arch the
+   *  engine will refuse at load time is refused at the button instead —
+   *  absent (Hub-discovered rows, engines without the vocabulary) = no gate
+   *  from this field. */
+  architectures?: string[];
   /** HOW this family's weights become a launch (pack the GGUFs / read them in
    *  place / they are the engine's format already). Every install and launch
    *  path is chosen from this — there is no family allowlist. */
@@ -431,11 +539,47 @@ export interface EngineCatalogFamily {
   models: EngineCatalogModel[];
 }
 
-/** An engine's model catalog (`strata-index.ts` for Strata; not a runtime read). */
+/** An engine's model catalog (a package engine ships its table inside its package; not a runtime read). */
 export interface EngineCatalog {
   /** The bundle version the catalog came from. */
   version?: string;
   families: EngineCatalogFamily[];
+}
+
+/**
+ * Resolve ONE catalog row for an install request.
+ *
+ * A size id (`NVFP4`, `Q4`, `DFLASH` …) is a short quant label and is NOT
+ * unique inside a family: a runtime catalog routinely declares the same label
+ * for several repositories. Matching on `family` + `id` alone used to return
+ * the FIRST match, so clicking a 41.7 GiB row could install a 119.9 GiB model
+ * from a different repo — the console and the transfer disagreed. `repo`
+ * disambiguates; when the id is ambiguous and no repo was supplied, refuse
+ * rather than silently picking the wrong weights. A single match still works
+ * without a repo, so older clients and curated tables are unaffected.
+ */
+export type CatalogModelLookup =
+  | { ok: true; model: EngineCatalogModel }
+  | { ok: false; reason: 'unknown-family' | 'unknown-model' | 'ambiguous-model' | 'unknown-repo' };
+
+export function resolveCatalogModel(
+  catalog: EngineCatalog,
+  familyId: string,
+  modelId: string,
+  repo?: string,
+): CatalogModelLookup {
+  const family = catalog.families.find((row) => row.id === familyId);
+  if (!family) return { ok: false, reason: 'unknown-family' };
+  const matches = family.models.filter((row) => row.id === modelId);
+  if (matches.length === 0) return { ok: false, reason: 'unknown-model' };
+  if (matches.length === 1) return { ok: true, model: matches[0] };
+  const picked = repo ? matches.filter((row) => row.repo === repo) : [];
+  if (picked.length === 1) return { ok: true, model: picked[0] };
+  // Either no repo was sent, the named repo declares no such size, or the repo
+  // itself is still ambiguous. NEVER fall back to `matches[0]` — that is
+  // exactly the silent wrong-model install this guards against.
+  if (!repo) return { ok: false, reason: 'ambiguous-model' };
+  return { ok: false, reason: picked.length === 0 ? 'unknown-repo' : 'ambiguous-model' };
 }
 
 /** What a launch will declare, for the console's plan panel. */
@@ -444,27 +588,32 @@ export interface EngineDeclaration {
   argv: string[];
   /** Capability rows the profile switches on or off (MTP / PLE / vision …). */
   features: Array<{ label: string; on: boolean }>;
-  /** Rough decode speed (tokens/s) from the ENGINE'S OWN load model (Strata:
-   *  dense half resident, experts streamed) — the console shows it exactly as
+  /** Rough decode speed (tokens/s) from the ENGINE'S OWN load model (dense
+   *  half resident, experts streamed) — the console shows it exactly as
    *  it shows the gateway planner's estimate. Absent = no estimate. */
   estTokPerSec?: number;
-  /** Bytes the engine maps EAGERLY at load (Strata: the pack's dense half +
-   *  index, not the whole GGUF). A fact, not a display number: the console
+  /** Bytes the engine maps EAGERLY at load (a pack's dense half + index, not
+   *  the whole GGUF). A fact, not a display number: the console
    *  turns it into the first-load readout with its own rate, so the estimate
    *  base is never a duplicated heuristic. */
   firstLoadBytes?: number;
   /** Bytes this launch must keep RESIDENT in system RAM, and whether the
-   *  machine has room. Strata needs its whole expert arena in RAM; when it does
-   *  not fit, every expert the cache misses comes off the drive, which is a
+   *  machine has room. An expert-offload engine needs its whole expert arena
+   *  in RAM; when it does not fit, every expert the cache misses comes off the drive, which is a
    *  different product (minutes per long prompt, a fraction of the speed) and
    *  has to be legible BEFORE the launch, not from a log line 400 s in. */
   ramResident?: EngineRamResident;
   /** Values the launch DERIVES for profile fields, keyed by field key. Lets the
-   *  console echo what a blank override will actually use (Strata: the
-   *  projector `resolveMmproj` picked) instead of rendering an empty box that
+   *  console echo what a blank override will actually use (the projector
+   *  `resolveMmproj` picked) instead of rendering an empty box that
    *  reads as a mandatory choice. */
   resolved?: Record<string, string>;
 }
+
+/** Engine-declared UI text: an i18n KEY (core engines — the console's
+ *  dictionary translates it) or a locale MAP (plugin engines — ADR-0049: the
+ *  package carries its own copy, the console picks the active language). */
+export type EngineText = string | Record<string, string>;
 
 /** One choice of a `select` field. */
 export interface EngineFieldOption {
@@ -472,8 +621,8 @@ export interface EngineFieldOption {
   value: string;
   /** Literal label; flag values are not prose, so they carry no i18n key. */
   label: string;
-  /** i18n key of the label — for prose choices like "off"; wins over `label`. */
-  labelKey?: string;
+  /** i18n key (core) or locale map (plugin) of the label — for prose choices like "off"; wins over `label`. */
+  labelKey?: EngineText;
   /** This choice needs the profile's `draftModel` path (llama.cpp `draft-*`). */
   needsModel?: boolean;
 }
@@ -491,10 +640,10 @@ export interface EngineFieldOption {
 export interface EngineFieldSpec {
   /** Dotted path into the profile (`vision.exe`), used as the form key. */
   key: string;
-  /** i18n key of the label. */
-  label: string;
-  /** i18n key of the hint line. */
-  hint?: string;
+  /** Label, as an i18n KEY or a locale MAP (ADR-0049). */
+  label: EngineText;
+  /** Hint line, as an i18n KEY or a locale MAP. */
+  hint?: EngineText;
   kind: 'text' | 'number' | 'select' | 'boolean' | 'list';
   /** Choices (kind `select`). */
   options?: EngineFieldOption[];
@@ -504,16 +653,17 @@ export interface EngineFieldSpec {
   customizable?: boolean;
   /** Ghost text that is a literal (a number, a path example). Not translated. */
   placeholder?: string;
-  /** i18n key of the ghost text. Wins over `placeholder` — the empty select
-   *  option and the input's placeholder are product copy, not a flag value. */
-  placeholderKey?: string;
+  /** i18n key (core) or locale map (plugin) of the ghost text. Wins over
+   *  `placeholder` — the empty select option and the input's placeholder are
+   *  product copy, not a flag value. */
+  placeholderKey?: EngineText;
   /** A path typed in mono — engines take filesystem paths here. */
   mono?: boolean;
   /** The value is a filesystem location the console can offer a picker for
    *  (the server-side FilePickerModal); the stored shape stays a text path. */
   picker?: 'directory' | 'file';
-  /** The resolved value FOLLOWS another setting (Strata: python ← the
-   *  runtime directory's interpreter). The console shows it as a ghost
+  /** The resolved value FOLLOWS another setting (a python interpreter ← the
+   *  runtime directory). The console shows it as a ghost
    *  placeholder and never pins it unedited — pinning a derived value only
    *  makes it stale when the field it follows moves. */
   derived?: boolean;
@@ -529,20 +679,22 @@ export interface EngineFieldSpec {
   min?: number;
   max?: number;
   step?: number;
+  /** The value an unset field starts from (the launch's default). Seeds the
+   *  form so a stored profile that omits the key still shows what will run. */
+  defaultValue?: string | number | boolean;
 }
-
 /** A titled block of inputs in the run page's launch-parameter drawer. */
 export interface EngineProfileGroup {
   id: string;
-  /** i18n key of the section title. */
-  label: string;
+  /** Section title, as an i18n KEY or a locale MAP (ADR-0049). */
+  label: EngineText;
   fields: EngineFieldSpec[];
 }
 
 /**
  * What a profile summary may read about the run it belongs to. An engine that
- * DERIVES its launch inputs (Strata writes the config from the gateway's own
- * runtime directory) needs the model path to answer at all —
+ * DERIVES its launch inputs (writes the config from the gateway's own runtime
+ * directory) needs the model path to answer at all —
  * an empty profile is a valid answer there, so `profile` alone is not enough
  * (ADR-0045 §8).
  */
@@ -567,7 +719,7 @@ export interface EngineProfileWhere {
    *  groups are the form). */
   profile?: unknown;
   /** The console's resource switch — an engine whose declared summary shows
-   *  the resource split (Strata) reads it; absent = not known. */
+   *  the resource split) reads it; absent = not known. */
   headroom?: boolean;
   /** Detected total VRAM (MiB), same call. */
   vramMb?: number;
@@ -638,12 +790,12 @@ export interface EngineAttachment {
  * must render no profile block at all rather than an empty one.
  */
 export interface EngineProfileSpec {
-  /** i18n key of the drawer's intro paragraph. */
-  intro: string;
+  /** Drawer intro paragraph, as an i18n KEY or a locale MAP (ADR-0049). */
+  intro: EngineText;
   groups: EngineProfileGroup[];
   /** Per-model groups, when one engine serves several load mechanisms whose
-   *  inputs differ (Strata: a packed family has no tokenizer fields, a shape
-   *  family has no draft-depth field). Absent, or answering `null`, means the
+   *  inputs differ (a packed family may have no tokenizer fields, a shape
+   *  family no draft-depth field). Absent, or answering `null`, means the
    *  static `groups` are the whole form. */
   fieldsFor?(where: EngineProfileWhere): EngineProfileGroup[] | null;
   /** Validate + normalise one raw blob. Unknown keys are dropped, not folded. */
@@ -674,10 +826,7 @@ export type EnginePlacementMode = 'gateway' | 'engine';
 /** Which of the shared run controls this engine's binary actually takes. */
 export interface EngineRunControls {
   ngl: boolean;
-  threads: boolean;
-  flashAttn: boolean;
   kv: boolean;
-  reasoning: boolean;
   /** Speculative-decoding draft control. The engine's profile select labeled
    *  `localModels.runSpec` lists the choices; the console renders that list. */
   spec: boolean;
@@ -692,14 +841,14 @@ export interface EngineRunControls {
 
 /**
  * Engine-level setup: facts of the INSTALLATION (one per machine), declared
- * like the profile but stored per ENGINE, not per model (ADR-0045 §10). Strata
- * declares workspace / dataRoot / python — optional pins over the directories
- * the gateway owns under its home. An empty value uses those directories.
+ * like the profile but stored per ENGINE, not per model (ADR-0045 §10):
+ * workspace / dataRoot / python — optional pins over the directories the
+ * gateway owns under its home. An empty value uses those directories.
  * Stored under `engineSetup[engineId]` in local-settings.json.
  */
 export interface EngineSetupSpec {
-  /** i18n key of the section intro line. */
-  intro: string;
+  /** Section intro line, as an i18n KEY or a locale MAP (ADR-0049). */
+  intro: EngineText;
   fields: EngineFieldSpec[];
   /** Validate + normalise one raw blob into string values; unknown keys dropped. */
   normalize(raw: unknown): { ok: true; setup: Record<string, string> } | { ok: false; error: string };
@@ -713,10 +862,9 @@ export interface EngineSetupSpec {
 
 /**
  * A launch row the engine itself can start WITHOUT owning an entry in
- * `installed-engines.json`. Strata compiles one engine per model geometry
- * (`strata-hy4`, `strata-q4-lite`, …) and unpacks it beside the general
- * `strata-engine`, so a machine that installed only shape components has no
- * general record — the run console and the runner read these rows instead of
+ * `installed-engines.json`. An engine may compile one build per model geometry
+ * and unpack them beside the general engine, so a machine that installed only
+ * shape components has no general record — the run console and the runner read these rows instead of
  * reporting "not installed" (ADR-0045 §7).
  */
 export interface EngineLaunchTarget {
@@ -726,7 +874,7 @@ export interface EngineLaunchTarget {
   installDir: string;
   binaries: string[];
   installedAt: number;
-  /** The component/slot this row is (`strata-hy4`); absent = the engine itself. */
+  /** The component/slot this row is; absent = the engine itself. */
   component?: string;
 }
 
@@ -735,9 +883,9 @@ export interface EngineLaunchTarget {
  * terms. Two kinds exist:
  *
  * - `front-end` — ONE runtime every launch of this engine goes through
- *   (Strata's `serve/server.py`). Without it the engine cannot start at all.
- * - `shape` — a peer engine compiled for one model geometry (Strata's
- *   `strata-hy4`), unpacked beside the general engine. Any number may be
+ *   (a vendor front-end script). Without it the engine cannot start at all.
+ * - `shape` — a peer engine compiled for one model geometry, unpacked beside
+ *   the general engine. Any number may be
  *   present, and a model family names the one it needs.
  *
  * The console renders this list generically (install / update / remove per
@@ -747,12 +895,12 @@ export interface EngineLaunchTarget {
  */
 export interface EngineAsset {
   /** Stable id the console sends back on install/remove (`front-end`,
-   *  `shape:strata-hy4`). Opaque to the console beyond being echoed. */
+   *  `shape:<component>`). Opaque to the console beyond being echoed. */
   id: string;
   kind: 'front-end' | 'shape';
-  /** i18n key of the row's title. */
-  label: string;
-  /** Literal name shown beside the title (`serve/server.py`, `strata-hy4`) —
+  /** Row title, as an i18n KEY or a locale MAP (ADR-0049). */
+  label: EngineText;
+  /** Literal name shown beside the title (a front-end path, a component id) —
    *  a path or a component id, never translated. */
   name: string;
   /** The catalog component whose gate this asset clears (shapes only). */
@@ -770,6 +918,15 @@ export interface EngineAsset {
   /** What this host can install from the engine's pinned table; absent = no
    *  archive matches this platform/target, so no install action is offered. */
   offered?: EngineAssetOffer;
+  /**
+   * True = this asset is DERIVED from the engine's own install (e.g. an
+   * identity declaration written beside the binary by `afterInstall`), not a
+   * separately downloadable component. The console shows its presence but
+   * offers NO install/remove action: it is an internal detail of installing
+   * the engine, and reinstalling the engine is how it is restored. Absent =
+   * a regular installable component.
+   */
+  derived?: boolean;
 }
 
 /** One asset's presence on disk, as the console shows it. */
@@ -803,15 +960,117 @@ export type EngineAssetResult =
   | { ok: true; fetched: boolean }
   | { ok: false; code: string; error: string };
 
+/**
+ * The tune declaration one engine makes (ADR-0049 §3). Exactly one member:
+ * `candidates` proposes launchable variations, `unsupportedReason` states
+ * why tuning does not apply. A spec with neither is invalid.
+ */
+export interface EngineTuneSpec {
+  /**
+   * The engine proposes the candidate set; core measures each as a real
+   * launch, compares with the noise-band tie policy and writes the winner.
+   * Every candidate must be a launch `spawnPlan` would accept anyway — the
+   * engine proposes, it does not measure. An empty array means "nothing to
+   * search" and the job reports that rather than measuring one
+   * configuration N times.
+   */
+  candidates?(input: EngineTuneCandidatesInput): EngineTuneCandidate[];
+  /** Operator-facing sentence for why this engine has no per-launch knobs
+   *  to search ("kernels are compiled per machine at download"). The console
+   *  hides the tune entry and shows this verbatim. */
+  unsupportedReason?: string;
+}
+
+/** What a `tune.candidates()` hook is told. All fields are resolved facts. */
+export interface EngineTuneCandidatesInput {
+  /** The operator's stored profile for this engine on this model. */
+  profile: unknown;
+  /** Parsed GGUF header, or null when unreadable. */
+  meta: GgufMeta | null;
+}
+
+/** One tune candidate an engine proposes (ADR-0049 §3). A patch the engine's
+ *  own `profile.normalize` would DROP is refused before any load — measuring
+ *  the same configuration twice under two labels is a wrong answer the
+ *  operator cannot see through (the drafting-axis rule, generalized). */
+export interface EngineTuneCandidate {
+  /** The profile patch this candidate runs with (e.g. a drafter switch). */
+  patch?: Record<string, unknown>;
+  /** One-line transcript label ("drafter off", "mtp drafting"). */
+  label: string;
+}
+
+/** A registered engine row's origin (ADR-0049 §2). Display-only: the console's
+ *  origin chip. Nothing branches on it — it is not a behavior switch. */
+export type EngineSource = 'core' | 'plugin';
+
 /** The whole runtime an engine ships. */
 export interface EngineRuntime {
   placement: EnginePlacementMode;
+  /**
+   * The engine's served model id for a registered model (ADR-0049 §3).
+   * Built-ins alias at spawn (llama.cpp `--alias`, a `model_name` flag), so
+   * `local/<name>` needs no translation and this member stays ABSENT there.
+   * An engine whose served ids are its own vocabulary (a content-hash id,
+   * say) declares the mapping; the dial layer consumes it and no core module
+   * learns an engine name. Absent = the spawn alias IS the mapping.
+   *
+   * `base` is the LIVE run's base URL, when one is serving — an engine whose
+   * served id carries content identity it alone computes (the hash) can only
+   * answer from its own inventory, so the dial layer asks the running server.
+   * Offline (no live run) the engine may answer from a local scan or return
+   * undefined; the dial layer falls back to the registered name.
+   */
+  resolveModelId?(input: { modelId: string; modelPath: string; profile: unknown; base?: string }): Promise<string | undefined>;
+  /**
+   * Whether this engine can be TUNED, and what the honest candidate space is
+   * (ADR-0049 §3). The tune machine — candidates are real launches, the
+   * llama-bench measurement discipline, the winner written back to the
+   * engine's profile — is core and engine-agnostic. Absent = the default
+   * grid (ctx ladder × headroom) applies, which is both built-ins' behavior.
+   */
+  tune?: EngineTuneSpec;
   accepts: EngineRunControls;
   /** The controls for THIS model, when one engine serves several load
-   *  mechanisms (Strata: `--kv` and drafting only where the layout has them).
+   *  mechanisms (`--kv` and drafting only where the layout has them).
    *  The console asks this per model; the static `accepts` is the engine card's
    *  default. Absent = `accepts` answers for every model. */
   acceptsFor?(input: EngineServeInput): EngineRunControls;
+  /**
+   * Is a STORED verdict for this row still true on disk? The store asks every
+   * engine on its list sweep; `true` = stale, re-derive the row. Absent = the
+   * store's generic answer (a family verdict whose served layout still
+   * resolves stays fresh) — an engine that derives launch inputs from disk
+   * facts (the pack, the MTP layer) declares the honest check.
+   */
+  verdictStale?(input: { filePath: string; verdict: EngineServeVerdict; profile: unknown; meta: unknown }): boolean;
+  /**
+   * Prune a stored profile in place before it is served back or launched:
+   * return the fields to DELETE (values the engine no longer honours — a
+   * drafting mode whose build no longer exists). Absent = no pruning.
+   */
+  pruneProfile?(profile: Record<string, unknown>): string[];
+  /**
+   * EXTRA draft select values this engine offers for one model, from DISK
+   * facts (`dflash2` / `mtp` when the artefact sits in the engine's
+   * data dir). `off` and the empty placeholder are the console's own and are
+   * never listed here. Absent = the engine adds no drafting choices beyond
+   * llama.cpp's spec-type vocabulary the pairing scan produces.
+   */
+  draftChoices?(input: { filePath: string; meta: GgufMeta | null }): string[];
+  /**
+   * The engine's OWN drafter fetch (a drafter pack, driven by the
+   * control bundle's CLI). The console's engine-agnostic
+   * `/local-models/settings/drafter` routes delegate to the engine that
+   * declares this; an engine without it never offers the row. Job state is
+   * the engine's own module state — ONE fetch at a time, like the core
+   * build jobs.
+   */
+  drafterFetch?: {
+    status(): EngineDrafterStatus;
+    start(): { ok: true; job: EngineDrafterJob } | { ok: false; code: string; error: string };
+    cancel(): EngineDrafterJob | null;
+  };
   /** Can this runtime load the file? Asked for every registered engine. */
   serves(input: EngineServeInput): EngineServeVerdict;
   /** Context for an engine-owned placement, and for the plan preview. */
@@ -819,7 +1078,7 @@ export interface EngineRuntime {
   /** The spawn plan for one launch: the engine's process first, auxiliary
    *  sidecars after. */
   spawnPlan(facts: EngineRunFacts, services: EnginePortAllocator): Promise<EngineSpawnSpec[] | { error: string }>;
-  /** Build the launch input this engine derives (Strata: the pack), as spawn
+  /** Build the launch input this engine derives (the pack), as spawn
    *  specs for the build supervisor. Absent = the engine has nothing to build, and
    *  its verdicts never carry `buildable`. A refusal may carry `code`, so the
    *  caller can tell "nothing left to do" (`nothing-to-do`) from a real failure
@@ -830,21 +1089,51 @@ export interface EngineRuntime {
   setup?: EngineSetupSpec;
   /**
    * The models this engine officially offers. Absent = the engine ships no
-   * catalog and the console shows no catalog tab. Strata's table is a committed
-   * module (`strata-index.ts`), so a read is synchronous and never touches the
+   * catalog and the console shows no catalog tab. A package engine's table is
+   * committed inside its own package, so a read is synchronous and never touches the
    * network; an engine whose table must be computed may cache it internally.
    */
   catalog?(): EngineCatalog | null;
   /**
+   * Re-read the table from its live sources and answer with the fresh one,
+   * for the console's refresh button. Absent = the table is committed and the
+   * button just re-reads `catalog()`. A failed refresh RESOLVES with
+   * the previous snapshot — stale beats empty — or answers `null`, which the
+   * route reports as a failed refresh over the still-served table.
+   */
+  catalogRefresh?(input: { signal?: AbortSignal }): Promise<EngineCatalog | null>;
+  /**
    * This engine runs on an optional drafter artefact the gateway can fetch for
-   * it (Strata: the DFlash2 pack). `true` makes the console offer the drafter
+   * it (the drafter pack). `true` makes the console offer the drafter
    * row on the engine card, fed by the engine-agnostic
    * `/local-models/settings/drafter` routes — so the console renders a declared
    * capability instead of matching an engine id.
    */
   drafter?: boolean;
   /**
-   * Launch rows this engine provides outside its install records (Strata: the
+   * The architecture strings THIS engine's models declare (ADR-0049 §4: a
+   * package engine cannot be read by name, so the vocabulary it owns is
+   * DECLARED). `familyArches` is the strong set — an arch here that a repo's
+   * GGUF header carries means the engine can run it, pack build aside.
+   * `archForModelType` maps a Hub `config.json` `model_type` to one arch
+   * string, answering WEAK "possible" evidence. Both absent = the engine
+   * publishes no Hub-compat vocabulary and every compat tier answer for it is
+   * null.
+   */
+  familyArches?: readonly string[];
+  archForModelType?(modelType: unknown): string | undefined;
+  /**
+   * A repo-tree path whose presence proves the tree already ships the
+   * engine's FINISHED native pack — a pre-download fact the Hub-compat
+   * probe reports as the `native` tier. The engine owns the spelling (the
+   * packer publishes its completion marker LAST, so a half-built pack
+   * cannot match — the proof is the marker, not the directory). Absent =
+   * the engine has no finished-pack tree shape and contributes no
+   * `native` evidence.
+   */
+  hubNativePackMarker?: string;
+  /**
+   * Launch rows this engine provides outside its install records (the
    * per-geometry shape components). They are offered in the console's engine
    * picker and resolved by the runner exactly like an install once the engine's
    * own record for that target is absent. Read synchronously, and only from
@@ -875,9 +1164,61 @@ export interface EngineRuntime {
     detect?: EngineDetectSummary;
   }): Promise<EngineAssetResult>;
   /**
+   * Derive install-local artefacts from the build core just unpacked, BEFORE
+   * the install record is written (ADR-0045). `installDir` is the exact
+   * directory core extracted — an engine must use it, never re-derive one
+   * from a record that does not exist yet. Use this for metadata COMPUTED
+   * from the binary (an identity declaration written beside the executable),
+   * not for archives: those still go through `installAsset`. Absent = the
+   * engine needs no post-install derivation.
+   *
+   * A failure aborts the install: a build that cannot derive its own metadata
+   * must not be recorded as installed, or the catalog's front-end gate would
+   * stay red over a build that looks finished on the engines card.
+   */
+  afterInstall?(input: {
+    installDir: string;
+    version: string;
+    target: string;
+  }): Promise<{ ok: true } | { ok: false; code: string; error: string }>;
+  /**
    * Delete one asset from disk. Callers refuse this while the engine has a live
    * run (the route answers 409 before getting here); an engine must still
    * refuse a directory it does not own (a setup pin).
    */
   removeAsset?(assetId: string): Promise<EngineAssetResult>;
+}
+
+/** The slice of a spawned child the runner and engine build steps consume
+ *  (structural; tests fake it). Lives on the contract so an engine module
+ *  that spawns its own helpers (a drafter fetch, a build job) types its pipes
+ *  without importing the runner. */
+export interface LocalRunChildLike {
+  pid?: number;
+  on?(event: string, listener: (...args: any[]) => void): void;
+  stdout?: { on(event: string, listener: (chunk: unknown) => void): void } | null;
+  stderr?: { on(event: string, listener: (chunk: unknown) => void): void } | null;
+}
+
+export type LocalRunSpawnLike = (cmd: string, args: string[], opts: Record<string, unknown>) => LocalRunChildLike;
+
+/**
+ * Drain one child pipe into whole lines (an undrained pipe can block the
+ * child). Shared by the runner, the build supervisor and engine modules that
+ * spawn helper processes — one spelling so a blocked pipe never becomes a
+ * silent hang.
+ */
+export function pipeChildLines(pipe: LocalRunChildLike['stdout'], onLine: (line: string) => void): void {
+  if (!pipe) return;
+  let pending = '';
+  pipe.on('data', (chunk) => {
+    pending += typeof chunk === 'string' ? chunk : String(chunk);
+    const lines = pending.split(/\r?\n/);
+    pending = lines.pop() ?? '';
+    for (const line of lines) onLine(line);
+    if (pending.length > 8192) {
+      onLine(pending);
+      pending = '';
+    }
+  });
 }

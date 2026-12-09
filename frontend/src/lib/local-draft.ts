@@ -19,11 +19,14 @@ export const LLAMA_AUTO_PRIORITY: readonly string[] = [
   'draft-mtp',
 ];
 
+/** Read the scan's choices for ONE engine. `choices` is keyed by engine id, so
+ *  the caller passes the engine its select belongs to — never a literal id. */
 export function pickLlamaAutoDraft(
+  engineId: string,
   match: LocalInstalledModel['draftMatch'] | undefined | null,
 ): { specType: string; draftModel?: string } | null {
   if (!match) return null;
-  const choices = new Set(match.choices.llamacpp ?? []);
+  const choices = new Set(match.choices[engineId] ?? []);
   for (const kind of LLAMA_AUTO_PRIORITY) {
     if (!choices.has(kind)) continue;
     const file = match.files[kind];

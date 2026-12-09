@@ -14,6 +14,10 @@
  * can clear it.
  */
 type T = (key: string, vars?: Record<string, string | number>) => string;
+import { engineText } from './engine-text';
+
+/** Mirrors backend `EngineText` (`engine-runtime.ts`): i18n KEY or locale MAP. */
+type EngineText = string | Record<string, string>;
 
 /** Coded refusal → i18n key (the `localModels` table both local pages read). */
 const VERDICT_KEYS: Record<string, string> = {
@@ -25,9 +29,22 @@ const VERDICT_KEYS: Record<string, string> = {
 export interface EngineRefusalPart {
   /** `EngineAsset.id` on the engines page — what the install route takes back. */
   asset: string;
-  /** The literal identifier (`strata-q4-lite`, `serve/server.py`), never a
+  /** The literal identifier (a component id, `serve/server.py`), never a
    *  translated string: it is what the operator must install. */
   name: string;
+  /** i18n key of the part's row title, declared by the engine's own `assets()`
+   *  table. Preferred when the console names the part in a sentence, so an
+   *  engine that also declares a `front-end` part is named by ITS label rather
+   *  than another engine's. Absent = fall back to the literal `name`. */
+  label?: EngineText;
+}
+
+/** The noun a sentence uses for a part: its translated engine-declared label
+ *  when there is one, else the literal name. `t` never throws on a missing key
+ *  (it echoes the path), which is why a declared label is always safe to use. */
+export function refusalPartName(part: EngineRefusalPart | undefined, i18n: { t: T; lang: string }): string {
+  if (!part) return '—';
+  return part.label ? (engineText(part.label, i18n) ?? part.name) : part.name;
 }
 
 export interface EngineRefusal {
@@ -54,6 +71,7 @@ export function engineRefusal(
   verdict: EngineVerdictLike | undefined,
   engineId: string,
   t: T,
+  lang: string,
 ): EngineRefusal | null {
   if (!verdict || verdict.serves === true) return null;
   if (!verdict.code && !verdict.reason) return null;
@@ -68,7 +86,9 @@ export function engineRefusal(
       ? (verdict.part ? t('localModels.engineVerdictPart', { part: verdict.part.name }) : (verdict.reason ?? ''))
       : verdict.code === 'shape-engine-required'
         ? (verdict.part ? t(key, { component: verdict.part.name }) : (verdict.reason ?? ''))
-        : t(key);
+        : verdict.code === 'front-end-required'
+          ? t(key, { part: refusalPartName(verdict.part, { t, lang }) })
+          : t(key);
   const asset = verdict.part?.asset ?? null;
   return {
     message,

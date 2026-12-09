@@ -13,6 +13,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
+import { zipSync, strToU8 } from 'fflate';
+import { loadInstalledPlugins, pluginsRoot } from '../../src/plugins/host.js';
+import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import {
   catalogModelGate,
   engineById,
@@ -23,6 +26,9 @@ import {
   writeInstalledEngines,
 } from '../../src/local/engines.js';
 import { modelsRoot } from '../../src/local/model-store.js';
+// The strata engine is a PACKAGE now (ADR-0049 §2): its registry row exists
+// only after the plugin boot installs it — the same seam a load performs.
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
 import type { EngineLaunchTarget } from '../../src/local/engine-runtime.js';
 import {
   DEFAULT_RUN_OPTIONS,
@@ -159,6 +165,7 @@ function writeStubInstall(): void {
 }
 
 beforeAll(() => {
+  installStrataForTests();
   const dir = modelsRoot();
   fs.mkdirSync(dir, { recursive: true });
   const filePath = path.join(dir, 'stub-weights.stub');
@@ -202,6 +209,7 @@ beforeAll(() => {
 afterAll(() => {
   setLocalRunnerDepsForTests(null);
   unregisterEngine(STUB_ID);
+  uninstallStrataForTests();
 });
 
 describe('a runtime-registered engine', () => {
@@ -219,6 +227,8 @@ describe('a runtime-registered engine', () => {
     const info = engineRuntimeInfo(engineById(STUB_ID)!);
     expect(info?.placement).toBe('engine');
     expect(info?.accepts.ngl).toBe(false);
+    // Derived from the runtime, not declared: this stub maps ctx itself.
+    expect(info?.ctxInput).toBe(true);
     const fields = info?.profile?.groups[0].fields ?? [];
     expect(fields.map((field) => field.kind)).toEqual(['text', 'select', 'boolean', 'list']);
     // The enum choices travel as data — the console does not know the values.
@@ -277,12 +287,12 @@ describe('a runtime-registered engine', () => {
     expect(component.ok).toBe(false);
     if (component.ok) return;
     expect(component.code).toBe('shape-engine-required');
-    expect(component.part).toEqual({ asset: 'stub-npu', name: 'stub-npu' });
+    expect(component.part).toEqual({ asset: 'stub-npu', name: 'stub-npu', label: 'test' });
     const frontEnd = catalogModelGate({}, { machine, engineInstalled: true, assets });
     expect(frontEnd.ok).toBe(false);
     if (frontEnd.ok) return;
     expect(frontEnd.code).toBe('front-end-required');
-    expect(frontEnd.part).toEqual({ asset: 'stub-runtime', name: 'stub-runtime.bin' });
+    expect(frontEnd.part).toEqual({ asset: 'stub-runtime', name: 'stub-runtime.bin', label: 'test' });
   });
 
   test('version-tag listing is optional adapter surface, not a name check', () => {    // llama.cpp offers a nightly tag STREAM (the picker needs the list);
@@ -342,6 +352,30 @@ describe('a runtime-registered engine', () => {
     } finally {
       stubLaunchTargets = [];
       writeStubInstall();
+    }
+  });
+
+  test('a plugin-registered engine survives the plugin-load commit sweep', async () => {
+    // The commit sweep unregisters ONLY engines this load no longer declares.
+    // It once keyed off the model-service provider registry instead, so an
+    // engine part (no provider half) was unregistered the moment its own load
+    // committed — the console's card vanished with the plugin row still green.
+    const manifest = { id: 'stub-engine', name: 'Stub', version: '1.0.0', apiVersion: SUPPORTED_PLUGIN_API, type: 'local-engine' };
+    const zip = zipSync({
+      'plugin.json': strToU8(JSON.stringify(manifest)),
+      'index.js': strToU8('export function createPlugin() { return { engine: null }; }'),
+    });
+    fs.mkdirSync(pluginsRoot(), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRoot(), 'stub-engine.zip'), zip);
+    try {
+      // A packaged engine part whose createPlugin returns no engine is a LOAD
+      // failure, not a registry state: the row refuses, the core stub stays.
+      await loadInstalledPlugins();
+      expect(engineById(STUB_ID)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.join(pluginsRoot(), 'stub-engine.zip'), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', 'stub-engine'), { recursive: true, force: true });
+      await loadInstalledPlugins();
     }
   });
 });

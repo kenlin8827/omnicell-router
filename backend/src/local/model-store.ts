@@ -20,7 +20,7 @@ import {
   withAssetLock,
 } from '../egress-proxy/asset-download.js';
 import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from './hf.js';
-import { engineById, engineSupportFor } from './engines.js';
+import { engineById, enginePackSuffixes, engineSupportFor, launchableEngines } from './engines.js';
 import { resolveEngineEnabled } from './settings.js';
 import type { EngineServeVerdict } from './engine-runtime.js';
 import { readGgufMetaCached, type GgufMeta } from './gguf.js';
@@ -28,10 +28,8 @@ import {
   draftCandidateFiles,
   llamaDraftChoiceUsable,
   matchDraftsOnDisk,
-  strataDraftingUsable,
   type DraftMatch,
 } from './draft-match.js';
-import { catalogFamilyFor, isDir, packFolderName, resolveStrataLayout, strataDataDir, strataDraftLayerPresent, type StrataProfile } from './strata/index.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
 
@@ -64,9 +62,6 @@ export interface InstalledModelMeta {
    *  unchanged file (a new engine, a widened family list, a new verdict field),
    *  so cached rows re-derive once instead of showing a stale "unsupported". */
   scanVersion?: number;
-  /** @deprecated ADR-0045: read `engines[id].family`. Only records cached
-   *  before the migration carry it; it is never written anew. */
-  strataFamily?: boolean;
 }
 
 export interface InstalledModel {
@@ -151,28 +146,21 @@ export interface InstalledModel {
    * leaves it alone (it is not a `meta` fact).
    */
   benchmarks?: Record<string, ModelBenchmark>;
-  /**
-   * @deprecated Single-engine spelling kept for records written before
-   * ADR-0045. Always read profiles through `profilesOf`/`profileFor`; the next
-   * write migrates the value into `profiles`.
-   */
-  strata?: StrataProfile;
 }
 
 /**
  * The run-page form slice remembered across visits. Same field names as
  * `LocalRunOptions` so a Start can round-trip without a translation table;
- * defined here so the store does not import the runner.
+ * defined here so the store does not import the runner. Engine-private launch
+ * knobs (flash attention, CPU threads, reasoning parsing) are NOT here: they
+ * live in that engine's profile.
  */
 export interface LaunchDefaults {
   ctx: number;
   ngl: number;
-  flashAttn: boolean;
   kvCacheQ8: boolean;
-  reasoning: boolean;
   autoRestart: boolean;
   headroom: boolean;
-  threads: number;
   extraArgs: string[];
 }
 
@@ -210,14 +198,20 @@ function writeInstalledModels(state: Record<string, InstalledModel>): void {
 }
 
 /**
- * Every stored profile for one model, legacy fields folded in. The single
- * read path: nothing outside this module should touch `record.strata`.
+ * Every stored profile for one model. The single read path; the boot
+ * migration re-keys the retired single-engine field into `profiles` first.
+ * A migration whose WRITE failed leaves that field on disk, so the read still
+ * folds it in: otherwise a disk-full/read-only boot would hide a live profile
+ * for the whole process, which is worse than the inert data it would be if
+ * nothing read it.
  */
 export function profilesOf(row: InstalledModel): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (row.profiles && typeof row.profiles === 'object') Object.assign(out, row.profiles);
-  if (row.strata && out.strata === undefined) out.strata = row.strata;
-  return out;
+  const profiles = row.profiles && typeof row.profiles === 'object' ? { ...row.profiles } : {};
+  const legacy = (row as unknown as Record<string, unknown>).strata;
+  if (profiles.strata === undefined && legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+    profiles.strata = legacy;
+  }
+  return profiles;
 }
 
 /** The stored profile of one engine, or undefined when unset. */
@@ -310,19 +304,15 @@ export function normalizeLaunchDefaults(raw: unknown): LaunchDefaults | null {
     typeof v === 'boolean' ? v : fallback;
   const ctx = Math.max(0, num(src.ctx, 0));
   const ngl = Math.max(-1, num(src.ngl, -1));
-  const threads = Math.max(0, num(src.threads, 0));
   const extraArgs = Array.isArray(src.extraArgs)
     ? src.extraArgs.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).slice(0, 32)
     : [];
   return {
     ctx,
     ngl,
-    flashAttn: bool(src.flashAttn, true),
     kvCacheQ8: bool(src.kvCacheQ8, true),
-    reasoning: bool(src.reasoning, false),
     autoRestart: bool(src.autoRestart, true),
     headroom: bool(src.headroom, true),
-    threads,
     extraArgs,
   };
 }
@@ -395,8 +385,8 @@ export function recordLaunchHistory(
 /**
  * Current header-scan generation; see `InstalledModelMeta.scanVersion`.
  *
- * 3: Strata's verdict stopped depending on a stored profile and started
- * depending on whether its workspace resolves on disk (ADR-0045 §8). A cached
+ * 3: a package engine's verdict stopped depending on a stored profile and
+ * started depending on whether its workspace resolves on disk (ADR-0045 §8). A cached
  * row from generation 2 answers a question this build no longer asks, so it is
  * re-derived once rather than leaving the console on a stale "needs setup".
  *
@@ -405,14 +395,14 @@ export function recordLaunchHistory(
  * the flag, so the console would never offer the build action until the row
  * was re-derived for another reason.
  *
- * 5: Strata's layout moved under the gateway home (ADR-0045 §13). A generation-4
+ * 5: the engine's layout moved under the gateway home (ADR-0045 §13). A generation-4
  * row can say `serves: true` because the model file sat inside a developer
  * checkout the gateway no longer consults, and it never carries `buildable`
- * for a model whose only gap is the pack under `<ocrHome>/strata/data`.
+ * for a model whose only gap is the pack under the engine's data directory.
  *
- * Generation 5 is not a disk clock. A row scanned before the control bundle
- * landed still says `serve/server.py` is missing after the file exists.
- * `strataDiskStale` re-derives that row on the next list; an engine install
+ * Generation 5 is not a disk clock. A row scanned before the engine's
+ * front-end landed still says it is missing after the file exists.
+ * `verdictStale` re-derives that row on the next list; an engine install
  * rescans the registry outright (ADR-0045 §13).
  *
  * 6: a ready-made pack (NVFP4) became servable — its anchor is the DENSE half,
@@ -433,7 +423,7 @@ export function recordLaunchHistory(
  *
  * 9: a shape family's tokenizer became a launch precondition (ADR-0045 §9 —
  * its files carry no vocabulary, so the gateway builds one). A generation-8 row
- * says `serves: true` for a model whose launch exits 2, and `strataDiskStale`
+ * says `serves: true` for a model whose launch exits 2, and `verdictStale`
  * never re-resolves a serving row, so those rows would keep offering a launch
  * that cannot work until something else re-derived them.
  *
@@ -442,8 +432,9 @@ export function recordLaunchHistory(
  * for a ready-made pack's dense half lists llama.cpp as runnable, and that
  * membership is what the row's own Run button and badges read.
  *
- * 11: the engine registry now reads Strata before llama.cpp (same set, new
- * order), so a cached `runnable` array keeps the old llama.cpp-first order that
+ * 11: the engine registry gained a registered engine ahead of llama.cpp (same
+ * set, new order), so a cached `runnable` array keeps the old llama.cpp-first
+ * order that
  * the Installed Models badges render. Re-derive once so the row matches the
  * picker's ordering.
  *
@@ -456,8 +447,13 @@ export function recordLaunchHistory(
  * 13: a serving verdict may declare `capabilities` (ADR-0045) — the console
  * chips a provider from the union over the engines that serve it, and a cached
  * generation-12 verdict has the fact but not the field.
+ *
+ * 14: engines whose catalog declares `architectures` (ADR-0049) refuse an
+ * unknown GGUF arch at the serve gate instead of at engine load time. A
+ * generation-13 row still says `serves: true` for a file the engine will
+ * reject mid-launch — the run picker keeps offering the engine for it.
  */
-export const META_SCAN_VERSION = 15;
+export const META_SCAN_VERSION = 16;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -477,44 +473,41 @@ export const META_SCAN_VERSION = 15;
 function engineSwitchStale(engines: NonNullable<InstalledModelMeta['engines']>): boolean {
   for (const [engineId, verdict] of Object.entries(engines)) {
     if (!engineById(engineId)) continue;
-    if (Boolean(verdict.switchRefused) === resolveEngineEnabled(engineId)) return true;
+    if (Boolean(verdict.switchRefused) === resolveEngineEnabled(engineId, engineById(engineId)?.enabledByDefault)) return true;
   }
   return false;
 }
 
-function strataDiskStale(row: InstalledModel): boolean {
-  const verdict = row.meta?.engines?.strata;
-  if (!verdict || verdict.family !== true) return false;
-  // A code-carrying refusal comes from a SHORT-CIRCUIT branch of `serves()`
-  // (merged tensors, a layout component, the front-end probe) that never
-  // consulted `resolveStrataLayout` — re-resolving here would answer a layout
-  // the verdict never used, disagree with it, and re-derive the row on EVERY
-  // list call (a 43 GB header re-walk per request, measured). A code names an
-  // installation fact the engines page fixes, and every fix path already
-  // calls `rescanInstalledModels()`, which re-derives the row outright.
-  if (verdict.code) return false;
-  if (verdict.serves === true) {
-    // The pack IS the launch input for a packed row: deleting it on disk (an
-    // operator cleanup) leaves a serving row whose next launch answers
-    // local_run_inactive — the same stale-verdict class the draft-layer probe
-    // below guards. One stat, never a directory scan.
-    if (isDir(path.join(strataDataDir(), 'packs', packFolderName(row.filePath)))) return false;
-    if (verdict.preparable !== true) return true;
-    // One cheap probe (a few stats), never a full lookahead: this runs on every
-    // list call for every runnable Strata model.
-    return strataDraftLayerPresent(profileFor(row, 'strata'));
+function engineVerdictStale(row: InstalledModel): boolean {
+  const verdicts = row.meta?.engines;
+  if (!verdicts) return false;
+  for (const engine of launchableEngines()) {
+    const verdict = verdicts[engine.id];
+    // A missing verdict means this row was scanned BEFORE the engine was
+    // registered — a fresh install, or an engine id that moved (the
+    // `strata-engine` package registering engine `strata`, ADR-0049 §2). The
+    // console resolves this block by the registry's id, so an absent key is a
+    // model no engine can launch even though every engine is installed and
+    // enabled; re-derive the block so the key set follows the registry.
+    if (!verdict) return true;
+    if (verdict.family !== true || verdict.code) continue;
+    // An engine that derives launch inputs from disk facts declares the honest
+    // check (a pack, the MTP layer). One cheap probe per runnable
+    // row, never a full header re-walk.
+    if (engine.runtime?.verdictStale?.({
+      filePath: row.filePath,
+      verdict,
+      profile: profileFor(row, engine.id),
+      meta: row.meta ?? null,
+    })) return true;
   }
-  const again = resolveStrataLayout({ modelPath: row.filePath, profile: profileFor(row, 'strata'), ...(row.meta?.arch ? { arch: row.meta.arch } : {}) });
-  if (again.ok) return true;
-  if (Boolean(again.buildable) !== Boolean(verdict.buildable)) return true;
-  return again.reason !== verdict.reason;
+  return false;
 }
-
 /**
  * Whether a registry row's meta block can be derived (and re-derived).
  *
- * A `.gguf` is the ordinary case. A Strata shape-pack family anchors on a
- * native `.strata` (or a shape GGUF) that the engine reads DIRECTLY — the
+ * A `.gguf` is the ordinary case. A shape-pack family anchors on a
+ * native pack (or a shape GGUF) that the engine reads DIRECTLY — the
  * engine's `serves()` resolves it from the layout, and the pinned catalog name
  * is what proves the file is that family's anchor. Gating the scan on `.gguf`
  * alone left those rows with NO verdict at all, so the console showed
@@ -522,13 +515,21 @@ function strataDiskStale(row: InstalledModel): boolean {
  */
 function metaScannable(filePath: string): boolean {
   if (filePath.toLowerCase().endsWith('.gguf')) return true;
-  return catalogFamilyFor(filePath) !== undefined;
+  // A shape-family anchor is scannable when a launchable engine's catalog
+  // names its file. The old spelling compared the FULL path against the
+  // catalog's basenames and only matched root-level files.
+  const name = path.basename(filePath).toLowerCase();
+  return launchableEngines().some((engine) =>
+    engine.runtime?.catalog?.()?.families.some((family) =>
+      family.models.some((model) => model.files.some((file) => path.basename(file.path).toLowerCase() === name))
+    ) ?? false
+  );
 }
 
 /** Read + cache the GGUF header facts for one record (badges, planner). */
 function metaFor(row: InstalledModel): InstalledModelMeta {
-  // The merged-tensor walk costs one extra header pass and gates Strata's
-  // Build Pack offer; no other engine reads this field.
+  // The merged-tensor walk costs one extra header pass and gates a package
+  // engine's Build Pack offer; no other engine reads this field.
   // Cached read: the cache is keyed by path + size + mtime, so a replaced or
   // grown file is re-read instead of answering a stale header. The rescan
   // paths below call this for EVERY installed model while the header itself
@@ -552,7 +553,7 @@ function metaFor(row: InstalledModel): InstalledModelMeta {
     runnable: support.runnable,
     moe: support.moe,
     engines: support.engines,
-    // `strataFamily` is deliberately not re-derived: every family claim now
+    // The deprecated family flag is deliberately not re-derived: every family claim now
     // lives in the per-engine verdict, so no shared field names an engine.
   };
 }
@@ -601,7 +602,7 @@ export function listInstalledModels(): InstalledModel[] {
   // (ADR-0045 §6), is re-derived once, so an upgrade never leaves the console
   // showing a verdict the current code would no longer give.
   for (const row of rows) {
-    const stale = !row.meta || !row.meta.engines || row.meta.scanVersion !== META_SCAN_VERSION || strataDiskStale(row)
+    const stale = !row.meta || !row.meta.engines || row.meta.scanVersion !== META_SCAN_VERSION || engineVerdictStale(row)
       // A switch-refused verdict is a fact about the switch state AT SCAN TIME,
       // not about the disk: a flip never rescans, so the lazy scan re-derives
       // any row whose stored verdicts disagree with the CURRENT switch state.
@@ -692,9 +693,9 @@ type DownloadFileOutcome =
 /**
  * The content index: sha256 → the file already on disk that carries it.
  *
- * An engine catalog routinely pins ONE file into several models (Strata's NVFP4
- * repositories share a 51 GB n-gram table and a 1.3 GB embedding; the vendor
- * links them instead of downloading twice). Without this, the second size of a
+ * An engine catalog routinely pins ONE file into several models (vendor repos
+ * may share a 51 GB n-gram table and a 1.3 GB embedding; the vendor links them
+ * instead of downloading twice). Without this, the second size of a
  * family costs another 52 GB of disk for bytes that are already there. Entries
  * are written ONLY after a download verified its digest, so an index hit is a
  * verified file, never a guess.
@@ -938,10 +939,15 @@ function pruneDraftChoice(row: InstalledModel): boolean {
       pruned = true;
     }
   }
-  const strataProfile = (row.profiles?.strata ?? row.strata) as { drafting?: string } | undefined;
-  if (strataProfile && !strataDraftingUsable(strataProfile.drafting)) {
-    delete strataProfile.drafting;
-    pruned = true;
+  for (const engine of launchableEngines()) {
+    const prune = engine.runtime?.pruneProfile;
+    if (!prune) continue;
+    const raw = (row.profiles?.[engine.id] ?? (row as unknown as Record<string, unknown>)[engine.id]) as Record<string, unknown> | undefined;
+    if (!raw || typeof raw !== 'object') continue;
+    for (const key of prune(raw)) {
+      delete raw[key];
+      pruned = true;
+    }
   }
   return pruned;
 }
@@ -1085,6 +1091,8 @@ export async function downloadHfModel(opts: DownloadModelOptions): Promise<Downl
   if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
   if (!validRepoFile(opts.filename)) return { ok: false, code: 'invalid-file', error: `invalid file name '${opts.filename}'` };
   const filename = opts.filename.replace(/\\/g, '/');
+  const guarded = diskGuardFor(opts.repo, [{ path: filename, ...(opts.size != null ? { size: opts.size } : {}), ...(opts.sha256 ? { sha256: opts.sha256 } : {}) }]);
+  if (guarded) return guarded;
   const result = await downloadRepoFile(opts.repo, filename, {
     ...(opts.revision ? { revision: opts.revision } : {}),
     ...(opts.size != null ? { size: opts.size } : {}),
@@ -1141,6 +1149,11 @@ export async function downloadHfModelGroup(opts: DownloadModelGroupOptions): Pro
       return { ok: false, code: 'invalid-file', error: `inconsistent shard group ('${part.path}')` };
     }
   }
+
+  // Check the WHOLE group, not shard 1: a 3-shard 119.9 GiB install must be
+  // refused up front even when shard 1 alone would fit on the volume.
+  const guarded = diskGuardFor(opts.repo, parts);
+  if (guarded) return guarded;
 
   const emit = (event: ModelDownloadEvent) => opts.onEvent?.(event);
   const groupTotal = parts.reduce((sum, part) => sum + (part.size ?? 0), 0);
@@ -1218,6 +1231,71 @@ export function freeDiskBytes(dir: string): number | undefined {
  *  makes every unrelated write (registry, logs, captures) fail too. */
 export const INSTALL_DISK_MARGIN_BYTES = 1024 * 1024 * 1024;
 
+/** Bytes that still have to be written for a set of files a download is about
+ *  to place under `repo`. A file already on disk at the pinned size counts only
+ *  when its digest is proven (or none was pinned); a resumed `.part` contributes
+ *  only its remaining tail. The three download entry points share this so an
+ *  install refused on one cannot slip through another. */
+function bytesStillNeeded(
+  repo: string,
+  wanted: Array<{ path: string; size?: number; sha256?: string }>,
+): number {
+  return wanted.reduce((sum, file) => {
+    if (file.size == null) return sum;
+    const rel = file.path.replace(/\\/g, '/');
+    const finalPath = path.join(modelsRoot(), ...repo.split('/'), ...rel.split('/'));
+    try {
+      if (fs.statSync(finalPath).size === file.size) {
+        // A size match counts only when the file was PROVEN (or when the
+        // download pins no digest): a half-written file of the right length
+        // must not make this install look complete.
+        if (!file.sha256 || verifiedAs(finalPath, file.sha256, file.size)) return sum;
+      }
+    } catch {
+      // not on disk
+    }
+    if (file.sha256 && contentHit(file.sha256, file.size)) return sum;
+    // A resumed install already holds part of the file: count only the tail,
+    // or a 129 GB download stopped at 90% is refused on a volume that has room
+    // for the last 13 GB.
+    let resumedBytes = 0;
+    try {
+      resumedBytes = fs.statSync(`${finalPath}.part`).size;
+    } catch {
+      resumedBytes = 0;
+    }
+    return sum + Math.max(0, file.size - Math.max(0, resumedBytes));
+  }, 0);
+}
+
+/** GiB with one decimal — the SAME unit label the console uses (`fmtGiB`).
+ *  A decimal-GB figure here made a 119.9 GiB row read as "needs 130 GB" and
+ *  look like a false alarm. */
+const gib = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+/**
+ * Refuse an install up front when the volume cannot hold the bytes still to
+ * write. Every download entry point (HF single file, HF shard group, engine
+ * catalog) calls this BEFORE moving a byte; a missing disk reading never
+ * refuses. The message names the file count so a multi-shard install is not
+ * mistaken for the size of the shard-1 file shown on the Hub page.
+ */
+export function diskGuardFor(
+  repo: string,
+  wanted: Array<{ path: string; size?: number; sha256?: string }>,
+): DownloadModelResult | null {
+  const stillNeeded = bytesStillNeeded(repo, wanted);
+  if (stillNeeded <= 0) return null;
+  const free = freeDiskBytes(modelsRoot());
+  const needed = stillNeeded + INSTALL_DISK_MARGIN_BYTES;
+  if (free == null || free >= needed) return null;
+  return {
+    ok: false,
+    code: 'insufficient-disk',
+    error: `not enough space in ${modelsRoot()}: this install needs ${gib(needed)} (${wanted.length} files, ${gib(stillNeeded)} + 1 GiB headroom), only ${gib(free)} free`,
+  };
+}
+
 /**
  * Install one model from an engine's OWN catalog (ADR-0045 §5): every file the
  * engine pinned, at the engine's commit, verified against the engine's digests,
@@ -1254,46 +1332,10 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
   const wanted = opts.mmproj && validRepoFile(opts.mmproj.path) ? [...files, opts.mmproj] : files;
   const total = wanted.reduce((sum, file) => sum + (file.size ?? 0), 0);
   // A 129 GB install on a fuller disk fails at 90% and leaves the operator with
-  // nothing but a `.part` and a full volume. Refuse up front, naming both
-  // numbers — and only for bytes that still have to be written (a resumed
-  // install counts what is missing, not the whole set).
-  const stillNeeded = wanted.reduce((sum, file) => {
-    if (file.size == null) return sum;
-    const rel = file.path.replace(/\\/g, '/');
-    const finalPath = path.join(modelsRoot(), ...opts.repo.split('/'), ...rel.split('/'));
-    try {
-      if (fs.statSync(finalPath).size === file.size) {
-        // A size match counts only when the file was PROVEN (or when the
-        // catalog pins no digest): a half-written file of the right length must
-        // not make this install look complete.
-        if (!file.sha256 || verifiedAs(finalPath, file.sha256, file.size)) return sum;
-      }
-    } catch {
-      // not on disk
-    }
-    if (file.sha256 && contentHit(file.sha256, file.size)) return sum;
-    // A resumed install already holds part of the file: count only the tail, or
-    // a 129 GB download stopped at 90% is refused on a volume that has room for
-    // the last 13 GB.
-    let resumedBytes = 0;
-    try {
-      resumedBytes = fs.statSync(`${finalPath}.part`).size;
-    } catch {
-      resumedBytes = 0;
-    }
-    return sum + Math.max(0, file.size - Math.max(0, resumedBytes));
-  }, 0);
-  if (stillNeeded > 0) {
-    const free = freeDiskBytes(modelsRoot());
-    const needed = stillNeeded + INSTALL_DISK_MARGIN_BYTES;
-    if (free != null && free < needed) {
-      return {
-        ok: false,
-        code: 'insufficient-disk',
-        error: `not enough space in ${modelsRoot()}: this install needs ${Math.ceil(needed / 1e9)} GB more (files + 1 GB headroom), ${Math.floor(free / 1e9)} GB free`,
-      };
-    }
-  }
+  // nothing but a `.part` and a full volume. Refuse up front — same guard the
+  // HF single-file and shard-group paths use.
+  const guarded = diskGuardFor(opts.repo, wanted);
+  if (guarded) return guarded;
 
   const doneFiles: Array<{ filePath: string; size: number; resumedFrom: number }> = [];
   for (let index = 0; index < wanted.length; index += 1) {
@@ -1376,11 +1418,7 @@ export function setEngineProfile(
     if (!normalized.ok) return normalized;
     profiles[engineId] = normalized.profile;
   }
-  // Migrate forward: the legacy single-engine field is folded into `profiles`
-  // on the first write, so reads have exactly one path from here on.
-  if (profiles[engineId] === undefined) delete profiles[engineId];
   record.profiles = profiles;
-  delete record.strata;
   record.meta = metaFor(record);
   try {
     writeInstalledModels(state);
@@ -1401,12 +1439,18 @@ export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /**
  * The base token an automatically assigned name is derived from: the file stem
  * with its transport suffix removed. A split model registers anchored at shard
- * one, so `-00001-of-00002` is transport detail, not identity; a Strata
- * shape-pack row anchors on a `.strata` file whose name is the family variant
+ * one, so `-00001-of-00002` is transport detail, not identity; a shape-pack
+ * row anchors on a native pack file whose name is the family variant
  * (`Qwen4-35B-A3B-Compact`), not the extension.
  */
 function nameBaseFor(filename: string): string {
-  return path.basename(filename).replace(SHARD_RE, '$1').replace(/\.(gguf|strata)$/i, '');
+  // The strip set is the registry's own: `.gguf` (the ordinary checkpoint)
+  // plus every pack extension an engine's catalog anchors a family on — never
+  // a vendor extension literal in core.
+  const extensions = ['.gguf', ...enginePackSuffixes()]
+    .map((suffix) => suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  return path.basename(filename).replace(SHARD_RE, '$1').replace(new RegExp(`(${extensions})$`, 'i'), '');
 }
 
 /**
@@ -1445,6 +1489,42 @@ export function deriveModelName(state: Record<string, InstalledModel>, record: I
   }
   record.name = candidate;
   return candidate;
+}
+
+/**
+ * One-shot boot migration for records written before the engine became a
+ * package (ADR-0049): the retired single-engine profile field moves into
+ * `profiles` under the engine's own registry id, and the retired
+ * retired per-engine family flag is dropped (the engine's verdict re-derives it
+ * from its catalog on the next scan). Idempotent: a record without either
+ * field is untouched. A failed write is reported, never fatal — an unmigrated
+ * field is inert data, not a wrong answer, because nothing reads it.
+ */
+export function migrateLegacyModelFields(): { migrated: number; error?: string } {
+  const state = readInstalledModels();
+  let migrated = 0;
+  for (const record of Object.values(state)) {
+    // The literal legacy field names on disk records — data, not vocabulary:
+    // the migration reads what older builds wrote and nothing else does.
+    const legacy = (record as unknown as Record<string, unknown>).strata;
+    if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+      record.profiles = { ...(record.profiles ?? {}), strata: legacy };
+      delete (record as unknown as Record<string, unknown>).strata;
+      migrated++;
+    }
+    const meta = record.meta as unknown as Record<string, unknown> | undefined;
+    if (meta?.strataFamily !== undefined) {
+      delete meta.strataFamily;
+      migrated++;
+    }
+  }
+  if (migrated === 0) return { migrated };
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { migrated: 0, error: err instanceof Error ? err.message : 'state write failed' };
+  }
+  return { migrated };
 }
 
 /**
@@ -1534,14 +1614,6 @@ export function setModelName(
   return { ok: true, model: record, ...(previousName !== undefined ? { previousName } : {}) };
 }
 
-/** Strata's profile writer — a named alias of the generic one (ADR-0044 §4). */
-export function setStrataProfile(
-  id: string,
-  raw: unknown
-): { ok: true; model: InstalledModel } | { ok: false; code: string; error: string } {
-  return setEngineProfile(id, 'strata', raw);
-}
-
 /**
  * Enable / disable one model (the console's status toggle). The registry key,
  * profile and file on disk never change — `enabled: false` only retires the
@@ -1587,7 +1659,7 @@ export function rescanModelMeta(id: string): void {
   }
 }
 
-/** Re-derive every scannable row (a GGUF, or a Strata shape-pack anchor). An
+/** Re-derive every scannable row (a GGUF, or a shape-pack anchor). An
  *  engine install changes the disk the verdicts read (the control bundle, the
  *  binary, a shape component) without touching the model files.
  *
