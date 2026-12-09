@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download, RefreshCw, Puzzle, ScrollText, Trash2, Upload, Power, PowerOff, Settings2, Check } from 'lucide-react';
+import { Download, RefreshCw, Puzzle, ScrollText, Trash2, Upload, Power, PowerOff, Settings2, Check, X } from 'lucide-react';
 import { ScrollTable } from '../components/ScrollTable';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Combobox } from '../components/Combobox';
@@ -318,20 +318,31 @@ export function PluginsManagePage(): React.ReactElement {
     }
   };
 
-  // `/plugins/installed?plugin=cursor-gateway` (a fallback link on the client
-  // card) opens
-  // that plugin's settings drawer without duplicating the model editor here.
+  // `/plugins/installed?plugin=cursor-gateway` (fallback links on the client
+  // card and the provider cards' plugin pills) does TWO things: filters the
+  // table to that one plugin (the param IS the filter; it STAYS in the URL —
+  // refresh and bookmark keep it, the chip's clear button removes it) and
+  // opens its settings drawer ONCE per jump. `openedFor` keeps those two
+  // roles compatible: closing the drawer must not re-fire the effect while
+  // the filter stays armed. A param naming a plugin the list no longer
+  // knows (uninstalled since the jump) filters to an empty table and opens
+  // nothing.
   const [searchParams, setSearchParams] = useSearchParams();
+  const pluginParam = searchParams.get('plugin');
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
   useEffect(() => {
-    const id = searchParams.get('plugin');
-    if (!id || plugins.length === 0) return;
-    const target = plugins.find((plugin) => plugin.id === id);
-    // Drop only this deep-link param; other filters/bookmarks keep theirs.
+    if (!pluginParam || plugins.length === 0) return;
+    if (pluginParam === openedFor) return;
+    setOpenedFor(pluginParam);
+    const target = plugins.find((plugin) => plugin.id === pluginParam);
+    if (target) setConfigTarget(target);
+  }, [pluginParam, plugins, openedFor, setConfigTarget]);
+
+  const clearPluginFilter = (): void => {
     const next = new URLSearchParams(searchParams);
     next.delete('plugin');
     setSearchParams(next, { replace: true });
-    if (target) setConfigTarget(target);
-  }, [plugins, searchParams, setSearchParams]);
+  };
 
   // Brand marks come from the packages themselves (`manifest.logo`, ADR-0036
   // shape): the core never keeps a plugin→logo table. Rows that declare no
@@ -396,6 +407,23 @@ export function PluginsManagePage(): React.ReactElement {
             ]}
           />
         </div>
+        {pluginParam && (
+          <span
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '2px 4px 2px 8px', fontSize: 'var(--text-xs)', color: 'var(--accent)', fontFamily: FONT_MONO }}
+            title={t('op.pluginOriginTip', { plugin: pluginParam })}
+          >
+            {pluginParam}
+            <button
+              className="btn btn-sm"
+              style={{ padding: '0 4px', height: 16, minHeight: 16 }}
+              title={t('common.clear')}
+              aria-label={t('common.clear')}
+              onClick={clearPluginFilter}
+            >
+              <X size={11} />
+            </button>
+          </span>
+        )}
       </div>
       <ScrollTable
         columns={[
@@ -412,11 +440,14 @@ export function PluginsManagePage(): React.ReactElement {
           { key: 'actions', label: t('pluginPage.colActions'), align: 'center', width: 480 },
         ]}
         minWidth={1160}
-        empty={loading ? t('common.loading') : (query || statusFilter) ? t('pluginPage.noMatch') : t('pluginPage.empty')}
+        empty={loading ? t('common.loading') : (query || statusFilter || pluginParam) ? t('pluginPage.noMatch') : t('pluginPage.empty')}
       >
         {plugins
           .filter((p) => {
             const q = query.toLowerCase();
+            // Deep-link filter (`?plugin=<id>`): EXACT id — the jump answers
+            // "this one", so name/version fuzzy matching would be wrong here.
+            if (pluginParam && p.id !== pluginParam) return false;
             const d = p.description;
             const desc = typeof d === 'string' ? d : Object.values(d ?? {}).join(' ');
             if (q && !`${p.name} ${p.version} ${desc}`.toLowerCase().includes(q)) return false;

@@ -478,7 +478,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
             <span>{t('pluginPage.configTitle')}</span>
           </span>
         }
-        subtitle={`${plugin.name} · ${plugin.version}`}
+        subtitle={`${plugin.name} · ${plugin.id} · ${plugin.version}`}
         onClose={() => {
           // Closing the drawer must not leave the expand editor mounted on a
           // stale field (it renders above the drawer, so it would survive).
