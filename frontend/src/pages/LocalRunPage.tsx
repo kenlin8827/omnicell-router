@@ -60,7 +60,7 @@ import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
-import { LocalRunLogPane } from '../components/LocalRunLogPane';
+import { ClearRunLogButton, LocalRunLogPane } from '../components/LocalRunLogPane';
 import { SegGroup } from '../components/SegGroup';
 import { EngineProfileFields } from '../components/EngineProfileFields';
 import { FilePickerModal } from '../components/FilePickerModal';
@@ -2574,25 +2574,43 @@ export const LocalRunPage: React.FC = () => {
               run, so a failed launch keeps its engine log in place. No target
               yet renders the one-line empty state, not a blank well. */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <button
-              type="button"
-              onClick={() => setShowLogs((v) => !v)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
-            >
-              {showLogs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <ScrollText size={13} />
-              <span>{t('localModels.runLogs')}</span>
-              {drawerRun && drawerRun !== activeRun && (
-                <span className={drawerRun.status === 'failed' ? 'badge badge-danger' : 'badge'} style={{ fontSize: 'var(--text-2xs)' }}>
-                  {localRunStatusLabel(drawerRun.status, t)}
-                </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <button
+                type="button"
+                onClick={() => setShowLogs((v) => !v)}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
+              >
+                {showLogs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <ScrollText size={13} />
+                <span>{t('localModels.runLogs')}</span>
+                {drawerRun && drawerRun !== activeRun && (
+                  <span className={drawerRun.status === 'failed' ? 'badge badge-danger' : 'badge'} style={{ fontSize: 'var(--text-2xs)' }}>
+                    {localRunStatusLabel(drawerRun.status, t)}
+                  </span>
+                )}
+              </button>
+              {showLogs && drawerRun && logs.length > 0 && (
+                <ClearRunLogButton
+                  onClear={async () => {
+                    await api.clearLocalRunLogs(drawerRun.id);
+                    setLogs([]);
+                  }}
+                  style={{ marginLeft: 'auto' }}
+                />
               )}
-            </button>
+            </div>
             {drawerRun && localRunErrorMessage(drawerRun, t) && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{localRunErrorMessage(drawerRun, t)}</div>
             )}
             {showLogs && (
-              <LocalRunLogPane lines={drawerRun ? logs : []} title={t('localModels.runLogs')} />
+              <LocalRunLogPane
+                lines={drawerRun ? logs : []}
+                title={t('localModels.runLogs')}
+                onClear={drawerRun && logs.length > 0 ? async () => {
+                  await api.clearLocalRunLogs(drawerRun.id);
+                  setLogs([]);
+                } : undefined}
+              />
             )}
           </div>
         </div>

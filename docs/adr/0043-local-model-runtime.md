@@ -252,6 +252,13 @@ with them. Only files this module mints are candidates — an unexpected name in
 `run-logs/` is never deleted. The run RECORD is not part of the window: it is
 the console's history (a few hundred bytes, cleared explicitly by prune /
 delete), and a transcript that aged out reads as empty rather than as a lie.
+
+An explicit per-run CLEAR (amended 2026-12-10) applies the same two-part rule
+on demand: the ring and the snapshot go TOGETHER, while the run record and its
+counters stay and the engine keeps running (a live run starts a fresh ring on
+its next line). It is confirmed in the console because the snapshot is the
+only forensic copy of a failed launch — after a clear, a restart cannot replay
+that transcript.
 Build jobs carry the same discipline inside their own registry: finished jobs
 beyond `FINISHED_JOBS_KEPT` lose both the job entry and its ring when the next
 job finishes, instead of being hidden by a list filter that never freed them.

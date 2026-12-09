@@ -32,7 +32,7 @@ import { localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-erro
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
-import { LocalRunLogPane } from '../components/LocalRunLogPane';
+import { ClearRunLogButton, LocalRunLogPane } from '../components/LocalRunLogPane';
 import { fmtDur, fmtGiB, fmtLatency, formatSpeed, lastActiveParts } from '../lib/format';
 import { LOCAL_MONITOR_POLL_MS } from '../lib/defaults';
 
@@ -751,6 +751,14 @@ const HistoryRow: React.FC<{
             <ScrollText size={12} />
             <span>{t('localModels.runLogs')}</span>
           </button>
+          {showLogs && logLines.length > 0 && (
+            <ClearRunLogButton
+              onClear={async () => {
+                await api.clearLocalRunLogs(run.id);
+                setLogLines([]);
+              }}
+            />
+          )}
           <button
             className="btn btn-sm"
             style={{ color: 'var(--accent-rose, var(--danger))' }}
@@ -807,7 +815,16 @@ const HistoryRow: React.FC<{
         </div>
       )}
 
-      {showLogs && <LocalRunLogPane lines={logLines} title={t('localModels.runLogs')} />}
+      {showLogs && (
+        <LocalRunLogPane
+          lines={logLines}
+          title={t('localModels.runLogs')}
+          onClear={async () => {
+            await api.clearLocalRunLogs(run.id);
+            setLogLines([]);
+          }}
+        />
+      )}
     </div>
   );
 };

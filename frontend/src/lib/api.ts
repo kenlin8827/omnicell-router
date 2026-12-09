@@ -7559,6 +7559,16 @@ export const api = {
     return body as { status: string; lines: LocalRunLogLine[] };
   },
 
+  /** Clear ONE run's transcript (ring + snapshot). The record stays; a live
+   *  run keeps capturing new output. */
+  async clearLocalRunLogs(id: string): Promise<void> {
+    const res = await fetch(`/api/admin/local-models/runs/${encodeURIComponent(id)}/logs`, { method: 'DELETE' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    }
+  },
+
   /** Drop ended run records from the registry (live runs are untouched). */
   async pruneLocalRuns(): Promise<{ status: string; pruned: number }> {
     const res = await fetch('/api/admin/local-models/runs', { method: 'DELETE' });
