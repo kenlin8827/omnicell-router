@@ -15,6 +15,7 @@ import {
 } from '../../src/quota/engine.js';
 import { MINIMAX_ADAPTER } from '../../src/quota/adapters/minimax.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from '../../src/quota/cli-login.js';
+import { MACHINE_LOGIN_VALUE } from '../../src/opencode/credentials/types.js';
 import { QuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
 import { noteQuotaCoverageInputsChanged } from '../../src/quota/coverage-generation.js';
 import { QuotaSnapshotStore, setQuotaStoreForTests } from '../../src/quota/store.js';
@@ -724,10 +725,15 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('a provider that owns its own login is one CLI-login pair, with no OCR key', () => {
+  it('a provider that owns its own login is one CLI-login pair once the operator claimed it', () => {
     const prober = new QuotaProber({
       registry: {
-        ...fakeRegistry({}),
+        ...fakeRegistry({}, {
+          'qoder-cli-cn': [
+            { keyHashPrefix: 'aaaa', key: MACHINE_LOGIN_VALUE },
+            { keyHashPrefix: 'bbbb1234', key: 'sk-real' },
+          ],
+        }),
         credentialless: (pid) => pid === 'qoder-cli-cn',
       },
       pluginLayer: {
@@ -739,8 +745,29 @@ describe('quota prober scheduling', () => {
       config: () => baseCfg(),
     });
     const due = prober.planProbes(1000);
-    assert.deepEqual(due.map((p) => `${p.providerId}#${p.keyHashPrefix}`), [`qoder-cli-cn#${CLI_LOGIN_QUOTA_PREFIX}`]);
+    assert.deepEqual(due.map((p) => `${p.providerId}#${p.keyHashPrefix}`), [
+      `qoder-cli-cn#${CLI_LOGIN_QUOTA_PREFIX}`,
+      'qoder-cli-cn#bbbb1234',
+    ]);
     assert.equal(due[0]?.key, '');
+  });
+
+  it('an unclaimed machine login arms nothing: loaded plugin, no connect = no pair', () => {
+    const prober = new QuotaProber({
+      registry: {
+        ...fakeRegistry({}),
+        credentialless: (pid) => pid === 'qoder-cli-cn',
+        credentiallessOnly: (pid) => pid === 'qoder-cli-cn',
+      },
+      pluginLayer: {
+        candidateIds: () => ['qoder-cli-cn'],
+        adapterFor: (pid) => pid === 'qoder-cli-cn'
+          ? { id: 'plugin:qoder-cli-models', providerIds: [pid], probe: async () => ({ ok: true, windows: [] }) }
+          : undefined,
+      },
+      config: () => baseCfg(),
+    });
+    assert.deepEqual(prober.planProbes(1000), []);
   });
 
   it('a 429 arms the ENGINE-LEVEL global backoff gate (not a per-entry field)', async () => {

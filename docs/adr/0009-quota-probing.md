@@ -119,8 +119,8 @@ The L-e rule above read "a plugin that declares only `none` stores no OCR key", 
 
 Quota vocabulary splits with the same two questions:
 
-- `credentiallessOnly` (the narrow `pluginDeclinesCredentials`) → the provider's rows are ONE `cli-login` pair and nothing else. Stray stored keys stay invisible, exactly as before.
-- `credentialless` (`pluginRunsCredentialless`) → the `cli-login` pair is EMITTED ALONGSIDE one pair per stored credential (store chain first, then the registry chain, then the config-baked key). Both really are separate accounts with separate budgets, so collapsing them would hide the credential the operator is actually spending.
+- `credentiallessOnly` (the narrow `pluginDeclinesCredentials`) → the provider's rows are ONE `cli-login` pair and nothing else. Stray stored keys stay invisible, exactly as before. (Arming itself was later tightened — the pair waits for the claimed machine-login row; see the 2026-12-09 amendment.)
+- `credentialless` (`pluginRunsCredentialless`) → the `cli-login` pair is EMITTED ALONGSIDE one pair per stored credential (store chain first, then the registry chain, then the config-baked key), under the same claimed-row rule. Both really are separate accounts with separate budgets, so collapsing them would hide the credential the operator is actually spending.
 
 The empty `key` on the machine row keeps its meaning: `quotaCheck` ignores it and reads the login the plugin owns. A credential-bearing row keeps flowing its real key to the same adapter.
 
@@ -138,3 +138,17 @@ Two properties worth stating, because both are load-bearing:
 
 - The rebuild is LAZY, never fired from inside the plugin registry swap — an in-flight probe or dispatch must never observe a half-committed plugin set.
 - `reloadConfig()` still exists and still rebuilds eagerly (a config save must land even when the generation has not moved), and it stamps the generation so the next read does not rebuild a second time.
+
+## Amendment — the machine-login pair is claimed, not presumed (2026-12-09)
+
+§1's principle — activation follows credentials — now applies to the machine login too. The 2026-11-30 amendment armed the `cli-login` pair on the plugin's loaded preset alone (a `credentiallessOnly` provider got its pair unconditionally, a two-door provider got it beside the stored-key pairs), which made the machine login the ONE credential the gateway probes without the operator ever placing it: installing a plugin silently started dialing the vendor's quota endpoint with a login OCR borrowed from the vendor CLI, and "disconnect" — the purge path, ADR-0006 — stopped nothing, because the pair never read the store.
+
+The pair now arms only when the bound credential store holds the machine-login row the connect door writes (`MACHINE_LOGIN_VALUE`):
+
+- `credentiallessOnly` → the ONE `cli-login` pair, but only once the operator added the no-key (machine login) credential. Before that: no row, no probe — an installed-but-never-connected plugin renders no quota card.
+- `credentialless` (two doors) → the `cli-login` pair sits beside the stored-key pairs under the same rule; stored keys arm exactly as before, each being an account the operator placed.
+- The pair-directory builders follow the same rule: the store view gates the machine row on the `machineLogin` flag, and the registry fallback no longer emits a machine pair at all — the machine login has no registry-chain analog, the connect door is its only writer.
+
+Routing is unchanged: a `none`-only plugin still needs no stored credential to serve traffic. A client that reaches such a provider before the connect writes the row burns the machine account with no card — the request-path quota/failure ledger still records that burn (the quota plane is display-only, §2), and the connect arms the card on the next scheduler pass.
+
+Tests: `resilience/quota-engine.test.ts` (the CLI-login pair arms from the claimed row and only from it; the marker never becomes a second pair).

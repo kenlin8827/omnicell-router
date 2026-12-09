@@ -696,18 +696,19 @@ async function buildQuotaPairRows(
       overview = [];
     }
     for (const o of overview) {
-      // The login the plugin owns is a quota subject whether or not this provider
-      // also takes OCR keys; a plugin that ignores keys stops here.
-      if (providerMayUseLocalLogin(o.providerId)) {
-        add(o.providerId, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined, true);
-      }
-      if (providerUsesCliLogin(o.providerId)) continue;
       let metas: CredentialMeta[] = [];
       try {
         metas = store.listCredentials(o.providerId);
       } catch {
         continue;
       }
+      // The login the plugin owns is a quota subject once the operator CLAIMED it
+      // (the machine-login row the connect door writes) — whether or not this
+      // provider also takes OCR keys; a plugin that ignores keys stops here.
+      if (providerMayUseLocalLogin(o.providerId) && metas.some((m) => m.machineLogin)) {
+        add(o.providerId, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined, true);
+      }
+      if (providerUsesCliLogin(o.providerId)) continue;
       for (const m of metas) {
         if (!m.keyHashPrefix) continue;
         // The machine-login marker is NOT a second account: the `cli-login` pair above
@@ -724,9 +725,11 @@ async function buildQuotaPairRows(
   //    when a provider registered no chain (the chain-less degeneracy). Union
   //    with (1) — `add` dedupes by pair id, so a store row keeps its identity.
   for (const m of registry.getAllModels()) {
-    if (providerMayUseLocalLogin(m.provider)) {
-      add(m.provider, CLI_LOGIN_QUOTA_PREFIX, undefined, undefined, true);
-    }
+    // No machine-login pair here ON PURPOSE: the machine login lives only in the
+    // credential store (the connect door is its only writer), so step 1 already
+    // covers every claimed login. A registry fallback would re-arm monitoring for
+    // a login the operator never claimed — a loaded plugin is a capability, not a
+    // credential (ADR-0009 amendment 2026-12-09).
     if (providerUsesCliLogin(m.provider)) continue;
     const chain = registry.getCredentialChain(m.provider) ?? [];
     // The machine-login marker is not a probeable credential and not a second account:
