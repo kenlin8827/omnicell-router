@@ -63,6 +63,7 @@ import {
 import { autoCtx, engineOwnedCtx, nglForPlan, planPlacement, CTX_LADDER, KV_ELEM_Q8_0 } from '../local/plan.js';
 import {
   benchmarkLocalRun,
+  clearRunLog,
   deleteLocalRun,
   getLocalRun,
   listLocalRuns,
@@ -1834,6 +1835,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const id = String((req.params as { id?: string }).id ?? '');
     const limit = Number((req.query as { limit?: unknown }).limit ?? 300);
     return { status: 'ok' as const, lines: runLogs(id, Number.isFinite(limit) ? Math.min(Math.max(1, limit), 1000) : 300) };
+  });
+
+  // Clear one run's transcript (ring + on-disk snapshot). The run record and
+  // its counters stay — only the log goes — and a live run keeps capturing new
+  // output. Idempotent: an unknown id answers ok.
+  app.delete<{ Params: { id: string } }>('/api/admin/local-models/runs/:id/logs', async (req) => {
+    clearRunLog(req.params.id);
+    return { status: 'ok' as const };
   });
 
   // Engine build jobs (ADR-0045 §9): the engine builds the launch input it

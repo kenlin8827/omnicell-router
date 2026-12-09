@@ -481,6 +481,16 @@ export function runLogs(id: string, limit = 300): LocalRunLogLine[] {
   return limit >= rows.length ? rows : rows.slice(rows.length - limit);
 }
 
+/**
+ * Clear ONE run's transcript — the ring and its snapshot — without touching
+ * the run RECORD (that is the console's history, not the log) and without
+ * stopping the engine. A live run starts a fresh ring on its next output;
+ * clearing an unknown id is a no-op.
+ */
+export function clearRunLog(id: string): void {
+  forgetRunLog(id);
+}
+
 function persist(run: LocalRun): void {
   try {
     const state = readRunRecords();

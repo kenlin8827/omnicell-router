@@ -4803,6 +4803,16 @@ hiddenBadge: string;
     /** Title of the ADVANCED drawer's drafter group: the knobs of the picked
      *  type (the run page owns the type itself). */
     runSpecTuning: string;
+    /** Title of the ADVANCED drawer's launch group: knobs the launch itself
+     *  reads (reasoning parsing, flash attention, CPU threads). */
+    runLaunchParams: string;
+    /** llama.cpp's `--jinja --reasoning-format auto` toggle. */
+    runThinking: string;
+    runThinkingHint: string;
+    /** llama.cpp's `--flash-attn` (`on` / `off`). */
+    runFlashAttn: string;
+    /** llama.cpp's `--threads`; 0 leaves the engine default. */
+    runThreads: string;
     /** Collapsed summary: the pick reads a GGUF that is not chosen yet. */
     runSpecNoFile: string;
     /** Badge when Auto has resolved a concrete drafter: `{name}`. */
@@ -4971,6 +4981,12 @@ hiddenBadge: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
+    /** Clear one run's transcript (memory ring + on-disk snapshot). */
+    runLogsClear: string;
+    runLogsClearConfirmTitle: string;
+    runLogsClearConfirmDesc: string;
+    runLogsCleared: string;
+    runLogsClearFailed: string;
     /** Live runs (ready or starting) listed above the picker. */
     runLiveModels: string;
     /** Title on a live-run name: select that model in the picker below. */
