@@ -143,7 +143,7 @@ const PackActionButton: React.FC<{
 };
 
 export const InstalledModelsPage: React.FC = () => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const toast = useToast();
   const confirmDialog = useConfirm();
   /** Stacked layout (the CSS breakpoint): actions share one line there instead
@@ -257,7 +257,7 @@ export const InstalledModelsPage: React.FC = () => {
   }, [builds, refresh, toast, t]);
 
   /** Pack from the models page (ADR-0045 §9): the engine builds the launch
-   *  input it derived as missing (Strata: the pack); Run stays a separate
+   *  input it derived as missing (the pack); Run stays a separate
    *  click that appears once the rescan flips the verdict. */
   const startPack = async (model: LocalInstalledModel, engineId: string) => {
     const result = await api.startLocalBuild({ modelId: model.id, engine: engineId });
@@ -623,7 +623,7 @@ export const InstalledModelsPage: React.FC = () => {
               }
               /* Action tray inputs: what the row can do, and what it still has
                  to build first (ADR-0045 §9 — import → Pack → Run). A model
-                 that already RUNS can still be `preparable` (Strata's draft
+                 that already RUNS can still be `preparable` (a draft
                  layer, ~2× decode): that build rides the second line, so the
                  difference in speed is visible and finable instead of silent.
                  `runnable`/`packable` read the cached verdicts through the
@@ -873,7 +873,7 @@ export const InstalledModelsPage: React.FC = () => {
                       })}
                       {gapEngines.map((engine) => {
                         const verdict = model.meta?.engines?.[engine.id];
-                        const refusal = engineRefusal(verdict, engine.id, t);
+                        const refusal = engineRefusal(verdict, engine.id, t, lang);
                         return (
                           <span
                             key={engine.id}

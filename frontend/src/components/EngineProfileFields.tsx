@@ -6,7 +6,7 @@
  *   llama.cpp → CPU threads + extra arguments. Its draft select is NOT here:
  *               the run page's spec block owns `localModels.runSpec`
  *               (and the draft-file field) so the list is filtered once.
- *   Strata    → pack / native / PLE / expert-profile / vision …
+ *   (packed / native / PLE / expert-profile / vision engines …)
  *               The drafting select is the same run-page block, not a second copy.
  *   <future>  → whatever its descriptor declares; this file needs no edit.
  *
@@ -30,6 +30,10 @@ import { FilePickerModal } from './FilePickerModal';
 import { api, type LocalEngineProfileGroup, type LocalInstalledModel } from '../lib/api';
 import { engineProfileOf } from '../lib/local-profile';
 import { useI18n } from '../i18n/I18nContext';
+import { pickLocaleText } from '../lib/plugin-config';
+import type { LocalEngineText as EngineText } from '../lib/api';
+import { engineText } from '../lib/engine-text';
+import type { LocalEngineText } from '../lib/api';
 import { useToast } from './ToastProvider';
 
 /** Sentinel option value of a `customizable` select: swaps the dropdown for
@@ -40,10 +44,12 @@ const CUSTOM_VALUE = '__custom__';
  *  leftover literal `auto` is the same sentinel from a gateway that has not
  *  started sending `placeholderKey` yet. Anything else stays a literal. */
 function ghostText(
-  field: { placeholder?: string; placeholderKey?: string },
+  field: { placeholder?: string; placeholderKey?: EngineText },
   t: (key: string) => string,
+  lang: string,
 ): string | undefined {
-  if (field.placeholderKey) return t(field.placeholderKey);
+  if (typeof field.placeholderKey === 'string') return t(field.placeholderKey);
+  if (field.placeholderKey) return pickLocaleText(field.placeholderKey, lang) ?? field.placeholder ?? '';
   if (field.placeholder === 'auto') return t('localModels.runSpecAuto');
   return field.placeholder;
 }
@@ -52,8 +58,8 @@ interface Props {
   model: LocalInstalledModel;
   engine: string;
   engineName: string;
-  /** i18n key of the intro paragraph. */
-  intro: string;
+  /** Intro paragraph: i18n KEY or locale MAP (ADR-0048). */
+  intro: LocalEngineText;
   groups: LocalEngineProfileGroup[];
   onSaved: (model: LocalInstalledModel) => void;
 }
@@ -119,7 +125,8 @@ function toFormText(value: unknown): string {
 const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' };
 
 export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName, intro, groups, onSaved }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const i18n = { t, lang };
   const toast = useToast();
   const existing = useMemo(() => engineProfileOf(model, engine) ?? {}, [model, engine]);
   const [form, setForm] = useState<FormState>({});
@@ -135,7 +142,12 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
     const custom: Record<string, boolean> = {};
     for (const group of groups) {
       for (const field of group.fields) {
-        next[field.key] = toFormText(getPath(existing, field.key));
+        const stored = getPath(existing, field.key);
+        // An unset field starts from the launch's default so the form shows
+        // what will run (`flashAttn` is on even when the profile omits it).
+        next[field.key] = stored === undefined || stored === null
+          ? toFormText(field.defaultValue)
+          : toFormText(stored);
         // A stored value the dropdown does not know IS a custom path — open
         // the typed input directly, or the pick would misread it as unset.
         if (field.kind === 'select' && field.customizable) {
@@ -222,17 +234,17 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.6 }}>{t(intro)}</p>
+      <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.6 }}>{engineText(intro, i18n)}</p>
 
       {groups.map((group) => {
         const rows: typeof group.fields[] = [];
         for (let i = 0; i < group.fields.length; i += 2) rows.push(group.fields.slice(i, i + 2));
         return (
-          <FormSection key={group.id} title={t(group.label)}>
+          <FormSection key={group.id} title={engineText(group.label, i18n)}>
             {rows.map((row, index) => (
               <FieldRow key={`${group.id}-${index}`} columns={row.length}>
                 {row.map((field) => (
-                  <Field key={field.key} label={t(field.label)} {...(field.hint ? { hint: t(field.hint) } : {})}>
+                  <Field key={field.key} label={engineText(field.label, i18n)} {...(field.hint ? { hint: engineText(field.hint, i18n) } : {})}>
                     {field.kind === 'select' ? (
                       field.customizable && customMode[field.key] ? (
                         /* The typed override (a path discovery cannot see). The
@@ -242,7 +254,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                           <input
                             className="input"
                             value={form[field.key] ?? ''}
-                            placeholder={ghostText(field, t)}
+                            placeholder={ghostText(field, t, lang)}
                             spellCheck={false}
                             onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
                             style={{ ...mono, flex: 1, minWidth: 0 }}
@@ -259,10 +271,10 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                       ) : (
                         <Combobox
                           options={[
-                            { value: '', label: ghostText(field, t) ?? '—' },
+                            { value: '', label: ghostText(field, t, lang) ?? '—' },
                             ...(field.options ?? []).map((option) => ({
                               value: option.value,
-                              label: option.labelKey ? t(option.labelKey) : option.label,
+                              label: option.labelKey ? (typeof option.labelKey === 'string' ? t(option.labelKey) : pickLocaleText(option.labelKey, lang) ?? '') : option.label ?? '',
                             })),
                             ...(field.customizable ? [{ value: CUSTOM_VALUE, label: t('localModels.engineFieldCustom') }] : []),
                           ]}
@@ -290,7 +302,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                       <input
                         className="input"
                         value={form[field.key] ?? ''}
-                        placeholder={ghostText(field, t)}
+                        placeholder={ghostText(field, t, lang)}
                         spellCheck={false}
                         onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
                         style={mono}
@@ -301,7 +313,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                           className="input"
                           type="text"
                           value={form[field.key] ?? ''}
-                          placeholder={ghostText(field, t)}
+                          placeholder={ghostText(field, t, lang)}
                           spellCheck={false}
                           onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
                           style={{ ...(field.mono ? mono : {}), flex: 1, minWidth: 0 }}
@@ -324,7 +336,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                         className="input"
                         type={field.kind === 'number' ? 'number' : 'text'}
                         value={form[field.key] ?? ''}
-                        placeholder={ghostText(field, t)}
+                        placeholder={ghostText(field, t, lang)}
                         spellCheck={false}
                         {...(field.kind === 'number'
                           ? {

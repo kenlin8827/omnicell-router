@@ -1,5 +1,5 @@
 /**
- * Minimal streaming tar extractor for engine archives (llama.cpp / Strata).
+ * Minimal streaming tar extractor for engine archives (llama.cpp et al).
  *
  * Both engines ship `.tar.gz` releases that unpack to gigabytes (CUDA builds
  * bundle their runtime), so the archive must stream to disk — a `gunzipSync` +
@@ -90,7 +90,7 @@ export interface ExtractTarGzResult {
  *
  * `onProgress` reports bytes read from the ARCHIVE (gzip input) against the
  * archive's own size — the only honest denominator while the decompressed
- * total is unknown. Multi-gigabyte CUDA/Strata unpacks take minutes; without
+ * total is unknown. Multi-gigabyte CUDA unpacks take minutes; without
  * it the console shows a static "extracting" line the whole time.
  */
 export function extractTarGz(

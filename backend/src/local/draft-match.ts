@@ -4,19 +4,19 @@
  * The run console hides the rest. A choice is "usable" only from facts on
  * this machine: n-gram needs nothing, MTP needs `nextn` metadata in the
  * file, a named drafter (EAGLE-3, DFlash, …) needs another installed GGUF
- * whose name shares the target's, and Strata's MTP / DFlash2 need the
- * artefact already under the gateway data directory. Nothing is downloaded
- * here.
+ * whose name shares the target's, and a package engine's drafting needs the
+ * artefact already on this machine. Nothing is downloaded here.
  *
- * llama.cpp's empty profile is AUTO (same shape as Strata's absent
- * `drafting`): see `pickLlamaAutoDraft` / `resolveLlamaDraft` in
+ * llama.cpp's empty profile is AUTO (same shape as the absent `drafting`
+ * other engines declare): see `pickLlamaAutoDraft` / `resolveLlamaDraft` in
  * `llamacpp.ts`. Explicit `off` disables drafting. Auto never picks n-gram.
  */
+import { launchableEngines } from './engines.js';
+
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GgufMeta } from './gguf.js';
 import { LLAMA_SPEC_TYPES } from './llamacpp.js';
-import { STRATA_FAMILY_ARCHES, strataDataDir } from './strata/index.js';
 
 export interface DraftMatch {
   at: number;
@@ -144,25 +144,16 @@ export function draftCandidateFiles(
   return found;
 }
 
-function strataArtefacts(): { dflash2: boolean; mtp: boolean } {
-  const data = strataDataDir();
-  let dflash2 = false;
-  try {
-    dflash2 = fs.readdirSync(path.join(data, 'dflash2')).some((name) => name.endsWith('.pack'));
-  } catch {
-    dflash2 = false;
-  }
-  const rt = path.join(data, 'mtp', 'rt');
-  const mtp = fs.existsSync(path.join(rt, 'experts.bin')) || fs.existsSync(path.join(rt, 'dense.bin'));
-  return { dflash2, mtp };
-}
 
 export function matchDrafts(input: {
   filename: string;
   meta: GgufMeta;
   /** Other installed GGUFs. A file is never matched against itself. */
   others: Array<{ filePath: string; filename: string; meta: GgufMeta }>;
-  strata?: { dflash2: boolean; mtp: boolean };
+  /** Pre-resolved drafting artefacts per engine id, for a caller that already
+   *  scanned the engine's own disk facts (tests). The engine's `draftChoices`
+   *  hook is the production answer; an injected list wins for its engine. */
+  artefacts?: Record<string, string[]>;
 }): DraftMatch {
   const mine = tokens(`${input.filename} ${input.meta.name ?? ''}`);
   const llama = new Set<string>(NGRAM);
@@ -179,27 +170,32 @@ export function matchDrafts(input: {
     if (!files[kind]) files[kind] = other.filePath;
   }
 
-  const strataChoices: string[] = [];
-  const artefacts = input.strata ?? { dflash2: false, mtp: false };
-  if (input.meta.arch && STRATA_FAMILY_ARCHES.has(input.meta.arch)) {
-    if (artefacts.dflash2) strataChoices.push('dflash2');
-    if (artefacts.mtp) strataChoices.push('mtp');
+  const choices: Record<string, string[]> = { llamacpp: [...llama] };
+  for (const engine of launchableEngines()) {
+    if (engine.id === 'llamacpp') continue; // assembled above
+    // The engine's own hook answers from ITS disk facts when the engine is
+    // loaded; an injected artefact list stands in for a caller that knows
+    // the facts better (tests). Either presence registers the key even when
+    // the answer is empty — the picker reads `choices.<engine>` as "this
+    // engine offers drafting" and an absent key would hide the select.
+    const extra = input.artefacts?.[engine.id]
+      ?? engine.runtime?.draftChoices?.({ filePath: input.filename, meta: input.meta });
+    if (engine.runtime?.draftChoices || input.artefacts) choices[engine.id] = extra ?? [];
   }
 
   return {
     at: Date.now(),
-    choices: { llamacpp: [...llama], strata: strataChoices },
+    choices,
     files,
   };
 }
 
-/** Disk check for the Strata artefacts. Tests pass `strata` in and skip this. */
 export function matchDraftsOnDisk(input: {
   filename: string;
   meta: GgufMeta;
   others: Array<{ filePath: string; filename: string; meta: GgufMeta }>;
 }): DraftMatch {
-  return matchDrafts({ ...input, strata: strataArtefacts() });
+  return matchDrafts(input);
 }
 
 /**
@@ -226,12 +222,4 @@ export function llamaDraftChoiceUsable(specType: unknown, draftModel: unknown): 
   if (!row) return false; // a flag this build dropped (e.g. a retired draft type)
   if (!row.needsModel) return true; // MTP is valid with no file (heads inside the model); n-gram needs none
   return typeof draftModel === 'string' && draftModel.trim().length > 0;
-}
-
-/** Is a stored Strata drafting mode still one this engine accepts? The artefact
- *  a mode needs is reported by the verdict (`buildable` / `preparable`), and a
- *  typed `mtp` path is honoured by `findMtp`, so presence on disk is NOT the
- *  test — the vocabulary is. */
-export function strataDraftingUsable(mode: unknown): boolean {
-  return mode === undefined || mode === 'mtp' || mode === 'dflash2' || mode === 'off';
 }

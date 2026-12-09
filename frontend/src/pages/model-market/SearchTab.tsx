@@ -3,12 +3,14 @@
  * detail view (version rows, folder anchors, scrollspy wiring). State and
  * callbacks come from `useMarketCore` via the shell.
  */
-import React, { useCallback } from 'react';
-import { ArrowLeft, ExternalLink, Loader2, Search } from 'lucide-react';
+import React, { useCallback, useState } from 'react';
+import { ArrowLeft, ExternalLink, Flame, History, Loader2, Search, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { SearchInput } from '../../components/SearchInput';
+import { Dialog } from '../../components/Dialog';
 import { InfoTip } from '../../components/InfoTip';
 import { Chip } from '../../components/Chip';
+import { Combobox } from '../../components/Combobox';
 import { hfModelCats } from '../../lib/hf-model-cats';
 import {
   ACTION_BTN_STYLE,
@@ -17,15 +19,38 @@ import {
   CAT_TAG,
   HF_HOT_KEYWORDS,
   LIST_SCROLL,
+  POSITIVE_COMPAT_TIERS,
   SPIN,
   TAB_COLUMN,
   CatTag,
-  StrataCompatBadge,
+  EngineCompatBadges,
   fmtSize,
   versionOrder,
 } from './shared';
 import type { LocalHfFileEntry, LocalHfModelSummary } from '../../lib/api';
 import type { MarketCore } from './useMarketCore';
+
+/** Recent HuggingFace queries, newest first. Client-local: the history is a
+ *  convenience for one browser, not account state, so it never reaches the API. */
+const SEARCH_HISTORY_KEY = 'ocr.modelMarket.searchHistory.v1';
+const SEARCH_HISTORY_LIMIT = 10;
+
+function readSearchHistory(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSearchHistory(next: string[]): void {
+  try {
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Best-effort: a full quota must not block searching.
+  }
+}
 
 export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   const { t } = useI18n();
@@ -35,8 +60,10 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     repoFiles,
     searchCat,
     setSearchCat,
-    strataOnly,
-    setStrataOnly,
+    compatEngines,
+    compatEngine,
+    setCompatEngine,
+    compatTierFor,
     marketQuery,
     setMarketQuery,
     marketLoading,
@@ -52,6 +79,39 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     renderSpeedCell,
     renderDownloadCell,
   } = core;
+  const [keywordsOpen, setKeywordsOpen] = useState(false);
+  const [history, setHistory] = useState<string[]>(readSearchHistory);
+
+  /** Newest first, case-insensitively deduped, capped; the stored spelling follows the latest run. */
+  const rememberQuery = useCallback((query: string) => {
+    setHistory((prev) => {
+      const next = [query, ...prev.filter((item) => item.toLowerCase() !== query.toLowerCase())].slice(0, SEARCH_HISTORY_LIMIT);
+      writeSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const submitSearch = useCallback((raw: string): boolean => {
+    if (marketLoading) return false;
+    const query = raw.trim();
+    setMarketQuery(query);
+    if (query) rememberQuery(query);
+    void runSearch(query);
+    return true;
+  }, [marketLoading, rememberQuery, runSearch, setMarketQuery]);
+
+  const pickKeyword = useCallback((query: string) => {
+    if (submitSearch(query)) setKeywordsOpen(false);
+  }, [submitSearch]);
+
+  const clearHistory = useCallback(() => {
+    setHistory([]);
+    try {
+      localStorage.removeItem(SEARCH_HISTORY_KEY);
+    } catch {
+      // Best-effort.
+    }
+  }, []);
 
   /** Open the repo detail view (`localModels.viewVersions`); entering lazy-loads the tree once. */
   const openRepo = useCallback((repo: string) => {
@@ -74,10 +134,10 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         {model.gated && (
           <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>gated</span>
         )}
-        <StrataCompatBadge tier={repoFiles[model.id]?.strata?.tier ?? null} />
         {hfModelCats(model).map((k) => (
           <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
         ))}
+        <EngineCompatBadges compat={repoFiles[model.id]?.engineCompat ?? null} engines={compatEngines} selected={compatEngine} />
       </div>
       <span style={{ flexShrink: 0, width: 240, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
         {t('localModels.downloadsLabel')} {model.downloads.toLocaleString('en-US')} · {t('localModels.likesLabel')} {model.likes.toLocaleString('en-US')}
@@ -155,11 +215,11 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
           >
             <ExternalLink size={14} />
           </a>
-          <StrataCompatBadge tier={repoFiles[repo]?.strata?.tier ?? null} />
           {summary?.gated && <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>gated</span>}
           {summary && hfModelCats(summary).map((k) => (
             <CatTag key={k} fg={CAT_TAG[k]} label={t(`localModels.${CAT_KEY[k]}`)} />
           ))}
+          <EngineCompatBadges compat={repoFiles[repo]?.engineCompat ?? null} engines={compatEngines} selected={compatEngine} />
         </div>
         {summary && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
@@ -253,57 +313,51 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     if (detailRepo) return renderRepoDetail(detailRepo);
     const results = market?.models ?? [];
     const models = results.filter((model) => searchCat === 'all' || hfModelCats(model).includes(searchCat));
-    // Strata filter: ON means "show only repos a badge proves compatible" —
-    // the same tiers the row badge renders (a `no` or unknown row is filtered
-    // out, since the badge itself renders nothing there).
-    const strataOk = (repo: string) => {
-      const tier = repoFiles[repo]?.strata?.tier;
-      return tier === 'native' || tier === 'inplace' || tier === 'verified' || tier === 'possible';
+    // Engine-compat filter: a NAMED engine keeps only repos ITS OWN evidence
+    // proves compatible (the same tiers the row badge renders; an unknown or
+    // `unsupported` row is dropped, since the badge renders nothing there).
+    // The empty selection keeps every row and the badge shows the strongest
+    // tier any loaded engine proved.
+    const compatOk = (repo: string) => {
+      const tier = compatTierFor(repo);
+      return tier !== null && POSITIVE_COMPAT_TIERS[tier] === true;
     };
-    const visible = strataOnly ? models.filter((model) => strataOk(model.id)) : models;
+    const visible = compatEngine ? models.filter((model) => compatOk(model.id)) : models;
+    const compatName = compatEngines.find((engine) => engine.id === compatEngine)?.name ?? compatEngine;
     return (
-      <div style={TAB_COLUMN}>
+      <>
+        <div style={TAB_COLUMN}>
         {/* The tag a result row wears is filterable here too, the same pills the
             recommended and catalog tabs carry — otherwise the badge is decoration. */}
-        <div className="chip-row" role="group" aria-label={t('localModels.marketHot')}>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', alignSelf: 'center' }}>{t('localModels.marketHot')}</span>
-          {HF_HOT_KEYWORDS.map((keyword) => (
-            <Chip
-              key={keyword}
-              label={keyword}
-              pressed={marketQuery === keyword}
-              onToggle={() => {
-                setMarketQuery(keyword);
-                if (!marketLoading) void runSearch(keyword);
-              }}
-            />
-          ))}
-        </div>
         <div
           style={{ display: 'flex', gap: 10, alignItems: 'center' }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !marketLoading) void runSearch(marketQuery);
+            if (e.key === 'Enter' && e.target instanceof HTMLInputElement) submitSearch(marketQuery);
           }}
         >
           <SearchInput value={marketQuery} onChange={setMarketQuery} placeholder={t('localModels.marketSearchPlaceholder')} />
           <button
+            type="button"
+            className="btn"
+            style={{ height: 36, justifyContent: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}
+            onClick={() => setKeywordsOpen(true)}
+            title={t('localModels.marketHot')}
+          >
+            <Flame size={14} />
+            <span>{t('localModels.marketHot')}</span>
+          </button>
+          <button
             className="btn btn-primary"
             style={{ height: 36, minWidth: 84, justifyContent: 'center', flexShrink: 0 }}
-            onClick={() => void runSearch(marketQuery)}
+            onClick={() => submitSearch(marketQuery)}
             disabled={marketLoading}
           >
             {marketLoading ? <Loader2 size={14} style={SPIN} /> : <Search size={14} />}
             <span>{t('localModels.searchAction')}</span>
           </button>
         </div>
+
         <div className="chip-row" role="group" aria-label={t('localModels.catalogCatLabel')}>
-          <Chip
-            label={t('localModels.strataOnlyChip')}
-            pressed={strataOnly}
-            onToggle={() => setStrataOnly((v) => !v)}
-            title={t('localModels.strataVerifiedTip')}
-          />
-          <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
           {CAT_PILLS.map((key) => (
             <Chip
               key={key}
@@ -312,6 +366,23 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               onToggle={() => setSearchCat(key)}
             />
           ))}
+          {compatEngines.length > 0 && (
+            // Immediately after the category pills: the engine axis narrows
+            // the SAME results, so it reads as the next filter in the row.
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', alignSelf: 'center' }}>{t('localModels.compatEngineLabel')}</span>
+              <Combobox
+                value={compatEngine}
+                onChange={setCompatEngine}
+                options={[
+                  { value: '', label: t('localModels.compatEngineAll') },
+                  ...compatEngines.map((engine) => ({ value: engine.id, label: engine.name })),
+                ]}
+                style={{ width: 'auto', minWidth: 132 }}
+              />
+            </span>
+          )}
         </div>
         {marketLoading && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '18px 4px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
@@ -334,16 +405,76 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             // circles. Only a genuinely empty answer blames the search term.
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
               {results.length > 0
-                ? strataOnly
-                  ? t('localModels.strataOnlyEmpty')
+                ? compatEngine
+                  ? t('localModels.compatEngineEmpty', { engine: compatName })
                   : searchCat !== 'all'
                     ? t('localModels.marketCatEmpty', { cat: t(`localModels.${CAT_KEY[searchCat]}`) })
-                    : t('localModels.strataOnlyEmpty')
+                    : t('localModels.marketEmpty')
                 : t('localModels.marketEmpty')}
             </div>
           )}
         </div>
       </div>
+        {keywordsOpen && (
+          <Dialog
+            title={t('localModels.marketHot')}
+            onClose={() => setKeywordsOpen(false)}
+            closeLabel={t('common.close')}
+            width={520}
+            footerLeft={(
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                onClick={clearHistory}
+                disabled={history.length === 0}
+              >
+                <Trash2 size={12} />
+                <span>{t('localModels.marketHistoryClear')}</span>
+              </button>
+            )}
+            footerRight={(
+              <button type="button" className="btn btn-primary" onClick={() => setKeywordsOpen(false)}>
+                {t('common.close')}
+              </button>
+            )}
+          >
+            <div className="chip-row" role="group" aria-label={t('localModels.marketHot')}>
+              {HF_HOT_KEYWORDS.map((keyword) => (
+                <Chip
+                  key={keyword}
+                  label={keyword}
+                  pressed={marketQuery === keyword}
+                  onToggle={() => pickKeyword(keyword)}
+                />
+              ))}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                <History size={12} />
+                <span>{t('localModels.marketHistory')}</span>
+              </span>
+              {history.length === 0 ? (
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketHistoryEmpty')}</span>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {history.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      className="btn btn-sm"
+                      title={item}
+                      onClick={() => pickKeyword(item)}
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Dialog>
+        )}
+      </>
     );
   };
 

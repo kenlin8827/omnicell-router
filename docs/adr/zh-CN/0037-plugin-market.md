@@ -290,3 +290,25 @@ ADR-0032 让插件可选，并移除了所有自动包来源：全新安装零�
 - 私有仓库用一把令牌即可使用，但按每次安装它是**全有或全无**的：令牌自身的范围决定什么可读。网关为自己卡片读取保存**一把**令牌，并让每个源用自己的令牌扫描（§8、§10）——单个网关内按仓库授权（GitHub App 安装）仍是后续一步，而源行正是记录它的位置。
 - 打包安装无需在内置副本的前提下提供精选列表：网关会把官方注册表拉进 OCR home 并保持更新。不想产生这份流量的运维方关掉同步，网关就不会替市场建立任何连接（§12）。
 - 注册表变得不可达只是同步开关旁的一条提示，绝不会让市场页面报错：最后一次落盘的文件继续服务，这也是为什么更新徽标与升级能穿越一次 GitHub 故障继续工作。
+
+## 修订 — 2026-12-09：GitHub 令牌改为控制台设置，不再只有环境变量
+
+共享的 `GITHUB_TOKEN` 能把 API 上限从 60 提到 5000 次/小时，但只能在进程启动时提供。在共享出口 IP 上匿名额度很容易耗尽——引擎发布版本查询随之报 `release-lookup-failed`，而无法重启网关（或不知道环境变量杠杆）的运维方在控制台里没有任何补救手段。
+
+- **`githubToken` 与 `hfToken` 并列进入 `local-settings.json`。** `resolveGithubToken()` 按「控制台设置 → `GITHUB_TOKEN` 环境变量 → 匿名」解析，每次使用时读取，因此在本地设置页轮换后下一次请求即生效，无需重启。设置 GET 只返回 `githubTokenSet`/`githubTokenSource`/`githubTokenHint`（`••••` + 后 4 位），绝不返回明文。
+- **一条解析链喂给所有 GitHub API 读取方。** `githubHeaders()`、harness 的技能详情与宿主解析器请求头构造器、插件市场的注册表层（`envGithubToken`）、以及 Magnitude 引擎的发布版本查询，全部调用 `resolveGithubToken()`。在本地设置页填一次令牌，所有读取方同时提额；源级令牌对源读取仍然优先于环境层（行为不变）。
+- **这是数据访问 import，不是核心机制 import（ADR-0048 §1）。** `settings.ts` 只依赖 `cli/paths.ts`——Magnitude 包本来就从这里 import `getOcrHomeDir`；没有任何引擎机制模块跨越插件边界。
+- **覆盖最初症状。** Magnitude 的 `resolveLatestTag` 现在带上令牌，命中匿名 403 的运维方可以直接在设置页修复，而不必带着环境变量重启——这正是承载 HF 令牌的同一个页面。
+
+回归面：`backend/tests/local/settings-route.test.ts`（掩码往返、清空回退匿名、设置优先于环境变量）；全部 typecheck。
+
+## 修订 — 2026-12-09（二）：令牌是中立集成凭证，不是本地模型设置
+
+第一次修订把 `githubToken` 放进了 `local-settings.json`，入口放在本地模型页。但存储与解析器都在 `local/` 命名空间下，而读取方是 harness、插件市场、引擎发布查询和 Clash 探测——没有一个是本地模型子系统。字段的页面写着"本地模型"，实际职责却是"全局 GitHub 集成"。本次在不触碰 `config.yaml` 的前提下修正（令牌放那里会随整包配置的明文 GET/POST 与 raw YAML 编辑页流转，爆炸半径不对，而且会为一个本非路由设置的凭证逼出一次 schema 版本升级）：
+
+- **`backend/src/integrations/github.ts` 拥有该凭证。** 令牌存在 `<ocrHome>/github.json`（每次使用时读取 → 轮换后下一次请求即生效，无需重启），对外只暴露一条 `resolveGithubToken()` 链：控制台设置 → `GITHUB_TOKEN` 环境变量 → 匿名。`local/settings.ts` 不再出现 GitHub 令牌。
+- **独立的脱敏控制台接口** —— `backend/src/routes/integrations.ts` 的 `GET/PUT /api/admin/integrations/github-token`（由 `registerConsoleRoutes` 注册）。GET 只返回 `githubTokenSet`/`githubTokenSource`/`githubTokenHint`，明文绝不离开模块。入口从本地模型页移到全局系统设置页的「GitHub」分区。
+- **一条解析器喂给所有读取方（契约不变）。** `githubHeaders()`、`harness/detail.ts`、`harness/host/resolvers/github.ts`、插件市场的 `envGithubToken()`、Magnitude 引擎的 `release.ts`，现在全部从 `integrations/github.js` import `resolveGithubToken`。源级令牌仍优先于环境层。这是数据访问 import，不是核心机制 import（ADR-0048 §1）：该模块只依赖 `cli/paths.ts`，而 Magnitude 包本来就使用它。
+- **透明迁移存量。** `readGithubTokenSetting()` 仍会回退读取迁移前 `local-settings.json` 里的 `githubToken`，因此存量安装不中断；首次控制台写入会把值搬进 `github.json` 并删除旧键——此后只有一个真相源。
+
+回归面：`backend/tests/integrations/github-token.test.ts`（独立存储、掩码往返、清空回退匿名、设置优先于环境变量、存量迁移）、`backend/tests/local/settings-route.test.ts`（本地设置接口不再有 GitHub 字段）、全部 typecheck。

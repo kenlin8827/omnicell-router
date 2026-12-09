@@ -15,7 +15,6 @@
   --shell-sidebar-width: calc(var(--shell-rail-width) + var(--shell-rail-panel-width));
   --shell-sidebar-narrow: 236px;
   --shell-sidebar-compact: 68px;
-  --shell-content-max: 1720px;
   --shell-radius: 14px;
   --shell-control-radius: 9px;
   /* One gutter for everything inside the sidebar panel: search field, section
@@ -669,9 +668,10 @@ kbd {
 }
 .page-canvas {
   width: 100%;
-  max-width: var(--shell-content-max);
   height: 100%;
-  margin: 0 auto;
+  /* No centered max-width column: on wide windows it opened a dead gutter
+     beside the sidebar while the header stayed left-aligned. The canvas fills
+     the workspace (minus .app-main's padding), matching the header's edge. */
   /* ONE page == one canvas column that fills the viewport. A page root that
      forgets `height:100%` (or a page whose only child is a short card) then
      still reaches the bottom edge instead of leaving a dead band under it. The

@@ -26,8 +26,9 @@ import type { CallCredential, LLMProvider, UpstreamEventContext } from '../provi
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../ir/types.js';
 import type { ModelRegistration, ProviderConfig } from '../config/types.js';
 import { activeRunFor, servedNameFor, type LocalRun } from './runner.js';
+import { engineById } from './engines.js';
 import { beginRequest, completeRequest, failRequest, markGeneratedDelta, skipRequest } from './run-stats.js';
-import { listInstalledModels, readInstalledModels, type InstalledModel } from './model-store.js';
+import { listInstalledModels, profileFor, readInstalledModels, type InstalledModel } from './model-store.js';
 
 /** The reserved provider id. Core-owned: never in `providers.json`. */
 export const LOCAL_PROVIDER_ID = 'local';
@@ -105,6 +106,29 @@ export class LocalRunInactiveError extends Error {
     );
     this.name = 'LocalRunInactiveError';
     this.modelId = modelId;
+  }
+}
+/**
+ * The engine that owns a live run cannot name its served id for this
+ * registered model (the ADR-0048 §3 seam returned nothing). Like
+ * `LocalRunInactiveError` this is a STATE the client can act on, never an
+ * upstream fault: `breakerExempt` keeps a refused mapping from tripping the
+ * provider's breaker, and the message names the fix instead of the engine's
+ * bare `model_not_found` 404.
+ */
+export class LocalModelUnresolvedError extends Error {
+  public readonly statusCode = 503;
+  public readonly code = 'local_model_unresolved';
+  public readonly breakerExempt = true;
+  public readonly runId: string;
+
+  constructor(modelId: string, runId: string, detail: string) {
+    super(
+      `local model '${modelId}' cannot be served by its live run (${runId}) — ${detail}. ` +
+        'The gateway refuses to substitute a different model.',
+    );
+    this.name = 'LocalModelUnresolvedError';
+    this.runId = runId;
   }
 }
 
@@ -187,9 +211,10 @@ export class LocalDialProvider implements LLMProvider {
       throw err;
     }
     try {
+      const { request: dialRequest, upstreamModel } = await this.translated(request, model, base);
       const response = await this.innerAt(base).createCompletion(
-        request,
-        model,
+        dialRequest,
+        upstreamModel ? { ...model, upstreamModel } : model,
         upstreamEventContext,
         credential
       );
@@ -210,7 +235,7 @@ export class LocalDialProvider implements LLMProvider {
     }
   }
 
-  createStream(
+  async createStream(
     request: CanonicalRequest,
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
@@ -231,13 +256,88 @@ export class LocalDialProvider implements LLMProvider {
       else failRequest(runId, mark, err);
       throw err;
     }
+    // `translated` can refuse before any inner stream exists (the engine named
+    // no row for this file); that throw must release the gauge too, or the
+    // in-flight counter climbs forever.
+    let dialRequest: CanonicalRequest;
+    let upstreamModel: string | undefined;
+    try {
+      ({ request: dialRequest, upstreamModel } = await this.translated(request, model, base));
+    } catch (err) {
+      failRequest(runId, mark, err);
+      throw err;
+    }
     return this.innerAt(base)
-      .createStream(request, model, upstreamEventContext, credential)
+      .createStream(dialRequest, upstreamModel ? { ...model, upstreamModel } : model, upstreamEventContext, credential)
       .then((inner) => wrapStream(inner, runId, mark))
       .catch((err: unknown) => {
         failRequest(runId, mark, err);
         throw err;
       });
+  }
+
+  /**
+   * The request as the ENGINE answers it. A registration's upstream model name
+   * is the gateway's (ADR-0044 §7), but an engine whose served ids are its own
+   * vocabulary (the ADR-0048 §3 `resolveModelId` seam — an engine's own
+   * content-hash id) refuses that name. When the model's engine declares the
+   * seam, ask it with the live base; undefined falls back to the registered
+   * name (a built-in alias answers its own name, and an offline engine has no
+   * better word).
+   * One cache entry per (base, model id) — ports are reused, so this stays tiny.
+   */
+  private readonly resolvedIds = new Map<string, string>();
+  private async translated(request: CanonicalRequest, model: ModelRegistration, base: string): Promise<{ request: CanonicalRequest; upstreamModel?: string }> {
+    const installedId = installedIdFromLocal(model.id);
+    if (!installedId) return { request };
+    const run = activeRunFor(installedId);
+    const engine = run ? engineById(run.engine) : null;
+    const resolve = engine?.runtime?.resolveModelId;
+    if (!resolve) return { request };
+    // The run id (not the base) keys the cache: a port is reused across
+    // restarts, so a base key would serve a PREVIOUS run's inventory answer
+    // to a new engine process whose scan may have formed different groups.
+    const cacheKey = `${run!.id}|${model.id}`;
+    let served = this.resolvedIds.get(cacheKey);
+    if (served === undefined) {
+      const row = readInstalledModels()[installedId];
+      let answer: string | undefined;
+      try {
+        answer = await resolve({ modelId: model.upstreamModel, modelPath: row.filePath, profile: row ? profileFor(row, run!.engine) : {}, base });
+      } catch {
+        // A failed dial is retried on the next request — caching the failure
+        // here turned one early request (sent before the engine finished its
+        // first scan) into EVERY later request 404-ing for the whole run.
+        return { request };
+      }
+      if (!answer) {
+        // The engine answered and named no row for this registered file. With
+        // the run-scoped inventory the cause is real (the engine refuses the
+        // file, or its scan has not formed the group yet): FAIL CLOSED with a
+        // self-explanatory refusal rather than passing the registered name
+        // through, which the engine answers with a bare 404 model_not_found
+        // that reads as "the run is broken". An empty inventory is the scan
+        // still warming up, so the error says to retry.
+        const inventory = await fetch(`${base.replace(/\/v\d+\/?$/, '')}/api/v1/local-models`, { signal: AbortSignal.timeout(5_000) })
+          .then((res) => res.json() as Promise<{ models?: unknown[] }>)
+          .then((body) => (body.models?.length ?? 0))
+          .catch(() => -1);
+        throw new LocalModelUnresolvedError(
+          model.id,
+          run!.id,
+          inventory === 0
+            ? 'its engine is still scanning its model inventory; retry in a moment'
+            : `its engine (${run!.engine}) does not list the registered weights — restart the run from /local-run, and reinstall the engine if it keeps refusing`,
+        );
+      }
+      served = answer;
+      this.resolvedIds.set(cacheKey, served);
+    }
+    // The SERVED name rides the registration, not the request: the executor
+    // (openai-chat payload) names the wire model from `model.upstreamModel` and
+    // ignores `request.model`, so a per-call rewrite on the request alone was
+    // silently discarded — the engine kept receiving the registered name.
+    return served ? { request, upstreamModel: served } : { request };
   }
 
   /** The run that will answer `model` — the same resolution `baseline()` dials.

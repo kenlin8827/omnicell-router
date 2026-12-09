@@ -69,7 +69,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/proxy/egress-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
     { to: '/token-saver', labelKey: 'nav.tokenSaver', icon: Zap },
   ] },
-  /** Local inference (llama.cpp / Strata engines) and the HuggingFace model
+  /** Local inference engines and the HuggingFace model
    *  market share one group: local models lead (the actual payload), the
    *  market is how you get more, and engines are the infrastructure that
    *  runs them. The run monitor sits LAST: it observes whatever the rows above

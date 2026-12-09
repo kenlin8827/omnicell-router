@@ -219,7 +219,7 @@ function normalizeDistribution(raw: unknown, keys: string[]): Record<string, num
   const byLower = new Map<string, number>();
   for (const [key, value] of Object.entries(raw)) {
     const n = asNumber(value);
-    // Keep the raw magnitude until renormalization — models sometimes emit
+    // Keep the raw value until renormalization — models sometimes emit
     // counts or scores > 1 (e.g. { billing: 9, technical: 1 }); only
     // negatives are floored.
     if (n !== undefined) byLower.set(key.trim().toLowerCase(), n > 0 ? n : 0);

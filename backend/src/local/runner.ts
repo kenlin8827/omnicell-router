@@ -9,21 +9,21 @@
  * still one of our engines (a recycled pid belongs to a stranger — ADR-0043's
  * 2026-11-29 amendment), so the record re-enters `starting` and the readiness
  * poll resumes; deafness is deliberately NOT an adoption or a death gate, since
- * llama-server answers `/health` 503 while loading and Strata's front-end binds
- * only after the engine is READY. A row an older sweep closed too early is
+ * llama-server answers `/health` 503 while loading and a package engine's
+ * front-end binds only after the engine is READY. A row an older sweep closed too early is
  * re-probed from the runs-list poll (LAST-READOPT probe, throttled per id).
  * Runs persist as `<ocrHome>/engines/runs.json` so a restart never loses sight
  * of a live server it started.
  *
- * Today the runner drives llama.cpp's `llama-server` and Strata's engine — and
+ * Today the runner drives llama.cpp's `llama-server`, the package engines, and
  * any future engine — through ONE abstraction: each engine ships an
  * `EngineRuntime` (file gate, placement authority, spawn plan, profile) and this
  * module asks it instead of branching on an engine name (ADR-0045). Layered
  * execution for gateway-placed engines IS llama.cpp's `-ngl N` (N layers in
  * VRAM, the rest on CPU/RAM, mmap streaming the remainder from disk); the
  * placement plan (`plan.ts`) computes N and the console's automatic-layer-plan
- * panel previews it. Engines that own their own placement (Strata's
- * `--expert-cache`) are launched with `ngl: -1` and no layer plan at all.
+ * panel previews it. Engines that declare their own placement are launched
+ * with `ngl: -1` and no layer plan at all.
  *
  * Process output lands in a per-run ring (`runLogs`) the console's run-log
  * drawer polls. The same ring is snapshotted to
@@ -45,7 +45,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_LOCAL_RUN_PORT,
-  LOCAL_DEFAULT_CTX,
   LOCAL_RUN_LOG_KEEP_RUNS,
   LOCAL_RUN_MAX_RESTARTS,
   LOCAL_RUN_READOPT_INTERVAL_MS,
@@ -57,6 +56,7 @@ import { resolveEngineEnabled } from './settings.js';
 import { EventRing, MIHOMO_LOG_RING_CAPACITY, nextRingEventId } from '../utils/event-ring.js';
 import {
   engineById,
+  engineProcessHintSource,
   engineSupportFor,
   installedEngineFor,
   launchableEngines,
@@ -66,9 +66,10 @@ import {
 } from './engines.js';
 import type { EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
 import { readGgufMeta } from './gguf.js';
-import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
-import { profileFor, profilesOf, readInstalledModels, recordLaunchHistory, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
+import { autoCtx, engineOwnedCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
+import { modelsRoot, profileFor, profilesOf, readInstalledModels, recordLaunchHistory, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
 import { detectDependencies, type DetectReport } from './detect.js';
+import { findBinaries } from './install.js';
 
 export { llamaServerArgs } from './llamacpp.js';
 
@@ -92,25 +93,34 @@ async function machineVramMb(): Promise<number | undefined> {
 
 export type LocalRunStatus = 'starting' | 'ready' | 'stopping' | 'stopped' | 'failed';
 
-export interface LocalRunOptions {
+/**
+ * The gateway PLANNER's inputs: the values `resolveLocalLaunch` feeds
+ * `planPlacement` / `autoCtx`. They stay in the common layer because core
+ * consumes them itself (KV bytes, layer split, budget) — not because every
+ * engine has them. An engine with `placement: 'engine'` ignores the ones it
+ * does not map and declares them `false` in its `accepts`.
+ */
+export interface PlanInputs {
   /** Context length (tokens); 0 = the planner's auto pick. */
   ctx: number;
   /** Explicit GPU layer count; -1 = the planner's auto split. */
   ngl: number;
-  /** Flash attention toggle (`--flash-attn on`). */
-  flashAttn: boolean;
   /** KV cache quantised to q8_0 (`--cache-type-k/v q8_0`). */
   kvCacheQ8: boolean;
-  /** Reasoning parsing (`--jinja --reasoning-format auto`) for thinking models. */
-  reasoning: boolean;
-  /** Restart the server when it crashes (bounded, see defaults). */
-  autoRestart: boolean;
   /** Resource mode: true reserves VRAM/RAM headroom for the desktop and OS;
    *  false budgets nearly everything for the model (the plan preview used the
    *  same input, so the launch matches the bars). */
   headroom: boolean;
-  /** CPU thread count override; 0 = the engine's own default. */
-  threads: number;
+}
+
+/**
+ * One launch's submitted form. Engine-private knobs (flash attention, CPU
+ * threads, reasoning parsing) are NOT here: they live in the engine's own
+ * profile, so no engine sees a control its binary ignores.
+ */
+export interface LocalRunOptions extends PlanInputs {
+  /** Restart the server when it crashes (bounded, see defaults). */
+  autoRestart: boolean;
   /** Extra raw CLI arguments appended verbatim (the launch-arguments drawer). */
   extraArgs: string[];
 }
@@ -118,12 +128,9 @@ export interface LocalRunOptions {
 export const DEFAULT_RUN_OPTIONS: LocalRunOptions = {
   ctx: 0,
   ngl: -1,
-  flashAttn: true,
   kvCacheQ8: true,
-  reasoning: false,
   autoRestart: true,
   headroom: true,
-  threads: 0,
   extraArgs: [],
 };
 
@@ -162,7 +169,7 @@ export interface LocalRun {
   apiPath: string;
 }
 
-/** One sidecar process of a run (ADR-0045 — was Strata's vision sidecar only). */
+/** One sidecar process of a run (ADR-0045; the first sidecar was a vision encoder). */
 export interface LocalRunAux {
   /** Short name from the sidecar (`vision`). */
   name: string;
@@ -177,15 +184,11 @@ export interface LocalRunLogLine {
   text: string;
 }
 
-/** The slice of a child this module consumes (structural; tests fake it). */
-export interface LocalRunChildLike {
-  pid?: number;
-  on?(event: string, listener: (...args: any[]) => void): void;
-  stdout?: { on(event: string, listener: (chunk: unknown) => void): void } | null;
-  stderr?: { on(event: string, listener: (chunk: unknown) => void): void } | null;
-}
-
-export type LocalRunSpawnLike = (cmd: string, args: string[], opts: Record<string, unknown>) => LocalRunChildLike;
+import { pipeChildLines } from './engine-runtime.js';
+import type { LocalRunChildLike, LocalRunSpawnLike } from './engine-runtime.js';
+// Re-exported from the contract (engine-runtime.ts) — one spelling shared with
+// engine modules that spawn helper processes; do not re-declare here.
+export type { LocalRunChildLike, LocalRunSpawnLike } from './engine-runtime.js';
 
 export interface LocalRunnerDeps {
   fetchImpl?: typeof fetch;
@@ -517,7 +520,9 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function killTree(pid: number): boolean {
+/** Engine modules that spawn helper children cancel them through THIS kill —
+ *  identity-checked on the caller's side, tree-scoped here (ADR-0048 §4). */
+export function killTree(pid: number): boolean {
   const impl = dep('killTreeImpl');
   if (impl) return impl(pid);
   try {
@@ -532,10 +537,14 @@ function killTree(pid: number): boolean {
   }
 }
 
-/** Engine servers this gateway can be running: llama.cpp's binary and Strata's
- *  two (the front-end `python serve/server.py` and the engine exe). A pid whose
- *  command line names none of these is somebody else's process. */
-const ENGINE_PROCESS_HINT = /llama-server|llama\.exe|strata|serve[\\/]server\.py/i;
+/** Engine servers this gateway can be running: every REGISTERED engine's own
+ *  binary names (llama.cpp's historical spellings ride in the builder's
+ *  preamble). A pid whose command line matches none of them is somebody else's
+ *  process. Rebuilt per probe so a plugin engine that registers later is
+ *  covered (a static regex would freeze at boot). */
+function engineProcessHint(): RegExp {
+  return engineProcessHintSource();
+}
 
 /**
  * The command line of a pid, or `null` when the OS cannot answer. Used ONLY to
@@ -575,7 +584,7 @@ function processCommandLine(pid: number): string | null {
 function pidLooksLikeOurEngine(pid: number): boolean | null {
   const commandLine = processCommandLine(pid);
   if (commandLine == null) return null;
-  return ENGINE_PROCESS_HINT.test(commandLine);
+  return engineProcessHint().test(commandLine);
 }
 
 /**
@@ -607,7 +616,7 @@ function processCommandLineAsync(pid: number): Promise<string | null> {
 async function pidLooksLikeOurEngineAsync(pid: number): Promise<boolean | null> {
   const commandLine = await processCommandLineAsync(pid);
   if (commandLine == null) return null;
-  return ENGINE_PROCESS_HINT.test(commandLine);
+  return engineProcessHint().test(commandLine);
 }
 
 /**
@@ -680,14 +689,19 @@ export type StartRunResult = { ok: true; run: LocalRun } | { ok: false; code: st
  * The engine's server binary among the unpacked ones: the catalog's own
  * `binaryNames` order wins (a `-cli` helper never takes the `-server` slot),
  * and the first binary is the fallback for a build whose names moved.
+ * An EMPTY record (`binaries: []` — written by an older install flow whose
+ * name comparison could not match, or a hand-moved directory) falls back to
+ * a RESCAN of the recorded install dir: the files on disk are the fact, the
+ * record is a cache of them.
  */
-function pickBinary(install: { binaries: string[] }, engine: EngineDef): string | null {
+function pickBinary(install: { installDir: string; binaries: string[] }, engine: EngineDef): string | null {
+  const binaries = install.binaries.length > 0 ? install.binaries : findBinaries(engine, install.installDir);
   const stem = (p: string): string => path.basename(p).toLowerCase().replace(/\.(exe|bat|cmd)$/i, '');
   for (const wanted of engine.binaryNames) {
-    const hit = install.binaries.find((bin) => stem(bin) === wanted.toLowerCase());
+    const hit = binaries.find((bin) => stem(bin) === wanted.toLowerCase());
     if (hit) return hit;
   }
-  return install.binaries[0] ?? null;
+  return binaries[0] ?? null;
 }
 
 /** The backend family of one install (drives the planner, not the engine). */
@@ -760,7 +774,7 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
   // The per-engine console switch (ADR-0045 §10): a disabled engine refuses
   // every launch BEFORE any install/verdict work, with its own code so the
   // console names the switch instead of a generic cannot-serve.
-  if (!resolveEngineEnabled(engine.id)) {
+  if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
     return { ok: false, code: 'engine-disabled', error: `${engine.name} is disabled in local settings — enable it there before launching` };
   }
   const runtime = engine.runtime;
@@ -775,7 +789,7 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
 
   // Target resolution: the explicit pick, else the engine's only install,
   // else the GPU-backed install when there is a choice. A row the engine
-  // declares itself (a Strata shape component) stands in for a missing install
+  // declares itself (a shape component) stands in for a missing install
   // record — the explicit pick selects among those too, so a shape-only machine
   // launches instead of reading "not installed".
   const installs = Object.values(readInstalledEngines()).filter((r) => r.engine === engine.id);
@@ -826,10 +840,7 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
     // The engine owns placement: the layer planner is BYPASSED rather than
     // faked (ADR-0044 §5). `ngl -1` = not applicable, which is how the
     // console knows not to draw layer bars.
-    const fallback = meta.ok && meta.maxCtx ? Math.min(meta.maxCtx, LOCAL_DEFAULT_CTX) : LOCAL_DEFAULT_CTX;
-    ctx = runtime.resolveCtx
-      ? runtime.resolveCtx({ requested: options.ctx, profile, meta: meta.ok ? meta : null })
-      : fallback;
+    ctx = engineOwnedCtx(runtime, { requested: options.ctx, profile, meta: meta.ok ? meta : null });
     ngl = -1;
   } else {
     // The launch parameters ARE the plan: the same estimator the console's
@@ -968,9 +979,12 @@ export async function buildSpawnPlan(
       modelPath,
       profile: profileOverride ?? (model ? profileFor(model, run.engine) : undefined),
       ...(vramMb != null ? { vramMb } : {}),
+      // Engines that scan their own store need the gateway's tree; engines
+      // that do not ignore it.
+      modelsRoot: modelsRoot(),
       // The operator's name, when set — the engine answers as it (ADR-0044 §7).
       ...(model?.name?.trim() ? { servedName: model.name.trim() } : {}),
-      // llama.cpp auto draft reads this; Strata ignores it (its front-end picks).
+      // llama.cpp auto draft reads this; engines with their own drafting ignore it.
       ...(model?.draftMatch ? { draftMatch: model.draftMatch } : {}),
       port: run.port,
       host: run.host,
@@ -999,7 +1013,7 @@ export interface LocalLaunchProcess {
   aux: boolean;
   port?: number;
   /** Files this process is handed, with the content a preview would write
-   *  (Strata's `--config <file>`): the argv alone hides the engine command line. */
+   *  (a generated `--config <file>`): the argv alone hides the engine command line. */
   derived?: { path: string; content: string }[];
 }
 
@@ -1072,24 +1086,6 @@ export async function previewLocalLaunch(input: ResolveLocalLaunchInput): Promis
   };
 }
 
-/**
- * Drain one child pipe into whole lines (an undrained pipe can block the
- * child). Shared with the build supervisor (build-jobs.ts).
- */
-export function pipeChildLines(pipe: LocalRunChildLike['stdout'], onLine: (line: string) => void): void {
-  if (!pipe) return;
-  let pending = '';
-  pipe.on('data', (chunk) => {
-    pending += typeof chunk === 'string' ? chunk : String(chunk);
-    const lines = pending.split(/\r?\n/);
-    pending = lines.pop() ?? '';
-    for (const line of lines) onLine(line);
-    if (pending.length > 8192) {
-      onLine(pending);
-      pending = '';
-    }
-  });
-}
 
 function attachPipes(run: LocalRun, child: LocalRunChildLike, label?: string): void {
   const attach = (pipe: LocalRunChildLike['stdout'], stream: 'stdout' | 'stderr') => {
@@ -1628,8 +1624,8 @@ export async function restoreLocalRuns(): Promise<void> {
       // engine; a boot-time health probe cannot prove it stopped working.
       // The case that previously killed it is a model that was still loading
       // when the gateway died: llama-server answers /health 503 while loading
-      // and Strata's server.py does not even bind its port before the engine
-      // is READY (ADR-0045 §12), so the endpoint is unreachable for minutes.
+      // and a package engine's front-end does not even bind its port before the
+      // engine is READY (ADR-0045 §12), so the endpoint is unreachable for minutes.
       // A ready row with a transiently deaf endpoint (busy queue, reconnect
       // hiccup) previously got a FINAL `gateway-restarted` tombstone over a
       // perfectly good server. In both cases the pid is the whole story: a
@@ -1720,7 +1716,7 @@ export function servingRuns(): LocalRun[] {
 
 /** The name the local server answers as `model`, given the registry record.
  *  The record's name wins (ADR-0044 §7 — every record has one); then an engine
- *  whose profile owns the served name (Strata's `model_name`); otherwise the
+ *  whose profile owns the served name (`model_name`); otherwise the
  *  file stem is the honest default for a record written before names existed. */
 export function servedNameFor(model: InstalledModel): string {
   const named = model.name?.trim();

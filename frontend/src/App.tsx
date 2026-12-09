@@ -146,18 +146,18 @@ export const App: React.FC = () => {
             an unknown segment normalize to `recommended` inside the page. */}
         <Route path="model-market/catalog/:engine" element={<ModelMarketPage />} />
         <Route path="model-market/:tab?" element={<ModelMarketPage />} />
-        {/* The catalog tab is PER ENGINE (`catalog/llm-asm`): the registry may
+        {/* The catalog tab is PER ENGINE (`catalog/<engine>`): the registry may
             report several engines with `catalog: true`, and the page renders
             one official tab per engine. The engine segment is REQUIRED — an
             optional one would swallow the bare `catalog` URL (which must keep
             carrying `tab=catalog` so the page can normalize it to the first
             engine) — and a bare `catalog` normalizes inside the page. */}
         {/* Segments this page shipped under while the views were being split,
-            one hop each: `official` named the catalog view by its authority,
-            `strata` by the one engine that published a table, and `search`
-            named the mechanism instead of the source. */}
+            one hop each: `official` named the catalog view by its authority and
+            `search` named the mechanism instead of the source. An engine-named
+            bookmark from that era falls through to `:tab?`, which normalizes an
+            unknown segment inside the page. */}
         <Route path="model-market/official" element={<Navigate to="/model-market/catalog" replace />} />
-        <Route path="model-market/strata" element={<Navigate to="/model-market/catalog" replace />} />
         <Route path="model-market/search" element={<Navigate to="/model-market/huggingface" replace />} />
         <Route path="installed-models" element={<InstalledModelsPage />} />
         <Route path="local-run" element={<LocalRunPage />} />

@@ -369,8 +369,8 @@ export const LOCAL_RUN_LOG_KEEP_RUNS = 30;
 /**
  * The context a launch resolves to when the model's header declares no trained
  * ceiling AND the engine owns ctx (so the gateway's ladder never runs). Every
- * engine-owned resolver (`StrataProfile.maxContext` default, the runner's
- * fallback, the plan preview's, the tuner's) reads THIS one value — four copies
+ * engine-owned resolver (a maxContext default, the runner's fallback, the
+ * plan preview's, the tuner's) reads THIS one value — four copies
  * of `32768` is exactly the drift twin AGENTS.md forbids, and the console's ctx
  * picker would climb past a ceiling no launch honours.
  */

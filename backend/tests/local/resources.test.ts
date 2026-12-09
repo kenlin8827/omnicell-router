@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } from '../../src/local/resources.js';
+import { ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } from '../../../plugins/strata-engine/src/resources.js';
 
 const GiB = 1_073_741_824;
 

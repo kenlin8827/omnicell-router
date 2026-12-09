@@ -7,6 +7,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Download, Eye, Loader2, MemoryStick } from 'lucide-react';
 import { type LocalEngineCatalogFamily, type LocalEngineCatalogModel } from '../../lib/api';
+import { refusalPartName } from '../../lib/local-engine-verdict';
 import { useI18n } from '../../i18n/I18nContext';
 import { SearchInput } from '../../components/SearchInput';
 import { Chip } from '../../components/Chip';
@@ -25,11 +26,21 @@ import {
   catalogModelReadsPictures,
   filterCatalogFamilies,
   fmtSize,
+  groupCatalogByRepo,
 } from './shared';
 import type { MarketCore } from './useMarketCore';
 
+/**
+ * `owner/Qwen3.5-4B-MTP-GGUF` → `Qwen3.5-4B-MTP`. A repository is the
+ * only identity a catalog row carries; a family can hold several of them, and
+ * two `Q4` rows under one header are otherwise indistinguishable. The listing
+ * is anchored to one official HF account, so there is no owner to disambiguate.
+ */
+const catalogModelBase = (repo: string): string =>
+  (repo.split('/').at(-1) ?? repo).replace(/-gguf$/i, '');
+
 export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const {
     catalog,
     catalogLoading,
@@ -38,12 +49,13 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     catalogGates,
     catalogQuery,
     changeCatalogQuery,
-    catalogKind,
+    catalogKindFilterable,
+    catalogKindFilter,
     changeCatalogKind,
     catalogCat,
     changeCatalogCat,
-    openFamily,
-    toggleFamily,
+    openModel,
+    toggleModel,
     showCatalogDetails,
     setShowCatalogDetails,
     rowStates,
@@ -89,9 +101,9 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
       : gate.code === 'shape-engine-required'
         ? t('localModels.catalogGateShapeEngine', { component: gate.part?.name ?? '—' })
         : gate.code === 'front-end-required'
-          ? t('localModels.catalogGateFrontEnd')
+          ? t('localModels.catalogGateFrontEnd', { part: refusalPartName(gate.part, { t, lang }) })
           : gate.code === 'engine-not-installed'
-            ? t('localModels.catalogGateEngineMissing', { engine: catalogEngine?.name ?? 'Strata' })
+            ? t('localModels.catalogGateEngineMissing', { engine: catalogEngine?.name ?? '' })
             : gate.code === 'engine-too-old'
               ? t('localModels.catalogGateEngineOld', { version: gate.param ?? '—' })
               : gate.code === 'needs-nvidia'
@@ -194,20 +206,18 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   };
 
   /**
-   * The engine's own catalog (`localModels.tabOfficial`) as a SINGLE-OPEN
-   * accordion: one collapsed header per family (`localModels.catalogVariants`
-   * sizes · size range), opening one folds the previous, so exactly one
-   * family's sizes are revealed at a time. Collapsed is the default — the
-   * family list is the operator's table of contents, and 20+ size rows at once
-   * buried the families nobody was scrolling to. The copy and the pins are
-   * the table's; the per-host readiness verdict is the gateway's and lives on
-   * the SIZE rows (a missing part is a note plus a jump), because the gate is
-   * per size: one size can need a shape engine the sibling sizes do not.
+   * The engine's own catalog (`localModels.tabEngine`) as a SINGLE-OPEN
+   * accordion with TWO levels: MODEL (repository) → SIZE. There is no family
+   * tier — the family's facts (lab, tags, layout) are demoted to the model
+   * header's badges, and a repo that the vendor's curated table and the Hub
+   * scan both list merges into ONE card. Opening one model folds the previous,
+   * so exactly one model's sizes are on screen; collapsed is the default.
+   * The per-host readiness verdict is the gateway's and lives on the SIZE rows
+   * (a missing part is a note plus a jump), because the gate is per size.
    *
-   * The filter above the table searches the whole catalog (family copy, size
-   * id/about, repository, requirements, layout vocabulary): its first surviving
-   * family opens (single-open, so exactly one) and every header's count reads
-   * the KEPT sizes, so a header never promises rows the filter hid.
+   * The filter above the table searches family copy, size id/about, repository
+   * and requirements: its first surviving model opens, and every header's
+   * count reads the KEPT sizes, so a header never promises hidden rows.
    */
 
   const renderCatalog = () => {
@@ -228,28 +238,33 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         </div>
       );
     }
-    const filtering = catalogQuery.trim().length > 0 || catalogKind !== 'all' || catalogCat !== 'all';
-    const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKind, catalogCat);
+    const filtering = catalogQuery.trim().length > 0 || catalogKindFilter !== 'all' || catalogCat !== 'all';
+    const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, catalogCat);
+    const modelGroups = groupCatalogByRepo(rows);
     return (
       <div style={TAB_COLUMN}>
-        {/* Compatibility chips own the row ABOVE the query. The table mixes
-            general GGUF families with the engine's own packs, so "will this run
-            outside this engine?" is a first-class filter, not a detail line. */}
-        <div className="chip-row" role="group" aria-label={t('localModels.catalogKindLabel')}>
-          <Chip label={t('localModels.catalogKindAll')} pressed={catalogKind === 'all'} onToggle={() => changeCatalogKind('all')} />
-          <Chip
-            label={t('localModels.catalogKindGeneral')}
-            pressed={catalogKind === 'general'}
-            onToggle={() => changeCatalogKind('general')}
-            title={t('localModels.catalogKindGeneralHint')}
-          />
-          <Chip
-            label={t('localModels.catalogKindDedicated')}
-            pressed={catalogKind === 'dedicated'}
-            onToggle={() => changeCatalogKind('dedicated')}
-            title={t('localModels.catalogKindDedicatedHint')}
-          />
-        </div>
+        {/* Compatibility chips own the row ABOVE the query — but ONLY on a
+            table that actually mixes general GGUF families with the engine's
+            own packs. A single-class table (every family is GGUF) has nothing
+            for this axis to separate, so "engine pack" would be a permanently
+            empty chip. */}
+        {catalogKindFilterable && (
+          <div className="chip-row" role="group" aria-label={t('localModels.catalogKindLabel')}>
+            <Chip label={t('localModels.catalogKindAll')} pressed={catalogKindFilter === 'all'} onToggle={() => changeCatalogKind('all')} />
+            <Chip
+              label={t('localModels.catalogKindGeneral')}
+              pressed={catalogKindFilter === 'general'}
+              onToggle={() => changeCatalogKind('general')}
+              title={t('localModels.catalogKindGeneralHint')}
+            />
+            <Chip
+              label={t('localModels.catalogKindDedicated')}
+              pressed={catalogKindFilter === 'dedicated'}
+              onToggle={() => changeCatalogKind('dedicated')}
+              title={t('localModels.catalogKindDedicatedHint')}
+            />
+          </div>
+        )}
         {/* The use-case axis, the SAME pills the recommended tab carries: the
             tag a row wears has to be filterable here too, or it is decoration. */}
         <div className="chip-row" role="group" aria-label={t('localModels.catalogCatLabel')}>
@@ -290,25 +305,25 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         </div>
         <div style={LIST_SCROLL}>
           <div className="catalog-families">
-            {filtering && rows.length === 0 && (
+            {filtering && modelGroups.length === 0 && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 {catalogQuery.trim()
                   ? t('localModels.catalogNoMatch', { query: catalogQuery.trim() })
                   : catalogCat !== 'all'
                     ? t('localModels.catalogCatEmpty', { cat: t(`localModels.${CAT_KEY[catalogCat]}`) })
                     : t('localModels.catalogKindEmpty', {
-                      kind: t(catalogKind === 'general' ? 'localModels.catalogKindGeneral' : 'localModels.catalogKindDedicated'),
+                      kind: t(catalogKindFilter === 'general' ? 'localModels.catalogKindGeneral' : 'localModels.catalogKindDedicated'),
                     })}
               </div>
             )}
-            {rows.map(({ family, models }) => {
-              // Single-open: the family the operator picked (or the query's
+            {modelGroups.map(({ repo, rows: pairs }) => {
+              // Single-open: the model the operator picked (or the query's
               // first survivor) is the only body rendered below a header.
-              const open = openFamily === family.id;
-              // The layout is the engine's declaration of how these weights become
-              // a launch, so it drives the badge — and every layout here has a
-              // path now (pack the GGUFs / read them in place / the files ARE the
-              // pack).
+              const open = openModel === repo;
+              // A repo can be declared by a curated family AND appear in the
+              // Hub supplement. The first row's family supplies the header's
+              // facts; each size keeps its own family for gates + downloads.
+              const family = pairs[0].family;
               const layout = family.layout;
               const familyKind = catalogKindOf(family);
               const layoutLabel = layout.kind === 'gguf-pack'
@@ -318,44 +333,33 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                   : layout.kind === 'shape-pack'
                     ? t('localModels.catalogLayoutShape', { component: layout.component, roles: layout.roles.join(' / ') })
                     : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
-              const sizes = models.map((model) => model.downloadBytes);
+              const sizes = pairs.map(({ model }) => model.downloadBytes);
               const smallest = sizes.length > 0 ? fmtSize(Math.min(...sizes)) : '';
               const largest = sizes.length > 0 ? fmtSize(Math.max(...sizes)) : '';
-              // A family whose sizes all round to the same figure (NVFP4's two
-              // builds) reads as a broken range: compare the FORMATTED values, so
-              // 119.2 GB – 119.2 GB collapses to one figure.
+              // Compare FORMATTED values so 119.2 GB – 119.2 GB folds to one.
               const sizeText = sizes.length === 0 ? '' : smallest === largest ? smallest : `${smallest} – ${largest}`;
               return (
-                <div key={family.id} data-catalog-family={family.id} className={`form-section form-section-card${open ? '' : ' form-section-card-closed'}`}>
-                  {/* One grid for every header: fixed indicator column, the title
-                      truncating first, the count never wrapping. Without the fixed
-                      columns a long title + by-line + refusal chip re-flowed onto a
-                      second line, so some headers were 41px and others 47px. */}
+                <div key={repo} data-catalog-model={repo} className={`form-section form-section-card${open ? '' : ' form-section-card-closed'}`}>
+                  {/* One grid for every header: fixed indicator column, the
+                      title truncating first, the count never wrapping. */}
                   <button
                     type="button"
                     className="form-section-toggle catalog-family-head"
                     aria-expanded={open}
-                    onClick={() => toggleFamily(family.id)}
-                    title={[family.about, family.license].filter(Boolean).join('\n') || undefined}
+                    onClick={() => toggleModel(repo)}
+                    title={[repo, family.title, family.about, family.license].filter(Boolean).join('\n') || undefined}
                   >
-                    {/* The indicator leads the row: on a collapsed accordion the
-                        left edge is where the eye looks for "there is more". */}
                     <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
                       {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
                     </span>
-                    <span className="catalog-family-title">{family.title}</span>
-                    {/* The use-case tags lead the facts: what the family is FOR
-                        is the first question a row answers, and it is the same
-                        badge the recommended tab wears. `vision` here is the
-                        derived one — the family's downloads carry a projector. */}
+                    {/* The model — not the family — is the headline. The repo
+                        basename is what an operator searches for and installs. */}
+                    <span className="catalog-family-title">{catalogModelBase(repo)}</span>
                     <span className="catalog-use-tags">
                       {catalogFamilyTags(family).map((tag) => (
                         <CatTag key={tag} fg={CAT_TAG[tag]} label={t(`localModels.${CAT_KEY[tag]}`)} />
                       ))}
                     </span>
-                    {/* Compatibility tag beside the title: the filter above can
-                        prove the axis exists, but a row must still say which
-                        class it belongs to without the operator filtering. */}
                     <span
                       className="badge badge-tone catalog-kind-badge"
                       style={{ '--badge-tone': familyKind === 'general' ? 'var(--accent-emerald)' : 'var(--accent-violet)' } as React.CSSProperties}
@@ -363,37 +367,59 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                     >
                       {t(familyKind === 'general' ? 'localModels.catalogKindGeneralTag' : 'localModels.catalogKindDedicatedTag')}
                     </span>
-                    <span className="catalog-family-by">{family.by}</span>
-                    {/* The layout is a RUN ATTRIBUTE, so it is shown for every
-                        family — it is what the engine will do with these weights
-                        (pack them / read them in place / they are its own format),
-                        not a verdict on whether they may be installed. */}
-                    <span className="badge catalog-layout-badge">
-                      {layoutLabel}
-                    </span>
+                    {/* The family keeps a quiet by-line: it is provenance, not
+                        a navigable level — the tooltip carries its full copy. */}
+                    <span className="catalog-family-by">{family.title}</span>
+                    <span className="badge catalog-layout-badge">{layoutLabel}</span>
                     <span className="catalog-family-count">
-                      {models.length > 0 && (
-                        <>
-                          {models.length === 1
-                            ? t('localModels.catalogVariantsOne')
-                            : t('localModels.catalogVariants', { n: models.length })}
-                          {sizeText && <span> · {sizeText}</span>}
-                        </>
-                      )}
+                      {pairs.length === 1
+                        ? t('localModels.catalogVariantsOne')
+                        : t('localModels.catalogVariants', { n: pairs.length })}
+                      {sizeText && <span> · {sizeText}</span>}
                     </span>
                   </button>
                   {open && (
                     <div className="form-section-card-body catalog-family-body">
-                      {/* The family's own copy is one line of context, not a
-                          paragraph: showed in full when the operator asked for
-                          details, otherwise it is the header's tooltip. */}
                       {showCatalogDetails && (
                         <div className="catalog-family-about">
-                          {family.about}
+                          {repo}
+                          {family.about && <div style={{ opacity: 0.8 }}>{family.about}</div>}
                           {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
                         </div>
                       )}
-                      {models.map((model, index) => renderCatalogModel(family, model, index === 0))}
+                      {/* One repository can carry two naming systems: the
+                          vendor's short quant codes (Q4 / Q6 / DFLASH) and the
+                          Hub scan's full path ids (BF16/…, MTP/…). They are
+                          different KINDS of row — the curated ones have drafter
+                          /projector/dependency semantics, the scanned ones are
+                          bytes only — so a flat run of 28 reads as noise. Split
+                          by provenance (`vendor: false` = scan) under a plain
+                          LABEL: no third accordion level, the two layers stay
+                          model → size. Each row keeps its own family for its
+                          gate + download, and a group present with zero rows
+                          after a filter is not rendered at all. */}
+                      {(() => {
+                        const curated = pairs.filter(({ model }) => model.vendor !== false);
+                        const scanned = pairs.filter(({ model }) => model.vendor === false);
+                        const groups: { key: string; label: string; hint: string; rows: typeof pairs }[] = [
+                          { key: 'curated', label: t('localModels.catalogSourceCurated'), hint: t('localModels.catalogSourceCuratedHint'), rows: curated },
+                          { key: 'hub', label: t('localModels.catalogSourceHub'), hint: t('localModels.catalogSourceHubHint'), rows: scanned },
+                        ].filter((group) => group.rows.length > 0);
+                        return groups.map((group, groupIndex) => (
+                          <div className="catalog-size-group" key={group.key}>
+                            {groups.length > 1 && (
+                              <div className="catalog-size-group-head" title={group.hint}>
+                                <span>{group.label}</span>
+                                <span className="catalog-size-group-count">
+                                  {t('localModels.catalogVariants', { n: group.rows.length })}
+                                </span>
+                              </div>
+                            )}
+                            {group.rows.map(({ family: rowFamily, model }, index) =>
+                              renderCatalogModel(rowFamily, model, groupIndex === 0 && index === 0))}
+                          </div>
+                        ));
+                      })()}
                     </div>
                   )}
                 </div>

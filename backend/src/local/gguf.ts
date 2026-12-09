@@ -89,8 +89,8 @@ export interface GgufReadOptions {
   vocab?: boolean;
   /** Walk the tensor directory looking for llama.cpp's merged-tensor names.
    *  Off by default: the tensor records sit between the metadata section and
-   *  the data section, so the walk costs one more header pass — only the
-   *  Strata pack gate needs it. */
+   *  the data section, so the walk costs one more header pass — only a
+   *  pack gate needs it. */
   mergedTensors?: boolean;
 }
 

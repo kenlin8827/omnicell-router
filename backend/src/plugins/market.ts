@@ -4,6 +4,7 @@ import JSON5 from 'json5';
 
 import { safeWriteJson } from '../cli/clients/base.js';
 import { compiledSnapshotExe } from '../cli/paths.js';
+import { resolveGithubToken } from '../integrations/github.js';
 import { githubHeaders } from '../harness/common/github.js';
 import { DEFAULT_REGISTRY_SYNC_INTERVAL_MS, PLUGIN_REGISTRY_MAX_BYTES, REGISTRY_SYNC_RETRY_MS } from '../config/defaults.js';
 import {
@@ -1305,11 +1306,12 @@ function marketAuthHeaders(token?: string | null): Record<string, string> {
   return { ...base, Authorization: `Bearer ${resolved}` };
 }
 
-/** The env tier, kept out of the source model: `GITHUB_TOKEN` is ambient
- *  configuration for the REGISTRY's own reads, not a stored credential. */
+/** The ambient tier for the REGISTRY's own reads (a registry entry has no
+ *  source to borrow a token from). Resolved through the shared chain so the
+ *  Local Settings githubToken field is honored too: console setting →
+ *  GITHUB_TOKEN env → anonymous. Source-level tokens still outrank it. */
 function envGithubToken(): string | undefined {
-  const env = process.env.GITHUB_TOKEN?.trim();
-  return env || undefined;
+  return resolveGithubToken().token || undefined;
 }
 
 async function fetchText(

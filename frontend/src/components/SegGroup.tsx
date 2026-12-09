@@ -102,7 +102,9 @@ export const SegGroup: React.FC<{
           /* The current pick never disables itself: greying it out would trap
            * the operator with no way back to another segment. */
           disabled={o.disabled && !active}
-          title={o.disabled && !active ? undefined : o.title}
+          /* A disabled segment is exactly where the reason lives: the tip is
+           * the only channel a disabled button has, so it is NEVER dropped. */
+          title={o.title}
           aria-label={o.label ? undefined : (o.title ?? o.value)}
           onClick={() => onChange(o.value)}
           style={{
@@ -118,10 +120,12 @@ export const SegGroup: React.FC<{
             gap: 6,
             /* Wrapped rows: the container draws no frame, so each segment
              * borders itself; the group's 6px gap keeps them apart as a chip
-             * row that wraps cleanly. */
+             * row that wraps cleanly. The unselected fill is the chip bg —
+             * a transparent segment over the page reads as borderless, the
+             * 9%-alpha divider alone is invisible on both themes. */
             border: wrap ? '1px solid var(--divider)' : 'none',
-            ...(wrap ? { borderRadius: m.radius } : { borderRight: i < options.length - 1 ? '1px solid var(--divider)' : 'none' }),
-            background: active ? 'var(--btn-primary-bg)' : 'transparent',
+            ...(wrap ? { borderRadius: m.radius, background: active ? 'var(--btn-primary-bg)' : 'var(--chip-bg)' }
+              : { borderRight: i < options.length - 1 ? '1px solid var(--divider)' : 'none', background: active ? 'var(--btn-primary-bg)' : 'transparent' }),
             color: active ? 'var(--btn-primary-text)' : 'var(--text-main)',
             cursor: o.disabled ? 'not-allowed' : 'pointer',
             opacity: o.disabled ? 0.4 : 1,
@@ -136,7 +140,7 @@ export const SegGroup: React.FC<{
              *  both the active (primary-bg) and inactive fill. */
             <span
               aria-hidden
-              style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px 0 6px' }}
+              style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px' }}
             />
           )}
           {o.label2}

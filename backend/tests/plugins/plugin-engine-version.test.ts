@@ -12,9 +12,11 @@ import {
 /**
  * The engine declaration (ADR-0036 Amendment 1). ONE integer, compared: a
  * package names the engine it was developed against in `apiVersion`, and the
- * host compares that with the engine it runs. There is no window — every case
- * below is written against the exported constants so an engine bump proves the
- * rule still behaves instead of failing on a stale literal.
+ * host compares that with the contracts it implements. There is no PACKAGE-side
+ * window — but the HOST's window can span more than one contract (Amendment 5:
+ * engine 3 still implements contract 2). Every case below is written against
+ * the exported constants so an engine bump proves the rule still behaves
+ * instead of failing on a stale literal.
  */
 
 const manifest = (extra: Record<string, unknown> = {}) =>
@@ -33,8 +35,24 @@ describe('plugin engine: one integer, two names', () => {
     // The whole point of the amendment: `apiVersion` is the engine
     // declaration, so a second number would be a second truth for one fact.
     assert.equal(PLUGIN_ENGINE_VERSION, SUPPORTED_PLUGIN_API);
-    assert.equal(MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API);
+    // The LOWER bound is a different fact: which older contracts THIS build
+    // still implements. It is no longer welded to the ceiling (Amendment 5) —
+    // welding them is what used to make every engine bump a cliff.
+    assert.ok(MIN_SUPPORTED_PLUGIN_API < SUPPORTED_PLUGIN_API);
     assert.equal(Number.isInteger(PLUGIN_ENGINE_VERSION), true);
+    assert.equal(Number.isInteger(MIN_SUPPORTED_PLUGIN_API), true);
+  });
+
+  it('admits EVERY contract in the host window, including the previous engine', () => {
+    // ADR-0036 Amendment 5: OCR must keep running plugins written for the old
+    // engine. The nine in-tree apiVersion-2 packages are not republished.
+    assert.ok(SUPPORTED_PLUGIN_API - MIN_SUPPORTED_PLUGIN_API >= 1, 'a compatibility floor must be open');
+    for (let api = MIN_SUPPORTED_PLUGIN_API; api <= SUPPORTED_PLUGIN_API; api++) {
+      const declared = manifest({ apiVersion: api });
+      assert.equal(pluginEngineCompatibility(declared).compatible, true, `contract ${api} must load`);
+      assert.equal(pluginEngineRefusal(declared), undefined, `contract ${api} must not be refused`);
+      assert.doesNotThrow(() => validatePluginManifest(declared, 'plugin'), `contract ${api} must validate`);
+    }
   });
 
   it('lets a package on this engine through, and says nothing about it', () => {

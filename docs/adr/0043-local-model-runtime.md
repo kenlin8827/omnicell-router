@@ -105,7 +105,7 @@ every row keeps its own URL in `ResolvedRelease.assetUrls` and its digest in
 `ResolvedRelease.digests`, so the installer never guesses
 `releases/download/<tag>/<asset>` and never installs unverified bytes. There is
 no runtime release walk to fall back to: the table is regenerated from the
-GitHub releases API (`scripts/gen-strata-index.ts --write`) instead, so an
+GitHub releases API (`plugins/strata-engine/gen-catalog.ts --write`) instead, so an
 install reads no network at all. The control bundle is versioned independently
 of the engine (0.1.75.2 next to 0.1.73), so its companion lookup takes an exact
 engine-version archive when the release has one and the newest matching
@@ -458,7 +458,9 @@ reach the probe/apply rows. Read-side tolerance covers the interim URL-string sh
 missing label: such a row keeps its mirror and takes a host-derived chip (the hostname,
 or its leading label when the host outgrows the budget); an overlong label is truncated
 to the budget. The built-in presets are not stored: they are the product's own list, and
-only the operator's additions round-trip.
+only the operator's additions round-trip. As of 2026-12-09 the built-in list is the public
+hub, `hf-mirror.com` and `hf-mirror.net` (the latter shares the China badge — the probe,
+not the badge, decides which mirror wins).
 
 Custom rows get the same affordances as the built-ins — the latency probe endpoint
 already accepts any URL and rides the market's `egress` side, so a saved row is probed

@@ -13,9 +13,9 @@ import type { EgressVerdict, PluginEgressMode } from '../utils/proxy.js';
 /**
  * OCR plugin system: vendor-specific protocol knowledge (native
  * transports, signing chains, vendored vendor binaries) lives in USER-INSTALLED
- * plugins, never distributed by OCR core. Three extension axes today:
+ * plugins, never distributed by OCR core. Four extension axes today:
  * 'model-service' (outbound provider executors), 'client-gateway' (inbound
- * native-protocol gateways, ADR-0017) and 'client-adapter' (a Client Hub hook,
+ * native-protocol gateways, ADR-0017), 'client-adapter' (a Client Hub hook,
  * ADR-0027).
  *
  * A package declares ONE OR MORE of them through `parts` (ADR-0028). The axes
@@ -34,8 +34,23 @@ import type { EgressVerdict, PluginEgressMode } from '../utils/proxy.js';
  * with zero special cases.
  */
 
-/** The three extension axes a plugin can occupy (ADR-0017 / ADR-0027). */
-export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter';
+import type { EngineDef } from '../local/engines.js';
+
+/** The four extension axes a plugin can occupy (ADR-0017 / ADR-0027 /
+ *  ADR-0048). */
+export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter' | 'local-engine';
+
+/**
+ * The fourth extension axis (ADR-0048): a LOCAL-ENGINE part. Its
+ * contribution is one `EngineDef` handed to the local engine registry —
+ * catalog facts, asset matching, and the `EngineRuntime` behaviors
+ * (serve gate, spawn plan, operator profile). The part declares no wires,
+ * hosts or egress: those belong to HTTP-traffic axes, and an engine owns
+ * no traffic. The engine's BINARIES are not package content — they
+ * download through the declared `resolveRelease`/`matchAssets` into the
+ * core engines root, so the package stays a small declaration artifact
+ * and the operator's install records survive an uninstall.
+ */
 
 /** The outbound egress a package declares for the traffic it owns (ADR-0018
  *  precedence step 3). `inherit` — the spelling of "absent" — means the
@@ -77,7 +92,10 @@ export interface PluginManifest {
   version: string;
   /** Plugin contract version (ADR-0017 §6): the surface this package was
    *  written against. Must sit inside the host's supported contract window
-   *  (`[MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API]`).
+   *  (`[MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API]`). That window belongs
+   *  to the HOST — since ADR-0036 Amendment 5 it may span more than one
+   *  contract (2–3 today), so an older declaration stays loadable while the
+   *  engine moves on.
    *
    *  THIS is the engine declaration (ADR-0036 Amendment 1): the engine version
    *  is the contract version, so a package names the ONE engine it was
@@ -173,6 +191,10 @@ export interface PluginEntryResult {
   gateway?: ClientGatewayPlugin;
   /** The 'client-adapter' part (Client Hub hook). */
   clientAdapter?: ClientAdapter;
+  /** The 'local-engine' part (ADR-0048): the engine handed to the registry,
+   *  DIRECTLY — like `provider`, `gateway` and `clientAdapter`, this member is
+   *  the axis object itself, never a wrapper. */
+  engine?: EngineDef;
   /**
    * Environment prerequisites THIS package needs in order to be USEFUL on this
    * machine (ADR-0042) — an installed client at a supported version, a vendor
@@ -1146,6 +1168,11 @@ export interface PluginView {
   id: string;
   name: string;
   version: string;
+  /** The plugin contract version this package declares (`manifest.apiVersion`,
+   *  ADR-0036). The host implements `PLUGIN_ENGINE_VERSION` with a floor of
+   *  `MIN_SUPPORTED_PLUGIN_API`; a row refused on engine grounds carries the
+   *  refusal in `error`. Absent only for a view whose manifest was unreadable. */
+  apiVersion?: number;
   /** Primary part type (`types[0]`) — kept because every existing consumer
    *  reads a row as one kind; multi-part rows are described by `types`. */
   type: string;

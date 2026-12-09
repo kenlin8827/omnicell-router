@@ -5,7 +5,7 @@
  * is a 503 STATE that must never be recorded as an upstream failure.
  */
 import '../helpers/sandbox-home.js';
-import { describe, expect, test, beforeAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterEach } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelsRoot, type InstalledModel } from '../../src/local/model-store.js';
@@ -20,6 +20,8 @@ import {
   localModelRegistrations,
 } from '../../src/local/local-provider.js';
 import { setModelEnabled } from '../../src/local/model-store.js';
+import { listLocalRuns, setLocalRunnerDepsForTests, startLocalRun, stopLocalRun } from '../../src/local/runner.js';
+import { registerEngine, unregisterEngine, type EngineDef } from '../../src/local/engines.js';
 import type { ModelRegistration } from '../../src/config/types.js';
 
 const INSTALLED_ID = 'local-import/tiny-llama.gguf';
@@ -172,4 +174,111 @@ describe('LocalDialProvider', () => {
     expect(caught).toBeInstanceOf(Error);
     expect((caught as Error).message).toContain('not a local model id');
   });
+  test('a resolved served id reaches the WIRE as upstreamModel, never the registered name', async () => {
+    // The 2026-12-09 Magnitude 404: `translated()` rewrote only `request.model`,
+    // but the executor names the wire model from `model.upstreamModel` — the
+    // registration's static name — so the resolved served id was silently
+    // discarded and an engine whose ids are its own vocabulary (the ADR-0048 §3
+    // seam) kept answering `model_not_found`. The decorator must hand the inner
+    // executor a registration whose `upstreamModel` IS the served id.
+    const ENGINE_ID = 'seam-engine';
+    const SERVED = 'local:served:hash123';
+    registerEngine({
+      id: ENGINE_ID,
+      name: 'Seam Engine',
+      repo: 'example/seam-engine',
+      description: 'test double declaring the resolveModelId seam',
+      binaryNames: ['seam-server'],
+      targets: () => [],
+      matchAssets: () => null,
+      resolveRelease: async () => ({ tag: 'v0', assets: [] }),
+      recommendTarget: () => 'cpu',
+      runtime: {
+        placement: 'engine',
+        accepts: { ngl: false, kv: false, spec: false, vision: false },
+        serves: () => ({ serves: true, family: true }),
+        resolveCtx: () => 4096,
+        spawnPlan: async (facts: { runId: string; binary: string; port: number; host: string }) => [
+          {
+            key: facts.runId,
+            cmd: path.join(modelsRoot(), '..', 'engines', ENGINE_ID, 'seam-server.exe'),
+            args: ['--port', String(facts.port)],
+            env: {},
+            ports: [facts.port],
+          },
+        ],
+        resolveModelId: async () => SERVED,
+      },
+    } as unknown as EngineDef);
+    // The runner's probe deps: the spawned "engine" is alive and healthy, so
+    // the readiness poll flips the run to ready without a real process.
+    setLocalRunnerDepsForTests({
+      spawnImpl: (() => ({ pid: 43210, on() {}, stdout: { on() {} }, stderr: { on() {} } })) as never,
+      pidAliveImpl: () => true,
+      processCommandLineImpl: () => 'seam-server --port 55601',
+      healthProbe: async () => true,
+      readyTimeoutMs: 60_000,
+      pollIntervalMs: 5,
+    });
+    // Seed the install record the launch gate reads (`engines/installed.json`).
+    const { getOcrHomeDir } = await import('../../src/cli/paths.js');
+    const enginesDir = path.join(getOcrHomeDir(), 'engines');
+    fs.mkdirSync(path.join(enginesDir, ENGINE_ID), { recursive: true });
+    fs.writeFileSync(path.join(enginesDir, 'installed.json'), `${JSON.stringify({
+      [`${ENGINE_ID}:cpu`]: {
+        engine: ENGINE_ID,
+        version: '0',
+        target: 'cpu',
+        installDir: path.join(enginesDir, ENGINE_ID),
+        binaries: ['seam-server.exe'],
+        installedAt: Date.now(),
+      },
+    }, null, 2)}\n`);
+    fs.writeFileSync(path.join(enginesDir, ENGINE_ID, 'seam-server.exe'), '');
+
+    const realFetch = globalThis.fetch;
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? '{}')));
+      return new Response(
+        JSON.stringify({ id: 'x', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    let runId: string | undefined;
+    try {
+      const launch = await startLocalRun({ modelId: INSTALLED_ID, engine: ENGINE_ID });
+      expect(launch.ok).toBe(true);
+      if (!launch.ok) return;
+      runId = launch.run.id;
+      // The readiness poll (pollIntervalMs 5, healthProbe true) flips the row to
+      // ready; await the real status, never a guessed delay.
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        const row = (await listLocalRuns()).find((r) => r.id === runId);
+        if (row?.status === 'ready') break;
+        if (Date.now() > deadline) throw new Error('run never became ready');
+        await new Promise<void>((r) => setImmediate(r)); // poll loop, not a fixed wait
+      }
+      const provider = new LocalDialProvider();
+      await provider.createCompletion(
+        {
+          model: REGISTRY_ID,
+          input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        } as never,
+        { ...model, upstreamModel: 'tiny-llama' } as ModelRegistration,
+      );
+      expect(bodies.length).toBeGreaterThan(0);
+      // THE assertion: the wire carries the SERVED id, never the registration's
+      // static upstreamModel.
+      expect(bodies[0].model).toBe(SERVED);
+      expect(bodies[0].model).not.toBe('tiny-llama');
+    } finally {
+      globalThis.fetch = realFetch;
+      setLocalRunnerDepsForTests(null);
+      if (runId) stopLocalRun(runId);
+      unregisterEngine(ENGINE_ID);
+    }
+  });
 });
+

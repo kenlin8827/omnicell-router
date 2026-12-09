@@ -145,7 +145,7 @@ describe('a re-scan keeps the draft choice the operator made', () => {
       size: 0,
       downloadedAt: Date.now(),
       profiles: { llamacpp: { specType: 'draft-eagle3', draftModel: 'D:/drafts/eagle.gguf' } },
-      draftMatch: { at: 1, choices: { llamacpp: [], strata: [] }, files: {} },
+      draftMatch: { at: 1, choices: { llamacpp: [] }, files: {} },
     } as never;
     fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
   });

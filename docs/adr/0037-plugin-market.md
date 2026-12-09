@@ -783,3 +783,25 @@ minutes before retrying a failure.
 - A registry that stops being reachable is a note beside the sync switch, never a
   broken market page: the last file that landed keeps serving, which is also why
   the update badge and upgrades keep working through a GitHub outage.
+
+## Amendment — 2026-12-09: the GitHub token is a console setting, not env-only
+
+The shared `GITHUB_TOKEN` raised the API ceiling from 60 to 5000 req/h but could only be supplied at process launch. On a shared egress IP the anonymous budget is easily exhausted — an engine release lookup then fails with `release-lookup-failed`, and an operator who cannot restart the gateway (or who does not know the env lever) has no in-console remedy.
+
+- **`githubToken` joins `local-settings.json` beside `hfToken`.** `resolveGithubToken()` resolves console setting → `GITHUB_TOKEN` env → anonymous, read at use time so a rotation from Local Settings applies to the next request without a restart. The settings GET returns only `githubTokenSet`/`githubTokenSource`/`githubTokenHint` (`••••` + last 4), never the clear token.
+- **ONE resolution chain feeds EVERY GitHub API reader.** `githubHeaders()`, the harness skill detail and host-resolver header builders, the plugin market's registry tier (`envGithubToken`), and the Magnitude engine's release lookup all call `resolveGithubToken()`. A token entered once in Local Settings raises the ceiling for all of them; a source-level token still outranks the ambient tier for source reads (unchanged).
+- **This is a data-access import, not a core-mechanics import (ADR-0048 §1).** `settings.ts` depends only on `cli/paths.ts`, the same module the Magnitude package already imports for `getOcrHomeDir`; no engine-mechanism module crosses the plugin boundary.
+- **Covers the original symptom.** Magnitude's `resolveLatestTag` now sends the token, so an operator hitting an anonymous 403 can fix it from the settings page instead of restarting with an env var — the same page that already hosts the HF token.
+
+Regression surface: `backend/tests/local/settings-route.test.ts` (masked round-trip, clear-to-anonymous, setting-outranks-env); all typechecks.
+
+## Amendment — 2026-12-09 (2): the token is a NEUTRAL integration credential, not a local-model setting
+
+The first amendment put `githubToken` in `local-settings.json` and its console field on the Local Models page. That made the STORAGE and RESOLVER live under `local/` even though the reader set is the harness, plugin market, engine releases and the Clash probe — none of which is a local-model subsystem. The field's name and page said "local models"; its actual responsibility was "global GitHub integration". Fixed without touching `config.yaml` (a secret there would ride the whole-config plaintext GET/POST and the raw-YAML editor — the wrong blast radius, and it would force a schema-version bump for a credential that is not a routing setting):
+
+- **`backend/src/integrations/github.ts` OWNS the credential.** It stores the token at `<ocrHome>/github.json` (read on every use → rotation applies to the next request, no restart) and exposes the one `resolveGithubToken()` chain: console setting → `GITHUB_TOKEN` env → anonymous. `local/settings.ts` no longer mentions a GitHub token.
+- **A dedicated display-safe console surface** — `GET/PUT /api/admin/integrations/github-token` in `backend/src/routes/integrations.ts` (registered from `registerConsoleRoutes`). The GET returns only `githubTokenSet`/`githubTokenSource`/`githubTokenHint`; clear token never leaves the module. The field moved to the global Settings page ("GitHub" section), not the Local Models page.
+- **ONE resolver for EVERY reader (unchanged contract).** `githubHeaders()`, `harness/detail.ts`, `harness/host/resolvers/github.ts`, the plugin market's `envGithubToken()`, and the Magnitude engine's `release.ts` all import `resolveGithubToken` from `integrations/github.js` now. Source-level tokens still outrank the ambient tier. This is a data-access import, NOT a core-mechanics import (ADR-0048 §1): the module depends only on `cli/paths.ts`, which the Magnitude package already uses.
+- **Transparent legacy migration.** `readGithubTokenSetting()` still falls back to a pre-migration `local-settings.json` `githubToken` key so an existing install keeps working; the first console write moves the value into `github.json` and deletes the old key — one live source thereafter.
+
+Regression surface: `backend/tests/integrations/github-token.test.ts` (standalone store, masked round-trip, clear-to-anonymous, setting-outranks-env, legacy migration), `backend/tests/local/settings-route.test.ts` (no GitHub field on the local settings surface), all typechecks.

@@ -14,12 +14,12 @@
  * The engines card below holds the per-engine console switch (ADR-0045 §10):
  * a disabled engine keeps its install but refuses install, build and launch,
  * its `serves()` verdict answers false so its models fall back to other
- * engines, and the engines page hides its card. llm-asm is DISABLED BY
- * DEFAULT; every other engine (llama.cpp, Strata) defaults to enabled. A row
- * is stored only when the operator's choice diverges from that default —
- * absence always reads as the default, never a stale override.
+ * engines, and the engines page hides its card. An engine is enabled out of
+ * the box unless its own declaration says otherwise (`enabledByDefault:
+ * false`); an operator row is stored only when the choice diverges from that
+ * default — absence always reads as the default, never a stale override.
  *
- * The mirror preset list holds the two built-ins plus the operator's own rows
+ * The mirror preset list holds the built-ins plus the operator's own rows
  * (`hfEndpointPresets`), each added through a small dialog that asks for the
  * URL and a chip label (≤10 characters — the row needs a name, the built-ins
  * have regional badges instead). Adding a row never changes the effective
@@ -41,6 +41,7 @@ import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 import { SegGroup } from '../components/SegGroup';
 import { Dialog } from '../components/Dialog';
 import { useI18n } from '../i18n/I18nContext';
+import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
 
@@ -52,6 +53,7 @@ import { FilePickerModal } from '../components/FilePickerModal';
 const MIRROR_PRESETS: { url: string; badgeKey?: 'mirrorOfficial' | 'mirrorChina' }[] = [
   { url: 'https://huggingface.co', badgeKey: 'mirrorOfficial' },
   { url: 'https://hf-mirror.com', badgeKey: 'mirrorChina' },
+  { url: 'https://hf-mirror.net', badgeKey: 'mirrorChina' },
 ];
 
 /** Chip-label budget for an operator-added row, in characters (code points) —
@@ -91,7 +93,7 @@ const Field: React.FC<{ label: string; hint: string; badge?: React.ReactNode; ch
 );
 
 export const LocalSettingsPage: React.FC = () => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const toast = useToast();
   const [settings, setSettings] = useState<LocalModelSettingsResponse | null>(null);
   /** Installed engines that declare a setup form. The link jumps to that
@@ -518,7 +520,7 @@ export const LocalSettingsPage: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                   <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{engine.name}</span>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                    {engine.descriptionKey ? t(engine.descriptionKey) : engine.description}
+                    {engineText(engine.descriptionKey, { t, lang }) ?? engine.description}
                   </span>
                 </div>
                 <button

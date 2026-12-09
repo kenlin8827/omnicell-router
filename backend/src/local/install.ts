@@ -97,7 +97,7 @@ function digestFor(release: ResolvedRelease, asset: string): { sha256?: string }
 }
 
 /** Look for the engine's server binaries among the unpacked files. */
-function findBinaries(engine: EngineDef, installDir: string): string[] {
+export function findBinaries(engine: EngineDef, installDir: string): string[] {
   const wanted = new Set(engine.binaryNames.map((name) => name.toLowerCase()));
   const found: string[] = [];
   const visit = (dir: string, depth: number): void => {
@@ -134,8 +134,8 @@ function extractAsset(
     return extractTarGz(partPath, installDir, onProgress).then(() => undefined);
   }
   if (asset.endsWith('.zip')) {
-    // Buffered: Windows archives ship as zip (llama.cpp builds, Strata's
-    // control bundle). A one-shot buffer, not a steady cost.
+    // Buffered: Windows archives ship as zip (an engine's control bundle). A
+    // one-shot buffer, not a steady cost.
     const packed = unzipSync(new Uint8Array(fs.readFileSync(partPath)));
     for (const [name, bytes] of Object.entries(packed)) {
       if (name.endsWith('/')) {
@@ -166,9 +166,9 @@ const BUNDLE_MARKERS = ['serve', 'BUNDLE.json', 'VERSION'] as const;
 
 /**
  * A release archive may wrap its tree in a single top-level folder
- * (`strata-terminal-0.1.69/…` — the vendor's own installer hoists exactly that
- * case). Nothing else in the gateway looks one level down (the front-end is
- * `serve/server.py` at the root of the runtime dir), so the wrapper is HOISTED
+ * (a versioned wrapper folder a vendor's own installer produces — exactly
+ * that case). Nothing else in the gateway looks one level down (each engine's
+ * front-end lives at the root of the runtime dir), so the wrapper is HOISTED
  * after extraction. Only a directory that is the sole entry AND looks like a
  * bundle is hoisted — a stray `bin/` from a real archive is left alone, and a
  * bundle already at the root is untouched.
@@ -197,8 +197,8 @@ export function hoistSingleRoot(dest: string): void {
 
 /**
  * Download and unpack one archive into an arbitrary destination. Used by the
- * shape-engine install (`strata-shapes.ts`) to land a `strata-<arch>` component
- * beside the model it serves.
+ * shape-engine install to land a per-geometry component beside the model it
+ * serves.
  */
 export async function installArchiveToDest(opts: {
   url: string;
@@ -246,8 +246,8 @@ export async function installArchiveToDest(opts: {
 
 /**
  * Download and unpack one companion archive — an asset that belongs somewhere
- * OTHER than the engine install directory (Strata's Python front-end lands in
- * the shared runtime directory, versioned with the engine build). Same staging
+ * OTHER than the engine install directory (a Python front-end lands in the
+ * shared runtime directory, versioned with the engine build). Same staging
  * rules as a main asset: resumable `.part`, the destination is cleared only
  * after the download has completed, and an unpack failure drops the part so
  * the next attempt refetches instead of replaying a corrupt archive.
@@ -340,7 +340,12 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     }
     emit({ type: 'resolve', tag: release.tag, version: matched.version });
 
-    const installDir = path.join(engineInstallRoot(), engine.id, `${matched.version}-${target.id}`);
+    // A release tag may carry `/` or `\` (npm-style scoped names such as
+    // `@scope/pkg@1.2.3`); `path.join` would fold those into path separators
+    // and NEST the install directory, breaking every reader that expects
+    // `<root>/<engine>/<version>-<target>`. The LAST segment is the identity
+    // a scoped tag actually versions.
+    const installDir = path.join(engineInstallRoot(), engine.id, `${matched.version.split(/[\\/]/).filter(Boolean).pop()!}-${target.id}`);
     let resumedTotal = 0;
     let extractedOnce = false;
     try {
@@ -396,7 +401,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
       const companions = matched.companions ?? [];
       for (let i = 0; i < companions.length; i += 1) {
         const companion = companions[i];
-        // Companion assets extend the SAME position counter, so a strata install
+        // Companion assets extend the SAME position counter, so the install
         // reads "1/2, 2/2" instead of the front-end restarting the bar at 1/1.
         const position = {
           assetIndex: matched.assets.length + i + 1,
@@ -427,6 +432,23 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
         for (const binary of findBinaries(engine, installDir)) fs.chmodSync(binary, 0o755);
       } catch {
         // A non-executable binary surfaces at launch, not here.
+      }
+    }
+    // Engine-owned derivation of install-local metadata (ADR-0045): an engine
+    // whose declaration is COMPUTED from the freshly unpacked binary writes it
+    // here, using the exact directory just extracted. This runs AFTER chmod
+    // (the hook may spawn the binary to read its identity) and BEFORE the record
+    // write, so a failure leaves no "installed" row pointing at an undeclared
+    // build. A refusal aborts the install; the extracted dir is disposable and
+    // the next attempt re-derives from scratch.
+    if (engine.runtime?.afterInstall) {
+      const derived = await engine.runtime.afterInstall({
+        installDir,
+        version: matched.version,
+        target: target.id,
+      });
+      if (!derived.ok) {
+        return { ok: false, code: derived.code, error: derived.error };
       }
     }
     const binaries = findBinaries(engine, installDir);

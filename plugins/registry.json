@@ -56,5 +56,13 @@
       repo: 'omnicell-router-plugins/qoder-cli-models',
       method: 'code',
     },
+    {
+      repo: 'omnicell-router-plugins/strata-engine',
+      method: 'code',
+    },
+    {
+      repo: 'omnicell-router-plugins/magnitude-engine',
+      method: 'code',
+    },
   ],
 }

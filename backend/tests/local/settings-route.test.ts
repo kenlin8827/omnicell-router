@@ -12,6 +12,7 @@
  */
 import '../helpers/sandbox-home.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -32,6 +33,7 @@ const save = (payload: Record<string, unknown>) =>
   app.inject({ method: 'PUT', url: '/api/admin/local-models/settings', payload });
 
 beforeAll(async () => {
+  installStrataForTests();
   // A bare app: the route's own contract is what is under test, not the admin
   // auth preHandler (pinned separately by the server suites).
   app = Fastify();
@@ -40,6 +42,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  uninstallStrataForTests();
   await app.close();
 });
 

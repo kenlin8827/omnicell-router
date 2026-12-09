@@ -1,8 +1,8 @@
 /**
  * Engine build jobs (ADR-0045 §9).
  *
- * A BUILD produces the launch input an engine derives — today that is Strata's
- * pack, written by the workspace's own tooling (`tools/iq_pack.py`). A build is
+ * A BUILD produces the launch input an engine derives — the pack, written by
+ * the engine's own tooling. A build is
  * NOT a run: no port, no health probe, no adoption, no restart budget. It
  * spawns the engine's build steps in order, streams their output into a per-job log
  * ring, and finishes. Interruption safety comes from the packer's own
@@ -21,10 +21,10 @@ import { engineById, readInstalledEngines } from './engines.js';
 import { profileFor, readInstalledModels, rescanModelMeta } from './model-store.js';
 import { readGgufMeta } from './gguf.js';
 import { localProxyEnv } from './transport.js';
+import { pipeChildLines } from './engine-runtime.js';
+import type { LocalRunChildLike } from './engine-runtime.js';
 import {
-  pipeChildLines,
   sanitizeRunLogText,
-  type LocalRunChildLike,
   type LocalRunLogLine,
   type LocalRunSpawnLike,
 } from './runner.js';
@@ -115,7 +115,7 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
   if (!model) return { ok: false, code: 'model-missing', error: `model '${opts.modelId}' is not in the registry` };
   const engine = engineById(opts.engine);
   if (!engine) return { ok: false, code: 'unknown-engine', error: `unknown engine '${opts.engine}'` };
-  if (!resolveEngineEnabled(engine.id)) {
+  if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
     return { ok: false, code: 'engine-disabled', error: `${engine.name} is disabled in local settings — enable it there before building` };
   }
   const build = engine.runtime?.build;
@@ -233,7 +233,7 @@ export async function prepareAfterDownload(
   });
   // Two ways a build is wanted: the model cannot serve yet and the engine can
   // derive what it is missing (`buildable`), or it serves but a derived
-  // artefact would make it better (`preparable` — Strata's draft layer).
+  // artefact would make it better (`preparable` — the draft layer).
   if (verdict.serves ? verdict.preparable !== true : verdict.buildable !== true) return undefined;
   const started = await startBuildJob({ modelId: model.id, engine: engineId });
   // `nothing-to-do` is not a refusal to report: the verdict said work was left

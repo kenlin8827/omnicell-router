@@ -91,7 +91,7 @@ function stubEngine(
     resolveRelease: async () => ({ tag: 'v0', assets: [] }),
     runtime: {
       placement: 'engine',
-      accepts: { ngl: false, threads: false, flashAttn: false, kv: false, reasoning: false, spec: false, vision: false },
+      accepts: { ngl: false, kv: false, spec: false, vision: false },
       serves: ({ modelPath }) => (
         modelPath.endsWith('.stub')
           ? { serves: true, family: true }
@@ -421,13 +421,11 @@ describe('tune this model', () => {
   test('an engine that keeps no ctx reports measured-only but remembers launchDefaults', async () => {
     // Prior operator choices must survive the winner relaunch — Tune only
     // measures ctx/headroom, so seeding from DEFAULT_RUN_OPTIONS would wipe
-    // flashAttn / reasoning / etc. down to stock.
+    // kv / ngl / extraArgs down to stock.
     setLaunchDefaults(modelId, DROPPER, {
       ...DEFAULT_RUN_OPTIONS,
-      flashAttn: false,
       kvCacheQ8: false,
-      reasoning: true,
-      threads: 6,
+      ngl: 6,
       extraArgs: ['--verbose'],
     });
 
@@ -446,10 +444,8 @@ describe('tune this model', () => {
     const remembered = launchDefaultsFor(readInstalledModels()[modelId]!, DROPPER);
     expect(remembered?.ctx).toBe(job.best!.ctx);
     expect(remembered?.headroom).toBe(job.best!.headroom);
-    expect(remembered?.flashAttn).toBe(false);
     expect(remembered?.kvCacheQ8).toBe(false);
-    expect(remembered?.reasoning).toBe(true);
-    expect(remembered?.threads).toBe(6);
+    expect(remembered?.ngl).toBe(6);
     expect(remembered?.extraArgs).toEqual(['--verbose']);
     // The relaunch still happens with the winning numbers.
     const live = activeRunFor(modelId);

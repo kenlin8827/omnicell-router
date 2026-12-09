@@ -19,12 +19,11 @@ import type { EngineAttachment, EngineFieldOption, EngineFieldSpec, EngineSpawnS
 import { readGgufMetaCached, type GgufMeta } from './gguf.js';
 import { KV_ELEM_Q8_0 } from './plan.js';
 
-/** The run-option slice llama.cpp's argv reads. */
+/** The common run-option slice llama.cpp's argv reads. Its engine-private
+ *  launch knobs (flash attention, threads, reasoning parsing) live in
+ *  `LlamaProfile`, not in the shared request body. */
 export interface LlamaRunOptionsLike {
-  flashAttn: boolean;
   kvCacheQ8: boolean;
-  reasoning: boolean;
-  threads: number;
   extraArgs: string[];
 }
 
@@ -35,6 +34,8 @@ export interface LlamaLaunchFacts {
   ngl: number;
   /** The model's registered name (ADR-0044 §7) — served as `--alias`. */
   servedName?: string;
+  /** Already normalised: an absent knob means the launch's default. */
+  profile: LlamaProfile;
   options: LlamaRunOptionsLike;
   /** Already validated (`llamaDraftArgs`). Empty when the draft is off. */
   draftArgs?: string[];
@@ -56,10 +57,13 @@ export function llamaServerArgs(run: LlamaLaunchFacts, modelPath: string): strin
   // The server answers as the operator's name, so its /v1/models and the
   // gateway's `local/<name>` registration never disagree.
   if (run.servedName) args.push('--alias', run.servedName);
-  if (run.options.flashAttn) args.push('--flash-attn', 'on');
+  // The three launch knobs below are this engine's own profile fields: the
+  // shared run body carries no control an engine might ignore.
+  if (run.profile.flashAttn !== false) args.push('--flash-attn', 'on');
   if (run.options.kvCacheQ8) args.push('--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0');
-  if (run.options.reasoning) args.push('--jinja', '--reasoning-format', 'auto');
-  if (run.options.threads > 0) args.push('-t', String(run.options.threads));
+  if (run.profile.reasoning === true) args.push('--jinja', '--reasoning-format', 'auto');
+  const threads = run.profile.threads ?? 0;
+  if (threads > 0) args.push('-t', String(threads));
   if (run.draftArgs) args.push(...run.draftArgs);
   args.push(...run.options.extraArgs);
   return args;
@@ -135,6 +139,12 @@ export interface LlamaProfile {
   ngramSizeN?: number;
   ngramSizeM?: number;
   ngramMinHits?: number;
+  /** Flash attention (`--flash-attn on`); absent = on. */
+  flashAttn?: boolean;
+  /** CPU thread override (`-t`); absent/0 = llama.cpp's own default. */
+  threads?: number;
+  /** Reasoning parsing (`--jinja --reasoning-format auto`); absent = off. */
+  reasoning?: boolean;
 }
 
 /** The draftMatch slice auto reads — kept local so this file does not import
@@ -178,6 +188,11 @@ function llamaFloat(value: unknown, min: number, max: number): number | undefine
   return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
 }
 
+function llamaBool(value: unknown): boolean | undefined {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return undefined;
+}
 export function normalizeLlamaProfile(raw: unknown): { ok: true; profile: LlamaProfile } | { ok: false; code: string; error: string } {
   if (raw === undefined || raw === null) return { ok: true, profile: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -217,6 +232,15 @@ export function normalizeLlamaProfile(raw: unknown): { ok: true; profile: LlamaP
   if (ngramSizeM !== undefined) profile.ngramSizeM = ngramSizeM;
   const ngramMinHits = llamaInt(src.ngramMinHits, 1, 1024);
   if (ngramMinHits !== undefined) profile.ngramMinHits = ngramMinHits;
+  // Engine-private launch knobs. Absent keeps the launch default (`flashAttn`
+  // on, `threads` engine-managed, `reasoning` off), which the form mirrors
+  // through each field's `defaultValue`.
+  const flashAttn = llamaBool(src.flashAttn);
+  if (flashAttn !== undefined) profile.flashAttn = flashAttn;
+  const threads = llamaInt(src.threads, 0, 512);
+  if (threads !== undefined) profile.threads = threads;
+  const reasoning = llamaBool(src.reasoning);
+  if (reasoning !== undefined) profile.reasoning = reasoning;
   return { ok: true, profile };
 }
 
@@ -561,6 +585,33 @@ const NGRAM_FIELDS: EngineFieldSpec[] = [
   },
 ];
 
+/** This launch's own knobs, declared as profile rows so the console renders
+ *  them where they belong (the engine form) instead of the shared run body. */
+const LAUNCH_FIELDS: EngineFieldSpec[] = [
+  {
+    key: 'reasoning',
+    label: 'localModels.runThinking',
+    hint: 'localModels.runThinkingHint',
+    kind: 'boolean',
+    defaultValue: false,
+  },
+  {
+    key: 'flashAttn',
+    label: 'localModels.runFlashAttn',
+    kind: 'boolean',
+    defaultValue: true,
+  },
+  {
+    key: 'threads',
+    label: 'localModels.runThreads',
+    kind: 'number',
+    min: 0,
+    max: 512,
+    step: 1,
+    defaultValue: 0,
+  },
+];
+
 /**
  * The rows this launch actually READS, decided by the pick it resolved.
  *
@@ -590,6 +641,10 @@ function llamaFields(where: { profile?: unknown; draftMatch?: { choices: Record<
       ...(readsModel ? DRAFT_MODEL_FIELDS : []),
       ...(readsNgram ? NGRAM_FIELDS : []),
     ],
+  }, {
+    id: 'launch',
+    label: 'localModels.runLaunchParams',
+    fields: LAUNCH_FIELDS,
   }];
 }
 
@@ -601,6 +656,10 @@ const LLAMA_PROFILE: EngineProfileSpec = {
     id: 'draft',
     label: 'localModels.runSpecTuning',
     fields: [...SPEC_FIELDS, EXTRA_SPEC_FIELD, ...DRAFT_MODEL_FIELDS, ...NGRAM_FIELDS],
+  }, {
+    id: 'launch',
+    label: 'localModels.runLaunchParams',
+    fields: LAUNCH_FIELDS,
   }],
   fieldsFor: llamaFields,
   normalize: (raw) => normalizeLlamaProfile(raw),
@@ -643,7 +702,7 @@ const LLAMA_PROFILE: EngineProfileSpec = {
 export const LLAMACPP_RUNTIME: EngineRuntime = {
   // The layer planner computes the split; `-ngl` is how it is handed over.
   placement: 'gateway',
-  accepts: { ngl: true, threads: true, flashAttn: true, kv: true, reasoning: true, spec: true, vision: false },
+  accepts: { ngl: true, kv: true, spec: true, vision: false },
   profile: LLAMA_PROFILE,
   serves: ({ modelPath }) => (
     modelPath.toLowerCase().endsWith('.gguf')
@@ -671,6 +730,7 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
           ctx: facts.ctx,
           ngl: facts.ngl,
           ...(facts.servedName ? { servedName: facts.servedName } : {}),
+          profile: normalized.profile,
           options: facts.options,
           ...(draft.args.length > 0 ? { draftArgs: draft.args } : {}),
         },

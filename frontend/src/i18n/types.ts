@@ -352,8 +352,7 @@ export interface TranslationDict {
     /** Nav label: the machine-wide OS proxy page (one slot; the target is the
      *  inbound ingress proxy or the Clash egress). */
     systemProxy: string;
-    /** Nav label: the local inference engine page (llama.cpp / Strata). */
-    /** Nav label: the local inference engines page (llama.cpp / Strata). */
+    /** Nav label: the local inference engines page. */
     localEngines: string;
     /** Nav label: the local-run launch console. */
     localRun: string;
@@ -2807,6 +2806,12 @@ hiddenBadge: string;
     navSnapshots: string;
     navResponses: string;
     navWebAuth: string;
+    navGithub: string;
+    githubTitle: string;
+    githubHint: string;
+    githubTokenLabel: string;
+    githubTokenUnset: string;
+    githubTokenSave: string;
     navMenu: string;
     menuTitle: string;
     menuStyleLabel: string;
@@ -3736,6 +3741,8 @@ hiddenBadge: string;
     noMatch: string;
     colName: string;
     colVersion: string;
+    apiVersionLabel: string;
+    apiVersionTip: string;
     colType: string;
     colWires: string;
     colStatus: string;
@@ -3770,6 +3777,8 @@ hiddenBadge: string;
     typeModelService: string;
     typeClientGateway: string;
     typeClientAdapter: string;
+    typeLocalEngine: string;
+    typeAll: string;
     settings: string;
     changelog: string;
     changelogTitle: string;
@@ -4272,6 +4281,7 @@ hiddenBadge: string;
   };
   /** Local Models console: engine catalog, dependency probe, install/uninstall. */
   localModels: {
+    moreEngines: string;
     description: string;
     refresh: string;
     detectTitle: string;
@@ -4299,7 +4309,7 @@ hiddenBadge: string;
     uninstallConfirmTitle: string;
     uninstallConfirmDesc: string;
     binariesLabel: string;
-    /** A declared companion file (Strata's `strata-vision` encoder) that this
+    /** A declared companion file (a vision encoder) that this
      *  build no longer ships; `{part}` is the file name. */
     buildMissing: string;
     /** Why the row says it: the feature degrades, and a reinstall restores it. */
@@ -4331,11 +4341,12 @@ hiddenBadge: string;
     assetTitle: string;
     assetHint: string;
     /** Shared row titles; the engine's declaration names the key. */
-    assetFrontEnd: string;
-    assetShape: string;
     assetVersionUnknown: string;
     assetPinned: string;
     assetPinnedHint: string;
+    /** Derived asset (auto-written by installing the engine, not a separate
+     *  download): shown as a status detail with no install/remove action. */
+    assetDerivedHint: string;
     assetNoArchive: string;
     assetRemove: string;
     assetRemoveConfirmTitle: string;
@@ -4345,14 +4356,17 @@ hiddenBadge: string;
     assetInstallDone: string;
     assetInstallFailed: string;
     descLlamacpp: string;
-    descStrata: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: string;
     marketSource: string;
     marketSearchPlaceholder: string;
     marketHint: string;
-    /** Search tab: label before the hot-keyword quick-search chips. */
+    /** Search tab: the button that opens the hot-keyword / history dialog. */
     marketHot: string;
+    /** Recent queries kept client-side; `Empty` when none ran yet, `Clear` empties them. */
+    marketHistory: string;
+    marketHistoryEmpty: string;
+    marketHistoryClear: string;
     searchAction: string;
     /** Shown (with a spinner) while a market search is in flight. */
     searching: string;
@@ -4360,8 +4374,10 @@ hiddenBadge: string;
     /** The use-case pills hid every result ({cat} is the pill's label) — the
      *  query itself matched, so the copy must not blame the keyword. */
     marketCatEmpty: string;
-    /** The engine's own catalog tab, labelled with the engine's own name. */
-    tabOfficial: string;
+    /** The engine's own catalog tab, labelled with the engine's own name plus
+     *  the engine axis. "Official" was dropped: the table is the vendor's
+     *  declaration, not a gateway endorsement. */
+    tabEngine: string;
     catalogHint: string;
     /** Shown (with a spinner) inside the catalog tab while its table loads. */
     catalogLoading: string;
@@ -4376,7 +4392,7 @@ hiddenBadge: string;
     /** GGUF: llama.cpp serves it directly; this engine reads or packs it. */
     catalogKindGeneral: string;
     catalogKindGeneralHint: string;
-    /** Engine-native pack (.strata / .bin): only this engine runs it. */
+    /** Engine-native pack (.bin): only this engine runs it. */
     catalogKindDedicated: string;
     catalogKindDedicatedHint: string;
     /** Short row tag for a general family (the filter chip keeps the long label). */
@@ -4429,6 +4445,11 @@ hiddenBadge: string;
     catalogVisionHint: string;
     catalogVariants: string;
     catalogVariantsOne: string;
+    /** Provenance labels inside one expanded model: curated vs Hub scan. */
+    catalogSourceCurated: string;
+    catalogSourceCuratedHint: string;
+    catalogSourceHub: string;
+    catalogSourceHubHint: string;
     catalogSizeHint: string;
     catalogDetails: string;
     catalogDetailsHint: string;
@@ -4543,7 +4564,7 @@ hiddenBadge: string;
     /** Settings page (mirror / token / storage dir). */
     settingsTitle: string;
     settingsSubtitle: string;
-    /** DFlash2 drafter fetch on the Strata engine card (ADR-0045 §13). */
+    /** DFlash2 drafter fetch on an engine card (ADR-0045 §13). */
     drafterTitle: string;
     drafterHint: string;
     drafterReady: string;
@@ -4560,6 +4581,8 @@ hiddenBadge: string;
     tokenHint: string;
     tokenSetPrefix: string;
     tokenClear: string;
+    githubTokenLabel: string;
+    githubTokenHint: string;
     dirLabel: string;
     dirHint: string;
     dirDefaultPrefix: string;
@@ -4632,6 +4655,9 @@ hiddenBadge: string;
     runEngine: string;
     runNoEngine: string;
     runGoEngines: string;
+    /** Collapsed blocked-engine toggle: the count of installed engines that
+     *  cannot serve the selected model. */
+    runBlockedCount: string;
     /** Group legend: the ctx ladder + resource mode + layer split, i.e. the
      *  three inputs the plan column's GPU/RAM bars are computed from. */
     runGroupResources: string;
@@ -4686,7 +4712,7 @@ hiddenBadge: string;
     /** Badge when Auto has resolved a concrete drafter: `{name}`. */
     runSpecAutoUsing: string;
     runSpecHint: string;
-    /** llama.cpp's draft list (`--spec-type`), not Strata's four modes. */
+    /** llama.cpp's draft list (`--spec-type`), not another engine's modes. */
     runSpecLlamaHint: string;
     runSpecDraftSimple: string;
     runSpecNgramSimple: string;
@@ -4737,9 +4763,6 @@ hiddenBadge: string;
     runDiskNone: string;
     runDiskStream: string;
     runAdvanced: string;
-    /** Collapsed-drawer summary line: a thread count that the next Start reuses. */
-    runAdvancedThreads: string;
-    runThreads: string;
     runExtraArgs: string;
     runCtxTitle: string;
     runCtxAuto: string;
@@ -4749,8 +4772,6 @@ hiddenBadge: string;
     runNglTitle: string;
     runNglTotal: string;
     runNglHint: string;
-    runThinking: string;
-    runThinkingHint: string;
     runAccel: string;
     runAccelSummary: string;
     runToggleOn: string;
@@ -4836,18 +4857,21 @@ hiddenBadge: string;
     /** Toast: the pack finished; the model row now offers Run. */
     packDone: string;
     runLogs: string;
-    /** Search tab: the Strata-only filter chip label. */
-    strataOnlyChip: string;
-    /** Search tab: empty state when the Strata filter removed every row. */
-    strataOnlyEmpty: string;
-    /** Marketplace badge hover: the tree ships the engine's own `.strata` files. */
-    strataNativeTip: string;
+    /** Search tab: the engine filter's label above its dropdown. */
+    compatEngineLabel: string;
+    /** Search tab: the dropdown's "no engine filter" option. */
+    compatEngineAll: string;
+    engineCompatBadge: string;
+    /** Search tab: empty state when the selected engine removed every row. */
+    compatEngineEmpty: string;
+    /** Marketplace badge hover: the tree ships the engine's own pack files. */
+    engineCompatNativeTip: string;
     /** Marketplace badge hover: a catalog inplace family — the engine reads the GGUFs directly. */
-    strataInplaceTip: string;
+    engineCompatInplaceTip: string;
     /** Marketplace badge hover: repo config suggests a compatible arch; verified after download. */
-    strataPossibleTip: string;
+    engineCompatPossibleTip: string;
     /** Marketplace badge hover: the GGUF header arch IS the served set — pack build is the only step left. */
-    strataVerifiedTip: string;
+    engineCompatVerifiedTip: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
@@ -4855,22 +4879,22 @@ hiddenBadge: string;
     runLiveModels: string;
     /** Title on a live-run name: select that model in the picker below. */
     runPickLive: string;
-    /** Tooltip of the MoE badge when the family matches Strata's targets. */
+    /** Tooltip of the MoE badge when the family matches an engine's targets. */
     moeHint: string;
     /** Chip on an installed model whose serving engine pairs a projector with it
      *  (ADR-0045 capability tag). */
     capVision: string;
     /** Tooltip of the capability chip; `{engines}` names who declared it. */
     capVisionHint: string;
-    runStrataNeedsProfile: string;
-    runStrataForeignFamily: string;
+    runEngineNeedsProfile: string;
+    runEngineForeignFamily: string;
     runAddProfile: string;
     runPlanDeclared: string;
     /** The full command a launch will spawn (both placement modes). */
     runCommandTitle: string;
     runCommandHint: string;
     runCommandCwd: string;
-    /** A file the launch writes and hands to the process (Strata's run config). */
+    /** A file the launch writes and hands to the process (a run config). */
     runCommandWrites: string;
     /** Maximize / restore the command dialog (a long argv needs the width). */
     runCommandExpand: string;
@@ -4881,19 +4905,9 @@ hiddenBadge: string;
     runDeclaredNoPle: string;
     runDeclaredVision: string;
     runDeclaredNoVision: string;
-    strataProfileSave: string;
-    strataProfileIntro: string;
     llamacppProfileIntro: string;
-    strataWorkspace: string;
-    strataWorkspaceHint: string;
-    strataMmproj: string;
-    strataMmprojHint: string;
-    strataKv: string;
-    strataKvHint: string;
-    strataParallel: string;
-    strataParallelHint: string;
-    strataPython: string;
-    strataPythonHint: string;
+    runMmprojPath: string;
+    runMmprojHint: string;
     /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
     engineSetupTitle: string;
     engineSwitchesTitle: string;
@@ -4906,15 +4920,7 @@ hiddenBadge: string;
     engineSetupSaved: string;
     /** Label of the engine setup form's save button. */
     engineSetupSave: string;
-    /** Intro line of Strata's engine setup (declared by the engine). */
-    strataSetupIntro: string;
-    strataDataRoot: string;
-    strataDataRootHint: string;
-    strataSectionAdvanced: string;
-    strataProfileSaveFailed: string;
-    strataProfileSaved: string;
-    strataProfileCleared: string;
-    strataProfileClear: string;
+    /** Intro line of an engine's setup (declared by the engine). */
     engineProfileSave: string;
     engineProfileClear: string;
     engineProfileSaved: string;

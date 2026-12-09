@@ -25,9 +25,17 @@ import type { PluginDeclaredEgress, PluginConfigField, PluginManifest, PluginPar
  *  anything `apiVersion` does not already say.
  *
  *  Bump discipline: raising this constant is the ONLY step a surface change
- *  needs. Packages declaring the previous value are then refused with a
- *  sentence that says which side is behind; nothing else in core reads it. */
-export const PLUGIN_ENGINE_VERSION = 2;
+ *  needs. Nothing else in core reads it. It does NOT by itself decide what
+ *  happens to packages declaring the previous value — that is the lower bound's
+ *  job (see {@link MIN_SUPPORTED_PLUGIN_API}): when the older surface is still
+ *  implemented verbatim, the host keeps running those packages instead of
+ *  refusing them.
+ *
+ *  Engine 3 (ADR-0048, ADR-0036 Amendment 5) is the first bump that OPENS that
+ *  choice: the fourth plugin axis (`local-engine`) and the `PluginEntryResult`
+ *  member it returns are a new generation of the `createPlugin(host)` surface,
+ *  while everything an apiVersion-2 package could see is unchanged. */
+export const PLUGIN_ENGINE_VERSION = 3;
 
 /** The plugin CONTRACT this host implements — the same number by another name.
  *  Kept as its own constant because readers come at it from two directions: a
@@ -38,11 +46,24 @@ export const PLUGIN_ENGINE_VERSION = 2;
  *  number. */
 export const SUPPORTED_PLUGIN_API = PLUGIN_ENGINE_VERSION;
 
-/** Lower bound of the supported CONTRACT window. Equal to
- *  `SUPPORTED_PLUGIN_API` today: one contract, no legacy. Raising it retires
- *  the contracts in `[MIN, SUPPORTED)` — packages declaring them are refused
- *  exactly like a too-new one. */
-export const MIN_SUPPORTED_PLUGIN_API = SUPPORTED_PLUGIN_API;
+/** Lower bound of the CONTRACT WINDOW this host still implements (ADR-0036
+ *  §2, first opened by Amendment 5). It is deliberately NOT tied to
+ *  `SUPPORTED_PLUGIN_API`: engine 3 still implements everything engine 2 did,
+ *  because the new axis is additive and no old axis moved. A package declaring
+ *  `apiVersion: 2` therefore keeps loading byte-for-byte — the nine in-tree
+ *  packages need no republish, and the operator sees no disabled row.
+ *
+ *  This is a fact about the HOST, not a window a package declares. The retired
+ *  `engines: { plugin: <semver range> }` spelling (ADR-0036 Amendment 1) stays
+ *  retired: a package still states the ONE contract it was written against,
+ *  and never asserts compatibility with contracts it cannot know. Only the
+ *  gateway can say which older contracts it still runs.
+ *
+ *  Raising this bound is the one step that RETIRES a contract: packages
+ *  declaring anything in `[MIN, SUPPORTED)` are then refused with
+ *  `contract-too-old`, exactly like a too-new one. Keeping it at 2 is what
+ *  makes engine 3 a compatibility floor instead of a cliff. */
+export const MIN_SUPPORTED_PLUGIN_API = 2;
 
 /** Why a package was refused. Two directions, never one sentence: a package
  *  that targeted a retired contract is fixed by installing its newer release;
@@ -67,10 +88,17 @@ export type PluginEngineCompatibility =
  *    has been retired. Fixed by installing the package's newer release.
  *  - Otherwise it loads.
  *
- * There is no window, no floor and no ceiling: a package states the ONE engine
- * it was developed against, and the integers compare. A package that wanted to
- * say "and any later engine of this line" would be asserting compatibility it
- * cannot know, which is why the contract does not offer the spelling.
+ * There is no PACKAGE-side window and no ceiling a package can declare: a
+ * package states the ONE engine it was developed against, and the integers
+ * compare. A package that wanted to say "and any later engine of this line"
+ * would be asserting compatibility it cannot know, which is why the retired
+ * `engines.plugin` spelling is not read (ADR-0036 Amendment 1).
+ *
+ * `[MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API]` is the HOST's window —
+ * which older contracts THIS build still implements. When it is wider than one
+ * contract, a package on the floor is as loadable as one on the ceiling; only
+ * a declaration below the floor or above the ceiling is refused. Today that
+ * window is 2–3 (ADR-0036 Amendment 5).
  */
 export function pluginEngineCompatibility(manifest: PluginManifest): PluginEngineCompatibility {
   const required = manifest.apiVersion;
@@ -192,11 +220,11 @@ export function resolvePluginStatePath(id: string, raw: unknown): string[] | und
 export const PLUGIN_EGRESS_CONFIG_KEY = 'egress';
 export const PLUGIN_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
 
-/** The three extension axes (ADR-0017 / ADR-0027), in the order a console row
+/** The four extension axes (ADR-0017 / ADR-0027 / ADR-0048), in the order a console row
  *  prefers to label them: a package that is both an ingress hook and a traffic
  *  owner reads as a client adapter first, because that is the half the operator
  *  enables and sees in the Client Hub. */
-export const PLUGIN_TYPES: readonly PluginType[] = ['client-adapter', 'client-gateway', 'model-service'];
+export const PLUGIN_TYPES: readonly PluginType[] = ['client-adapter', 'client-gateway', 'model-service', 'local-engine'];
 
 export function isPluginType(value: unknown): value is PluginType {
   return typeof value === 'string' && (PLUGIN_TYPES as readonly string[]).includes(value);
@@ -325,7 +353,7 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
   if (typeof m.name !== 'string' || !m.name) fail('name must be a non-empty string');
   if (typeof m.version !== 'string' || !m.version) fail('version must be a non-empty string');
   if (typeof m.apiVersion !== 'number' || !Number.isInteger(m.apiVersion) || m.apiVersion < 1) {
-    fail(`apiVersion must be a positive integer (the plugin contract version, currently ${SUPPORTED_PLUGIN_API})`);
+    fail(`apiVersion must be a positive integer (the plugin contract version; supported: ${MIN_SUPPORTED_PLUGIN_API}–${SUPPORTED_PLUGIN_API})`);
   }
   // `engines` is RETIRED (ADR-0036 Amendment 1): the engine version is the
   // contract version, so `apiVersion` above is the whole declaration. A
@@ -402,6 +430,9 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
       if (partType === 'client-adapter' && (part.wires !== undefined || part.hosts !== undefined)) {
         fail(`parts[${i}] is a client-adapter part — it contributes a Client Hub hook, not wires or hosts`);
       }
+      if (partType === 'local-engine' && (part.wires !== undefined || part.hosts !== undefined)) {
+        fail(`parts[${i}] is a local-engine part — it contributes an engine definition, not wires or hosts`);
+      }
     });
   } else {
     if (!isPluginType(m.type)) fail(`unknown plugin type '${String(m.type)}'`);
@@ -416,6 +447,9 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
       declaredEgress(m.egress, 'egress', m.hosts);
     } else if (m.egress !== undefined) {
       fail('`egress` declares the exit of a host, and only a client-gateway plugin claims hosts');
+    }
+    if (m.type === 'local-engine' && (m.wires !== undefined || m.hosts !== undefined)) {
+      fail('a local-engine manifest declares an engine, not wires or hosts');
     }
   }
   // Flat primitives only (ADR-0017 §7): a malformed schema fails loudly

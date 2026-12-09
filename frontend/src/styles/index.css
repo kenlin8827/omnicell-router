@@ -358,6 +358,21 @@ td, th {
   padding: 16px;
 }
 
+/* Settings page: cards have very different heights, so a CSS grid row would
+   let the tallest card stretch the whole row and leave big holes under the
+   short ones. A balanced multi-column flow packs every card tightly instead
+   and keeps the column bottoms level. Cards never split across columns. */
+.settings-columns {
+  column-width: 360px;
+  column-gap: 20px;
+}
+.settings-columns > .sub-card {
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  width: 100%;
+  margin: 0 0 20px;
+}
+
 /* ── Model catalog tab (ModelMarketPage, engine-catalog) ─────────────────
    ONE alignment system, in three parts, so nothing floats between gutters:
 
@@ -550,6 +565,26 @@ td, th {
   line-height: var(--leading-relaxed);
   overflow-wrap: anywhere;
   padding-bottom: 4px;
+}
+
+/* A plain provenance label INSIDE one expanded model — curated quant codes
+   above, Hub-scan path ids below. Not a button: the two-level accordion stays
+   model → size, this only names which naming system the rows use. */
+.catalog-size-group + .catalog-size-group {
+  margin-top: 6px;
+}
+.catalog-size-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.catalog-size-group-count {
+  font-variant-numeric: tabular-nums;
 }
 
 .catalog-row {

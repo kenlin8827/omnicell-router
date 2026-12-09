@@ -1,0 +1,22 @@
+{
+  "id": "strata-engine",
+  "name": "Strata Engine",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "type": "local-engine",
+  "description": {
+    "en-US": "The Strata (Niko1221) local inference engine: MoE expert-offload GGUF serving behind its Python control bundle; OpenAI / Anthropic-compatible API.",
+    "zh-CN": "Strata（Niko1221）本地推理引擎：MoE 专家离载 GGUF 推理，由其 Python 控制包承载；提供 OpenAI / Anthropic 兼容 API。"
+  },
+  "logo": "logo.png",
+  "changelog": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-09",
+      "notes": {
+        "en-US": "- First release: the Strata engine extracted from the gateway tree into a 'local-engine' plugin (ADR-0048 §2, package form). Same engine, same pinned release table, same catalogue; the loading form moves to the package host, with core facts injected per ADR-0048 §4.",
+        "zh-CN": "- 首个版本：Strata 引擎从网关主树拆出，改为 'local-engine' 插件（ADR-0048 §2，包形态）。引擎本体、固定版本表与目录均不变；加载形式迁移到包宿主，核心事实按 ADR-0048 §4 注入。"
+      }
+    }
+  ]
+}

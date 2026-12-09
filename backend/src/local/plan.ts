@@ -18,6 +18,7 @@
 import os from 'node:os';
 import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
 import type { GgufMeta } from './gguf.js';
+import type { EngineRuntime } from './engine-runtime.js';
 
 /** Fraction of detected VRAM the planner may budget — the rest belongs to the
  *  desktop, the engine runtime and the allocator's slack. The console's
@@ -233,6 +234,23 @@ export function autoCtx(input: Omit<PlanInput, 'ctx'>): number {
     else break;
   }
   return Math.min(pick, ceiling);
+}
+
+/**
+ * The ctx an ENGINE-OWNED placement launches at. A runtime that declares
+ * `resolveCtx` maps the operator's request (a ladder pick or a profile pin);
+ * one that declares none takes NO per-launch ctx input (`EngineRuntimeInfo.ctxInput
+ * === false` is the console copy of that fact), so the request is ignored and the
+ * model's own ceiling, capped by the gateway default, is the launch. ONE answer
+ * for the runner, `/plan` and the tune baseline — a preview that echoed the
+ * request anyway would show a ctx the launch never loads (ADR-0043).
+ */
+export function engineOwnedCtx(
+  runtime: Pick<EngineRuntime, 'resolveCtx'>,
+  input: { requested: number; profile: unknown; meta: GgufMeta | null },
+): number {
+  if (runtime.resolveCtx) return runtime.resolveCtx(input);
+  return input.meta?.maxCtx ? Math.min(input.meta.maxCtx, LOCAL_DEFAULT_CTX) : LOCAL_DEFAULT_CTX;
 }
 
 /** The `-ngl` argument a plan maps to: 999 is llama.cpp's "every layer". */

@@ -61,8 +61,30 @@ function collectTestFiles(dir: string, relBase = ''): { abs: string; rel: string
   return out;
 }
 
+// Plugin trees ship their own suites beside the package (`plugins/<id>/tests/`)
+// — the same isolation contract, one scan (ADR-0048 §5: a package is verified
+// with its own files, not by the core reaching into it).
+const pluginTestFiles = (() => {
+  const out: { abs: string; rel: string }[] = [];
+  const pluginsDir = path.join(repoRoot, 'plugins');
+  if (!fs.existsSync(pluginsDir)) return out;
+  for (const id of fs.readdirSync(pluginsDir)) {
+    const pkg = path.join(pluginsDir, id);
+    if (fs.existsSync(path.join(pkg, 'tests'))) {
+      out.push(...collectTestFiles(path.join(pkg, 'tests'), `plugins/${id}/tests`));
+    }
+    // Top-level package suites (e.g. magnitude.test.ts, releases.test.ts) —
+    // a package keeps its release-table spellings beside its entry module.
+    for (const name of fs.statSync(pkg, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(pkg) : []) {
+      if (!name.endsWith('.test.ts')) continue;
+      out.push({ abs: path.join(pkg, name), rel: `plugins/${id}/${name}` });
+    }
+  }
+  return out;
+})();
+
 const filters = process.argv.slice(2).map((s) => s.replace(/\\/g, '/'));
-const files = collectTestFiles(testsDir)
+const files = [...collectTestFiles(testsDir), ...pluginTestFiles]
   .filter((f) => filters.length === 0 || filters.some((s) => f.rel.includes(s)))
   .sort((a, b) => a.rel.localeCompare(b.rel));
 

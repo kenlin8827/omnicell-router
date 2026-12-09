@@ -151,3 +151,10 @@
 > 引擎整数与任何包的 `apiVersion` 都不因这次移动。现行契约一直都要求这些形状——是这些包**不符合**契约，而不是它们针对了更老的引擎——两个包按它们**本来就声明**的同一契约重新发布（`qoder-models` 0.5.6、`workbuddy-models` 0.4.3）。闸门看不见的轴就是没人检查的轴；现在它会类型检查每个带 `plugin.json` 的 `plugins/<id>/index.ts`，新增的包轴必须在引入当天就纳入。
 >
 > 同一轮还清掉了一个被跳过的闸门一直摆在明面上的缺陷：两个包都在读 `UpstreamEventContext.sessionId`，而该字段已变成私有（`#sessionId`）且仅在开启 request capture 时才存在。于是会话 seed 恒为 `undefined`——每次调用都新铸一个 wire session id（打断 prompt-cache 前缀，并让 `cache_retention` 的按会话闩住永不生效），且 `"undefined#<轮次>"` 让**所有会话**的第 N 轮共用同一个请求 id。标识现在取自执行器的 `sessionId` 形参——核心一直在传，而这些包忽略了它；上下文只提供它真正拥有的字段。
+
+> **修正案 5（2026-12-09）：引擎升到 3，兼容下界首次启用。**
+> ADR-0048 新增第四条插件轴 `local-engine`：`createPlugin` 多了一条分支（一个最小宿主对象），`PluginEntryResult` 多了 `engine` 成员。这是包所能**声明**的插件面的新一代，因此 `PLUGIN_ENGINE_VERSION` 升到 **3**，第一个走新轴的包 `magnitude-engine` 声明 `apiVersion: 3`。ADR-0048 §5 初稿以「新轴纯属增量」为由把整数留在 2，此处推翻该判断：**对已有轴的增量**不等于**没有新契约**；闸门叫不出名字的代际，闸门也就无从推理。
+>
+> **不会**发生修正案 2 那种批量拒绝。`MIN_SUPPORTED_PLUGIN_API` 与 `SUPPORTED_PLUGIN_API` 解绑，固定为 **2**——这是 §2 的下界第一次不是用来退役契约，而是用来保留契约。引擎 3 完整实现契约 2 能看见的一切：没有移除任何宿主方法、没有改变任何回答形状，新轴也只有声明它的包才够得着。因此仓内 9 个 `apiVersion: 2` 的包逐字节照常加载，无需重新发布、不会出现停放行、运维无需任何动作。两份实现都在网关手里，所以只有网关有资格说「哪些旧契约我还在跑」。
+>
+> 这**不是**恢复修正案 1 移除的包侧 `engines.plugin` 窗口。包依旧只声明**一个**整数，绝不替自己断言与未知更新引擎的兼容性；`[MIN, SUPPORTED]` 是**宿主侧**窗口，唯一的读取点仍是 `pluginEngineCompatibility()`。两个拒绝方向不变：`1` 是 `contract-too-old`（「更新插件」，如今写明 `2–3`），`4` 是 `contract-too-new`（「更新 OmniCellRouter」）。行的形状、禁用台账豁免、安装期停放、以及测试夹具规则（一律用 `SUPPORTED_PLUGIN_API`，绝不写字面量）全部保留。日后要退役契约 2，只需一次编辑——抬高下界。

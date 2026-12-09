@@ -6,7 +6,9 @@
  * rescans the model so the verdict flips to runnable with no restart.
  */
 import '../helpers/sandbox-home.js';
-import { afterAll, describe, expect, test } from 'bun:test';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
@@ -19,11 +21,11 @@ import {
   setBuildJobDepsForTests,
   startBuildJob,
 } from '../../src/local/build-jobs.js';
-import type { LocalRunChildLike } from '../../src/local/runner.js';
+import type { LocalRunChildLike } from '../../src/local/engine-runtime.js';
 import { writeLocalModelSettings } from '../../src/local/settings.js';
 import { initProxyConfig } from '../../src/utils/proxy.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
-import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
+import { makeStrataWorkspace, type StrataFixture } from '../../../plugins/strata-engine/tests/strata-fixture.js';
 
 const fixtures: StrataFixture[] = [];
 let spawnCalls: { cmd: string; args: string[] }[] = [];
@@ -118,6 +120,9 @@ afterAll(() => {
   setBuildJobDepsForTests(null);
   for (const fixture of fixtures.splice(0)) fs.rmSync(fixture.root, { recursive: true, force: true });
 });
+
+beforeAll(() => installStrataForTests());
+afterAll(() => uninstallStrataForTests());
 
 describe('build jobs', () => {
   test('a build spawns the workspace packer, logs it, and the finish flips the verdict', async () => {
