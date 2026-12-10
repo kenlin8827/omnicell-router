@@ -3,7 +3,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
 import { TiersPage } from './pages/TiersPage';
-import { KeysPage } from './pages/KeysPage';
+import { ProvidersPage } from './pages/ProvidersPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
 import { EgressPage } from './pages/proxy/EgressPage';
@@ -134,7 +134,7 @@ export const App: React.FC = () => {
             form state must survive leaving the page). The route only claims the
             path; see Layout's persistent host. */}
         <Route path="playground" element={null} />
-        <Route path="providers" element={<KeysPage />} />
+        <Route path="providers" element={<ProvidersPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="catalog" element={<CatalogSourcesPage />} />
         <Route path="local-engines" element={<LocalEnginesPage />} />

@@ -14,7 +14,7 @@ const POLL_INTERVAL_MS = 2000;
 
 /**
  * Shared console web-authorization dialog (plugin device flow). Owns the
- * start → poll loop that used to live inline in KeysPage, and — because the
+ * start → poll loop that used to live inline in ProvidersPage, and — because the
  * BACKEND polls the vendor with the session `state` itself — presents the
  * authorize URL as copyable text: the operator may open it on this machine
  * OR on any other, and the poll completes here either way. Plugins that

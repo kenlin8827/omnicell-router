@@ -466,7 +466,7 @@ export const GuardrailsPage: React.FC = () => {
       : t('guardrails.cooldown', { sec: Math.round(ms / 1000) });
 
   /**
-   * Probe pinned to THIS card's credential (KeysPage's per-credential channel):
+   * Probe pinned to THIS card's credential (ProvidersPage's per-credential channel):
    * credentialId selects the store row, the bare model id the pairing. The
    * synthetic config-key column has no store row to pin — the provider probe
    * IS that key (there is no chain). An orphan prefix (credential gone) gets no

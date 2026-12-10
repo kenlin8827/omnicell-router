@@ -218,8 +218,7 @@ export const QuotaPeek: React.FC = () => {
                       surface, so a stale number must be re-fetchable in place
                       instead of forcing a trip to /admin/quota. */}
                   <button
-                    className="btn btn-sm"
-                    style={{ padding: '2px 5px', height: 20 }}
+                    className="quota-peek-sync"
                     disabled={isRefreshing()}
                     title={t('quotaPage.refreshNow')}
                     aria-label={t('quotaPage.refreshNow')}

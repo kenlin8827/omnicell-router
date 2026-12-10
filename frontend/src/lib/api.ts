@@ -5045,6 +5045,25 @@ export const api = {
     return res.json();
   },
 
+  /** Combo auto-create: ask a decider model for a complete new partition of
+   *  the physical catalog. The backend validates the ids and answers only; the
+   *  caller replaces its own preview draft and persists nothing here. */
+  async suggestComboGroups(
+    deciderModel: string,
+    models: { id: string; name?: string; provider?: string }[],
+  ): Promise<{ status: string; resolved?: string; groups: { label: string; members: string[] }[] }> {
+    const res = await fetch('/api/admin/combos/suggest-groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deciderModel, models }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
   /** Which PHYSICAL model a decider pick actually answers with — the console's
    *  decision-model cascade (tier alias → healthy decision-surface pool head,
    *  `auto` → systemone.defaultModel). Costs nothing; the picker uses it to show
@@ -5077,20 +5096,38 @@ export const api = {
     members?: number;
     efforts?: string[];
     wire?: string;
+    /** OCR catalog naming/alias hint for combo auto-create. `family` is the
+     *  merge key; models sharing it become one combo. Display metadata only. */
+    comboHint?: { id: string; label: string; family: string; match: 'canonical' | 'id' | 'name' };
   }[]> {
     const res = await fetch('/api/admin/gateway-models');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
-    return (json?.models || []).map((m: any) => ({
-      id: m.id,
-      owned_by: m.owned_by || '',
-      name: typeof m.name === 'string' && m.name.trim() !== '' ? m.name : undefined,
-      tiers: Array.isArray(m.tiers) ? m.tiers : [],
-      kind: m.kind || undefined,
-      members: typeof m.members === 'number' ? m.members : undefined,
-      wire: typeof m.wire === 'string' ? m.wire : undefined,
-      efforts: Array.isArray(m.efforts) ? m.efforts.filter((e: unknown): e is string => typeof e === 'string') : undefined,
-    }));
+    return (json?.models || []).map((m: any) => {
+      const rawHint = m.comboHint;
+      const match = rawHint?.match;
+      const comboHint =
+        rawHint && typeof rawHint.id === 'string' && rawHint.id.trim() !== ''
+        && (match === 'canonical' || match === 'id' || match === 'name')
+          ? {
+              id: rawHint.id,
+              label: typeof rawHint.label === 'string' && rawHint.label.trim() !== '' ? rawHint.label : rawHint.id,
+              family: typeof rawHint.family === 'string' && rawHint.family.trim() !== '' ? rawHint.family : rawHint.id,
+              match: match as 'canonical' | 'id' | 'name',
+            }
+          : undefined;
+      return {
+        id: m.id,
+        owned_by: m.owned_by || '',
+        name: typeof m.name === 'string' && m.name.trim() !== '' ? m.name : undefined,
+        tiers: Array.isArray(m.tiers) ? m.tiers : [],
+        kind: m.kind || undefined,
+        members: typeof m.members === 'number' ? m.members : undefined,
+        wire: typeof m.wire === 'string' ? m.wire : undefined,
+        efforts: Array.isArray(m.efforts) ? m.efforts.filter((e: unknown): e is string => typeof e === 'string') : undefined,
+        ...(comboHint ? { comboHint } : {}),
+      };
+    });
   },
 
   async resetBreakers(model?: string): Promise<{ status: string; message?: string }> {
@@ -9089,7 +9126,7 @@ export const opencodeApi = {
   /**
    * Disconnect one credential: the store holds the
    * only copy of the key, so the caller must have run the double confirmation
-   * (see KeysPage's Decision 8 arbiter) before calling this.
+   * (see ProvidersPage's Decision 8 arbiter) before calling this.
    */
   async disconnectProviderCredential(
     providerId: string,

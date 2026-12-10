@@ -360,7 +360,7 @@ export const QuotaPage: React.FC = () => {
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
-        {/* Status segment (KeysPage's button-group pattern): healthy by
+        {/* Status segment (ProvidersPage's button-group pattern): healthy by
             default, the failure slice on demand, everything last. */}
         <div style={{ display: 'inline-flex', border: '1px solid var(--card-border)', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
           {(['ok', 'failed', 'all'] as const).map((f) => (

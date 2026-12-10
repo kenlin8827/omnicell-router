@@ -159,7 +159,7 @@ export function buildPairCards(
         provider: b.provider,
         prefix,
         credentialId: a.id,
-        // KeysPage convention (credentialName): unlabeled rows read the
+        // ProvidersPage convention (credentialName): unlabeled rows read the
         // credentialUnnamed stand-in — never the raw internal credentialId,
         // never an invented name.
         label: credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin }),

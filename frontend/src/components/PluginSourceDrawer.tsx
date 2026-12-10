@@ -555,7 +555,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
               // on mount and drapes "save / generate password" over the box. No
               // autocomplete value suppresses that; not being a password field is
               // the only reliable lever, `.secret-mask` doing the masking (the
-              // KeysPage re-auth gate uses the same recipe). A browser that cannot
+              // ProvidersPage re-auth gate uses the same recipe). A browser that cannot
               // mask a text input keeps a real password field instead of showing
               // the PAT in clear.
               type={CAN_MASK_TEXT ? 'text' : 'password'}
