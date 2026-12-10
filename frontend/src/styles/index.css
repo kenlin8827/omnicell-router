@@ -116,12 +116,20 @@
 /* Provider logos are brand artwork (colored, gray or dark-ink SVGs) — any
    theme-driven tint or invert filter mangles non-monochrome marks (e.g. the
    mid-gray 302.AI roundel turns into a dark murk under invert). Logos
-   therefore always draw unfiltered on a FIXED light plate, independent of
-   the theme, so original brand colors read correctly on dark and light
-   themes alike. */
+   therefore always draw unfiltered on a light ground: a white tile under dark
+   themes, and NO fill on the light theme, whose card surface is already the
+   light ground the artwork was painted for — the gray square there was chrome,
+   not brand surface. The monogram fallback carries no brand artwork to
+   protect, so it takes an accent-tinted tile instead of borrowing the plate. */
 :root {
-  --logo-plate-bg: #ececec;
-  --logo-plate-ink: #1c1c1c;
+  --logo-plate-bg: #ffffff;
+  --logo-letter-bg: color-mix(in srgb, var(--accent) 15%, var(--bg-elev));
+  --logo-letter-ink: color-mix(in srgb, var(--accent) 80%, #ffffff);
+}
+[data-theme="light"] {
+  --logo-plate-bg: transparent;
+  --logo-letter-bg: color-mix(in srgb, var(--accent) 9%, #ffffff);
+  --logo-letter-ink: var(--accent);
 }
 
 /* Capability/source badge hues — semantic identity is fixed (reasoning=violet,
@@ -803,12 +811,6 @@ td, th {
   gap: 8px;
 }
 
-.provider-card-foot.has-probe {
-  grid-template-areas:
-    'chips utils'
-    'probe probe'
-    'actions actions';
-}
 .provider-card-chips {
   grid-area: chips;
   display: flex;
@@ -816,13 +818,6 @@ td, th {
   gap: 6px;
   row-gap: 4px;
   flex-wrap: wrap;
-  min-width: 0;
-}
-.provider-card-probe {
-  grid-area: probe;
-  display: flex;
-  align-items: center;
-  gap: 4px;
   min-width: 0;
 }
 .provider-card-actions {
@@ -844,12 +839,6 @@ td, th {
 .provider-card-foot.inline-utils {
   grid-template-areas:
     'chips chips'
-    'actions utils';
-}
-.provider-card-foot.inline-utils.has-probe {
-  grid-template-areas:
-    'chips chips'
-    'probe probe'
     'actions utils';
 }
 
@@ -1121,7 +1110,7 @@ details.tool-call > summary::-webkit-details-marker {
 }
 
 /* In-page "landed here" feedback: brief accent ring on the jumped-to element
-   (SettingsPage section nav, KeysPage connect landing) — visible even when the
+   (SettingsPage section nav, ProvidersPage connect landing) — visible even when the
    scroll distance is zero. */
 @keyframes jump-flash {
   0% { box-shadow: 0 0 0 2px var(--accent); }
@@ -1814,6 +1803,34 @@ details.tool-call > summary::-webkit-details-marker {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-rose) 22%, transparent);
 }
 
+/* Priority dialog rank editor: a compact, chrome-less number field until
+   hover/focus — the rank reads as text, but typing a number moves the row. */
+.input.provider-priority-rank {
+  width: 30px;
+  min-width: 0;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 0 0 7px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  background: transparent;
+  border-color: transparent;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.input.provider-priority-rank::-webkit-inner-spin-button,
+.input.provider-priority-rank::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.input.provider-priority-rank:hover {
+  border-color: var(--card-border-hover);
+}
+.input.provider-priority-rank:focus {
+  background: var(--bg-elev);
+}
+
 /* Borderless variant (Combobox `variant="ghost"`): the trigger carries no chrome until it is
    hovered, focused or open, so a dense toolbar / the console header reads as "current value,
    click to change" instead of a wall of input boxes. The border is transparent rather than
@@ -2425,6 +2442,36 @@ tbody tr.is-current,
 .quota-peek-row:hover .quota-peek-refresh,
 .quota-peek-refresh:focus-visible {
   opacity: 1;
+}
+/* Header-level manual refresh in the peek panel: a quiet icon chip at the
+   pill's height, NOT a `.btn` — shell.css forces `.btn-sm` to 30px
+   min-height plus border and shadow, so it read as a standalone box
+   floating over the header, taller than the count pill beside it. */
+.quota-peek-sync {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.quota-peek-sync:hover {
+  background: var(--chip-bg);
+  color: var(--text-main);
+}
+.quota-peek-sync:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.quota-peek-sync:disabled {
+  opacity: 0.55;
+  cursor: progress;
 }
 
 /* Sessions table — volume tokens cell (In/Cached/Out/Hit) and speed cell

@@ -50,7 +50,7 @@ export const ProviderLogo: React.FC<{ providerId: string; logoMap: Record<string
   // New provider / refreshed map → restart from the bundled glyph.
   useEffect(() => setStep(0), [providerId, remote]);
   const url = sources[step];
-  // Fixed light plate, unfiltered artwork (mirrors KeysPage).
+  // Fixed light plate, unfiltered artwork (mirrors ProvidersPage).
   const chip: React.CSSProperties = {
     width: size,
     height: size,
@@ -65,12 +65,12 @@ export const ProviderLogo: React.FC<{ providerId: string; logoMap: Record<string
   };
   if (!url) {
     return (
-      <div style={chip}>
+      <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>
         <span
           style={{
             fontSize: Math.round(size * 0.55),
             fontWeight: 'var(--font-bold)',
-            color: 'var(--logo-plate-ink)',
+            color: 'var(--logo-letter-ink)',
             textTransform: 'uppercase',
             lineHeight: 'var(--leading-none)',
           }}

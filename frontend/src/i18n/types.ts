@@ -671,6 +671,9 @@ export interface TranslationDict {
     testing: string;
     /** {n} slot receives a fmtLatency duration label ("3.5s"), not raw ms. */
     testOkMsg: string;
+    /** Success chip on the provider card: verdict word only — model, latency
+     *  and credential ride the hover tip, so the grid stays quiet. */
+    probeOkChip: string;
     testFailMsg: string;
     probeDetailTitle: string;
     probeDetailOpen: string;
@@ -792,6 +795,15 @@ export interface TranslationDict {
     providerDisabledBadge: string;
     providerDisabledToast: string;
     providerEnabledToast: string;
+    providerPriorityBtn: string;
+    providerPriorityDrag: string;
+    providerPriorityRank: string;
+    providerPriorityTip: string;
+    providerPriorityDialogTitle: string;
+    providerPriorityDialogHint: string;
+    providerPriorityReset: string;
+    providerPriorityCardRank: string;
+    providerPrioritySaved: string;
     /** A NEW credential lifted the provider's takedown (not a deduped reconnect). */
     providerAutoEnabled: string;
     pmNotInCatalog: string;
@@ -940,7 +952,7 @@ export interface TranslationDict {
     reasonStoreReadonly: string;
     reasonStoreUnreadable: string;
     reasonWriteFailed: string;
-    /** Per-credential drill-down (KeysPage provider cards). */
+    /** Per-credential drill-down (ProvidersPage provider cards). */
     /** Chain head = opencode's own key + failover priority head, not the only serving row. */
     credentialDefaultTip: string;
     /** Tip for the pin-to-top affordance (credential reorder). */
@@ -966,7 +978,7 @@ export interface TranslationDict {
     credentialMachineLoginQuotaTip: string;
     credentialDisabledOk: string;
     credentialEnabled: string;
-    /** Per-provider credential maintenance (enlarged table dialog on KeysPage). */
+    /** Per-provider credential maintenance (enlarged table dialog on ProvidersPage). */
     credentialManage: string;
     /** Header status for a provider card that has no credential yet. */
     credentialsNone: string;
@@ -3650,6 +3662,49 @@ hiddenBadge: string;
     saveBtn: string;
     savedNotice: string;
     addCombo: string;
+    /** Header action that groups the physical catalog by display name and
+     *  lets the operator check which groups become combos. */
+    autoCreate: string;
+    autoTitle: string;
+    autoHint: string;
+    /** Auto-create default order (first = leader); existing combos keep theirs. */
+    autoOrderHint: string;
+    /** Points at the Providers page, where the Priority dialog lives. */
+    autoProviderPriorityFromCards: string;
+    autoSelectAll: string;
+    autoClear: string;
+    /** {count} = number of checked groups. */
+    autoCreateBtn: string;
+    autoEmpty: string;
+    /** Filter box over auto-create groups (matches label, id or member id). */
+    autoFilterPlaceholder: string;
+    autoFilterClear: string;
+    /** Auto-create empty result after filtering. */
+    autoNoMatch: string;
+    /** Auto-create found an existing combo with the derived id. */
+    autoUpdateExisting: string;
+    /** Auto-create row disabled because the derived id is empty. */
+    autoConflictEmpty: string;
+    /** Tooltip marking a member whose provider has no live credential. */
+    autoOfflineMember: string;
+    /** Header action that opens the AI regrouping dialog. */
+    smartCreate: string;
+    smartTitle: string;
+    smartHint: string;
+    /** Button inside the name-based picker that opens the AI regroup view. */
+    autoAiOpen: string;
+    autoAiHint: string;
+    autoAiDecider: string;
+    autoAiRun: string;
+    /** Re-run label once an AI preview already exists. */
+    autoAiRerun: string;
+    autoAiBusy: string;
+    /** Shown before the first AI run. */
+    autoAiPrompt: string;
+    /** {count} = number of groups in the AI's proposed partition. */
+    autoAiApplied: string;
+    autoAiBadge: string;
+    autoAiFailed: string;
     newCombo: string;
     edit: string;
     deleteTitle: string;
@@ -3694,6 +3749,13 @@ hiddenBadge: string;
     disabledWarn: string;
     disableBtn: string;
     enableBtn: string;
+    /** Card action: apply the saved provider preference to one member chain. */
+    reorderByPriority: string;
+    reorderTitle: string;
+    /** {combo} slot receives the combo id. */
+    reorderConfirm: string;
+    reorderUnchanged: string;
+    reorderNoPriority: string;
     warnReservedId: string;
     warnShadowModel: string;
     empty: string;

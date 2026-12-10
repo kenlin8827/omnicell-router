@@ -108,7 +108,7 @@ export const ModelFamilyLogo: React.FC<ModelFamilyLogoProps> = ({ repo, filename
         width: size,
         height: size,
         borderRadius: Math.max(6, Math.round(size * 0.28)),
-        background: 'var(--logo-plate-bg)',
+        background: 'var(--logo-letter-bg)',
         border: '1px solid var(--card-border)',
         display: 'inline-flex',
         alignItems: 'center',
@@ -116,7 +116,7 @@ export const ModelFamilyLogo: React.FC<ModelFamilyLogoProps> = ({ repo, filename
         flexShrink: 0,
         fontSize: Math.round(size * 0.55),
         fontWeight: 'var(--font-bold)',
-        color: 'var(--logo-plate-ink)',
+        color: 'var(--logo-letter-ink)',
         lineHeight: 'var(--leading-none)',
         userSelect: 'none',
       }}

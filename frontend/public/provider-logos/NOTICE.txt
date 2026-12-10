@@ -6,6 +6,11 @@ in by scripts/fetch-provider-logos.ts.
 Exceptions — marks sourced from the LobeHub icon project (MIT), used where the
 catalog glyph is not the provider's own brand mark:
 
+  302ai.svg
+    302.AI two-disc roundel (the catalog serves a traced bitmap of it)
+    Source: https://github.com/lobehub/lobe-icons
+    License: MIT
+
   alibaba-token-plan.svg, alibaba-token-plan-cn.svg
     百炼 / Bailian (Alibaba Cloud Model Studio) mark
     Source: https://github.com/lobehub/lobe-icons

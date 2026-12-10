@@ -69,23 +69,6 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/proxy/egress-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
     { to: '/token-saver', labelKey: 'nav.tokenSaver', icon: Zap },
   ] },
-  /** Local inference (llama.cpp / Strata engines) and the HuggingFace model
-   *  market share one group: local models lead (the actual payload), the
-   *  market is how you get more, and engines are the infrastructure that
-   *  runs them. The run monitor sits LAST: it observes whatever the rows above
-   *  it configured and launched, so it reads as the end of the workflow rather
-   *  than a step inside it. */
-  { id: NAV_LOCAL_GROUP_ID, headingKey: 'nav.grpLocal', shortKey: 'nav.shortLocal', icon: HardDriveDownload, items: [
-    { to: '/local-run', labelKey: 'nav.localRun', icon: Play },
-    { to: '/installed-models', labelKey: 'nav.installedModels', icon: FolderOpen },
-    { to: '/model-market', labelKey: 'nav.modelMarket', icon: Package },
-    { to: '/local-engines', labelKey: 'nav.localEngines', icon: HardDriveDownload },
-    { to: '/local-settings', labelKey: 'nav.localSettings', icon: Settings },
-    // Run Monitor observes whatever the rows above it configured and launched,
-    // so it closes the group: it reads as the end of the local workflow rather
-    // than a step inside it (ADR-0046).
-    { to: '/local-monitor', labelKey: 'nav.localMonitor', icon: Activity },
-  ] },
   /** The name-resolution chain, in the order the pipeline walks it (ADR-0003):
    *  combos and tiers are the exact-match stages, auto is the smart cascade,
    *  route-entries the explicit overrides, each an exact-match or override
@@ -102,6 +85,30 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/tiers', labelKey: 'nav.tiers', icon: Network },
     { to: '/auto', labelKey: 'nav.auto', icon: BrainCircuit },
     { to: '/route-entries', labelKey: 'nav.routeEntries', icon: Waypoints },
+  ] },
+  /** Local inference (llama.cpp / Strata engines) and the HuggingFace model
+   *  market share one group: local models lead (the actual payload), the
+   *  market is how you get more, and engines are the infrastructure that
+   *  runs them. The run monitor sits LAST: it observes whatever the rows above
+   *  it configured and launched, so it reads as the end of the workflow rather
+   *  than a step inside it.
+   *
+   *  The GROUP sits after the name-resolution chain (Traffic), not beside
+   *  Upstream: nothing here exists until an engine and a model are installed,
+   *  while routing is active by default — the same opt-in rule that keeps the
+   *  Proxy group out of the definition→routing path. Local models are a model
+   *  SOURCE (registered as local/<name>), but the default console defines,
+   *  routes, and only then offers the optional execution domain. */
+  { id: NAV_LOCAL_GROUP_ID, headingKey: 'nav.grpLocal', shortKey: 'nav.shortLocal', icon: HardDriveDownload, items: [
+    { to: '/local-run', labelKey: 'nav.localRun', icon: Play },
+    { to: '/installed-models', labelKey: 'nav.installedModels', icon: FolderOpen },
+    { to: '/model-market', labelKey: 'nav.modelMarket', icon: Package },
+    { to: '/local-engines', labelKey: 'nav.localEngines', icon: HardDriveDownload },
+    { to: '/local-settings', labelKey: 'nav.localSettings', icon: Settings },
+    // Run Monitor observes whatever the rows above it configured and launched,
+    // so it closes the group: it reads as the end of the local workflow rather
+    // than a step inside it (ADR-0046).
+    { to: '/local-monitor', labelKey: 'nav.localMonitor', icon: Activity },
   ] },
   /** Proxy capability home (ADR-0018/0022 axis): the inbound ingress-proxy
    *  rule table and the outbound endpoint live together, away from the model

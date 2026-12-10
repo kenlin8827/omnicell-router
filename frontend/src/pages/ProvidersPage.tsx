@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { providerLogoSources } from '../components/ProviderLogo';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Key, Check, RefreshCw, Trash2, Plug, Plus, Cpu, Zap, Upload, Download, AlertTriangle, Pencil, Unplug, Clock, ShieldAlert, Ban, PowerOff, Power, Copy, Gauge, ArrowUpToLine, CloudDownload } from 'lucide-react';
+import { Key, Check, RefreshCw, Trash2, Plug, Plus, Cpu, Zap, Upload, Download, AlertTriangle, Pencil, Unplug, Clock, ShieldAlert, Ban, PowerOff, Power, Copy, Gauge, GripVertical, ArrowUpToLine, ArrowUp, ArrowDown, ListOrdered, RotateCcw, CloudDownload } from 'lucide-react';
 import {
   opencodeApi,
   api,
@@ -26,6 +26,7 @@ import {
   type PluginAuthType,
 } from '../lib/api';
 import { CREDENTIAL_WEIGHT_MAX } from '../lib/defaults';
+import { moveProviderToPriority, normalizeProviderPriority, readProviderPriority, writeProviderPriority } from '../lib/provider-priority';
 import {
   LimitsEditor,
   compileLimitDrafts,
@@ -174,9 +175,10 @@ const FormField: React.FC<{ label: string; required?: boolean; style?: React.CSS
   </div>
 );
 
-/** Provider logo on the fixed light `--logo-plate-bg` plate, unfiltered
- *  (see index.css). Bundled official glyph first, catalog/plugin logo next,
- *  initial-letter chip last (source chain: lib/provider-logos + catalog). */
+/** Provider logo on the theme-resolved plate, unfiltered (see index.css):
+ *  white tile under dark themes, no fill on light cards. Bundled official
+ *  glyph first, catalog/plugin logo next, accent monogram chip last (source
+ *  chain: lib/provider-logos + catalog). */
 const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ id, logo, size = 28 }) => {
   const sources = providerLogoSources(id, logo);
   const [step, setStep] = useState(0);
@@ -196,12 +198,12 @@ const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ 
   };
   if (!src) {
     return (
-      <div style={chip}>
+      <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>
         <span
           style={{
             fontWeight: 'var(--font-extrabold)',
             fontSize: size * 0.52,
-            color: 'var(--logo-plate-ink)',
+            color: 'var(--logo-letter-ink)',
             textTransform: 'uppercase',
             lineHeight: 'var(--leading-none)',
           }}
@@ -264,14 +266,14 @@ const takedownBadgeStyle: React.CSSProperties = {
   flexShrink: 0,
 };
 
-/** Provider-card footer: chip row, probe result, action row and the utility
- *  triad in ONE grid. The triad shares the chip row's trailing edge by
- *  default and only drops onto the action row when the three action labels
- *  plus the triad actually fit — label widths are locale-dependent
- *  ("Test" vs "Credential hinzufügen"), so the fit is MEASURED, never guessed
- *  from a breakpoint: a guessed threshold either orphans the triad on a
- *  wrapped second line or never moves it at all. */
-const ProviderCardFooter: React.FC<{ hasProbe: boolean; children: React.ReactNode }> = ({ hasProbe, children }) => {
+/** Provider-card footer: chip row, action row and the utility triad in ONE
+ *  grid. The triad shares the chip row's trailing edge by default and only
+ *  drops onto the action row when the three action labels plus the triad
+ *  actually fit — label widths are locale-dependent ("Test" vs "Credential
+ *  hinzufügen"), so the fit is MEASURED, never guessed from a breakpoint: a
+ *  guessed threshold either orphans the triad on a wrapped second line or
+ *  never moves it at all. */
+const ProviderCardFooter: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const { lang } = useI18n();
   const [inlineUtils, setInlineUtils] = useState(false);
@@ -300,7 +302,7 @@ const ProviderCardFooter: React.FC<{ hasProbe: boolean; children: React.ReactNod
   return (
     <div
       ref={ref}
-      className={`provider-card-foot${hasProbe ? ' has-probe' : ''}${inlineUtils ? ' inline-utils' : ''}`}
+      className={`provider-card-foot${inlineUtils ? ' inline-utils' : ''}`}
     >
       {children}
     </div>
@@ -1316,9 +1318,238 @@ const CredentialWeightDialog: React.FC<{
     </Dialog>
   );
 };
+/** Inline rank editor: typing a number moves the provider there on Enter or
+ *  blur. It is the keyboard path to a long jump ("1" pins the row to the top)
+ *  and stays a plain number until the field is hovered or focused. */
+const PriorityRankInput: React.FC<{
+  rank: number;
+  total: number;
+  label: string;
+  onCommit: (rank: number) => void;
+}> = ({ rank, total, label, onCommit }) => {
+  const [value, setValue] = useState(String(rank));
+  useEffect(() => setValue(String(rank)), [rank]);
+  const commit = () => {
+    const parsed = Math.round(Number(value));
+    if (!value.trim() || !Number.isFinite(parsed)) {
+      setValue(String(rank));
+      return;
+    }
+    const next = Math.min(Math.max(parsed, 1), total);
+    setValue(String(next));
+    if (next !== rank) onCommit(next);
+  };
+  return (
+    <input
+      type="number"
+      className="input provider-priority-rank"
+      min={1}
+      max={total}
+      value={value}
+      aria-label={label}
+      title={label}
+      onChange={(e) => setValue(e.target.value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        }
+      }}
+    />
+  );
+};
+/** One row of the priority editor: identity only, resolved from the keyed set. */
+type PriorityDialogRow = { id: string; name?: string; logo?: string };
 
+/** Ordered editor for the console-local provider preference. The order is a
+ * property of the whole keyed set (cards sort by it, Model Combos seeds or
+ * reorders members from it), so it is edited in ONE list instead of a control
+ * repeated on every card. Draft is staged: Done commits once, Cancel discards,
+ * Reset returns the list to the id-sorted default (an EMPTY draft, so Done
+ * persists `[]` and the card rank markers disappear). */
+const ProviderPriorityDialog: React.FC<{
+  order: readonly string[];
+  rows: readonly PriorityDialogRow[];
+  savedOrder: readonly string[];
+  keyedIds: ReadonlySet<string>;
+  onCancel: () => void;
+  onCommit: (next: string[]) => void;
+}> = ({ order, rows, savedOrder, keyedIds, onCancel, onCommit }) => {
+  const { t } = useI18n();
+  const byId = useMemo(() => new Map(rows.map((r) => [r.id, r] as const)), [rows]);
+  const defaultIds = useMemo(
+    () => rows.map((r) => r.id).sort((a, b) => a.localeCompare(b)),
+    [rows],
+  );
+  /** Empty draft = the default (id-sorted) order. The initial draft is the
+   * order the page currently shows, so opening the dialog reveals the truth. */
+  const [draft, setDraft] = useState<string[]>(() => [...order]);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  /** Insertion gap in `displayedIds` (0..length) while a row is dragged. */
+  const [dropAt, setDropAt] = useState<number | null>(null);
+  const displayedIds = draft.length > 0 ? draft : defaultIds;
+  const displayed = displayedIds
+    .map((id) => byId.get(id))
+    .filter((row): row is PriorityDialogRow => Boolean(row));
+  const dirty = displayedIds.length !== order.length || displayedIds.some((id, i) => id !== order[i]);
+  const atDefault = displayedIds.length === defaultIds.length && displayedIds.every((id, i) => id === defaultIds[i]);
+  const commit = () => {
+    // Disconnected providers are not editable here and must survive a save.
+    const kept = savedOrder.filter((id) => !keyedIds.has(id));
+    onCommit(draft.length > 0 ? [...displayedIds, ...kept] : kept);
+  };
+  return (
+    <Dialog
+      title={t('op.providerPriorityDialogTitle')}
+      subtitle={t('op.providerPriorityTip')}
+      onClose={onCancel}
+      closeLabel={t('common.cancel')}
+      width={460}
+      maxSize={{ width: 'min(460px, 92vw)' }}
+      footerLeft={(
+        <button className="btn btn-sm" disabled={atDefault} onClick={() => setDraft([])}>
+          <RotateCcw size={12} />
+          <span>{t('op.providerPriorityReset')}</span>
+        </button>
+      )}
+      footerRight={(
+        <>
+          <button className="btn btn-sm" onClick={onCancel}>
+            <span>{t('common.cancel')}</span>
+          </button>
+          <button className="btn btn-sm btn-primary" disabled={!dirty} onClick={commit}>
+            <Check size={12} />
+            <span>{t('common.confirm')}</span>
+          </button>
+        </>
+      )}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '52vh', overflowY: 'auto' }}>
+        {displayed.map((row, index) => (
+          <div
+            key={row.id}
+            data-priority-row=""
+            onDragOver={(e) => {
+              if (!draggingId) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const next = index + (e.clientY > rect.top + rect.height / 2 ? 1 : 0);
+              setDropAt((prev) => (prev === next ? prev : next));
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const id = draggingId;
+              const gap = dropAt;
+              setDraggingId(null);
+              setDropAt(null);
+              if (!id || gap === null) return;
+              const from = displayedIds.indexOf(id);
+              if (from < 0) return;
+              setDraft(moveProviderToPriority(displayedIds, id, gap > from ? gap - 1 : gap));
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '3px 0',
+              opacity: draggingId === row.id ? 0.45 : undefined,
+              boxShadow: draggingId && dropAt === index
+                ? 'inset 0 2px 0 var(--accent)'
+                : draggingId && dropAt === displayed.length && index === displayed.length - 1
+                  ? 'inset 0 -2px 0 var(--accent)'
+                  : undefined,
+            }}
+          >
+            <span
+              draggable
+              aria-hidden="true"
+              title={t('op.providerPriorityDrag')}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', row.id);
+                setDraggingId(row.id);
+                const rowEl = e.currentTarget.closest('[data-priority-row]');
+                if (rowEl) e.dataTransfer.setDragImage(rowEl, 12, 12);
+              }}
+              onDragEnd={() => {
+                setDraggingId(null);
+                setDropAt(null);
+              }}
+              style={{ display: 'inline-flex', flexShrink: 0, cursor: 'grab', color: 'var(--text-dim)', userSelect: 'none' }}
+            >
+              <GripVertical size={14} />
+            </span>
+            <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  pointerEvents: 'none',
+                  fontFamily: FONT_MONO,
+                  fontSize: 'var(--text-2xs)',
+                  color: 'var(--text-dim)',
+                }}
+              >
+                #
+              </span>
+              <PriorityRankInput
+                rank={index + 1}
+                total={displayed.length}
+                label={t('op.providerPriorityRank')}
+                onCommit={(rank) => setDraft(moveProviderToPriority(displayedIds, row.id, rank - 1))}
+              />
+            </span>
+            <ProviderLogo id={row.id} logo={row.logo} size={22} />
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+              <span style={{ fontSize: 'var(--text-sm)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.name ?? row.id}>
+                {row.name ?? row.id}
+              </span>
+              {row.name && row.name !== row.id && (
+                <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.id}>
+                  {row.id}
+                </span>
+              )}
+            </div>
+            <button
+              className="btn btn-sm"
+              style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 4px', height: 22, minHeight: 22 }}
+              disabled={index === 0}
+              title={t('combos.moveUp')}
+              aria-label={`${row.name ?? row.id} — ${t('combos.moveUp')}`}
+              onClick={() => setDraft(moveProviderToPriority(displayedIds, row.id, index - 1))}
+            >
+              <ArrowUp size={12} />
+            </button>
+            <button
+              className="btn btn-sm"
+              style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 4px', height: 22, minHeight: 22 }}
+              disabled={index === displayed.length - 1}
+              title={t('combos.moveDown')}
+              aria-label={`${row.name ?? row.id} — ${t('combos.moveDown')}`}
+              onClick={() => setDraft(moveProviderToPriority(displayedIds, row.id, index + 1))}
+              autoFocus={index === 0}
+            >
+              <ArrowDown size={12} />
+            </button>
+          </div>
+        ))}
+      </div>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+        {t('op.providerPriorityDialogHint')}
+      </div>
+    </Dialog>
+  );
+};
 
-export const KeysPage: React.FC = () => {
+export const ProvidersPage: React.FC = () => {
   const { t } = useI18n();
   const confirmDialog = useConfirm();
   const toast = useToast();
@@ -1429,6 +1660,13 @@ export const KeysPage: React.FC = () => {
   // (they are not deleted), so the tab needs an explicit all/enabled/disabled
   // selector instead of relying on the badge as the only signal.
   const [connectedStatus, setConnectedStatus] = useState<'all' | 'enabled' | 'disabled'>('enabled');
+  /** Console-local provider consumption order. Edited in ONE ordered dialog
+   *  (the toolbar Priority button); Model Combos reads it for auto-create and
+   *  per-combo reordering. */
+  const [providerPriority, setProviderPriority] = useState<string[]>(readProviderPriority);
+  const [priorityOpen, setPriorityOpen] = useState(false);
+  /** Focus returns here after the dialog closes (Done / Cancel / Escape). */
+  const priorityBtnRef = useRef<HTMLButtonElement | null>(null);
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState(CATALOG_PAGE_SIZE);
   const [connectedPage, setConnectedPage] = useState(1);
@@ -1485,6 +1723,40 @@ export const KeysPage: React.FC = () => {
    */
   const keyedProviders = useMemo(() => ocProviders.filter((p) => p.auth.connected), [ocProviders]);
   const keyedProviderIds = useMemo(() => new Set(keyedProviders.map((p) => p.id)), [keyedProviders]);
+
+  /** Effective order for the cards: saved preference first, then unlisted
+   *  connected providers by id (the same fallback auto-create uses). */
+  const priorityOrder = useMemo(() => {
+    const connected = keyedProviders.map((p) => p.id);
+    const visible = new Set(connected);
+    const listed = providerPriority.filter((id) => visible.has(id));
+    const seen = new Set(listed);
+    return [...listed, ...connected.filter((id) => !seen.has(id)).sort((a, b) => a.localeCompare(b))];
+  }, [keyedProviders, providerPriority]);
+  const priorityRankById = useMemo(
+    () => new Map(priorityOrder.map((id, i) => [id, i] as const)),
+    [priorityOrder],
+  );
+  /** Persist a card edit. Disconnected providers are not editable here, so
+   *  their saved preference rides at the tail rather than being dropped. */
+  const commitProviderPriority = useCallback((next: readonly string[]) => {
+    const clean = normalizeProviderPriority(next);
+    setProviderPriority(clean);
+    writeProviderPriority(clean);
+  }, []);
+  /** Every close path restores focus to the toolbar trigger. */
+  const closePriorityDialog = useCallback(() => {
+    setPriorityOpen(false);
+    requestAnimationFrame(() => priorityBtnRef.current?.focus());
+  }, []);
+  /** Dialog rows: the keyed set in effective order, carrying identity. */
+  const priorityRows = useMemo(
+    () => priorityOrder.map((id) => {
+      const provider = keyedProviders.find((p) => p.id === id);
+      return { id, name: provider?.name, logo: provider?.logo };
+    }),
+    [keyedProviders, priorityOrder],
+  );
 
   // Decision 1: whether a submitted key ADDS an credential or OVERWRITES the only
   // one is a capability of the bound store, never a name-check on `kind` — the
@@ -1876,8 +2148,12 @@ export const KeysPage: React.FC = () => {
     return list
       .filter((p) => matchOrigin(connectedOrigin, p))
       .filter((p) => connectedStatus === 'all' || Boolean(p.disabled) === (connectedStatus === 'disabled'))
-      .sort(byDisplayName);
-  }, [keyedProviders, connectedQuery, connectedOrigin, connectedStatus]);
+      .sort((a, b) =>
+        (priorityRankById.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+        (priorityRankById.get(b.id) ?? Number.MAX_SAFE_INTEGER) ||
+        byDisplayName(a, b)
+      );
+  }, [keyedProviders, connectedQuery, connectedOrigin, connectedStatus, priorityRankById]);
   const takedownCount = useMemo(() => keyedProviders.filter((p) => p.disabled).length, [keyedProviders]);
   /** The Connected tab's badge and its status-filter counts — the same
    *  population `connectedResults` renders, never `ocProviders.length`. */
@@ -2562,6 +2838,18 @@ export const KeysPage: React.FC = () => {
             {testAll.running ? <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={12} />}
             <span>{testAll.running ? t('op.testAllRunning', { done: testAll.done, n: testAll.total }) : t('op.testAllBtn')}</span>
           </button>
+          {keyedProviders.length >= 2 && (
+            <button
+              ref={priorityBtnRef}
+              className="btn btn-sm"
+              title={t('op.providerPriorityTip')}
+              aria-haspopup="dialog"
+              onClick={() => setPriorityOpen(true)}
+            >
+              <ListOrdered size={12} />
+              <span>{t('op.providerPriorityBtn')}</span>
+            </button>
+          )}
         </div>
         {/* Responsive, capped at 3 columns: the min track is a THIRD of the row
             (minus gaps), so a wide screen never stretches 4+ cards into slivers.
@@ -2574,6 +2862,24 @@ export const KeysPage: React.FC = () => {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(max(340px, calc((100% - 28px) / 3)), 1fr))', gap: '14px' }}>
           {pagedConnected.map(p => {
             const credentialList = credentialsByProvider.get(p.id) ?? [];
+            const priorityRank = priorityRankById.get(p.id);
+            const probe = testResults[p.id];
+            // Success detail rides the chip's hover tip; the single-test toast
+            // already states model + latency once.
+            const probeTip = probe?.ok
+              ? [
+                  probe.model ?? p.id,
+                  fmtLatency(probe.latencyMs ?? NaN),
+                  probe.credential
+                    ? credentialName(probe.credential as CredentialMeta, t('op.credentialUnnamed'), t('op.credentialMachineLogin'))
+                    : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined;
+            /** Failure chip's visible class text; the full short verdict rides
+             *  the hover tip and the upstream body stays behind a click. */
+            const probeError = probe && !probe.ok ? probe.errorShort || probe.error || t('op.testFailMsg') : undefined;
             const caps = storeStatus?.capabilities;
             // Live = routable AND not taken down; a disabled row is in neither
             // the spread nor the failover pool, so it never counts when deciding
@@ -2610,7 +2916,18 @@ export const KeysPage: React.FC = () => {
                 <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2, paddingTop: 2 }}>
                   {/* Human name leads; the provider id is the canonical key so
                       it stays visible, just demoted to monospace secondary. */}
-                  <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.name ?? p.id}>{p.name ?? p.id}</span>
+                  <span style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
+                    {providerPriority.length > 0 && keyedProviders.length >= 2 && priorityRank !== undefined && (
+                      <span
+                        title={t('op.providerPriorityCardRank', { rank: priorityRank + 1, total: priorityOrder.length })}
+                        aria-label={t('op.providerPriorityCardRank', { rank: priorityRank + 1, total: priorityOrder.length })}
+                        style={{ flexShrink: 0, fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}
+                      >
+                        #{priorityRank + 1}
+                      </span>
+                    )}
+                    <span style={{ minWidth: 0, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.name ?? p.id}>{p.name ?? p.id}</span>
+                  </span>
                   {/* Provenance rides the id line as PLAIN TEXT, not a pill: the
                       bordered box was what crowded this line (three boxes abreast
                       at text-2xs read as clutter), and a lone pill row unbalanced
@@ -2726,14 +3043,13 @@ export const KeysPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Footer: chip row, probe result, action row and the utility
-                  triad share one grid (ProviderCardFooter) so the triad can
-                  ride the chip row instead of orphaning itself on a wrapped
-                  line. `models` is the DEF-NODE list and is the routing
-                  truth: the boot pool excludes a provider with no maintained
-                  models even when the catalog knows some (see the
-                  "[OCR] excluded" log). */}
-              <ProviderCardFooter hasProbe={Boolean(testResults[p.id])}>
+              {/* Footer: chip row, action row and the utility triad share one
+                  grid (ProviderCardFooter) so the triad can ride the chip row
+                  instead of orphaning itself on a wrapped line. `models` is
+                  the DEF-NODE list and is the routing truth: the boot pool
+                  excludes a provider with no maintained models even when the
+                  catalog knows some (see the "[OCR] excluded" log). */}
+              <ProviderCardFooter>
                 <div className="provider-card-chips">
                     {(p.protocols?.length ?? 0) > 0 && (
                       <span
@@ -2743,6 +3059,36 @@ export const KeysPage: React.FC = () => {
                         {(p.protocols ?? []).map((x) => displayProtocol(x) ?? x).join(', ')}
                       </span>
                     )}
+                    {/* Probe verdict is ONE chip in the status band for BOTH
+                        outcomes — neither adds a row, so a test never reflows
+                        the card grid. Success: model/latency/credential on the
+                        hover tip. Failure: short classification on the hover
+                        tip, click opens the upstream body (multi-line JSON is
+                        the wrong payload for a hover bubble). */}
+                    {probe && (probe.ok ? (
+                      <span
+                        data-tip={probeTip}
+                        aria-label={`${t('op.probeOkChip')} — ${probeTip}`}
+                        tabIndex={0}
+                        style={{ ...badgeStyle('var(--accent-emerald)', ''), display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'help', flexShrink: 0 }}
+                      >
+                        <Check size={10} />
+                        {t('op.probeOkChip')}
+                        <EgressIcon egress={probe.egress} proxy={probe.egressProxy} unknown="none" size={10} />
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-tip={probeError}
+                        aria-label={`${probeError} — ${t('op.probeDetailOpen')}`}
+                        onClick={() => setProbeDetail({ providerId: p.id, error: probe.error || t('op.testFailMsg') })}
+                        style={{ ...badgeStyle('var(--accent-rose)', ''), display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', flexShrink: 0 }}
+                      >
+                        <AlertTriangle size={10} />
+                        {t('op.testFailMsg')}
+                        <EgressIcon egress={probe.egress} proxy={probe.egressProxy} unknown="none" size={10} />
+                      </button>
+                    ))}
                     {p.custom && <span style={badgeStyle('var(--accent)', 'var(--accent-bg)')} title={t('op.badgeCustomTip')}>{t('op.badgeCustom')}</span>}
                     {p.auth.inline && (
                       <span style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -2774,74 +3120,6 @@ export const KeysPage: React.FC = () => {
                         repetition carried zero information. */}
                 </div>
 
-                {/* Probe result: full-width grid row between the chips and
-                    the action row it was triggered from. */}
-                {testResults[p.id] && (
-                  <div className="provider-card-probe">
-                    <span
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        fontSize: 'var(--text-xs)',
-                        fontFamily: FONT_MONO,
-                        color: testResults[p.id].ok ? 'var(--accent-emerald)' : 'var(--accent-rose)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={
-                        testResults[p.id].ok
-                          ? [
-                              testResults[p.id].model,
-                              `${testResults[p.id].latencyMs} ms`,
-                              testResults[p.id].credential
-                                ? credentialName(testResults[p.id].credential as CredentialMeta, t('op.credentialUnnamed'), t('op.credentialMachineLogin'))
-                                : undefined,
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')
-                          : undefined
-                      }
-                    >
-                      {testResults[p.id].ok
-                        ? `✓ ${testResults[p.id].model} · ${fmtLatency(testResults[p.id].latencyMs ?? NaN)}`
-                        : `✗ ${testResults[p.id].errorShort || testResults[p.id].error || t('op.testFailMsg')}`}
-                      {/* Egress rides the SAME row as the verdict: the operator's
-                          question after a split change is "did this provider take
-                          the proxy", and a failure that is really a wrong egress
-                          (geo block, proxy down) is indistinguishable from a bad
-                          key without it. One glyph, endpoint in its tip
-                          (components/EgressIcon.tsx); unknown (plugin wire)
-                          renders nothing. */}
-                      <EgressIcon
-                        egress={testResults[p.id].egress}
-                        proxy={testResults[p.id].egressProxy}
-                        unknown="none"
-                        size={13}
-                        style={{ marginLeft: 6 }}
-                      />
-                    </span>
-                    {/* Failure detail behind an explicit click: the upstream
-                        body is multi-line JSON, so a hover bubble is the wrong
-                        surface — it overflows the card and cannot select or
-                        copy. */}
-                    {!testResults[p.id].ok && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ border: 'none', background: 'transparent', boxShadow: 'none', color: 'var(--accent-rose)', padding: '2px 4px', height: 18 }}
-                        title={t('op.probeDetailOpen')}
-                        aria-label={t('op.probeDetailOpen')}
-                        onClick={() => {
-                          const r = testResults[p.id];
-                          if (r) setProbeDetail({ providerId: p.id, error: r.error || t('op.testFailMsg') });
-                        }}
-                      >
-                        <AlertTriangle size={12} />
-                      </button>
-                    )}
-                  </div>
-                )}
                 {/* Action row: primary chain-of-use actions on the content
                     axis. On wide cards the utility triad (edit / takedown /
                     delete) joins this row's trailing edge; on narrow cards it
@@ -3581,6 +3859,21 @@ export const KeysPage: React.FC = () => {
             busy={pendingCredential === `${weightTarget.providerId}:${weightTarget.id}`}
             onCancel={() => setWeightTarget(null)}
             onSave={(weight) => handleCredentialWeight(weightTarget, weight)}
+          />
+        )}
+
+        {priorityOpen && (
+          <ProviderPriorityDialog
+            order={priorityOrder}
+            rows={priorityRows}
+            savedOrder={providerPriority}
+            keyedIds={keyedProviderIds}
+            onCancel={closePriorityDialog}
+            onCommit={(next) => {
+              commitProviderPriority(next);
+              showNotice(t('op.providerPrioritySaved'));
+              closePriorityDialog();
+            }}
           />
         )}
 

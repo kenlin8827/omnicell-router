@@ -292,7 +292,7 @@ export const ProviderModelsDialog: React.FC<{
     };
   }, [providerId]);
 
-  /** Picker options — unnamed rows fall back to the same label KeysPage uses;
+  /** Picker options — unnamed rows fall back to the same label ProvidersPage uses;
    *  the FIRST option is the default credential, i.e. what an unpinned probe hits. */
   const credentialOptions = probeCredentials.map((c) => ({
     value: c.id,

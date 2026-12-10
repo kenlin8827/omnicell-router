@@ -112,7 +112,7 @@ export interface ModelTestTarget {
   key: string;
   providerId: string;
   modelId?: string;
-  /** Pin the probe to ONE credential row (KeysPage credential list); default = let the provider-level probe rotate the enabled chain. */
+  /** Pin the probe to ONE credential row (ProvidersPage credential list); default = let the provider-level probe rotate the enabled chain. */
   credentialId?: string;
   /** Pin the probe wire (provider protocols[] entry); default = primaryProtocol / prefer-native primary. */
   protocol?: string;
@@ -151,7 +151,7 @@ const CONFIRM_ABOVE = 20;
 
 /**
  * Shared upstream-connectivity probe state behind every console "Test" button
- * (KeysPage providers, ProviderModelsDialog rows, ModelsPage rows). Owns the
+ * (ProvidersPage providers, ProviderModelsDialog rows, ModelsPage rows). Owns the
  * testing/results/batch state, the toasts and the >N batch confirmation so the
  * three call sites cannot drift apart.
  */

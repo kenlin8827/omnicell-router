@@ -28,8 +28,9 @@ import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { Layer2Decision } from '../router/layer2-decision.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
-import { runSystemoneDecision } from '../protocols/systemone/decide.js';
-import { SMART_ASSIGN_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
+import { runChatJsonDecision, runSystemoneDecision } from '../protocols/systemone/decide.js';
+import { buildRegroupPrompt, parseRegroupResponse, sanitizeRegroupModels } from '../combos/regroup.js';
+import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
@@ -62,6 +63,8 @@ import type { CredentialMeta, CredentialStore, RawCred } from '../opencode/crede
 import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/types.js';
 import { CLI_LOGIN_QUOTA_PREFIX, providerMayUseLocalLogin, providerUsesCliLogin } from '../quota/cli-login.js';
 import type { CatalogModel } from '../opencode/catalog/types.js';
+import { resolveComboHints } from '../opencode/catalog/combo-hints.js';
+import { catalogRepository } from '../opencode/catalog/repository.js';
 import type { CircuitBreakerManager } from '../resilience/index.js';
 import { CLASSIFIER_TAXONOMY } from '../resilience/index.js';
 import type { TraceTracker } from '../trace/tracker.js';
@@ -627,7 +630,7 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
  * CONNECTED pair — the bound credential store's credentials UNION the registry
  * chains and config-baked inference keys (display-safe prefixes only) — joined
  * with its quota view and its per-pair trace usage. This is the "all connected
- * pairs, each with its quota" cross-provider surface; KeysPage keeps the
+ * pairs, each with its quota" cross-provider surface; ProvidersPage keeps the
  * per-credential inline badge, this page owns the overview.
  *
  * The store is the PRIMARY source on purpose (ADR-0009 §1): quota activation is
@@ -2395,7 +2398,7 @@ export function registerConsoleRoutes(
     // forever (the native limb has no built-in timeout; the converted limb
     // honors the signal for its repair retry).
     const abort = new AbortController();
-    const deadline = setTimeout(() => abort.abort(), SMART_ASSIGN_TIMEOUT_MS);
+    const deadline = setTimeout(() => abort.abort(), CONSOLE_DECIDER_TIMEOUT_MS);
     const startedAt = Date.now();
     try {
       const decision = await runSystemoneDecision(registry, { model: model.id, state, questions }, model, { signal: abort.signal });
@@ -2403,7 +2406,7 @@ export function registerConsoleRoutes(
       upstreamKind = decision.upstreamKind;
     } catch (err: any) {
       const msg = abort.signal.aborted
-        ? `Decider call timed out after ${SMART_ASSIGN_TIMEOUT_MS / 1000}s`
+        ? `Decider call timed out after ${CONSOLE_DECIDER_TIMEOUT_MS / 1000}s`
         : `Decider call failed: ${err?.message || err}`;
       req.log.warn({ client: params.client, decider, ms: Date.now() - startedAt, targets: targets.length, candidates: candidates.length, err: err?.message || String(err), aborted: abort.signal.aborted }, 'smart-assign: decider call failed');
       return reply.status(502).send({ success: false, message: msg });
@@ -3306,6 +3309,87 @@ export function registerConsoleRoutes(
     }
   });
 
+  // 6e. Combo auto-create — full AI regrouping. ONE decider call proposes a
+  // complete partition of the catalog, not pairwise merges; the console
+  // validates the returned ids against its own preview and nothing is
+  // persisted. The decider must speak a chat wire: the native System One
+  // contract can only answer criteria/choices, not a free-form groups document.
+  app.post('/api/admin/combos/suggest-groups', async (req, reply) => {
+    const body = (req.body || {}) as { deciderModel?: unknown; models?: unknown };
+    const decider = typeof body.deciderModel === 'string' ? body.deciderModel.trim() : '';
+    if (!decider) return reply.status(400).send({ success: false, message: 'deciderModel is required' });
+    const parsed = sanitizeRegroupModels(body.models);
+    if (!parsed.ok) return reply.status(400).send({ success: false, message: parsed.error });
+    const models = parsed.models;
+
+    const model = resolveDecider(decider);
+    if (!model) {
+      return reply.status(400).send({
+        success: false,
+        message: `Decider '${decider}' does not resolve to a routable model (unknown id, empty tier pool, or unset systemone.defaultModel)`,
+      });
+    }
+    if (model.wire === 'systemone') {
+      return reply.status(400).send({
+        success: false,
+        message: `Decider '${decider}' speaks the System One wire; choose a chat-wire model for regrouping.`,
+      });
+    }
+
+    const { system, user } = buildRegroupPrompt(models);
+    const abort = new AbortController();
+    const deadline = setTimeout(() => abort.abort(), CONSOLE_DECIDER_TIMEOUT_MS);
+    const startedAt = Date.now();
+    try {
+      const result = await runChatJsonDecision(
+        registry,
+        model,
+        system,
+        user,
+        (text) => {
+          const parsedAnswer = parseRegroupResponse(text, models);
+          return parsedAnswer.ok
+            ? { ok: true as const, value: { groups: parsedAnswer.groups } }
+            : parsedAnswer;
+        },
+        { signal: abort.signal },
+      );
+      req.log.info(
+        {
+          decider,
+          resolved: model.id,
+          resolvedWire: model.wire,
+          upstreamKind: result.upstreamKind,
+          ms: Date.now() - startedAt,
+          models: models.length,
+          groups: result.value.groups.length,
+          promptChars: system.length + user.length,
+          usage: result.usage,
+        },
+        'combo-regroup: decider answered',
+      );
+      return { status: 'ok', resolved: model.id, groups: result.value.groups };
+    } catch (err: any) {
+      const msg = abort.signal.aborted
+        ? `Decider call timed out after ${CONSOLE_DECIDER_TIMEOUT_MS / 1000}s`
+        : err?.message || String(err);
+      req.log.warn(
+        {
+          decider,
+          resolved: model.id,
+          ms: Date.now() - startedAt,
+          models: models.length,
+          err: err?.message || String(err),
+          aborted: abort.signal.aborted,
+        },
+        'combo-regroup: decider call failed',
+      );
+      return reply.status(502).send({ success: false, message: msg });
+    } finally {
+      clearTimeout(deadline);
+    }
+  });
+
   // 7. Provider Management (defs file `providers` map + bound credential store)
   //     - Definitions live in <ocrHome>/providers.json (provider-defs.ts)
   //     - Credentials live in the boot-bound CredentialStore (auth.json is never written)
@@ -3328,7 +3412,7 @@ export function registerConsoleRoutes(
     const credentialState = cb.getCredentialStateStore();
     const pairSnaps = cb.snapshotsWithPairs().filter((s) => s.keyHashPrefix !== undefined);
     // Rate-limit overlay (config `credentials:`): the armed rules per prefix, so
-    // every credential row carries its caps beside breaker state — KeysPage
+    // every credential row carries its caps beside breaker state — ProvidersPage
     // stays the single credential panel, no second surface learns this join.
     const limitOverlay = (getRuntimeConfigRef() || loadConfig()).credentials?.[providerId] ?? [];
     // Active-first display order, matching the chain order that actually routes
@@ -4213,7 +4297,7 @@ export function registerConsoleRoutes(
       const enabledChain = storeChain.filter(
         (c) => c.key && !credentialState.isDisabled(id, keyHashPrefix(c.key))
       );
-      // Per-credential probe: the operator pinned ONE credential row (KeysPage
+      // Per-credential probe: the operator pinned ONE credential row (ProvidersPage
       // credential list). resolveKeyChain is a sanctioned raw read on this route
       // — same contract as resolveKey above: the key leaves only as the
       // upstream probe header, the response carries masked metadata only.
@@ -6308,6 +6392,17 @@ export function registerConsoleRoutes(
       const raw = models[mid]?.name;
       return typeof raw === 'string' ? raw : undefined;
     };
+    const registeredModels = registry.getAllModels();
+    let comboHints: ReturnType<typeof resolveComboHints> = new Map();
+    try {
+      comboHints = resolveComboHints(
+        registeredModels.map((m) => ({ id: m.id, provider: m.provider, name: defName(m.id, m.provider) })),
+        await catalogRepository.list(),
+      );
+    } catch {
+      // Catalog coverage is optional display metadata. A missing/broken source
+      // must never take the model pickers down; grouping falls back to name/id.
+    }
     const withName = <T extends { id: string; owned_by: string }>(row: T): T & { name?: string } => {
       const name = defName(row.id, row.owned_by);
       return name !== undefined ? { ...row, name } : row;
@@ -6333,8 +6428,9 @@ export function registerConsoleRoutes(
         // console pickers show it as the combo row's meta.
         members: registry.resolveCombo(c.id).length,
       })),
-      ...registry.getAllModels().map((m) =>
-        withName({
+      ...registeredModels.map((m) => {
+        const hint = comboHints.get(m.id);
+        return withName({
           id: m.id,
           kind: 'model' as const,
           owned_by: m.provider,
@@ -6350,8 +6446,11 @@ export function registerConsoleRoutes(
           // re-deriving it from the provider's npm string — `systemone` marks a
           // decision-wire model, which no chat surface can address (ADR-0008 §7).
           ...(m.wire ? { wire: m.wire } : {}),
-        }),
-      ),
+          // Combo auto-create naming/alias hint from the OCR catalog's
+          // opencode-go record. Display metadata only; never addressable.
+          ...(hint ? { comboHint: hint } : {}),
+        });
+      }),
       ...registry.getVariantExposures().map(({ id, base }) => {
         // A variant IS its base model with a pinned effort, so it carries the
         // base def's label; the id on the picker's second line names the pin.

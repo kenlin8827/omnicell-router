@@ -198,8 +198,8 @@ const MarketLogo: React.FC<{ row: PluginMarketRow; size?: number }> = ({ row, si
   const initial = (row.name ?? row.id ?? row.repo).trim().charAt(0).toUpperCase();
   if (!row.logo || failed) {
     return (
-      <div style={chip}>
-        <span style={{ fontSize: Math.round(size * 0.5), fontWeight: 'var(--font-bold)', color: 'var(--logo-plate-ink)' }}>
+      <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>
+        <span style={{ fontSize: Math.round(size * 0.5), fontWeight: 'var(--font-bold)', color: 'var(--logo-letter-ink)' }}>
           {initial}
         </span>
       </div>

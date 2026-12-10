@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Layers, Plus, Trash2, ArrowUp, ArrowDown, ArrowRightLeft, AlertTriangle, Pencil, X, Wand2, GripVertical, Power, Zap, Loader2 } from 'lucide-react';
+import { Layers, Plus, Trash2, ArrowUp, ArrowDown, ArrowRightLeft, ArrowUpDown, AlertTriangle, Search, Pencil, X, Wand2, GripVertical, Power, Zap, Loader2, Sparkles } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { api, opencodeApi, type ComboView, type ComboMemberView, type ComboTestResult } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
@@ -25,6 +25,17 @@ import { FONT_MONO } from '../lib/fonts';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
 import { MEMBER_WEIGHT_MAX } from '../lib/defaults';
 import { type SelectionStrategy, normalizeSelection } from '../lib/selection';
+import { readProviderPriority } from '../lib/provider-priority';
+import {
+  buildAutoComboCandidates,
+  cleanAutoGroupLabel,
+  finalizeAutoGroups,
+  sortAutoMembers,
+  type AutoComboCandidate,
+  type AutoComboGroup,
+  type AutoComboMember,
+  type AutoComboSource,
+} from '../lib/combo-auto';
 /** Explicit label map — never derive the i18n key from the value: the canonical
  *  `weighted_round_robin` would camel-case into a key that does not exist.
  *  Anything outside the two rotation spellings reads as the default. */
@@ -37,6 +48,12 @@ const COMBOS_PAGE_SIZE = 12;
 const COMBOS_PAGE_SIZES = [12, 24, 48];
 /** Combo cards show at most this many member chips; longer chains collapse into a "+N more" row. */
 const COMBO_PREVIEW_MEMBERS = 6;
+
+
+/** Same default as smart-assign: the middle rung reasons well without making
+ *  a whole regrouping pass flagship-priced. */
+const DEFAULT_REGROUP_DECIDER = 'plus';
+const REGROUP_DECIDER_MEMORY_KEY = 'ocr_comboRegroup_decider';
 
 /** Thinking-level vocabulary (mirrors backend EFFORT_LADDER via lib/effort). */
 const EFFORT_LEVELS = EFFORT_LADDER;
@@ -58,6 +75,41 @@ interface ComboDraft {
   models: MemberDraft[];
   note: string;
 }
+
+/** Keep the operator's per-member settings when a regroup overwrites the
+ *  membership: retained members stay in their established order (a priority
+ *  strategy reads it), removed members drop, and new ones append at weight 1. */
+const mergeAutoMembers = (existing: ComboDraft, members: readonly AutoComboMember[]): MemberDraft[] => {
+  const wanted = new Set(members.map((m) => m.id));
+  const seen = new Set<string>();
+  const merged: MemberDraft[] = [];
+  for (const prior of existing.models) {
+    if (!wanted.has(prior.id) || seen.has(prior.id)) continue;
+    merged.push(prior);
+    seen.add(prior.id);
+  }
+  for (const m of members) {
+    if (seen.has(m.id)) continue;
+    merged.push({ id: m.id, weight: 1, effortMap: {} });
+    seen.add(m.id);
+  }
+  return merged;
+};
+
+/** Reorder one saved combo's members by the console provider preference,
+ *  preserving every member's weight/effort map. Unlisted providers keep the
+ *  same id order auto-create uses, so both entry points agree. */
+const sortDraftMembersByProvider = (
+  models: readonly MemberDraft[],
+  providerPriority: readonly string[],
+): MemberDraft[] => {
+  const byId = new Map(models.map((m) => [m.id, m]));
+  return sortAutoMembers(models.map((m) => ({ id: m.id, connected: true })), providerPriority)
+    .flatMap((m) => {
+      const member = byId.get(m.id);
+      return member ? [member] : [];
+    });
+};
 
 /** Config payload → editable draft (members may arrive as strings or {id, weight}). */
 const toDraft = (c: ComboView): ComboDraft => ({
@@ -988,6 +1040,492 @@ const ComboDialog: React.FC<{
   );
 };
 
+/**
+ * Create picker shared by both entry points. `auto` groups the CURRENT
+ * physical catalog by display name; `ai` asks a decider model for a fresh
+ * partition first. Both modes show the same review list, checkbox selection
+ * and create footer, so id/conflict policy never forks.
+ */
+const ComboCreateDialog: React.FC<{
+  mode: 'auto' | 'ai';
+  existingComboIds: ReadonlyMap<string, string>;
+  onClose: () => void;
+  /** Resolves true when the whole section was persisted (dialog then closes). */
+  onCreate: (candidates: AutoComboCandidate[]) => Promise<boolean>;
+  /** Switch between name-based grouping and the independent AI regroup view. */
+  onSwitchMode: (mode: 'auto' | 'ai') => void;
+}> = ({ mode, existingComboIds, onClose, onCreate, onSwitchMode }) => {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [candidates, setCandidates] = useState<AutoComboCandidate[] | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [error, setError] = useState('');
+  /** Full gateway-model list: the decider picker offers the same universe as
+   *  smart-assign (virtual aliases resolve through the backend cascade). */
+  const [models, setModels] = useState<AutoComboSource[] | null>(null);
+  /** Connected provider ids, for the per-member reachability marker. */
+  const [connectedProviders, setConnectedProviders] = useState<ReadonlySet<string>>(new Set());
+  /** Provider ids in consumption order; edited on the Providers page and read
+   *  once per dialog mount. */
+  const [providerPriority] = useState<string[]>(readProviderPriority);
+  const providerPriorityRef = useRef(providerPriority);
+  providerPriorityRef.current = providerPriority;
+  /** Collision universe for re-finalizing AI-regrouped groups. */
+  const [takenModelIds, setTakenModelIds] = useState<ReadonlySet<string>>(new Set());
+  const [aiBusy, setAiBusy] = useState(false);
+  const [decider, setDecider] = useState(
+    () => localStorage.getItem(REGROUP_DECIDER_MEMORY_KEY) || DEFAULT_REGROUP_DECIDER,
+  );
+  const [resolvedDecider, setResolvedDecider] = useState('');
+
+  useEffect(() => {
+    // StrictMode double-invokes this effect: a stale load must never overwrite
+    // a preview the operator already built.
+    let alive = true;
+    // A mode switch must not show the previous mode's rows or filter state.
+    setCandidates(null);
+    setSelected(new Set());
+    setFilter('');
+    setError('');
+    Promise.all([api.listGatewayModels(), opencodeApi.listProviders()])
+      .then(([gatewayModels, provRes]) => {
+        if (!alive) return;
+        const connected = new Set((provRes.providers || []).filter((p) => p.auth?.connected).map((p) => p.id));
+        const reserved = new Set([...RESERVED_COMBO_IDS].map((id) => id.toLowerCase()));
+        const taken = new Set(
+          gatewayModels.filter((m) => m.kind === 'model' || m.kind === 'variant').map((m) => m.id.toLowerCase()),
+        );
+        setModels(gatewayModels);
+        setConnectedProviders(connected);
+        setTakenModelIds(taken);
+        if (mode === 'auto') {
+          const next = buildAutoComboCandidates(
+            gatewayModels,
+            connected,
+            existingComboIds,
+            reserved,
+            taken,
+            providerPriorityRef.current,
+          );
+          setCandidates(next);
+          // Start with nothing checked: a fresh window never carries a previous
+          // selection, and which groups to create is the operator's call.
+          setSelected(new Set());
+        } else {
+          // The AI dialog starts empty: the preview appears after a regroup.
+          setCandidates([]);
+          setSelected(new Set());
+        }
+      })
+      .catch((err: unknown) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [existingComboIds, mode]);
+
+  /** The AI regroups every physical model, independent of the filter and of
+   *  the current preview's grouping. */
+  const sourceModels = useMemo(
+    () => (models || []).filter((m) => m.kind === 'model' && m.id),
+    [models],
+  );
+
+  /** One member record per physical model, carrying its live reachability.
+   *  Built from the catalog, not from candidates: the AI dialog has no
+   *  deterministic preview to borrow the members from. */
+  const sourceMembers = useMemo(() => {
+    const members = new Map<string, AutoComboMember>();
+    for (const model of sourceModels) {
+      members.set(model.id, {
+        id: model.id,
+        provider: model.owned_by || model.id.split('/')[0],
+        connected: model.owned_by === 'local' || Boolean(model.owned_by && connectedProviders.has(model.owned_by)),
+      });
+    }
+    return members;
+  }, [sourceModels, connectedProviders]);
+
+  // Shared ordering/option shape with every other model picker. Variants are
+  // excluded: they pin an effort the decision executor cannot apply.
+  const deciderOptions = useMemo(
+    () =>
+      sortModelOptions(
+        (models || [])
+          .filter((m) => m.kind !== 'variant')
+          .map((m) => ({ ...modelOption(m.id, m.name, { configBound: true }), kind: m.kind })),
+      ),
+    [models],
+  );
+
+  useEffect(() => {
+    if (mode !== 'ai' || deciderOptions.length === 0) return;
+    if (decider && deciderOptions.some((o) => o.value === decider)) return;
+    const fallback = deciderOptions.some((o) => o.value === DEFAULT_REGROUP_DECIDER) ? DEFAULT_REGROUP_DECIDER : '';
+    if (fallback !== decider) setDecider(fallback);
+  }, [deciderOptions, decider, mode]);
+
+  useEffect(() => {
+    if (mode !== 'ai') return;
+    setResolvedDecider('');
+    if (!decider) return;
+    let alive = true;
+    api
+      .resolveDecider(decider)
+      .then((r) => {
+        if (alive && r && r.resolved !== decider) setResolvedDecider(r.resolved);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [decider, mode]);
+
+  const create = async () => {
+    if (!candidates || selected.size === 0) return;
+    setBusy(true);
+    try {
+      const picked = candidates
+        .filter((c) => selected.has(c.id))
+        .map((c) => ({ ...c, members: sortAutoMembers(c.members, providerPriority) }));
+      if (await onCreate(picked)) onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filterQuery = filter.trim().toLowerCase();
+  const visibleCandidates = useMemo(() => {
+    if (!candidates) return [];
+    if (!filterQuery) return candidates;
+    return candidates.filter(
+      (candidate) =>
+        candidate.id.toLowerCase().includes(filterQuery) ||
+        candidate.label.toLowerCase().includes(filterQuery) ||
+        candidate.members.some((m) => m.id.toLowerCase().includes(filterQuery)),
+    );
+  }, [candidates, filterQuery]);
+
+  const runAi = async () => {
+    if (!decider || aiBusy || sourceModels.length === 0) return;
+    setAiBusy(true);
+    try {
+      const res = await api.suggestComboGroups(
+        decider,
+        sourceModels.map((m) => ({ id: m.id, name: m.name, provider: m.owned_by })),
+      );
+      const nextGroups: AutoComboGroup[] = [];
+      for (const group of res.groups || []) {
+        const members: AutoComboMember[] = [];
+        const seen = new Set<string>();
+        for (const id of group.members) {
+          const member = sourceMembers.get(id);
+          if (!member || seen.has(id)) continue;
+          seen.add(id);
+          members.push(member);
+        }
+        if (members.length > 0) {
+          nextGroups.push({ label: cleanAutoGroupLabel(group.label, members), named: true, members, aiGrouped: true });
+        }
+      }
+      if (nextGroups.length === 0) {
+        toast.error(t('combos.autoAiFailed'));
+        return;
+      }
+      localStorage.setItem(REGROUP_DECIDER_MEMORY_KEY, decider);
+      const next = finalizeAutoGroups(nextGroups, existingComboIds, RESERVED_COMBO_IDS, takenModelIds, providerPriority);
+      setCandidates(next);
+      // A fresh AI preview starts unchecked, like the name-based list.
+      setSelected(new Set());
+      toast.success(t('combos.autoAiApplied', { count: next.length }));
+    } catch (err: unknown) {
+      toast.error(`${t('combos.autoAiFailed')}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      title={t(mode === 'ai' ? 'combos.smartTitle' : 'combos.autoTitle')}
+      subtitle={t(mode === 'ai' ? 'combos.smartHint' : 'combos.autoHint')}
+      onClose={onClose}
+      closeLabel={t('common.close')}
+      closeDisabled={busy || aiBusy}
+      width={720}
+      headerActions={
+        mode === 'auto' ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busy || aiBusy}
+            onClick={() => onSwitchMode('ai')}
+          >
+            <Sparkles size={12} />
+            {t('combos.autoAiOpen')}
+          </button>
+        ) : undefined
+      }
+      footerLeft={
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-sm"
+            disabled={busy || aiBusy || !visibleCandidates.some((c) => !c.conflict)}
+            onClick={() =>
+              setSelected((prev) => {
+                const next = new Set(prev);
+                for (const c of visibleCandidates) if (!c.conflict) next.add(c.id);
+                return next;
+              })
+            }
+          >
+            {t('combos.autoSelectAll')}
+          </button>
+          <button
+            className="btn btn-sm"
+            disabled={busy || aiBusy || selected.size === 0}
+            onClick={() => setSelected(new Set())}
+          >
+            {t('combos.autoClear')}
+          </button>
+
+        </div>
+      }
+      footerRight={
+        <>
+          <button className="btn btn-sm" onClick={onClose} disabled={busy || aiBusy}>
+            {t('common.cancel')}
+          </button>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => void create()}
+            disabled={busy || aiBusy || selected.size === 0}
+          >
+            {t('combos.autoCreateBtn', { count: selected.size })}
+          </button>
+        </>
+      }
+    >
+      {error ? (
+        <div style={{ color: 'var(--accent-rose)', fontSize: 'var(--text-sm)' }}>
+          {t('common.failed')}
+          {error}
+        </div>
+      ) : candidates === null ? (
+        <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('common.loading')}</div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', minHeight: 0 }}>
+          {mode === 'ai' && (
+            <div
+              aria-busy={aiBusy}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--divider)',
+                background: 'var(--bg-elev)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                <Sparkles size={13} color="var(--accent)" style={{ marginTop: 2, flexShrink: 0 }} />
+                <span style={{ flex: 1, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                  {t('combos.autoAiHint')}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  {t('combos.autoAiDecider')}
+                </span>
+                <div style={{ flex: 1, minWidth: 220 }}>
+                  <Combobox
+                    value={decider}
+                    onChange={setDecider}
+                    options={deciderOptions}
+                    placeholder={t('combos.autoAiDecider')}
+                    panelMinWidth={360}
+                    disabled={aiBusy}
+                  />
+                </div>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void runAi()}
+                  disabled={aiBusy || !decider || sourceModels.length === 0}
+                >
+                  {aiBusy ? (
+                    <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                  ) : (
+                    <Sparkles size={12} />
+                  )}
+                  {t(candidates && candidates.length > 0 ? 'combos.autoAiRerun' : 'combos.autoAiRun')}
+                </button>
+              </div>
+              {resolvedDecider && (
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}>
+                  → {resolvedDecider}
+                </div>
+              )}
+              {aiBusy && (
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  {t('combos.autoAiBusy')}
+                </div>
+              )}
+            </div>
+          )}
+          <div style={{ padding: '0 6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            {t('combos.autoProviderPriorityFromCards')}
+          </div>
+          {sourceModels.length === 0 ? (
+            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('combos.autoEmpty')}</div>
+          ) : candidates.length === 0 ? (
+            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
+              {t(mode === 'ai' ? 'combos.autoAiPrompt' : 'combos.autoEmpty')}
+            </div>
+          ) : (
+            <>
+          {/* The dialog body is a scroll container: a full-bleed input clips its
+              outer focus ring on the top and sides, leaving only the bottom band
+              visible — which reads as a drop shadow. Reserve the ring's spread. */}
+          <div style={{ padding: 6 }}>
+            <div style={{ position: 'relative' }}>
+              <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
+              <input
+                className="input"
+                autoFocus
+                placeholder={t('combos.autoFilterPlaceholder')}
+                aria-label={t('combos.autoFilterPlaceholder')}
+                value={filter}
+                disabled={busy || aiBusy}
+                onChange={(e) => setFilter(e.target.value)}
+                style={{ paddingLeft: 30, paddingRight: filter ? 26 : 10, width: '100%' }}
+              />
+              {filter && !aiBusy && (
+                <span
+                  role="button"
+                  aria-label={t('combos.autoFilterClear')}
+                  title={t('combos.autoFilterClear')}
+                  onClick={() => setFilter('')}
+                  className="input-clear"
+                >
+                  <X size={11} strokeWidth={2.5} />
+                </span>
+              )}
+            </div>
+          </div>
+          <div style={{ padding: '0 6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+            {t('combos.autoOrderHint')}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', overflowY: 'auto', maxHeight: '58vh', paddingRight: '4px' }}>
+            {visibleCandidates.length === 0 && (
+              <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('combos.autoNoMatch')}</div>
+            )}
+            {visibleCandidates.map((c) => (
+            <label
+              key={`${c.id}:${c.label}`}
+              style={{
+                display: 'flex',
+                gap: '10px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                border: `1px solid ${c.conflict ? 'var(--accent-rose)' : c.updatesExisting ? 'var(--accent-amber)' : 'var(--divider)'}`,
+                background: 'var(--bg-elev)',
+                opacity: c.conflict ? 0.65 : 1,
+                cursor: c.conflict ? 'not-allowed' : 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={selected.has(c.id)}
+                disabled={busy || aiBusy || Boolean(c.conflict)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    if (checked) next.add(c.id);
+                    else next.delete(c.id);
+                    return next;
+                  });
+                }}
+                style={{ marginTop: '3px', flexShrink: 0 }}
+              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0, flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', wordBreak: 'break-all' }}>
+                    {c.id || '—'}
+                  </span>
+                  {c.label !== c.id && c.label.toLowerCase() !== c.id && (
+                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', wordBreak: 'break-word' }}>{c.label}</span>
+                  )}
+                  {c.aiGrouped && (
+                    <span
+                      title={t('combos.autoAiBadge')}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        fontSize: 'var(--text-2xs)',
+                        color: 'var(--accent)',
+                        border: '1px solid var(--divider)',
+                        borderRadius: '999px',
+                        padding: '1px 6px',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <Sparkles size={10} />
+                      {t('combos.autoAiBadge')}
+                    </span>
+                  )}
+                  <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                    {t('combos.memberCount', { count: c.members.length })}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                  {c.members.map((m) => (
+                    <span
+                      key={m.id}
+                      title={m.connected ? m.id : `${m.id} — ${t('combos.autoOfflineMember')}`}
+                      style={{
+                        fontFamily: FONT_MONO,
+                        fontSize: 'var(--text-2xs)',
+                        padding: '2px 6px',
+                        borderRadius: '4px',
+                        border: `1px ${m.connected ? 'solid' : 'dashed'} ${m.connected ? 'var(--divider)' : 'var(--accent-amber)'}`,
+                        color: m.connected ? 'var(--text-muted)' : 'var(--accent-amber)',
+                        wordBreak: 'break-all',
+                      }}
+                    >
+                      {m.id}
+                    </span>
+                  ))}
+                </div>
+                {c.updatesExisting && !c.conflict && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+                    <ArrowRightLeft size={12} />
+                    <span>{t('combos.autoUpdateExisting')}</span>
+                  </div>
+                )}
+                {c.conflict && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>
+                    <AlertTriangle size={12} />
+                    <span>{t(c.conflict)}</span>
+                  </div>
+                )}
+              </div>
+            </label>
+          ))}
+          </div>
+            </>
+          )}
+        </div>
+      )}
+    </Dialog>
+  );
+};
+
 export const CombosPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
@@ -1021,6 +1559,16 @@ export const CombosPage: React.FC = () => {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
   const [armedIdx, setArmedIdx] = useState<number | null>(null);
+  // Create picker mode: deterministic name groups or an AI regrouping.
+  const [createMode, setCreateMode] = useState<'auto' | 'ai' | null>(null);
+  /** Existing combo ids (lower-cased) → stored id; a regroup updates these in
+   *  place and keeps their strategy, weights, effort maps and note. */
+  const existingComboIds = useMemo<ReadonlyMap<string, string>>(
+    () => new Map((combos || [])
+      .filter((c) => c.id.trim())
+      .map((c) => [c.id.trim().toLowerCase(), c.id.trim()] as const)),
+    [combos],
+  );
 
   const refreshMeta = useCallback(() => {
     api
@@ -1095,6 +1643,37 @@ export const CombosPage: React.FC = () => {
     [combos, editing, persist]
   );
 
+  /** Create or update one priority combo per checked auto-group, persisting the
+   *  whole section in ONE save. Existing combos keep their strategy, weights,
+   *  effort maps, note and order; only the membership is regrouped. */
+  const handleCreateCombos = useCallback(
+    async (candidates: AutoComboCandidate[]): Promise<boolean> => {
+      if (!combos || candidates.length === 0) return false;
+      const next = [...combos];
+      const indexById = new Map(combos.map((c, i) => [c.id.trim().toLowerCase(), i]));
+      for (const c of candidates) {
+        const idx = indexById.get(c.id.trim().toLowerCase());
+        if (idx === undefined) {
+          next.push({
+            id: c.id,
+            selection: 'priority',
+            disabled: false,
+            models: c.members.map((m) => ({ id: m.id, weight: 1, effortMap: {} })),
+            note: '',
+          });
+          continue;
+        }
+        const prior = next[idx];
+        next[idx] = { ...prior, models: mergeAutoMembers(prior, c.members) };
+      }
+      setCombos(next);
+      const saved = await persist(next);
+      if (!saved) setCombos(combos);
+      return saved;
+    },
+    [combos, persist],
+  );
+
   const handleDelete = useCallback(
     async (idx: number) => {
       if (!combos) return;
@@ -1123,6 +1702,38 @@ export const CombosPage: React.FC = () => {
       if (!saved) setCombos(combos);
     },
     [combos, persist]
+  );
+
+  /** Apply the console provider preference to ONE saved combo's member chain.
+   *  Weights/effort maps survive; the confirm gate keeps an accidental routing
+   *  order change out, and an unset preference points at Auto-create. */
+  const handleReorderCombo = useCallback(
+    async (idx: number) => {
+      if (!combos) return;
+      const target = combos[idx];
+      const priority = readProviderPriority();
+      if (priority.length === 0) {
+        toast.info(t('combos.reorderNoPriority'));
+        return;
+      }
+      const ordered = sortDraftMembersByProvider(target.models, priority);
+      if (ordered.every((m, i) => m.id === target.models[i]?.id)) {
+        toast.info(t('combos.reorderUnchanged'));
+        return;
+      }
+      const ok = await confirmDialog({
+        title: t('combos.reorderTitle'),
+        description: t('combos.reorderConfirm', { combo: target.id }),
+        warning: true,
+        confirmLabel: t('combos.reorderByPriority'),
+      });
+      if (!ok) return;
+      const next = combos.map((c, i) => (i === idx ? { ...c, models: ordered } : c));
+      setCombos(next);
+      const saved = await persist(next);
+      if (!saved) setCombos(combos);
+    },
+    [combos, confirmDialog, persist, t, toast],
   );
 
   /** Move the card at `from` to position `to` (list order = config order) and persist.
@@ -1194,13 +1805,23 @@ export const CombosPage: React.FC = () => {
           <Layers size={18} color="var(--accent)" />
           <span>{t('combos.title')}</span>
         </div>
-        <button
-          className="btn btn-primary"
-          onClick={() => setEditing({ draft: { id: '', selection: 'priority', disabled: false, models: [{ id: '', weight: 1, effortMap: {} }], note: '' }, index: -1 })}
-        >
-          <Plus size={14} />
-          <span>{t('combos.addCombo')}</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button className="btn" onClick={() => setCreateMode('auto')} title={t('combos.autoHint')} disabled={combos === null}>
+            <Wand2 size={14} />
+            <span>{t('combos.autoCreate')}</span>
+          </button>
+          <button className="btn" onClick={() => setCreateMode('ai')} title={t('combos.smartHint')} disabled={combos === null}>
+            <Sparkles size={14} />
+            <span>{t('combos.smartCreate')}</span>
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={() => setEditing({ draft: { id: '', selection: 'priority', disabled: false, models: [{ id: '', weight: 1, effortMap: {} }], note: '' }, index: -1 })}
+          >
+            <Plus size={14} />
+            <span>{t('combos.addCombo')}</span>
+          </button>
+        </div>
       </div>
 
       <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)', marginBottom: '16px', whiteSpace: 'pre-line' }}>
@@ -1430,6 +2051,19 @@ export const CombosPage: React.FC = () => {
                     >
                       <Power size={13} />
                     </button>
+                    {combo.models.length > 1 && (
+                      <button
+                        className="btn btn-sm"
+                        style={{ padding: '4px 8px' }}
+                        title={t('combos.reorderByPriority')}
+                        onClick={e => {
+                          e.stopPropagation();
+                          void handleReorderCombo(idx);
+                        }}
+                      >
+                        <ArrowUpDown size={13} />
+                      </button>
+                    )}
                     <button
                       className="btn btn-sm"
                       style={{ padding: '4px 8px' }}
@@ -1482,6 +2116,16 @@ export const CombosPage: React.FC = () => {
           modelEfforts={modelEfforts}
           onClose={() => setEditing(null)}
           onSave={handleDrawerSave}
+        />
+      )}
+
+      {createMode && (
+        <ComboCreateDialog
+          mode={createMode}
+          existingComboIds={existingComboIds}
+          onClose={() => setCreateMode(null)}
+          onCreate={handleCreateCombos}
+          onSwitchMode={setCreateMode}
         />
       )}
     </div>
