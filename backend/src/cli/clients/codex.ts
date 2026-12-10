@@ -10,6 +10,7 @@ import {
   restoreBackup,
   defaultGatewayPort,
 } from './base.js';
+import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 
@@ -183,13 +184,9 @@ export class CodexClientAdapter implements ClientAdapter {
       createBackup(configPath);
     }
 
-    const main = options?.models?.main?.trim() || 'auto';
-    const extras = (options?.extraModels || [])
-      .map((id) => (id || '').trim())
-      .filter((id) => id && id !== main && !VIRTUAL_AUTO_IDS.has(id));
-    const virtuals = Array.isArray(options?.virtualModels)
-      ? [...VIRTUAL_AUTO_IDS].filter((id) => options.virtualModels!.includes(id) && id !== main)
-      : [...VIRTUAL_AUTO_IDS].filter((id) => id !== main);
+    // Shared composition: main leads, the (scoped) tier block follows, extras
+    // close the list — tier chips migrate out of the block, never lost.
+    const { main, virtuals, extras, ids } = composeHookModelIds(options?.models?.main, options);
 
     this.clearLegacyProvider(data, configDir);
 
@@ -203,8 +200,7 @@ export class CodexClientAdapter implements ClientAdapter {
     delete data.profile;
     if (data.profiles) delete data.profiles;
 
-    const ocrIds = [main, ...virtuals, ...extras];
-    const { path: catalogPath, count: catalogCount } = this.writeMergedCatalog(configDir, ocrIds);
+    const { path: catalogPath, count: catalogCount } = await this.writeMergedCatalog(configDir, ids);
     data.model_catalog_json = catalogPath.replace(/\\/g, '/');
 
     const authNote = this.writeAuthApiKey(apiKey);
@@ -331,14 +327,18 @@ export class CodexClientAdapter implements ClientAdapter {
    * is official, else a synthetic row), then every remaining stock OpenAI
    * entry so Desktop’s allowlist and CLI `/model` both stay populated.
    */
-  private writeMergedCatalog(
+  private async writeMergedCatalog(
     configDir: string,
     ocrIds: string[],
-  ): { path: string; count: number } {
+  ): Promise<{ path: string; count: number }> {
     fs.mkdirSync(configDir, { recursive: true });
     const filePath = this.catalogPath(configDir);
     const stock = this.stockCatalogLoader();
     const stockBySlug = new Map(stock.map((m) => [String(m.slug), m]));
+    // Live catalog truth per id (context window, modalities, effort ladder);
+    // the operator's contextWindow override is NOT threaded here — per-model
+    // facts beat a single dial, and unresolved ids keep the stock 256K shape.
+    const meta = await resolveClientModelMeta([...new Set(ocrIds)]);
     const models: Record<string, unknown>[] = [];
     const seen = new Set<string>();
     let priority = 0;
@@ -356,7 +356,7 @@ export class CodexClientAdapter implements ClientAdapter {
           supported_in_api: true,
         });
       } else {
-        models.push(this.syntheticCatalogEntry(slug, priority++));
+        models.push(this.syntheticCatalogEntry(slug, priority++, meta[slug]));
       }
     }
 
@@ -381,16 +381,34 @@ export class CodexClientAdapter implements ClientAdapter {
     return { path: filePath, count: models.length };
   }
 
-  private syntheticCatalogEntry(slug: string, priority: number): Record<string, unknown> {
+  private syntheticCatalogEntry(
+    slug: string,
+    priority: number,
+    m?: ClientModelMeta,
+  ): Record<string, unknown> {
+    // The static shape below is the legacy/unresolved claim (no registry was
+    // live when the hook ran). When the id DOES resolve, every capability
+    // fact comes from the catalog: per-model window, real modality claim
+    // (a text-only model must not advertise image), and the effort rungs the
+    // model actually takes (same filter rule as kimi's support_efforts).
+    const window = m?.contextWindow ?? 262_144;
+    const image = m ? Array.isArray(m.input) && m.input.includes('image') : true;
+    const CODEX_EFFORTS = ['low', 'medium', 'high'] as const;
+    const reasoning = m ? !!m.reasoning : true;
     return {
       slug,
       display_name: slug,
       description: `OmniCellRouter: ${slug}`,
-      supported_reasoning_levels: [
-        { effort: 'low', description: 'Fast responses with lighter reasoning' },
-        { effort: 'medium', description: 'Balances speed and reasoning depth' },
-        { effort: 'high', description: 'Greater reasoning depth for complex problems' },
-      ],
+      supported_reasoning_levels: reasoning
+        ? CODEX_EFFORTS.filter(lvl => !m?.thinkingLevelMap || m.thinkingLevelMap[lvl] != null).map(effort => ({
+            effort,
+            description: effort === 'low'
+              ? 'Fast responses with lighter reasoning'
+              : effort === 'medium'
+                ? 'Balances speed and reasoning depth'
+                : 'Greater reasoning depth for complex problems',
+          }))
+        : [],
       shell_type: 'shell_command',
       visibility: 'list',
       hidden: false,
@@ -399,16 +417,16 @@ export class CodexClientAdapter implements ClientAdapter {
       availability_nux: null,
       upgrade: null,
       base_instructions: CodexClientAdapter.CATALOG_INSTRUCTIONS,
-      supports_reasoning_summaries: true,
+      supports_reasoning_summaries: reasoning,
       support_verbosity: false,
       default_verbosity: null,
       apply_patch_tool_type: 'freeform',
       truncation_policy: { mode: 'bytes', limit: 10_000 },
       supports_parallel_tool_calls: true,
       experimental_supported_tools: [],
-      context_window: 262_144,
-      max_context_window: 262_144,
-      input_modalities: ['text', 'image'],
+      context_window: window,
+      max_context_window: window,
+      input_modalities: image ? ['text', 'image'] : ['text'],
     };
   }
 

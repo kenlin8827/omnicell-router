@@ -6,7 +6,7 @@ import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_GATEWAY_PORT } from '../../config/d
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { caCertPath } from '../../ingress-proxy/ca.js';
 import type { RouterConfig } from '../../config/types.js';
-import { runCommand } from '../../utils/run-command.js';
+import { probePathDirs, runCommand } from '../../utils/run-command.js';
 import { getOcrHomeDir } from '../paths.js';
 import type { ClientLaunchVerb } from './launcher.js';
 /** Last-resort fallback URL when config is unreadable; mirrors the config default. */
@@ -343,7 +343,10 @@ const VERSION_PROBE_TTL_MS = 10 * 60 * 1000;
 
 function runVersionProbe(cmd: string[]): Promise<ClientVersionProbe> {
   return (async () => {
-    const { ok, stdout, notFound } = await runCommand(cmd[0], cmd.slice(1), 5000);
+    // POSIX probe PATH: a gateway launched by the desktop shell or a daemon
+    // inherits a minimal GUI PATH, so the CLI dirs (`~/.local/bin`, Homebrew,
+    // nvm…) the operator's CLIs actually live in are searched explicitly.
+    const { ok, stdout, notFound } = await runCommand(cmd[0], cmd.slice(1), 5000, { pathDirs: probePathDirs() });
     const version = ok ? stdout.match(/\d+(?:\.\d+)+/)?.[0] ?? null : null;
     // A command that is simply not there is the ONLY thing that may be called
     // "not installed"; a broken install (a shim whose package is gone), a

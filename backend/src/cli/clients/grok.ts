@@ -10,6 +10,7 @@ import {
   defaultGatewayPort,
   OCR_WATERMARK,
 } from './base.js';
+import { resolveClientModelMeta } from './model-meta.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 
@@ -168,7 +169,12 @@ export class GrokClientAdapter implements ClientAdapter {
     data.model_providers = providers;
 
     const models = asTable(data.model);
+    // Per-model window from the live catalog beats the caller's single
+    // override (same precedence as the pi/kimi adapters); grok's model table
+    // declares no reasoning/effort vocabulary, so nothing else is claimed.
+    const meta = await resolveClientModelMeta([main, ...virtuals, ...extras]);
     const entry = (modelId: string): TOML.JsonMap => {
+      const ctx = meta[modelId]?.contextWindow ?? contextWindow;
       const e: TOML.JsonMap = {
         model: modelId,
         model_provider: GrokClientAdapter.PROVIDER_ID,
@@ -177,7 +183,7 @@ export class GrokClientAdapter implements ClientAdapter {
         // gateway model id they carry, never a fixed brand string.
         name: modelId,
       };
-      if (contextWindow) e.context_window = contextWindow;
+      if (ctx) e.context_window = ctx;
       return e;
     };
     for (const key of this.managedKeys(models)) delete models[key];

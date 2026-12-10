@@ -23,11 +23,13 @@ export const CORE_ADAPTER_IDS = {
   codex: true,
   pi: true,
   dsh: true,
+  hermes: true,
   omp: true,
   grok: true,
   kimi: true,
   openclaw: true,
   workbuddy: true,
+  cline: true,
 } as const satisfies Record<string, true>;
 
 /** The ids of the hooks that ship IN CORE (as opposed to package hooks). */

@@ -11,6 +11,7 @@ import {
   defaultGatewayPort,
   OCR_WATERMARK,
 } from './base.js';
+import { resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus } from '../types.js';
 
 export class ClaudeClientAdapter implements ClientAdapter {
@@ -69,11 +70,11 @@ export class ClaudeClientAdapter implements ClientAdapter {
       backupExists,
       details,
       modelSlots: [
-        { key: 'main', value: envVal('ANTHROPIC_MODEL'), default: 'auto' },
-        { key: 'haiku', value: envVal('ANTHROPIC_DEFAULT_HAIKU_MODEL'), default: 'lite' },
-        { key: 'sonnet', value: envVal('ANTHROPIC_DEFAULT_SONNET_MODEL'), default: 'plus' },
-        { key: 'opus', value: envVal('ANTHROPIC_DEFAULT_OPUS_MODEL'), default: 'pro' },
-        { key: 'fable', value: envVal('ANTHROPIC_DEFAULT_FABLE_MODEL'), default: 'ultra' },
+        { key: 'main', value: envVal('ANTHROPIC_MODEL'), default: 'auto', description: 'Claude Code startup default — the model every conversation opens with' },
+        { key: 'haiku', value: envVal('ANTHROPIC_DEFAULT_HAIKU_MODEL'), default: 'lite', description: 'Haiku role — fast, cheap background work (titles, summaries, lookups)' },
+        { key: 'sonnet', value: envVal('ANTHROPIC_DEFAULT_SONNET_MODEL'), default: 'plus', description: 'Sonnet role — the balanced everyday workhorse' },
+        { key: 'opus', value: envVal('ANTHROPIC_DEFAULT_OPUS_MODEL'), default: 'pro', description: 'Opus role — the deep-reasoning tier for hard tasks' },
+        { key: 'fable', value: envVal('ANTHROPIC_DEFAULT_FABLE_MODEL'), default: 'ultra', description: 'Fable role — the flagship tier for the most demanding work' },
       ],
     };
   }
@@ -144,19 +145,44 @@ export class ClaudeClientAdapter implements ClientAdapter {
 
     // Context window hint: the hooked client can't know the real context of
     // dynamically routed models (it would assume Anthropic's native 200K).
-    // Write the user-selected window so compaction math matches the fleet.
+    // The explicit dial wins. Without one, derive the fleet compromise from
+    // the live catalog: the SMALLEST window across the active slots (a mix
+    // of 200K and 1M models compacting at the 1M figure would overflow the
+    // 200K one). Only CONCRETE pinned slots count — 'auto' routes anywhere,
+    // so no single number is truthful for it and none is written.
     const contextWindow = options?.contextWindow;
     if (contextWindow && contextWindow > 0) {
       const cw = String(Math.floor(contextWindow));
       data.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = cw;
       data.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = cw;
+    } else {
+      const activeIds = [...new Set(Object.values(slotEnv)
+        .map(({ model }) => data.env[model])
+        .filter((v): v is string => typeof v === 'string' && v !== '' && v !== 'auto'))];
+      const windows = activeIds.length
+        ? Object.values(await resolveClientModelMeta(activeIds))
+            .map(m => m.contextWindow)
+            .filter((w): w is number => typeof w === 'number' && w > 0)
+        : [];
+      if (windows.length) {
+        const cw = String(Math.min(...windows));
+        data.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = cw;
+        data.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = cw;
+      }
     }
 
     safeWriteJson(configPath, data);
 
+    // Report which figure the compaction hint carries: the explicit dial, the
+    // catalog-derived minimum, or none (nothing pinned / nothing resolved).
+    const ctxNote = contextWindow && contextWindow > 0
+      ? `, ctx=${contextWindow}`
+      : data.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS
+        ? `, ctx=${data.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS} (from catalog)`
+        : '';
     return {
       success: true,
-      message: `Claude configured to route via OCR (${targetUrl}${apiKey ? ', auth token updated' : ''}${contextWindow && contextWindow > 0 ? `, ctx=${contextWindow}` : ''}${pinned.length ? `, ${pinned.join(', ')}` : ', slots untouched'}).${describeBackup(configPath)}`,
+      message: `Claude configured to route via OCR (${targetUrl}${apiKey ? ', auth token updated' : ''}${ctxNote}${pinned.length ? `, ${pinned.join(', ')}` : ', slots untouched'}).${describeBackup(configPath)}`,
     };
   }
 

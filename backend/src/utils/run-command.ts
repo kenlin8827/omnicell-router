@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /** Result of a one-shot command run: exit status plus captured output. */
@@ -21,6 +22,17 @@ export interface CommandResult {
    * masquerade as an absent client.
    */
   notFound?: boolean;
+}
+
+/** Options for one {@link runCommand} call. */
+export interface RunCommandOptions {
+  /**
+   * Directories prepended to the child's `PATH` for THIS run. The client
+   * version probes pass {@link probePathDirs}: a gateway launched by the
+   * desktop shell or a daemon inherits a minimal GUI PATH, and without these
+   * the probe reports an installed CLI as `missing`.
+   */
+  pathDirs?: readonly string[];
 }
 
 /** Spellings of "there is no such command", in the shells we spawn through.
@@ -49,7 +61,7 @@ function isRunnableFile(file: string): boolean {
  * {@link COMMAND_NOT_FOUND_RE}) and consulted ONLY after a run has already
  * failed, so it can never turn a working command into a "missing" one.
  */
-export function commandResolves(cmd: string): boolean {
+export function commandResolves(cmd: string, extraDirs?: readonly string[]): boolean {
   if (!cmd) return false;
   const extensions = isWin
     ? ['', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)]
@@ -59,13 +71,98 @@ export function commandResolves(cmd: string): boolean {
     return extensions.some((ext) => isRunnableFile(cmd + ext));
   }
   // cmd.exe also resolves the CURRENT directory before PATH.
-  const dirs = [process.cwd(), ...(process.env.PATH ?? '').split(isWin ? ';' : ':').filter(Boolean)];
+  const dirs = [
+    process.cwd(),
+    ...(extraDirs ?? []),
+    ...(process.env.PATH ?? '').split(isWin ? ';' : ':').filter(Boolean),
+  ];
   for (const dir of dirs) {
     for (const ext of extensions) {
       if (isRunnableFile(path.join(dir, cmd + ext))) return true;
     }
   }
   return false;
+}
+
+/** Numeric-aware compare for node-version-manager directory names (`v22.11.0`). */
+function compareDirVersions(a: string, b: string): number {
+  const va = a.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const vb = b.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(va.length, vb.length); i++) {
+    const d = (va[i] ?? 0) - (vb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * The newest version directory's bin of one node version manager layout
+ * (nvm: `<root>/<vX.Y.Z>/bin`; fnm: `<root>/<vX.Y.Z>/installation/bin`), or
+ * undefined when the manager is not installed there.
+ */
+function newestNodeVersionBin(root: string, binSuffix: string[]): string | undefined {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  const versions = entries
+    .filter((e) => e.isDirectory() && /^v?\d+(\.\d+)*$/.test(e.name))
+    .map((e) => e.name)
+    .sort(compareDirVersions);
+  const newest = versions[versions.length - 1];
+  if (!newest) return undefined;
+  const bin = path.join(root, newest, ...binSuffix);
+  return fs.existsSync(bin) ? bin : undefined;
+}
+
+/**
+ * Well-known CLI install directories POSIX version probes search IN ADDITION
+ * to the inherited `PATH`. A gateway started by the desktop app (a Tauri
+ * sidecar) or a daemon inherits the GUI session's PATH — on macOS
+ * `/usr/bin:/bin:/usr/sbin:/sbin` — which misses every user-space install
+ * location (`~/.local/bin`, Homebrew, bun, npm prefixes, node version
+ * managers), so every `versionCmd` probe would answer `missing` for clients
+ * the operator HAS installed — the false "not installed" verdict ADR-0047 §1
+ * forbids. Windows needs none of this: a GUI process there inherits the
+ * user's PATH from the registry, so the answer is empty. Only EXISTING
+ * directories are returned, so an extra dir can never shadow a resolution
+ * that already worked; user dirs come first (a newer local install wins over
+ * a stale system copy).
+ */
+export function probePathDirs(home = os.homedir()): string[] {
+  if (process.platform === 'win32') return [];
+  const candidates = [
+    path.join(home, '.local', 'bin'),
+    path.join(home, 'bin'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, '.deno', 'bin'),
+    path.join(home, '.local', 'share', 'pnpm'),
+    path.join(home, 'Library', 'pnpm'),
+    '/usr/local/bin',
+    '/opt/homebrew/bin',
+    '/home/linuxbrew/.linuxbrew/bin',
+    newestNodeVersionBin(process.env.NVM_DIR?.trim() || path.join(home, '.nvm', 'versions', 'node'), ['bin']),
+    newestNodeVersionBin(
+      process.env.FNM_DIR?.trim() || path.join(home, '.local', 'share', 'fnm', 'node-versions'),
+      ['installation', 'bin']
+    ),
+  ];
+  const seen = new Set<string>();
+  for (const dir of candidates) {
+    if (dir && !seen.has(dir)) seen.add(dir);
+  }
+  return [...seen].filter((dir) => {
+    try {
+      return fs.statSync(dir).isDirectory();
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -109,8 +206,19 @@ export function quoteWindowsArgs(args: string[]): string[] {
  * local copy of this contract (`plugins/jetbrains-gateway/exec.ts`) because a
  * plugin bundle must not import backend runtime modules.
  */
-export async function runCommand(cmd: string, args: string[], timeoutMs = 5000): Promise<CommandResult> {
+export async function runCommand(
+  cmd: string,
+  args: string[],
+  timeoutMs = 5000,
+  opts?: RunCommandOptions
+): Promise<CommandResult> {
   const finalArgs = isWin ? quoteWindowsArgs(args) : args;
+  // The command element needs the same quoting on the cmd.exe line: with
+  // `shell: true` Node wraps the whole line in ONE outer quote pair and never
+  // quotes the file itself, so an absolute path with a space (`C:\Users\First
+  // Last\...`) resolved as `C:\Users\First` and exited 9009. Bare names are
+  // left verbatim by {@link quoteWindowsArg}; existing runs are unchanged.
+  const finalCmd = isWin ? quoteWindowsArg(cmd) : cmd;
   // `new Promise` (not `Promise.withResolvers`): the backend tsconfig targets a
   // pre-ES2024 lib, and this file is the base every probe imports.
   return await new Promise<CommandResult>((resolve) => {
@@ -122,11 +230,16 @@ export async function runCommand(cmd: string, args: string[], timeoutMs = 5000):
     // POSIX: a new process group, so the deadline can kill the whole tree (a
     // shim spawns children that keep the pipes open). Windows has no group
     // kill — `taskkill /T` below.
-    const proc = spawn(cmd, finalArgs, {
+    const extraDirs = opts?.pathDirs?.filter(Boolean) ?? [];
+    // The probe PATH is prepended to the inherited one — the same order
+    // `commandResolves` below walks when it decides "no such command".
+    const probePath = extraDirs.length ? [...extraDirs, process.env.PATH ?? ''].join(path.delimiter) : undefined;
+    const proc = spawn(finalCmd, finalArgs, {
       windowsHide: true,
       shell: isWin,
       stdio: ['ignore', 'pipe', 'pipe'],
       ...(isWin ? {} : { detached: true }),
+      ...(probePath ? { env: { ...process.env, PATH: probePath } } : {}),
     });
     const finish = (ok: boolean): void => {
       if (settled) return;
@@ -138,7 +251,7 @@ export async function runCommand(cmd: string, args: string[], timeoutMs = 5000):
       // PATH/PATHEXT resolution. A deadline kill leaves `code` null and the
       // command resolvable, so a hung client is never reported as missing.
       const notFound =
-        !ok && (spawnEnoent || code === 9009 || COMMAND_NOT_FOUND_RE.test(stderr) || !commandResolves(cmd));
+        !ok && (spawnEnoent || code === 9009 || COMMAND_NOT_FOUND_RE.test(stderr) || !commandResolves(cmd, extraDirs));
       resolve({ ok, stdout, stderr, code, notFound });
     };
     const timer = setTimeout(() => {

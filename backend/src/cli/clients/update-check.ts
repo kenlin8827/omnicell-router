@@ -14,26 +14,21 @@
  * or package release, never an engine release.
  *
  * One queue, bounded concurrency, hooked clients first. Not a thread per
- * client: ten clients spawning ten parallel registry calls on every console
- * load is exactly the fan-out the release check avoids. A check is made at most
- * once per success TTL (or per failure TTL, so an offline box retries sooner
- * without hammering the registry), and a stale entry answers instantly while
- * the queue refreshes it in the background.
+ * client: ten clients spawning ten parallel registry calls is exactly the
+ * fan-out the release check avoids. The check is ON-DEMAND (ADR-0047): the
+ * console's manual button (`checkNow`) is the ONLY trigger — a roster read is
+ * a pure cache read, so an operator who never presses the button generates
+ * zero registry traffic, and an offline box never burns retry dials on its own.
  */
 import { APP_VERSION } from '../../version.js';
 import { isNewerVersion } from '../../utils/semver.js';
 import { proxiedFetch } from '../../utils/proxy.js';
 import type { ClientUpdateInfo, ClientUpdateSource } from '../types.js';
 
-/** Re-asking a registry after a successful answer. */
-export const CLIENT_UPDATE_SUCCESS_TTL_MS = 6 * 60 * 60 * 1000;
-/** Shorter retry after a network/API failure — an offline box must recover
- *  without waiting the full success window, yet never probe on every load. */
-export const CLIENT_UPDATE_FAILURE_TTL_MS = 30 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 8000;
-/** Source requests in flight at once. Two is enough to keep a ten-client roster
- *  from serializing into a visible crawl, low enough that a console load never
- *  looks like a burst from the machine. */
+/** Source requests in flight at once. Two is enough to keep a ten-client
+ *  roster from serializing into a visible crawl, low enough that a manual
+ *  check never looks like a burst from the machine. */
 const MAX_CONCURRENT_CHECKS = 2;
 
 type UpdateFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -181,7 +176,6 @@ interface Entry {
   latest: string | null;
   checkedAt?: string;
   error?: string;
-  lastAttemptAt: number;
   inFlight?: Promise<void>;
 }
 
@@ -202,10 +196,9 @@ export interface ClientUpdateRequest {
 }
 
 export interface ClientUpdateChecker {
-  /** Cached answer; enqueues a background check when the entry is stale. */
+  /** Cached answer only — reading never dials a registry. */
   snapshot(request: ClientUpdateRequest): ClientUpdateInfo;
-  /** One pass over the whole roster — the stale rows are queued TOGETHER, so a
-   *  hooked client is dialed before the rest instead of in arrival order. */
+  /** One cached pass over the whole roster — a roster read never dials. */
   snapshotAll(requests: ClientUpdateRequest[]): Record<string, ClientUpdateInfo>;
   /** Force a check for every request and wait for the answers (bounded by the
    *  request timeout) — the console's manual "check now" button. */
@@ -232,13 +225,10 @@ export function createClientUpdateChecker(options: ClientUpdateCheckerOptions = 
     // A hook may re-declare its source (a package upgrade); the new one wins
     // and the old answer is dropped rather than shown against the wrong channel.
     if (existing && JSON.stringify(existing.source) === JSON.stringify(request.source)) return existing;
-    const fresh: Entry = { source: request.source, latest: null, lastAttemptAt: 0 };
+    const fresh: Entry = { source: request.source, latest: null };
     entries.set(request.client, fresh);
     return fresh;
   };
-
-  const ttl = (entry: Entry): number =>
-    entry.error ? CLIENT_UPDATE_FAILURE_TTL_MS : CLIENT_UPDATE_SUCCESS_TTL_MS;
 
   const run = (entry: Entry): Promise<void> => {
     const pending = (async () => {
@@ -250,7 +240,6 @@ export function createClientUpdateChecker(options: ClientUpdateCheckerOptions = 
         // Keep the last successful answer visible; only the retry timing moves.
         entry.error = cause instanceof Error && cause.message ? cause.message : String(cause);
       } finally {
-        entry.lastAttemptAt = now();
         entry.inFlight = undefined;
       }
     })();
@@ -309,27 +298,13 @@ export function createClientUpdateChecker(options: ClientUpdateCheckerOptions = 
     ...(entry.error ? { error: entry.error } : {}),
   });
 
-  const isStale = (entry: Entry): boolean =>
-    !entry.inFlight && (entry.lastAttemptAt === 0 || now() - entry.lastAttemptAt >= ttl(entry));
+  const snapshot = (request: ClientUpdateRequest): ClientUpdateInfo =>
+    infoOf(request, entryFor(request));
 
-  const snapshot = (request: ClientUpdateRequest): ClientUpdateInfo => {
-    const entry = entryFor(request);
-    if (isStale(entry)) enqueueAll([{ client: request.client, priority: request.priority }]);
-    return infoOf(request, entry);
-  };
-
-  /** One pass over the WHOLE roster: the stale rows are queued together, so the
-   *  hooked ones are checked first instead of in arrival order. */
+  /** One cached pass over the WHOLE roster — nothing here enqueues a dial. */
   const snapshotAll = (requests: ClientUpdateRequest[]): Record<string, ClientUpdateInfo> => {
-    const stale: { client: string; priority: number }[] = [];
-    const rows = requests.map((request) => {
-      const entry = entryFor(request);
-      if (isStale(entry)) stale.push({ client: request.client, priority: request.priority });
-      return { request, entry };
-    });
-    if (stale.length > 0) enqueueAll(stale);
     const out: Record<string, ClientUpdateInfo> = {};
-    for (const { request, entry } of rows) out[request.client] = infoOf(request, entry);
+    for (const request of requests) out[request.client] = infoOf(request, entryFor(request));
     return out;
   };
 
@@ -339,8 +314,6 @@ export function createClientUpdateChecker(options: ClientUpdateCheckerOptions = 
       const entry = entryFor(request);
       // An in-flight check already answers this request; never double-dial.
       if (entry.inFlight) continue;
-      // Bypass the TTL — the button says "check now".
-      entry.lastAttemptAt = 0;
       batch.push({ client: request.client, priority: request.priority });
     }
     // One batch, so the hooked clients are dialed first (see `enqueueAll`).

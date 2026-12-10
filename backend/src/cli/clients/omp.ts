@@ -10,7 +10,7 @@ import {
   defaultGatewayPort,
 } from './base.js';
 import { ClientHookStatus, ClientModelSlot, VIRTUAL_AUTO_IDS } from '../types.js';
-import { resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 
 /**
@@ -360,7 +360,7 @@ export class OmpClientAdapter implements ClientAdapter {
 
     const port = options?.port || defaultGatewayPort();
     const targetUrl = `http://127.0.0.1:${port}/v1`;
-    const main = options?.models?.main?.trim() || 'auto';
+
 
     // Explicit role picks ride along in the models list — omp resolves a
     // modelRoles selector against the provider's declared ids.
@@ -378,20 +378,10 @@ export class OmpClientAdapter implements ClientAdapter {
     }
     const explicitRefs = [...new Set(Object.values(explicitRoles).filter(v => !v.includes('/')))];
 
-    // Virtual tier block: follow mode scopes it to the subset the selected
-    // key's policy admits (`virtualModels`); other callers get the full block.
-    // Then the user's extra concrete models, then any bare explicit-role refs
-    // not already listed. Main stays slot #1.
-    const extras = (options?.extraModels || []).map(id => id.trim()).filter(id => id && id !== main);
-    const virtuals = Array.isArray(options?.virtualModels)
-      ? [...VIRTUAL_AUTO_IDS].filter(id => options.virtualModels!.includes(id))
-      : [...VIRTUAL_AUTO_IDS];
-    const ids = [
-      main,
-      ...virtuals.filter(id => id !== main && !extras.includes(id)),
-      ...extras,
-      ...explicitRefs.filter(id => id !== main && !extras.includes(id)),
-    ];
+    // Shared composition: main leads, the (scoped) tier block follows, extras
+    // close the list — then any bare explicit-role refs not already listed.
+    const { main, extras, ids } = composeHookModelIds(options?.models?.main, options);
+    ids.push(...explicitRefs.filter(id => id !== main && !extras.includes(id)));
     const contextWindow = options?.contextWindow && options.contextWindow > 0 ? Math.floor(options.contextWindow) : undefined;
     // Gateway-issued key wins; keep the previous entry's key; placeholder only
     // as last resort (omp needs the field present; the gateway preHandler may

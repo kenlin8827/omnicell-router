@@ -11,7 +11,7 @@ import {
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { openclawConfigPath } from '../paths.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
-import { resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
 
 /**
  * Vendor-truth config resolution: `openclaw config file --json` prints the path
@@ -178,23 +178,12 @@ export class OpenClawClientAdapter implements ClientAdapter {
       const shapeError = this.validateShape(data);
       if (shapeError) return { success: false, message: shapeError };
     }
-    const main = options?.models?.main?.trim() || 'auto';
-    const virtuals = Array.isArray(options?.virtualModels)
-      ? [...VIRTUAL_AUTO_IDS].filter(id => options.virtualModels!.includes(id))
-      : [...VIRTUAL_AUTO_IDS];
-    const rawExtras = (options?.extraModels || []).map(id => (id || '').trim()).filter(Boolean);
-    const concreteExtras = [...new Set(rawExtras.filter(id => !VIRTUAL_AUTO_IDS.has(id)))];
-    // List order mirrors the gateway's /v1/models view exactly: virtual
-    // models first, then combos + registered rows in the key's effective order. The main
-    // slot pins `model.primary` and does NOT jump the list — the client's
-    // switcher should read like the console's model catalog. Custom mode is
-    // the exception: when the user's chip list contains tier entries, their
-    // positions are deliberate and the list is written verbatim.
-    const listed = Array.isArray(options?.virtualModels)
-      ? [...new Set([...virtuals, ...concreteExtras])]
-      : rawExtras.some(id => VIRTUAL_AUTO_IDS.has(id))
-        ? [...new Set(rawExtras)]
-        : [...new Set([...virtuals, ...concreteExtras])];
+    // Shared composition; the custom-mode chip list stays verbatim — when the
+    // user's chip list contains tier entries, their positions are deliberate
+    // (the list mirrors the gateway's /v1/models view; the main slot pins
+    // `model.primary` without jumping the list).
+    const { main, virtuals, extras, rawExtras, chipList } = composeHookModelIds(options?.models?.main, options);
+    const listed = chipList ? [...new Set(rawExtras)] : [...new Set([main, ...virtuals, ...extras])];
     const ids = listed.includes(main) ? listed : [main, ...listed];
     const meta = await resolveClientModelMeta(ids);
     const providerNode = {

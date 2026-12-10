@@ -4,12 +4,14 @@ import { OpenCodeClientAdapter } from './opencode.js';
 import { ClaudeClientAdapter } from './claude.js';
 import { CodexClientAdapter } from './codex.js';
 import { PiClientAdapter } from './pi.js';
+import { HermesClientAdapter } from './hermes.js';
 import { DshClientAdapter } from './dsh.js';
 import { GrokClientAdapter } from './grok.js';
 import { OmpClientAdapter } from './omp.js';
 import { KimiClientAdapter } from './kimi.js';
 import { OpenClawClientAdapter } from './openclaw.js';
 import { WorkBuddyClientAdapter } from './workbuddy.js';
+import { ClineClientAdapter } from './cline.js';
 
 /**
  * The hooks this BUILD ships — one instance per client id.
@@ -38,9 +40,11 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   codex: new CodexClientAdapter(),
   pi: new PiClientAdapter(),
   dsh: new DshClientAdapter(),
+  hermes: new HermesClientAdapter(),
   omp: new OmpClientAdapter(),
   grok: new GrokClientAdapter(),
   kimi: new KimiClientAdapter(),
   openclaw: new OpenClawClientAdapter(),
   workbuddy: new WorkBuddyClientAdapter(),
+  cline: new ClineClientAdapter(),
 };

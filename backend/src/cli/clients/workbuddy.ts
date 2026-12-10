@@ -11,7 +11,7 @@ import {
   safeWriteJson,
   defaultGatewayPort,
 } from './base.js';
-import { resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { compareVersions, parseVersion } from '../../utils/semver.js';
 
@@ -250,18 +250,9 @@ export class WorkBuddyClientAdapter implements ClientAdapter {
       createBackup(configPath);
     }
 
-    const main = options?.models?.main?.trim() || 'auto';
-    const extras = (options?.extraModels || [])
-      .map(id => (id || '').trim())
-      .filter(id => id && id !== main && !VIRTUAL_AUTO_IDS.has(id));
-    const virtuals = Array.isArray(options?.virtualModels)
-      ? [...VIRTUAL_AUTO_IDS].filter(id => options.virtualModels!.includes(id))
-      : [...VIRTUAL_AUTO_IDS];
-    const ids = [...new Set([
-      main,
-      ...virtuals.filter(id => id !== main && !extras.includes(id)),
-      ...extras,
-    ])];
+    // Shared composition: main leads, the (scoped) tier block follows, extras
+    // close the list — tier chips migrate out of the block, never lost.
+    const { ids } = composeHookModelIds(options?.models?.main, options);
     const contextWindow = options?.contextWindow && options?.contextWindow > 0
       ? Math.floor(options.contextWindow)
       : undefined;
@@ -289,7 +280,9 @@ export class WorkBuddyClientAdapter implements ClientAdapter {
       useCustomProtocol: false,
       supportsToolCall: true,
       supportsImages: Array.isArray(meta[id]?.input) && meta[id].input!.includes('image'),
-      ...(contextWindow ? { maxInputTokens: contextWindow } : {}),
+      // Per-model window from the live catalog beats the caller's single
+      // override (same precedence as the pi/kimi adapters).
+      ...((meta[id]?.contextWindow ?? contextWindow) ? { maxInputTokens: meta[id]?.contextWindow ?? contextWindow } : {}),
     });
 
     // Merge, never overwrite: the user's own rows (Ollama, other gateways,

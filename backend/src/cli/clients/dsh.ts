@@ -7,6 +7,8 @@ import {
   restoreBackup,
   defaultGatewayPort,
 } from './base.js';
+import { composeHookModelIds } from './model-meta.js';
+import { buildModelEntries } from './pi.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { dshProfilesDir } from '../paths.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
@@ -175,19 +177,12 @@ export class DshClientAdapter implements ClientAdapter {
     if (broken.length > 0) {
       return { success: false, message: `Could not parse dsh patch file(s): ${broken.join(', ')} — fix them manually or remove them, then retry.` };
     }
-
     const port = options?.port || defaultGatewayPort();
+
     const targetUrl = `http://127.0.0.1:${port}/v1`;
-    const main = options?.models?.main?.trim() || 'auto';
-    // Virtual tier block: follow mode scopes it to the subset the selected
-    // key's policy admits (`virtualModels`); other callers get the full block.
-    // Then the user's extra concrete models. Main stays slot #1; everything
-    // is deduped against what is already listed.
-    const extras = (options?.extraModels || []).map(id => id.trim()).filter(id => id && id !== main);
-    const virtuals = Array.isArray(options?.virtualModels)
-      ? [...VIRTUAL_AUTO_IDS].filter(id => options.virtualModels!.includes(id))
-      : [...VIRTUAL_AUTO_IDS];
-    const ids = [main, ...virtuals.filter(id => id !== main && !extras.includes(id)), ...extras];
+    // Shared composition: main leads, the (scoped) tier block follows, extras
+    // close the list — tier chips migrate out of the block, never lost.
+    const { main, ids } = composeHookModelIds(options?.models?.main, options);
     const contextWindow = options?.contextWindow && options.contextWindow > 0 ? Math.floor(options.contextWindow) : undefined;
 
     // Gateway-issued key wins; else harvest the bearer from any already-hooked
@@ -210,7 +205,11 @@ export class DshClientAdapter implements ClientAdapter {
         // keyless local gateway (no compat flags needed: the OCR inbound OpenAI
         // surface accepts developer role and max_completion_tokens natively).
         headers: { Authorization: `Bearer ${apiKey}` },
-        models: ids.map(id => (contextWindow ? { id, contextWindow } : { id })),
+        // The llm-pi-ai adapter IS pi's provider format — the route carries
+        // the SAME entry envelope pi's own config gets (name, context/output
+        // windows, cost, reasoning + thinkingLevelMap, modalities), so dsh
+        // pickers and compaction math read the same truth, not a bare id.
+        models: await buildModelEntries(ids, contextWindow),
       };
       let entry = entries.find(isPiaiEntry);
       if (entry) {
