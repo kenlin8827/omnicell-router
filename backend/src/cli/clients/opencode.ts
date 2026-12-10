@@ -7,6 +7,7 @@ import {
   safeReadJson,
   defaultGatewayPort,
 } from './base.js';
+import { resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import {
   ROUTER_PROVIDER_ID,
@@ -89,15 +90,21 @@ function sweepRouterAgentModels(configPath: string): void {
   }
 }
 
-function buildRouterProviderNode(port: number, model?: string, extraModels?: string[], apiKey?: string, virtualModels?: string[]): any {
+async function buildRouterProviderNode(
+  port: number,
+  model?: string,
+  extraModels?: string[],
+  apiKey?: string,
+  virtualModels?: string[],
+): Promise<any> {
   const targetUrl = `http://127.0.0.1:${port}/v1`;
-  const modelEntry = (label: string) => ({ name: label });
+  const modelEntry = (label: string): Record<string, any> => ({ name: label });
   // Virtual tier block: follow mode scopes it to the subset the selected key's
   // policy admits (`virtualModels`); every other caller gets the full block.
   const virtuals = Array.isArray(virtualModels)
     ? [...VIRTUAL_AUTO_IDS].filter(id => virtualModels.includes(id))
     : [...VIRTUAL_AUTO_IDS];
-  const models: Record<string, { name: string }> = Object.fromEntries(
+  const models: Record<string, any> = Object.fromEntries(
     virtuals.map(id => [id, modelEntry(id === 'auto' ? 'Auto' : id[0].toUpperCase() + id.slice(1))])
   );
   // Pin a concrete registered model: expose it in the client's model picker.
@@ -108,6 +115,21 @@ function buildRouterProviderNode(port: number, model?: string, extraModels?: str
   for (const m of extraModels || []) {
     const id = (m || '').trim();
     if (id && !models[id]) models[id] = modelEntry(id);
+  }
+  // Catalog truth layered onto every exposed entry (models.dev def vocabulary
+  // — `limit`/`reasoning` are what opencode's own defs carry): per-model
+  // context/output windows and the reasoning flag; unresolved ids keep the
+  // bare name-only shape.
+  const meta = await resolveClientModelMeta(Object.keys(models));
+  for (const [id, m] of Object.entries(meta)) {
+    if (!models[id]) continue;
+    if (m.contextWindow || m.maxTokens) {
+      models[id].limit = {
+        ...(m.contextWindow ? { context: m.contextWindow } : {}),
+        ...(m.maxTokens ? { output: m.maxTokens } : {}),
+      };
+    }
+    if (m.reasoning) models[id].reasoning = true;
   }
   return {
     name: 'OmniCellRouter',
@@ -229,7 +251,7 @@ export class OpenCodeClientAdapter implements ClientAdapter {
     const defsPaths = resolveDefaultPaths();
     const defs = readProviderDefsFile(defsPaths)?.providers ?? {};
     writeProviderDefs(
-      { ...defs, [ROUTER_PROVIDER_ID]: buildRouterProviderNode(port, main, exposedExtras, apiKey, options?.virtualModels) },
+      { ...defs, [ROUTER_PROVIDER_ID]: await buildRouterProviderNode(port, main, exposedExtras, apiKey, options?.virtualModels) },
       defsPaths
     );
     materializeDefs(defsPaths, configPath);

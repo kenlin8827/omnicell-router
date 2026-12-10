@@ -129,6 +129,8 @@ ocr setup claude        # Hook Claude Code to route via OCR
 ocr setup codex         # Hook Codex / OpenAI CLI to route via OCR
 ocr setup cursor-proxy  # Hook Grok Build (formerly Cursor) via the OCR ingress proxy + the cursor-gateway plugin (install it from the console first)
 ocr setup dsh           # Hook DeepSeek Harness to route via OCR
+ocr setup cline        # Hook Cline (VS Code extension / CLI) to route via OCR
+ocr setup hermes        # Hook Hermes Agent (Nous Research) to route via OCR
 ocr setup opencode      # Hook OpenCode to route via OCR
 ocr setup pi            # Hook Pi coding agent to route via OCR
 ocr setup openclaw      # Hook OpenClaw to route via OCR

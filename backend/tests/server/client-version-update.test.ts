@@ -1,20 +1,17 @@
 import { describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { probeClientVersionState } from '../../src/cli/clients/base.js';
 import {
   createClientUpdateChecker,
-  CLIENT_UPDATE_SUCCESS_TTL_MS,
   updateSourceUrl,
 } from '../../src/cli/clients/update-check.js';
-import { runCommand } from '../../src/utils/run-command.js';
+import { probePathDirs, runCommand } from '../../src/utils/run-command.js';
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-/** Let the background queue finish: a fetch chain needs real turns, not two
- *  microtasks. */
-const settle = async (): Promise<void> => {
-  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
-};
 
 describe('runCommand not-found detection', () => {
   it('separates "no such command" from "it ran and failed"', async () => {
@@ -187,36 +184,29 @@ describe('client update checker', () => {
     expect(out['plain-http'].latest).toBeNull();
   });
 
-  it('answers from cache, then settles with the published version', async () => {
-    let resolveFetch: ((response: Response) => void) | undefined;
+  it('answers from cache only — a roster read never dials a registry', async () => {
+    const { promise, resolve: resolveFetch } = Promise.withResolvers<Response>();
     const checker = createClientUpdateChecker({
       now: () => 1_000_000,
-      fetchImpl: () =>
-        new Promise<Response>((resolve) => {
-          resolveFetch = resolve;
-        }),
+      fetchImpl: () => promise,
     });
-
-    const first = checker.snapshot({
+    const request = {
       client: 'codex',
       source: { kind: 'npm', package: '@openai/codex' },
       installed: '0.166.0',
       priority: 0,
-    });
-    expect(first).toMatchObject({ latest: null, available: false, checking: true });
+    };
 
-    resolveFetch?.(jsonResponse({ version: '0.174.0' }));
-    await settle();
+    // Before any manual check the roster read simply reports "not checked yet".
+    expect(checker.snapshot(request)).toMatchObject({ latest: null, available: false, checking: false });
 
-    const settled = checker.snapshot({
-      client: 'codex',
-      source: { kind: 'npm', package: '@openai/codex' },
-      installed: '0.166.0',
-      priority: 0,
-    });
-    expect(settled.latest).toBe('0.174.0');
-    expect(settled.available).toBe(true);
-    expect(settled.checking).toBe(false);
+    const pending = checker.checkNow([request]);
+    resolveFetch(jsonResponse({ version: '0.174.0' }));
+    const out = await pending;
+    expect(out.codex).toMatchObject({ latest: '0.174.0', available: true, checking: false });
+
+    // The settled answer stays visible on later roster reads without dialing.
+    expect(checker.snapshot(request)).toMatchObject({ latest: '0.174.0', available: true, checking: false });
   });
 
   it('never invents an update when the installed version is unknown', async () => {
@@ -245,7 +235,7 @@ describe('client update checker', () => {
     expect(order[0]).toContain('/hooked/latest');
   });
 
-  it('does not re-dial inside the success TTL', async () => {
+  it('the manual check is the only trigger — reads never dial, even past a TTL window', async () => {
     let calls = 0;
     let now = 5_000_000;
     const checker = createClientUpdateChecker({
@@ -261,14 +251,21 @@ describe('client update checker', () => {
       installed: '2.4.3',
       priority: 1,
     };
+
+    // Repeated reads — and reads days past the former refresh window — dial nothing.
     checker.snapshot(request);
-    await settle();
     checker.snapshot(request);
+    now += 24 * 60 * 60 * 1000;
+    expect(calls).toBe(0);
+    expect(checker.snapshot(request).latest).toBeNull();
+
+    // The button dials once and the answer stays visible on later reads.
+    const out = await checker.checkNow([request]);
     expect(calls).toBe(1);
-    now += CLIENT_UPDATE_SUCCESS_TTL_MS + 1;
-    checker.snapshot(request);
-    await settle();
-    expect(calls).toBe(2);
+    expect(out.opencode.latest).toBe('2.0.0');
+    now += 24 * 60 * 60 * 1000;
+    expect(calls).toBe(1);
+    expect(checker.snapshot(request).latest).toBe('2.0.0');
   });
 
   it('refuses a declaration that is not a plain package or owner/repo', async () => {
@@ -290,5 +287,36 @@ describe('client update checker', () => {
     expect(calls).toBe(0);
     expect(out.evil.error).toContain('invalid npm package name');
     expect(out.evil.latest).toBeNull();
+  });
+});
+
+describe('version-probe PATH augmentation', () => {
+  it('finds a CLI that lives only in a probePathDirs dir', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-probe-path-'));
+    const name = 'ocr-probe-path-fixture';
+    const script = path.join(dir, process.platform === 'win32' ? `${name}.cmd` : name);
+    fs.writeFileSync(
+      script,
+      process.platform === 'win32' ? '@echo off\r\necho 9.9.9\r\n' : '#!/bin/sh\necho 9.9.9\n'
+    );
+    if (process.platform !== 'win32') fs.chmodSync(script, 0o755);
+
+    // Off the probe PATH: the tri-state's `missing`, never a false "unknown".
+    const without = await runCommand(name, [], 5000);
+    expect(without.ok).toBe(false);
+    expect(without.notFound).toBe(true);
+
+    const withDir = await runCommand(name, [], 5000, { pathDirs: [dir] });
+    expect(withDir.ok).toBe(true);
+    expect(withDir.stdout).toContain('9.9.9');
+  });
+
+  it('probePathDirs returns only dirs that exist, none on Windows', () => {
+    const dirs = probePathDirs();
+    if (process.platform === 'win32') {
+      expect(dirs).toEqual([]);
+    } else {
+      for (const dir of dirs) expect(fs.existsSync(dir)).toBe(true);
+    }
   });
 });

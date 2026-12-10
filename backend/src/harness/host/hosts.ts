@@ -25,7 +25,7 @@ export const HOSTS: HostDef[] = [
   { id: 'codex', label: 'Codex' },
   { id: 'pi', label: 'Pi' },
   { id: 'dsh', label: 'DeepSeek Harness' },
-  { id: 'omp', label: 'OMP' },
+  { id: 'omp', label: 'Oh My Pi' },
   // Id keeps the pre-rebrand spelling; the label follows the product rename.
   { id: 'cursor', label: 'Grok Build (Cursor)' },
   { id: 'gemini-cli', label: 'Gemini CLI' },

@@ -780,6 +780,8 @@ export interface TranslationDict {
     apiKeyPlaceholder: string;
     idAndUrlRequired: string;
     emptyConnected: string;
+    /** Connected tab empty state when a filter (status / origin / query) hides every connected provider; {n} = count hidden. */
+    emptyFiltered: string;
     pmManage: string;
     /** Provider-level operator takedown (whole provider out of routing). */
     providerDisable: string;
@@ -2589,6 +2591,13 @@ hiddenBadge: string;
     launchCmdAlt: string;
     launchCmdDesktop: string;
     slotMain: string;
+    slotDefaultAgent: string;
+    slotColAgent: string;
+    slotColModel: string;
+    slotColDesc: string;
+    slotDelegationTip: string;
+    agentMatrixTitle: string;
+    agentMatrixTip: string;
     slotOpus: string;
     slotSonnet: string;
     slotHaiku: string;
@@ -2597,6 +2606,7 @@ hiddenBadge: string;
     slotFallback: string;
     slotUtility: string;
     slotDecision: string;
+    slotDelegation: string;
     apiKey: string;
     apiKeySelect: string;
     apiKeyRequired: string;
@@ -2717,6 +2727,11 @@ hiddenBadge: string;
     modelsShowAll: string;
     modelsCollapse: string;
     reset: string;
+    /** Claude one-click slot fill (auto + the four role-stage defaults) */
+    autoSetup: string;
+    autoSetupTip: string;
+    /** Claude/clients slot-section header */
+    slotsTitle: string;
     /** Smart-assign dialog (decider model picks slot/role models) */
     smartBtn: string;
     smartTitle: string;
@@ -4018,6 +4033,20 @@ hiddenBadge: string;
     colLevel: string;
     colKind: string;
     colMessage: string;
+    allPlugins: string;
+    colPlugin: string;
+    loadOlder: string;
+    filterFrom: string;
+    filterTo: string;
+    filterClear: string;
+    clearLog: string;
+    clearTitle: string;
+    clearWarn: string;
+    clearScope: string;
+    clearRangeHint: string;
+    clearDone: string;
+    clearNothing: string;
+    clearFail: string;
     level: {
       info: string;
       warn: string;

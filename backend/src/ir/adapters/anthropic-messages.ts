@@ -11,6 +11,7 @@ import type {
   ContentPart,
   InputItem,
   OutputItem,
+  Role,
   TextConfig,
   ToolDef,
   Usage,
@@ -193,7 +194,7 @@ function partToWire(part: ContentPart): Wire {
   fail('content_part', `Anthropic cannot carry ${part.type} content.`);
 }
 
-function itemsFromMessage(role: 'user' | 'assistant', rawContent: unknown): InputItem[] {
+function itemsFromMessage(role: Extract<Role, 'user' | 'assistant' | 'system' | 'developer'>, rawContent: unknown): InputItem[] {
   if (typeof rawContent === 'string') {
     return [{ type: 'message', role, content: rawContent ? [{ type: 'text', text: rawContent }] : [] }];
   }
@@ -285,7 +286,9 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
   const input: InputItem[] = [];
   for (const raw of req.messages) {
     const message = record(raw);
-    if (message.role !== 'user' && message.role !== 'assistant') fail('role', `Invalid Anthropic role: ${String(message.role)}.`);
+    if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'system' && message.role !== 'developer') {
+      fail('role', `Invalid Anthropic role: ${String(message.role)}.`);
+    }
     input.push(...itemsFromMessage(message.role, message.content));
   }
   const system = systemToIR(req.system);

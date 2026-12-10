@@ -3,6 +3,11 @@
 - Status: Accepted (implemented)
 - Date: 2026-12-05
 - Amends: ADR-0030 (a hook's facts travel with the hook), ADR-0042 (the package decides, the engine executes)
+- Amended: 2026-12-10 — the check became ON-DEMAND: the console button is its
+  only trigger; roster reads answer from cache and never dial a registry (§4).
+- Amended: 2026-12-10 — version probes search the well-known POSIX CLI
+  install dirs on top of the inherited PATH, so a GUI-launched gateway no
+  longer reports installed clients as `missing` (§5).
 
 ## Context
 
@@ -116,21 +121,42 @@ Silence is the honest answer: a guessed channel manufactures "new version
 available" noise, and a probe that always fails would render a client that IS
 installed as "not installed".
 
-### 4. One queue, bounded concurrency, hooked clients first — never a thread per client
+### 4. One queue, bounded concurrency, hooked clients first — and ON-DEMAND: the button is the only trigger
 
 `createClientUpdateChecker()` owns ONE queue and at most **two** source requests
 in flight. Priority is `0` for a hooked client, `1` for an installed-but-not-
-hooked one, `2` for the rest; ties keep roster order. A check runs at most once
-per success TTL (6 h) or failure TTL (30 min, so an offline box recovers without
-hammering a source), answers from cache instantly, and refreshes in the
-background.
+hooked one, `2` for the rest; ties keep roster order. A roster read is a PURE
+CACHE READ — `snapshotAll` never dials a registry — so the check generates no
+traffic the operator did not ask for, and an offline box never burns retry
+dials just because the console is open.
 
 The check is **display-only** and off the request path of a model call: it never
 installs, downloads, upgrades, or gates anything, and a failure is an `error`
 field on one row — never a gateway error. `POST /api/admin/clients/update-check`
-is the one call that bypasses the TTL (the console button says "now"); it also
-invalidates the roster snapshot, because the stamped rows only change when the
-roster is rebuilt.
+is the ONLY trigger: the console button forces a fresh check for every declared
+source and waits for the answers (8 s per source); it also invalidates the
+roster snapshot, because the stamped rows only change when the roster is
+rebuilt.
+
+### 5. The probe searches the user-space install dirs the inherited PATH misses
+
+The tri-state is only honest if the probe sees the machine the operator uses.
+A gateway started by the desktop app (a Tauri sidecar) or a daemon inherits
+the GUI session's PATH — on macOS `/usr/bin:/bin:/usr/sbin:/sbin` — and every
+npm, native-installer and Homebrew CLI lives OUTSIDE it, so the probe answered
+`missing` ("not installed") for clients the operator HAS installed. `runCommand`
+takes `pathDirs`, and `runVersionProbe` passes `probePathDirs()`
+(`utils/run-command.ts`): the existing well-known install locations —
+`~/.local/bin`, `~/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `~/.volta/bin`,
+`~/.cargo/bin`, `~/.deno/bin`, the pnpm dirs, `/usr/local/bin`,
+`/opt/homebrew/bin`, `/home/linuxbrew/.linuxbrew/bin` and the NEWEST bin of
+nvm (`NVM_DIR` or `~/.nvm`) and fnm (`FNM_DIR` or `~/.local/share/fnm`) —
+prepended to the inherited PATH for the probe's child, while `commandResolves`
+walks the same order so `missing` stays a machine fact rather than an artifact
+of how the gateway was launched. Windows needs none of this: a GUI process
+there inherits the user's PATH from the registry, so `probePathDirs()` is
+empty on win32. Only EXISTING directories are searched, so the augmentation
+can never shadow a resolution that already worked.
 
 ## Consequences
 
@@ -159,8 +185,10 @@ roster is rebuilt.
   chip rather than an invented one.
 - New per-row facts cost a subprocess on a cold cache only — the existing
   10-minute stale-while-revalidate probe cache absorbs the roster poll.
-- The console gains one background network activity it did not have: at most two
-  source requests per TTL window, through `proxiedFetch` so the operator's
-  egress policy still applies.
+- The console dials a registry ONLY when the operator presses the button: at
+  most two source requests in flight for one manual check, through
+  `proxiedFetch` so the operator's egress policy still applies. A console that
+  is never opened — or opened without pressing the button — generates zero
+  update traffic.
 - A package can add an update chip by declaring `updateSource` — no engine
   release, no console change.

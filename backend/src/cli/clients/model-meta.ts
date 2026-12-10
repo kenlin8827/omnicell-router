@@ -218,3 +218,51 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
   }
   return out;
 }
+
+/**
+ * The ONE model-list composition for config hooks — the piece every adapter
+ * used to hand-roll (11 copies with drifting subtleties: some excluded `main`
+ * from the virtual block, some deduped extras, some dropped tier chips).
+ *
+ * The rule: `main` leads; the virtual tier block follows, scoped by
+ * `virtualModels` when the mode declares one (follow mode) and reduced by
+ * every id the extras list already carries; extras then close the list,
+ * deduped. A tier entry inside `extraModels` is a CHIP — it leaves the block
+ * and takes its extras position, but is never lost.
+ *
+ * Two adapters (openclaw, hermes) document a different custom-mode contract:
+ * a chip list IS the whole selection, written verbatim. They take
+ * `chipList` + `rawExtras` and compose that branch locally — the composition
+ * parts stay shared, only the final order differs.
+ */
+export interface HookModelList {
+  /** Trimmed main slot id (`'auto'` when omitted). */
+  main: string;
+  /** Final standard order: main, then the virtual block, then extras. Deduped. */
+  ids: string[];
+  /** The scoped virtual block: `main` and chip-carrying extras removed. */
+  virtuals: string[];
+  /** Trimmed, deduped, `main`-free extras (tier chips included). */
+  extras: string[];
+  /** Raw trimmed extras, in the caller's order (verbatim-branch input). */
+  rawExtras: string[];
+  /** True when a NON-scoped extraModels list itself carries tier entries. */
+  chipList: boolean;
+}
+
+export function composeHookModelIds(
+  mainRaw: string | undefined,
+  options?: { virtualModels?: string[]; extraModels?: string[] },
+): HookModelList {
+  const main = mainRaw?.trim() || 'auto';
+  const rawExtras = (options?.extraModels || []).map(id => (id || '').trim()).filter(Boolean);
+  const scoped = Array.isArray(options?.virtualModels);
+  const block = scoped
+    ? [...VIRTUAL_AUTO_IDS].filter(id => options!.virtualModels!.includes(id))
+    : [...VIRTUAL_AUTO_IDS];
+  const extras = [...new Set(rawExtras.filter(id => id !== main))];
+  const virtuals = block.filter(id => id !== main && !extras.includes(id));
+  const chipList = !scoped && rawExtras.some(id => VIRTUAL_AUTO_IDS.has(id));
+  const ids = [...new Set([main, ...virtuals, ...extras])];
+  return { main, ids, virtuals, extras, rawExtras, chipList };
+}

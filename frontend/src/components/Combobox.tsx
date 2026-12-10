@@ -332,9 +332,11 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
   };
 
   // No native `title` on the trigger — on Windows it pops over the open list.
-  // Closed trigger still gets the app tip (full model id when the label ellipsizes).
+  // Closed trigger gets the app tip for the fact its text does not carry: the
+  // tip when set (one-line rows: the id under a name), else the label
+  // (config-bound rows: the name under an id trigger), else the value.
   const triggerTip = !open && !multiple
-    ? (selected?.tip ?? selected?.value ?? (allowCustom && activeSingleValue ? activeSingleValue : undefined))
+    ? (selected?.tip ?? selected?.label ?? selected?.value ?? (allowCustom && activeSingleValue ? activeSingleValue : undefined))
     : undefined;
   return (
     <>
@@ -560,17 +562,20 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                   </span>
                 ) : null;
                 const checkEl = isSelected ? <Check size={12} color="var(--accent)" style={{ flexShrink: 0 }} /> : null;
-                // modelOption sets tip === sublabel === id: keep ONE line (name or
-                // id) and put the handle on the hover tip so a mixed list does
-                // not jump between one- and two-line row heights. A caller that
-                // wants an inline second fact sets a tip that differs from it.
+                // modelOption keeps ONE line (name or id, handle on the hover
+                // tip) so a mixed list does not jump between one- and two-line
+                // row heights — except config-bound rows, where the id is the
+                // contract and must be readable at pick time: modelOption sets
+                // NO tip, which selects this branch. A tooltip that restates
+                // the row is noise, so the data-tip below never falls back to
+                // a sublabel the row already shows inline.
                 const showSublabel = !!o.sublabel && o.tip !== o.sublabel;
                 return (
                   <div
                     key={o.value || `idx-${i}`}
                     role="option"
                     aria-selected={isSelected}
-                    data-tip={o.tip ?? o.meta ?? o.sublabel}
+                    data-tip={showSublabel ? o.tip ?? o.meta : o.tip ?? o.meta ?? o.sublabel}
                     data-tip-side={hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined}
                     onMouseEnter={() => setActive(i)}
                     onClick={() => pick(o)}

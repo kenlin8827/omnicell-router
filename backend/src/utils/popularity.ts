@@ -18,6 +18,8 @@
  *    (394k stars, but personal-agent traffic) ranks below OpenCode/Pi.
  *    WorkBuddy (Tencent's office-agent IDE) has no index figure — it sits with
  *    the other vendor IDEs between Grok and Qoder by judgment, not measurement.
+ *    Hermes Agent (NousResearch, 269k GitHub stars 2026-12-10) ranks beside
+ *    DeepSeek Harness by the same star signal.
  *
  * Package client ids (cursor-proxy, opencode-gateway, …) rank via their
  * manifest's `clientRank`, not this table — core never string-references a
@@ -32,6 +34,7 @@ const POPULARITY_ROWS: readonly (readonly string[])[] = [
   ['antigravity'],
   ['zed'],
   ['dsh'],
+  ['hermes'],
   ['opencode'],
   ['pi'],
   ['openclaw'],

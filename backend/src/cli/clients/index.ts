@@ -164,8 +164,8 @@ async function buildRoster(): Promise<ClientHookStatus[]> {
       };
     })
   );
-  // ONE batch for the whole roster: queueing row by row would start the first
-  // two arrivals before a hooked client was ever reached.
+  // Pure cache read (ADR-0047): a roster read never dials a registry — the
+  // manual update-check button is the only trigger.
   const updates = getClientUpdateChecker().snapshotAll(
     rows.map((r) => r.request).filter((r): r is NonNullable<typeof r> => !!r)
   );

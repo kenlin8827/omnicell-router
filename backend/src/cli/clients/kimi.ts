@@ -12,7 +12,7 @@ import {
 } from './base.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
-import { resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
 /**
  * Hook target: Kimi CLI (Moonshot, `~/.kimi-code/bin/kimi`). The installed
  * kimi-code build (v2.4.1 verified 2026-11) reads `~/.kimi-code/config.toml`
@@ -153,17 +153,11 @@ export class KimiClientAdapter implements ClientAdapter {
       createBackup(configPath);
     }
 
-    const main = options?.models?.main?.trim() || 'auto';
-    // Virtual tier entries ride as their own `omnicell-router-<id>` model entries: the
-    // omitted form (`virtualModels` undefined) injects the full auto block —
-    // Kimi's /model picker lists every `[models]` entry, so the tier aliases
-    // stay switchable in-client.
-    const extras = (options?.extraModels || [])
-      .map(id => (id || '').trim())
-      .filter(id => id && id !== main && !VIRTUAL_AUTO_IDS.has(id));
-    const virtuals = Array.isArray(options?.virtualModels)
-      ? [...VIRTUAL_AUTO_IDS].filter(id => options.virtualModels!.includes(id) && id !== main)
-      : [...VIRTUAL_AUTO_IDS].filter(id => id !== main);
+    // Shared composition: main leads, the (scoped) tier block follows, extras
+    // close the list — tier chips migrate out of the block, never lost. Kimi's
+    // /model picker lists every `[models]` entry, so the tier aliases stay
+    // switchable in-client.
+    const { main, virtuals, extras, ids } = composeHookModelIds(options?.models?.main, options);
     const contextWindow =
       options?.contextWindow && options.contextWindow > 0 ? Math.floor(options.contextWindow) : undefined;
     // Hand-edited TOML may carry a scalar or array where a table belongs;
@@ -190,16 +184,17 @@ export class KimiClientAdapter implements ClientAdapter {
     // real supported subset, tier aliases / combos / unresolved ids get the
     // permissive full ladder (the gateway clamps per request — see
     // model-meta.ts). Non-reasoning models get no thinking fields at all.
-    const meta = await resolveClientModelMeta([...new Set([main, ...virtuals, ...extras])]);
+    const meta = await resolveClientModelMeta(ids);
     const KIMI_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
     const entry = (modelId: string): TOML.JsonMap => {
       const m = meta[modelId];
       const e: TOML.JsonMap = {
         provider: KimiClientAdapter.PROVIDER_ID,
         model: modelId,
-        // Required on every entry (docs: "must be at least 1"); the plain
-        // `ocr setup` CLI passes no window, so fall back to 256K.
-        max_context_size: contextWindow ?? 262144,
+        // Per-model window from the live catalog beats the caller's single
+        // override; the plain `ocr setup` CLI passes no window, so the
+        // unresolved fallback stays 256K (docs: "must be at least 1").
+        max_context_size: m?.contextWindow ?? contextWindow ?? 262144,
       };
       if (m && !m.reasoning) return e;
       const map = m?.thinkingLevelMap;

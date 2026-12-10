@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { providerLogoSources } from '../components/ProviderLogo';
 import { createPortal } from 'react-dom';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Key, Check, RefreshCw, Trash2, Plug, Plus, Cpu, Zap, Upload, Download, AlertTriangle, Pencil, Unplug, Clock, ShieldAlert, Ban, PowerOff, Power, Copy, Gauge, ArrowUpToLine, CloudDownload } from 'lucide-react';
 import {
   opencodeApi,
@@ -1428,7 +1428,7 @@ export const KeysPage: React.FC = () => {
   // Takedown filter for the Connected tab: disabled providers stay listed
   // (they are not deleted), so the tab needs an explicit all/enabled/disabled
   // selector instead of relying on the badge as the only signal.
-  const [connectedStatus, setConnectedStatus] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [connectedStatus, setConnectedStatus] = useState<'all' | 'enabled' | 'disabled'>('enabled');
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState(CATALOG_PAGE_SIZE);
   const [connectedPage, setConnectedPage] = useState(1);
@@ -1898,7 +1898,7 @@ export const KeysPage: React.FC = () => {
     setActiveTab('connected');
     setConnectedQuery('');
     setConnectedOrigin('all');
-    setConnectedStatus('all');
+    setConnectedStatus('enabled');
     setConnectedPage(1);
     setFocusProviderId(id);
   };
@@ -2603,7 +2603,7 @@ export const KeysPage: React.FC = () => {
                   pill is the card's health readout AND its maintenance entry
                   (dot + live/total), so the corner carries information instead
                   of a row of identical icon buttons. */}
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                 <div style={p.disabled ? { filter: 'grayscale(1)', opacity: 0.55 } : undefined}>
                   <ProviderLogo id={p.id} logo={p.logo} size={48} />
                 </div>
@@ -2611,7 +2611,28 @@ export const KeysPage: React.FC = () => {
                   {/* Human name leads; the provider id is the canonical key so
                       it stays visible, just demoted to monospace secondary. */}
                   <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.name ?? p.id}>{p.name ?? p.id}</span>
-                  {p.name && p.name !== p.id && <span style={{ fontSize: 'var(--text-2xs)', fontFamily: FONT_MONO, color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.id}>{p.id}</span>}
+                  {/* Provenance rides the id line as PLAIN TEXT, not a pill: the
+                      bordered box was what crowded this line (three boxes abreast
+                      at text-2xs read as clutter), and a lone pill row unbalanced
+                      the header. The full plugin id stays visible; the accent
+                      link is the jump, the dim mono id yields via ellipsis. */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, fontSize: 'var(--text-2xs)', fontFamily: FONT_MONO }}>
+                    {p.name && p.name !== p.id && (
+                      <span style={{ color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }} title={p.id}>{p.id}</span>
+                    )}
+                    {p.pluginOrigin && (
+                      <>
+                        {p.name && p.name !== p.id && <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>·</span>}
+                        <Link
+                          to={`/plugins/installed?plugin=${p.pluginOrigin}`}
+                          style={{ color: 'var(--accent)', textDecoration: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}
+                          title={t('op.pluginOriginTip', { plugin: p.pluginOrigin })}
+                        >
+                          {t('op.pluginTag')} · {p.pluginOrigin}
+                        </Link>
+                      </>
+                    )}
+                  </div>
                   {/* Endpoint sits under the name, not on its own full-width
                       row: the header already spends 48px on the logo, and a
                       separate band left a dead gap to the right of short ids.
@@ -2919,7 +2940,11 @@ export const KeysPage: React.FC = () => {
             );
           })}
           {connectedResults.length === 0 && !ocError && (
-            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('op.emptyConnected')}</div>
+            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
+              {keyedProviders.length === 0
+                ? t('op.emptyConnected')
+                : t('op.emptyFiltered', { n: keyedProviders.length })}
+            </div>
           )}
         </div>
         </div>
@@ -3024,12 +3049,14 @@ export const KeysPage: React.FC = () => {
                     </div>
                   </div>
                   {c.pluginOrigin && (
-                    <span
-                      style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', flexShrink: 0, border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '1px 4px' }}
+                    <Link
+                      to={`/plugins/installed?plugin=${c.pluginOrigin}`}
+                      style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', flexShrink: 0, border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '1px 4px', textDecoration: 'none' }}
                       title={t('op.pluginOriginTip', { plugin: c.pluginOrigin })}
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      {t('op.pluginTag')}
-                    </span>
+                      {t('op.pluginTag')} · {c.pluginOrigin}
+                    </Link>
                   )}
                   {(c.baseURL || c.api) && (
                     <button

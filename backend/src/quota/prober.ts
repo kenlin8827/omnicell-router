@@ -59,11 +59,13 @@ export interface QuotaRegistryView {
    * `'none'` is among the plugin's declared methods: this provider may run on the
    * login the plugin owns, so quota carries a machine-login row — beside the OCR
    * keys when the plugin also declares a key door, in place of them when it does
-   * not. See `credentiallessOnly`.
+   * not. See `credentiallessOnly`. The row arms only once the operator CLAIMED the
+   * login (the machine-login row the connect door writes into the bound store);
+   * a loaded plugin alone is a capability, not a credential.
    */
   credentialless?(name: string): boolean;
   /** The plugin declares ONLY `none` — a stored OCR key means nothing to it, so
-   *  the machine-login row is that provider's only quota row. */
+   *  a claimed machine login is that provider's only quota row. */
   credentiallessOnly?(name: string): boolean;
 }
 
@@ -280,15 +282,22 @@ export class QuotaProber {
   /** Resolve one provider's credential pairs: the bound store first (the
    *  activation source — model registration is deliberately NOT consulted),
    *  then the registry chain, then the config-baked inference key (chain-less
-   *  degeneracy). */
+   *  degeneracy). The machine login follows the same principle with one twist:
+   *  it exists in the store only as the MARKER row the connect door writes, so
+   *  that row's presence — not the loaded plugin — is what arms the pair. */
   private pairsOf(providerId: string): QuotaPairCandidate[] {
-    // One machine login is one account. A plugin that ignores OCR credentials
-    // entirely keeps that login as its only row; a plugin with two doors adds it
-    // beside the credentials, because both really are separate accounts.
+    const hasMachineLogin = (this.registry.listStoredCredentials?.(providerId) ?? []).some((c) =>
+      isMachineLoginValue(c.key)
+    );
+    // One machine login is one account, and one the operator must CLAIM (the
+    // machine-login row the connect door writes) before it is monitored: a loaded
+    // plugin alone arms nothing. A plugin that ignores OCR credentials entirely
+    // keeps that login as its only row; a plugin with two doors adds it beside
+    // the credentials, because both really are separate accounts.
     if (this.registry.credentiallessOnly?.(providerId)) {
-      return [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }];
+      return hasMachineLogin ? [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }] : [];
     }
-    const machine: QuotaPairCandidate[] = this.registry.credentialless?.(providerId)
+    const machine: QuotaPairCandidate[] = this.registry.credentialless?.(providerId) && hasMachineLogin
       ? [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }]
       : [];
     // A stored machine-login row is the SAME account as `machine` above: it must not
