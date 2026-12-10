@@ -35,10 +35,15 @@ const MANIFEST_FILE = path.resolve(import.meta.dir, '..', 'frontend', 'src', 'li
  *  - `alibaba-token-plan*` is the 百炼 (Bailian / Model Studio) token plan, but
  *    models.dev serves the Qwen four-point spark;
  *  - `volcengine*` is served a flat single-colour wave, while the brand mark is
- *    the three-peak blue/cyan mountain.
+ *    the three-peak blue/cyan mountain;
+ *  - `302ai` is served a bitmap trace: a full-bleed roundel whose silhouette
+ *    wobbles (and the root carries `preserveAspectRatio="none"`, so any
+ *    non-square box stretches the disc into an ellipse), while the brand mark
+ *    is two crisp overlapping discs.
  * Source: LobeHub icons (MIT, see NOTICE.txt beside the generated files).
  */
 const LOGO_OVERRIDE: Record<string, string> = {
+  '302ai': 'https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/ai302-color.svg',
   'alibaba-token-plan':
     'https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/bailian-color.svg',
   'alibaba-token-plan-cn':
