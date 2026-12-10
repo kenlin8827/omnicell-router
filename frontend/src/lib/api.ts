@@ -128,7 +128,7 @@ export interface ClientStatus {
    *  Absent = the hook declares no verifiable release channel. */
   update?: ClientUpdateInfo;
   /** This client's model slots; value undefined = auto (intelligent routing). */
-  modelSlots: { key: string; value?: string; default?: string; description?: string }[];
+  modelSlots: { key: string; value?: string; default?: string; description?: string; label?: string }[];
   /** A file an adapter owns besides its primary `configPath` (Cursor's CLI
    *  launcher); `exists` probed at status time. Mirrors backend ClientArtifact. */
   artifacts?: ClientArtifact[];

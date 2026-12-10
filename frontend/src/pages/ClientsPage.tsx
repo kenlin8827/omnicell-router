@@ -26,7 +26,24 @@ import { copyToClipboard } from '../lib/clipboard';
  * slot-less by design (proxy hooks route traffic transparently and keep the
  * client's native models — no model picker).
  */
-const clientSlots = (c: ClientStatus | undefined): { key: string; value?: string; default?: string; description?: string }[] => c?.modelSlots ?? [];
+const clientSlots = (c: ClientStatus | undefined): { key: string; value?: string; default?: string; description?: string; label?: string }[] => c?.modelSlots ?? [];
+
+/** House small-table styles (mirrors the RateLimitPage TH/TD pair). */
+const SLOT_TH: React.CSSProperties = {
+  padding: '6px 10px',
+  textAlign: 'left',
+  fontSize: 'var(--text-xs)',
+  color: 'var(--text-dim)',
+  textTransform: 'uppercase',
+  letterSpacing: 'var(--tracking-label)',
+  borderBottom: '1px solid var(--divider)',
+  whiteSpace: 'nowrap',
+};
+const SLOT_TD: React.CSSProperties = {
+  padding: '6px 10px',
+  borderBottom: '1px solid var(--divider)',
+  verticalAlign: 'middle',
+};
 
 /**
  * Clients whose adapter honors `extraModels` (setup writes main + extras as a
@@ -1284,7 +1301,39 @@ export const ClientsPage: React.FC = () => {
     fallback: t('clients.slotFallback'),
     utility: t('clients.slotUtility'),
     decision: t('clients.slotDecision'),
+    delegation: t('clients.slotDelegation'),
   };
+
+  /** Slot label: known keys map to i18n; discovered rows may carry the
+   *  client's own display name (`agent.<dir>` keys can be an ASCII folding
+   *  of a non-ASCII profile name — the hook supplies the readable one). */
+  const slotLabel = (s: { key: string; label?: string }, clientName?: string): string => {
+    // hermes' main slot IS its default agent — the agent matrix reads
+    // agent-first, so the row is labeled as an agent, not a model tier.
+    if (clientName === 'hermes' && s.key === 'main') return t('clients.slotDefaultAgent');
+    return slotLabels[s.key] || s.label || (s.key.startsWith('agent.') ? s.key.slice('agent.'.length) : s.key);
+  };
+
+  /** One slot's model picker (the hermes table and the generic slot grid
+   *  render the same control — only the layout differs). */
+  const slotPicker = (c: ClientStatus, s: { key: string }) => (
+    <Combobox
+      value={modelSel[c.name]?.[s.key] || 'auto'}
+      onChange={v =>
+        setModelSel(prev => ({
+          ...prev,
+          [c.name]: { ...(prev[c.name] || {}), [s.key]: v || 'auto' },
+        }))
+      }
+      options={s.key === 'main' ? slotOptions(s) : [
+        // Secondary slots default to "not set": the value is only written
+        // when the user picks a concrete model.
+        { value: 'auto', label: t('clients.slotUnset') },
+        ...slotOptions(s).filter(o => o.value !== 'auto'),
+      ]}
+      panelMinWidth={360}
+    />
+  );
 
   const modelOptions = sortModelOptions(models
     .map(m => {
@@ -1344,7 +1393,7 @@ export const ClientsPage: React.FC = () => {
       targets = clientSlots(c)
         .map(s => ({
           key: s.key,
-          label: slotLabels[s.key] || s.key,
+          label: slotLabel(s, c.name),
           // The role's own description (agent file / roster); the decider uses
           // it as context. Never synthesized — role sets are discovered.
           role: s.description,
@@ -1353,7 +1402,7 @@ export const ClientsPage: React.FC = () => {
     } else if (c.name === 'opencode') {
       targets = (agents || []).map(a => ({ key: a.name, label: a.name, role: a.description || a.mode, current: bindSel[c.name]?.[a.name] }));
     } else {
-      targets = clientSlots(c).map(s => ({ key: s.key, label: slotLabels[s.key] || s.key, role: s.description, current: modelSel[c.name]?.[s.key] }));
+      targets = clientSlots(c).map(s => ({ key: s.key, label: slotLabel(s, c.name), role: s.description, current: modelSel[c.name]?.[s.key] }));
     }
     if (targets.length === 0) return;
 
@@ -3059,43 +3108,6 @@ export const ClientsPage: React.FC = () => {
                     />
                   </div>
                 )}
-                {c.name === 'claude' && clientSlots(c).length > 0 && (
-                  <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <div className="client-label" style={{ marginBottom: 0 }}>{t('clients.slotsTitle')} <InfoTip text={t('clients.autoSetupTip')} /></div>
-                    <span style={{ flex: 1 }} />
-                    <button className="btn btn-sm" onClick={() => handleAutoSetup(c.name)} disabled={loading}>
-                      <Wand2 size={12} />
-                      <span>{t('clients.autoSetup')}</span>
-                    </button>
-                    <button type="button" className="btn btn-sm" onClick={() => openSmartAssign(c)} disabled={loading} title={t('clients.smartBtn')}>
-                      <Sparkles size={12} />
-                      <span>{t('clients.smartBtn')}</span>
-                    </button>
-                  </div>
-                )}
-                {clientSlots(c).filter(s => !isRoleTableClient(c.name) || s.key === 'main').map(s => (
-                        <div key={s.key}>
-                          <div className="client-label">
-                            {slotLabels[s.key] || s.key}
-                          </div>
-                          <Combobox
-                            value={modelSel[c.name]?.[s.key] || 'auto'}
-                            onChange={v =>
-                              setModelSel(prev => ({
-                                ...prev,
-                                [c.name]: { ...(prev[c.name] || {}), [s.key]: v || 'auto' },
-                              }))
-                            }
-                            options={s.key === 'main' ? slotOptions(s) : [
-                              // Secondary slots default to "not set": the value is
-                              // only written when the user picks a concrete model.
-                              { value: 'auto', label: t('clients.slotUnset') },
-                              ...slotOptions(s).filter(o => o.value !== 'auto'),
-                            ]}
-                            panelMinWidth={360}
-                          />
-                        </div>
-                      ))}
                 {supportsExtraModels(c.name) && (() => {
                         const mode = modeSel[c.name] ?? 'default';
                         const follow = mode === 'follow';
@@ -3179,6 +3191,67 @@ export const ClientsPage: React.FC = () => {
                         </div>
                         );
                       })()}
+                {(c.name === 'claude' || c.name === 'hermes') && clientSlots(c).length > 0 && (
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div className="client-label" style={{ marginBottom: 0 }}>
+                      {c.name === 'hermes' ? t('clients.agentMatrixTitle') : t('clients.slotsTitle')}
+                      <InfoTip text={c.name === 'hermes' ? t('clients.agentMatrixTip') : t('clients.autoSetupTip')} />
+                    </div>
+                    <span style={{ flex: 1 }} />
+                    {c.name === 'claude' && (
+                      <button className="btn btn-sm" onClick={() => handleAutoSetup(c.name)} disabled={loading}>
+                        <Wand2 size={12} />
+                        <span>{t('clients.autoSetup')}</span>
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-sm" onClick={() => openSmartAssign(c)} disabled={loading} title={t('clients.smartBtn')}>
+                      <Sparkles size={12} />
+                      <span>{t('clients.smartBtn')}</span>
+                    </button>
+                  </div>
+                )}
+                {c.name === 'hermes' && clientSlots(c).length > 0 ? (
+                  // The agent matrix IS a table: one row per agent, the model
+                  // picker in the second column.
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <table style={{ width: '100%', maxWidth: 640, borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+                      <colgroup>
+                        <col style={{ width: 160 }} />
+                        <col style={{ width: 200 }} />
+                        <col />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th style={SLOT_TH}>{t('clients.slotColAgent')}</th>
+                          <th style={SLOT_TH}>{t('clients.slotColModel')}</th>
+                          <th style={SLOT_TH}>{t('clients.slotColDesc')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {clientSlots(c).map(s => (
+                          <tr key={s.key}>
+                            <td style={SLOT_TD}>
+                              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={slotLabel(s, c.name)}>
+                                {slotLabel(s, c.name)}
+                              </div>
+                            </td>
+                            <td style={SLOT_TD}>{slotPicker(c, s)}</td>
+                            <td style={{ ...SLOT_TD, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+                              {s.key === 'delegation' ? t('clients.slotDelegationTip') : s.description}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : clientSlots(c).filter(s => !isRoleTableClient(c.name) || s.key === 'main').map(s => (
+                  <div key={s.key}>
+                    <div className="client-label">
+                      {slotLabel(s, c.name)}
+                    </div>
+                    {slotPicker(c, s)}
+                  </div>
+                ))}
                     </div>
 
                 {isRoleTableClient(c.name) && (

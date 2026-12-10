@@ -280,4 +280,9 @@ export interface ClientModelSlot {
    *  role context. Absent = unknown — never synthesized here, because role sets
    *  are DISCOVERED per client and change with the installed package. */
   description?: string;
+  /** Display label for DISCOVERED rows whose key is not human-readable —
+   *  agent rows key by a directory name that can be an ASCII folding of a
+   *  non-ASCII profile name (中文 → `uXXXX` escapes), so the hook supplies
+   *  the name the client itself displays. Absent = label the key. */
+  label?: string;
 }

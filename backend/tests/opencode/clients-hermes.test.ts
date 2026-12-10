@@ -25,12 +25,19 @@ describe('Hermes client adapter', () => {
   let tmpDir: string;
   let configPath: string;
 
+  let savedHermesHome: string | undefined;
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-hermes-'));
     configPath = path.join(tmpDir, 'config.yaml');
+    // listAgentHomes() resolves profiles under hermesHome() — point it at
+    // the sandbox so tests never touch the real ~/.hermes.
+    savedHermesHome = process.env.HERMES_HOME;
+    process.env.HERMES_HOME = tmpDir;
   });
 
   afterEach(() => {
+    if (savedHermesHome === undefined) delete process.env.HERMES_HOME;
+    else process.env.HERMES_HOME = savedHermesHome;
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
@@ -137,6 +144,82 @@ describe('Hermes client adapter', () => {
     expect(status.hooked).toBe(true);
     // Virtuals are the main slot's namespace — never echoed as extras.
     expect(status.extraModels).toEqual(['qoder/glm-5', 'minimax/minimax-m2']);
+  });
+
+  it('setup writes the delegation pick from agentModels; the card echoes it as the last slot', async () => {
+    fs.writeFileSync(configPath, ORIGINAL_CONFIG, 'utf8');
+    const res = await adapter().setup({
+      port: 4321,
+      apiKey: 'k',
+      models: { main: 'auto' },
+      agentModels: { delegation: 'kimi/kimi-k2-thinking' },
+    });
+    expect(res.success).toBe(true);
+    expect(res.message).toContain('delegation model: kimi/kimi-k2-thinking');
+
+    const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    expect(data.delegation.model).toBe('kimi/kimi-k2-thinking');
+    // The pick is listed in the managed provider's models dict — hermes
+    // resolves delegation.model against the parent provider (ours).
+    expect(data.providers['omnicell-router'].models['kimi/kimi-k2-thinking']).toEqual({});
+
+    const status = await adapter().getStatus();
+    // The delegation row rides the card as the LAST slot (agent matrix
+    // first); the written value echoes back.
+    expect(status.modelSlots.map(s => s.key)).toEqual(['main', 'delegation']);
+    expect(status.modelSlots.find(s => s.key === 'delegation')?.value).toBe('kimi/kimi-k2-thinking');
+  });
+
+  it('the unset sentinel (auto) never lands as a delegation model', async () => {
+    const res = await adapter().setup({ port: 4321, apiKey: 'k', models: { main: 'auto', delegation: 'auto' } });
+    expect(res.success).toBe(true);
+    const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    // "auto" = inherit the main model: nothing is written, not even an
+    // empty delegation node.
+    expect(data.delegation).toBeUndefined();
+  });
+
+  it('a delegation pick over an explicit delegation.provider is skipped loudly', async () => {
+    fs.writeFileSync(
+      configPath,
+      `${ORIGINAL_CONFIG}\ndelegation:\n  provider: "openrouter"\n  model: "google/gemini-flash-2.0"\n`,
+      'utf8'
+    );
+    const res = await adapter().setup({
+      port: 4321,
+      apiKey: 'k',
+      models: { main: 'auto' },
+      agentModels: { delegation: 'lite' },
+    });
+    expect(res.success).toBe(true);
+    expect(res.message).toContain('delegation pick skipped');
+    // The user's own delegation routing survives untouched — a bare tier id
+    // resolved against openrouter would break every child.
+    const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    expect(data.delegation).toEqual({ provider: 'openrouter', model: 'google/gemini-flash-2.0' });
+    expect(data._ocr_previous_delegation_model).toBeUndefined();
+  });
+
+  it('teardown restores the pre-hook delegation.model from the sidecar', async () => {
+    fs.writeFileSync(configPath, `${ORIGINAL_CONFIG}\ndelegation:\n  model: "google/gemini-flash-2.0"\n`, 'utf8');
+    await adapter().setup({ port: 4321, apiKey: 'k', models: { main: 'auto' }, agentModels: { delegation: 'lite' } });
+    let data = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    expect(data.delegation.model).toBe('lite');
+    expect(data._ocr_previous_delegation_model).toBe('google/gemini-flash-2.0');
+
+    await adapter().teardown();
+    const restored = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    expect(restored.delegation.model).toBe('google/gemini-flash-2.0');
+    expect(restored._ocr_previous_delegation_model).toBeUndefined();
+  });
+
+  it('teardown without a pre-hook delegation value removes our written key', async () => {
+    const res = await adapter().setup({ port: 4555, apiKey: 'k', models: { main: 'auto' }, agentModels: { delegation: 'lite' } });
+    expect(res.success).toBe(true);
+    await adapter().teardown();
+    const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    expect(data.delegation).toBeUndefined();
+    expect(data._ocr_previous_delegation_model).toBeUndefined();
   });
 
   it('a follow-mode virtualModels list scopes the tier block; a custom chip list passes through verbatim', async () => {
@@ -336,5 +419,98 @@ describe('Hermes client adapter', () => {
     const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
     expect(data.agent.image_input_mode).toBe('text');
     expect(data._ocr_previous_image_input_mode).toBeUndefined();
+  });
+
+  it('a delegation pick rides the slot payload (models.delegation) too', async () => {
+    fs.writeFileSync(configPath, ORIGINAL_CONFIG, 'utf8');
+    const res = await adapter().setup({
+      port: 4321,
+      apiKey: 'k',
+      models: { main: 'auto', delegation: 'lite' },
+    });
+    expect(res.success).toBe(true);
+    const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
+    expect(data.delegation.model).toBe('lite');
+    // The tier alias is already in the virtual block — not duplicated.
+    expect(data.providers['omnicell-router'].models).toEqual({
+      auto: {}, lite: {}, plus: {}, pro: {}, ultra: {},
+    });
+  });
+
+  it('agent matrix: an explicit agent.<name> pick hooks that profile; a bare profile stays untouched', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'profiles', 'coder'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'profiles', 'coder', 'config.yaml'), ORIGINAL_CONFIG, 'utf8');
+    // hermes' own roster metadata: the display title and the routing prose.
+    fs.writeFileSync(
+      path.join(tmpDir, 'profiles', 'coder', 'profile.yaml'),
+      'description: Writes and refactors code.\nui_meta:\n  hermes-bots:\n    title: 编码者\n',
+      'utf8'
+    );
+    fs.mkdirSync(path.join(tmpDir, 'profiles', 'assistant'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'profiles', 'assistant', 'SOUL.md'), 'You are an assistant.', 'utf8');
+
+    const res = await adapter().setup({
+      port: 4321,
+      apiKey: 'k',
+      models: { main: 'auto', 'agent.coder': 'kimi/kimi-k2-thinking' },
+    });
+    expect(res.success).toBe(true);
+    // The toast names agents by their DISPLAY name (profile.yaml title), not
+    // the folded directory name.
+    expect(res.message).toContain('agent profiles hooked: 编码者 → kimi/kimi-k2-thinking');
+
+    // The picked profile carries the pick as its own main model; the bare
+    // profile is not touched at all (no config.yaml created for it).
+    const data = parseYaml(fs.readFileSync(path.join(tmpDir, 'profiles', 'coder', 'config.yaml'), 'utf8'));
+    expect(data.model.default).toBe('kimi/kimi-k2-thinking');
+    expect(data.model.base_url).toBe('http://127.0.0.1:4321/v1');
+    expect(data['omnicell-router-managed']).toBe(true);
+    expect(data._ocr_previous_default).toBe('anthropic/claude-opus-4.6');
+    expect(fs.existsSync(path.join(tmpDir, 'profiles', 'assistant', 'config.yaml'))).toBe(false);
+
+    const status = await adapter().getStatus();
+    expect(status.modelSlots.map(s => s.key)).toEqual(['main', 'delegation', 'agent.assistant', 'agent.coder']);
+    expect(status.modelSlots[2].value).toBeUndefined();
+    expect(status.modelSlots[3].value).toBe('kimi/kimi-k2-thinking');
+    // The display name comes from profile.yaml (the directory name can be an
+    // ASCII folding of a non-ASCII profile name); the role prose rides the
+    // slot description for the smart-assign decider.
+    expect(status.modelSlots[3].label).toBe('编码者');
+    expect(status.modelSlots[3].description).toContain('Writes and refactors code.');
+    expect(status.modelSlots[2].label).toBe('assistant');
+    expect(status.details).toContain('1 agent profile routed');
+  });
+
+  it('teardown reverts hooked agent profiles (restore-then-strip)', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'profiles', 'coder'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'profiles', 'coder', 'config.yaml'), ORIGINAL_CONFIG, 'utf8');
+    await adapter().setup({ port: 4321, apiKey: 'k', models: { main: 'auto', 'agent.coder': 'lite' } });
+
+    const res = await adapter().teardown();
+    expect(res.success).toBe(true);
+    expect(res.message).toContain('1 agent profile reverted');
+    // Restored verbatim from the profile's own backup, marker gone.
+    expect(fs.readFileSync(path.join(tmpDir, 'profiles', 'coder', 'config.yaml'), 'utf8')).toBe(ORIGINAL_CONFIG);
+    expect(fs.existsSync(path.join(tmpDir, 'profiles', 'coder', 'config.yaml.bak.ocr'))).toBe(false);
+
+    const status = await adapter().getStatus();
+    expect(status.modelSlots.find(s => s.key === 'agent.coder')?.value).toBeUndefined();
+  });
+
+  it('setup refuses an unknown agent profile before writing anything', async () => {
+    fs.writeFileSync(configPath, ORIGINAL_CONFIG, 'utf8');
+    const res = await adapter().setup({ port: 4321, apiKey: 'k', models: { main: 'auto', 'agent.ghost': 'lite' } });
+    expect(res.success).toBe(false);
+    expect(res.message).toContain('not found');
+    // The default config must not have moved.
+    expect(parseYaml(fs.readFileSync(configPath, 'utf8'))['omnicell-router-managed']).toBeUndefined();
+  });
+
+  it('setup refuses an agent profile whose config does not parse', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'profiles', 'bad'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'profiles', 'bad', 'config.yaml'), 'model: [unclosed\n  bad yaml :::', 'utf8');
+    const res = await adapter().setup({ port: 4321, apiKey: 'k', models: { main: 'auto', 'agent.bad': 'lite' } });
+    expect(res.success).toBe(false);
+    expect(res.message).toContain('refusing to overwrite');
   });
 });
