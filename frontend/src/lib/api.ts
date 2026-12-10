@@ -9440,14 +9440,16 @@ export const opencodeApi = {
     return parsed;
   },
 
-  /** Job-level activity rows for a plugin (newest first; day JSONL on disk). */
+  /** Job-level activity rows (newest first; day JSONL on disk). id null = every plugin's ledger, merged. */
   async getPluginActivity(
-    id: string,
-    opts: { limit?: number } = {}
+    id: string | null,
+    opts: { limit?: number; offset?: number; from?: string; to?: string } = {}
   ): Promise<{
     status: string;
     retentionDays: number;
+    hasMore: boolean;
     events: Array<{
+      pluginId: string;
       ts: string;
       kind: string;
       level: 'info' | 'warn' | 'error';
@@ -9455,13 +9457,24 @@ export const opencodeApi = {
       detail?: Record<string, unknown>;
     }>;
   }> {
-    const q = opts.limit !== undefined ? `?limit=${encodeURIComponent(String(opts.limit))}` : '';
-    const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/activity${q}`);
+    const params = new URLSearchParams();
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+    if (opts.from) params.set('from', opts.from);
+    if (opts.to) params.set('to', opts.to);
+    const qs = params.size > 0 ? `?${params.toString()}` : '';
+    const url =
+      id === null
+        ? `/api/admin/plugins/activity${qs}`
+        : `/api/admin/plugins/${encodeURIComponent(id)}/activity${qs}`;
+    const res = await fetch(url);
     const parsed = (await res.json()) as {
       status: string;
       error?: string;
       retentionDays: number;
+      hasMore?: boolean;
       events: Array<{
+        pluginId: string;
         ts: string;
         kind: string;
         level: 'info' | 'warn' | 'error';
@@ -9470,7 +9483,23 @@ export const opencodeApi = {
       }>;
     };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
-    return parsed;
+    return { ...parsed, hasMore: parsed.hasMore ?? false };
+  },
+
+  /** Operator clear: id null = every plugin's ledger; from/to narrow to a day range. Ids that actually went. */
+  async clearPluginActivity(id: string | null, opts: { from?: string; to?: string } = {}): Promise<{ status: string; cleared: string[] }> {
+    const url =
+      id === null
+        ? '/api/admin/plugins/activity/clear'
+        : `/api/admin/plugins/${encodeURIComponent(id)}/activity/clear`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: opts.from || undefined, to: opts.to || undefined }),
+    });
+    const parsed = (await res.json()) as { status: string; error?: string; cleared?: string[] };
+    if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
+    return { status: parsed.status, cleared: parsed.cleared ?? [] };
   },
 
   /** Persist the FULL values object; the backend validates and reports warnings. */

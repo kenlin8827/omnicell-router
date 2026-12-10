@@ -1287,10 +1287,9 @@ export function registerConsoleRoutes(
     };
   });
 
-  // Manual "check for new client versions" — the background queue already
-  // refreshes stale entries on every roster read; this is the one call that
-  // bypasses the TTL because the button says NOW. Display-only: it never
-  // installs or upgrades anything, it only asks the declared sources.
+  // The ONLY trigger for a client update check (ADR-0047): roster reads answer
+  // from cache and never dial a registry. Display-only: it never installs or
+  // upgrades anything, it only asks the declared sources.
   app.post('/api/admin/clients/update-check', async () => ({
     status: 'ok',
     updates: await checkClientUpdatesNow(),
@@ -5569,19 +5568,59 @@ export function registerConsoleRoutes(
 
     // Job-level activity (check-in etc.) — day JSONL under plugins/activity/<id>/,
     // not request capture. Newest first; retention is enforced on write.
+    // `limit`/`offset` page the ledger; `hasMore` is a limit+1 peek, so the
+    // console loads older pages by offset without a full scan. The bare route
+    // is EVERY plugin's ledger merged (rows tagged `pluginId`) — the console's
+    // default view; the `:id` route focuses one.
+    app.get(`${prefix}/plugins/activity`, async (req) => {
+      const { limit, offset, from, to } = req.query as { limit?: string; offset?: string; from?: string; to?: string };
+      const { readAllPluginActivity } = await import('../plugins/activity-log.js');
+      const { DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS } = await import('../config/defaults.js');
+      const n = Number(limit);
+      const off = Number(offset);
+      const lim = Number.isFinite(n) ? Math.min(Math.max(n, 1), 500) : 100;
+      const page = readAllPluginActivity({ limit: lim + 1, offset: Number.isFinite(off) ? off : 0, from, to });
+      return {
+        status: 'ok',
+        retentionDays: DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS,
+        hasMore: page.length > lim,
+        events: page.slice(0, lim),
+      };
+    });
     app.get(`${prefix}/plugins/:id/activity`, async (req, reply) => {
       const { id } = req.params as { id: string };
-      const { limit } = req.query as { limit?: string };
+      const { limit, offset, from, to } = req.query as { limit?: string; offset?: string; from?: string; to?: string };
       const { isValidPluginId } = await import('../plugins/manifest.js');
       if (!isValidPluginId(id)) return reply.code(400).send({ status: 'error', error: 'invalid plugin id' });
       const { readPluginActivity } = await import('../plugins/activity-log.js');
       const { DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS } = await import('../config/defaults.js');
-      const n = limit !== undefined ? Number(limit) : 100;
+      const n = Number(limit);
+      const off = Number(offset);
+      const lim = Number.isFinite(n) ? Math.min(Math.max(n, 1), 500) : 100;
+      const page = readPluginActivity(id, { limit: lim + 1, offset: Number.isFinite(off) ? off : 0, from, to });
       return {
         status: 'ok',
         retentionDays: DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS,
-        events: readPluginActivity(id, { limit: Number.isFinite(n) ? n : 100 }),
+        hasMore: page.length > lim,
+        events: page.slice(0, lim),
       };
+    });
+    // Operator-initiated clear (console confirm dialog guards it, same gesture
+    // as the traffic-log clears): the core-owned sweep uninstall performs.
+    // Scope: the bare route = every ledger, the :id route = one; `from`/`to`
+    // (YYYY-MM-DD, body) narrow the sweep to a day range, absent = everything.
+    app.post(`${prefix}/plugins/activity/clear`, async (req) => {
+      const body = (req.body ?? {}) as { from?: string; to?: string };
+      const { clearAllPluginActivity } = await import('../plugins/activity-log.js');
+      return { status: 'ok', cleared: clearAllPluginActivity({ from: body.from, to: body.to }) };
+    });
+    app.post(`${prefix}/plugins/:id/activity/clear`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = (req.body ?? {}) as { from?: string; to?: string };
+      const { isValidPluginId } = await import('../plugins/manifest.js');
+      if (!isValidPluginId(id)) return reply.code(400).send({ status: 'error', error: 'invalid plugin id' });
+      const { clearPluginActivity } = await import('../plugins/activity-log.js');
+      return { status: 'ok', cleared: clearPluginActivity(id, { from: body.from, to: body.to }) ? [id] : [] };
     });
     app.put(`${prefix}/plugins/:id/config`, async (req, reply) => {
       const { id } = req.params as { id: string };
