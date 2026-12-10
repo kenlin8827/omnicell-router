@@ -3682,7 +3682,7 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                     }}
                     options={[
                       { value: 'pi', label: 'Pi', icon: <BrandIcon name="pi" size={14} /> },
-                      { value: 'omp', label: 'OMP', icon: <BrandIcon name="omp" size={14} /> },
+                      { value: 'omp', label: 'Oh My Pi', icon: <BrandIcon name="omp" size={14} /> },
                       { value: 'opencode', label: 'OpenCode', icon: <BrandIcon name="opencode" size={14} /> },
                     ]}
                   />
