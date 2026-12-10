@@ -15,7 +15,7 @@
 import { ProviderRegistry } from '../../providers/registry.js';
 import type { UpstreamEventContext } from '../../providers/base.js';
 import { ModelRegistration } from '../../config/types.js';
-import type { CanonicalRequest, CanonicalResponse } from '../../ir/types.js';
+import type { CanonicalRequest, CanonicalResponse, InputItem } from '../../ir/types.js';
 import { capabilitiesFor } from '../../ir/capabilities.js';
 import { IrUnsupportedError } from '../../ir/errors.js';
 import { EFFORT_LADDER, ReasoningEffort } from '../../types/router.js';
@@ -306,4 +306,91 @@ export async function runSystemoneDecision(
     options?.upstreamEventContext
   );
   return { response, upstreamKind: 'converted' };
+}
+
+export interface ChatJsonDecision<T> {
+  value: T;
+  usage: { input_tokens: number; output_tokens: number };
+  upstreamKind: 'converted';
+}
+
+export interface ChatJsonDecisionOptions {
+  /** Caller-side cancellation; suppresses the repair retry once given up. */
+  signal?: AbortSignal;
+  upstreamEventContext?: UpstreamEventContext;
+}
+
+/**
+ * Run one chat-wire decision that must answer a JSON document, reusing the
+ * same learned pins (effort, max_tokens, JSON mode) and single repair as the
+ * System One conversion path. `parse` owns the shape check; its reason is fed
+ * back to the model on the one repair attempt.
+ *
+ * Native System One deciders are not supported here: the caller needs a
+ * plain chat contract, not the vendor's answers/criteria shape.
+ */
+export async function runChatJsonDecision<T>(
+  registry: ProviderRegistry,
+  model: ModelRegistration,
+  system: string,
+  user: string,
+  parse: (text: string) => { ok: true; value: T } | { ok: false; reason: string },
+  options?: ChatJsonDecisionOptions,
+): Promise<ChatJsonDecision<T>> {
+  const build = (repair?: { previousOutput: string; reason: string }): CanonicalRequest => {
+    const input: InputItem[] = [
+      { type: 'message', role: 'system', content: [{ type: 'text', text: system }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: user }] },
+    ];
+    if (repair) {
+      input.push({ type: 'message', role: 'assistant', content: [{ type: 'text', text: repair.previousOutput.slice(0, 4000) || '(empty output)' }] });
+      input.push({
+        type: 'message', role: 'user', content: [{
+          type: 'text',
+          text: `Your previous output could not be used: ${repair.reason}. Reply again with ONLY the corrected JSON object following the required shape.`,
+        }],
+      });
+    }
+    const request: CanonicalRequest = {
+      model: model.id,
+      input,
+      stream: false,
+      generation: { temperature: 0 },
+      text: { format: { type: 'json_object' } },
+    };
+    const supportsJsonObject = capabilitiesFor(model.wire ?? 'openai-chat').responseFormat.json_object === true;
+    if (!supportsJsonObject || jsonModePreferenceByModel.get(model.id) === false) request.text = undefined;
+    const preference = plannedEffort(model);
+    if (preference !== 'omit') request.reasoning = { effort: preference };
+    if (!maxTokensRejectedByModel.has(model.id)) {
+      request.generation = { ...request.generation, maxOutputTokens: DECISION_MAX_TOKENS };
+    }
+    return request;
+  };
+  let response = await executeDecision(registry, model, build(), options?.signal, options?.upstreamEventContext);
+  let parsed = parse(canonicalOutputText(response));
+  for (let attempt = 0; attempt < CONVERSION_REPAIR_ATTEMPTS && !parsed.ok; attempt++) {
+    if (options?.signal?.aborted) break;
+    const truncated = response.reason === 'length';
+    response = await executeDecision(registry, model, build({
+      previousOutput: canonicalOutputText(response),
+      reason: truncated
+        ? `${parsed.reason} (the output was cut off at the token limit — keep it compact)`
+        : parsed.reason,
+    }), options?.signal, options?.upstreamEventContext);
+    parsed = parse(canonicalOutputText(response));
+  }
+  if (!parsed.ok) {
+    const err: any = new Error(`Decision output could not be used (${parsed.reason}).`);
+    err.statusCode = 502;
+    throw err;
+  }
+  return {
+    value: parsed.value,
+    usage: {
+      input_tokens: response.usage?.inputTokens ?? 0,
+      output_tokens: response.usage?.outputTokens ?? 0,
+    },
+    upstreamKind: 'converted',
+  };
 }

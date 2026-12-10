@@ -552,8 +552,9 @@ export const DEFAULT_LAYER2_EFFORT_FLOOR: ReasoningEffort = 'low';
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;
 
-/** Console smart-assign decider hard deadline — requests must not hang on a dead upstream. */
-export const SMART_ASSIGN_TIMEOUT_MS = 60_000;
+/** Console decider-call hard deadline (smart assign, combo regrouping)
+ *  — a dead upstream must never hang an admin request. */
+export const CONSOLE_DECIDER_TIMEOUT_MS = 60_000;
 
 /** Reserved `@ocr-*` directive namespace when `directives.prefix` is unset. */
 export const DEFAULT_DIRECTIVE_PREFIX = '@ocr-';
