@@ -35,25 +35,32 @@ export interface SortableOption {
  * model dropdown uses (never re-derived per page).
  *
  * When a def has a human name (`GLM-5.4` for id `gmodel`) the option carries
- * both: `label` = name, `sublabel` = id. Combobox renders the name on ONE line
- * and puts the id on the hover tip (`tip`), so a mixed list of named and
- * nameless models stays even height — a second inline line next to one-line
+ * both: `label` = name, `sublabel` = id. Display-only pickers render the name
+ * on ONE line with the id on the hover tip (`tip`), so a mixed list of named
+ * and nameless models stays even height — a second inline line next to one-line
  * neighbours was the jarring jump. A def with NO name — or a "name" that only
  * repeats the id (`catalogModelToDef` writes the id tail as a fallback for bare
  * /v1/models rows) — keeps ONE line, the id. Filtering still matches `sublabel`.
  *
  * `configBound` is for pickers whose value is written VERBATIM into a client
  * config (slot pins, agent rows, combo members, allowed-model lists): there the
- * trigger shows the id too, because the id is the contract with that file.
+ * id is the contract with that file and must be readable AT PICK TIME, not only
+ * on a mouse hover — keyboard navigation and touch get no tip at all. The row
+ * therefore renders TWO lines (name over id; NO `tip`, which is exactly what
+ * flips Combobox to its two-line row) and the closed trigger keeps the id —
+ * its tooltip falls back to the name (`Combobox` reads `label` there), the one
+ * fact the id-only trigger text does not carry.
  *
- * `tip` is always the id: that is how the gateway-visible handle stays
- * verifiable when the row ellipsizes or shows the name alone.
+ * `tip` carries a fact the row does not show: the id for one-line rows.
+ * Config-bound rows show both facts inline and set none — a tooltip that
+ * restates the row is noise, and Combobox does not fall back to a displayed
+ * `sublabel` for the same reason.
  */
 export function modelOption(
   id: string,
   name?: string,
   opts: { configBound?: boolean } = {},
-): { value: string; label: string; sublabel?: string; triggerLabel?: string; tip: string } {
+): { value: string; label: string; sublabel?: string; triggerLabel?: string; tip?: string } {
   const n = (name ?? '').trim();
   // A name that only repeats the id — or the id's last path segment — says
   // nothing the id does not already say. Compared case-insensitively: catalog
@@ -62,14 +69,15 @@ export function modelOption(
   // (The models dialog edits by the same rule.)
   const lower = n.toLowerCase();
   const redundant = !n || lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase();
-  if (redundant) return { value: id, label: id, tip: id };
-  return {
-    value: id,
-    label: n,
-    sublabel: id,
-    tip: id,
-    ...(opts.configBound ? { triggerLabel: id } : {}),
-  };
+  if (redundant) {
+    // One line, the id. A config-bound picker also drops the hover tip: the id
+    // is already the whole row, and a tooltip that restates it is noise.
+    return opts.configBound ? { value: id, label: id } : { value: id, label: id, tip: id };
+  }
+  if (opts.configBound) {
+    return { value: id, label: n, sublabel: id, triggerLabel: id };
+  }
+  return { value: id, label: n, sublabel: id, tip: id };
 }
 
 export interface ModelSortOptions {

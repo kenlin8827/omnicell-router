@@ -2719,6 +2719,11 @@ hiddenBadge: string;
     modelsShowAll: string;
     modelsCollapse: string;
     reset: string;
+    /** Claude one-click slot fill (auto + the four role-stage defaults) */
+    autoSetup: string;
+    autoSetupTip: string;
+    /** Claude/clients slot-section header */
+    slotsTitle: string;
     /** Smart-assign dialog (decider model picks slot/role models) */
     smartBtn: string;
     smartTitle: string;

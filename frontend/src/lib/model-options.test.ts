@@ -40,18 +40,26 @@ describe('modelOption', () => {
     expect(modelOption('workbuddy/deepseek-v4.1-flash', 'Deepseek-V4.1-Flash').sublabel).toBeUndefined();
   });
 
-  it('marks config-bound options so the trigger keeps the id', () => {
+  it('marks config-bound options: both facts on the row, id in the trigger, no tip', () => {
     // A slot pin / agent row / combo member is written VERBATIM into a client
-    // config: the id is the contract, so it stays visible when the panel closes.
+    // config: the id is the contract, so it must be readable when the panel
+    // closes (triggerLabel) AND while it is open — no `tip` flips Combobox to
+    // its two-line row (name over id). No tip either because the row already
+    // shows both facts: a hover tooltip that restates them is noise, and
+    // Combobox does not fall back to a displayed sublabel. Keyboard and touch
+    // users get no hover tooltip at all, hence the inline id.
     expect(modelOption('qoder/gmodel', 'GLM-5.4', { configBound: true })).toEqual({
       value: 'qoder/gmodel',
       label: 'GLM-5.4',
       sublabel: 'qoder/gmodel',
-      tip: 'qoder/gmodel',
       triggerLabel: 'qoder/gmodel',
     });
-    // Nothing to disambiguate → no trigger override at all.
-    expect(modelOption('qoder/gmodel', undefined, { configBound: true }).triggerLabel).toBeUndefined();
+    // Nothing to disambiguate → no trigger override at all (one line, the id).
+    const bare = modelOption('qoder/gmodel', undefined, { configBound: true });
+    expect(bare.triggerLabel).toBeUndefined();
+    expect(bare.sublabel).toBeUndefined();
+    // The id IS the whole row here — a hover tooltip would restate it.
+    expect(bare.tip).toBeUndefined();
   });
 });
 
