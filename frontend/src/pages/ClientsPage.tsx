@@ -3234,6 +3234,16 @@ export const ClientsPage: React.FC = () => {
                               <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={slotLabel(s, c.name)}>
                                 {slotLabel(s, c.name)}
                               </div>
+                              {/* Identity line: the directory name is the payload
+                               *  key (`agent.<dir>` — what setup writes), shown
+                               *  under the display name and omitted when it merely
+                               *  repeats it (ASCII profiles decode to themselves). */}
+                              {s.key.startsWith('agent.') &&
+                                s.key.slice('agent.'.length).toLowerCase() !== slotLabel(s, c.name).toLowerCase() && (
+                                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
+                                    {s.key.slice('agent.'.length)}
+                                  </div>
+                                )}
                             </td>
                             <td style={SLOT_TD}>{slotPicker(c, s)}</td>
                             <td style={{ ...SLOT_TD, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
