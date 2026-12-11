@@ -23,6 +23,10 @@ export function repairToolCallPairing(input: InputItem[]): ToolPairingRepair {
       out.push({
         type: 'tool_result', callId,
         content: [{ type: 'text', text: UNANSWERED_TOOL_CONTENT }],
+        // A cancelled call is a FAILED result in every carrier's semantics;
+        // marking it keeps the synthetic placeholder on the same error tier
+        // (field / inband) as a client-sent cancellation.
+        isError: true,
       });
       synthesized += 1;
     }

@@ -10,6 +10,7 @@
 import type { CanonicalRequest } from '../ir/types.js';
 import type { ProtocolId } from '../ir/types.js';
 import { assertCanonicalRequestSupported } from '../ir/validate.js';
+import { capabilitiesFor } from '../ir/capabilities.js';
 import type { WireKind } from './wire.js';
 import { primaryProtocol } from './protocols-field.js';
 
@@ -48,6 +49,17 @@ export function pickDialWire(
   const inbound = inboundWire?.trim();
   if (inbound && list.includes(inbound)) {
     return inbound as WireKind;
+  }
+  // A request replaying a failed tool result (tool_result.isError) prefers a
+  // wire whose error tier is the lossless FIELD before the declaration-order
+  // scan: the old gate refusal escalated error-marker traffic onto the
+  // faithful carrier implicitly, and opening the in-band Chat tier must not
+  // silently demote it.
+  if (request.input?.some((item) => item.type === 'tool_result' && item.isError === true)) {
+    for (const id of list) {
+      if (inbound && id === inbound) continue;
+      if (capabilitiesFor(id as ProtocolId).toolResultError === 'field' && admits(request, id)) return id as WireKind;
+    }
   }
   for (const id of list) {
     if (inbound && id === inbound) continue;

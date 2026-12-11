@@ -5,6 +5,7 @@ import type {
   ChatMessageContentPart,
   Tool as ChatTool,
 } from '../../types/openai.js';
+import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { upstreamToolCallId } from '../tool-identity.js';
@@ -451,7 +452,10 @@ export function irToChatRequest(
           ?.cache;
       messages.push({
         role: 'tool',
-        content: item.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n'),
+        // A failed tool result has no chat field; the caps tier ('inband')
+        // re-encodes the status into the rendered text (tool-error.ts).
+        content: (item.isError ? TOOL_RESULT_ERROR_MARKER : '') +
+          item.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n'),
         tool_call_id: item.callId,
         ...(options.carrierExtensions !== false && toolCache ? { cache_control: cacheControlOf(toolCache) } : {}),
       });

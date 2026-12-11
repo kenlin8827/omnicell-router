@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { ModelRegistration } from '../../src/config/types.js';
 import { anthropicRequestToIR, canonicalToAnthropicPayload, canonicalToAnthropicResponse } from '../../src/ir/adapters/anthropic-messages.js';
 import { irToChatRequest, irToChatResponse } from '../../src/ir/adapters/openai-chat.js';
+import { TOOL_RESULT_ERROR_MARKER } from '../../src/ir/adapters/tool-error.js';
 import { canonicalToGooglePayload } from '../../src/ir/adapters/google-gemini.js';
 import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
 import { canonicalToResponsesObject } from '../../src/ir/adapters/openai-responses-output.js';
@@ -101,14 +102,58 @@ describe('IR fail-visible request gates', () => {
     expect(() => irToChatRequest(request({ include: [] }), 'upstream')).toThrow(/include/);
   });
 
-  test('preserves tool errors only on Anthropic and rejects foreign cache markers', () => {
-    const toolInput: CanonicalRequest['input'] = [{
-      type: 'tool_result', callId: 'call_1', isError: true, content: [{ type: 'text', text: 'failed' }],
-    }];
+  test('tool-result errors: Anthropic field, chat/gemini in-band, Responses refused', () => {
+    const toolCall: CanonicalRequest['input'] = [
+      { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'ls', arguments: '{}' },
+    ];
+    const toolInput: CanonicalRequest['input'] = [
+      ...toolCall,
+      { type: 'tool_result', callId: 'call_1', isError: true, content: [{ type: 'text', text: 'failed' }] },
+    ];
     const anthropic = canonicalToAnthropicPayload(request({ input: toolInput }), model);
-    expect(anthropic.messages[0].content[0].is_error).toBe(true);
-    expect(() => canonicalToGooglePayload(request({ input: toolInput }), model)).toThrow(/error marker/);
-    expect(() => irToChatRequest(request({ input: toolInput }), 'upstream')).toThrow(/error marker/);
+    expect(anthropic.messages.at(-1)!.content[0]).toMatchObject({ is_error: true });
+
+    // 'inband' tier: the chat wire re-encodes the status into the rendered
+    // tool text with the single-sourced marker (tool-error.ts).
+    const chat = irToChatRequest(request({ input: toolInput }), 'upstream');
+    expect(chat.messages.at(-1)).toMatchObject({
+      role: 'tool',
+      tool_call_id: 'call_1',
+      content: `${TOOL_RESULT_ERROR_MARKER}failed`,
+    });
+    // A successful result renders byte-identical to the pre-tier wire.
+    const okChat = irToChatRequest(request({
+      input: [...toolCall, { type: 'tool_result', callId: 'call_1', content: [{ type: 'text', text: 'failed' }] }],
+    }), 'upstream');
+    expect(okChat.messages.at(-1)).toMatchObject({ role: 'tool', content: 'failed' });
+
+    // Multi-part content joins under one marker; the cache breakpoint rides
+    // the MESSAGE (cache_control), so the prefix never displaces it.
+    const multipart = irToChatRequest(request({
+      input: [
+        ...toolCall,
+        {
+          type: 'tool_result', callId: 'call_1', isError: true,
+          content: [
+            { type: 'text', text: 'part one', cache: { type: 'ephemeral' } },
+            { type: 'text', text: 'part two' },
+          ],
+        },
+      ],
+    }), 'upstream');
+    expect(multipart.messages.at(-1)).toMatchObject({
+      role: 'tool',
+      content: `${TOOL_RESULT_ERROR_MARKER}part one\n\npart two`,
+      cache_control: { type: 'ephemeral' },
+    });
+
+    // Gemini renders an error-shaped functionResponse, never the {result:'ok'} fallback.
+    const gemini = canonicalToGooglePayload(request({ input: toolInput }), model);
+    const parts = gemini.contents.at(-1)!.parts as Array<{ functionResponse?: { name: string; response: Record<string, unknown> } }>;
+    expect(parts[0]!.functionResponse).toMatchObject({ name: 'ls', response: { error: 'failed' } });
+
+    // 'none' tier: Responses has neither a lossless field nor a convention.
+    expect(() => canonicalToResponsesPayload(request({ input: toolInput }), model)).toThrow(/error marker/);
 
     const cached: CanonicalRequest['input'] = [{
       type: 'message', role: 'user', content: [{ type: 'text', text: 'x', cache: { raw: { mode: 'explicit' } } }],

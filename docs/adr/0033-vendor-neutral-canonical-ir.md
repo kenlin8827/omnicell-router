@@ -123,19 +123,20 @@ semantic model. The model must sit above all of them.
 5. **One capability gate runs before payload rendering.** Each southbound
    adapter calls `assertCanonicalRequestSupported` against the executable
    matrix in `ir/capabilities.ts`. The matrix covers content and source kinds,
-   tools, structured output, reasoning, state, generation, attribution and cache
-   breakpoints. Client-only `stream_options` is consumed by the northbound Chat
-   encoder and is not misreported as an upstream capability. Plugin compat is NOT
-   a capability of that matrix: a plugin wire's canonical request is degraded at
-   the plugin Chat boundary (`toPluginChatRequest` in
-   `providers/executors/plugin-adapter.ts`) before the SAME strict `openai-chat`
-   gate runs. That boundary may fold a reasoning item's `summary` into the item
-   text it already renders into `reasoning_content`, and may drop output-shaping
-   preferences the Chat contract cannot carry (`text.verbosity`,
-   `reasoning.summary`, `reasoning.include`, the Responses `include` list).
-   Prompt-bearing content is folded, never dropped, and every other
-   unrepresentable feature still fails visibly, so plugin compat never widens the
-   three core protocols or the canonical IR.
+   tools, structured output, reasoning, tool-result error status, state,
+   generation, attribution and cache breakpoints. Client-only `stream_options`
+   is consumed by the northbound Chat encoder and is not misreported as an
+   upstream capability. Plugin compat is NOT a capability of that matrix: a
+   plugin wire's canonical request is degraded at the plugin Chat boundary
+   (`toPluginChatRequest` in `providers/executors/plugin-adapter.ts`) before
+   the SAME strict `openai-chat` gate runs. That boundary may fold a reasoning
+   item's `summary` into the item text it already renders into
+   `reasoning_content`, and may drop output-shaping preferences the Chat
+   contract cannot carry (`text.verbosity`, `reasoning.summary`,
+   `reasoning.include`, the Responses `include` list). Prompt-bearing content
+   is folded, never dropped, and every other unrepresentable feature still
+   fails visibly, so plugin compat never widens the three core protocols or
+   the canonical IR.
 
 6. **Payloads are explicit whitelists.** No provider spreads a client request
    into an upstream body. Generic OpenAI-compatible Chat still strips
@@ -260,6 +261,10 @@ OCR-owned models carry `protocols: string[]` (ADR-0010). Northbound conversion i
 1. Resolve the model's ordered protocol set (model override → catalog model → provider def → catalog provider).
 2. If the inbound surface protocol id is in that set, dial it (same-carrier fidelity; no cross-wire conversion loss for that attempt).
 3. Otherwise try each remaining id in declaration order; the first wire for which `assertCanonicalRequestSupported` admits the request wins (capability escalate).
+   A request replaying a failed tool result (`tool_result.isError`) prefers a
+   wire whose `toolResultError` tier is `'field'` before this scan: the
+   lossless carrier wins the escalation even when an in-band chat-family wire
+   is declared first.
 4. If none admit, dial `protocols[0]` and let the existing gate refuse visibly.
 
 One attempt still speaks exactly one wire. Multi-protocol is a dial set, not a parallel fan-out. Plugin wires and `systemone` participate when listed; they are never invented by the dialer.

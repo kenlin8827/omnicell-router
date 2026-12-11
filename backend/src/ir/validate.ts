@@ -320,7 +320,7 @@ function validateItem(
     }
     return;
   }
-  if (item.type === 'tool_result' && item.isError && protocol !== 'anthropic-messages') {
+  if (item.type === 'tool_result' && item.isError && caps.toolResultError === 'none') {
     fail(protocol, 'tool_result_error', 'Tool-result error markers');
   }
   if ('cache' in item && item.cache) {

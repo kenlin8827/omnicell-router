@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { irToChatRequest } from '../../src/ir/adapters/openai-chat.js';
+import { TOOL_RESULT_ERROR_MARKER } from '../../src/ir/adapters/tool-error.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 import { withDialContext } from '../../src/ir/validate.js';
 import { toPluginChatRequest } from '../../src/providers/executors/plugin-adapter.js';
@@ -88,4 +89,54 @@ describe('plugin Chat boundary degradation', () => {
     // The NEW bridge degrades at the boundary first, so the SAME gate admits it.
     expect(() => irToChatRequest(toPluginChatRequest(ir), 'upstream', { carrierExtensions: false })).not.toThrow();
   });
+
+  test('a failed tool result survives the qoder Chat bridge as an in-band marker', () => {
+    // The reported 400: an agent loop replays a failed tool call against a
+    // qoder-only model (declared protocols: qoder — Chat-shaped plugin wire).
+    const ir = request({
+      input: [
+        { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'ls', arguments: '{}' },
+        { type: 'tool_result', callId: 'call_1', isError: true, content: [{ type: 'text', text: 'boom' }] },
+        { type: 'message', role: 'user', content: [{ type: 'text', text: 'retry' }] },
+      ],
+    });
+    expect(pickDialWire(['qoder'], 'anthropic-messages', ir)).toBe('qoder');
+    const chat = irToChatRequest(toPluginChatRequest(ir), 'upstream', { carrierExtensions: false });
+    expect(chat.messages[1]).toMatchObject({
+      role: 'tool',
+      tool_call_id: 'call_1',
+      content: `${TOOL_RESULT_ERROR_MARKER}boom`,
+    });
+  });
+
+  test('error-marker traffic still escalates to the lossless field carrier', () => {
+    const errIr = request({
+      input: [
+        { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'ls', arguments: '{}' },
+        { type: 'tool_result', callId: 'call_1', isError: true, content: [{ type: 'text', text: 'boom' }] },
+      ],
+    });
+    // Field-first escalation beats declaration order when the request
+    // replays a failed tool result...
+    expect(pickDialWire(['openai-chat', 'anthropic-messages'], undefined, errIr)).toBe('anthropic-messages');
+    // ...but a wire the client explicitly named still wins (inbound match).
+    expect(pickDialWire(['openai-chat', 'anthropic-messages'], 'openai-chat', errIr)).toBe('openai-chat');
+    // A request WITHOUT an error marker keeps pure declaration order.
+    expect(pickDialWire(['openai-chat', 'anthropic-messages'], undefined, request())).toBe('openai-chat');
+  });
+
+  test('a field wire that cannot admit the request degrades to the inband wire, never refuses', () => {
+    const ir = request({
+      n: 2, // Chat carries multiple candidates; Anthropic does not.
+      input: [
+        { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'ls', arguments: '{}' },
+        { type: 'tool_result', callId: 'call_1', isError: true, content: [{ type: 'text', text: 'boom' }] },
+      ],
+    });
+    // The field scan tries anthropic-messages first and fails admits
+    // (candidates); the declaration-order pass then lands on the inband
+    // chat wire instead of surfacing a tool_result_error refusal.
+    expect(pickDialWire(['anthropic-messages', 'openai-chat'], undefined, ir)).toBe('openai-chat');
+  });
+
 });

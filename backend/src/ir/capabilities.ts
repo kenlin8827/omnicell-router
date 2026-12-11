@@ -21,6 +21,14 @@ export interface ProtocolCapabilities {
   reasoningBudget: boolean;
   reasoningSummary: boolean;
   responseFormat: Readonly<Partial<Record<ResponseFormatKind, true>>>;
+  /**
+   * How a tool_result's error status reaches the wire.
+   * 'field'  — a lossless carrier field (Anthropic `is_error`);
+   * 'inband' — re-encoded into the rendered payload (Chat text prefix, Gemini
+   *            `error` key; see ir/adapters/tool-error.ts);
+   * 'none'   — no representation at all: the gate refuses (`tool_result_error`).
+   */
+  toolResultError: 'field' | 'inband' | 'none';
   textVerbosity: boolean;
   toolStrict: boolean;
   parallelToolCalls: boolean;
@@ -83,6 +91,7 @@ const OPENAI_CHAT: ProtocolCapabilities = {
   safetyIdentifier: true,
   user: true,
   streamOptions: true,
+  toolResultError: 'inband',
   nativeStreaming: true,
 };
 
@@ -93,6 +102,7 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
   reasoningSignature: true,
   reasoningBudget: true,
   reasoningSummary: true,
+  toolResultError: 'none',
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: true,
   toolStrict: true,
@@ -121,6 +131,7 @@ const ANTHROPIC: ProtocolCapabilities = {
   reasoningSignature: true,
   reasoningBudget: true,
   reasoningSummary: false,
+  toolResultError: 'field',
   responseFormat: { json_schema: true },
   textVerbosity: false,
   toolStrict: true,
@@ -151,6 +162,7 @@ const GOOGLE: ProtocolCapabilities = {
   reasoningSignature: true,
   reasoningBudget: true,
   reasoningSummary: false,
+  toolResultError: 'inband',
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: false,
   toolStrict: false,

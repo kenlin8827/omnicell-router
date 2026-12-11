@@ -281,10 +281,13 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
       }
       const name = nameByCall.get(item.callId);
       if (!name) fail('tool_call_pairing', `No Gemini function call found for tool result "${item.callId}".`);
+      const text = item.content.map((part) => part.type === 'text' ? part.text : '').join('\n');
       append('user', [{
         functionResponse: {
           name,
-          response: wrapToolResponse(item.content.map((part) => part.type === 'text' ? part.text : '').join('\n')),
+          // 'inband' tier: a failed result renders as an error-shaped
+          // functionResponse, never through the {result:'ok'} fallback.
+          response: item.isError ? { error: text } : wrapToolResponse(text),
         },
       }]);
     } else {
