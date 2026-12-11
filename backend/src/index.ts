@@ -10,6 +10,7 @@ import { PipelineOrchestrator } from './pipeline/orchestrator.js';
 
 import { catalogRepository } from './opencode/catalog/repository.js';
 import { initProxyConfig } from './utils/proxy.js';
+import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
 import { migrateModelNames } from './local/model-store.js';
@@ -140,6 +141,7 @@ async function main() {
 
   const config = loadConfig();
   initProxyConfig(config.proxy);
+  configureGitHubMirrors(config.github?.mirrors);
 
   // Mihomo sidecar (ADR-0022): reconcile by `autoStart` — NOT by the outbound
   // mode — so "core runs while outbound is direct" (and "stopped stays

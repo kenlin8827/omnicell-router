@@ -1406,6 +1406,20 @@ export interface DefaultModelsConfig {
   translation?: string;
 }
 
+/**
+ * Operator mirrors for ANONYMOUS public GitHub reads (ADR-0048).
+ *
+ * There is deliberately no shipped mirror: a mirror is a regional workaround,
+ * and a hardcoded one would send every operator's traffic through a third
+ * party. `mirrors` is an ordered list of HTTPS prefixes
+ * (`https://gh-proxy.com/`) or `{url}` templates
+ * (`https://gh-proxy.com/{url}`); the origin stays the final fallback and
+ * authenticated requests never use a mirror.
+ */
+export interface GitHubConfig {
+  mirrors?: string[];
+}
+
 export interface RouterConfig {
   port: number;
   host: string;
@@ -1417,6 +1431,8 @@ export interface RouterConfig {
   apiKeys?: ApiKeyConfig[];
   webAuth?: WebAuthConfig;
   opencode?: OpenCodeConfig;
+  /** Anonymous public GitHub mirror list (ADR-0048). Hot-readable. */
+  github?: GitHubConfig;
   proxy?: ProxyConfig;
   ingressProxy?: IngressProxyConfig;
   compression?: CompressionConfig;

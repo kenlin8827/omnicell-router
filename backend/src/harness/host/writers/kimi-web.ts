@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { gitEnvFor, githubCloneSourcesFor } from '../../../utils/github.js';
 
 /**
  * Kimi Code's local web API install (ADR-0015 §D9 amendment, 2026-11-01 — verified against the
@@ -62,12 +63,18 @@ export interface KimiWebDeps {
 /** `owner/repo` — the only repository shape a marketplace install may carry. */
 export const MARKET_REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
-/** The staging clone the marketplace flow hands to the vendor as a local absolute path. */
-function defaultGitClone(repo: string, root: string, timeoutMs: number): Promise<{ code: number; stderr: string }> {
+/** One `git clone` attempt, optionally through an operator GitHub mirror. */
+function cloneOnce(
+  repoUrl: string,
+  root: string,
+  timeoutMs: number,
+  mirror: string | undefined,
+): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn('git', ['clone', '--depth', '1', `https://github.com/${repo}.git`, root], {
+    const child = spawn('git', ['clone', '--depth', '1', repoUrl, root], {
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
+      env: { ...process.env, ...(mirror ? gitEnvFor({ mirror }) : {}) },
     });
     let stderr = '';
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -83,6 +90,25 @@ function defaultGitClone(repo: string, root: string, timeoutMs: number): Promise
       resolve({ code: -1, stderr: `${stderr}${error.message}` });
     });
   });
+}
+
+/** The staging clone the marketplace flow hands to the vendor as a local absolute path. */
+async function defaultGitClone(
+  repo: string,
+  root: string,
+  timeoutMs: number,
+): Promise<{ code: number; stderr: string }> {
+  const repoUrl = `https://github.com/${repo}.git`;
+  const mirrors = await githubCloneSourcesFor(repoUrl, 'direct', fetch).catch(() => []);
+  let last: { code: number; stderr: string } = { code: -1, stderr: 'no clone source' };
+  let first = true;
+  for (const mirror of [...mirrors, undefined]) {
+    if (!first) fs.rmSync(root, { recursive: true, force: true });
+    first = false;
+    last = await cloneOnce(repoUrl, root, timeoutMs, mirror);
+    if (last.code === 0) return last;
+  }
+  return last;
 }
 
 /**

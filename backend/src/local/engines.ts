@@ -52,7 +52,7 @@ import type { GgufMeta } from './gguf.js';
 import { LLAMACPP_RUNTIME } from './llamacpp.js';
 import { STRATA_RUNTIME, strataRuntimeDir } from './strata/index.js';
 import { strataPackages, strataPackageUrl, strataReleaseTag } from './strata-assets.js';
-import { localTransport } from './transport.js';
+import { localGitHubTransport } from './transport.js';
 
 /**
  * Known engine ids keep their autocomplete, but any registry id is accepted:
@@ -948,7 +948,7 @@ export interface EngineAvailability {
 export async function probeEngineAvailability(engine: EngineDef, fetchImpl?: typeof fetch): Promise<EngineAvailability> {
   let release: ResolvedRelease;
   try {
-    release = await engine.resolveRelease(fetchImpl ?? localTransport(), releaseDeadline());
+    release = await engine.resolveRelease(fetchImpl ?? localGitHubTransport(), releaseDeadline());
   } catch (err) {
     return { id: engine.id, error: err instanceof Error ? err.message : 'release lookup failed' };
   }

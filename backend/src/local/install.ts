@@ -32,7 +32,8 @@ import {
   type ResolvedRelease,
 } from './engines.js';
 import { extractTarGz, safeEntryPath } from './tar.js';
-import { localTransport } from './transport.js';
+import { githubSourcesFor } from '../utils/github.js';
+import { localEgressKey, localGitHubTransport, localTransport } from './transport.js';
 
 /** A 4GB ceiling: the biggest current engine asset is ~0.8GB compressed. */
 const MAX_ASSET_BYTES = 4 * 1024 * 1024 * 1024;
@@ -212,8 +213,11 @@ export async function installArchiveToDest(opts: {
 }): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
   const label = opts.label ?? opts.asset;
   const partPath = partPathFor(opts.asset);
+  const egressKey = localEgressKey();
   const downloaded = await downloadAssetToFile({
     url: opts.url,
+    sources: githubSourcesFor(opts.url, egressKey),
+    egressKey,
     partPath,
     fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
@@ -266,8 +270,11 @@ async function installCompanion(
 ): Promise<{ ok: false; code: string; error: string } | null> {
   emit({ type: 'stage', stage: 'download', asset, ...position });
   const partPath = partPathFor(asset);
+  const egressKey = localEgressKey();
   const downloaded = await downloadAssetToFile({
     url,
+    sources: githubSourcesFor(url, egressKey),
+    egressKey,
     partPath,
     fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
@@ -319,7 +326,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     emit({ type: 'stage', stage: 'resolve' });
     let release: ResolvedRelease;
     try {
-      release = await engine.resolveRelease(localTransport(), opts.signal);
+      release = await engine.resolveRelease(localGitHubTransport(), opts.signal);
     } catch (err) {
       const aborted = opts.signal?.aborted;
       const message = err instanceof Error ? err.message : 'release lookup failed';
@@ -350,10 +357,13 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
         // cudart): without it the second asset's 0→100% looks like the install
         // restarted.
         const position = { assetIndex: assetIndex + 1, assetTotal: matched.assets.length };
+        const egressKey = localEgressKey();
         emit({ type: 'stage', stage: 'download', asset, ...position });
         const partPath = partPathFor(asset);
         const downloaded = await downloadAssetToFile({
           url: downloadUrl(release, engine.repo, asset),
+          egressKey,
+          sources: githubSourcesFor(downloadUrl(release, engine.repo, asset), egressKey),
           partPath,
           fetchImpl: localTransport(),
           maxBytes: MAX_ASSET_BYTES,

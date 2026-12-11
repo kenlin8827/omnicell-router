@@ -207,13 +207,16 @@ describe('source build', () => {
       };
       // The extraheader is the credential; the helper is emptied so a stored one
       // cannot answer instead; the version is pinned so flaky TLS cannot reset a
-      // multiplexed pack; `http.proxy` is absent because no egress is set.
+      // multiplexed pack; the low-speed guard stops a dead mirror from holding
+      // the clone; `http.proxy` is absent because no egress is set.
       const expected = Buffer.from('x-access-token:github_pat_SECRET', 'utf8').toString('base64');
       expect(cfg('http.https://github.com/.extraheader')).toBe(`Authorization: Basic ${expected}`);
       expect(cfg('credential.helper')).toBe('');
       expect(cfg('http.version')).toBe('HTTP/1.1');
       expect(cfg('http.proxy')).toBeUndefined();
-      expect(count).toBe(3);
+      expect(cfg('http.lowSpeedLimit')).toBe('1024');
+      expect(cfg('http.lowSpeedTime')).toBe('30');
+      expect(count).toBe(5);
       // A prompt would hang a gateway process that has no terminal.
       expect(clone.env.GIT_TERMINAL_PROMPT).toBe('0');
     });
@@ -230,10 +233,13 @@ describe('source build', () => {
       });
       const clone = log.find((call) => call.command === 'git')!;
       // A public source must not inherit a credential it never claimed. The
-      // config still carries the non-credential entries (helper + HTTP version).
-      expect(clone.env.GIT_CONFIG_COUNT).toBe('2');
+      // config still carries the non-credential entries (helper + HTTP version +
+      // low-speed guard).
+      expect(clone.env.GIT_CONFIG_COUNT).toBe('4');
       expect(clone.env.GIT_CONFIG_KEY_0).toBe('http.version');
       expect(clone.env.GIT_CONFIG_KEY_1).toBe('credential.helper');
+      expect(clone.env.GIT_CONFIG_KEY_2).toBe('http.lowSpeedLimit');
+      expect(clone.env.GIT_CONFIG_KEY_3).toBe('http.lowSpeedTime');
       expect(JSON.stringify(clone.env)).not.toContain('Authorization');
       expect(JSON.stringify(clone.env)).not.toContain('extraheader');
     });

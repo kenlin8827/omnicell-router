@@ -21,6 +21,8 @@ import zlib from 'node:zlib';
 import { unzipSync } from 'fflate';
 import { githubHeaders } from '../harness/common/github.js';
 import { getOcrHomeDir } from '../cli/paths.js';
+import { githubFetch, githubSourcesFor } from '../utils/github.js';
+import type { GitHubTransport } from '../utils/github.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import {
   assetPartPaths,
@@ -161,26 +163,33 @@ function unpack(buf: Buffer, gzip: boolean): Buffer {
 /**
  * Resolve the latest tag from the release-page redirect (no api.github.com).
  * `redirect: 'manual'` exposes the 3xx Location; a runtime that followed the
- * redirect anyway leaves the tag in the final page's HTML.
+ * redirect anyway leaves the tag in the final page's HTML. The transport's
+ * `read` demotes a mirror whose page carries neither and retries the origin.
  */
-async function resolveTagFromReleasePage(fetchImpl: typeof fetch, signal?: AbortSignal): Promise<string | null> {
+async function tagFromReleasePage(res: Response): Promise<string | null> {
+  const fromLocation = (res.headers.get('location') || '').match(/\/releases\/tag\/([^/?#]+)/);
+  if (fromLocation) return decodeURIComponent(fromLocation[1]);
+  if (!res.ok) return null;
+  const html = await res.text();
+  const fromHtml = html.match(/\/releases\/tag\/(v?[0-9][^"'\s/?#]*)/);
+  return fromHtml ? decodeURIComponent(fromHtml[1]) : null;
+}
+
+async function resolveTagFromReleasePage(fetchImpl: GitHubTransport, signal?: AbortSignal): Promise<string | null> {
   try {
-    const res = await fetchImpl(LATEST_RELEASE_PAGE, {
-      headers: { 'User-Agent': USER_AGENT },
-      redirect: 'manual',
-      ...(signal ? { signal } : {}),
-    });
-    const fromLocation = (res.headers.get('location') || '').match(/\/releases\/tag\/([^/?#]+)/);
-    if (fromLocation) return decodeURIComponent(fromLocation[1]);
-    if (res.ok) {
-      const html = await res.text();
-      const fromHtml = html.match(/\/releases\/tag\/(v?[0-9][^"'\s/?#]*)/);
-      if (fromHtml) return decodeURIComponent(fromHtml[1]);
-    }
+    return await fetchImpl.read(
+      LATEST_RELEASE_PAGE,
+      {
+        headers: { 'User-Agent': USER_AGENT },
+        redirect: 'manual',
+        ...(signal ? { signal } : {}),
+      },
+      tagFromReleasePage,
+    );
   } catch {
     // No tag: the caller reports the original API failure.
+    return null;
   }
-  return null;
 }
 
 /**
@@ -195,7 +204,8 @@ export async function installMihomoBinary(opts: InstallMihomoOptions = {}): Prom
 }
 
 async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promise<InstallMihomoResult> {
-  const fetchImpl = opts.fetchImpl ?? fetchOverride ?? fetch;
+  const transport = opts.fetchImpl ?? fetchOverride ?? fetch;
+  const fetchImpl = githubFetch(transport, 'direct');
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
   const requested = (opts.version || '').trim();
@@ -207,17 +217,25 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     code: 'release-lookup-failed',
     error: 'Clash core release lookup failed',
   };
+  let lookupStatus = 0;
   try {
-    const res = await fetchImpl(api, { headers: githubHeaders(), ...(opts.signal ? { signal: opts.signal } : {}) });
-    if (res.ok) {
-      release = (await res.json()) as { tag_name?: unknown; assets?: unknown };
+    const payload = await fetchImpl.read<{ tag_name?: unknown; assets?: unknown }>(
+      api,
+      { headers: githubHeaders(), ...(opts.signal ? { signal: opts.signal } : {}) },
+      async (res) => {
+        lookupStatus = res.status;
+        return res.ok ? (await res.json()) as { tag_name?: unknown; assets?: unknown } : null;
+      },
+    );
+    if (payload) {
+      release = payload;
     } else {
       // 403 is the anonymous hourly cap; 429 is abuse detection. Both mean
       // "retry through the release page, not through the API".
-      const hint = res.status === 403 || res.status === 429
+      const hint = lookupStatus === 403 || lookupStatus === 429
         ? ' — GitHub API rate limit; set GITHUB_TOKEN or retry later'
         : '';
-      lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Clash core release lookup failed (${res.status})${hint}` };
+      lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Clash core release lookup failed (${lookupStatus})${hint}` };
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'network error';
@@ -263,8 +281,9 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   const { partPath } = assetPartPaths(dest);
   const downloaded = await downloadAssetToFile({
     url: downloadUrl,
+    sources: githubSourcesFor(downloadUrl, 'direct'),
     partPath,
-    fetchImpl,
+    fetchImpl: transport,
     maxBytes: MAX_DOWNLOAD_BYTES,
     ...(assetDigest ? { sha256: assetDigest } : {}),
     headers: { 'User-Agent': USER_AGENT },

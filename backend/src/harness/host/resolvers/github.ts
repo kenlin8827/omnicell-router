@@ -3,6 +3,7 @@ import type { SourceAdapter, ResolveOptions, ResolveOutcome, SkillFile } from '.
 import { normalizeName } from '../../spi.js';
 import type { TreeEntry } from '../../tree.js';
 import { skillDirs } from '../../tree.js';
+import { githubFetch, type GitHubTransport } from '../../../utils/github.js';
 
 /**
  * GitHub source adapter (ADR-0015 §8) — the network half of a skill install.
@@ -91,11 +92,13 @@ function headers(): Record<string, string> {
   };
 }
 
-async function fetchJson<T>(fetchImpl: typeof fetch, url: string, timeoutMs: number): Promise<T | null> {
+async function fetchJson<T>(fetchImpl: GitHubTransport, url: string, timeoutMs: number): Promise<T | null> {
   try {
-    const res = await fetchImpl(url, { headers: headers(), signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    return await fetchImpl.read<T>(
+      url,
+      { headers: headers(), signal: AbortSignal.timeout(timeoutMs) },
+      async (res) => (res.ok ? (await res.json()) as T : null),
+    );
   } catch {
     return null;
   }
@@ -107,7 +110,7 @@ export const githubAdapter: SourceAdapter = {
   trust: 'community',
 
   async resolve(ref: string, kind: 'skill' | 'mcp' | 'plugin', opts: ResolveOptions = {}): Promise<ResolveOutcome> {
-    const fetchImpl = opts.fetchImpl ?? fetch;
+    const fetchImpl = githubFetch(opts.fetchImpl ?? fetch, 'direct');
     if (kind !== 'skill') {
       return { ok: false, code: 'unsupported_kind', message: `source 'github' cannot resolve kind '${kind}'` };
     }

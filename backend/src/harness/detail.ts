@@ -9,6 +9,7 @@ import { scriptLanguage } from './lang.js';
 import { SLOW_CACHE_TTL_MS } from './common/market.js';
 import type { TranslationLang } from '../translation/index.js';
 import { fetchClawHubSkill } from './skill/clawhub.js';
+import { githubFetch } from '../utils/github.js';
 
 /**
  * Market-row detail (ADR-0015 §D6) — the long-form half of a browse answer.
@@ -461,6 +462,7 @@ export async function readMarketDetail(
   input: { key?: string; repo?: string; /** Console language: pick the README's localized edition. */ lang?: TranslationLang },
   fetchImpl: typeof fetch = fetch
 ): Promise<MarketDetail> {
+  fetchImpl = githubFetch(fetchImpl, 'direct');
   const pkg = packageFromKey(input.key);
   const repo = safeRepoSlug(input.repo);
   // Only a row with no npm identity can be a ClawHub row: the two are mutually exclusive, and the

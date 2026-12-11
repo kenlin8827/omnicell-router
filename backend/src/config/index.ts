@@ -52,6 +52,7 @@ import { getRateLimiter } from '../ratelimit/rate-limiter.js';
 import { getQuotaProber } from '../quota/prober.js';
 import { migrateConfig, toDiskConfig, toRuntimeConfig, SCHEMA_VERSION, type DiskConfig } from './schema.js';
 import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
+import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
 
 export { getRuntimeConfigRef, registerRuntimeConfigRef };
 // Bootstrap levers (OCR_ENV / OCR_HOME) come from the REAL process environment
@@ -156,6 +157,9 @@ const DEFAULT_CONFIG: RouterConfig = {
       selectedNodes: {},
     },
   },
+  // Anonymous public GitHub mirrors (ADR-0048). Empty: the origin is the only
+  // source until an operator names a regional mirror.
+  github: { mirrors: [] },
   ingressProxy: {
     enabled: false, // opt-in: full-capture MITM proxy must be enabled consciously
     port: DEFAULT_INGRESS_PROXY_PORT,
@@ -1296,6 +1300,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         directives: sanitizeDirectivesInput(flat.directives),
         proxy: sanitizeProxyConfig(flat.proxy ?? DEFAULT_CONFIG.proxy),
         ingressProxy: resolveIngressProxyConfig(flat.ingressProxy),
+        github: sanitizeGitHubConfig(flat.github),
         compression: {
           rtk: { ...DEFAULT_CONFIG.compression?.rtk, ...flat.compression?.rtk },
           headroom: { ...DEFAULT_CONFIG.compression?.headroom, ...flat.compression?.headroom },
@@ -1463,6 +1468,15 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // be written back verbatim (migrateConfig is a no-op for a current-version
     // file). A change forces the canonical regroup write below.
     const canonicalizedSelection = canonicalizeSelectionValues(disk.routing);
+    const parsedGitHub = parseGitHubMirrors(
+      (disk.github as { mirrors?: unknown } | undefined)?.mirrors,
+    );
+    if (parsedGitHub.rejected.length > 0) {
+      return {
+        success: false,
+        error: `github.mirrors must be HTTPS prefixes or {url} templates without credentials (rejected: ${parsedGitHub.rejected.slice(0, 3).join(', ')})`,
+      };
+    }
     if (fs.existsSync(configPath)) {
       fs.copyFileSync(configPath, `${configPath}.bak`);
     }
@@ -1535,7 +1549,11 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     // the boot snapshot on the same object so a later reader of the live
     // ref does not keep the pre-save endpoint.
     live.proxy = fresh.proxy;
+    live.github = fresh.github;
   }
+  // Anonymous GitHub mirrors are read per call through the module snapshot, so
+  // a save (visual or raw) must refresh it with the other hot knobs.
+  configureGitHubMirrors(fresh.github?.mirrors);
   getRateLimiter().reload(fresh);
   // Rebuild the effective quota plan right after the ref sync (the prober
   // reads cfg.quotaProbes through the same live ref).
@@ -1562,6 +1580,16 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     if (bodyRest.proxy && typeof bodyRest.proxy === 'object') {
       merged.proxy = mergeProxyConfig(current.proxy, bodyRest.proxy);
     }
+    const parsedGitHub = parseGitHubMirrors(
+      (merged.github as { mirrors?: unknown } | undefined)?.mirrors,
+    );
+    if (parsedGitHub.rejected.length > 0) {
+      return {
+        success: false,
+        error: `github.mirrors must be HTTPS prefixes or {url} templates without credentials (rejected: ${parsedGitHub.rejected.slice(0, 3).join(', ')})`,
+      };
+    }
+    merged.github = { mirrors: parsedGitHub.mirrors };
     // `PORT` is a bootstrap lever, never a file value (see _diskPort): a save
     // that does not itself name a port keeps the file's own value, so a dev
     // boot's env port cannot relocate an installed gateway on its next restart.

@@ -38,6 +38,10 @@ export const SettingsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const sectionParam = searchParams.get('section');
   const [config, setConfig] = useState<any>(null);
+  // Raw text of the GitHub mirror list: the value is edited as typed, and only
+  // the parsed form is written to `config` (a derived value would eat the
+  // newline the operator just pressed and make the editor unusable).
+  const [githubMirrorsText, setGithubMirrorsText] = useState('');
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
   // Archive-policy collapsible — set-once values, collapsed by default
@@ -72,6 +76,7 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     api.getConfig().then(data => {
       setConfig(data);
+      setGithubMirrorsText((Array.isArray(data?.github?.mirrors) ? data.github.mirrors : []).join('\n'));
       setLoading(false);
     }).catch(console.error);
     api.getWebAuthConfig().then(res => {
@@ -382,7 +387,8 @@ export const SettingsPage: React.FC = () => {
     { key: 'snapshots', label: t('settings.navSnapshots'), icon: MessagesSquare, color: 'var(--accent)' },
     { key: 'responses', label: t('settings.navResponses'), icon: Database, color: 'var(--accent-emerald)' },
     { key: 'defaults', label: t('settings.navDefaults'), icon: Cpu, color: 'var(--accent-violet)' },
-    { key: 'routeentries', label: t('settings.navRouteEntries'), icon: Waypoints, color: 'var(--accent-violet)' },
+    { key: 'routeentries', label: t('settings.autoRoutingTitle'), icon: Waypoints, color: 'var(--accent-violet)' },
+    { key: 'directives', label: t('settings.dirTitle'), icon: AtSign, color: 'var(--accent-violet)' },
     { key: 'webauth', label: t('settings.navWebAuth'), icon: ShieldCheck, color: 'var(--accent)' },
     { key: 'menu', label: t('settings.navMenu'), icon: LayoutGrid, color: 'var(--accent-violet)' },
   ];
@@ -434,7 +440,7 @@ export const SettingsPage: React.FC = () => {
 
       {/* Internal scroll region (TiersPage pattern): only the cards scroll. */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
+        <div className="settings-cards" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
           {/* Section 1: Server & Network */}
           <div id="settings-net" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -467,6 +473,38 @@ export const SettingsPage: React.FC = () => {
                 >
                   {t('settings.hostAuthJump')}
                 </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Anonymous GitHub mirrors (ADR-0048) */}
+          <div id="settings-mirrors" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Waypoints size={14} />
+              {t('settings.githubMirrorsTitle')}
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.githubMirrors')}</label>
+              <textarea
+                className="input"
+                rows={3}
+                spellCheck={false}
+                placeholder={t('settings.githubMirrorsPlaceholder')}
+                value={githubMirrorsText}
+                onChange={e => {
+                  setGithubMirrorsText(e.target.value);
+                  setConfig({
+                    ...config,
+                    github: {
+                      ...(config.github ?? {}),
+                      mirrors: e.target.value.split(/\r?\n|,/).map(s => s.trim()).filter(Boolean),
+                    },
+                  });
+                }}
+                style={{ resize: 'vertical', minHeight: '64px', fontFamily: 'var(--font-mono)' }}
+              />
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                {t('settings.githubMirrorsHint')}
               </div>
             </div>
           </div>
@@ -580,6 +618,50 @@ export const SettingsPage: React.FC = () => {
               <br />
               {t('settings.capHotHint')}
             </div>
+          {/* Body admission caps (ADR-0008) — one inference ceiling for all wires, one admin ceiling. */}
+          <div id="settings-bodylimits" style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={13} />
+              {t('settings.bodyLimits')}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+              <div>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capGatewayBytes')}</label>
+                <input
+                  type="number"
+                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
+                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
+                  step="1"
+                  value={Math.round((config.bodyLimits?.maxBytes ?? DEFAULT_GATEWAY_MAX_BODY_BYTES) / 1048576)}
+                  onChange={e => {
+                    const mib = parseInt(e.target.value) || 0;
+                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
+                    patchBodyLimits({ maxBytes: bytes });
+                  }}
+                  className="input"
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capAdminBytes')}</label>
+                <input
+                  type="number"
+                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
+                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
+                  step="1"
+                  value={Math.round((config.bodyLimits?.adminMaxBytes ?? DEFAULT_ADMIN_MAX_BODY_BYTES) / 1048576)}
+                  onChange={e => {
+                    const mib = parseInt(e.target.value) || 0;
+                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
+                    patchBodyLimits({ adminMaxBytes: bytes });
+                  }}
+                  className="input"
+                />
+              </div>
+            </div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              {t('settings.bodyLimitsHint')}
+            </div>
+          </div>
           </div>
 
           {/* Section 2b: Session snapshots — the conversation HANDOFF plane
@@ -645,6 +727,10 @@ export const SettingsPage: React.FC = () => {
               <Database size={14} />
               {t('settings.respTitle')}
             </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>
+                {t('settings.respSectionTitle')}
+              </div>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
               <span>{t('settings.respPersistEnable')}</span>
               <Switch
@@ -657,88 +743,41 @@ export const SettingsPage: React.FC = () => {
               <br />
               {t('settings.respRestartHint')}
             </div>
-          </div>
-
-          {/* Body admission caps (ADR-0008) — the two numbers a 413 names. The
-              inference cap is ONE ceiling for all four wires on both transports (native
-              listener + the agent-CLI side through the ingress proxy), so it cannot
-              be set per wire; the console cap covers /api/admin/* except the two
-              upload routes, which declare larger caps of their own. MiB in the
-              field, bytes on disk; clamped server-side to BODY_LIMIT_*. */}
-          <div id="settings-bodylimits" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-emerald)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ShieldCheck size={14} />
-              {t('settings.bodyLimits')}
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
-              <div>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capGatewayBytes')}</label>
-                <input
-                  type="number"
-                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
-                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
-                  step="1"
-                  value={Math.round((config.bodyLimits?.maxBytes ?? DEFAULT_GATEWAY_MAX_BODY_BYTES) / 1048576)}
-                  onChange={e => {
-                    const mib = parseInt(e.target.value) || 0;
-                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
-                    patchBodyLimits({ maxBytes: bytes });
-                  }}
-                  className="input"
-                />
-              </div>
-              <div>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capAdminBytes')}</label>
-                <input
-                  type="number"
-                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
-                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
-                  step="1"
-                  value={Math.round((config.bodyLimits?.adminMaxBytes ?? DEFAULT_ADMIN_MAX_BODY_BYTES) / 1048576)}
-                  onChange={e => {
-                    const mib = parseInt(e.target.value) || 0;
-                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
-                    patchBodyLimits({ adminMaxBytes: bytes });
-                  }}
-                  className="input"
-                />
-              </div>
-            </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.bodyLimitsHint')}
             </div>
           </div>
 
-          <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={config.autoResyncFollowCatalogs ?? DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS}
-                onChange={(e) => setConfig({ ...config, autoResyncFollowCatalogs: e.target.checked })}
-              />
-              <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)' }}>
-                {t('settings.autoResyncFollowCatalogs')}
-              </span>
-            </label>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.autoResyncFollowCatalogsHint')}
-            </div>
-          </div>
 
-          {/* Default models — the picks the gateway itself spends on, in one
-              group: the System One protocol surface's fallback
-              (`systemone.defaultModel` — it backs /v1/systemone requests sent
-              without a model and doubles as the L2 decision layer's fallback
-              decision model when classifier.layer2.model is unset; it is a
-              protocol-surface default, NOT a routing default-model container)
-              and the console's internal translation spend
-              (`defaultModels.translation` — the `lite` alias is the tail and
-              `auto` never enters the chain unsolicited, ADR-0015). */}
+          {/* Model settings — the auto-resync switch plus the picks the
+              gateway itself spends on, in one group: the System One protocol
+              surface's fallback (`systemone.defaultModel` — it backs
+              /v1/systemone requests sent without a model and doubles as the L2
+              decision layer's fallback decision model when
+              classifier.layer2.model is unset; it is a protocol-surface
+              default, NOT a routing default-model container) and the console's
+              internal translation spend (`defaultModels.translation` — the
+              `lite` alias is the tail and `auto` never enters the chain
+              unsolicited, ADR-0015). */}
           <div id="settings-defaults" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Cpu size={14} />
               {t('settings.defaultsTitle')}
             </div>
+            <div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={config.autoResyncFollowCatalogs ?? DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS}
+                  onChange={(e) => setConfig({ ...config, autoResyncFollowCatalogs: e.target.checked })}
+                />
+                <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)' }}>
+                  {t('settings.autoResyncFollowCatalogs')}
+                </span>
+              </label>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                {t('settings.autoResyncFollowCatalogsHint')}
+              </div>
+            </div>
+            <div style={{ borderTop: '1px solid var(--divider)' }} />
             <div>
               <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
                 {t('settings.sysoneModelLabel')}
@@ -796,95 +835,91 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
           </div>
-          {/* Route experience table (routeEntries.*) — hot-applied on save. */}
+          {/* Route experience table (routeEntries.*) — its own card. */}
           <div id="settings-routeentries" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Waypoints size={14} />
               {t('settings.reTitle')}
             </div>
-            <div>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.reEnable')}</span>
-                <Switch
-                  checked={config.routeEntries?.enabled ?? true}
-                  onChange={v => patchRouteEntries({ enabled: v })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.reEnableHint')}
+                <div>
+                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                    <span>{t('settings.reEnable')}</span>
+                    <Switch
+                      checked={config.routeEntries?.enabled ?? true}
+                      onChange={v => patchRouteEntries({ enabled: v })}
+                    />
+                  </label>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                    {t('settings.reEnableHint')}
+                  </div>
+                </div>
+                <div>
+                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                    <span>{t('settings.reSnippet')}</span>
+                    <Switch
+                      checked={config.routeEntries?.snippetEnabled ?? true}
+                      onChange={v => patchRouteEntries({ snippetEnabled: v })}
+                    />
+                  </label>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                    {t('settings.reSnippetHint')}
+                  </div>
+                </div>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.reMaxEntries')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={config.routeEntries?.maxEntries ?? 5000}
+                    onChange={e => patchRouteEntries({ maxEntries: parseInt(e.target.value, 10) || 5000 })}
+                    className="input"
+                  />
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                    {t('settings.reMaxEntriesHint')}
+                  </div>
+                </div>
               </div>
-            </div>
-            <div>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.reSnippet')}</span>
-                <Switch
-                  checked={config.routeEntries?.snippetEnabled ?? true}
-                  onChange={v => patchRouteEntries({ snippetEnabled: v })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.reSnippetHint')}
+          <div id="settings-directives" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <AtSign size={14} />
+                    {t('settings.dirTitle')}
+                  </div>
+                  <button className="btn btn-sm" onClick={() => setShowDirCheat(true)}>
+                    <BookOpen size={13} />
+                    <span>{t('settings.dirCheatBtn')}</span>
+                  </button>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.dirEnable')}</span>
+                  <Switch
+                    checked={config.directives?.enabled ?? true}
+                    onChange={v => patchDirectives({ enabled: v })}
+                  />
+                </label>
+                <div>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.dirPrefix')}</label>
+                  <input
+                    value={config.directives?.prefix ?? DEFAULT_DIRECTIVE_PREFIX}
+                    onChange={e => patchDirectives({ prefix: e.target.value })}
+                    placeholder={DEFAULT_DIRECTIVE_PREFIX}
+                    className="input"
+                    spellCheck={false}
+                  />
+                  {prefixInvalid && (
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                      {t('settings.dirPrefixInvalid', { prefix: directivePrefix })}
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.dirPrefixHint')}
+                  <br />
+                  {t('settings.dirEnableHint')}
+                  <br />
+                  {t('settings.reDirectiveHint', { prefix: directivePrefix })}
+                </div>
               </div>
-            </div>
-            <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.reMaxEntries')}</label>
-              <input
-                type="number"
-                min="1"
-                value={config.routeEntries?.maxEntries ?? 5000}
-                onChange={e => patchRouteEntries({ maxEntries: parseInt(e.target.value, 10) || 5000 })}
-                className="input"
-              />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.reMaxEntriesHint')}
-              </div>
-            </div>
-          </div>
-        {/* `@ocr-*` directive namespace (directives.*) — a GLOBAL surface, not a
-            routeEntries knob: the prefix and the master switch govern EVERY
-            directive token on BOTH axes (tier + effort) and stay independent of
-            the experience table (directives work with it off). */}
-        <div id="settings-directives" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AtSign size={14} />
-              {t('settings.dirTitle')}
-            </div>
-            <button className="btn btn-sm" onClick={() => setShowDirCheat(true)}>
-              <BookOpen size={13} />
-              <span>{t('settings.dirCheatBtn')}</span>
-            </button>
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-            <span>{t('settings.dirEnable')}</span>
-            <Switch
-              checked={config.directives?.enabled ?? true}
-              onChange={v => patchDirectives({ enabled: v })}
-            />
-          </label>
-          <div>
-            <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.dirPrefix')}</label>
-            <input
-              value={config.directives?.prefix ?? DEFAULT_DIRECTIVE_PREFIX}
-              onChange={e => patchDirectives({ prefix: e.target.value })}
-              placeholder={DEFAULT_DIRECTIVE_PREFIX}
-              className="input"
-              spellCheck={false}
-            />
-            {prefixInvalid && (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.dirPrefixInvalid', { prefix: directivePrefix })}
-              </div>
-            )}
-          </div>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-            {t('settings.dirPrefixHint')}
-            <br />
-            {t('settings.dirEnableHint')}
-            <br />
-            {t('settings.reDirectiveHint', { prefix: directivePrefix })}
-          </div>
-        </div>
         {showDirCheat && (
           <Dialog
             title={t('settings.dirCheatTitle')}

@@ -19,6 +19,7 @@
  * release lookups and asset downloads (`install.ts`), the mirror latency probe
  * and the drafter fetch all take this transport.
  */
+import { githubFetch } from '../utils/github.js';
 import { egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
 import { resolveLocalEgress } from './settings.js';
 
@@ -87,4 +88,15 @@ export function localTransport(): typeof fetch {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     return fetchViaProxy(url, init ?? {}, endpoint);
   }) as typeof fetch;
+}
+
+/** Health-cache key for the market's current egress. */
+export function localEgressKey(): string {
+  if (resolveLocalEgress().egress !== 'proxy') return 'direct';
+  return `proxy:${egressEndpointUrl() ?? 'refused'}`;
+}
+
+/** The market transport with anonymous GitHub mirror failover (ADR-0048). */
+export function localGitHubTransport(): typeof fetch {
+  return githubFetch(localTransport(), localEgressKey());
 }

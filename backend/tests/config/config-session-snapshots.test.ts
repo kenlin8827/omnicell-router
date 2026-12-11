@@ -14,7 +14,7 @@ import { currentYaml } from '../helpers/current-config.js';
  * `toRuntimeConfig` iterate only the bound table, so a section that is not a
  * row round-trips to nothing (a console value that never reloads, a hand-edit
  * that does nothing). These pin the row, the defaults, the numeric clamps, and
- * the v10 → v11 identity step.
+ * the identity chain that carries a v10 file to the current schema.
  */
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-snapshot-cfg-'));
@@ -69,7 +69,7 @@ describe('sessionSnapshots config', () => {
     expect(c.sessionSnapshots?.maxTurnMB).toBe(1);
   });
 
-  it('migrates a v10 file to v11 with an identity transform (no key loss)', () => {
+  it('migrates a v10 file to the current schema with an identity chain (no key loss)', () => {
     const r = migrateConfig({
       schemaVersion: 10,
       client: { port: 3000 },
@@ -77,7 +77,6 @@ describe('sessionSnapshots config', () => {
     });
     expect(r.tooNew).toBe(false);
     expect(r.disk.schemaVersion).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(11);
     // Nothing moved or dropped.
     expect((r.disk as Record<string, unknown>).client).toEqual({ port: 3000 });
     expect((r.disk.ops as Record<string, unknown>).requestCapture).toEqual({ enabled: true });

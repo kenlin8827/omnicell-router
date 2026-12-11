@@ -631,3 +631,33 @@ export const FOLLOW_CATALOG_POOL_DEBOUNCE_MS = 2_000;
 /** Default for `client.autoResyncFollowCatalogs` — lazy-operator default ON. */
 export const DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS = true;
 
+
+/**
+ * Anonymous public GitHub mirror sources (ADR-0048). Declared once because the
+ * config validator, the fetch wrapper and the resumable asset downloader all
+ * shape the same behaviour:
+ *
+ * - at most 8 mirrors (each costs a socket in a race and one fallback slot);
+ * - a small request may race only after this many bytes arrived (256 KiB is
+ *   enough for a version resolver to answer and small enough that one losing
+ *   socket per mirror is bounded);
+ * - an 8 s race deadline chooses the source with the most bytes instead of
+ *   letting one trickling mirror hold the install forever;
+ * - a mirror below 32 KiB/s sustained for 60 s is treated as stalled (the
+ *   origin NEVER aborts on low throughput: being slow is not being wrong);
+ * - transport/5xx failures demote a source for 10 minutes, 403/408/429 for
+ *   one minute; 401/404/410 are about the RESOURCE, not the source, and
+ *   demote nothing;
+ * - a clone-URL capability probe is cached for 10 minutes, served stale for
+ *   30 minutes while one background probe refreshes it.
+ */
+export const GITHUB_MIRRORS_MAX = 8;
+export const GITHUB_RACE_BYTES = 262_144;
+export const GITHUB_RACE_DEADLINE_MS = 8_000;
+export const GITHUB_LOW_THROUGHPUT_BYTES_PER_SEC = 32 * 1024;
+export const GITHUB_LOW_THROUGHPUT_WINDOW_MS = 60_000;
+export const GITHUB_TRANSPORT_DEMOTE_MS = 10 * 60_000;
+export const GITHUB_RATE_LIMIT_DEMOTE_MS = 60_000;
+export const GITHUB_CLONE_CAPABILITY_TTL_MS = 10 * 60_000;
+export const GITHUB_CLONE_CAPABILITY_STALE_MS = 30 * 60_000;
+export const GITHUB_CLONE_PROBE_TIMEOUT_MS = 8_000;

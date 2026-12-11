@@ -15,6 +15,7 @@ import {
   type SourceIndexEntry,
   type SourceScanOutcome,
 } from './source-index.js';
+import { githubFetch, type GitHubTransport } from '../utils/github.js';
 import { egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
 import { compareVersions } from '../utils/semver.js';
 import { PLUGIN_PACKAGE_MAX_BYTES } from '../config/defaults.js';
@@ -792,7 +793,7 @@ export async function syncRemoteRegistry(
   if (!deps.force && lastAttempt && now - lastAttempt < wait) return state;
 
   registrySyncInFlight = (async (): Promise<RegistrySyncState> => {
-    let transport: typeof fetch;
+    let transport: GitHubTransport;
     try {
       transport = marketTransport(settings, deps.fetchImpl);
     } catch (err) {
@@ -808,17 +809,47 @@ export async function syncRemoteRegistry(
       return { ...next, file: registryFilePath() };
     }
     try {
-      const res = await transport(url, {
-        // The registry is a curated list, not a per-repo card: it rides the
-        // ENV token tier (a public registry needs none), never a source's PAT.
-        headers: {
-          ...marketAuthHeaders(undefined),
-          'User-Agent': 'OmniCellRouter/plugin-market',
-          ...(etag ? { 'If-None-Match': etag } : {}),
+      type RegistryRead =
+        | { kind: 'not-modified' }
+        | { kind: 'registry'; text: string; etag?: string };
+      let rejection = '';
+      let httpStatus = 0;
+      const outcome = await transport.read<RegistryRead>(
+        url,
+        {
+          // The registry is a curated list, not a per-repo card: it rides the
+          // ENV token tier (a public registry needs none), never a source's PAT.
+          headers: {
+            ...marketAuthHeaders(undefined),
+            'User-Agent': 'OmniCellRouter/plugin-market',
+            ...(etag ? { 'If-None-Match': etag } : {}),
+          },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-      if (res.status === 304) {
+        async (res) => {
+          if (res.status === 304) return { kind: 'not-modified' };
+          if (!res.ok) {
+            httpStatus = res.status;
+            return null;
+          }
+          const text = await res.text();
+          if (Buffer.byteLength(text, 'utf8') > PLUGIN_REGISTRY_MAX_BYTES) {
+            rejection = `the registry document exceeds the ${Math.round(PLUGIN_REGISTRY_MAX_BYTES / 1024)} KiB cap`;
+            return null;
+          }
+          if (!validateRemoteRegistry(text)) {
+            rejection = 'the registry document has no usable plugin entry';
+            return null;
+          }
+          return {
+            kind: 'registry',
+            text,
+            ...(res.headers.get('etag') ? { etag: res.headers.get('etag') as string } : {}),
+          };
+        },
+      );
+      if (!outcome) throw new Error(rejection || (httpStatus ? `HTTP ${httpStatus}` : 'the registry answer is unusable'));
+      if (outcome.kind === 'not-modified') {
         const next: RegistrySyncState = {
           ...state,
           url,
@@ -829,16 +860,7 @@ export async function syncRemoteRegistry(
         writeRegistrySyncState(next);
         return { ...next, file: registryFilePath() };
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      if (Buffer.byteLength(text, 'utf8') > PLUGIN_REGISTRY_MAX_BYTES) {
-        throw new Error(`the registry document exceeds the ${Math.round(PLUGIN_REGISTRY_MAX_BYTES / 1024)} KiB cap`);
-      }
-      if (!validateRemoteRegistry(text)) {
-        throw new Error('the registry document has no usable plugin entry');
-      }
-      // Atomic in place: the reader must never observe a half-written registry
-      // (a torn file would read as `malformed-registry` and blank the market).
+      const text = outcome.text;
       const target = registryFilePath();
       fs.mkdirSync(path.dirname(target), { recursive: true });
       const tmp = `${target}.tmp.${process.pid}.${now}`;
@@ -848,7 +870,7 @@ export async function syncRemoteRegistry(
         url,
         file: target,
         syncedAt: new Date(now).toISOString(),
-        ...(res.headers.get('etag') ? { etag: res.headers.get('etag') as string } : {}),
+        ...(outcome.etag ? { etag: outcome.etag } : {}),
       };
       writeRegistrySyncState(next);
       return next;
@@ -1199,13 +1221,14 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  * traffic off their real address, and a silent direct dial is the leak that
  * choice was meant to prevent.
  */
-function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): typeof fetch {
-  if (settings.egress !== 'proxy') return fetchImpl ?? fetch;
+function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): GitHubTransport {
+  if (settings.egress !== 'proxy') return githubFetch(fetchImpl ?? fetch, 'direct');
   const endpoint = marketEgressProxy(settings);
-  return ((input: string | URL | Request, init?: RequestInit) => {
+  const transport = ((input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     return fetchViaProxy(url, init ?? {}, endpoint);
   }) as typeof fetch;
+  return githubFetch(transport, `proxy:${endpoint}`);
 }
 
 /**
@@ -1365,8 +1388,18 @@ async function fetchJsonWithHeaders<T>(
   }
 }
 
+/** Every caller of `fetchBytes` in this module expects a ZIP archive. */
+function isZip(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)
+  );
+}
+
 /**
- * Read a BINARY body (a release asset, a committed zip, a logo).
+ * Read a BINARY body (a release asset or a committed zip).
  *
  * Authentication here is not symmetric with the JSON reads, and getting it wrong
  * is silent: GitHub redirects a private release asset to
@@ -1377,7 +1410,7 @@ async function fetchJsonWithHeaders<T>(
  * would replay our headers, token included, onto the storage host.
  */
 async function fetchBytes(
-  transport: typeof fetch,
+  transport: GitHubTransport,
   url: string,
   cap: number,
   timeoutMs = FETCH_TIMEOUT_MS,
@@ -1388,36 +1421,58 @@ async function fetchBytes(
 ): Promise<FetchResult<Uint8Array>> {
   const auth = marketAuthHeaders(token);
   const hasAuth = typeof auth.Authorization === 'string';
+  // A mirror can answer 200 with an HTML challenge instead of the archive; that
+  // is a CONTENT failure of the source, so the parser returns null and
+  // `githubFetch` demotes that mirror and retries the origin once.
+  let rejection = 'the answer is not a zip package';
+  let failure: FetchResult<Uint8Array> | undefined;
   try {
-    let res = await transport(url, {
-      headers: { ...auth, 'User-Agent': 'OmniCellRouter/plugin-market' },
-      // MANUAL so the redirect can be followed without replaying the token.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    // Follow exactly one redirect chain, dropping the token from the first
-    // hop that leaves the GitHub API host.
-    let hops = 0;
-    while (res.status >= 300 && res.status < 400 && hops < 5) {
-      const location = res.headers.get('location');
-      if (!location) break;
-      const next = new URL(location, url);
-      const sameHost = next.hostname === new URL(url).hostname;
-      const headers: Record<string, string> = {
-        ...(hasAuth && sameHost ? { Authorization: auth.Authorization! } : {}),
-        'User-Agent': 'OmniCellRouter/plugin-market',
-      };
-      res = await transport(next.toString(), {
-        headers,
+    const outcome = await transport.read<FetchResult<Uint8Array>>(
+      url,
+      {
+        headers: { ...auth, 'User-Agent': 'OmniCellRouter/plugin-market' },
+        // MANUAL so the redirect can be followed without replaying the token.
         redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs),
-      });
-      hops += 1;
-    }
-    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    const bytes = await readCapped(res, cap);
-    if (!bytes) return { ok: false, error: `the answer exceeds the ${Math.round(cap / 1024)} KiB cap` };
-    return { ok: true, value: bytes };
+      },
+      async (first) => {
+        let res = first;
+        // Follow exactly one redirect chain, dropping the token from the first
+        // hop that leaves the GitHub API host.
+        let hops = 0;
+        while (res.status >= 300 && res.status < 400 && hops < 5) {
+          const location = res.headers.get('location');
+          if (!location) break;
+          const next = new URL(location, url);
+          const sameHost = next.hostname === new URL(url).hostname;
+          const headers: Record<string, string> = {
+            ...(hasAuth && sameHost ? { Authorization: auth.Authorization! } : {}),
+            'User-Agent': 'OmniCellRouter/plugin-market',
+          };
+          res = await transport(next.toString(), {
+            headers,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          hops += 1;
+        }
+        if (!res.ok) {
+          failure = { ok: false, status: res.status, error: `HTTP ${res.status}` };
+          return failure;
+        }
+        const bytes = await readCapped(res, cap);
+        if (!bytes) {
+          failure = { ok: false, error: `the answer exceeds the ${Math.round(cap / 1024)} KiB cap` };
+          return failure;
+        }
+        if (!isZip(bytes)) {
+          rejection = 'the answer is not a zip package';
+          return null;
+        }
+        return { ok: true, value: bytes };
+      }
+    );
+    return outcome ?? failure ?? { ok: false, error: rejection };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -1775,7 +1830,7 @@ interface ReleasePayload {
 async function resolvePackage(
   entry: NormalizedRegistryEntry,
   manifest: PluginManifest,
-  transport: typeof fetch,
+  transport: GitHubTransport,
   defaultBranch: string | undefined,
   token?: string | null
 ): Promise<{ pkg?: MarketPackage; error?: string }> {
@@ -1890,7 +1945,7 @@ async function fetchRow(
   entry: NormalizedRegistryEntry,
   installed: PluginView[],
   fetchedAt: number,
-  transport: typeof fetch,
+  transport: GitHubTransport,
   sources: Record<string, PluginSourceRecord>
 ): Promise<{ row: PluginMarketRow; logoFile?: string; staleFallback?: boolean }> {
   const base: PluginMarketRow = {
@@ -2156,7 +2211,7 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
     : undefined;
   // A `proxy` setting with no endpoint refuses the whole read with its own
   // sentence, instead of showing an empty market that reads as "no plugins".
-  let transport: typeof fetch;
+  let transport: GitHubTransport;
   try {
     transport = marketTransport(settings, deps.fetchImpl);
   } catch (err) {
@@ -2356,7 +2411,7 @@ export async function prepareMarketPackage(
   if (!row.package) return { error: row.packageError ?? 'this repository publishes no installable package' };
   // The SAME egress the rows were read over: an install must not leave the machine
   // on a route the operator did not choose for this feature.
-  let transport: typeof fetch;
+  let transport: GitHubTransport;
   try {
     transport = marketTransport(readMarketSettings(), deps.fetchImpl);
   } catch (err) {

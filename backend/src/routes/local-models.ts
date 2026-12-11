@@ -98,7 +98,7 @@ import {
   writeLocalModelSettings,
   type HfMirrorPreset,
 } from '../local/settings.js';
-import { localProxyConfigured, localTransport } from '../local/transport.js';
+import { localGitHubTransport, localProxyConfigured, localTransport } from '../local/transport.js';
 
 /**
  * Live installs keyed by transfer id (`engine:<id>`). A walked-away client fires no
@@ -481,8 +481,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // Version choice is the engine's business: a nightly-tag engine ships
       // `listTags`, a single-channel engine answers with its one release tag.
       const tags = engine.listTags
-        ? await engine.listTags(localTransport())
-        : [(await engine.resolveRelease(localTransport())).tag];
+        ? await engine.listTags(localGitHubTransport())
+        : [(await engine.resolveRelease(localGitHubTransport())).tag];
       return { status: 'ok', tags };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'release lookup failed';

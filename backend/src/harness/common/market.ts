@@ -9,6 +9,8 @@ import type { TreeEntry } from '../tree.js';
 import type { HarnessHostId, HarnessSourceView } from '../types.js';
 import { fetchWithRetry, type FailureReason } from '../net.js';
 
+import { githubFetch } from '../../utils/github.js';
+
 /**
  * The shared market core (ADR-0015 §D6/§D9/§D10): the row contract every market answers in, the
  * browse cache and dispatcher, and the operator-added git-source store with its probe.
@@ -230,7 +232,7 @@ export async function browseSource(
   // A forced re-read drops this source's window BEFORE the adapter computes its cache key, so the
   // adapter's own read-through starts from an empty family and genuinely asks upstream.
   if (opts.refresh) evictBrowseCache(source.id);
-  return adapter(query, limit, page, sort, opts.fetchImpl);
+  return adapter(query, limit, page, sort, githubFetch(opts.fetchImpl ?? fetch, 'direct'));
 }
 
 // ---------------------------------------------------------------------------
@@ -1233,6 +1235,10 @@ export async function probeMarketplace(
   fetchImpl: typeof fetch = fetch,
   opts: ProbeOptions = {},
 ): Promise<ProbeOutcome> {
+  // Operator-added sources are probed from several entry points (the HTTP routes, the boot
+  // scheduler, native-marketplace imports); wrapping HERE covers all of them. A caller that
+  // already bound an egress transport passes it through; only GitHub-shaped URLs are mirrored.
+  fetchImpl = githubFetch(fetchImpl, 'direct');
   if (!REPO_RE.test(entry.repo)) return { ok: false, code: 'bad_request', message: `invalid repo '${entry.repo}'` };
   const scoped = normalizeExtensionDir(entry.extensionDir);
   if (scoped !== null && typeof scoped !== 'string') return { ok: false, code: 'bad_request', message: scoped.error };

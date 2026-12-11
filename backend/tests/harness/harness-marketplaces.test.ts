@@ -32,6 +32,7 @@ import { harvestIndex, readIndex } from '../../src/harness/plugin/catalog.js';
 import { registerHarnessRoutes } from '../../src/routes/harness.js';
 import { allHostProbes } from '../../src/harness/plugin/adapters/index.js';
 import { DSH_PROBE_OPTIONS, dshBundleOf } from '../../src/harness/plugin/adapters/dsh.js';
+import { configureGitHubMirrors, resetGitHubSourcesForTests } from '../../src/utils/github.js';
 
 /**
  * Operator git-marketplace sources (ADR-0015 §D6 git-repo type): probe recognition (manifest
@@ -135,6 +136,28 @@ describe('git-marketplace probe', () => {
     expect(probe.snapshot.authorAdapters).toContain('grok');
     expect(probe.snapshot.authorAdapters).toContain('openclaw');
     expect(probe.snapshot.unsupported.some((u) => u.shape === 'hooks')).toBe(true);
+  });
+
+  it('probes through a configured anonymous GitHub mirror (ADR-0048)', async () => {
+    sandboxHome();
+    configureGitHubMirrors(['https://gh-proxy.com/']);
+    try {
+      const calls: string[] = [];
+      const inner = fakeFetch();
+      const recording = (async (input: unknown, init?: RequestInit) => {
+        calls.push(String(input));
+        return inner(input as string, init);
+      }) as typeof fetch;
+      const entry = { slug: 'mirrored', repo: 'owner/repo', enabled: true, addedAt: 0, rescan: { enabled: false, intervalMs: 86_400_000 } };
+      const probe = await probeMarketplace(entry, recording, { catalog: CLAUDE_CATALOG, persist: false });
+      expect(probe.ok).toBe(true);
+      // The probe's first GitHub read is the mirror-prefixed origin; the origin URL stays the
+      // final fallback inside `githubFetch`.
+      expect(calls[0]).toBe('https://gh-proxy.com/https://api.github.com/repos/owner/repo');
+    } finally {
+      resetGitHubSourcesForTests();
+      configureGitHubMirrors([]);
+    }
   });
 
   it('falls back to a whole-tree scan (shortest path wins) with no manifest', async () => {

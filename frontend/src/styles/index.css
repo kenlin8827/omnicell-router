@@ -366,6 +366,14 @@ td, th {
   padding: 16px;
 }
 
+/* Settings cards: one hairline under every card title, so the body reads as
+   a section instead of floating directly beneath the heading. */
+.settings-cards > .sub-card > :first-child {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--divider);
+}
+
+
 /* ── Model catalog tab (ModelMarketPage, engine-catalog) ─────────────────
    ONE alignment system, in three parts, so nothing floats between gutters:
 

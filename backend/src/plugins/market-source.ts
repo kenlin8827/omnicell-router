@@ -1,3 +1,5 @@
+import { gitAuthorization, gitEnvFor, githubCloneSourcesFor } from '../utils/github.js';
+import { fetchViaProxy } from '../utils/proxy.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,64 +83,6 @@ function toolMissing(command: string): string | undefined {
   const probe = run(command, ['--version'], process.cwd(), 15_000);
   if (probe.ok) return undefined;
   return `${command} is required to build a plugin from source but is not available on this machine`;
-}
-
-/**
- * Git configuration for ONE child, delivered through the ENVIRONMENT
- * (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`) instead of the
- * command line.
- *
- * A private plugin repository's card reads fine — every one of those reads
- * carries its source's token — but `git clone` is a SEPARATE process that knows
- * nothing about the market's credential model, so an anonymous clone of a
- * private repository answers `Invalid username or token` on a machine where the
- * card looked perfectly healthy (ADR-0037 §8). That is the half that used to be
- * missing.
- *
- * `-c http.<url>.extraheader=…` would work too, and it is deliberately NOT used:
- * argv is readable by any process on the machine and lands in crash reports and
- * shell history. An env var is inherited by the single child and printed by
- * nothing.
- *
- * The identity is `x-access-token`, GitHub's own spelling for "an OAuth/PAT used
- * as a git password" — a PAT sent as a username half is rejected by some
- * endpoints and confuses the ones that accept it.
- *
- * `http.proxy` rides the same channel so git has exactly ONE route: `git` honours
- * both this and the ambient `https_proxy` (which the caller strips), so a
- * gateway running with `HTTPS_PROXY` pointed at its own ingress proxy can no
- * longer send a clone back through itself. `credential.helper` is emptied for
- * the same reason a prompt is disabled — a stored credential or an interactive
- * prompt would add a second, silent path to the same repository.
- */
-function gitEnv(host: string, authorization: string | undefined, proxy: string | undefined): NodeJS.ProcessEnv {
-  const config: Array<[string, string]> = [];
-  if (authorization) config.push([`http.https://${host}/.extraheader`, authorization]);
-  if (proxy) config.push(['http.proxy', proxy]);
-  // A gateway is behind a proxy more often than a laptop is, and flaky TLS
-  // through one reset git's HTTP/2 multiplexed upload mid-pack far more readily
-  // than a plain HTTP/1.1 body (`Recv failure: Connection was reset`,
-  // `expected flush after ref listing`). One connection per request is slower
-  // and vastly more reliable — this is a bounded build, not a hot path.
-  config.push(['http.version', 'HTTP/1.1']);
-  config.push(['credential.helper', '']);
-  const env: NodeJS.ProcessEnv = {
-    GIT_CONFIG_COUNT: String(config.length),
-    // A gateway has no terminal: a prompt would hang the build forever.
-    GIT_TERMINAL_PROMPT: '0',
-  };
-  config.forEach(([key, value], index) => {
-    env[`GIT_CONFIG_KEY_${index}`] = key;
-    env[`GIT_CONFIG_VALUE_${index}`] = value;
-  });
-  return env;
-}
-
-/** The `Authorization` header value git sends for one token (base64 of
- *  `x-access-token:<token>`). Built here so the token VALUE never has to travel
- *  as its own argument past this point. */
-function gitAuthorization(token: string): string {
-  return `Authorization: Basic ${Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')}`;
 }
 
 /** Whether a failed clone was refused by AUTHENTICATION rather than by a bad
@@ -287,8 +231,12 @@ export async function buildPackageFromSource(
     // GitHub PAT is meaningless to an npm resolver, and `GIT_CONFIG_*` (carrying
     // the extraheader) would hand it to any `git` a prepare script spawns.
     const installEnv: NodeJS.ProcessEnv = { ...env, ...proxyEnv };
-    const cloneArgs = ['clone', '--depth', '1', '--branch', ref, '--single-branch', `https://github.com/${repo}.git`, 'checkout'];
-    const cloneAs = (extraheader: string | undefined): CommandResult =>
+    const repoUrl = `https://github.com/${repo}.git`;
+    const cloneArgs = ['clone', '--depth', '1', '--branch', ref, '--single-branch', repoUrl, 'checkout'];
+    const clearCheckout = () => {
+      fs.rmSync(path.join(workspace, 'checkout'), { recursive: true, force: true });
+    };
+    const cloneAs = (extraheader: string | undefined, mirror?: string): CommandResult =>
       exec(
         'git',
         cloneArgs,
@@ -296,10 +244,34 @@ export async function buildPackageFromSource(
         BUILD_TOTAL_TIMEOUT_MS / 2,
         // No credential means no extraheader AT ALL — `x-access-token:` with an
         // empty password is a 401, not "anonymous".
-        { ...env, ...gitEnv('github.com', extraheader, opts.egressProxy), ...proxyEnv }
+        { ...env, ...gitEnvFor({ authorization: extraheader, mirror, proxy: opts.egressProxy }), ...proxyEnv }
       );
     const withToken = token ? gitAuthorization(token) : undefined;
-    let clone = cloneAs(withToken);
+    const cloneAnonymously = async (): Promise<CommandResult> => {
+      // A name-only mirror is probed for the smart HTTP protocol BEFORE it is
+      // handed to git; a mirror that cannot serve `info/refs` would fail the
+      // clone with a misleading "repository not found".
+      const probe: typeof fetch = opts.egressProxy
+        ? ((input, init) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          return fetchViaProxy(url, init ?? {}, opts.egressProxy!);
+        }) as typeof fetch
+        : fetch;
+      const mirrors = exec === run
+        ? await githubCloneSourcesFor(repoUrl, opts.egressProxy ? `proxy:${opts.egressProxy}` : 'direct', probe)
+        : [];
+      let last: CommandResult | undefined;
+      for (const mirror of [...mirrors, undefined]) {
+        if (last) clearCheckout();
+        last = cloneAs(undefined, mirror);
+        if (last.ok) {
+          if (mirror) opts.onLog?.(`${repo} cloned through the configured GitHub mirror`);
+          return last;
+        }
+      }
+      return last!;
+    };
+    let clone = withToken ? cloneAs(withToken) : await cloneAnonymously();
     if (!clone.ok && withToken && cloneRefusedAuth(clone)) {
       // GITHUB ANSWERS 401 TO A BAD CREDENTIAL EVEN FOR A PUBLIC REPOSITORY, so a
       // token that expired (or a fine-grained one that lost repository access)
@@ -311,8 +283,8 @@ export async function buildPackageFromSource(
       // A TRANSPORT failure is never retried: the token was not the problem, and
       // a second attempt would only double a slow timeout.
       opts.onLog?.(`the credential for ${repo} was refused; retrying the clone anonymously`);
-      fs.rmSync(path.join(workspace, 'checkout'), { recursive: true, force: true });
-      clone = cloneAs(undefined);
+      clearCheckout();
+      clone = await cloneAnonymously();
       if (clone.ok) {
         opts.onLog?.(
           `${repo} cloned ANONYMOUSLY — it is readable without the token that was supplied, so that token is expired, revoked, or not scoped to it`

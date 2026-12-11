@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { compareVersions, isNewerVersion, parseVersion } from '../../src/utils/semver.js';
+import { configureGitHubMirrors } from '../../src/utils/github.js';
 import {
   createUpdateChecker,
   RELEASES_URL,
@@ -171,5 +172,32 @@ describe('release update checker', () => {
     expect(snapshot.error).toBe('GitHub release payload has no tag_name');
     expect(snapshot.latestVersion).toBeNull();
     expect(snapshot.updateAvailable).toBe(false);
+  });
+
+  it('falls back to the origin when a mirror answers JSON without a release tag', async () => {
+    configureGitHubMirrors('https://mirror.example/');
+    let mirrorCalls = 0;
+    let originCalls = 0;
+    const checker = createUpdateChecker({
+      currentVersion: '0.6.0',
+      fetchImpl: async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('mirror.example')) {
+          mirrorCalls += 1;
+          return jsonResponse({});
+        }
+        originCalls += 1;
+        return jsonResponse(releasePayload('v0.7.0'));
+      },
+    });
+    try {
+      const snapshot = await checker.refresh();
+      expect(snapshot.latestVersion).toBe('0.7.0');
+      expect(snapshot.error).toBeUndefined();
+      expect(mirrorCalls).toBe(1);
+      expect(originCalls).toBe(1);
+    } finally {
+      configureGitHubMirrors([]);
+    }
   });
 });

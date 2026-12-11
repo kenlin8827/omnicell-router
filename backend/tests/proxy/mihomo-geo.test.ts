@@ -3,7 +3,7 @@
  * evaluated from are an EXPLICIT download, because the core exits fatally when
  * it has to fetch them itself and the fetch fails.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { beforeEach, afterEach, describe, expect, test } from 'bun:test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import {
   MIHOMO_GEO_ASSETS,
   rulesNeedGeo,
 } from '../../src/egress-proxy/mihomo-geo.js';
+import { configureGitHubMirrors, resetGitHubSourcesForTests } from '../../src/utils/github.js';
 
 const dirs: string[] = [];
 
@@ -24,6 +25,11 @@ function tempDir(): string {
   dirs.push(dir);
   return dir;
 }
+
+beforeEach(() => {
+  resetGitHubSourcesForTests();
+  configureGitHubMirrors([]);
+});
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -258,5 +264,42 @@ describe('mihomo geo databases', () => {
     expect(third.code).toBe('checksum-failed');
     expect(fs.readFileSync(path.join(dir, asset.file)).length).toBe(body.length);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a mirror HTML digest answer falls back to the origin before the bytes are trusted', async () => {
+    configureGitHubMirrors(['https://gh-proxy.com/']);
+    const dir = tempDir();
+    const bodies = new Map(
+      MIHOMO_GEO_ASSETS.map((asset) => [asset.file, new Uint8Array(2048).fill(asset.key === 'geoip' ? 3 : 4)]),
+    );
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      const u = String(url);
+      requested.push(u);
+      if (u.endsWith('.sha256sum')) {
+        if (u.startsWith('https://gh-proxy.com/')) {
+          return new Response('<html>challenge</html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        const asset = MIHOMO_GEO_ASSETS.find(
+          (candidate) => u.toLowerCase() === `${candidate.url}.sha256sum`.toLowerCase(),
+        );
+        if (!asset) return new Response('', { status: 404 });
+        const digest = crypto.createHash('sha256').update(bodies.get(asset.file)!).digest('hex');
+        return new Response(`${digest}  ${asset.file}\n`, { status: 200 });
+      }
+      const asset = MIHOMO_GEO_ASSETS.find((candidate) => u.toLowerCase().endsWith(`/${candidate.file.toLowerCase()}`));
+      return new Response(asset ? bodies.get(asset.file)! : '', { status: asset ? 200 : 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await downloadMihomoGeoAssets(dir, { fetchImpl });
+    expect(result.ok).toBe(true);
+    // The mirror's HTML answer is not a digest: the wrapper must demote it and
+    // ask the origin before the asset download can be verified.
+    expect(requested).toContain(`https://gh-proxy.com/${MIHOMO_GEO_ASSETS[0]!.url}.sha256sum`);
+    expect(requested).toContain(`${MIHOMO_GEO_ASSETS[0]!.url}.sha256sum`);
+    expect(geoAssetsPresent(dir)).toBe(true);
   });
 });

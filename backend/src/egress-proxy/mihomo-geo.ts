@@ -23,6 +23,7 @@ import { MIHOMO_GEO_STALE_DAYS } from '../config/defaults.js';
 import type { OsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
 import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
+import { githubFetch, githubSourcesFor, type GitHubTransport } from '../utils/github.js';
 import { fetchViaProxy } from '../utils/proxy.js';
 import { assetPartPaths, cleanupAssetPart, downloadAssetToFile, parseAssetDigest, withAssetLock } from './asset-download.js';
 
@@ -189,18 +190,23 @@ export interface DownloadMihomoGeoResult {
  * the transfer is still resumable from the recorded ETag.
  */
 async function resolveAssetDigest(
-  fetchImpl: typeof fetch,
+  fetchImpl: GitHubTransport,
   url: string,
   headers: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  try {
-    const res = await fetchImpl(`${url}${SHA256SUM_SUFFIX}`, { headers, ...(signal ? { signal } : {}) });
-    if (!res.ok) return undefined;
-    return parseAssetDigest((await res.text()).trim().split(/\s+/)[0]);
-  } catch {
-    return undefined;
-  }
+  // Read through the transport's content-aware path: a mirror that answers an
+  // HTML challenge with 200 must be demoted and the origin retried, or the
+  // download loses the digest that protects it.
+  const digest = await fetchImpl.read(
+    `${url}${SHA256SUM_SUFFIX}`,
+    { headers, ...(signal ? { signal } : {}) },
+    async (res) => {
+      if (!res.ok) return null;
+      return parseAssetDigest((await res.text()).trim().split(/\s+/)[0]) ?? null;
+    },
+  );
+  return digest ?? undefined;
 }
 
 async function fetchAsset(
@@ -213,14 +219,15 @@ async function fetchAsset(
   const dest = path.join(dir, asset.file);
   const { partPath } = assetPartPaths(dest);
   const headers = { 'User-Agent': USER_AGENT, Accept: 'text/plain' };
-  const digest = await resolveAssetDigest(fetchImpl, asset.url, headers, signal);
+  const digest = await resolveAssetDigest(githubFetch(fetchImpl, 'direct'), asset.url, headers, signal);
   const downloaded = await downloadAssetToFile({
     url: asset.url,
+    sources: githubSourcesFor(asset.url, 'direct'),
     partPath,
     fetchImpl,
     maxBytes: MAX_GEO_BYTES,
-    ...(digest ? { sha256: digest } : {}),
     headers: { 'User-Agent': USER_AGENT },
+    ...(digest ? { sha256: digest } : {}),
     ...(signal ? { signal } : {}),
     ...(onProgress ? { onProgress: (bytes, total) => onProgress(asset.key, bytes, total) } : {}),
   });
