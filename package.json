@@ -54,7 +54,8 @@
     "verify:vocabulary": "bun --no-env-file scripts/verify-retired-vocabulary.ts",
     "typecheck": "tsc -p backend --noEmit && tsc -p frontend --noEmit && bun --no-env-file scripts/typecheck-plugins.ts",
     "prepublishOnly": "bun run build",
-    "logos:fetch": "bun --no-env-file scripts/fetch-provider-logos.ts"
+    "logos:fetch": "bun --no-env-file scripts/fetch-provider-logos.ts && bun --no-env-file scripts/fetch-model-logos.ts",
+    "logos:check": "bun --no-env-file scripts/fetch-model-logos.ts --check"
   },
   "keywords": [
     "llm",

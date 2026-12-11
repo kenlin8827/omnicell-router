@@ -29,6 +29,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
+/**
+ * Known on-disk model libraries the background sync can watch. The ids match
+ * the import source switch (`path` is never a sync source: an operator path is
+ * a one-off choice, not a library root).
+ */
+export const LIBRARY_SYNC_SOURCE_IDS = ['huggingface', 'lmstudio', 'ollama'] as const;
+export type LibrarySyncSourceId = (typeof LIBRARY_SYNC_SOURCE_IDS)[number];
+
+/** Per-source opt-in for automatic library import. Only `true` rows are
+ *  stored — absence is the one spelling of "off", exactly like the engine
+ *  switches below. */
+export type LocalLibrarySyncSettings = Partial<Record<LibrarySyncSourceId, boolean>>;
 
 export interface LocalModelSettings {
   /** HuggingFace base URL override (mirror). Absent = env/default. */
@@ -57,6 +69,10 @@ export interface LocalModelSettings {
    *  are stored — the flag mirrors `InstalledModel.enabled`, and absence is
    *  the one spelling of "enabled". */
   engines?: Record<string, { enabled?: boolean }>;
+  /** Opt-in automatic import from known model libraries (ADR-0043). A source
+   *  is watched only while its row is `true`; sync registers NEW GGUF files
+   *  in place and never removes a row whose file disappeared. */
+  librarySync?: LocalLibrarySyncSettings;
 }
 
 /** The market's egress: `direct` uses the runtime's own fetch, `proxy` the
@@ -184,6 +200,17 @@ export function readLocalModelSettings(): LocalModelSettings {
       }
       if (Object.keys(clean).length > 0) out.engines = clean;
     }
+    // Library auto-sync opt-ins: only an explicit `true` turns a source on.
+    // `false`/junk read as off and are dropped on the next write, so a
+    // hand-edited file can never arm a background scan by accident.
+    const librarySync = parsed.librarySync;
+    if (librarySync && typeof librarySync === 'object' && !Array.isArray(librarySync)) {
+      const clean: LocalLibrarySyncSettings = {};
+      for (const source of LIBRARY_SYNC_SOURCE_IDS) {
+        if ((librarySync as Record<string, unknown>)[source] === true) clean[source] = true;
+      }
+      if (Object.keys(clean).length > 0) out.librarySync = clean;
+    }
     return out;
   } catch {
     return {};
@@ -247,4 +274,11 @@ export function resolveEngineEnabled(engineId: string, enabledByDefault = true):
   const stored = readLocalModelSettings().engines?.[engineId]?.enabled;
   if (typeof stored === 'boolean') return stored;
   return enabledByDefault !== false;
+}
+
+/** Enabled library sources, in the console's fixed order. Reads the store on
+ *  every call: the scheduler has no cached copy, so a console toggle applies
+ *  on the next tick without a gateway restart. */
+export function resolveLibrarySyncSources(settings: LocalModelSettings = readLocalModelSettings()): LibrarySyncSourceId[] {
+  return LIBRARY_SYNC_SOURCE_IDS.filter((source) => settings.librarySync?.[source] === true);
 }

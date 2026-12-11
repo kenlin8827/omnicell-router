@@ -3,7 +3,7 @@
  * accordion with kind/cat/query filters). Presentation only — state and
  * callbacks come from `useMarketCore` via the shell.
  */
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Download, Eye, Loader2, MemoryStick } from 'lucide-react';
 import { type LocalEngineCatalogFamily, type LocalEngineCatalogModel } from '../../lib/api';
@@ -11,6 +11,9 @@ import { refusalPartName } from '../../lib/local-engine-verdict';
 import { useI18n } from '../../i18n/I18nContext';
 import { SearchInput } from '../../components/SearchInput';
 import { Chip } from '../../components/Chip';
+import { ModelFamilyLogo } from '../../components/ModelFamilyLogo';
+import { ModelFamilyFilter } from '../../components/ModelFamilyFilter';
+import { modelFamilyLabelById, UNKNOWN_FAMILY_FILTER } from '../../lib/model-families';
 import {
   CAT_KEY,
   CAT_PILLS,
@@ -54,6 +57,8 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     changeCatalogKind,
     catalogCat,
     changeCatalogCat,
+    catalogFamily,
+    changeCatalogFamily,
     openModel,
     toggleModel,
     showCatalogDetails,
@@ -65,6 +70,12 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     renderInstalledCell,
     renderPreparingCell,
   } = core;
+  /** Catalog rows as matcher facts, memoized so the filter's option counts do
+   *  not re-walk every size on each render. */
+  const familyFacts = useMemo(
+    () => catalog?.families.flatMap((family) => family.models.map((model) => ({ repo: model.repo, name: model.id }))) ?? [],
+    [catalog],
+  );
 
   /**
    * One size of one catalog family, as a row inside the family's accordion
@@ -238,8 +249,8 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         </div>
       );
     }
-    const filtering = catalogQuery.trim().length > 0 || catalogKindFilter !== 'all' || catalogCat !== 'all';
-    const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, catalogCat);
+    const filtering = catalogQuery.trim().length > 0 || catalogKindFilter !== 'all' || catalogCat !== 'all' || catalogFamily !== '';
+    const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, catalogCat, catalogFamily);
     const modelGroups = groupCatalogByRepo(rows);
     return (
       <div style={TAB_COLUMN}>
@@ -286,6 +297,14 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             placeholder={t('localModels.catalogSearchPlaceholder')}
             style={{ maxWidth: 420 }}
           />
+          <ModelFamilyFilter
+            items={familyFacts}
+            value={catalogFamily}
+            onChange={changeCatalogFamily}
+            allLabel={t('localModels.familyAll')}
+            otherLabel={t('localModels.familyOther')}
+            style={{ width: 180 }}
+          />
         </div>
         {/* Toolbar: hint text (may wrap), then the version chip and the Details
             toggle, all CENTER-aligned on one line — they used to be top-aligned,
@@ -309,11 +328,17 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 {catalogQuery.trim()
                   ? t('localModels.catalogNoMatch', { query: catalogQuery.trim() })
-                  : catalogCat !== 'all'
-                    ? t('localModels.catalogCatEmpty', { cat: t(`localModels.${CAT_KEY[catalogCat]}`) })
-                    : t('localModels.catalogKindEmpty', {
-                      kind: t(catalogKindFilter === 'general' ? 'localModels.catalogKindGeneral' : 'localModels.catalogKindDedicated'),
-                    })}
+                  : catalogFamily
+                    ? t('localModels.familyEmpty', {
+                      family: catalogFamily === UNKNOWN_FAMILY_FILTER
+                        ? t('localModels.familyOther')
+                        : modelFamilyLabelById(catalogFamily),
+                    })
+                    : catalogCat !== 'all'
+                      ? t('localModels.catalogCatEmpty', { cat: t(`localModels.${CAT_KEY[catalogCat]}`) })
+                      : t('localModels.catalogKindEmpty', {
+                        kind: t(catalogKindFilter === 'general' ? 'localModels.catalogKindGeneral' : 'localModels.catalogKindDedicated'),
+                      })}
               </div>
             )}
             {modelGroups.map(({ repo, rows: pairs }) => {
@@ -352,6 +377,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                     <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
                       {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
                     </span>
+                    <ModelFamilyLogo name={catalogModelBase(repo)} repo={repo} size={36} />
                     {/* The model — not the family — is the headline. The repo
                         basename is what an operator searches for and installs. */}
                     <span className="catalog-family-title">{catalogModelBase(repo)}</span>

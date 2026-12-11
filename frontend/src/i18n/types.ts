@@ -4653,10 +4653,33 @@ hiddenBadge: string;
     importDone: string;
     importDuplicate: string;
     importNoneFound: string;
+    /** Settings page: background import from known model libraries (ADR-0043). */
+    librarySyncTitle: string;
+    librarySyncHint: string;
+    librarySyncToggle: string;
+    librarySyncNow: string;
+    librarySyncRunning: string;
+    librarySyncDone: string;
+    librarySyncNoNew: string;
+    librarySyncAt: string;
+    librarySyncNever: string;
+    librarySyncAdded: string;
+    librarySyncErrors: string;
     /** Display name for rows whose repo is the `local-import` marker. */
     importedRepo: string;
     /** Source label for registry-downloaded rows (ADR-0044 §7 meta line). */
     downloadedRepo: string;
+    /** Provenance filter labels (ADR-0043): where an installed row came from. */
+    sourceAll: string;
+    sourceDownload: string;
+    sourceHuggingFace: string;
+    sourceLmStudio: string;
+    sourceOllama: string;
+    sourcePath: string;
+    /** Family filter on the installed registry and every marketplace tab. */
+    familyAll: string;
+    familyOther: string;
+    familyEmpty: string;
     /** Settings page (mirror / token / storage dir). */
     settingsTitle: string;
     settingsSubtitle: string;
@@ -4963,8 +4986,6 @@ hiddenBadge: string;
     /** Toast: the pack finished; the model row now offers Run. */
     packDone: string;
     runLogs: string;
-    /** Search tab: the engine filter's label above its dropdown. */
-    compatEngineLabel: string;
     /** Search tab: the dropdown's "no engine filter" option. */
     compatEngineAll: string;
     engineCompatBadge: string;

@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { getAllClientStatuses, setupClient, teardownClient, checkClientUpdatesNow } from '../cli/clients/index.js';
 import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
@@ -1106,10 +1107,14 @@ export function registerConsoleRoutes(
 
   // 1b. Public assets copied verbatim from frontend/public (Vite emits them at
   // the dist root). The hashed `assets/` handler above covers bundles only —
-  // without this route the SPA wildcard below answers `/admin/provider-logos/*`
-  // with index.html, so every bundled logo silently fell back to the remote
-  // catalog (or a monogram) in production/desktop builds. Names are stable (not
-  // content-hashed), so the response revalidates instead of caching immutably.
+  // without this route the SPA wildcard below answers the request with
+  // index.html, so every bundled logo silently fell back to remote art (or a
+  // monogram) in production/desktop builds. Names are stable (not
+  // content-hashed), so the response is stored but revalidated: a strong
+  // content ETag turns an unchanged glyph into a body-less 304.
+  //
+  // Two directories ride the same handler: provider glyphs (catalog rows) and
+  // model-family glyphs (installed-models rows, see fetch-model-logos.ts).
   const PUBLIC_MIME: Record<string, string> = {
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
@@ -1117,20 +1122,37 @@ export function registerConsoleRoutes(
     '.txt': 'text/plain; charset=utf-8',
     '.webmanifest': 'application/manifest+json',
   };
-  app.get('/admin/provider-logos/:file', async (req: FastifyRequest<{ Params: { file: string } }>, reply: FastifyReply) => {
-    const file = req.params.file;
-    if (!file || file.includes('/') || file.includes('\\') || file.includes('..') || file.includes('\0')) {
-      return reply.status(400).send('Bad Request');
-    }
-    const dir = path.join(FRONTEND_DIST, 'provider-logos');
-    const filePath = path.join(dir, file);
-    if (!path.resolve(filePath).startsWith(path.resolve(dir) + path.sep)) {
-      return reply.status(400).send('Bad Request');
-    }
-    const mime = PUBLIC_MIME[path.extname(file).toLowerCase()];
-    if (!mime || !fs.existsSync(filePath)) return reply.status(404).send('Not Found');
-    return reply.header('Cache-Control', 'no-cache').type(mime).send(fs.readFileSync(filePath));
-  });
+  const servePublicAsset = (dirName: string) =>
+    async (req: FastifyRequest<{ Params: { file: string } }>, reply: FastifyReply) => {
+      const file = req.params.file;
+      if (!file || file.includes('/') || file.includes('\\') || file.includes('..') || file.includes('\0')) {
+        return reply.status(400).send('Bad Request');
+      }
+      const dir = path.join(FRONTEND_DIST, dirName);
+      const filePath = path.join(dir, file);
+      if (!path.resolve(filePath).startsWith(path.resolve(dir) + path.sep)) {
+        return reply.status(400).send('Bad Request');
+      }
+      const mime = PUBLIC_MIME[path.extname(file).toLowerCase()];
+      if (!mime || !fs.existsSync(filePath)) return reply.status(404).send('Not Found');
+      const body = fs.readFileSync(filePath);
+      const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
+      reply.header('Cache-Control', 'no-cache').header('ETag', etag);
+      const inm = req.headers['if-none-match'];
+      if (inm) {
+        const matched = (Array.isArray(inm) ? inm : [inm])
+          .join(',')
+          .split(',')
+          .some((tag) => {
+            const value = tag.trim();
+            return value === '*' || (value.startsWith('W/') ? value.slice(2) : value) === etag;
+          });
+        if (matched) return reply.status(304).send();
+      }
+      return reply.type(mime).send(body);
+    };
+  app.get('/admin/provider-logos/:file', servePublicAsset('provider-logos'));
+  app.get('/admin/model-logos/:file', servePublicAsset('model-logos'));
 
   // 2. React SPA HTML Handler
   const handleHtml = async (_req: any, reply: any) => {
@@ -5499,11 +5521,18 @@ export function registerConsoleRoutes(
     app.post(`${prefix}/opencode/providers/:id/models/clear`, withPoolSync(registry, ocHandlers.modelsClear));
 
     // Plugin host: read-only views + hot reload of the plugin dir.
-    app.get(`${prefix}/plugins`, async () => {
+    app.get(`${prefix}/plugins`, async (req) => {
       // views only — a read route must not clear+rebuild the live registry
       // (in-flight dispatch/probe would see an empty plugin set mid-rebuild)
       const { listInstalledPluginsWithEnvironment } = await import('../plugins/host.js');
-      return { status: 'ok', plugins: listInstalledPluginsWithEnvironment() };
+      const plugins = listInstalledPluginsWithEnvironment();
+      // `?type=` narrows to the packages occupying that extension AXIS
+      // (ADR-0028): membership in `types`, never equality with the primary
+      // `type`, so a multi-part package answers every axis it declares. An
+      // empty/blank value is no filter, not "match nothing".
+      const query = req.query as Record<string, string | undefined>;
+      const type = typeof query.type === 'string' ? query.type.trim() : '';
+      return { status: 'ok', plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins };
     });
     /**
      * Environment preflight for the loaded packages (ADR-0042).

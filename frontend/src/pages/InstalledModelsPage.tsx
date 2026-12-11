@@ -16,18 +16,25 @@ import {
   type LocalBuildJob,
   type LocalImportSource,
   type LocalInstalledModel,
+  type LocalModelSource,
   type LocalLibrarySource,
   type LocalEngineCatalogRow,
   type LocalModelsListResponse,
 } from '../lib/api';
 import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
+import { matchesModelFamily, modelFamilyLabelById, UNKNOWN_FAMILY_FILTER } from '../lib/model-families';
 import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../lib/local-run-badge';
 import { engineRefusal } from '../lib/local-engine-verdict';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { SearchInput } from '../components/SearchInput';
+import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
+import { ModelFamilyFilter } from '../components/ModelFamilyFilter';
+import { Combobox } from '../components/Combobox';
+import { Dialog } from '../components/Dialog';
 import { FilePickerModal } from '../components/FilePickerModal';
+import { Pagination } from '../components/Pagination';
 import { SegGroup } from '../components/SegGroup';
 import { formatTimestamp, fmtGiB } from '../lib/format';
 
@@ -35,6 +42,30 @@ const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' }
 
 /** Repo marker the backend stamps on imported rows (keep in sync with model-store). */
 const IMPORT_REPO = 'local-import';
+
+/** Every provenance a row can carry, in the filter's display order. */
+const SOURCE_ORDER: LocalModelSource[] = ['download', 'huggingface', 'lmstudio', 'ollama', 'path'];
+
+/** Installed rows are tall cards: page in dozens, like the combo list. */
+const INSTALLED_PAGE_SIZE = 12;
+const INSTALLED_PAGE_SIZES = [12, 24, 48];
+
+/** i18n keys for the provenance labels — a map, not a built key, so the
+ *  console i18n verifier can resolve every key statically. */
+const SOURCE_LABEL_KEYS: Record<LocalModelSource, string> = {
+  download: 'localModels.sourceDownload',
+  huggingface: 'localModels.sourceHuggingFace',
+  lmstudio: 'localModels.sourceLmStudio',
+  ollama: 'localModels.sourceOllama',
+  path: 'localModels.sourcePath',
+};
+
+/** A legacy row (written before provenance was stamped) falls back to the one
+ *  fact it carries: an HF repo id means a gateway download, else an import.
+ *  The backend backfills the real source at boot, so this is a write-failure
+ *  fallback, never the normal answer. */
+const modelSource = (model: LocalInstalledModel): LocalModelSource =>
+  model.source ?? (model.repo === IMPORT_REPO ? 'path' : 'download');
 
 /** One chip label per drafter. n-gram variants collapse to a single chip. */
 function draftChipLabels(model: LocalInstalledModel, t: (key: string) => string): string[] {
@@ -155,8 +186,8 @@ export const InstalledModelsPage: React.FC = () => {
    *  (ADR-0045: this page names no engine). */
   const [engines, setEngines] = useState<LocalEngineCatalogRow[]>([]);
   const [loading, setLoading] = useState(true);
-  /** Import-from-disk row (Path escape hatch, or a known library). */
-  const [showImport, setShowImport] = useState(false);
+  /** Import dialog (Path escape hatch, or a known library). */
+  const [importOpen, setImportOpen] = useState(false);
   const [importSource, setImportSource] = useState<LocalImportSource>('path');
   const [importPath, setImportPath] = useState('');
   const [libraries, setLibraries] = useState<LocalLibrarySource[]>([]);
@@ -174,6 +205,14 @@ export const InstalledModelsPage: React.FC = () => {
   const [query, setQuery] = useState('');
   /** Status filter: all / enabled / disabled (the enable-disable switch). */
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  /** Source filter: '' = every provenance; otherwise the row's origin. */
+  const [sourceFilter, setSourceFilter] = useState<LocalModelSource | ''>('');
+  /** Family filter: the recognized bloodline of a row (unknown rows stay under all). */
+  const [familyFilter, setFamilyFilter] = useState('');
+  /** Client-side paging over the FILTERED registry: the list is one read, so
+   *  a page is a display slice, never a query (ADR-0043). */
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(INSTALLED_PAGE_SIZE);
   const [toggling, setToggling] = useState<string | null>(null);
   /** Inline rename state (ADR-0044 §7): the row being named + the draft.
    *  Every row HAS a name, so opening prefills the current one; saving an empty
@@ -301,27 +340,73 @@ export const InstalledModelsPage: React.FC = () => {
   };
 
   const models = installed?.models ?? [];
+  /** AND-axis shared by the list and its counts: '' accepts every provenance. */
+  const matchesSource = (m: LocalInstalledModel): boolean =>
+    sourceFilter === '' || modelSource(m) === sourceFilter;
+  /** AND-axis shared by the list and its counts: '' accepts every family. */
+  const matchesFamily = (m: LocalInstalledModel): boolean =>
+    matchesModelFamily(m, familyFilter);
   // Filter over every field a row shows — filename, model name, repo,
   // quant and the header name — so a pasted model name lands on its whole
-  // quant family. The status filter is an AND on top of it (a disabled model
-  // only shows under 'disabled' or 'all').
+  // quant family. The status, source and family filters are ANDs on top of it.
   const visibleModels = useMemo(() => {
     const q = query.trim().toLowerCase();
     const byStatus = (m: LocalInstalledModel): boolean =>
       statusFilter === 'all' || (statusFilter === 'disabled') === (m.enabled === false);
     const byQuery = (m: LocalInstalledModel): boolean =>
       `${m.filename} ${m.name ?? ''} ${m.repo} ${m.quant ?? ''} ${m.meta?.name ?? ''}`.toLowerCase().includes(q);
-    return models.filter((m) => byStatus(m) && byQuery(m));
-  }, [models, query, statusFilter]);
-  const disabledCount = useMemo(() => models.filter((m) => m.enabled === false).length, [models]);
-  /** The All chip counts every model matching the SEARCH, not the current
-   *  status filter (under "Disabled" the old code showed the disabled count). */
+    return models.filter((m) => byStatus(m) && matchesSource(m) && matchesFamily(m) && byQuery(m));
+  }, [models, query, statusFilter, sourceFilter, familyFilter]);
+  // A family can disappear when a row is removed (or a refresh lands); drop a
+  // stale selection rather than leaving an empty list with no matching option.
+  useEffect(() => {
+    if (familyFilter && !models.some((m) => matchesModelFamily(m, familyFilter))) setFamilyFilter('');
+  }, [models, familyFilter]);
+  useEffect(() => {
+    setPage(1);
+  }, [query, statusFilter, sourceFilter, familyFilter]);
+  const pageCount = Math.max(1, Math.ceil(visibleModels.length / pageSize));
+  /** Clamp: a refresh or a deletion can shrink the list under the current
+   *  page before the pager's own self-heal effect runs. */
+  const safePage = Math.min(page, pageCount);
+  const pagedModels = useMemo(
+    () => visibleModels.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [visibleModels, safePage, pageSize],
+  );
+  /** The row list owns the scroll; a new page or a re-scoped filter must
+   *  start at its top, or a deep scroll would hide the new slice's first
+   *  rows behind the toolbar. */
+  const listScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    listScrollRef.current?.scrollTo({ top: 0 });
+  }, [safePage, pageSize, query, statusFilter, sourceFilter, familyFilter]);
+  const sourceCounts = useMemo(() => {
+    const counts = new Map<LocalModelSource, number>();
+    for (const model of models) {
+      const source = modelSource(model);
+      counts.set(source, (counts.get(source) ?? 0) + 1);
+    }
+    return counts;
+  }, [models]);
+  /** Offer the source filter only when the list spans more than one origin:
+   *  a registry of pure downloads needs no dead control (same rule as the
+   *  model-type filter on the Models page). */
+  const sourceOptions = SOURCE_ORDER.filter((source) => (sourceCounts.get(source) ?? 0) > 0);
+  const disabledCount = useMemo(
+    () => models.filter((m) => m.enabled === false && matchesSource(m) && matchesFamily(m)).length,
+    [models, sourceFilter, familyFilter]
+  );
+  /** The All chip counts every model matching the SEARCH, source and family,
+   *  not the current status filter (under "Disabled" the old code showed the
+   *  disabled count). */
   const allCount = useMemo(() => {
     const q = query.trim().toLowerCase();
     return models.filter((m) =>
+      (sourceFilter === '' || modelSource(m) === sourceFilter) &&
+      matchesModelFamily(m, familyFilter) &&
       `${m.filename} ${m.name ?? ''} ${m.repo} ${m.quant ?? ''} ${m.meta?.name ?? ''}`.toLowerCase().includes(q)
     ).length;
-  }, [models, query]);
+  }, [models, query, sourceFilter, familyFilter]);
 
   /** Enable / disable one model. A disabled model leaves the run picker and
    *  the gateway catalog (the pool refresh re-lists it out); re-enabling
@@ -404,13 +489,17 @@ export const InstalledModelsPage: React.FC = () => {
     }
   }, []);
 
-  /** Open/close the import strip; probing libraries only when opening. */
-  const toggleImport = () => {
-    setShowImport((open) => {
-      const next = !open;
-      if (next) void refreshLibraries();
-      return next;
-    });
+  /** Open the import dialog; probe libraries only on open. */
+  const openImportDialog = () => {
+    setImportOpen(true);
+    void refreshLibraries();
+  };
+  /** Dismissal paths yield to the layers above: an active import keeps the
+   *  dialog up (progress and the result land here), and the file picker owns
+   *  Escape while it is open (its own listener closes only the picker). */
+  const closeImportDialog = () => {
+    if (importing || pickerOpen) return;
+    setImportOpen(false);
   };
 
   const selectedLibrary = libraries.find((row) => row.id === importSource) ?? null;
@@ -425,7 +514,7 @@ export const InstalledModelsPage: React.FC = () => {
       const result = await api.importLocalModels(importPath.trim(), importSource);
       if (result.imported.length > 0) {
         toast.success(t('localModels.importDone', { n: result.imported.length }));
-        setShowImport(false);
+        setImportOpen(false);
         setImportPath('');
         setImportSource('path');
         void refresh();
@@ -458,7 +547,7 @@ export const InstalledModelsPage: React.FC = () => {
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.installedTitle')}</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -478,81 +567,15 @@ export const InstalledModelsPage: React.FC = () => {
               {detectingDrafts && <Loader2 size={12} style={SPIN} />}
               <span>{t('localModels.runSpecDetect')}</span>
             </button>
-            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={toggleImport}>
+            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={openImportDialog}>
               <FolderPlus size={13} />
               <span>{t('localModels.importAction')}</span>
             </button>
           </div>
         </div>
 
-        {showImport && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <SegGroup
-              size="sm"
-              wrap
-              value={importSource}
-              onChange={(v) => setImportSource(v as LocalImportSource)}
-              options={[
-                { value: 'path', label: t('localModels.importSourcePath') },
-                { value: 'huggingface', label: t('localModels.importSourceHuggingFace') },
-                { value: 'lmstudio', label: t('localModels.importSourceLmStudio') },
-                { value: 'ollama', label: t('localModels.importSourceOllama') },
-              ]}
-            />
-            <div
-              style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !importing) void runImport();
-              }}
-            >
-              {importSource === 'path' ? (
-                <>
-                  <SearchInput value={importPath} onChange={setImportPath} placeholder={t('localModels.importPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
-                  <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
-                    <FolderOpen size={14} />
-                    <span>{t('localModels.browse')}</span>
-                  </button>
-                </>
-              ) : (
-                <div style={{ flex: '1 1 240px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                  {librariesLoading ? (
-                    <span>…</span>
-                  ) : !selectedLibrary?.present ? (
-                    <span>
-                      {t('localModels.importLibraryMissing', {
-                        name:
-                          importSource === 'huggingface'
-                            ? 'HuggingFace'
-                            : importSource === 'lmstudio'
-                              ? 'LM Studio'
-                              : 'Ollama',
-                      })}
-                    </span>
-                  ) : selectedLibrary.modelCount <= 0 ? (
-                    <span>{t('localModels.importLibraryEmpty')}</span>
-                  ) : (
-                    <span>{t('localModels.importLibraryReady', { n: selectedLibrary.modelCount, path: selectedLibrary.root ?? '' })}</span>
-                  )}
-                </div>
-              )}
-              <button
-                className="btn btn-primary"
-                style={{ height: 36, flexShrink: 0, minWidth: 76, placeContent: 'center' }}
-                onClick={() => void runImport()}
-                disabled={
-                  importing ||
-                  (importSource === 'path' ? !importPath.trim() : !selectedLibrary?.present || selectedLibrary.modelCount <= 0)
-                }
-              >
-                {importing ? <Loader2 size={14} style={SPIN} /> : <FolderPlus size={14} />}
-                <span>{t('localModels.importAction')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
         {loading ? (
-          /* The shell above (title, actions, import strip) is already live:
+          /* The shell above (title, actions) is already live:
              only the list waits for the registry read, and it says so instead
              of holding the whole page hostage to a slow scan. */
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -562,11 +585,38 @@ export const InstalledModelsPage: React.FC = () => {
         ) : models.length === 0 ? (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.installedNone')}</div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {/* Search box on any non-empty list: even a handful of models
-                benefits from paste-to-filter (drop a filename, land on its
-                quant family). The status chips sit beside it. */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0 }}>
+            {/* Source filter leads the row: on this page provenance is the
+                first question ("where did this come from"), and it only
+                appears once the registry spans more than one origin. The
+                family axis follows (also only when it has something to
+                separate), then search (it grows) and the enable/disable
+                chips. */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              {sourceOptions.length > 1 && (
+                <Combobox
+                  style={{ fontSize: 'var(--text-sm)', width: 190, cursor: 'pointer' }}
+                  value={sourceFilter}
+                  onChange={(v) => setSourceFilter(v as LocalModelSource | '')}
+                  clearable
+                  options={[
+                    { value: '', label: t('localModels.sourceAll') },
+                    ...sourceOptions.map((source) => ({
+                      value: source,
+                      label: t(SOURCE_LABEL_KEYS[source]),
+                      meta: `(${sourceCounts.get(source) ?? 0})`,
+                    })),
+                  ]}
+                />
+              )}
+              <ModelFamilyFilter
+                items={models}
+                value={familyFilter}
+                onChange={setFamilyFilter}
+                allLabel={t('localModels.familyAll')}
+                otherLabel={t('localModels.familyOther')}
+                style={{ width: 170 }}
+              />
               <SearchInput value={query} onChange={setQuery} placeholder={t('localModels.installedSearchPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 360 }} />
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {(['all', 'enabled', 'disabled'] as const).map((status) => (
@@ -589,10 +639,22 @@ export const InstalledModelsPage: React.FC = () => {
                 ))}
               </div>
             </div>
+            {/* Rows own the scroll: the header, the filter toolbar above and
+                the pager below stay put while the list itself scrolls. The
+                pane never scrolls, so the pager cannot be scrolled away. */}
+            <div ref={listScrollRef} style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, overflowY: 'auto' }}>
             {visibleModels.length === 0 ? (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.installedSearchEmpty')}</div>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {familyFilter
+                  ? t('localModels.familyEmpty', {
+                    family: familyFilter === UNKNOWN_FAMILY_FILTER
+                      ? t('localModels.familyOther')
+                      : modelFamilyLabelById(familyFilter),
+                  })
+                  : t('localModels.installedSearchEmpty')}
+              </div>
             ) : null}
-            {visibleModels.map((model) => {
+            {pagedModels.map((model) => {
               /* Family-locked engines that CANNOT serve yet: the family match
                  is what makes them worth offering, the `?` names the gap
                  (ADR-0045 §8). A serving engine is already named by the
@@ -750,6 +812,15 @@ export const InstalledModelsPage: React.FC = () => {
               return (
               <div key={model.id} className="sub-card installed-row">
                 <div className="installed-row-main">
+                  <ModelFamilyLogo
+                    name={localModelDisplayName(model)}
+                    repo={model.repo}
+                    filename={model.filename}
+                    metaName={model.meta?.name}
+                    metaArch={model.meta?.arch}
+                    size={36}
+                  />
+                  <div className="installed-row-body">
                   {renameId === model.id ? (
                     /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels.
                        The draft starts at the current name (never blank); an
@@ -907,6 +978,7 @@ export const InstalledModelsPage: React.FC = () => {
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsNone')}</span>
                     )}
                   </div>
+                  </div>
                 </div>
                 {/* Provenance facts — size / origin / date — in their OWN
                     column instead of a fourth line under the title. Stacked so
@@ -918,7 +990,7 @@ export const InstalledModelsPage: React.FC = () => {
                 <div className="installed-row-facts">
                   <span className="installed-row-size">{fmtSize(model.size)}</span>
                   {model.repo === IMPORT_REPO ? (
-                    <span>{t('localModels.importedRepo')}</span>
+                    <span>{t(SOURCE_LABEL_KEYS[modelSource(model)])}</span>
                   ) : (
                     <a
                       href={`https://huggingface.co/${model.repo}`}
@@ -970,10 +1042,105 @@ export const InstalledModelsPage: React.FC = () => {
               </div>
               );
             })}
+            </div>
+            {visibleModels.length > 0 && (
+              <Pagination
+                page={safePage}
+                pageSize={pageSize}
+                total={visibleModels.length}
+                onChange={setPage}
+                showSummary
+                pageSizeOptions={INSTALLED_PAGE_SIZES}
+                onPageSizeChange={(s) => { setPageSize(s); setPage(1); }}
+              />
+            )}
           </div>
         )}
         </div>
       </div>
+      {importOpen && (
+        <Dialog
+          title={t('localModels.importAction')}
+          onClose={closeImportDialog}
+          closeLabel={t('common.cancel')}
+          closeDisabled={importing}
+          width={620}
+          footerRight={
+            <>
+              <button className="btn" onClick={closeImportDialog} disabled={importing}>
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => void runImport()}
+                disabled={
+                  importing ||
+                  (importSource === 'path' ? !importPath.trim() : !selectedLibrary?.present || selectedLibrary.modelCount <= 0)
+                }
+              >
+                {importing ? <Loader2 size={12} style={SPIN} /> : <FolderPlus size={12} />}
+                <span>{t('localModels.importAction')}</span>
+              </button>
+            </>
+          }
+        >
+          {/* Enter submits from the path field; the footer button is the same
+              call, so the keyboard path never diverges from the click path.
+              The handler sits on the path row, NOT the whole dialog: a source
+              pill's Enter must only switch the source. */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <SegGroup
+              size="sm"
+              wrap
+              value={importSource}
+              onChange={(v) => setImportSource(v as LocalImportSource)}
+              options={[
+                { value: 'path', label: t('localModels.importSourcePath') },
+                { value: 'huggingface', label: t('localModels.importSourceHuggingFace') },
+                { value: 'lmstudio', label: t('localModels.importSourceLmStudio') },
+                { value: 'ollama', label: t('localModels.importSourceOllama') },
+              ]}
+            />
+            <div
+              style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !importing) void runImport();
+              }}
+            >
+              {importSource === 'path' ? (
+                <>
+                  <SearchInput value={importPath} onChange={setImportPath} placeholder={t('localModels.importPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
+                  <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
+                    <FolderOpen size={14} />
+                    <span>{t('localModels.browse')}</span>
+                  </button>
+                </>
+              ) : (
+                <div style={{ flex: '1 1 240px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  {librariesLoading ? (
+                    <span>…</span>
+                  ) : !selectedLibrary?.present ? (
+                    <span>
+                      {t('localModels.importLibraryMissing', {
+                        name:
+                          importSource === 'huggingface'
+                            ? 'HuggingFace'
+                            : importSource === 'lmstudio'
+                              ? 'LM Studio'
+                              : 'Ollama',
+                      })}
+                    </span>
+                  ) : selectedLibrary.modelCount <= 0 ? (
+                    <span>{t('localModels.importLibraryEmpty')}</span>
+                  ) : (
+                    <span>{t('localModels.importLibraryReady', { n: selectedLibrary.modelCount, path: selectedLibrary.root ?? '' })}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </Dialog>
+      )}
       <FilePickerModal
         open={pickerOpen}
         mode="file"

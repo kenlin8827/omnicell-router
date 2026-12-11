@@ -285,3 +285,54 @@ describe('engine console switches', () => {
     fs.rmSync(path.join(dir, 'installed.json'), { force: true });
   });
 });
+
+describe('library sync switches', () => {
+  test('a sync with no source enabled is refused before any scan', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/admin/local-models/libraries/sync' });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).code).toBe('no-sources');
+  });
+
+  test('stores explicit true rows only; false deletes the row', async () => {
+    let res = await save({ librarySync: { lmstudio: true } });
+    expect(res.statusCode).toBe(200);
+    let stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toEqual({ lmstudio: true });
+    let view = JSON.parse((await getSettings()).body);
+    expect(view.librarySync).toEqual({ lmstudio: true });
+
+    res = await save({ librarySync: { huggingface: true, ollama: true } });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toEqual({ lmstudio: true, huggingface: true, ollama: true });
+
+    res = await save({ librarySync: { lmstudio: false } });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toEqual({ huggingface: true, ollama: true });
+
+    res = await save({ librarySync: { huggingface: false, ollama: false } });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toBeUndefined();
+    view = JSON.parse((await getSettings()).body);
+    expect(view.librarySync).toEqual({});
+  });
+
+  test('unknown sources (including path) and non-boolean values are refused', async () => {
+    let res = await save({ librarySync: { nope: true } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("unknown library 'nope'");
+
+    res = await save({ librarySync: { path: true } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("unknown library 'path'");
+
+    res = await save({ librarySync: { lmstudio: 'on' } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("library 'lmstudio' needs an explicit boolean");
+    // Refusals write nothing.
+    const stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toBeUndefined();
+  });
+});

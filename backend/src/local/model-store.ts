@@ -23,7 +23,7 @@ import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from
 import { engineById, enginePackSuffixes, engineSupportFor, launchableEngines } from './engines.js';
 import { resolveEngineEnabled } from './settings.js';
 import type { EngineServeVerdict } from './engine-runtime.js';
-import { readGgufMetaCached, type GgufMeta } from './gguf.js';
+import { isGgufFileEntry, readGgufMetaCached, type GgufMeta } from './gguf.js';
 import {
   draftCandidateFiles,
   llamaDraftChoiceUsable,
@@ -35,6 +35,15 @@ import { localTransport } from './transport.js';
 
 /** Model weights run far past engine archives; 512GB is a sanity ceiling. */
 const MAX_MODEL_BYTES = 512 * 1024 * 1024 * 1024;
+/** Where an installed row came from (ADR-0043). `download` is the gateway's
+ *  own Hub download into the models tree; every other value is an in-place
+ *  import — the known on-disk library it was picked from, or the operator's
+ *  own path. Stamped when the row is created, so moving a library later never
+ *  rewrites history. */
+export type ModelSource = 'download' | 'huggingface' | 'lmstudio' | 'ollama' | 'path';
+
+/** The subset an import can stamp (`download` belongs to the downloader). */
+export type ImportModelSource = Exclude<ModelSource, 'download'>;
 
 /** Header facts cached on a model record after the first GGUF scan (the
  *  engine badges and the run planner read these without re-parsing). */
@@ -85,6 +94,11 @@ export interface InstalledModel {
   name?: string;
   repo: string;
   filename: string;
+  /**
+   * Where this row came from (ADR-0043). Absent only on records written before
+   * the field existed; `backfillModelSources` stamps those once at boot.
+   */
+  source?: ModelSource;
   /**
    * Operator enable/disable switch. A disabled model is a registry row, not a
    * routable address: it stays installed on disk (downloads and storage are
@@ -1059,7 +1073,7 @@ export function refreshDraftMatchFor(modelId: string): InstalledModel | null {
 
 /** Write one registry row; the files on disk are the caller's responsibility. */
 function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): DownloadModelResult {
-  const installed: InstalledModel = { ...model, downloadedAt: Date.now() };
+  const installed: InstalledModel = { ...model, source: model.source ?? 'download', downloadedAt: Date.now() };
   try {
     const state = readInstalledModels();
     const previous = state[installed.id];
@@ -1526,6 +1540,32 @@ export function migrateLegacyModelFields(): { migrated: number; error?: string }
   }
   return { migrated };
 }
+/**
+ * One-shot boot backfill for records written before provenance existed
+ * (ADR-0043): a row whose repo id is the import marker is classified by where
+ * its file lives (`sourceForPath`, supplied by the library module so this one
+ * never resolves product roots), and every other row is a gateway download.
+ * Idempotent; a failed write leaves the rows untouched and is reported, never
+ * fatal — the console falls back to the repo marker for an unstamped row.
+ */
+export function backfillModelSources(
+  sourceForPath: (filePath: string) => ImportModelSource
+): { stamped: number; error?: string } {
+  const state = readInstalledModels();
+  let stamped = 0;
+  for (const record of Object.values(state)) {
+    if (record.source) continue;
+    record.source = record.repo === IMPORT_REPO ? sourceForPath(record.filePath) : 'download';
+    stamped += 1;
+  }
+  if (stamped === 0) return { stamped };
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { stamped: 0, error: err instanceof Error ? err.message : 'state write failed' };
+  }
+  return { stamped };
+}
 
 /**
  * Backfill a name for every record that predates automatic naming (ADR-0044
@@ -1820,6 +1860,7 @@ function resolveShardGroups(files: string[], errors: string[]): Array<{ primary:
 function importLocalFile(
   absPath: string,
   state: Record<string, InstalledModel>,
+  source: ImportModelSource = 'path',
   sizeOverride?: number,
   filenameOverride?: string,
 ): ImportOne {
@@ -1842,6 +1883,7 @@ function importLocalFile(
     const model: InstalledModel = {
       id,
       repo: IMPORT_REPO,
+      source,
       filename,
       filePath: path.resolve(absPath),
       size,
@@ -1867,7 +1909,7 @@ function importLocalFile(
  * (`-00001-of-00002.gguf` …) collapse into ONE row anchored at the first
  * shard, with the size of all shards combined.
  */
-export function importLocalModels(target: string): ImportLocalResult {
+export function importLocalModels(target: string, source: ImportModelSource = 'path'): ImportLocalResult {
   const abs = path.resolve(target);
   let stat: fs.Stats;
   try {
@@ -1889,7 +1931,7 @@ export function importLocalModels(target: string): ImportLocalResult {
     if (shardMatch) {
       try {
         for (const entry of fs.readdirSync(path.dirname(abs), { withFileTypes: true })) {
-          if (!entry.isFile()) continue;
+          if (!isGgufFileEntry(path.dirname(abs), entry)) continue;
           const sibling = path.join(path.dirname(abs), entry.name);
           if (path.resolve(sibling) === path.resolve(abs)) continue;
           const siblingMatch = SHARD_RE.exec(entry.name);
@@ -1915,7 +1957,7 @@ export function importLocalModels(target: string): ImportLocalResult {
         if (files.length >= 200) return;
         const child = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(child, depth + 1);
-        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.gguf')) files.push(child);
+        else if (isGgufFileEntry(dir, entry)) files.push(child);
       }
     };
     walk(abs, 0);
@@ -1936,7 +1978,7 @@ export function importLocalModels(target: string): ImportLocalResult {
         continue;
       }
     }
-    const outcome = importLocalFile(group.primary, state, size);
+    const outcome = importLocalFile(group.primary, state, source, size);
     if (outcome.kind === 'imported') imported.push(outcome.model);
     else if (outcome.kind === 'duplicate') skipped += 1;
     else errors.push(outcome.error);
@@ -1967,6 +2009,7 @@ export function importLocalModels(target: string): ImportLocalResult {
  */
 export function importLocalModelEntries(
   entries: Array<{ path: string; filename?: string; size?: number }>,
+  source: ImportModelSource = 'path',
 ): ImportLocalResult {
   const state = readInstalledModels();
   const imported: InstalledModel[] = [];
@@ -1974,7 +2017,7 @@ export function importLocalModelEntries(
   let skipped = 0;
   for (const entry of entries) {
     const abs = path.resolve(entry.path);
-    const outcome = importLocalFile(abs, state, entry.size, entry.filename);
+    const outcome = importLocalFile(abs, state, source, entry.size, entry.filename);
     if (outcome.kind === 'imported') imported.push(outcome.model);
     else if (outcome.kind === 'duplicate') skipped += 1;
     else errors.push(outcome.error);

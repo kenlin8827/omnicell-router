@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { providerLogoSources } from '../components/ProviderLogo';
+import { logoPlateStyle } from '../lib/logo-plate';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Key, Check, RefreshCw, Trash2, Plug, Plus, Cpu, Zap, Upload, Download, AlertTriangle, Pencil, Unplug, Clock, ShieldAlert, Ban, PowerOff, Power, Copy, Gauge, GripVertical, ArrowUpToLine, ArrowUp, ArrowDown, ListOrdered, RotateCcw, CloudDownload } from 'lucide-react';
@@ -184,18 +185,7 @@ const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ 
   const [step, setStep] = useState(0);
   useEffect(() => setStep(0), [id, logo]);
   const src = sources[step];
-  const chip: React.CSSProperties = {
-    width: size,
-    height: size,
-    borderRadius: Math.max(6, size * 0.28),
-    background: 'var(--logo-plate-bg)',
-    border: '1px solid var(--card-border)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    overflow: 'hidden',
-  };
+  const chip = logoPlateStyle(size);
   if (!src) {
     return (
       <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>

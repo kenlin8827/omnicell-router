@@ -28,6 +28,7 @@ import {
 } from '../../lib/api';
 import { cancelTransfer, getTransferSnapshot, startTransfer, subscribeTransfers } from '../../lib/transferStore';
 import { InfoTip } from '../../components/InfoTip';
+import { ModelFamilyLogo } from '../../components/ModelFamilyLogo';
 import { Combobox, type ComboboxOption } from '../../components/Combobox';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
@@ -124,6 +125,8 @@ export interface MarketCore {
   catalogKindFilter: 'all' | CatalogKind;
   catalogCat: 'all' | CatKey;
   changeCatalogCat: (next: 'all' | CatKey) => void;
+  catalogFamily: string;
+  changeCatalogFamily: (next: string) => void;
   showCatalogDetails: boolean;
   setShowCatalogDetails: React.Dispatch<React.SetStateAction<boolean>>;
   resolveCatalogEngines: () => Promise<{ id: string; name: string }[]>;
@@ -254,6 +257,9 @@ export function useMarketCore(
    *  pills the recommended tab carries), separate state so the two tabs filter
    *  apart. */
   const [catalogCat, setCatalogCat] = useState<'all' | CatKey>('all');
+  /** Brand/family axis of the catalog, derived from the same registry the row
+   *  logos use. `''` = every family. */
+  const [catalogFamily, setCatalogFamily] = useState('');
   /** A table whose families are ALL one compatibility class (every family is
    *  `gguf-inplace` → `general`) has nothing for this axis to separate. Hide
    *  the chips there; keep them where a table mixes GGUF families with
@@ -743,15 +749,18 @@ export function useMarketCore(
       : shown && shown.length > 0 ? pickDefaultFile(shown) : undefined;
     const chosenFile = shown?.find((f) => f.path === chosenPath);
     return (
-      <div className="sub-card" style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '12px 16px' }}>
-        <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{name}</span>
-            {badges}
-            <EngineCompatBadges compat={repoFiles[repo]?.engineCompat ?? null} engines={compatEngines} selected={compatEngine} />
-          </div>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
-            {metaLine}
+      <div className="sub-card" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <ModelFamilyLogo name={name} repo={repo} size={36} />
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{name}</span>
+              {badges}
+              <EngineCompatBadges compat={repoFiles[repo]?.engineCompat ?? null} engines={compatEngines} selected={compatEngine} />
+            </div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+              {metaLine}
+            </div>
           </div>
         </div>
         {files && shown && shown.length > 0 && (
@@ -789,8 +798,9 @@ export function useMarketCore(
    */
   const changeCatalogQuery = (value: string) => {
     setCatalogQuery(value);
-    const first = value.trim() && catalog
-      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, value, catalogKindFilter, catalogCat))
+    const active = value.trim() !== '' || catalogFamily !== '';
+    const first = active && catalog
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, value, catalogKindFilter, catalogCat, catalogFamily))
       : undefined;
     setOpenModel(first ?? null);
   };
@@ -800,19 +810,29 @@ export function useMarketCore(
   const changeCatalogKind = (next: 'all' | CatalogKind) => {
     setCatalogKind(next);
     const applied = catalogKindFilterable ? next : 'all';
-    const first = catalog && (applied !== 'all' || catalogCat !== 'all' || catalogQuery.trim())
-      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, applied, catalogCat))
+    const first = catalog && (applied !== 'all' || catalogCat !== 'all' || catalogQuery.trim() || catalogFamily !== '')
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, applied, catalogCat, catalogFamily))
       : undefined;
     setOpenModel(first ?? null);
   };
 
-  /** The use-case pills are the third axis and follow the same rule: the first
-   *  surviving model opens so the sizes behind the header are visible. All
-   *  three are combined so an auto-open never points at a row another axis hid. */
+  /** The use-case pills and the family filter follow the same rule: the first
+   *  surviving model opens so the sizes behind the header are visible. Every
+   *  axis is combined so an auto-open never points at a row another axis hid. */
   const changeCatalogCat = (next: 'all' | CatKey) => {
     setCatalogCat(next);
-    const first = catalog && (next !== 'all' || catalogKindFilter !== 'all' || catalogQuery.trim())
-      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, next))
+    const first = catalog && (next !== 'all' || catalogKindFilter !== 'all' || catalogQuery.trim() || catalogFamily !== '')
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, next, catalogFamily))
+      : undefined;
+    setOpenModel(first ?? null);
+  };
+
+  /** Family is the fourth filter axis; it narrows the size rows and therefore
+   *  moves the accordion exactly like the other three. */
+  const changeCatalogFamily = (next: string) => {
+    setCatalogFamily(next);
+    const first = catalog && (next !== '' || catalogKindFilter !== 'all' || catalogCat !== 'all' || catalogQuery.trim())
+      ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, catalogCat, next))
       : undefined;
     setOpenModel(first ?? null);
   };
@@ -897,6 +917,8 @@ export function useMarketCore(
     catalogKindFilter,
     catalogCat,
     changeCatalogCat,
+    catalogFamily,
+    changeCatalogFamily,
     showCatalogDetails,
     setShowCatalogDetails,
     resolveCatalogEngines,

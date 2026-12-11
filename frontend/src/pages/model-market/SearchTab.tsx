@@ -3,7 +3,7 @@
  * detail view (version rows, folder anchors, scrollspy wiring). State and
  * callbacks come from `useMarketCore` via the shell.
  */
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ExternalLink, Flame, History, Loader2, Search, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { SearchInput } from '../../components/SearchInput';
@@ -11,7 +11,10 @@ import { Dialog } from '../../components/Dialog';
 import { InfoTip } from '../../components/InfoTip';
 import { Chip } from '../../components/Chip';
 import { Combobox } from '../../components/Combobox';
+import { ModelFamilyLogo } from '../../components/ModelFamilyLogo';
+import { ModelFamilyFilter } from '../../components/ModelFamilyFilter';
 import { hfModelCats } from '../../lib/hf-model-cats';
+import { matchesModelFamily, modelFamilyLabelById, UNKNOWN_FAMILY_FILTER } from '../../lib/model-families';
 import {
   ACTION_BTN_STYLE,
   CAT_KEY,
@@ -81,6 +84,16 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   } = core;
   const [keywordsOpen, setKeywordsOpen] = useState(false);
   const [history, setHistory] = useState<string[]>(readSearchHistory);
+  /** Family axis over the CURRENT answer: options are derived from results. */
+  const [familyFilter, setFamilyFilter] = useState('');
+  const familyFacts = useMemo(
+    () => (market?.models ?? []).map((model) => ({ repo: model.id })),
+    [market]
+  );
+  useEffect(() => {
+    if (!market) return;
+    if (familyFilter && !familyFacts.some((item) => matchesModelFamily(item, familyFilter))) setFamilyFilter('');
+  }, [market, familyFilter, familyFacts]);
 
   /** Newest first, case-insensitively deduped, capped; the stored spelling follows the latest run. */
   const rememberQuery = useCallback((query: string) => {
@@ -125,6 +138,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   const renderSearchRow = (model: LocalHfModelSummary) => (
     <div key={model.id} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '13px 4px', borderBottom: '1px solid var(--divider)' }}>
       <div style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <ModelFamilyLogo repo={model.id} fallbackName={model.id.split('/').pop() || model.id} size={36} />
         <span
           title={model.id}
           style={{ minWidth: 0, flex: '0 1 auto', fontSize: 'var(--text-sm)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -312,7 +326,9 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   const renderSearch = () => {
     if (detailRepo) return renderRepoDetail(detailRepo);
     const results = market?.models ?? [];
-    const models = results.filter((model) => searchCat === 'all' || hfModelCats(model).includes(searchCat));
+    const models = results.filter((model) =>
+      (searchCat === 'all' || hfModelCats(model).includes(searchCat)) &&
+      matchesModelFamily({ repo: model.id }, familyFilter));
     // Engine-compat filter: a NAMED engine keeps only repos ITS OWN evidence
     // proves compatible (the same tiers the row badge renders; an unknown or
     // `unsupported` row is dropped, since the badge renders nothing there).
@@ -366,12 +382,19 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               onToggle={() => setSearchCat(key)}
             />
           ))}
+          <ModelFamilyFilter
+            items={familyFacts}
+            value={familyFilter}
+            onChange={setFamilyFilter}
+            allLabel={t('localModels.familyAll')}
+            otherLabel={t('localModels.familyOther')}
+            style={{ width: 170 }}
+          />
           {compatEngines.length > 0 && (
             // Immediately after the category pills: the engine axis narrows
             // the SAME results, so it reads as the next filter in the row.
             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', alignSelf: 'center' }}>{t('localModels.compatEngineLabel')}</span>
               <Combobox
                 value={compatEngine}
                 onChange={setCompatEngine}
@@ -407,9 +430,15 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               {results.length > 0
                 ? compatEngine
                   ? t('localModels.compatEngineEmpty', { engine: compatName })
-                  : searchCat !== 'all'
-                    ? t('localModels.marketCatEmpty', { cat: t(`localModels.${CAT_KEY[searchCat]}`) })
-                    : t('localModels.marketEmpty')
+                  : familyFilter
+                    ? t('localModels.familyEmpty', {
+                      family: familyFilter === UNKNOWN_FAMILY_FILTER
+                        ? t('localModels.familyOther')
+                        : modelFamilyLabelById(familyFilter),
+                    })
+                    : searchCat !== 'all'
+                      ? t('localModels.marketCatEmpty', { cat: t(`localModels.${CAT_KEY[searchCat]}`) })
+                      : t('localModels.marketEmpty')
                 : t('localModels.marketEmpty')}
             </div>
           )}

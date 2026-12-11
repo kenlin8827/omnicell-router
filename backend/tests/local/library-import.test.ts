@@ -3,19 +3,26 @@
  * in-place GGUF import.
  */
 import '../helpers/sandbox-home.js';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, it, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   importFromLibrary,
+  importSourceForPath,
   listLibrarySources,
   resolveHuggingFaceHubRoot,
   resolveLmStudioRoot,
   resolveOllamaGgufEntries,
   resolveOllamaModelsRoot,
 } from '../../src/local/library-import.js';
-import { IMPORT_REPO, importLocalModels, readInstalledModels } from '../../src/local/model-store.js';
+import {
+  IMPORT_REPO,
+  backfillModelSources,
+  importLocalModels,
+  modelsRoot,
+  readInstalledModels,
+} from '../../src/local/model-store.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
 
 /** Minimal file that `fileLooksLikeGguf` accepts (magic only). */
@@ -25,6 +32,23 @@ function writeFakeGguf(filePath: string): void {
   Buffer.from('GGUF', 'ascii').copy(buf, 0);
   fs.writeFileSync(filePath, buf);
 }
+
+/** File symlinks need Developer Mode / elevation on Windows, always work on
+ *  POSIX. Probe once so the snapshot test runs wherever the OS supports it. */
+function supportsFileSymlinks(): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-symlink-probe-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'target'), 'x');
+    fs.symlinkSync('target', path.join(dir, 'link'));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const hasFileSymlinks = supportsFileSymlinks();
 
 const scratchDirs: string[] = [];
 const originalHome = process.env.HOME;
@@ -100,6 +124,30 @@ describe('HuggingFace hub cache', () => {
     expect(result.errors).toEqual([]);
     expect(result.imported).toHaveLength(1);
     expect(result.imported[0].filePath).toBe(path.resolve(gguf));
+    expect(result.imported[0].source).toBe('huggingface');
+  });
+
+  // HF hub snapshots are symlinks into `blobs/`. `Dirent.isFile()` is false
+  // for a link, so a count/import that trusts it reports a healthy cache as
+  // empty. The probe above skips this on a host that cannot mint file links.
+  it.skipIf(!hasFileSymlinks)('counts and imports a symlinked snapshot', () => {
+    const home = makeScratch();
+    const hub = path.join(home, 'hub');
+    const blob = path.join(hub, 'blobs', 'sha256-abc');
+    writeFakeGguf(blob);
+    const snapshot = path.join(hub, 'models--owner--repo', 'snapshots', 'rev', 'tiny-Q4_K_M.gguf');
+    fs.mkdirSync(path.dirname(snapshot), { recursive: true });
+    fs.symlinkSync(path.relative(path.dirname(snapshot), blob), snapshot);
+    delete process.env.HF_HOME;
+    process.env.HF_HUB_CACHE = hub;
+
+    const lib = listLibrarySources().find((entry) => entry.id === 'huggingface');
+    expect(lib).toMatchObject({ present: true, modelCount: 1 });
+
+    const result = importFromLibrary('huggingface');
+    expect(result.errors).toEqual([]);
+    expect(result.imported).toHaveLength(1);
+    expect(result.imported[0].filePath).toBe(path.resolve(snapshot));
   });
 });
 
@@ -140,6 +188,15 @@ describe('LM Studio library root', () => {
     expect(result.imported[0].repo).toBe(IMPORT_REPO);
     expect(result.imported[0].filePath).toBe(path.resolve(gguf));
     expect(readInstalledModels()[result.imported[0].id]?.filePath).toBe(path.resolve(gguf));
+    expect(result.imported[0].source).toBe('lmstudio');
+  });
+
+  test('an existing but empty library is a clean zero-result', () => {
+    const home = makeScratch();
+    fs.mkdirSync(path.join(home, '.lmstudio', 'models'), { recursive: true });
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    expect(importFromLibrary('lmstudio')).toEqual({ imported: [], skipped: 0, errors: [] });
   });
 });
 
@@ -175,6 +232,24 @@ describe('Ollama library', () => {
     fs.mkdirSync(root, { recursive: true });
     process.env.OLLAMA_MODELS = root;
     expect(resolveOllamaModelsRoot()).toBe(path.resolve(root));
+  });
+
+  test('importFromLibrary stamps the resolved blob with the Ollama source', () => {
+    const root = makeScratch();
+    const digest = 'sha256:' + '12'.repeat(32);
+    writeFakeGguf(path.join(root, 'blobs', digest.replace(':', '-')));
+    const manifestDir = path.join(root, 'manifests', 'registry.ollama.ai', 'library', 'demo');
+    fs.mkdirSync(manifestDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(manifestDir, 'latest'),
+      JSON.stringify({ layers: [{ mediaType: 'application/vnd.ollama.image.model', digest }] }),
+    );
+    process.env.OLLAMA_MODELS = root;
+    const result = importFromLibrary('ollama');
+    expect(result.errors).toEqual([]);
+    expect(result.imported).toHaveLength(1);
+    expect(result.imported[0].filename).toBe('demo-latest.gguf');
+    expect(result.imported[0].source).toBe('ollama');
   });
 
   test('listLibrarySources reports present + counts without registering', () => {
@@ -225,10 +300,47 @@ describe('sibling draft pairing', () => {
     expect(result.errors).toEqual([]);
     expect(result.imported).toHaveLength(1);
     expect(result.imported[0].draftMatch?.files['draft-eagle3']).toBe(path.resolve(draft));
+    expect(result.imported[0].source).toBe('path');
     // Only the target became a library row: a sibling is a candidate, not an install.
     const paths = Object.values(readInstalledModels()).map((row) => row.filePath);
     expect(paths).toContain(path.resolve(target));
     expect(paths).not.toContain(path.resolve(draft));
+  });
+});
+
+describe('provenance backfill', () => {
+  test('classifies legacy rows by library path and repo marker, once', () => {
+    const home = makeScratch();
+    const hub = path.join(home, 'hub');
+    const gguf = path.join(hub, 'models--owner--repo', 'snapshots', 'rev', 'legacy-Q4_K_M.gguf');
+    writeFakeGguf(gguf);
+    process.env.HF_HUB_CACHE = hub;
+    const base = { size: 16, downloadedAt: 1 };
+    const legacy = {
+      [`${IMPORT_REPO}/legacy-Q4_K_M.gguf`]: {
+        id: `${IMPORT_REPO}/legacy-Q4_K_M.gguf`,
+        repo: IMPORT_REPO,
+        filename: 'legacy-Q4_K_M.gguf',
+        filePath: path.resolve(gguf),
+        ...base,
+      },
+      'owner/repo/download-Q4_K_M.gguf': {
+        id: 'owner/repo/download-Q4_K_M.gguf',
+        repo: 'owner/repo',
+        filename: 'download-Q4_K_M.gguf',
+        filePath: path.join(home, 'models', 'owner', 'repo', 'download-Q4_K_M.gguf'),
+        ...base,
+      },
+    };
+    fs.mkdirSync(modelsRoot(), { recursive: true });
+    fs.writeFileSync(path.join(modelsRoot(), 'installed.json'), JSON.stringify(legacy));
+
+    expect(backfillModelSources(importSourceForPath)).toEqual({ stamped: 2 });
+    const state = readInstalledModels();
+    expect(state[`${IMPORT_REPO}/legacy-Q4_K_M.gguf`]?.source).toBe('huggingface');
+    expect(state['owner/repo/download-Q4_K_M.gguf']?.source).toBe('download');
+    // Idempotent: a stamped registry is left untouched.
+    expect(backfillModelSources(importSourceForPath)).toEqual({ stamped: 0 });
   });
 });
 

@@ -12,6 +12,7 @@ import { fmtGiB } from '../../lib/format';
 import { HF_CAT_ORDER, type CatKey } from '../../lib/hf-model-cats';
 import { Chip } from '../../components/Chip';
 import { useI18n } from '../../i18n/I18nContext';
+import { matchesModelFamily } from '../../lib/model-families';
 import { type LocalCatalogGates, type LocalDetectResponse, type LocalEngineCatalog } from '../../lib/api';
 
 export const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -190,13 +191,20 @@ export const filterCatalogFamilies = (
   query: string,
   kind: 'all' | CatalogKind = 'all',
   useCase: 'all' | CatKey = 'all',
+  familyFilter = '',
 ): { family: LocalEngineCatalogFamily; models: LocalEngineCatalogModel[] }[] => {
   const ordered = leadingFamilies(families)
     .filter((family) => kind === 'all' || catalogKindOf(family) === kind)
     .filter((family) => useCase === 'all' || catalogFamilyTags(family).includes(useCase));
-  // Drop families with no size rows so an empty card never renders.
-  const owned = ordered.flatMap((family) =>
-    family.models.length > 0 ? [{ family, models: family.models }] : []);
+  // Drop families with no size rows so an empty card never renders. The same
+  // pass applies the family axis to the sizes, not just the header, so a
+  // filtered catalog never shows a header whose every body row is hidden.
+  const owned = ordered.flatMap((family) => {
+    const models = familyFilter === ''
+      ? family.models
+      : family.models.filter((model) => matchesModelFamily({ repo: model.repo, name: model.id }, familyFilter));
+    return models.length > 0 ? [{ family, models }] : [];
+  });
   const needle = query.trim().toLowerCase();
   if (!needle) return owned;
   const hits = (...values: (string | undefined)[]) =>

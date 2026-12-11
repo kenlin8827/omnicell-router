@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BUNDLED_PROVIDER_LOGOS, WORDMARK_PROVIDER_LOGOS } from '../lib/provider-logos';
+import { logoPlateStyle } from '../lib/logo-plate';
 
 /**
  * Provider logo, resolved in strict precedence order:
@@ -50,19 +51,8 @@ export const ProviderLogo: React.FC<{ providerId: string; logoMap: Record<string
   // New provider / refreshed map → restart from the bundled glyph.
   useEffect(() => setStep(0), [providerId, remote]);
   const url = sources[step];
-  // Fixed light plate, unfiltered artwork (mirrors ProvidersPage).
-  const chip: React.CSSProperties = {
-    width: size,
-    height: size,
-    borderRadius: Math.max(6, Math.round(size * 0.28)),
-    background: 'var(--logo-plate-bg)',
-    border: '1px solid var(--card-border)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    overflow: 'hidden',
-  };
+  // Shared with the model-family logo: one plate contract for every mark.
+  const chip = logoPlateStyle(size);
   if (!url) {
     return (
       <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>

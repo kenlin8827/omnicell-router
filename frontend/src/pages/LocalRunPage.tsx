@@ -1018,7 +1018,7 @@ export const LocalRunPage: React.FC = () => {
       label: localModelDisplayName(m),
       meta: `${m.quant ? `${m.quant} · ` : ''}${fmtGiB(m.size)}`,
       tip: m.filename,
-      icon: <ModelFamilyLogo repo={m.repo} filename={m.filename} metaName={m.meta?.name} metaArch={m.meta?.arch} size={18} />,
+      icon: <ModelFamilyLogo name={m.name} repo={m.repo} filename={m.filename} metaName={m.meta?.name} metaArch={m.meta?.arch} size={22} />,
       // The picker's value is the installed-model id, the same key a run
       // records, so the live state comes straight from `runs` — the badge is
       // the only signal that separates "start it" from "already serving".
@@ -1366,7 +1366,7 @@ export const LocalRunPage: React.FC = () => {
               return (
                 <div key={run.id} className="sub-card" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', fontSize: 'var(--text-xs)' }}>
                   {runModel ? (
-                    <ModelFamilyLogo repo={runModel.repo} filename={runModel.filename} metaName={runModel.meta?.name} metaArch={runModel.meta?.arch} size={18} />
+                    <ModelFamilyLogo name={runModel.name} repo={runModel.repo} filename={runModel.filename} metaName={runModel.meta?.name} metaArch={runModel.meta?.arch} size={22} />
                   ) : (
                     <HardDrive size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
                   )}

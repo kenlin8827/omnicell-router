@@ -479,7 +479,7 @@ URL-string legacy shape, and "a preset never changes the effective mirror").
 
 ## Amendment — 2026-12-06: import source switch (known libraries)
 
-The Installed-models import strip gains a source switch — **Path** (the
+The Installed-models import dialog gains a source switch — **Path** (the
 existing absolute file/folder escape hatch) / **HuggingFace** / **LM Studio**
 / **Ollama**. Product and cache sources are DISCOVERY only (never a Hub or
 runtime dial):
@@ -499,3 +499,98 @@ runtime dial):
 Pinned by `backend/tests/local/library-import.test.ts` and the
 `GET /api/admin/local-models/libraries` + `source` field on
 `POST .../models/import` routes.
+
+## Amendment — 2026-12-11: installed-row provenance and source filter
+
+Every registry row now records **where it came from** as `source`:
+`download` (the gateway's own Hub download), or the import source it was
+created with — `huggingface` (the local hub cache, which also covers Unsloth),
+`lmstudio`, `ollama`, or `path` (the operator's own file/folder). The field is
+stamped at row creation, so moving a library, renaming a folder or switching
+the import dialog's default later never rewrites the provenance of a row that
+already exists.
+
+The Installed-models page offers a **source filter** beside the status chips,
+as a `Combobox` with per-source counts, and an imported row's provenance cell
+names its library instead of a generic "Imported". The control is hidden while
+the registry spans a single source — a pure-download install gets no dead
+filter. Filtering is client-side over the loaded registry, the same plane as
+the existing search and status filters: the list is one registry read, not a
+per-filter query.
+
+The same plane carries **pagination**: the filtered list pages client-side at
+12 rows per page (selector 12 / 24 / 48), and any filter change resets to
+page 1. A page is a display slice of the one registry read — never a
+per-page server query — and the pager self-heals when a deletion or refresh
+shrinks the list under the current page. The **row list is the page's scroll
+container**: the header and filter toolbar above it and the pager below it
+stay put (the pager pinned at the pane's bottom edge, never scrolled away),
+and a page or filter change scrolls the list back to its top.
+
+Records written before the field existed are backfilled **once at boot**
+(`backfillModelSources`): a row carrying the import repo marker is classified
+by where its file currently lives (the library roots the import module
+resolves, reusing `importSourceForPath`), and every other row is a `download`.
+The pass is idempotent, and a failed write is reported without hiding rows —
+the console falls back to the repo marker for an unstamped record. Persisting
+at import time is the point: read-time inference would reclassify history
+whenever a library root moves.
+
+Pinned by `backend/tests/local/library-import.test.ts` (provenance stamped by
+each library import and by the Path import, plus the legacy-row backfill).
+
+## Amendment — 2026-12-11: the import UI is a dialog
+
+"Import local model" opens a modal (`components/Dialog.tsx`) instead of
+expanding an inline strip above the list. The source switch, library status,
+path field and Browse picker are unchanged in content and wording; only the
+container moved. Dismissal is layered: an import in flight (`closeDisabled`)
+keeps the dialog up until the request answers, and while the file-picker
+layer is open Escape closes only the picker (`closeImportDialog` yields to
+it), so a nested dismissal never loses the operator's source/selection
+state. A successful import closes the dialog and resets the form, exactly
+as the strip did.
+
+
+## Amendment — 2026-12-11: opt-in library auto-sync
+
+Known-library discovery is no longer only a manual dialog. `local-settings.json`
+carries `librarySync`, a per-source opt-in map (`huggingface` / `lmstudio` /
+`ollama`); only `true` rows are stored, so absence is off, and a source is
+scanned only while its row is on. Every beat re-reads the settings file: a
+console toggle needs no restart.
+
+The beat is ONE unref'd timer, first pass delayed 5 s after boot and every
+10 min afterwards. Sources run sequentially, never in parallel, and a source
+is skipped when its root is absent. The walk is the same bounded one the
+import dialog uses (depth ≤ 4); the library import stamps the row with its
+source, an already registered file is skipped, and nothing is copied. Known
+partial spellings
+never qualify because they do not end in `.gguf` (`*.incomplete`, Ollama's
+`sha256-…-partial`); any other file caught mid-write is reported as a
+per-file error and retried on the next beat. The scan is **add-only**: it
+removes nothing, because a file the other tool deleted may still be the
+operator's; rows stay until removed by hand. Missing roots and per-file
+errors are reported in the run result, never thrown at the caller, so the
+timer keeps its beat.
+An existing root that holds no GGUF is a clean zero-result, not an error: a
+fresh Ollama or LM Studio install must not show an error badge every beat.
+
+The HuggingFace hub cache stores snapshot files as symlinks into `blobs/`.
+The entry check therefore follows a link with `statSync` (`isGgufFileEntry`)
+instead of trusting `Dirent.isFile()`: a snapshot that resolves to a regular
+file is a model, while a broken link is false. Without this, a scan over a
+healthy cache would count zero models.
+
+`POST /api/admin/local-models/libraries/sync` runs the same pass on demand:
+`409 sync-running` while one is in flight, `400 no-sources` when nothing is
+enabled. `GET .../libraries` returns the per-source last-run fact
+(`running`, `lastRunAt`, `lastRunMs`, per-source imported/skipped/errors)
+beside the existing probe. That state is process-local and resets on
+restart; the registry is the durable truth. Enabling a source from the
+console immediately runs one scan, so the first import is visible without
+waiting for the beat.
+
+Pinned by `backend/tests/local/library-sync.test.ts`,
+`backend/tests/local/library-import.test.ts` (symlink targets) and
+`backend/tests/local/settings-route.test.ts` (`librarySync` validation).

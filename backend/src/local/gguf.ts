@@ -393,6 +393,24 @@ export function fileLooksLikeGguf(filePath: string): boolean {
 }
 
 /**
+ * A directory entry that is a regular `.gguf` file, or a symlink resolving to
+ * one. The HuggingFace hub cache stores snapshot files as symlinks into
+ * `blobs/` on POSIX, so `Dirent.isFile()` alone would report every GGUF in
+ * that library as absent. Symlinked DIRECTORIES are deliberately not followed:
+ * following them costs a whole-tree walk and can loop.
+ */
+export function isGgufFileEntry(dir: string, entry: fs.Dirent): boolean {
+  if (!entry.name.toLowerCase().endsWith('.gguf')) return false;
+  if (entry.isFile()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return fs.statSync(path.join(dir, entry.name)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Parse the metadata section of one GGUF file. Never throws: a truncated or
  * foreign file returns `{ ok: false, reason }`. The returned meta is the
  * parsed prefix view — absent fields mean the header did not declare them.

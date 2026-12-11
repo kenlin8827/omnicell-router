@@ -13,7 +13,8 @@ import { initProxyConfig } from './utils/proxy.js';
 import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
-import { migrateLegacyModelFields, migrateModelNames } from './local/model-store.js';
+import { backfillModelSources, migrateLegacyModelFields, migrateModelNames } from './local/model-store.js';
+import { importSourceForPath } from './local/library-import.js';
 import { LOCAL_PROVIDER_ID } from './local/local-provider.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
 import { openFinOpsStore } from './trace/persist.js';
@@ -329,6 +330,14 @@ async function main() {
     if (renamed.error) {
       console.warn(`[OCR] local model name backfill failed (records keep their current ids): ${renamed.error}`);
     }
+    // Provenance for rows written before `source` existed (ADR-0043): an
+    // imported row is classified by the library its file lives in, a download
+    // by its repo id. New rows are stamped at creation; this pass only covers
+    // the registry as it was found.
+    const sources = backfillModelSources(importSourceForPath);
+    if (sources.error) {
+      console.warn(`[OCR] local model source backfill failed (rows keep no source): ${sources.error}`);
+    }
     const boot = await buildDirectPool();
     config.models = boot.models;
 
@@ -463,6 +472,16 @@ async function main() {
       startRegistrySyncScheduler();
     })
     .catch((err: any) => console.warn(`[OCR] plugin registry sync not started: ${err?.message ?? err}`));
+
+  // Known-library auto-import (ADR-0043): one unref'd beat, a no-op until the
+  // operator switches a source on. The first pass is delayed so a large cache
+  // walk never competes with boot; settings are read on every beat, so a
+  // console toggle needs no restart.
+  void import('./local/library-sync.js')
+    .then(({ startLibrarySync }) => {
+      startLibrarySync();
+    })
+    .catch((err: unknown) => console.warn(`[OCR] library auto-sync not started: ${err instanceof Error ? err.message : String(err)}`));
 
   try {
     await app.listen({ port: config.port, host: config.host });

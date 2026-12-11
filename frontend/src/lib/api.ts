@@ -3581,6 +3581,10 @@ export interface LocalInstalledModelMeta {
   engines?: Record<string, LocalEngineVerdict>;
 }
 
+/** Where an installed row came from (ADR-0043): a gateway Hub download or the
+ *  on-disk library/path an import was made from. */
+export type LocalModelSource = 'download' | 'huggingface' | 'lmstudio' | 'ollama' | 'path';
+
 /** The persisted record for one downloaded model file. */
 export interface LocalInstalledModel {
   id: string;
@@ -3592,6 +3596,9 @@ export interface LocalInstalledModel {
   name?: string;
   repo: string;
   filename: string;
+  /** Provenance stamped when the row was created; absent only on records
+   *  written before the field existed (the backend backfills those at boot). */
+  source?: LocalModelSource;
   filePath: string;
   size: number;
   quant?: string;
@@ -3673,14 +3680,33 @@ export interface LocalImportResponse {
 }
 
 /** Import dialog source: Path escape hatch, or a known on-disk library. */
-export type LocalImportSource = 'path' | 'huggingface' | 'lmstudio' | 'ollama';
+export type LocalImportSource = Exclude<LocalModelSource, 'download'>;
+
+/** Known on-disk library id (`path` is an operator pick, never a sync source). */
+export type LocalLibraryId = Exclude<LocalImportSource, 'path'>;
 
 /** Soft probe of HF cache / LM Studio / Ollama libraries (discovery only). */
 export interface LocalLibrarySource {
-  id: 'huggingface' | 'lmstudio' | 'ollama';
+  id: LocalLibraryId;
   root?: string;
   present: boolean;
   modelCount: number;
+}
+
+/** One source's last background-scan result. */
+export interface LocalLibrarySyncResult {
+  at: number;
+  imported: number;
+  skipped: number;
+  errors: string[];
+}
+
+/** Background library-sync state (process-local; resets on restart). */
+export interface LocalLibrarySyncState {
+  running: boolean;
+  lastRunAt: number | null;
+  lastRunMs: number | null;
+  sources: Partial<Record<LocalLibraryId, LocalLibrarySyncResult>>;
 }
 
 /** Where an effective settings value came from (console setting → env → default). */
@@ -3733,6 +3759,8 @@ export interface LocalModelSettingsResponse {
   /** The per-engine console switch (ADR-0045 §10): only DISABLED rows are
    *  stored (`{ enabled: false }`); an absent engine = enabled. */
   engines: Record<string, { enabled?: boolean }>;
+  /** Library auto-sync opt-ins (ADR-0043): only `true` rows are stored. */
+  librarySync: Partial<Record<LocalLibraryId, boolean>>;
   /** Per-engine auto-discovered setup values (no stored override consulted) —
    *  the setup form pre-fills these so the operator pins a real path. */
   engineSetupResolved: Record<string, Record<string, string>>;
@@ -7126,7 +7154,7 @@ export const api = {
    *  engineSetup entry replaces that engine's setup ({} clears it), and
    *  hfEndpointPresets replaces the WHOLE operator preset list (add and
    *  remove are both a list write). */
-  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }> }): Promise<{ status: string; message?: string }> {
+  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }>; librarySync?: Partial<Record<LocalLibraryId, boolean>> }): Promise<{ status: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -7227,15 +7255,31 @@ export const api = {
     return body as { status: 'ok'; models: LocalInstalledModel[] };
   },
 
-  /** Soft probe of known on-disk libraries (LM Studio / Ollama). */
-  async listLocalLibraries(): Promise<{ status: 'ok'; libraries: LocalLibrarySource[] }> {
+  /** Soft probe of known on-disk libraries (HuggingFace cache / LM Studio /
+   *  Ollama) plus the background sync's last result. */
+  async listLocalLibraries(): Promise<{ status: 'ok'; libraries: LocalLibrarySource[]; sync: LocalLibrarySyncState }> {
     const res = await fetch('/api/admin/local-models/libraries');
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
-    return body as { status: 'ok'; libraries: LocalLibrarySource[] };
+    return body as { status: 'ok'; libraries: LocalLibrarySource[]; sync: LocalLibrarySyncState };
   },
 
-  /** Import on-disk .gguf files (Path / LM Studio / Ollama) into the registry. */
+  /** Scan every enabled library once. Refused while another run is in flight
+   *  (409 `sync-running`) or when no source is enabled (`no-sources`). */
+  async syncLocalLibraries(): Promise<{ status: 'ok'; sync: LocalLibrarySyncState }> {
+    const res = await fetch('/api/admin/local-models/libraries/sync', { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = body as { message?: string; code?: string } | null;
+      const error = new Error(err?.message || `HTTP ${res.status}`) as Error & { code?: string };
+      error.code = err?.code;
+      throw error;
+    }
+    return body as { status: 'ok'; sync: LocalLibrarySyncState };
+  },
+
+  /** Import on-disk .gguf files (Path / HuggingFace cache / LM Studio /
+   *  Ollama) into the registry. */
   async importLocalModels(
     path: string,
     source: LocalImportSource = 'path',

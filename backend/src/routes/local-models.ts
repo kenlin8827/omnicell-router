@@ -51,6 +51,7 @@ import {
   type ModelDownloadEvent,
 } from '../local/model-store.js';
 import { importFromLibrary, listFsPlaces, listLibrarySources, type LibrarySourceId } from '../local/library-import.js';
+import { librarySyncState, syncLibraries } from '../local/library-sync.js';
 import { loadConfig } from '../config/index.js';
 import { localModelId } from '../local/local-provider.js';
 import { requestPoolRefresh } from '../providers/pool-refresh.js';
@@ -84,6 +85,7 @@ import { machineSnapshot, touchMachineSampler } from '../local/machine-stats.js'
 import {
   HF_MIRROR_PRESETS_MAX,
   HF_MIRROR_PRESET_LABEL_MAX,
+  LIBRARY_SYNC_SOURCE_IDS,
   defaultModelsDir,
   isEngineEnabledByDefault,
   isMirrorUrl,
@@ -92,6 +94,7 @@ import {
   resolveEngineEnabled,
   resolveHfEndpoint,
   resolveHfToken,
+  resolveLibrarySyncSources,
   resolveLocalEgress,
   resolveModelsDir,
   writeLocalModelSettings,
@@ -878,12 +881,37 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     t.finish();
   });
 
-  // Soft probe of known on-disk libraries (LM Studio / Ollama). Discovery
-  // only — never dials their HTTP APIs. The Path source needs no entry here.
+  // Soft probe of known on-disk libraries (HuggingFace cache / LM Studio /
+  // Ollama). Discovery only — never dials their HTTP APIs. The Path source
+  // needs no entry here. `sync` reports the background beat's last run; the
+  // switch state lives in the settings response.
   app.get('/api/admin/local-models/libraries', async () => ({
     status: 'ok' as const,
     libraries: listLibrarySources(),
+    sync: librarySyncState(),
   }));
+
+  // One explicit scan of every source the operator switched ON. The same
+  // engine feeds the periodic beat; a call that lands while a run is in
+  // flight is refused instead of stacking a second walk.
+  app.post('/api/admin/local-models/libraries/sync', async (_req, reply) => {
+    if (librarySyncState().running) {
+      return reply.status(409).send({
+        status: 'error',
+        code: 'sync-running',
+        message: 'a library sync is already running',
+      });
+    }
+    const sources = resolveLibrarySyncSources();
+    if (sources.length === 0) {
+      return reply.status(400).send({
+        status: 'error',
+        code: 'no-sources',
+        message: 'enable at least one library source first',
+      });
+    }
+    return { status: 'ok' as const, sync: syncLibraries(sources) };
+  });
 
   // Import .gguf files that already exist on this machine. `source` selects
   // the discovery path (`path` | `huggingface` | `lmstudio` | `ollama`);
@@ -1118,6 +1146,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       /** The per-engine console switch (ADR-0045 §10). Only disabled rows are
        *  stored — the console reads this map for the switches' current state. */
       engines: stored.engines ?? {},
+      /** Library auto-sync opt-ins (ADR-0043): only `true` rows are stored,
+       *  and a source is scanned only while its row is on. */
+      librarySync: stored.librarySync ?? {},
       /** The path each engine uses when nothing is pinned — the console shows
        *  these in the setup form, so the operator sees the directory a launch
        *  will use. Computed by each engine's own setup.resolve. */
@@ -1267,6 +1298,32 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       }
       if (Object.keys(next).length > 0) stored.engines = next;
       else delete stored.engines;
+    }
+    // Library auto-sync switches (ADR-0043). Per source, explicit boolean —
+    // `true` stores, `false` deletes (absence is "off"). Storing a flip never
+    // scans: the console's own Sync Now call is the immediate run, and a flip
+    // made straight through the API is picked up by the periodic beat.
+    if (body.librarySync !== undefined) {
+      if (!body.librarySync || typeof body.librarySync !== 'object' || Array.isArray(body.librarySync)) {
+        return reply.status(400).send({ status: 'error', message: 'librarySync must be an object keyed by library id' });
+      }
+      const next = { ...(stored.librarySync ?? {}) };
+      for (const [rawSource, rawEnabled] of Object.entries(body.librarySync as Record<string, unknown>)) {
+        const source = rawSource as (typeof LIBRARY_SYNC_SOURCE_IDS)[number];
+        if (!LIBRARY_SYNC_SOURCE_IDS.includes(source)) {
+          return reply.status(400).send({
+            status: 'error',
+            message: `unknown library '${rawSource}' (expected ${LIBRARY_SYNC_SOURCE_IDS.join(', ')})`,
+          });
+        }
+        if (typeof rawEnabled !== 'boolean') {
+          return reply.status(400).send({ status: 'error', message: `library '${source}' needs an explicit boolean` });
+        }
+        if (rawEnabled) next[source] = true;
+        else delete next[source];
+      }
+      if (Object.keys(next).length > 0) stored.librarySync = next;
+      else delete stored.librarySync;
     }
     try {
       writeLocalModelSettings(stored);

@@ -3,10 +3,12 @@
  * + per-repo file reads). Presentation only — every state and callback it
  * renders comes from `useMarketCore` via the shell.
  */
-import React from 'react';
+import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { Chip } from '../../components/Chip';
+import { ModelFamilyFilter } from '../../components/ModelFamilyFilter';
+import { matchesModelFamily, modelFamilyLabelById, UNKNOWN_FAMILY_FILTER } from '../../lib/model-families';
 import { CAT_KEY, CAT_PILLS, CAT_TAG, CURATED, CatTag, FitChip, LIST_SCROLL, SPIN, TAB_COLUMN } from './shared';
 import type { MarketCore } from './useMarketCore';
 
@@ -23,10 +25,13 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     tabLoading,
     renderModelRow,
   } = core;
+  const [familyFilter, setFamilyFilter] = useState('');
 
   const renderRecommended = () => {
     const descLang: 'zh' | 'en' = lang === 'zh' ? 'zh' : 'en';
-    const rows = CURATED.filter((c) => cat === 'all' || c.cats.includes(cat));
+    const rows = CURATED.filter((c) =>
+      (cat === 'all' || c.cats.includes(cat)) &&
+      matchesModelFamily({ name: c.name, repo: c.repo }, familyFilter));
     const anyVisible = rows.some((c) => {
       const state = repoFiles[c.repo];
       if (!state?.files) return true; // still loading — keep the slot
@@ -45,6 +50,14 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               onToggle={() => setCat(key)}
             />
           ))}
+          <ModelFamilyFilter
+            items={CURATED}
+            value={familyFilter}
+            onChange={setFamilyFilter}
+            allLabel={t('localModels.familyAll')}
+            otherLabel={t('localModels.familyOther')}
+            style={{ width: 170 }}
+          />
         </div>
         {tabLoading && rows.length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -73,7 +86,15 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             })}
           </div>
           {!anyVisible && !tabLoading && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.marketEmpty')}</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+              {familyFilter
+                ? t('localModels.familyEmpty', {
+                  family: familyFilter === UNKNOWN_FAMILY_FILTER
+                    ? t('localModels.familyOther')
+                    : modelFamilyLabelById(familyFilter),
+                })
+                : t('localModels.marketEmpty')}
+            </div>
           )}
         </div>
       </div>

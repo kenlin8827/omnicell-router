@@ -11,6 +11,12 @@
  * fall back), the token only saves when typed — a small clear button drops it.
  * Changes apply on the next request; no gateway restart.
  *
+ * The model-library card holds the opt-in auto-import switches (ADR-0043) for
+ * the HuggingFace hub cache, LM Studio and Ollama. Each row reports the last
+ * background scan; switching a source on runs one scan immediately. Imports
+ * register files in place, so the card can add rows but never removes them —
+ * removal stays on the Installed-models page.
+ *
  * The engines card below holds the per-engine console switch (ADR-0045 §10):
  * a disabled engine keeps its install but refuses install, build and launch,
  * its `serves()` verdict answers false so its models fall back to other
@@ -28,7 +34,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Gauge, Plus, Save, Settings, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Gauge, Loader2, Plus, RefreshCw, Save, Settings, X } from 'lucide-react';
 import {
   api,
   type HfMirrorPreset,
@@ -36,6 +42,9 @@ import {
   type LocalEngineCatalogRow,
   type LocalModelSettingsResponse,
   type LocalSettingSource,
+  type LocalLibraryId,
+  type LocalLibrarySource,
+  type LocalLibrarySyncState,
 } from '../lib/api';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 import { SegGroup } from '../components/SegGroup';
@@ -44,6 +53,8 @@ import { useI18n } from '../i18n/I18nContext';
 import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
+import { Switch } from '../components/Switch';
+import { formatTimestamp } from '../lib/format';
 
 /** Built-in endpoint presets: latency-probed in one click, applied with a
  *  per-row button. Only endpoints that serve the real Hub API surface (search +
@@ -55,6 +66,14 @@ const MIRROR_PRESETS: { url: string; badgeKey?: 'mirrorOfficial' | 'mirrorChina'
   { url: 'https://hf-mirror.com', badgeKey: 'mirrorChina' },
   { url: 'https://hf-mirror.net', badgeKey: 'mirrorChina' },
 ];
+const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+/** Row label for each known library; the id is the backend's, the key is i18n. */
+const LIBRARY_NAME_KEYS: Record<LocalLibraryId, string> = {
+  huggingface: 'localModels.sourceHuggingFace',
+  lmstudio: 'localModels.sourceLmStudio',
+  ollama: 'localModels.sourceOllama',
+};
 
 /** Chip-label budget for an operator-added row, in characters (code points) —
  *  the same bound the gateway enforces (`HF_MIRROR_PRESET_LABEL_MAX`). */
@@ -118,6 +137,12 @@ export const LocalSettingsPage: React.FC = () => {
   const [pinging, setPinging] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const egressState = useLocalModelEgress();
+  /** Known libraries + the background beat's last result. Probed on open and
+   *  by the refresh button - each read walks the library roots (<=4 deep). */
+  const [libraries, setLibraries] = useState<LocalLibrarySource[]>([]);
+  const [librarySync, setLibrarySync] = useState<LocalLibrarySyncState | null>(null);
+  const [librariesLoading, setLibrariesLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -145,8 +170,62 @@ export const LocalSettingsPage: React.FC = () => {
 
   useEffect(() => {
     void load();
+    void loadLibraries();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadLibraries = useCallback(async () => {
+    setLibrariesLoading(true);
+    try {
+      const res = await api.listLocalLibraries();
+      setLibraries(res.libraries);
+      setLibrarySync(res.sync);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLibrariesLoading(false);
+    }
+  }, [toast]);
+
+  /** One scan over every enabled source. `announce` is false for the toggle
+   *  path (a first import with zero new models needs no toast); the Sync Now
+   *  button always answers. */
+  const runLibrarySync = useCallback(async (announce: boolean) => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await api.syncLocalLibraries();
+      setLibrarySync(res.sync);
+      const imported = Object.values(res.sync.sources).reduce((sum, row) => sum + (row?.imported ?? 0), 0);
+      if (announce) {
+        if (imported > 0) toast.success(t('localModels.librarySyncDone', { n: imported }));
+        else toast.info(t('localModels.librarySyncNoNew'));
+      }
+    } catch (err) {
+      const code = (err as Error & { code?: string }).code;
+      toast.error(
+        code === 'sync-running'
+          ? t('localModels.librarySyncRunning')
+          : err instanceof Error
+            ? err.message
+            : String(err),
+      );
+    } finally {
+      setSyncing(false);
+    }
+  }, [syncing, t, toast]);
+
+  /** Flip one source. Enabling runs a scan NOW (the beat's first pass is
+   *  minutes away), so the first import is visible immediately. */
+  const setLibrarySource = useCallback(async (source: LocalLibraryId, enabled: boolean) => {
+    try {
+      await api.updateLocalModelSettings({ librarySync: { [source]: enabled } });
+      setSettings((prev) => (prev ? { ...prev, librarySync: { ...prev.librarySync, [source]: enabled } } : prev));
+      if (enabled) await runLibrarySync(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }, [runLibrarySync, toast]);
 
   /** Built-in presets, then the operator's saved rows, then the typed URL —
    *  a hand-entered mirror gets the same probe/apply affordances before it
@@ -278,6 +357,9 @@ export const LocalSettingsPage: React.FC = () => {
     },
     [toast]
   );
+
+  /** Any source on? Gates Sync Now: an all-off scan is refused server-side. */
+  const anyLibraryEnabled = Object.values(settings?.librarySync ?? {}).some(Boolean);
 
   return (
     <div className="pane-section">
@@ -504,6 +586,91 @@ export const LocalSettingsPage: React.FC = () => {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Known-library auto-sync (ADR-0043). The roots are the OTHER tools'
+            caches - imports register those files in place, never copy them,
+            so a scan can only add rows. A file the other tool deleted leaves
+            its row behind (removal stays an operator action). */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+              <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.librarySyncTitle')}</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {t('localModels.librarySyncHint')}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <button className="btn btn-sm" onClick={() => void loadLibraries()} disabled={librariesLoading}>
+                <RefreshCw size={13} />
+                <span>{t('common.refresh')}</span>
+              </button>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => void runLibrarySync(true)}
+                disabled={syncing || !anyLibraryEnabled}
+              >
+                {syncing ? <Loader2 size={13} style={SPIN} /> : <RefreshCw size={13} />}
+                <span>{syncing ? t('localModels.librarySyncRunning') : t('localModels.librarySyncNow')}</span>
+              </button>
+            </div>
+          </div>
+          {libraries.map((library) => {
+            const enabled = settings?.librarySync?.[library.id] === true;
+            const result = librarySync?.sources[library.id];
+            const name = t(LIBRARY_NAME_KEYS[library.id]);
+            return (
+              <div
+                key={library.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: 12,
+                  paddingTop: 10,
+                  borderTop: '1px dashed var(--divider)',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{name}</span>
+                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflowWrap: 'anywhere' }}>
+                    {library.present
+                      ? t('localModels.importLibraryReady', { n: library.modelCount, path: library.root ?? '' })
+                      : t('localModels.importLibraryMissing', { name })}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                    <span>
+                      {librariesLoading
+                        ? '…'
+                        : result
+                          ? t('localModels.librarySyncAt', { time: formatTimestamp(result.at) })
+                          : t('localModels.librarySyncNever')}
+                    </span>
+                    {result && result.imported > 0 && (
+                      <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>
+                        {t('localModels.librarySyncAdded', { n: result.imported })}
+                      </span>
+                    )}
+                    {result && result.errors.length > 0 && (
+                      <span
+                        title={result.errors.join('\n')}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--accent-amber)' }}
+                      >
+                        <AlertTriangle size={11} />
+                        {t('localModels.librarySyncErrors', { n: result.errors.length })}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <Switch
+                  checked={enabled}
+                  onChange={(v) => void setLibrarySource(library.id, v)}
+                  disabled={!settings}
+                  ariaLabel={`${t('localModels.librarySyncToggle')}: ${name}`}
+                />
+              </div>
+            );
+          })}
         </div>
 
         {/* Per-engine console switch (ADR-0045 §10). Every registered engine

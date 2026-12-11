@@ -391,6 +391,7 @@ td, th {
 .catalog-filter-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .catalog-toolbar {
@@ -701,8 +702,18 @@ td, th {
   grid-area: main;
   min-width: 0;
   display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* The family mark owns the left edge and centers against the identity block:
+   name / file / chips stack beside it, so a taller body must not leave the
+   mark pinned to the title line (an inline icon would drift when the name wraps). */
+.installed-row-body {
+  display: flex;
   flex-direction: column;
   gap: 3px;
+  flex: 1;
+  min-width: 0;
 }
 .installed-row-chips {
   display: flex;

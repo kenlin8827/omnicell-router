@@ -17,6 +17,7 @@ import { Activity, CheckCircle2, XCircle, Copy, ArrowDown, ArrowUp, ArrowUpDown,
 import { InfoTip } from '../../components/InfoTip';
 import { BrandIcon } from '../../components/BrandIcons';
 import { ProviderLogo } from '../../components/ProviderLogo';
+import { logoPlateStyle } from '../../lib/logo-plate';
 import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoGeoRoute, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../../lib/api';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS, MIHOMO_LOG_RING_CAPACITY } from '../../lib/defaults';
 import { fmtDur, formatTimestamp } from '../../lib/format';
@@ -185,18 +186,7 @@ const EndpointLogo: React.FC<{ mark: EndpointMark }> = ({ mark }) => {
   if (mark.kind === 'provider') return <ProviderLogo providerId={mark.id} logoMap={{}} size={ENDPOINT_LOGO_PX} />;
   return (
     <div
-      style={{
-        width: ENDPOINT_LOGO_PX,
-        height: ENDPOINT_LOGO_PX,
-        borderRadius: Math.max(6, Math.round(ENDPOINT_LOGO_PX * 0.28)),
-        background: 'var(--logo-plate-bg)',
-        border: '1px solid var(--card-border)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-        overflow: 'hidden',
-      }}
+      style={logoPlateStyle(ENDPOINT_LOGO_PX)}
     >
       <BrandIcon name={mark.name} size={Math.round(ENDPOINT_LOGO_PX * 0.72)} fallback={null} />
     </div>

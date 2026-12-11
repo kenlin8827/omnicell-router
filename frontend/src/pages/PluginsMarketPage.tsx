@@ -22,6 +22,7 @@ import { opencodeApi, type PluginMarketEgress, type PluginMarketRegistrySync, ty
 import { openExternal } from '../lib/openExternal';
 import { pickLocaleText } from '../lib/plugin-config';
 import { formatTimestamp } from '../lib/format';
+import { logoPlateStyle } from '../lib/logo-plate';
 import { FONT_MONO } from '../lib/fonts';
 import { PLUGIN_AUTHORING_GUIDE_URL } from '../lib/links';
 import { PluginSourceDrawer } from '../components/PluginSourceDrawer';
@@ -183,18 +184,7 @@ const REGISTRY_SAMPLE = `export const plugins = [
 const MarketLogo: React.FC<{ row: PluginMarketRow; size?: number }> = ({ row, size = 44 }) => {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [row.key, row.logo]);
-  const chip: React.CSSProperties = {
-    width: size,
-    height: size,
-    borderRadius: Math.max(8, Math.round(size * 0.26)),
-    background: 'var(--logo-plate-bg)',
-    border: '1px solid var(--card-border)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    overflow: 'hidden',
-  };
+  const chip = logoPlateStyle(size);
   const initial = (row.name ?? row.id ?? row.repo).trim().charAt(0).toUpperCase();
   if (!row.logo || failed) {
     return (
