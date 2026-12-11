@@ -352,6 +352,42 @@ describe('Console session title (firstUserMessage)', () => {
     assert.equal(JSON.parse(res.body).data[0].request.userPromptSummary, '你是谁');
   });
 
+  it('titles Codex and OMP sessions from their wrapped human turn', async () => {
+    await chat(
+      'sess_title_codex',
+      {
+        messages: [
+          {
+            role: 'user',
+            content:
+              '# Context from my IDE setup:\n<environment_context><cwd>D:\\x</cwd></environment_context>\n' +
+              '## My request for Codex:\n你是谁',
+          },
+        ],
+      },
+      { 'user-agent': 'codex_cli_rs/0.5.0' }
+    );
+    const codex = (await rows()).find(s => s.id === 'sess_title_codex');
+    assert.ok(codex, 'codex session must be listed');
+    assert.equal(codex.firstUserMessage, '你是谁');
+
+    await chat(
+      'sess_title_omp',
+      {
+        messages: [
+          {
+            role: 'user',
+            content: '<chat><user>你是谁</user><assistant><think>hmm</think>done</assistant></chat>',
+          },
+        ],
+      },
+      { 'user-agent': 'omp/19.4.9' }
+    );
+    const omp = (await rows()).find(s => s.id === 'sess_title_omp');
+    assert.ok(omp, 'omp session must be listed');
+    assert.equal(omp.firstUserMessage, '你是谁');
+  });
+
   it('blanks Claude Code hook output only for a matching User-Agent', async () => {
     // SessionStart hook output is PLAIN TEXT — no structural signal exists, so
     // only the harness profile can recognize it. Both sessions below send the

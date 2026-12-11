@@ -248,7 +248,22 @@ export type SessionLookupType =
   | 'client_ref'        // client-minted conversation id alias via router_options.client_ref (Cursor conversation_id)
   | 'conversation_key'  // deterministic apiKey + first-user-message key
   | 'header_fallback'   // vendor x-*-session-id header naming an otherwise-minted cold start
+  | 'agent_scope'       // deterministic subagent session derived from parent + gen_ai.agent.id
+  | 'request_scope'     // helper call (title/compaction) with no session to attach to
   | 'cold_start';       // fresh mint (random, collision-free by construction)
+
+/**
+ * What a request is FOR. Only `chat` is a conversation turn; the rest are
+ * client helper calls (compaction, title generation, classification) that must
+ * never create a session, allocate a turn, touch a ratchet or bind credentials.
+ * The registry lives in session/session-purpose.ts; this union is the closed
+ * vocabulary shared by routing, traces and the console.
+ */
+export type RequestPurpose = 'chat' | 'compaction' | 'title' | 'classification' | 'other';
+
+/** Who decided the purpose: the client's explicit claim, a known client
+ *  template, or the conservative default (`chat`). */
+export type RequestPurposeSource = 'explicit' | 'template' | 'default';
 
 /**
  * Machine-readable routing-reason vocabulary carried alongside the English

@@ -1322,6 +1322,8 @@ export const zhCN: TranslationDict = {
     copiedPrompt: '提问已复制',
     copiedClientRef: '客户端会话 ID 已复制',
     clientRefTooltip: '客户端侧会话 ID（{kind}）：{id}。路由使用上方的网关会话 ID。',
+    subagentChip: '子代理 · {id}',
+    subagentChipTip: '子代理会话（代理 ID：{agent}）；父会话 {parent}。',
     copyFailed: '复制失败',
     clearAll: '清空',
     clearConfirmTitle: '清空全部会话？',
@@ -1492,7 +1494,12 @@ export const zhCN: TranslationDict = {
     hideInternalTip: '隐藏网关内部会话（控制台翻译/探测回环调用）。',
     hideOneShot: '隐藏单轮会话',
     hideOneShotTip:
-      '隐藏仅 1 次请求的会话：客户端辅助调用（标题、摘要、分类）每次各铸一个会话。',
+      '隐藏真正的单轮会话。辅助调用（标题、摘要、分类）不会成为会话。',
+    hideSubagents: '隐藏子代理',
+    hideSubagentsTip: '仅显示根会话，隐藏子代理分支（总数随过滤结果变化）。',
+    branchExpand: '展开子代理分支',
+    branchCollapse: '折叠子代理分支',
+    emptySubagentsHidden: '这里只有子代理分支——取消勾选「隐藏子代理」即可列出。',
     emptyOneShotHidden: '这里只有单轮会话——取消勾选「隐藏单轮会话」即可列出。',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "网关",

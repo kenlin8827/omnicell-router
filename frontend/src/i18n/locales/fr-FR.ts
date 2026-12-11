@@ -1344,6 +1344,8 @@ export const frFR: TranslationDict = {
     copiedPrompt: 'Prompt copié',
     copiedClientRef: 'ID de conversation client copié',
     clientRefTooltip: 'ID de conversation côté client ({kind}) : {id}. Le routage utilise l\'ID de session de la passerelle ci-dessus.',
+    subagentChip: 'Branche d’agent · {id}',
+    subagentChipTip: 'Session de sous-agent (id d’agent : {agent}) ; session parente {parent}.',
     copyFailed: 'Échec de la copie',
     clearAll: 'Effacer',
     clearConfirmTitle: 'Effacer toutes les sessions ?',
@@ -1514,7 +1516,12 @@ export const frFR: TranslationDict = {
     hideInternalTip: 'Masque les sessions internes de la passerelle (appels de traduction/test de la console).',
     hideOneShot: 'Masquer les sessions à une requête',
     hideOneShotTip:
-      'Masque les sessions à une seule requête : les appels auxiliaires (titre, résumé, classification) créent une session chacun.',
+      'Masque les vraies conversations à un seul échange. Les appels auxiliaires (titre, résumé, classification) ne sont jamais des sessions.',
+    hideSubagents: 'Masquer les sous-agents',
+    hideSubagentsTip: 'Affiche uniquement les conversations racines ; les branches de sous-agent sont masquées (les totaux suivent le filtre).',
+    branchExpand: 'Développer les branches de sous-agent',
+    branchCollapse: 'Replier les branches de sous-agent',
+    emptySubagentsHidden: 'Il n’y a ici que des branches de sous-agent — décochez « Masquer les sous-agents » pour les lister.',
     emptyOneShotHidden: 'Il n’y a ici que des sessions à une seule requête — décochez « Masquer les sessions à une requête » pour les lister.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "passerelle",

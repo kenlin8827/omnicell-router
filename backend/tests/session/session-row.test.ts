@@ -75,6 +75,11 @@ describe('projectSessionEntity (console whitelist)', () => {
     firstUserMessage: 'hello',
     boundKeyHashPrefix: 'abc123',
     boundAt: 4,
+    rootSessionId: 'sess_root',
+    agentRole: 'subagent',
+    parentSessionId: 'sess_parent',
+    agentId: 'reviewer',
+    placeholder: true,
   } as unknown as ConversationSession;
 
   it('carries the whitelisted entity fields verbatim', () => {
@@ -83,10 +88,15 @@ describe('projectSessionEntity (console whitelist)', () => {
       maxTier: 'plus',
       createdAt: 1,
       lastActiveAt: 2,
-        historyTiers: ['lite', 'plus'],
+      historyTiers: ['lite', 'plus'],
       firstUserMessage: 'hello',
       boundKeyHashPrefix: 'abc123',
       boundAt: 4,
+      rootSessionId: 'sess_root',
+      agentRole: 'subagent',
+      parentSessionId: 'sess_parent',
+      agentId: 'reviewer',
+      placeholder: true,
     });
   });
 

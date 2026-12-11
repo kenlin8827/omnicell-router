@@ -287,6 +287,17 @@ export interface RouterOptions {
   failover?: boolean;
   sessionId?: string;
   clientRef?: { kind?: string; id?: string };
+  /** `gen_ai.agent.id` when the client carries one. A request WITH an agent id
+   *  is a subagent session: its own routing state, linked to the parent. */
+  agentId?: string;
+  /** The conversation a branch was spawned from, when the client names it
+   *  separately from its own id (`x-codex-parent-thread-id`, Grok conv id). */
+  parentSessionId?: string;
+  /** The spawning agent, for nested branches (Claude Code parent agent id). */
+  parentAgentId?: string;
+  /** Explicit request-purpose claim (`x-ocr-purpose` maps here). Omitted =
+   *  let the closed template registry decide, defaulting to `chat`. */
+  purpose?: 'chat' | 'compaction' | 'title' | 'classification' | 'other';
 }
 
 export interface CanonicalRequest {

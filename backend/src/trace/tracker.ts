@@ -32,6 +32,18 @@ export interface ExecutionTrace {
    * can coincide with a client string; it is still the resolved entity id.
    */
   sessionId: string;
+  /**
+   * Session-tree identity of a subagent branch: the parent conversation and
+   * the `gen_ai.agent.id` that owns this session. Absent for a root session
+   * and for traces written before the field existed, so reconstruction can
+   * show the link after a restart without inventing one.
+   */
+  sessionTree?: {
+    parentSessionId?: string;
+    rootSessionId?: string;
+    agentId?: string;
+    agentRole?: 'main' | 'subagent';
+  };
   requestNumber: number;
   /**
    * Write-time turn identity (ADR-0024): the immutable, session-scoped turn
@@ -718,8 +730,13 @@ export class TraceTracker {
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
     for (const t of traces) {
-      if (prevModel !== null && t.execution.modelUsed !== prevModel) switchCount++;
-      prevModel = t.execution.modelUsed;
+      // Helper calls (title, compaction, classification) share the session but
+      // are not turns; their model must never fabricate a conversation switch.
+      // Legacy traces predate `turnIndex` and stay counted (`!== null`).
+      if (t.turnIndex !== null) {
+        if (prevModel !== null && t.execution.modelUsed !== prevModel) switchCount++;
+        prevModel = t.execution.modelUsed;
+      }
       inputTokens += t.finops.inputTokens;
       outputTokens += t.finops.outputTokens;
       cachedTokens += t.finops.cachedTokens;

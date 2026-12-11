@@ -1334,6 +1334,8 @@ export const deDE: TranslationDict = {
     copiedPrompt: 'Prompt kopiert',
     copiedClientRef: 'Client-Konversations-ID kopiert',
     clientRefTooltip: 'Clientseitige Konversations-ID ({kind}): {id}. Das Routing nutzt die Gateway-Session-ID oben.',
+    subagentChip: 'Agent-Zweig · {id}',
+    subagentChipTip: 'Subagent-Session (Agent-ID: {agent}); übergeordnete Session {parent}.',
     copyFailed: 'Kopieren fehlgeschlagen',
     clearAll: 'Leeren',
     clearConfirmTitle: 'Alle Sessions leeren?',
@@ -1504,7 +1506,12 @@ export const deDE: TranslationDict = {
     hideInternalTip: 'Blendet Gateway-interne Sessions aus (Übersetzungs-/Probe-Aufrufe der Konsole).',
     hideOneShot: 'Einmal-Sessions ausblenden',
     hideOneShotTip:
-      'Blendet Sessions mit genau einer Anfrage aus: Client-Hilfsaufrufe (Titel, Zusammenfassung, Klassifizierung) erzeugen je eine Session.',
+      'Blendet echte Einmal-Konversationen aus. Hilfsaufrufe (Titel, Zusammenfassung, Klassifizierung) sind keine Sessions.',
+    hideSubagents: 'Subagenten ausblenden',
+    hideSubagentsTip: 'Zeigt nur Wurzel-Sessions; Subagent-Zweige werden ausgeblendet (Summen folgen dem Filter).',
+    branchExpand: 'Subagent-Zweige ausklappen',
+    branchCollapse: 'Subagent-Zweige einklappen',
+    emptySubagentsHidden: 'Hier gibt es nur Subagent-Zweige — „Subagenten ausblenden“ abwählen, um sie aufzulisten.',
     emptyOneShotHidden: 'Hier gibt es nur Einmal-Sessions — „Einmal-Sessions ausblenden“ abwählen, um sie aufzulisten.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "Gateway",

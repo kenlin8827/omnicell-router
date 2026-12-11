@@ -1590,6 +1590,16 @@ export interface SessionRecord {
    * type, so the console prints the id alone instead of guessing.
    */
   idSource: 'gateway' | 'client' | null;
+  /** Root conversation id: this id for an ordinary session, the root for a subagent branch. */
+  rootSessionId: string;
+  /** `main` for an ordinary conversation; `subagent` for a gen_ai.agent.id-scoped branch. */
+  agentRole: 'main' | 'subagent';
+  /** Parent conversation of a subagent branch; absent for a root session. */
+  parentSessionId?: string;
+  /** `gen_ai.agent.id` that owns this subagent branch. */
+  agentId?: string;
+  /** Placeholder parent created before its child's first routed turn. */
+  placeholder?: boolean;
   /**
    * Current model = the registered id of the model that actually served this
    * session's last turn, exactly as registered: `provider/model` for
@@ -5377,9 +5387,10 @@ export const api = {
       tier?: string;
       hideInternal?: boolean;
       hideOneShot?: boolean;
+      hideSubagents?: boolean;
     } = {}
   ): Promise<{ sessions: SessionRecord[]; total: number }> {
-    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false } = options;
+    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false } = options;
     const qs = new URLSearchParams();
     if (limit !== undefined) qs.set('limit', String(limit));
     qs.set('offset', String(offset));
@@ -5389,10 +5400,12 @@ export const api = {
     if (tier) qs.set('tier', tier);
     // Backend default hides internal rows; send '0' explicitly to include them.
     qs.set('hideInternal', hideInternal ? '1' : '0');
-    // Single-request (client helper) rows: the BACKEND default shows them and
-    // only an explicit '1' filters — this is a console display choice, not an
-    // API-wide hiding rule (ADR-0002 §1), so the flag is never inferred.
+    // Genuine one-shot conversations: the BACKEND default shows them and only
+    // an explicit '1' filters — a console display choice, never an API-wide
+    // hiding rule. Utility/helper calls never mint a session, so this flag no
+    // longer filters them (ADR-0002 §1).
     if (hideOneShot) qs.set('hideOneShot', '1');
+    if (hideSubagents) qs.set('hideSubagents', '1');
     const res = await fetch(`/api/admin/sessions?${qs.toString()}`);
     if (!res.ok) return { sessions: [], total: 0 };
     const json = await res.json();

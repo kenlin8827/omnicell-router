@@ -88,6 +88,67 @@ describe('admission owns the conversation', () => {
     expect(ctx).toBeInstanceOf(UpstreamEventContext);
     expect(ctx && 'sessionId' in ctx).toBe(false);
   });
+
+describe('helper calls and subagents', () => {
+  const helper = {
+    model: 'p1/alpha',
+    messages: [
+      { role: 'system' as const, content: 'Generate a concise sentence-case title for this conversation.' },
+      { role: 'user' as const, content: 'fix the cache bug' },
+    ],
+  };
+
+  it('attaches a helper call to an existing session WITHOUT touching ratchet, turns or anchors', async () => {
+    const { orchestrator, seen } = makeOrchestrator(false);
+    const sid = 'cc_helper-parent';
+    await processIR(orchestrator, turn, { headers: { 'x-session-id': sid } });
+    const manager = orchestrator.getSessionManager();
+    const before = manager.getSession(sid);
+    expect(before?.requestCount).toBe(1);
+    expect(manager.turnHighWaterOf(sid)).toBe(1);
+
+    await processIR(orchestrator, helper, {
+      headers: {
+        'x-session-id': sid,
+        'user-agent': 'claude-cli/2.1.317',
+      },
+    });
+
+
+    expect(seen[1]?.sessionId).toBe(sid);
+    expect(manager.getSession(sid)?.requestCount).toBe(1, 'helper call is not a ratchet turn');
+    expect(manager.turnHighWaterOf(sid)).toBe(1, 'helper call allocates no turn');
+    expect(manager.getAllSessions()).toHaveLength(1);
+  });
+
+  it('mints a request-scoped helper id instead of a session when nothing can be attached', async () => {
+    const { orchestrator, seen } = makeOrchestrator(false);
+    await processIR(orchestrator, helper, {
+      headers: { 'user-agent': 'claude-cli/2.1.317' },
+    });
+
+    expect(seen[0]?.sessionId).toMatch(/^sess_util_/);
+    expect(orchestrator.getSessionManager().getAllSessions()).toHaveLength(0);
+  });
+
+  it('gives a subagent its own session and links the parent placeholder', async () => {
+    const { orchestrator, seen } = makeOrchestrator(false);
+    await processIR(orchestrator, turn, {
+      headers: {
+        'x-session-id': 'cc_parent-tree',
+        'x-agent-id': 'reviewer-1',
+      },
+    });
+    const manager = orchestrator.getSessionManager();
+    const childId = seen[0]?.sessionId;
+    expect(childId).toMatch(/^sess_[0-9a-f]{16}$/);
+    expect(childId).not.toBe('cc_parent-tree');
+    const child = manager.getSession(childId!);
+    expect(child?.agentRole).toBe('subagent');
+    expect(child?.parentSessionId).toBe('cc_parent-tree');
+    expect(manager.getSession('cc_parent-tree')?.placeholder).toBe(true);
+  });
+});
 });
 
 describe('capture writes only a real handle', () => {

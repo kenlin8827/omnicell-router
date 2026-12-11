@@ -26,8 +26,19 @@ export function isInternalSessionId(id: string): boolean {
   return id.startsWith(INTERNAL_SESSION_PREFIX);
 }
 
+/** Request-scoped utility ids (`sess_util_<request>`) have no session entity. */
+export const UTILITY_SESSION_PREFIX = 'sess_util_';
+export function isUtilitySessionId(id: string): boolean {
+  return id.startsWith(UTILITY_SESSION_PREFIX);
+}
+
+export type SessionAgentRole = 'main' | 'subagent';
+
 export interface ConversationSession {
   id: string;
+  /** API-key scope the id was adopted under. Gateway-minted ids are global
+   *  and carry none; a client-supplied id is scoped by the key that sent it. */
+  keyId?: string;
   maxTier: TierLevel;
   pinnedModel: string;
   pinnedProvider: string;
@@ -35,6 +46,20 @@ export interface ConversationSession {
   lastActiveAt: number;
   requestCount: number;
   historyTiers: TierLevel[];
+  /** `main` for an ordinary conversation; `subagent` for a
+   *  gen_ai.agent.id-scoped child session. */
+  agentRole: SessionAgentRole;
+  /** Parent conversation id for a subagent session. Undefined for a root. */
+  parentSessionId?: string;
+  /** Root conversation id: `id` for a main session, the parent's root for a child. */
+  rootSessionId: string;
+  /** `gen_ai.agent.id` that owns a subagent session. */
+  agentId?: string;
+  /** The parent session's agent id, when the parent is itself a subagent. */
+  parentAgentId?: string;
+  /** True until the first routed turn initializes this row. A child may
+   *  arrive before its parent; the placeholder keeps the tree link durable. */
+  placeholder?: boolean;
   /** Birth metadata — attached once on the first turn, immutable afterwards. */
   origin?: {
     wire?: string;
@@ -60,6 +85,13 @@ export interface ConversationSession {
 export interface SessionResolveResult {
   sessionId: string;
   lookupType: SessionLookupType;
+  /** Scope of a client-adopted id; undefined for a gateway-minted id. */
+  keyId?: string;
+  parentSessionId?: string;
+  rootSessionId?: string;
+  agentId?: string;
+  parentAgentId?: string;
+  agentRole: SessionAgentRole;
 }
 
 /**
@@ -117,6 +149,54 @@ const CANDIDATE_CAP = 3;           // sessions a single conversation key may cla
 const ANCHOR_HEX = 20;             // anchor digest length
 const CONVERSATION_KEY_HEX = 24;   // conversation-key digest length
 const PERSIST_SAVE_DEBOUNCE_MS = 2_000;
+const MAX_SESSION_ALIAS_ENTRIES = 50_000; // divergent id -> reconciled session
+const MAX_SESSION_ID_CHARS = 200;
+/** The harnesses that name a subagent on the wire, and the header each one
+ *  uses. A request carrying one runs in its own child session; `main` is the
+ *  absence of all of them. Ordered most-specific first. Grok's
+ *  `x-grok-agent-id` is a per-request agent instance, NOT a branch marker: a
+ *  Grok subagent is a session of its own (its `x-grok-session-id` differs),
+ *  and reading the agent header would turn every Grok turn into a child. */
+const AGENT_ID_HEADERS = [
+  'x-ocr-agent-id',
+  'x-claude-code-agent-id',   // Claude Code Task / background agents
+  'x-session-agent-id',
+  'x-agent-id',
+] as const;
+
+/** Parent declarations that are NOT the request's own conversation id.
+ *  `x-codex-parent-thread-id` is the Codex thread a subagent was spawned
+ *  from; `x-grok-conv-id` is NOT here: Grok sends it beside the session id
+ *  (equal on a turn, different on the post-turn summary), not as a parent;
+ *  OpenCode emits both `x-opencode-parent-session-id` and the generic
+ *  `x-parent-session-id` for its subagents; dsh names the direct creator.
+ *  Affinity headers are handled separately: pi uses one as the ONLY
+ *  conversation id, while OpenCode sends its own id beside the affinity. */
+const PARENT_SESSION_HEADERS = [
+  'x-codex-parent-thread-id',
+  'x-opencode-parent-session-id',
+  'x-parent-session-id',
+  'x-deepseek-harness-subagent-parent-session-id',
+] as const;
+
+/** Parent AGENT (not session) declaration: Claude Code names the spawning
+ *  agent so a nested branch can be attributed without guessing; Copilot does
+ *  the same for its task tree. */
+const PARENT_AGENT_HEADERS = ['x-claude-code-parent-agent-id', 'x-parent-agent-id'] as const;
+
+
+/** Headers that are LINKS (parent/agent/affinity), never a session's own name.
+ *  The vendor probe must not mint a session under a parent id. */
+const LINK_HEADERS = new Set<string>([
+  ...PARENT_SESSION_HEADERS,
+  ...PARENT_AGENT_HEADERS,
+  ...AGENT_ID_HEADERS,
+  'x-session-affinity',
+  'x-opencode-session',
+]);
+/** A parent hint may arrive as a body field too (plugin / in-process
+ *  channels), never as a user identifier. */
+const MAX_PARENT_ID_CHARS = 200;
 
 /**
  * Session Monotonic Ratchet Manager
@@ -226,8 +306,15 @@ export class SessionManager {
    * OBSERVATIONAL: never keys rate-limit budgets, billing or quota.
    */
   private turnCounters = new Map<string, { highWater: number; lastMessageCount?: number }>();
-  /** Alias key (kind, API-key identity, client conversation id) -> sessionId. */
+  /** Alias key (kind, API-key identity, client conversation id) -> scoped sessionId. */
   private clientRefs = new Map<string, string>();
+  /**
+   * Divergent client claims already reconciled: scoped loser id -> scoped
+   * winner id. Consulted BEFORE any client-supplied id is adopted, so a later
+   * request carrying only the loser attaches to the winner instead of
+   * cold-starting a split.
+   */
+  private sessionAliases = new Map<string, string>();
   private readonly ttlMs: number;
   private readonly maxSessions: number;
   private readonly persistPath?: string;
@@ -423,6 +510,7 @@ export class SessionManager {
       .map(([name, value]) => ({ lower: name.toLowerCase(), value }))
       .sort((a, b) => (a.lower < b.lower ? -1 : a.lower > b.lower ? 1 : 0));
     for (const hit of hits) {
+      if (LINK_HEADERS.has(hit.lower)) continue;
       if (!SessionManager.VENDOR_SESSION_HEADER_RE.test(hit.lower)) continue;
       const id = (Array.isArray(hit.value) ? hit.value[0] : hit.value)?.trim();
       if (id && !id.startsWith(INTERNAL_SESSION_PREFIX) && id.length <= SessionManager.VENDOR_SESSION_ID_MAX) {
@@ -458,26 +546,44 @@ export class SessionManager {
    * and the session it names can never disagree.
    */
   /**
-   * Header names that carry a client conversation id, in precedence order.
-   * Every entry is conversation-scoped on the clients that emit it, and none
-   * is reachable by the vendor probe: `x-session-id` (explicit contract,
-   * console, billion-context proxy — proven 1:1 in the capture archive),
-   * `x-conversation-id` (same explicit namespace, backward compatibility),
-   * `x-session-affinity` (pi chat on a non-OpenRouter endpoint and the
-   * Anthropic path — an affinity key only works per-conversation; the probe
-   * regex needs a trailing `-id`, so this spelling is never claimed twice),
-   * `session_id` (pi's openai-format id on the chat and Responses HTTP paths;
-   * underscore, so the hyphen-only probe can never match it), then the legacy
-   * `session-id` / `conversation-id`.
+   * Header names that carry a client's OWN conversation id, in precedence
+   * order. Every entry is conversation-scoped on the harness that emits it:
+   * `x-opencode-session-id` (OpenCode's own id; it must outrank the generic
+   * `x-session-id`, which OpenCode also sends as its stripped AFFINITY value —
+   * on a child that is the parent, so the generic header would claim the
+   * parent's conversation), `x-session-id` (explicit contract / zcode / pi),
+   * `x-conversation-id` (Codebuddy / WorkBuddy and backward compatibility),
+   * `x-claude-code-session-id` (Claude Code; subagents SHARE it and add an
+   * agent id), `x-grok-session-id` (Grok Build's own conversation; its
+   * `x-grok-conv-id` is sent beside it, not as a parent), `x-task-id` (Cline
+   * task), `x-deepseek-harness-session-id`, `agent-session-id` (goose),
+   * `x-agent-task-id` (Copilot task), `x-mavis-session-id` (mcode),
+   * `session_id` + `thread-id` + `conversation_id` (Codex / pi / Zed / OMP
+   * OpenAI and Responses wires), then the legacy hyphen spellings. The affinity pair
+   * (`x-session-affinity` / `x-opencode-session`) is NOT here: pi uses one as
+   * its only id, while OpenCode sends one beside its own id; see `affinityOf`.
    */
   private static readonly EXPLICIT_SESSION_HEADERS = [
+    'x-opencode-session-id',
     'x-session-id',
     'x-conversation-id',
-    'x-session-affinity',
+    'x-claude-code-session-id',
+    'x-grok-session-id',
+    'x-task-id',
+    'x-deepseek-harness-session-id',
+    'agent-session-id',
+    'x-agent-task-id',
+    'x-mavis-session-id',
     'session_id',
     'session-id',
+    'thread-id',
+    'conversation_id',
     'conversation-id',
   ] as const;
+
+  /** Affinity headers: pi's only id; OpenCode also sends one, but its own id
+   *  wins first. Never read as a parent link (see resolveIdentity). */
+  private static readonly AFFINITY_HEADERS = ['x-session-affinity', 'x-opencode-session'] as const;
 
   /** Trimmed first entry of a possibly-array header value, else ''. */
   private static headerValue(raw: string | string[] | undefined): string {
@@ -495,9 +601,19 @@ export class SessionManager {
    * it equals the request's `x-client-request-id`: pi's Codex Responses
    * websocket path stamps both with the PER-REQUEST id, so that pair is a
    * correlation id, not a conversation id (a legitimate client never names a
-   * conversation after its own per-request id).
+   * conversation after its own per-request id). Affinity is the last resort:
+   * pi's chat wire has no other id, while OpenCode's is its own id minus `ses_`.
    */
   public static explicitSessionId(
+    headers?: Record<string, string | string[] | undefined>
+  ): string | undefined {
+    const own = SessionManager.conversationHeader(headers);
+    if (own) return own;
+    return headers ? SessionManager.affinityOf(headers) : undefined;
+  }
+
+  /** The client's OWN conversation id; affinity is a separate last-resort fallback. */
+  private static conversationHeader(
     headers?: Record<string, string | string[] | undefined>
   ): string | undefined {
     if (!headers) return undefined;
@@ -526,47 +642,98 @@ export class SessionManager {
     identity?: SessionIdentity
   ): SessionResolveResult {
     const clientRef = identity?.clientRef ?? SessionManager.clientRefOf(request);
-    const resolved = this.resolveIdentity(request, identity, clientRef);
-    if (clientRef) this.bindClientRef(clientRef, identity?.keyId, resolved.sessionId);
+    const resolved = this.resolveIdentity(request, identity, clientRef, true)
+      ?? this.mintColdStart(
+        SessionManager.conversationKey(request.input, identity?.keyId),
+        SessionManager.vendorSessionHeader(identity?.headers),
+        identity?.keyId
+      );
+    if (clientRef) {
+      this.bindClientRef(clientRef, identity?.keyId, resolved);
+    }
     return resolved;
+  }
+
+  /**
+   * Utility requests must never mint or claim a session. This resolves only an
+   * EXISTING conversation the helper belongs to; `null` means the trace gets a
+   * request-scoped utility id instead.
+   */
+  public resolveExistingSessionId(
+    request: CanonicalRequest,
+    identity?: SessionIdentity
+  ): SessionResolveResult | null {
+    const clientRef = identity?.clientRef ?? SessionManager.clientRefOf(request);
+    return this.resolveIdentity(request, identity, clientRef, false);
   }
 
   private resolveIdentity(
     request: CanonicalRequest,
     identity: SessionIdentity | undefined,
-    clientRef: ClientConversationRef | null
-  ): SessionResolveResult {
-    // 1. Explicit header. The same reader names an archive file when a
-    // surface is not a conversation and must not mint one.
-    const explicit = SessionManager.explicitSessionId(identity?.headers);
-    if (explicit) return { sessionId: explicit, lookupType: 'explicit_header' };
+    clientRef: ClientConversationRef | null,
+    allowMint: boolean
+  ): SessionResolveResult | null {
+    const keyId = identity?.keyId;
+    const agentId = SessionManager.agentIdOf(request, identity?.headers);
+    const parentAgentId = SessionManager.parentAgentOf(request, identity?.headers);
+    /**
+     * The parent a child branch declared on the wire. Affinity is NOT a parent
+     * hint: OpenCode's affinity strips the `ses_` prefix from its OWN id, and
+     * OMP's OpenCode-backend header can carry a shared cache key, so reading it
+     * as a parent would turn every main request into a branch. OpenCode names
+     * its parent explicitly; pi's affinity is its only id (fallback below).
+     */
+    const declaredParent = SessionManager.parentSessionOf(request, identity?.headers);
+    // dsh names the branch CLASS on its own header even when it has no creator
+    // id to send. That is a role fact, not a session name, so it never becomes
+    // an agent id (which would derive a second child id).
+    const declaredSubagent = SessionManager.declaredSubagentOf(identity?.headers);
+    const affinity = SessionManager.affinityOf(identity?.headers);
+    const parentSessionId = declaredParent;
+    const vendorHeader = SessionManager.vendorSessionHeader(identity?.headers);
+    const branch = (base: SessionResolveResult): SessionResolveResult | null =>
+      this.withAgent(base, agentId, keyId, allowMint, parentSessionId, parentAgentId, declaredSubagent);
 
-    if (request.routerOptions?.sessionId) {
-      return { sessionId: request.routerOptions.sessionId.trim(), lookupType: 'explicit_header' };
+    // Client-supplied ids are claims, not truth. Every claim goes through the
+    // same validation and through the divergence alias table BEFORE adoption
+    // (H1: a loser header must never cold-start before the alias is read).
+    const claims = this.clientClaims(request, identity, keyId);
+    if (claims.length > 0) {
+      const winner = this.reconcileClaims(claims, keyId);
+      return branch(this.resultFromScoped(
+        SessionManager.scopedSessionKey(winner.keyId, winner.id),
+        winner.lookupType
+      ));
     }
 
-    // 2. Embedded client session UUID (Claude Code metadata.user_id). The ONLY
-    // user-field shape that is an id — the extracted value is a conversation
-    // UUID, not a user identity. Bare user values are never an id (step 3).
-    const embedded = SessionManager.extractEmbeddedSessionId(request.user);
-    if (embedded) {
-      return { sessionId: embedded, lookupType: 'embedded_user_id' };
+    // pi names its ONLY conversation through affinity. A client that also
+    // names its own id resolves above, and a child declares its parent
+    // explicitly, so affinity is never adopted as a branch's base.
+    if (!vendorHeader && affinity) {
+      const adopted = SessionManager.validAdoptedId(affinity, false);
+      if (adopted) {
+        const scoped = SessionManager.scopedSessionKey(keyId, adopted);
+        const redirected = this.sessionAliases.get(scoped);
+        const base = redirected
+          ? this.resultFromScoped(redirected, 'explicit_header')
+          : {
+            sessionId: adopted,
+            lookupType: 'explicit_header' as const,
+            ...(keyId ? { keyId } : {}),
+            rootSessionId: adopted,
+            agentRole: 'main' as const,
+          };
+        return branch(base);
+      }
     }
 
-    // 3. (REMOVED) Bare request.user is deliberately NOT an identity. It is the
-    // OpenAI end-user field — user-scoped, not conversation-scoped — and clients
-    // send constants (Junie: `user: "primary"`), which collapsed every
-    // conversation into one session. Content anchors / conv key below own turn
-    // 2+; an unmatched turn 1 cold-starts. `request_user` survives only as a
-    // readable value in traces written before this layer was removed.
-
+    // Content ladder: no usable client claim.
     const messages = request.input;
     const priorHistory = messages.slice(0, -1);
-    const key = SessionManager.conversationKey(messages, identity?.keyId);
+    const key = SessionManager.conversationKey(messages, keyId);
     // Vendor header: names an otherwise-minted cold start (historical
     // behaviour) — never an alias, see vendorSessionHeader.
-    const vendorHeader = SessionManager.vendorSessionHeader(identity?.headers);
-    const aliasKey = clientRef ? SessionManager.clientRefKey(clientRef, identity?.keyId) : null;
+    const aliasKey = clientRef ? SessionManager.clientRefKey(clientRef, keyId) : null;
     const alias = aliasKey ? this.clientRefs.get(aliasKey) : undefined;
 
     // Cold start: nothing to anchor on — either a literal turn 1 (single
@@ -579,9 +746,10 @@ export class SessionManager {
     if (messages.length < 2 || SessionManager.assistantIndices(priorHistory).length === 0) {
       if (alias) {
         if (key) this.claimConvKey(key, alias);
-        return { sessionId: alias, lookupType: 'client_ref' };
+        return branch(this.resultFromScoped(alias, 'client_ref'));
       }
-      return this.mintColdStart(key, vendorHeader);
+      if (!allowMint) return null;
+      return branch(this.mintColdStart(key, vendorHeader, keyId));
     }
 
     // 4/5. Byte-exact anchor evidence (turn 2+ fast paths). Anchors carry the
@@ -591,8 +759,8 @@ export class SessionManager {
       // Keep the conversation-key claim in sync: a client whose history is
       // truncated NEXT turn (first message gone) re-anchors through this fresh
       // key against the same session even if the window probes miss.
-      if (key) this.claimConvKey(key, anchor.sessionId);
-      return anchor;
+      if (key) this.claimConvKey(key, SessionManager.scopedSessionKey(anchor.keyId, anchor.sessionId));
+      return branch(anchor);
     }
 
     // 6. Conversation key (turn 2+, content evidence already missed). Rejoin
@@ -602,7 +770,7 @@ export class SessionManager {
     if (key) {
       const candidates = this.convKeys.get(key);
       if (candidates && candidates.length === 1) {
-        return { sessionId: candidates[0], lookupType: 'conversation_key' };
+        return branch(this.resultFromScoped(candidates[0], 'conversation_key'));
       }
     }
 
@@ -611,11 +779,343 @@ export class SessionManager {
     // opening, client-side compaction) or left the opening ambiguous.
     if (alias) {
       if (key) this.claimConvKey(key, alias);
-      return { sessionId: alias, lookupType: 'client_ref' };
+      return branch(this.resultFromScoped(alias, 'client_ref'));
     }
 
     // 8. Nothing to anchor on: fresh mint + claim.
-    return this.mintColdStart(key, vendorHeader);
+    if (!allowMint) return null;
+    return branch(this.mintColdStart(key, vendorHeader, keyId));
+  }
+
+  private clientClaims(
+    request: CanonicalRequest,
+    identity: SessionIdentity | undefined,
+    keyId: string | undefined
+  ): Array<{ id: string; lookupType: SessionLookupType; keyId?: string }> {
+    const candidates: Array<{ id: string; lookupType: SessionLookupType; allowInternal: boolean }> = [];
+    const explicit = SessionManager.conversationHeader(identity?.headers);
+    if (explicit) candidates.push({ id: explicit, lookupType: 'explicit_header', allowInternal: false });
+    const body = request.routerOptions?.sessionId?.trim();
+    if (body) candidates.push({ id: body, lookupType: 'explicit_header', allowInternal: true });
+    const embedded = SessionManager.extractEmbeddedSessionId(request.user);
+    if (embedded) candidates.push({ id: embedded, lookupType: 'embedded_user_id', allowInternal: false });
+    // OMP names no conversation header: its only stable per-conversation id is
+    // the body prompt cache key (`promptCacheKey ?? sessionId`), which forks
+    // inherit and compaction replaces. Lowest priority, so a real header wins.
+    const cacheKey = request.cache?.key?.trim();
+    if (cacheKey) candidates.push({ id: cacheKey, lookupType: 'explicit_header', allowInternal: false });
+
+    const claims: Array<{ id: string; lookupType: SessionLookupType; keyId?: string }> = [];
+    for (const candidate of candidates) {
+      const id = SessionManager.validAdoptedId(candidate.id, candidate.allowInternal);
+      if (!id) continue;
+      const scoped = SessionManager.scopedSessionKey(keyId, id);
+      const redirected = this.sessionAliases.get(scoped);
+      claims.push({
+        id: redirected ? SessionManager.externalIdOf(redirected) : id,
+        lookupType: redirected ? 'explicit_header' : candidate.lookupType,
+        keyId: redirected ? SessionManager.keyIdOf(redirected) : keyId,
+      });
+    }
+    return claims;
+  }
+
+  /**
+   * Divergent header/body ids are ONE conversation. Prefer a claim that already
+   * names a live session; otherwise the header (first claim) wins. Every loser
+   * is bound to the winner so a later request carrying only the loser cannot
+   * split it. No new session is minted here.
+   */
+  private reconcileClaims(
+    claims: Array<{ id: string; lookupType: SessionLookupType; keyId?: string }>,
+    keyId: string | undefined
+  ): { id: string; lookupType: SessionLookupType; keyId?: string } {
+    const unique = new Map<string, { id: string; lookupType: SessionLookupType; keyId?: string }>();
+    for (const claim of claims) {
+      const scoped = SessionManager.scopedSessionKey(claim.keyId, claim.id);
+      if (!unique.has(scoped)) unique.set(scoped, claim);
+    }
+    const list = [...unique.values()];
+    if (list.length === 1) return list[0];
+
+    const existing = list.filter((claim) => this.sessions.has(SessionManager.scopedSessionKey(claim.keyId, claim.id)));
+    const winner = existing.length === 1 ? existing[0] : list[0];
+    const winnerScoped = SessionManager.scopedSessionKey(winner.keyId, winner.id);
+    for (const claim of list) {
+      if (claim === winner) continue;
+      this.setBounded(
+        this.sessionAliases,
+        SessionManager.scopedSessionKey(claim.keyId ?? keyId, claim.id),
+        winnerScoped,
+        MAX_SESSION_ALIAS_ENTRIES
+      );
+    }
+    this.markDirty();
+    return winner;
+  }
+
+  /**
+   * A subagent branch of `base`. The gateway derives a deterministic child id
+   * only when the client named the PARENT session plus an agent (Claude Code
+   * Task/background agents). A client that names the child thread itself
+   * (Codex `session_id`, OpenCode's child id beside
+   * `x-opencode-parent-session-id`, dsh's session id beside its creator) keeps
+   * that id; the parent link is recorded, so the branch folds under its parent
+   * in the console. A dsh child may carry only its class header
+   * (`x-deepseek-harness-session-type: subagent`) with no creator id; the
+   * session is then marked as a branch with itself as root, which is the truth
+   * the wire states.
+   *
+   * A base that is already a branch is returned untouched: an anchor or claim
+   * that found the child session must never re-derive a grandchild from the
+   * child's own id.
+   */
+  private withAgent(
+    base: SessionResolveResult,
+    agentId: string | undefined,
+    keyId: string | undefined,
+    allowMint: boolean,
+    parentSessionId?: string,
+    parentAgentId?: string,
+    declaredSubagent = false
+  ): SessionResolveResult | null {
+    if (base.agentRole === 'subagent' || base.parentSessionId) return base;
+    const parentHint = parentSessionId && parentSessionId !== base.sessionId ? parentSessionId : undefined;
+    if (!agentId && !parentHint && !declaredSubagent) return base;
+    if (!allowMint) {
+      if (declaredSubagent && !parentHint && !agentId) {
+        return this.findSession(base.sessionId, base.keyId) ? { ...base, agentRole: 'subagent' } : null;
+      }
+      // A helper may still ATTACH to a branch that already exists: the
+      // derivation is deterministic, so a lookup never invents an id.
+      if (parentHint || !agentId) return null;
+      const derived = SessionManager.subagentSessionId(base.sessionId, agentId, base.keyId);
+      const existing = this.findSession(derived, base.keyId);
+      return existing
+        ? this.resultFromScoped(SessionManager.scopedSessionKey(existing.keyId, existing.id), 'agent_scope')
+        : null;
+    }
+    if (!agentId && !parentHint) {
+      // The client named the child session itself and sent only its class.
+      return {
+        ...base,
+        rootSessionId: base.rootSessionId ?? base.sessionId,
+        agentRole: 'subagent',
+      };
+    }
+
+    const parentId = parentHint ?? base.sessionId;
+    const parentKeyId = base.keyId;
+    const parent = this.findSession(parentId, parentKeyId);
+    const rootSessionId = parent?.rootSessionId ?? parentId;
+    this.ensurePlaceholder(parentId, parentKeyId, rootSessionId);
+
+    const clientNamedChild = parentHint !== undefined;
+    const childId = clientNamedChild
+      ? base.sessionId
+      : SessionManager.subagentSessionId(parentId, agentId ?? 'subagent', parentKeyId);
+    return {
+      sessionId: childId,
+      lookupType: clientNamedChild ? base.lookupType : 'agent_scope',
+      ...(parentKeyId ? { keyId: parentKeyId } : {}),
+      parentSessionId: parentId,
+      rootSessionId,
+      ...(agentId ? { agentId } : {}),
+      ...(parent?.agentId ?? parentAgentId ? { parentAgentId: parent?.agentId ?? parentAgentId } : {}),
+      agentRole: 'subagent',
+    };
+  }
+
+  private ensurePlaceholder(sessionId: string, keyId: string | undefined, rootSessionId: string): void {
+    const scoped = SessionManager.scopedSessionKey(keyId, sessionId);
+    if (this.sessions.has(scoped)) return;
+    const now = Date.now();
+    this.sessions.set(scoped, {
+      id: sessionId,
+      ...(keyId ? { keyId } : {}),
+      maxTier: 'lite',
+      pinnedModel: '',
+      pinnedProvider: '',
+      createdAt: now,
+      lastActiveAt: now,
+      requestCount: 0,
+      historyTiers: [],
+      agentRole: 'main',
+      rootSessionId,
+      placeholder: true,
+    });
+    this.markDirty();
+  }
+
+  private resultFromScoped(scopedKey: string, lookupType: SessionLookupType): SessionResolveResult {
+    const session = this.sessions.get(scopedKey);
+    const sessionId = session?.id ?? SessionManager.externalIdOf(scopedKey);
+    const keyId = session?.keyId ?? SessionManager.keyIdOf(scopedKey);
+    return {
+      sessionId,
+      lookupType,
+      ...(keyId ? { keyId } : {}),
+      ...(session?.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+      rootSessionId: session?.rootSessionId ?? sessionId,
+      ...(session?.agentId ? { agentId: session.agentId } : {}),
+      ...(session?.parentAgentId ? { parentAgentId: session.parentAgentId } : {}),
+      agentRole: session?.agentRole ?? 'main',
+    };
+  }
+
+  private findSession(sessionId: string, keyId?: string): ConversationSession | undefined {
+    const scoped = SessionManager.scopedSessionKey(keyId, sessionId);
+    const exact = this.sessions.get(scoped);
+    if (exact) return exact;
+    // Console/legacy callers have no scope: the external id is still unique in
+    // the overwhelmingly common single-key case.
+    for (const session of this.sessions.values()) {
+      if (session.id === sessionId) return session;
+    }
+    return undefined;
+  }
+
+  private static scopedSessionKey(keyId: string | undefined, sessionId: string): string {
+    return keyId ? `${keyId}\u0000${sessionId}` : sessionId;
+  }
+
+  private static externalIdOf(scopedKey: string): string {
+    const idx = scopedKey.indexOf('\u0000');
+    return idx >= 0 ? scopedKey.slice(idx + 1) : scopedKey;
+  }
+
+  private static keyIdOf(scopedKey: string): string | undefined {
+    const idx = scopedKey.indexOf('\u0000');
+    return idx > 0 ? scopedKey.slice(0, idx) : undefined;
+  }
+
+  private static validAdoptedId(id: string, allowInternal: boolean): string | undefined {
+    const value = id.trim();
+    if (!value || value.length > MAX_SESSION_ID_CHARS) return undefined;
+    // A utility id is request-scoped: it names no conversation and must never
+    // be adopted back as one (the response header echoes it to the client).
+    if (isUtilitySessionId(value)) return undefined;
+    if (!allowInternal && isInternalSessionId(value)) return undefined;
+    // Reject control characters and NUL (the scope separator). Everything
+    // printable is accepted: vendor ids are opaque strings, not slugs.
+    if (/[\u0000-\u001f\u007f]/.test(value)) return undefined;
+    return value;
+  }
+
+  private static agentIdOf(
+    request: CanonicalRequest,
+    headers?: Record<string, string | string[] | undefined>
+  ): string | undefined {
+    const body = request.routerOptions?.agentId
+      ?? (typeof request.metadata?.agent_id === 'string' ? request.metadata.agent_id : undefined);
+    const fromBody = SessionManager.normalizeParentId(body);
+    if (fromBody) return fromBody;
+    if (!headers) return undefined;
+    for (const name of AGENT_ID_HEADERS) {
+      const value = SessionManager.normalizeParentId(SessionManager.headerValue(headers[name]));
+      if (value) return value;
+    }
+    return undefined;
+  }
+
+  /** Affinity: pi's only id; OpenCode/OMP fallback id (never a parent link). */
+  private static affinityOf(
+    headers?: Record<string, string | string[] | undefined>
+  ): string | undefined {
+    if (!headers) return undefined;
+    for (const name of SessionManager.AFFINITY_HEADERS) {
+      const value = SessionManager.normalizeParentId(SessionManager.headerValue(headers[name]));
+      if (value) return value;
+    }
+    return undefined;
+  }
+
+  /**
+   * Parent conversation declared on the wire or in the body. Codex names the
+   * spawning thread, OpenCode its child's parent, dsh its direct creator. A
+   * value equal to the base session is a no-op in `withAgent`.
+   */
+  private static parentSessionOf(
+    request: CanonicalRequest,
+    headers?: Record<string, string | string[] | undefined>
+  ): string | undefined {
+    const body = request.routerOptions?.parentSessionId
+      ?? (typeof request.metadata?.parent_session_id === 'string' ? request.metadata.parent_session_id : undefined);
+    const fromBody = SessionManager.normalizeParentId(body);
+    if (fromBody) return fromBody;
+    if (!headers) return undefined;
+    for (const name of PARENT_SESSION_HEADERS) {
+      const value = SessionManager.normalizeParentId(SessionManager.headerValue(headers[name]));
+      if (value) return value;
+    }
+    // Codex's turn-metadata envelope carries the whole thread tree; the
+    // compatibility header mirrors only a bounded subset, so read the JSON
+    // when the dedicated parent header is absent.
+    const metadata = SessionManager.normalizeParentId(SessionManager.codexParentThread(headers));
+    if (metadata) return metadata;
+    return undefined;
+  }
+
+  /** Branch class declared without a creator id (dsh subagents). */
+  private static declaredSubagentOf(
+    headers?: Record<string, string | string[] | undefined>
+  ): boolean {
+    if (!headers) return false;
+    return SessionManager.headerValue(
+      headers['x-deepseek-harness-session-type']
+    ).toLowerCase() === 'subagent';
+  }
+
+  /** Parent AGENT id (Claude Code nested branches). */
+  private static parentAgentOf(
+    request: CanonicalRequest,
+    headers?: Record<string, string | string[] | undefined>
+  ): string | undefined {
+    const body = request.routerOptions?.parentAgentId
+      ?? (typeof request.metadata?.parent_agent_id === 'string' ? request.metadata.parent_agent_id : undefined);
+    const fromBody = SessionManager.normalizeParentId(body);
+    if (fromBody) return fromBody;
+    if (!headers) return undefined;
+    for (const name of PARENT_AGENT_HEADERS) {
+      const value = SessionManager.normalizeParentId(SessionManager.headerValue(headers[name]));
+      if (value) return value;
+    }
+    return undefined;
+  }
+
+  /** Codex `x-codex-turn-metadata`: the parent/fork source thread. */
+  private static codexParentThread(
+    headers: Record<string, string | string[] | undefined>
+  ): string | undefined {
+    const raw = headers['x-codex-turn-metadata'];
+    const text = (Array.isArray(raw) ? raw[0] : raw)?.trim();
+    if (!text || text.length > 4096) return undefined;
+    try {
+      const metadata = JSON.parse(text) as Record<string, unknown>;
+      if (typeof metadata.parent_thread_id === 'string') return metadata.parent_thread_id;
+      if (typeof metadata.forked_from_thread_id === 'string') return metadata.forked_from_thread_id;
+    } catch {
+      // A malformed envelope is not a session claim.
+    }
+    return undefined;
+  }
+
+  /** Validate an id that is a LINK, never a minted session name. */
+  private static normalizeParentId(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const value = raw.trim();
+    if (!value || value.length > MAX_PARENT_ID_CHARS) return undefined;
+    if (isInternalSessionId(value) || isUtilitySessionId(value)) return undefined;
+    if (/[\u0000-\u001f\u007f]/.test(value)) return undefined;
+    return value;
+  }
+
+  private static subagentSessionId(parentId: string, agentId: string, keyId?: string): string {
+    const digest = crypto.createHash('sha256')
+      .update(`A\u0000${keyId ?? ''}\u0000${parentId}\u0000${agentId}`)
+      .digest('hex')
+      .slice(0, 16);
+    return `sess_${digest}`;
   }
 
   private probeChainAnchors(priorHistory: any[]): SessionResolveResult | null {
@@ -624,7 +1124,7 @@ export class SessionManager {
     for (let b = boundaries.length - 1; b >= 0 && probes < MAX_CHAIN_PROBES; b--, probes++) {
       const hash = SessionManager.hashWindow(priorHistory.slice(0, boundaries[b] + 1), 'C');
       const hit = this.chainAnchors.get(hash);
-      if (hit) return { sessionId: hit, lookupType: 'prefix_chain' };
+      if (hit) return this.resultFromScoped(hit, 'prefix_chain');
     }
     return null;
   }
@@ -645,7 +1145,7 @@ export class SessionManager {
       for (let s = end - 2; s >= startMin && probes < MAX_TAIL_PROBES; s--, probes++) {
         const hash = SessionManager.hashWindow(priorHistory.slice(s, end + 1), 'T');
         const hit = this.tailAnchors.get(hash);
-        if (hit) return { sessionId: hit, lookupType: 'tail_anchor' };
+        if (hit) return this.resultFromScoped(hit, 'tail_anchor');
       }
     }
     return null;
@@ -672,7 +1172,11 @@ export class SessionManager {
    * Ids are opaque and persist as-is, so older 24-hex ids keep working; the
    * shape is only what `crypto.randomBytes` produces for NEW sessions.
    */
-  private mintColdStart(key: string | null, vendorHeader?: string | null): SessionResolveResult {
+  private mintColdStart(
+    key: string | null,
+    vendorHeader: string | null | undefined,
+    keyId?: string
+  ): SessionResolveResult {
     let sessionId = '';
     if (vendorHeader) {
       sessionId = vendorHeader;
@@ -681,8 +1185,18 @@ export class SessionManager {
         sessionId = 'sess_' + crypto.randomBytes(8).toString('hex');
       } while (this.sessions.has(sessionId));
     }
-    if (key) this.claimConvKey(key, sessionId);
-    return { sessionId, lookupType: vendorHeader ? 'header_fallback' : 'cold_start' };
+    // A vendor header is a CLIENT-NAMED id and is scoped by the key that sent
+    // it; a random mint is globally unique and stays unscoped.
+    const scope = vendorHeader ? keyId : undefined;
+    const scoped = SessionManager.scopedSessionKey(scope, sessionId);
+    if (key) this.claimConvKey(key, scoped);
+    return {
+      sessionId,
+      lookupType: vendorHeader ? 'header_fallback' : 'cold_start',
+      ...(scope ? { keyId: scope } : {}),
+      rootSessionId: sessionId,
+      agentRole: 'main',
+    };
   }
 
   /**
@@ -692,11 +1206,11 @@ export class SessionManager {
    * byte-exact anchors disambiguate live and a poisoned key cascaded whole
    * tool loops into per-turn mints.
    */
-  private claimConvKey(key: string, sessionId: string): void {
+  private claimConvKey(key: string, scopedSessionId: string): void {
     if (!this.config.enabled || this.config.strategy === 'stateless') return;
     const list = this.convKeys.get(key);
-    if (list && list[0] === sessionId) return; // already the head claim — no churn
-    const next = [sessionId, ...(list ?? []).filter(s => s !== sessionId)].slice(0, CANDIDATE_CAP);
+    if (list && list[0] === scopedSessionId) return; // already the head claim — no churn
+    const next = [scopedSessionId, ...(list ?? []).filter(s => s !== scopedSessionId)].slice(0, CANDIDATE_CAP);
     this.setBounded(this.convKeys, key, next, MAX_CONVKEY_ENTRIES);
     this.markDirty();
   }
@@ -717,11 +1231,16 @@ export class SessionManager {
    * the claim) the alias follows instead of fighting it — the alias is a
    * by-product of resolution, never an input that redirects one.
    */
-  private bindClientRef(ref: ClientConversationRef, keyId: string | undefined, sessionId: string): void {
+  private bindClientRef(
+    ref: ClientConversationRef,
+    keyId: string | undefined,
+    session: SessionResolveResult
+  ): void {
     if (!this.config.enabled || this.config.strategy === 'stateless') return;
     const aliasKey = SessionManager.clientRefKey(ref, keyId);
-    if (this.clientRefs.get(aliasKey) === sessionId) return;
-    this.setBounded(this.clientRefs, aliasKey, sessionId, MAX_CLIENTREF_ENTRIES);
+    const scoped = SessionManager.scopedSessionKey(session.keyId, session.sessionId);
+    if (this.clientRefs.get(aliasKey) === scoped) return;
+    this.setBounded(this.clientRefs, aliasKey, scoped, MAX_CLIENTREF_ENTRIES);
     this.markDirty();
   }
 
@@ -756,13 +1275,23 @@ export class SessionManager {
     sessionId: string,
     proposedDecision: RoutingDecision,
     resolveModelForTier: (tier: TierLevel) => TierModelConfig,
-    opts?: { allowIntercept?: boolean }
+    opts?: {
+      allowIntercept?: boolean;
+      keyId?: string;
+      parentSessionId?: string;
+      rootSessionId?: string;
+      agentId?: string;
+      parentAgentId?: string;
+      agentRole?: SessionAgentRole;
+    }
   ): {
     finalDecision: RoutingDecision;
     session: ConversationSession;
     ratchetApplied: boolean;
   } {
     this.cleanupExpiredSessions();
+    const scope = opts?.keyId;
+    const scopedKey = SessionManager.scopedSessionKey(scope, sessionId);
 
     if (!this.config.enabled || this.config.strategy === 'stateless') {
       const dummyModel = resolveModelForTier(proposedDecision.targetTier);
@@ -770,6 +1299,7 @@ export class SessionManager {
         finalDecision: proposedDecision,
         session: {
           id: sessionId,
+          ...(scope ? { keyId: scope } : {}),
           maxTier: proposedDecision.targetTier,
           pinnedModel: dummyModel.id,
           pinnedProvider: dummyModel.provider,
@@ -777,28 +1307,46 @@ export class SessionManager {
           lastActiveAt: Date.now(),
           requestCount: 1,
           historyTiers: [proposedDecision.targetTier],
+          agentRole: opts?.agentRole ?? 'main',
+          rootSessionId: opts?.rootSessionId ?? sessionId,
+          ...(opts?.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
+          ...(opts?.agentId ? { agentId: opts.agentId } : {}),
+          ...(opts?.parentAgentId ? { parentAgentId: opts.parentAgentId } : {}),
         },
         ratchetApplied: false,
       };
     }
 
     const now = Date.now();
-    let session = this.sessions.get(sessionId);
+    let session = this.sessions.get(scopedKey);
+    const tree = {
+      ...(scope ? { keyId: scope } : {}),
+      agentRole: opts?.agentRole ?? 'main',
+      rootSessionId: opts?.rootSessionId ?? session?.rootSessionId ?? sessionId,
+      ...(opts?.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
+      ...(opts?.agentId ? { agentId: opts.agentId } : {}),
+      ...(opts?.parentAgentId ? { parentAgentId: opts.parentAgentId } : {}),
+    };
 
-    // 1. Initialize new session
-    if (!session) {
+    // 1. Initialize a new session (or promote a placeholder created when a
+    // child arrived before its parent). A placeholder carried no routing
+    // state, so this is the FIRST turn, not a ratchet decision.
+    if (!session || session.placeholder) {
       const initialModel = resolveModelForTier(proposedDecision.targetTier);
+      const createdAt = session?.createdAt ?? now;
       session = {
         id: sessionId,
+        ...tree,
         maxTier: proposedDecision.targetTier,
         pinnedModel: initialModel.id,
         pinnedProvider: initialModel.provider,
-        createdAt: now,
+        createdAt,
         lastActiveAt: now,
         requestCount: 1,
         historyTiers: [proposedDecision.targetTier],
       };
-      this.sessions.set(sessionId, session);
+      this.sessions.set(scopedKey, session);
+      this.markDirty();
 
       return {
         finalDecision: proposedDecision,
@@ -904,8 +1452,10 @@ export class SessionManager {
     sessionId: string,
     requestItems: readonly string[],
     assistant: readonly OutputItem[],
+    keyId?: string,
   ): void {
     if (!this.config.enabled || this.config.strategy === 'stateless') return;
+    const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
 
     try {
       const chain = [
@@ -927,7 +1477,7 @@ export class SessionManager {
         hasher.update('\n---\n');
         if (isAssistantBoundary(item)) {
           const digest = hasher.copy().digest('hex').slice(0, ANCHOR_HEX);
-          this.setBounded(this.chainAnchors, digest, sessionId, MAX_CHAIN_ENTRIES);
+          this.setBounded(this.chainAnchors, digest, scopedKey, MAX_CHAIN_ENTRIES);
         }
       }
 
@@ -937,12 +1487,12 @@ export class SessionManager {
         const startMin = Math.max(0, end - TAIL_WINDOW + 1);
         for (let start = end - 2; start >= startMin; start--) {
           const hash = SessionManager.hashSerializedWindow(tail.slice(start, end + 1), 'T');
-          this.setBounded(this.tailAnchors, hash, sessionId, MAX_TAIL_ENTRIES);
+          this.setBounded(this.tailAnchors, hash, scopedKey, MAX_TAIL_ENTRIES);
         }
       }
 
       this.markDirty();
-      const session = this.sessions.get(sessionId);
+      const session = this.sessions.get(scopedKey);
       if (session) session.lastActiveAt = Date.now();
     } catch {
       // Session tracking must never break routing.
@@ -958,9 +1508,10 @@ export class SessionManager {
     sessionId: string,
     origin: { wire?: string; lookupType?: SessionLookupType },
     clientIp?: string,
-    firstUserMessage?: string
+    firstUserMessage?: string,
+    keyId?: string,
   ): void {
-    const session = this.sessions.get(sessionId);
+    const session = this.getSession(sessionId, keyId);
     if (!session || session.origin) return;
     session.origin = { ...origin, ...(clientIp ? { clientIp } : {}) };
     if (firstUserMessage && !session.firstUserMessage) {
@@ -976,8 +1527,8 @@ export class SessionManager {
    * outlive the credential it names).
    * @returns true when this call created the binding.
    */
-  public bindCredential(sessionId: string, keyHashPrefix: string): boolean {
-    const session = this.sessions.get(sessionId);
+  public bindCredential(sessionId: string, keyHashPrefix: string, keyId?: string): boolean {
+    const session = this.getSession(sessionId, keyId);
     if (!session || session.boundKeyHashPrefix) return false;
     session.boundKeyHashPrefix = keyHashPrefix;
     session.boundAt = Date.now();
@@ -989,17 +1540,18 @@ export class SessionManager {
    * Never called for balancing — the caller only rebinds after the new
    * credential actually served (switching is forced failover).
    */
-  public rebindCredential(sessionId: string, keyHashPrefix: string): boolean {
-    const session = this.sessions.get(sessionId);
+  public rebindCredential(sessionId: string, keyHashPrefix: string, keyId?: string): boolean {
+    const session = this.getSession(sessionId, keyId);
     if (!session) return false;
     session.boundKeyHashPrefix = keyHashPrefix;
     session.boundAt = Date.now();
     return true;
   }
 
-  public getSession(sessionId: string): ConversationSession | undefined {
-    return this.sessions.get(sessionId);
+  public getSession(sessionId: string, keyId?: string): ConversationSession | undefined {
+    return this.findSession(sessionId, keyId);
   }
+
 
   /**
    * Record a bypass (combo) turn and return its per-session sequence number.
@@ -1026,9 +1578,11 @@ export class SessionManager {
   public allocateTurnIndex(
     sessionId: string,
     messages: Parameters<typeof classifyTurnBoundary>[0],
-    seed = 0
+    seed = 0,
+    keyId?: string,
   ): TurnAssignment {
-    const state = this.turnCounters.get(sessionId) ?? { highWater: Math.max(0, seed) };
+    const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
+    const state = this.turnCounters.get(scopedKey) ?? { highWater: Math.max(0, seed) };
     const verdict = classifyTurnBoundary(messages, state.lastMessageCount);
     if (verdict.isPromptStart) state.highWater += 1;
     // A continuation always belongs to a turn. If a session opens with one
@@ -1036,7 +1590,7 @@ export class SessionManager {
     // rather than leaking a second meaning for `null`.
     if (verdict.turnDecision !== 'no_prompt' && state.highWater === 0) state.highWater = 1;
     state.lastMessageCount = verdict.messageCount;
-    this.setBounded(this.turnCounters, sessionId, state, MAX_TURN_COUNTER_ENTRIES);
+    this.setBounded(this.turnCounters, scopedKey, state, MAX_TURN_COUNTER_ENTRIES);
     this.markDirty();
     return {
       turnIndex: verdict.turnDecision === 'no_prompt' ? null : state.highWater,
@@ -1047,13 +1601,14 @@ export class SessionManager {
   }
 
   /** Seed helper: highest `turnIndex` retained for a session (0 when none). */
-  public turnHighWaterOf(sessionId: string): number {
-    return this.turnCounters.get(sessionId)?.highWater ?? 0;
+  public turnHighWaterOf(sessionId: string, keyId?: string): number {
+    return this.turnCounters.get(SessionManager.scopedSessionKey(keyId, sessionId))?.highWater ?? 0;
   }
 
-  public recordBypassTurn(sessionId: string): number {
-    const next = (this.bypassTurns.get(sessionId) ?? 0) + 1;
-    this.setBounded(this.bypassTurns, sessionId, next, MAX_BYPASS_ENTRIES);
+  public recordBypassTurn(sessionId: string, keyId?: string): number {
+    const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
+    const next = (this.bypassTurns.get(scopedKey) ?? 0) + 1;
+    this.setBounded(this.bypassTurns, scopedKey, next, MAX_BYPASS_ENTRIES);
     this.markDirty();
     return next;
   }
@@ -1062,26 +1617,60 @@ export class SessionManager {
     return Array.from(this.sessions.values());
   }
 
-  public deleteSession(sessionId: string): boolean {
-    const existed = this.sessions.delete(sessionId);
-    this.bypassTurns.delete(sessionId);
-    this.turnCounters.delete(sessionId);
-    // Purge anchor keys pointing at the deleted session. Scans are O(map) but
-    // deletes are rare (manual UI delete / eviction at maxSessions capacity).
+  public deleteSession(sessionId: string, keyId?: string): boolean {
+    const scopedKeys = keyId
+      ? [SessionManager.scopedSessionKey(keyId, sessionId)]
+      : this.scopedKeysOf(sessionId);
+    let existed = false;
+    for (const scopedKey of scopedKeys) {
+      if (this.deleteScopedSession(scopedKey)) existed = true;
+    }
+    this.markDirty();
+    return existed;
+  }
+
+  /** Every scoped key that names this external session id, across all maps. */
+  private scopedKeysOf(sessionId: string): string[] {
+    const keys = new Set<string>();
+    const add = (key: string): void => {
+      if (SessionManager.externalIdOf(key) === sessionId) keys.add(key);
+    };
+    for (const key of this.sessions.keys()) add(key);
+    for (const key of this.bypassTurns.keys()) add(key);
+    for (const key of this.turnCounters.keys()) add(key);
+    for (const value of this.chainAnchors.values()) add(value);
+    for (const value of this.tailAnchors.values()) add(value);
+    for (const list of this.convKeys.values()) for (const value of list) add(value);
+    for (const value of this.clientRefs.values()) add(value);
+    for (const [loser, winner] of this.sessionAliases) {
+      add(loser);
+      add(winner);
+    }
+    return [...keys];
+  }
+
+  private deleteScopedSession(scopedKey: string): boolean {
+    const existed = this.sessions.delete(scopedKey);
+    this.bypassTurns.delete(scopedKey);
+    this.turnCounters.delete(scopedKey);
+    // Purge every index that points at the deleted session. Scans are O(map)
+    // but deletes are rare (manual UI delete / eviction at maxSessions capacity).
     for (const map of [this.chainAnchors, this.tailAnchors]) {
-      for (const [hash, sessId] of map.entries()) {
-        if (sessId === sessionId) map.delete(hash);
+      for (const [hash, bound] of map.entries()) {
+        if (bound === scopedKey) map.delete(hash);
       }
     }
     for (const [key, list] of this.convKeys.entries()) {
-      const kept = list.filter(s => s !== sessionId);
+      const kept = list.filter(s => s !== scopedKey);
       if (kept.length === 0) this.convKeys.delete(key);
       else if (kept.length !== list.length) this.convKeys.set(key, kept);
     }
     for (const [aliasKey, boundId] of this.clientRefs.entries()) {
-      if (boundId === sessionId) this.clientRefs.delete(aliasKey);
+      if (boundId === scopedKey) this.clientRefs.delete(aliasKey);
     }
-    this.markDirty();
+    for (const [loser, winner] of this.sessionAliases.entries()) {
+      if (loser === scopedKey || winner === scopedKey) this.sessionAliases.delete(loser);
+    }
     return existed;
   }
 
@@ -1090,8 +1679,8 @@ export class SessionManager {
    * pinned model is evicted (Session-Pin Eviction: circuit-breaker outage or
    * config removal — see the orchestrator 4B seam).
    */
-  public repinModel(sessionId: string, newModel: TierModelConfig): boolean {
-    const session = this.sessions.get(sessionId);
+  public repinModel(sessionId: string, newModel: TierModelConfig, keyId?: string): boolean {
+    const session = this.getSession(sessionId, keyId);
     if (!session) return false;
     session.pinnedModel = newModel.id;
     session.pinnedProvider = newModel.provider;
@@ -1103,8 +1692,8 @@ export class SessionManager {
    * the ones that hold routing state. `bypassTurns` / `turnCounters` are
    * keyed by sessionId too — leaving them behind would (a) keep counters for
    * sessions that no longer exist in memory, (b) write those orphans into the
-   * `v: 3` snapshot on the next flush so "clear" does not survive as a clean
-   * state file, and (c) hand a stale request count / turn high-water to any
+   * snapshot on the next flush so "clear" does not survive as a clean state
+   * file, and (c) hand a stale request count / turn high-water to any
    * session that re-mints the same id (a Responses `previous_response_id`
    * chain rebinds its parent's sessionId after a clear).
    */
@@ -1114,6 +1703,7 @@ export class SessionManager {
     this.tailAnchors.clear();
     this.convKeys.clear();
     this.clientRefs.clear();
+    this.sessionAliases.clear();
     this.bypassTurns.clear();
     this.turnCounters.clear();
     this.markDirty();
@@ -1124,21 +1714,21 @@ export class SessionManager {
     if (this.sessions.size < this.maxSessions) return;
 
     // 1. Evict expired sessions
-    for (const [id, session] of this.sessions.entries()) {
+    for (const [scopedKey, session] of this.sessions.entries()) {
       if (now - session.lastActiveAt > this.ttlMs) {
-        this.deleteSession(id);
+        this.deleteScopedSession(scopedKey);
       }
     }
 
     // 2. If still at or exceeding capacity, evict oldest by lastActiveAt (LRU)
     if (this.sessions.size >= this.maxSessions) {
-      const sorted = Array.from(this.sessions.values()).sort(
-        (a, b) => a.lastActiveAt - b.lastActiveAt
+      const sorted = Array.from(this.sessions.entries()).sort(
+        (a, b) => a[1].lastActiveAt - b[1].lastActiveAt
       );
       const overflowCount = this.sessions.size - this.maxSessions + 1;
       const toRemove = sorted.slice(0, Math.max(1, overflowCount));
-      for (const s of toRemove) {
-        this.deleteSession(s.id);
+      for (const [scopedKey] of toRemove) {
+        this.deleteScopedSession(scopedKey);
       }
     }
   }
@@ -1146,21 +1736,21 @@ export class SessionManager {
   /* ------------------------------------------------------------ persist */
 
   /**
-   * Load anchors + conversation keys + client-ref aliases + bypass request
-   * counters + turn high-water counters written by a previous run.
-   * Fail-open: a broken/missing file starts empty; a capture or persistence
-   * problem must never break routing.
+   * Load anchors + conversation keys + client-ref aliases + session aliases +
+   * bypass request counters + turn high-water counters written by a previous
+   * run. Fail-open: a broken/missing file starts empty; a capture or
+   * persistence problem must never break routing.
    *
-   * `v: 1` / `v: 2` snapshots load their maps and simply start with no
-   * aliases / no turn counters — both are additive continuity, never a
-   * migration gate. `v: 3` adds `turnCounters`; every flush writes v3.
+   * `v: 1` / `v: 2` / `v: 3` snapshots load their maps; v3 has no session
+   * aliases, v1/v2 also have no client refs / turn counters. Every flush now
+   * writes v4.
    */
   private loadPersisted(): void {
     if (!this.persistPath) return;
     try {
       const raw = fs.readFileSync(this.persistPath, 'utf8');
       const data = JSON.parse(raw);
-      if (data?.v !== 1 && data?.v !== 2 && data?.v !== 3) return;
+      if (data?.v !== 1 && data?.v !== 2 && data?.v !== 3 && data?.v !== 4) return;
       if (data.chainAnchors && typeof data.chainAnchors === 'object') {
         for (const [k, v] of Object.entries(data.chainAnchors)) {
           if (typeof k === 'string' && typeof v === 'string') this.setBounded(this.chainAnchors, k, v, MAX_CHAIN_ENTRIES);
@@ -1190,6 +1780,13 @@ export class SessionManager {
         for (const [k, v] of Object.entries(data.clientRefs)) {
           if (typeof k === 'string' && typeof v === 'string') {
             this.setBounded(this.clientRefs, k, v, MAX_CLIENTREF_ENTRIES);
+          }
+        }
+      }
+      if (data.sessionAliases && typeof data.sessionAliases === 'object') {
+        for (const [k, v] of Object.entries(data.sessionAliases)) {
+          if (typeof k === 'string' && typeof v === 'string') {
+            this.setBounded(this.sessionAliases, k, v, MAX_SESSION_ALIAS_ENTRIES);
           }
         }
       }
@@ -1245,13 +1842,14 @@ export class SessionManager {
     }
     try {
       const data = {
-        v: 3,
+        v: 4,
         savedAt: Date.now(),
         chainAnchors: Object.fromEntries(this.chainAnchors),
         tailAnchors: Object.fromEntries(this.tailAnchors),
         convKeys: Object.fromEntries(this.convKeys),
         bypassTurns: Object.fromEntries(this.bypassTurns),
         clientRefs: Object.fromEntries(this.clientRefs),
+        sessionAliases: Object.fromEntries(this.sessionAliases),
         turnCounters: Object.fromEntries(this.turnCounters),
       };
       fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });

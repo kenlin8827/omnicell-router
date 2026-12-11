@@ -53,7 +53,7 @@ import {
   type VirtualEnvelope,
 } from './providers/virtual-meta.js';
 import { modelSupportsEfforts } from './types/router.js';
-import { isInternalSessionId, type ClientConversationRef } from './session/session-manager.js';
+import { isInternalSessionId, isUtilitySessionId, type ClientConversationRef } from './session/session-manager.js';
 import {
   currentModelOf,
   deriveSessionEntryMode,
@@ -91,6 +91,8 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
   const traces = traceTracker.getTracesBySession(id);
   const first = traces[0];
   const last = traces[traces.length - 1];
+  const tree = traces.find(t => t.sessionTree)?.sessionTree;
+
   const maxTier = traces.reduce<ExecutionTrace['routing']['targetTier']>(
     (acc, t) => ((TIER_RANK[t.routing.targetTier] ?? 0) > (TIER_RANK[acc] ?? 0) ? t.routing.targetTier : acc),
     'lite'
@@ -132,6 +134,12 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
     // of the gateway-id ↔ client-id mapping (ADR-0002 §1).
     clientRefs: refList.length ? refList : undefined,
     ...traceTracker.getSessionAggregates(id),
+    // Session-tree identity survives the live entity: the child trace records
+    // its parent/root/agent, so a post-restart row still links the branch.
+    rootSessionId: tree?.rootSessionId ?? id,
+    agentRole: tree?.agentRole ?? (tree?.parentSessionId ? 'subagent' : 'main'),
+    ...(tree?.parentSessionId ? { parentSessionId: tree.parentSessionId } : {}),
+    ...(tree?.agentId ? { agentId: tree.agentId } : {}),
   };
 }
 
@@ -1416,6 +1424,7 @@ export function createServer(
       tier?: string;
       hideInternal?: string;
       hideOneShot?: string;
+      hideSubagents?: string;
     };
     const limit = query.limit !== undefined ? parseInt(query.limit, 10) : undefined;
     const offset = query.offset ? parseInt(query.offset, 10) : 0;
@@ -1439,16 +1448,18 @@ export function createServer(
     // Internal (gateway-loopback) rows: hidden unless the caller asks for
     // them. Filtered BEFORE pagination so `total` stays truthful.
     const hideInternal = firstStr(query.hideInternal) !== '0';
-    // Single-exchange rows: hidden only when asked. A client helper call
-    // (title / step summary / classification: system + one user message, no
-    // tools, no session claim) is a genuine conversation under ADR-0002 §1
-    // layer 8, so each one mints its own session — one agent turn can emit
-    // dozens and flood the list. The gateway never merges them (that would
-    // weld unrelated conversations); the console opts out of DISPLAYING them.
+    // Single-exchange rows: hidden only when asked. These are genuine
+    // one-shot conversations (a CLI exchanging exactly one turn); helper calls
+    // (title / step summary / classification) never reach this path because
+    // utility admission is stateless and mints no session. Subagent branches
+    // are exempt — hiding a one-turn child would tear the parent's tree.
     // Off by default here so the API keeps reporting every session it has;
     // the console sends `hideOneShot=1` (its own default). Filtered BEFORE
     // pagination so `total` stays truthful.
     const hideOneShot = firstStr(query.hideOneShot) === '1';
+    // Root-only view: drop subagent branches, not their parent. Useful when
+    // the operator is scanning conversations rather than one agent run.
+    const hideSubagents = firstStr(query.hideSubagents) === '1';
 
     const traceTracker = orchestrator.getTraceTracker();
     // Live sessions (entity + traces) and sessions that exist only in the
@@ -1509,7 +1520,7 @@ export function createServer(
     const liveIds = new Set(live.map(s => s.id));
     const reconstructed = traceTracker
       .getSessionIds()
-      .filter(id => !liveIds.has(id))
+      .filter(id => !liveIds.has(id) && !isUtilitySessionId(id))
       .map(id => reconstructSessionFromTraces(traceTracker, id));
     // Most recently active first — stable ordering for pagination. `q`
     // filters (case-insensitive substring) across session id, current model AND
@@ -1526,7 +1537,8 @@ export function createServer(
         // `traceCount` is the row's own request count (session aggregates for
         // live rows, recorded traces for reconstructed ones) — never the
         // entity's `requestCount`, which the whitelist projection drops.
-        if (hideOneShot && s.traceCount <= 1) return false;
+        if (hideOneShot && s.traceCount <= 1 && !s.parentSessionId) return false;
+        if (hideSubagents && s.parentSessionId) return false;
         const keys = s.apiKeys ?? [];
         if (ak && !keys.some(k => k.id === ak || k.name.toLowerCase().includes(ak.toLowerCase()))) return false;
         // Client-family membership, applied BEFORE pagination so `total` stays
@@ -1550,7 +1562,9 @@ export function createServer(
           (s.clientFamilies ?? []).some(
             f => f.id.toLowerCase().includes(q) || f.label.toLowerCase().includes(q)
           ) ||
-          (s.clientRefs ?? []).some(r => r.id.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q))
+          (s.clientRefs ?? []).some(r => r.id.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) ||
+          String(s.parentSessionId || '').toLowerCase().includes(q) ||
+          String(s.agentId || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt);

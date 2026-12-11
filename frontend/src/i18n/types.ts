@@ -1591,9 +1591,17 @@ hiddenBadge: string;
     clientOther: string;
     hideInternal: string;
     hideInternalTip: string;
-    /** Toggle: hide sessions that carry a single request (client helper calls). */
+    /** Toggle: hide genuine single-exchange conversations. */
     hideOneShot: string;
     hideOneShotTip: string;
+    /** Toggle: list root conversations only, folding subagent branches. */
+    hideSubagents: string;
+    hideSubagentsTip: string;
+    /** Branch caret labels on a parent row with subagent children. */
+    branchExpand: string;
+    branchCollapse: string;
+    /** Table empty state while {@link hideSubagents} hides every visible root. */
+    emptySubagentsHidden: string;
     /** Table empty state while {@link hideOneShot} hides every visible row. */
     emptyOneShotHidden: string;
     /** Row badge on an internal session, shown only while the filter is off. */
@@ -1617,6 +1625,10 @@ hiddenBadge: string;
     copiedClientRef: string;
     /** Tooltip on the client conversation id under the gateway session id. */
     clientRefTooltip: string;
+    /** Chip on a subagent session row naming its parent conversation id. */
+    subagentChip: string;
+    /** Tooltip: the owning agent id and the full parent session id. */
+    subagentChipTip: string;
     thinkAutoTip: string;
     thinkClientTip: string;
     copyFailed: string;

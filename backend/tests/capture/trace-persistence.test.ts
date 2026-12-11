@@ -364,6 +364,40 @@ describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggreg
     );
   });
 
+  it('does not count a helper trace between turns as a model switch', () => {
+    const tracker = new TraceTracker(500);
+    const now = Date.now();
+    tracker.record(
+      mkTrace({
+        sessionId: 'cc_helper_switch',
+        timestamp: now - 3000,
+        turnIndex: 1,
+        execution: { modelUsed: 'p/pro', provider: 'p', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'cc_helper_switch',
+        timestamp: now - 2000,
+        turnIndex: null,
+        execution: { modelUsed: 'p/plus', provider: 'p', tierUsed: 'plus', latencyMs: 10, fallbackOccurred: false },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'cc_helper_switch',
+        timestamp: now - 1000,
+        turnIndex: 2,
+        execution: { modelUsed: 'p/pro', provider: 'p', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+      })
+    );
+
+    const agg = tracker.getSessionAggregates('cc_helper_switch');
+    assert.equal(agg.traceCount, 3, 'helper traces still count as requests');
+    assert.equal(agg.switchCount, 0, 'a helper between two pro turns is not a conversation switch');
+    assert.ok(agg.byModel?.some((r) => r.model === 'p/plus'), 'helper cost/model remains accounted');
+  });
+
   it('sums TTFT / decode windows only over streamed turns', () => {
     const tracker = new TraceTracker(500);
     const now = Date.now();

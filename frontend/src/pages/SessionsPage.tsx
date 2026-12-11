@@ -28,6 +28,32 @@ import { BrandIcon } from '../components/BrandIcons';
 import { FONT_MONO } from '../lib/fonts';
 import { credentialDisplayName } from '../lib/credential-name';
 const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
+/** Remembered row-filter choices. An absent key = that row's own default
+ *  (internal hidden, one-shot shown, subagents expanded). A `?q=` deep link
+ *  still starts `Hide internal` / `Hide one-shot` OFF so the searched id stays
+ *  visible; it never overwrites the remembered value. */
+const HIDE_INTERNAL_KEY = 'ocr.sessions.hideInternal';
+const HIDE_ONE_SHOT_KEY = 'ocr.sessions.hideOneShot';
+const HIDE_SUBAGENTS_KEY = 'ocr.sessions.hideSubagents';
+
+/** Read a remembered filter toggle; `fallback` is the row's default. */
+const readFilterPref = (key: string, fallback: boolean): boolean => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw === '1';
+  } catch {
+    return fallback;
+  }
+};
+/** Persist an explicit operator toggle (best-effort: an unavailable store just
+ *  leaves the choice unremembered). */
+const writeFilterPref = (key: string, value: boolean): void => {
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    /* storage unavailable — the toggle just won't persist */
+  }
+};
 
 /** Tier display: show the tier's own name (Lite / Plus / Pro / Ultra), not opaque numbers. */
 const TIER_LABEL: Record<SessionRecord['maxTier'], string> = {
@@ -765,6 +791,10 @@ const buildSwitchTimeline = (traces: TraceRecord[], t: Translate): SwitchEvent[]
   const events: SwitchEvent[] = [];
   let prev: string | null = null;
   for (const tr of traces) {
+    // Helper calls (compaction, titles, Claude Code's blocking guard) attach to
+    // the session but carry no turn. Counting their model as a switch turns
+    // every helper/main pair into a fabricated conversation model change.
+    if (tr.turnIndex === null) continue;
     const model = tr.execution.modelUsed;
     // Merge decision confidence (0-100) into the params so the l2 templates'
     // {confidence} slot renders on this path too — the backend reasonParams
@@ -1191,16 +1221,25 @@ export const SessionsPage: React.FC = () => {
   // can arrive pre-filtered.
   const [tierFilter, setTierFilter] = useState(searchParams.get('tier') || '');
   // Gateway-internal rows (console translation/probe loopback calls, reserved
-  // `ocr-internal:` session ids) — server-side filter, ON by default. Disabled
-  // when arriving with a `?q=` deep link (the playground's session chip) so the
-  // searched id is never hidden behind a default exclusion.
-  const [hideInternal, setHideInternal] = useState(!urlQuery);
-  // Single-request rows — a client's own helper calls (title / step summary /
-  // classification) carry no session identity, so ADR-0002 §1 mints one
-  // session per call and one agent turn can emit dozens. Server-side filter,
-  // ON by default — disabled with `?q=` for the same reason as above.
-  const [hideOneShot, setHideOneShot] = useState(!urlQuery);
-
+  // `ocr-internal:` session ids) — server-side filter, ON by default; an
+  // explicit toggle is remembered across visits. Arriving with a `?q=` deep
+  // link (the playground's session chip) starts it OFF so the searched id is
+  // never hidden behind a remembered exclusion.
+  const [hideInternal, setHideInternal] = useState(() => !urlQuery && readFilterPref(HIDE_INTERNAL_KEY, true));
+  // Genuine single-exchange conversations (a CLI exchanging exactly one turn).
+  // Helper calls (title / summary / classification) never appear here: utility
+  // admission is stateless and mints no session (ADR-0002 §1). Server-side
+  // filter, OFF by default; an explicit toggle is remembered across visits.
+  // A `?q=` deep link (the playground's session chip) always starts it OFF so
+  // the searched id is never hidden behind a remembered exclusion.
+  const [hideOneShot, setHideOneShot] = useState(() => !urlQuery && readFilterPref(HIDE_ONE_SHOT_KEY, false));
+  // Collapse the subagent tree to root conversations only. Server-side so
+  // `total` stays truthful; off by default because branches are the point of
+  // the observation page. An explicit toggle is remembered across visits.
+  const [hideSubagents, setHideSubagents] = useState(() => readFilterPref(HIDE_SUBAGENTS_KEY, false));
+  // Branches the operator folded in the current page. Keyed by parent id;
+  // a parent that scrolls off the page simply leaves a harmless stale entry.
+  const [collapsedBranches, setCollapsedBranches] = useState<Set<string>>(new Set());
   // Combobox options: the configured client keys (id + application name).
   // Best-effort — a console session without /api-keys visibility just shows
   // the "all apps" entry.
@@ -1241,6 +1280,7 @@ export const SessionsPage: React.FC = () => {
         tier: tierFilter || undefined,
         hideInternal,
         hideOneShot,
+        hideSubagents,
       });
       setSessions(res.sessions);
       setTotal(res.total);
@@ -1258,7 +1298,7 @@ export const SessionsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, hideInternal, hideOneShot]);
+  }, [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, hideInternal, hideOneShot, hideSubagents]);
 
   useEffect(() => {
     loadData();
@@ -1268,6 +1308,51 @@ export const SessionsPage: React.FC = () => {
     const timer = setInterval(loadData, 5000);
     return () => clearInterval(timer);
   }, [loadData]);
+
+  /**
+   * Fold the loaded page into a conversation forest. The server pages by
+   * `lastActiveAt`, so a parent may live on another page — a child whose
+   * direct parent is absent stays a root row and keeps its parent chip. When
+   * both are present, the child nests under the parent (and can be folded),
+   * which is what makes an agent run legible at a glance.
+   */
+  const listRows = useMemo(() => {
+    const byId = new Map<string, SessionRecord>();
+    for (const s of sessions) if (!byId.has(s.id)) byId.set(s.id, s);
+    const childrenByParent = new Map<string, SessionRecord[]>();
+    const roots: SessionRecord[] = [];
+    for (const s of sessions) {
+      const parentId = s.parentSessionId;
+      if (parentId && parentId !== s.id && byId.has(parentId)) {
+        const list = childrenByParent.get(parentId) ?? [];
+        list.push(s);
+        childrenByParent.set(parentId, list);
+      } else {
+        roots.push(s);
+      }
+    }
+    const rows: Array<{ session: SessionRecord; depth: number; childCount: number }> = [];
+    const seen = new Set<SessionRecord>();
+    const walk = (s: SessionRecord, depth: number): void => {
+      if (seen.has(s)) return;
+      seen.add(s);
+      const children = childrenByParent.get(s.id) ?? [];
+      rows.push({ session: s, depth, childCount: children.length });
+      if (collapsedBranches.has(s.id)) return;
+      for (const child of children) walk(child, depth + 1);
+    };
+    for (const root of roots) walk(root, 0);
+    return rows;
+  }, [sessions, collapsedBranches]);
+
+  const toggleBranch = useCallback((id: string) => {
+    setCollapsedBranches((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   const openTimeline = useCallback(
     async (s: SessionRecord, forceOpen: boolean) => {
@@ -1804,9 +1889,11 @@ export const SessionsPage: React.FC = () => {
           the action toolbar — the toolbar keeps the list-wide controls (app
           filter, search, clear, refresh).
           `Hide internal` is a server-side filter, ON by default (ADR-0015 D6b);
-          `Hide one-shot` is the console's own default for the single-request
-          helper rows (ADR-0002 §1 — the gateway keeps minting them, the console
-          stops showing them by default).
+          `Hide one-shot` hides genuine single-exchange conversations (OFF by
+          default); helper calls are never listed (utility admission is
+          stateless). `Hide subagents` folds the observation view back to root
+          conversations. All three remember an explicit toggle; a `?q=` deep
+          link starts the two exclusions OFF.
           flexWrap + `marginLeft: 'auto'` on the label group: the paragraph
           shrinks first (it reflows), and only when even that is too narrow do
           the checkboxes drop to their own right-aligned row instead of squeezing
@@ -1824,8 +1911,10 @@ export const SessionsPage: React.FC = () => {
               type="checkbox"
               checked={hideInternal}
               onChange={(e) => {
-                setHideInternal(e.target.checked);
+                const next = e.target.checked;
+                setHideInternal(next);
                 setPage(1);
+                writeFilterPref(HIDE_INTERNAL_KEY, next);
               }}
               style={{ accentColor: 'var(--accent)' }}
             />
@@ -1839,12 +1928,31 @@ export const SessionsPage: React.FC = () => {
               type="checkbox"
               checked={hideOneShot}
               onChange={(e) => {
-                setHideOneShot(e.target.checked);
+                const next = e.target.checked;
+                setHideOneShot(next);
                 setPage(1);
+                writeFilterPref(HIDE_ONE_SHOT_KEY, next);
               }}
               style={{ accentColor: 'var(--accent)' }}
             />
             {t('sessions.hideOneShot')}
+          </label>
+          <label
+            style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', whiteSpace: 'nowrap', cursor: 'pointer', userSelect: 'none' }}
+            title={t('sessions.hideSubagentsTip')}
+          >
+            <input
+              type="checkbox"
+              checked={hideSubagents}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setHideSubagents(next);
+                setPage(1);
+                writeFilterPref(HIDE_SUBAGENTS_KEY, next);
+              }}
+              style={{ accentColor: 'var(--accent)' }}
+            />
+            {t('sessions.hideSubagents')}
           </label>
         </div>
       </div>
@@ -1890,13 +1998,15 @@ export const SessionsPage: React.FC = () => {
         empty={
           filter
             ? t('sessions.filterEmpty')
-            : hideOneShot
-              ? t('sessions.emptyOneShotHidden')
-              : t('sessions.emptySessions')
+            : hideSubagents
+              ? t('sessions.emptySubagentsHidden')
+              : hideOneShot
+                ? t('sessions.emptyOneShotHidden')
+                : t('sessions.emptySessions')
         }
       >
-            {sessions.map(s => (
-                <tr key={s.id} style={{ borderBottom: '1px solid var(--divider)' }}>
+            {listRows.map(({ session: s, depth, childCount }, rowIndex) => (
+                <tr key={`${s.id}:${rowIndex}`} style={{ borderBottom: '1px solid var(--divider)' }}>
                   <td
                     style={{
                       padding: '10px 14px',
@@ -1910,7 +2020,41 @@ export const SessionsPage: React.FC = () => {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        minWidth: 0,
+                        paddingLeft: depth ? depth * 16 : 0,
+                      }}
+                    >
+                      {childCount > 0 ? (
+                        <button
+                          type="button"
+                          aria-expanded={!collapsedBranches.has(s.id)}
+                          title={t(
+                            collapsedBranches.has(s.id)
+                              ? 'sessions.branchExpand'
+                              : 'sessions.branchCollapse'
+                          )}
+                          onClick={() => toggleBranch(s.id)}
+                          style={{
+                            display: 'inline-flex',
+                            flex: 'none',
+                            alignItems: 'center',
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: 'var(--text-dim)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {collapsedBranches.has(s.id) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                        </button>
+                      ) : depth > 0 ? (
+                        <GitBranch size={11} style={{ flex: 'none', color: 'var(--text-dim)' }} />
+                      ) : null}
                       {/* Minting side rides IN FRONT of the id (see
                           IdSourceBadge): as a prefix it labels the value that
                           follows, always stays visible when the cell ellipsizes
@@ -1959,6 +2103,42 @@ export const SessionsPage: React.FC = () => {
                       >
                         {t('sessions.internalBadge')}
                       </span>
+                    )}
+                    {/* Subagent branch: names the parent session so a child
+                        row can be correlated with the conversation it grew
+                        from. Click copies the full parent id. */}
+                    {s.parentSessionId && (
+                      <div style={{ marginTop: '3px', minWidth: 0 }}>
+                        <span
+                          title={t('sessions.subagentChipTip', {
+                            agent: s.agentId ?? '—',
+                            parent: s.parentSessionId,
+                          })}
+                          style={{
+                            display: 'inline-block',
+                            maxWidth: '100%',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            padding: '1px 6px',
+                            borderRadius: '4px',
+                            background: 'var(--chip-bg)',
+                            border: '1px solid var(--divider)',
+                            color: 'var(--text-dim)',
+                            fontFamily: FONT_MONO,
+                            fontSize: 'var(--text-3xs)',
+                            lineHeight: 'var(--leading-14)',
+                            cursor: 'copy',
+                          }}
+                          onClick={async () => {
+                            const ok = await copyToClipboard(s.parentSessionId!);
+                            if (ok) toast.success(t('sessions.copiedSessionId'));
+                            else toast.error(t('sessions.copyFailed'));
+                          }}
+                        >
+                          {t('sessions.subagentChip', { id: formatSessionId(s.parentSessionId) })}
+                        </span>
+                      </div>
                     )}
                     {/* Client-minted conversation id(s): the OTHER half of the
                         mapping (ADR-0002 §1). Line 2, right under the gateway
@@ -2583,6 +2763,24 @@ export const SessionsPage: React.FC = () => {
                   {ref.kind} · {ref.id}
                 </span>
               ))}
+              {timeline.session.parentSessionId && (
+                <span
+                  title={t('sessions.subagentChipTip', {
+                    agent: timeline.session.agentId ?? '—',
+                    parent: timeline.session.parentSessionId,
+                  })}
+                  style={{ cursor: 'copy', fontFamily: FONT_MONO, wordBreak: 'break-all' }}
+                  onClick={async () => {
+                    const ok = await copyToClipboard(timeline.session.parentSessionId!);
+                    if (ok) toast.success(t('sessions.copiedSessionId'));
+                    else toast.error(t('sessions.copyFailed'));
+                  }}
+                >
+                  {t('sessions.subagentChip', {
+                    id: formatSessionId(timeline.session.parentSessionId),
+                  })}
+                </span>
+              )}
             </>
           }
           onClose={() => setTimeline(null)}

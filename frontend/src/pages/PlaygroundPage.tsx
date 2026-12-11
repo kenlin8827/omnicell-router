@@ -2446,7 +2446,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   /** Ask the same gateway, on the same key and wire, for a one-line summary of
    *  the conversation. Deliberately WITHOUT `x-session-id`: this is a helper
    *  call, not a turn of the observed conversation, so the gateway mints its own
-   *  one-shot session — exactly the traffic the Sessions page hides by default.
+   *  one-shot session — exactly the traffic the Sessions page's `Hide one-shot`
+   *  filter removes.
    *  Resolves false on any failure; the caller decides whether to say so. */
   const generateTitle = async (
     convId: string,

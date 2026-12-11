@@ -86,6 +86,22 @@ const KNOWN_METADATA: Record<string, true> = {
   mcp_server_catalog: true,
   mcp_meta_tool_servers: true,
   hooks_context: true,
+  // Cline appends this context bundle after the human task.
+  environment_details: true,
+  // Codex (codex-rs/protocol constants): all of these are model context,
+  // never the human request.
+  user_instructions: true,
+  environment_context: true,
+  environments_instructions: true,
+  apps_instructions: true,
+  catalog_apps_instructions: true,
+  skills_instructions: true,
+  plugins_instructions: true,
+  collaboration_mode: true,
+  multi_agent_mode: true,
+  context_window: true,
+  context_window_guidance: true,
+  turn_aborted: true,
 };
 
 /** Own-key membership (a tag named `constructor` is not known metadata). */
@@ -112,10 +128,12 @@ const WRAPPER_TAGS: Record<string, true> = {
   user_query: true,
   session: true,
   user_request: true,
+  // Cline wraps the opening task in <task>…</task>.
+  task: true,
 };
 
 /** Leftover wrapper tags inside a captured body (a nested wrapper, if any). */
-const WRAPPER_TAGS_RE = /<\/?(?:user_query|session|user_request)>/gi;
+const WRAPPER_TAGS_RE = /<\/?(?:user_query|session|user_request|task)>/gi;
 
 /**
  * Display-budget ceiling. Every caller renders at most a 200-char snippet, so
@@ -237,6 +255,24 @@ export function displayPromptText(text: string, opts: DisplayPromptOptions = {})
     if (flat) wrapped = flat;
   };
 
+  // A profile prompt marker may sit after arbitrary IDE context (Codex writes
+  // `# Context from my IDE setup:` first). The upstream client splits on the
+  // LAST marker; do the same before scanning so no context can win by position.
+  if (profile?.promptMarkers?.length) {
+    let cut = 0;
+    for (const re of profile.promptMarkers) {
+      const scan = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+      let match: RegExpExecArray | null;
+      while ((match = scan.exec(text)) !== null) {
+        if (match[0].length === 0) {
+          scan.lastIndex += 1;
+          continue;
+        }
+        cut = Math.max(cut, match.index + match[0].length);
+      }
+    }
+    if (cut > 0) text = text.slice(cut);
+  }
   let pos = 0;
   while (pos < text.length) {
     const lt = text.indexOf('<', pos);
@@ -275,7 +311,7 @@ export function displayPromptText(text: string, opts: DisplayPromptOptions = {})
       if (isMachineryTag(name)) {
         // Rule 2: dropped wherever it sits — global vocabulary plus any tags
         // the matched harness profile contributes.
-      } else if (Object.hasOwn(WRAPPER_TAGS, name)) {
+      } else if (Object.hasOwn(WRAPPER_TAGS, name) || (profile?.wrapperTags?.has(name) ?? false)) {
         // Capture at any depth, but never from inside client metadata (a
         // hook's `<user_query>` example is not this turn's prompt — scoped
         // metadata such as `<system-reminder>` counts too).
@@ -312,7 +348,7 @@ export function displayPromptText(text: string, opts: DisplayPromptOptions = {})
   // quadratic — the tail is sliced once, not rescanned per open tag).
   if (stack.length > 0) add(text.slice(stack[0].start), true);
 
-  if (wrapped) return wrapped;
+  if (wrapped) return flatten(wrapped);
   // Rule 4 (prepend-machinery shape): the message OPENED with top-level
   // blocks, no text sat before the first one, and real text exists after
   // them — the head block-run is dropped and the later text is displayed
@@ -330,7 +366,7 @@ export function displayPromptText(text: string, opts: DisplayPromptOptions = {})
     // of either blanking the title or quoting raw tags. A bundle (several
     // sibling blocks) or a body that is itself markup stays a raw shell.
     const lone = loneWrapperBody(text, profile);
-    if (lone) return lone;
+    if (lone) return flatten(lone);
     return flatten(chunks.join(' '));
   }
   // Rule 3: only tags, no outside text → a client envelope.
@@ -356,6 +392,7 @@ function loneWrapperBody(text: string, profile?: HarnessProfile): string | undef
   if (
     Object.hasOwn(KNOWN_METADATA, openName) ||
     Object.hasOwn(WRAPPER_TAGS, openName) ||
+    (profile?.wrapperTags?.has(openName) ?? false) ||
     (profile?.metadataTags.has(openName) ?? false)
   ) {
     // Metadata and wrappers are NOT lone-wrapper candidates: a scoped

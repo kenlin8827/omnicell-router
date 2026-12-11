@@ -1334,6 +1334,8 @@ export const jaJP: TranslationDict = {
     copiedPrompt: 'プロンプトをコピーしました',
     copiedClientRef: 'クライアント会話 ID をコピーしました',
     clientRefTooltip: 'クライアント側の会話 id（{kind}）: {id}。ルーティングは上のゲートウェイセッション id を使用します。',
+    subagentChip: 'サブエージェント · {id}',
+    subagentChipTip: 'サブエージェントセッション（エージェント id: {agent}）。親セッション {parent}。',
     copyFailed: 'コピーに失敗しました',
     clearAll: 'クリア',
     clearConfirmTitle: 'すべてのセッションをクリアしますか？',
@@ -1504,7 +1506,12 @@ export const jaJP: TranslationDict = {
     hideInternalTip: 'ゲートウェイ内部セッション（コンソールの翻訳 / プローブのループバック呼び出し）を非表示にします。',
     hideOneShot: '単発セッションを隠す',
     hideOneShotTip:
-      'リクエストが 1 件だけのセッション（タイトル、要約、分類などのクライアント補助呼び出し）を非表示にします。',
+      '実際の単一交換の会話を非表示にします。補助呼び出し（タイトル、要約、分類）はセッションになりません。',
+    hideSubagents: 'サブエージェントを隠す',
+    hideSubagentsTip: 'ルート会話のみを表示し、サブエージェント分岐を隠します（合計もフィルタに従います）。',
+    branchExpand: 'サブエージェント分岐を展開',
+    branchCollapse: 'サブエージェント分岐を折りたたむ',
+    emptySubagentsHidden: 'ここにはサブエージェント分岐しかありません。「サブエージェントを隠す」を外すと一覧に表示されます。',
     emptyOneShotHidden: 'ここには単発セッションしかありません。「単発セッションを隠す」を外すと一覧に表示されます。',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "ゲートウェイ",

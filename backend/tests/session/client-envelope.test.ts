@@ -99,12 +99,24 @@ describe('displayPromptText — client envelope normalizer', () => {
     assert.equal(displayPromptText(hugeHead), '你是谁');
   });
 
-  it('keeps unknown blocks that ride with real text, and unterminated markup', () => {
-    assert.equal(displayPromptText('<task>修复登录</task>'), '');
+  it('keeps unknown blocks that ride with real text, and unwraps measured wrappers', () => {
+    // Cline wraps its opening task in <task>; the tag is a transport wrapper,
+    // so the strict pass keeps the human body.
+    assert.equal(displayPromptText('<task>修复登录</task>'), '修复登录');
     assert.equal(
       displayPromptText('<task>修复登录</task>', { keepUnknownEnvelope: true }),
       '修复登录',
       'a lone plain-text block is a WRAPPER: the permissive pass unwraps it'
+    );
+    // Cline's context bundle after the task is metadata, not the prompt.
+    assert.equal(
+      displayPromptText('<task>修复登录</task><environment_details><cwd>D:\\x</cwd></environment_details>'),
+      '修复登录'
+    );
+    assert.equal(
+      displayPromptText('<environment_context><cwd>D:\\x</cwd></environment_context>'),
+      '',
+      'a context-only turn has no prompt'
     );
     assert.equal(
       displayPromptText('<session> 关注当天的行情 </session>'),
@@ -214,5 +226,84 @@ describe('harness profiles — scoped envelope vocabulary (ADR-0025 layer 2)', (
     // prompt and the hook message never outranks it.
     const hookMsg = 'SessionStart:clear hook success: <EXTREMELY_IMPORTANT>You have the Postman plugin.';
     assert.equal(firstDisplayText([joined, hookMsg], 200, { profile: claudeCode }), '你是谁');
+  });
+  it('unwraps OMP title/task envelopes only with the OMP profile', () => {
+    const omp = harnessProfileOf('omp/19.4.9');
+    assert.ok(omp, 'omp/<version> resolves the OMP profile');
+    const chat =
+      '<chat><user>你是谁</user><assistant><think>hmm</think>done</assistant></chat>';
+    assert.equal(displayPromptText(chat, { profile: omp }), '你是谁');
+    assert.equal(displayPromptText('<user>你是谁</user>', { profile: omp }), '你是谁');
+    // Unprofiled, <user> is an unknown shell: rule 3 blanks it in strict mode.
+    assert.equal(displayPromptText('<user>你是谁</user>'), '');
+    assert.equal(
+      displayPromptText('<job><id>x</id><prompt>do</prompt></job><user>下一件事</user>', {
+        profile: omp,
+      }),
+      '下一件事',
+      'background job delivery is machinery, the following <user> is the turn'
+    );
+  });
+
+  it('unwraps Codex context blocks and strips the request marker, profile-scoped', () => {
+    const codex = harnessProfileOf('codex_cli_rs/0.5.0');
+    assert.ok(codex, 'codex_cli_rs/<version> resolves the Codex profile');
+    const text =
+      '<user_instructions>AGENTS.md</user_instructions>' +
+      '<environment_context><cwd>D:\\x</cwd></environment_context>\n' +
+      '## My request for Codex:\nfix the cache bug';
+    assert.equal(displayPromptText(text, { profile: codex }), 'fix the cache bug');
+    // Global metadata strips the context blocks; only the profile knows the
+    // marker is transport vocabulary.
+    assert.equal(displayPromptText(text), '## My request for Codex: fix the cache bug');
+    assert.equal(
+      displayPromptText('## My request for Codex:\nfix the cache bug', { profile: codex }),
+      'fix the cache bug'
+    );
+    // The real Codex shape puts IDE context BEFORE the marker; the split is on
+    // the LAST marker, matching the upstream client.
+    assert.equal(
+      displayPromptText(
+        '# Context from my IDE setup:\n<environment_context><cwd>D:\\x</cwd></environment_context>\n' +
+          '## My request for Codex:\nfix the cache bug',
+        { profile: codex }
+      ),
+      'fix the cache bug'
+    );
+  });
+
+  it('resolves display text across the ten supported harnesses', () => {
+    const cases: [string, string, string][] = [
+      [
+        'claude-cli/2.1.317 (external, cli)',
+        '<system-reminder>ctx</system-reminder><bash-input>ls</bash-input> 你是谁',
+        '你是谁',
+      ],
+      [
+        'codex_cli_rs/0.5.0',
+        '<environment_context><cwd>D:\\x</cwd></environment_context>\n## My request for Codex:\n你是谁',
+        '你是谁',
+      ],
+      ['Cline/3.2.0', '<task>修复登录</task><environment_details><cwd>D:\\x</cwd></environment_details>', '修复登录'],
+      ['omp/19.4.9', '<chat><user>你是谁</user><assistant>done</assistant></chat>', '你是谁'],
+      ['opencode/0.4.2', '你是谁', '你是谁'],
+      ['pi/1.2.3 (win32; node/v26; x64)', '你是谁', '你是谁'],
+      ['kimi-code-cli/1.4.0', '你是谁', '你是谁'],
+      ['WorkBuddy/5.0', '<session>你是谁</session>', '你是谁'],
+      [
+        'JetBrains Junie/2026.1',
+        "The user's request for which you need to select the capabilities: <user_request>你是谁</user_request>",
+        '你是谁',
+      ],
+      ['cursor/1.0', '<user_info>OS: win32</user_info><user_query>你是谁</user_query>', '你是谁'],
+    ];
+    for (const [ua, body, expected] of cases) {
+      const profile = harnessProfileOf(ua);
+      assert.equal(
+        firstDisplayText([body], 200, profile ? { profile } : {}),
+        expected,
+        `harness ${ua}`
+      );
+    }
   });
 });

@@ -1345,6 +1345,8 @@ export const enUS: TranslationDict = {
     copiedPrompt: 'Prompt copied',
     copiedClientRef: 'Client conversation ID copied',
     clientRefTooltip: 'Client-side conversation id ({kind}): {id}. Routing uses the gateway session id above.',
+    subagentChip: 'agent branch · {id}',
+    subagentChipTip: 'Subagent session (agent id: {agent}); parent session {parent}.',
     copyFailed: 'Copy failed',
     clearAll: 'Clear',
     clearConfirmTitle: 'Clear all sessions?',
@@ -1515,7 +1517,12 @@ export const enUS: TranslationDict = {
     hideInternalTip: 'Hides gateway-internal sessions (console translation/probe loopback calls).',
     hideOneShot: 'Hide one-shot',
     hideOneShotTip:
-      'Hides single-request sessions: client helper calls (title, summary, classification) mint one session each.',
+      'Hides genuine single-exchange conversations. Helper calls (title, summary, classification) are never sessions.',
+    hideSubagents: 'Hide subagents',
+    hideSubagentsTip: 'Shows root conversations only; subagent branches are hidden (totals follow the filter).',
+    branchExpand: 'Expand subagent branches',
+    branchCollapse: 'Collapse subagent branches',
+    emptySubagentsHidden: 'Only subagent branches exist here — uncheck “Hide subagents” to list them.',
     emptyOneShotHidden: 'Only single-request sessions exist here — uncheck “Hide one-shot” to list them.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "gateway",

@@ -1334,6 +1334,8 @@ export const koKR: TranslationDict = {
     copiedPrompt: '프롬프트 복사됨',
     copiedClientRef: '클라이언트 대화 ID를 복사했습니다',
     clientRefTooltip: '클라이언트 측 대화 ID({kind}): {id}. 라우팅에는 위의 게이트웨이 세션 ID 를 사용합니다.',
+    subagentChip: '에이전트 분기 · {id}',
+    subagentChipTip: '하위 에이전트 세션(에이전트 ID: {agent}). 상위 세션 {parent}.',
     copyFailed: '복사 실패',
     clearAll: '지우기',
     clearConfirmTitle: '모든 세션을 지우시겠습니까?',
@@ -1504,7 +1506,12 @@ export const koKR: TranslationDict = {
     hideInternalTip: '게이트웨이 내부 세션(콘솔 번역/프로브 루프백 호출)을 숨깁니다.',
     hideOneShot: '단발 세션 숨기기',
     hideOneShotTip:
-      '요청 1건짜리 세션을 숨깁니다. 클라이언트 보조 호출(제목, 요약, 분류)은 호출마다 세션을 하나씩 만듭니다.',
+      '실제 단일 교환 대화를 숨깁니다. 보조 호출(제목, 요약, 분류)은 세션이 되지 않습니다.',
+    hideSubagents: '하위 에이전트 숨기기',
+    hideSubagentsTip: '루트 대화만 표시하고 하위 에이전트 분기를 숨깁니다(합계도 필터를 따릅니다).',
+    branchExpand: '하위 에이전트 분기 펼치기',
+    branchCollapse: '하위 에이전트 분기 접기',
+    emptySubagentsHidden: '여기에는 하위 에이전트 분기만 있습니다. “하위 에이전트 숨기기”를 해제하면 목록에 표시됩니다.',
     emptyOneShotHidden: '여기에는 단발 세션만 있습니다. “단발 세션 숨기기”를 해제하면 목록에 표시됩니다.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "게이트웨이",

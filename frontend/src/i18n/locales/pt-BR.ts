@@ -1334,6 +1334,8 @@ export const ptBR: TranslationDict = {
     copiedPrompt: 'Prompt copiado',
     copiedClientRef: 'ID de conversa do cliente copiado',
     clientRefTooltip: 'ID de conversa do lado do cliente ({kind}): {id}. O roteamento usa o ID de sessão do gateway acima.',
+    subagentChip: 'Ramificação de agente · {id}',
+    subagentChipTip: 'Sessão de subagente (id do agente: {agent}); sessão pai {parent}.',
     copyFailed: 'Falha ao copiar',
     clearAll: 'Limpar',
     clearConfirmTitle: 'Limpar todas as sessões?',
@@ -1504,7 +1506,12 @@ export const ptBR: TranslationDict = {
     hideInternalTip: 'Oculta as sessões internas do gateway (tradução/probe do console).',
     hideOneShot: 'Ocultar de requisição única',
     hideOneShotTip:
-      'Oculta as sessões com uma só requisição: chamadas auxiliares do cliente (título, resumo, classificação) criam uma sessão cada.',
+      'Oculta conversas reais de uma única troca. Chamadas auxiliares (título, resumo, classificação) nunca são sessões.',
+    hideSubagents: 'Ocultar subagentes',
+    hideSubagentsTip: 'Mostra apenas conversas raiz; ramos de subagente são ocultados (os totais seguem o filtro).',
+    branchExpand: 'Expandir ramos de subagente',
+    branchCollapse: 'Recolher ramos de subagente',
+    emptySubagentsHidden: 'Aqui só existem ramos de subagente — desmarque «Ocultar subagentes» para listá-los.',
     emptyOneShotHidden: 'Aqui só existem sessões de requisição única — desmarque «Ocultar de requisição única» para listá-las.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "gateway",

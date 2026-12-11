@@ -56,7 +56,7 @@ interface ForcedPassRecord {
 }
 import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event-log.js';
 import { NO_TURN, type TurnIdentity } from '../capture/turn-boundary.js';
-import { CLIENT_HINT_HEADER } from '../utils/client-families.js';
+import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
 
 /**
  * One inbound request's identity plus its WRITE-TIME turn boundary. `turn` is
@@ -68,7 +68,8 @@ interface RequestIdentity {
   clientRequestId?: string;
   turn: TurnIdentity;
 }
-import { SessionManager, SessionResolveResult } from '../session/session-manager.js';
+import { classifyRequestPurpose, type RequestPurposeVerdict } from '../session/session-purpose.js';
+import { SessionManager, SessionResolveResult, UTILITY_SESSION_PREFIX } from '../session/session-manager.js';
 import { getEnvPaths } from '../config/env.js';
 import { TraceTracker } from '../trace/tracker.js';
 import { CaptureRecorder } from '../capture/recorder.js';
@@ -448,6 +449,16 @@ function extractClientHeaders(
   };
 }
 
+/**
+ * Trace-scope id for a helper call that could not attach to an existing
+ * conversation. Request-scoped by construction: it never joins the session
+ * map, the snapshot tree or the ratchet.
+ */
+function utilitySession(requestId: string): SessionResolveResult {
+  const id = `${UTILITY_SESSION_PREFIX}${requestId.replace(/^req_/, '')}`;
+  return { sessionId: id, lookupType: 'request_scope', rootSessionId: id, agentRole: 'main' };
+}
+
 export class PipelineOrchestrator {
   private config: RouterConfig;
   private registry: ProviderRegistry;
@@ -600,13 +611,13 @@ export class PipelineOrchestrator {
   }
 
   /** One-shot allocation of the write-time turn identity (ADR-0024). */
-  private allocateTurn(sessionId: string, input: readonly InputItem[]): TurnIdentity {
-    // Retained traces seed the counter for sessions that predate the v3
-    // snapshot; the counter itself is authoritative once present.
+  private allocateTurn(sessionId: string, input: readonly InputItem[], keyId?: string): TurnIdentity {
+    // Retained traces seed the counter for sessions that predate the scoped
+    // snapshot; the scoped counter itself is authoritative once present.
     const seed = this.traceTracker
       .getTracesBySession(sessionId)
       .reduce((max, t) => Math.max(max, t.turnIndex ?? 0), 0);
-    const a = this.sessionManager.allocateTurnIndex(sessionId, input, seed);
+    const a = this.sessionManager.allocateTurnIndex(sessionId, input, seed, keyId);
     return {
       turnIndex: a.turnIndex,
       isPromptStart: a.isPromptStart,
@@ -684,15 +695,35 @@ export class PipelineOrchestrator {
     const addressed = this.resolveAddressedModel(snapshotRequest, context);
     const keyIdentity = keyIdentityOf(context);
     const admissionRef = SessionManager.clientRefOf(snapshotRequest);
-    const preResolvedSession = this.sessionManager.resolveSessionId(snapshotRequest, {
-      keyId: keyIdentity?.id,
-      headers: admissionHeaders,
-      clientRef: admissionRef ?? undefined,
-    });
+    // Helper calls (compaction, titles, classification) are not conversation
+    // turns: they may attach to an EXISTING session for trace correlation but
+    // never mint one, allocate a turn, touch the ratchet or bind credentials.
+    const purpose = classifyRequestPurpose(
+      snapshotRequest,
+      admissionHeaders,
+      clientFamiliesOf([{
+        hint: pickHeaderValue(admissionHeaders, CLIENT_HINT_HEADER),
+        userAgent: pickHeaderValue(admissionHeaders, 'user-agent'),
+      }])[0]?.id
+    );
+    const preResolvedSession = purpose.stateful
+      ? this.sessionManager.resolveSessionId(snapshotRequest, {
+        keyId: keyIdentity?.id,
+        headers: admissionHeaders,
+        clientRef: admissionRef ?? undefined,
+      })
+      : this.sessionManager.resolveExistingSessionId(snapshotRequest, {
+        keyId: keyIdentity?.id,
+        headers: admissionHeaders,
+        clientRef: admissionRef ?? undefined,
+      }) ?? utilitySession(turnIdentity.requestId);
     const admissionSessionId = preResolvedSession.sessionId;
     // ADR-0024: one turn boundary, after the session is bound, before any
-    // event. Retries, failover and the decision exchange copy it.
-    turnIdentity.turn = this.allocateTurn(admissionSessionId, snapshotRequest.input);
+    // event. Retries, failover and the decision exchange copy it. A helper
+    // call has no turn.
+    turnIdentity.turn = purpose.stateful
+      ? this.allocateTurn(admissionSessionId, snapshotRequest.input, preResolvedSession.keyId)
+      : NO_TURN;
 
     let upstreamEventContext: UpstreamEventContext | undefined;
     if (captureEnabled) {
@@ -761,6 +792,7 @@ export class PipelineOrchestrator {
         preResolvedSession,
         upstreamEventContext,
         turnIdentity,
+        purpose,
         upstreamRelay
       );
     } catch (err) {
@@ -768,7 +800,7 @@ export class PipelineOrchestrator {
       // record it. Record it as terminated with its reason so the transcript does
       // not silently lose where a conversation was interrupted. `processInternal`
       // records on the success path itself, so this only fires on a throw.
-      if (this.snapshotStore.isEnabled()) {
+      if (this.snapshotStore.isEnabled() && purpose.stateful) {
         const committed = upstreamRelay?.committed === true;
         const clientGone = this.isClientAborted(context);
         const outcome = committed ? 'aborted' : 'failed';
@@ -916,6 +948,7 @@ export class PipelineOrchestrator {
     preResolvedSession: SessionResolveResult,
     upstreamEventContext: UpstreamEventContext | undefined,
     turnIdentity: RequestIdentity,
+    purpose: RequestPurposeVerdict,
     relay?: StreamRelay
   ): Promise<ExecutionResult> {
     const clientRequestId = turnIdentity.clientRequestId;
@@ -958,6 +991,9 @@ export class PipelineOrchestrator {
     // clientRef is read again only so the trace row names the ref that was bound.
     const clientRef = SessionManager.clientRefOf(normalizedRequest);
     const sessionId = preResolvedSession.sessionId;
+    // Scoped operations (ratchet, pins, turn counters, credential affinity)
+    // must carry the id's API-key scope; the external id alone is ambiguous.
+    const sessionKeyId = preResolvedSession.keyId;
     const requestTurn = turnIdentity.turn;
 
     // 2B. Snapshot canonical strings before pairing/compression. Session
@@ -998,7 +1034,7 @@ export class PipelineOrchestrator {
     // a directive-bearing turn hashes exactly like its directive-free twin —
     // no double rows, no prefix drift.
     const routeGate = routeEntriesGate();
-    const routeEntriesOn = routeGate.enabled !== false;
+    const routeEntriesOn = routeGate.enabled !== false && purpose.stateful;
     const lastUserText = messageText(lastUserMessage(normalizedRequest.input)).trim();
     const normalizedPrompt = normalizePrompt(lastUserText);
     // A directive-only ("just continue") turn carries no prompt of its own:
@@ -1127,21 +1163,34 @@ export class PipelineOrchestrator {
     //                mid-conversation at a plus peak (ADR-0014).
     // - 'bypass'   : combo — no pin read/write, no ceiling raise, the combo
     //                composition IS the decision
-    const sessionMode: 'ratchet' | 'explicit' | 'bypass' = comboId
-      ? 'bypass'
-      : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
-        ? 'explicit'
-        : 'ratchet';
+    // - 'stateless': a helper call (title / compaction / classification) —
+    //                never a conversation turn: no ratchet, no pin, no
+    //                credential binding, no experience-table write.
+    const sessionMode: 'ratchet' | 'explicit' | 'bypass' | 'stateless' = !purpose.stateful
+      ? 'stateless'
+      : comboId
+        ? 'bypass'
+        : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
+          ? 'explicit'
+          : 'ratchet';
     let decision: RoutingDecision;
     let ratchetApplied = false;
     let sessionRequestCount: number;
-    if (sessionMode === 'bypass') {
+    if (sessionMode === 'stateless') {
+      decision = {
+        ...initialDecision,
+        sessionId,
+        sessionRatchetApplied: false,
+        sessionLookupType: preResolvedSession.lookupType,
+      };
+      sessionRequestCount = 0;
+    } else if (sessionMode === 'bypass') {
       decision = { ...initialDecision, sessionId, sessionRatchetApplied: false, sessionLookupType: preResolvedSession.lookupType };
       // Bypass never mints a session entity, so getSession reads undefined
       // every turn and stamped every combo request #1 in the console's
       // request-detail table. Dedicated counter instead — display-only
       // bookkeeping, no pin/tier state (ADR-0002).
-      sessionRequestCount = this.sessionManager.recordBypassTurn(sessionId);
+      sessionRequestCount = this.sessionManager.recordBypassTurn(sessionId, sessionKeyId);
     } else {
       // The birth pin IS served: ratchet turns serve it, and a forced-tier
       // turn follows a same-tier pin for KV affinity (below), so its pick is
@@ -1172,7 +1221,15 @@ export class PipelineOrchestrator {
           }
           return this.registry.getModelForTier(tier, true, costOrder);
         },
-        { allowIntercept: sessionMode === 'ratchet' }
+        {
+          allowIntercept: sessionMode === 'ratchet',
+          keyId: sessionKeyId,
+          parentSessionId: preResolvedSession.parentSessionId,
+          rootSessionId: preResolvedSession.rootSessionId,
+          agentId: preResolvedSession.agentId,
+          parentAgentId: preResolvedSession.parentAgentId,
+          agentRole: preResolvedSession.agentRole,
+        }
       );
       decision = ratchetResult.finalDecision;
       decision.sessionId = sessionId;
@@ -1239,14 +1296,17 @@ export class PipelineOrchestrator {
     // Birth metadata: attach once per session (first-write-wins inside the
     // manager), recording the inbound wire, the layer that resolved the id,
     // the client ip and the first-message snippet for UI identification.
-    const bornSession = this.sessionManager.getSession(sessionId);
-    if (bornSession && bornSession.requestCount === 1) {
-      this.sessionManager.attachOrigin(
-        sessionId,
-        { wire: context?.wire, lookupType: preResolvedSession.lookupType },
-        context?.clientIp,
-        firstUserSummary
-      );
+    if (purpose.stateful) {
+      const bornSession = this.sessionManager.getSession(sessionId, sessionKeyId);
+      if (bornSession && bornSession.requestCount === 1) {
+        this.sessionManager.attachOrigin(
+          sessionId,
+          { wire: context?.wire, lookupType: preResolvedSession.lookupType },
+          context?.clientIp,
+          firstUserSummary,
+          sessionKeyId
+        );
+      }
     }
 
     // 4A. Directives (`<prefix>tier-up` / `<prefix>tier-down`, ADR-0011
@@ -1354,7 +1414,7 @@ export class PipelineOrchestrator {
     // block also skips pin eviction/repin for this single turn — the pin is
     // re-evaluated on the next, non-directive turn.
     if (sessionMode === 'ratchet' && !tierDirectiveChanged) {
-      const pinnedId = this.sessionManager.getSession(sessionId)?.pinnedModel;
+      const pinnedId = this.sessionManager.getSession(sessionId, sessionKeyId)?.pinnedModel;
       preferredModel = pinnedId ? this.registry.getModel(pinnedId) ?? null : null;
       // Session-pin eviction — the unified hard-switch seam. A pin is evicted
       // by exactly two orthogonal forces, checked here (before pool assembly)
@@ -1410,7 +1470,7 @@ export class PipelineOrchestrator {
           healthyReplacement.id !== pinnedId &&
           this.registry.modelAvailable(healthyReplacement).available
         ) {
-          this.sessionManager.repinModel(sessionId, healthyReplacement);
+          this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
           preferredModel = healthyReplacement;
           // Observability: repin attribution rides in reasonParams — this
           // turn's reasonCode belongs to applyRatchet's session.* vocabulary
@@ -1440,7 +1500,7 @@ export class PipelineOrchestrator {
       // rewritten (a forced lite must not be dragged to a plus/ultra pin,
       // and the session's own pin state stays untouched for later auto
       // turns); a zombie id repairs to the forced tier's healthy head.
-      const pinnedId = this.sessionManager.getSession(sessionId)?.pinnedModel;
+      const pinnedId = this.sessionManager.getSession(sessionId, sessionKeyId)?.pinnedModel;
       preferredModel = pinnedId ? this.registry.getModel(pinnedId) ?? null : null;
       // Follow gates: a same-tier pin (pure KV affinity — serving it cannot
       // cross the contract), a pin with NO home tier (nothing to compare
@@ -1476,7 +1536,7 @@ export class PipelineOrchestrator {
             healthyReplacement.id !== pinnedId &&
             this.registry.modelAvailable(healthyReplacement).available
           ) {
-            this.sessionManager.repinModel(sessionId, healthyReplacement);
+            this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
             preferredModel = healthyReplacement;
             decision.reasonParams = {
               ...(decision.reasonParams ?? {}),
@@ -1846,6 +1906,8 @@ export class PipelineOrchestrator {
           modelAccess: context?.modelAccess,
           requestedEffort,
           sessionId,
+          sessionKeyId,
+          bindAffinity: sessionMode !== 'stateless',
         },
         upstreamEventContext
       );
@@ -1916,6 +1978,8 @@ export class PipelineOrchestrator {
             modelAccess: context?.modelAccess,
             requestedEffort,
             sessionId,
+            sessionKeyId,
+            bindAffinity: sessionMode !== 'stateless',
             // The escalation response is final (no re-assertion below), so it
             // streams under the same commit-point contract as the direct path.
             relay,
@@ -2110,6 +2174,8 @@ export class PipelineOrchestrator {
           modelAccess: context?.modelAccess,
           requestedEffort,
           sessionId,
+          sessionKeyId,
+          bindAffinity: sessionMode !== 'stateless',
           // Streaming here and on the cascade's escalation call (whose response
           // is final). The cascade's LITE lead stays relay-less: it must inspect
           // the full `message.content` before its verdict, and that verdict can
@@ -2220,9 +2286,9 @@ export class PipelineOrchestrator {
         execResult.modelUsed?.id === explicitModel.id &&
         sessionMode === 'explicit'
       ) {
-        const sess = this.sessionManager.getSession(sessionId);
+        const sess = this.sessionManager.getSession(sessionId, sessionKeyId);
         if (sess && sess.maxTier === explicitModel.tier && sess.pinnedModel !== explicitModel.id) {
-          this.sessionManager.repinModel(sessionId, explicitModel);
+          this.sessionManager.repinModel(sessionId, explicitModel, sessionKeyId);
         }
       }
     }
@@ -2238,12 +2304,14 @@ export class PipelineOrchestrator {
     // persisted the bind/rebind right after the successful call (this point
     // would only ever see a still-unbound session when no multi-credential chain
     // was in play — nothing to bind).
-    this.sessionManager.registerCompletedTurn(
-      sessionId,
-      fingerprintItems,
-      finalResponse.output,
-    );
-
+    if (purpose.stateful) {
+      this.sessionManager.registerCompletedTurn(
+        sessionId,
+        fingerprintItems,
+        finalResponse.output,
+        sessionKeyId,
+      );
+    }
     // 7. Post-turn observability
     const latencyMs = Date.now() - startTime;
 
@@ -2428,6 +2496,18 @@ export class PipelineOrchestrator {
       requestId,
       ...(clientRequestId ? { clientRequestId } : {}),
       sessionId,
+      ...(preResolvedSession.agentRole === 'subagent'
+        ? {
+          sessionTree: {
+            ...(preResolvedSession.parentSessionId
+              ? { parentSessionId: preResolvedSession.parentSessionId }
+              : {}),
+            rootSessionId: preResolvedSession.rootSessionId,
+            ...(preResolvedSession.agentId ? { agentId: preResolvedSession.agentId } : {}),
+            agentRole: 'subagent' as const,
+          },
+        }
+        : {}),
       requestNumber: sessionRequestCount,
       turnIndex: requestTurn.turnIndex,
       isPromptStart: requestTurn.isPromptStart,
@@ -2515,7 +2595,7 @@ export class PipelineOrchestrator {
     // so the two observation planes name the same turn identically; the canonical
     // response is only co-scoped with the ids HERE, which is why the store cannot
     // be fed from the transport's serialized bytes. Fail-open inside `recordTurn`.
-    if (snapshotRequest && !snapshotRecorded) {
+    if (purpose.stateful && snapshotRequest && !snapshotRecorded) {
       snapshotRecorded = true;
       // A COMPLETED upstream request over a client that had already gone away is
       // NOT a completed conversation record: the response was drained into a dead
@@ -2760,6 +2840,10 @@ export class PipelineOrchestrator {
        * pre-P3 execution path, kept for non-conversational callers).
        */
       sessionId?: string;
+      /** API-key scope of `sessionId`; absent for gateway-minted global ids. */
+      sessionKeyId?: string;
+      /** False for helper calls: trace under the session, bind nothing. */
+      bindAffinity?: boolean;
       /**
        * Progressive-output relay from `process()`, already gated for
        * eligibility (config switch, non-assertion path). Present = the client
@@ -2889,7 +2973,9 @@ export class PipelineOrchestrator {
     // the affinity session is resolved once (live map
     // object; a bind persisted by THIS call only happens right before the
     // success return, so candidates never read a mid-turn move).
-    const affinitySession = opts.sessionId ? this.sessionManager.getSession(opts.sessionId) : undefined;
+    const affinitySession = opts.sessionId && opts.bindAffinity !== false
+      ? this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId)
+      : undefined;
     const affinityWindowMs =
       this.config.circuitBreaker?.credentialAffinity?.cacheTtlMs ?? DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS;
 
@@ -2909,7 +2995,7 @@ export class PipelineOrchestrator {
       // The registry's unknown-selector throw is unreachable from here: the
       // resolver only ever returns entries of the live chain (stale-binding
       // recovery happens at this boundary, never as a 500).
-      const selection: CredentialSelection = opts.sessionId
+      const selection: CredentialSelection = opts.sessionId && opts.bindAffinity !== false
         ? selectCredential(
           affinitySession,
           candidate,
@@ -3365,11 +3451,19 @@ export class PipelineOrchestrator {
         //   forced=false -> first-write-wins bind of a fresh session
         //   forced=true  -> rebind after a FORCED failover move (bound pair breaker
         //                   OPEN/SUSPECT, expired window, or stale prefix).
-        if (opts.sessionId && selection.bind) {
+        if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
           if (selection.bind.forced) {
-            this.sessionManager.rebindCredential(opts.sessionId, selection.bind.keyHashPrefix);
+            this.sessionManager.rebindCredential(
+              opts.sessionId,
+              selection.bind.keyHashPrefix,
+              opts.sessionKeyId
+            );
           } else {
-            this.sessionManager.bindCredential(opts.sessionId, selection.bind.keyHashPrefix);
+            this.sessionManager.bindCredential(
+              opts.sessionId,
+              selection.bind.keyHashPrefix,
+              opts.sessionKeyId
+            );
           }
         }
         // The provider published its real wire body through the capture sink

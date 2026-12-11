@@ -1332,6 +1332,8 @@ export const esES: TranslationDict = {
     copiedPrompt: 'Prompt copiado',
     copiedClientRef: 'ID de conversación del cliente copiado',
     clientRefTooltip: 'ID de conversación del lado cliente ({kind}): {id}. El enrutado usa el id de sesión de la pasarela de arriba.',
+    subagentChip: 'Rama de agente · {id}',
+    subagentChipTip: 'Sesión de subagente (id de agente: {agent}); sesión padre {parent}.',
     copyFailed: 'No se pudo copiar',
     clearAll: 'Limpiar',
     clearConfirmTitle: '¿Limpiar todas las sesiones?',
@@ -1502,7 +1504,12 @@ export const esES: TranslationDict = {
     hideInternalTip: 'Oculta las sesiones internas de la pasarela (llamadas de traducción/prueba de la consola).',
     hideOneShot: 'Ocultar de petición única',
     hideOneShotTip:
-      'Oculta las sesiones de una única petición: las llamadas auxiliares del cliente (título, resumen, clasificación) crean una sesión cada una.',
+      'Oculta conversaciones reales de un solo intercambio. Las llamadas auxiliares (título, resumen, clasificación) nunca son sesiones.',
+    hideSubagents: 'Ocultar subagentes',
+    hideSubagentsTip: 'Muestra solo conversaciones raíz; las ramas de subagente se ocultan (los totales siguen el filtro).',
+    branchExpand: 'Expandir ramas de subagente',
+    branchCollapse: 'Contraer ramas de subagente',
+    emptySubagentsHidden: 'Aquí solo hay ramas de subagente: desmarca «Ocultar subagentes» para listarlas.',
     emptyOneShotHidden: 'Aquí solo hay sesiones de petición única: desmarca «Ocultar de petición única» para listarlas.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "gateway",

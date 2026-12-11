@@ -37,11 +37,24 @@ export interface HarnessProfile {
    */
   readonly metadataTags: ReadonlySet<string>;
   /**
+   * Tag names whose body IS the human turn (client-envelope rule 1, scoped).
+   * OMP's title/task calls wrap the source message in `<user>`, and its
+   * preformatted transcript uses `<chat><user>…</user>…</chat>`.
+   */
+  readonly wrapperTags?: ReadonlySet<string>;
+  /**
    * Anchored plain-text conventions that mark a WHOLE message as harness
    * machinery (hook outputs, banners). No structural signal exists for
    * these, so only the profile's client can be affected.
    */
   readonly machineryPrefixes: readonly RegExp[];
+  /**
+   * Markers after which the human turn begins. The LAST match wins and
+   * everything before it is transport context (Codex's
+   * `## My request for Codex:` after IDE context). The upstream client
+   * locates the same marker with `lastIndexOf` before display.
+   */
+  readonly promptMarkers?: readonly RegExp[];
 }
 
 /**
@@ -68,13 +81,82 @@ const CLAUDE_CODE_PROFILE: HarnessProfile = {
     'command-message',
     'command-args',
     'local-command-stdout',
+    // 2.x also injects local shell transcripts and hook results as user
+    // content parts; none of them is the human turn.
+    'bash-input',
+    'bash-stdout',
+    'bash-stderr',
+    'user-prompt-submit-hook',
+    'ide-opened-file',
+    'ide-selection',
+    'task-notification',
+    'agent-message',
   ]),
-  machineryPrefixes: [/^SessionStart:\S*\s+hook\s+(?:success|error|failure):/],
+  machineryPrefixes: [
+    /^(?:SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Notification|Stop|SubagentStop|PreCompact|SessionEnd):\S*\s+hook\s+(?:success|error|failure):/,
+  ],
+};
+
+/**
+ * Codex (OpenAI's CLI / app-server). The wire constants are in
+ * `codex-rs/protocol/src/protocol.rs` (2026-12): `<user_instructions>`,
+ * `<environment_context>` and the other instruction blocks are model context,
+ * and the human request follows `## My request for Codex:` — the upstream
+ * client itself strips that marker before display
+ * (`strip_user_message_prefix`).
+ */
+const CODEX_PROFILE: HarnessProfile = {
+  metadataTags: new Set([
+    'user_instructions',
+    'environment_context',
+    'environments_instructions',
+    'apps_instructions',
+    'catalog_apps_instructions',
+    'skills_instructions',
+    'plugins_instructions',
+    'collaboration_mode',
+    'multi_agent_mode',
+    'context_window',
+    'context_window_guidance',
+    'turn_aborted',
+    'user_shell_command',
+  ]),
+  machineryPrefixes: [],
+  promptMarkers: [/##\s*My request for Codex:\s*/i],
+};
+
+/**
+ * OMP (oh-my-pi). Measured 2026-12 in the gateway's own traces:
+ * - title generation wraps its source in `<user>` or a preformatted
+ *   `<chat><user>…</user><assistant>…</assistant></chat>` transcript
+ *   (`src/tiny/message-preproc.ts`);
+ * - background job delivery injects `<job>` + `<sources>`;
+ * - live steering/todo updates inject `<system-reminder>`, and async job
+ *   delivery injects `<system-notice>`.
+ * None of those is a human prompt; `<user>` is the human wrapper.
+ */
+const OMP_PROFILE: HarnessProfile = {
+  metadataTags: new Set([
+    'system-reminder',
+    'system-notice',
+    'job',
+    'sources',
+    'project-context',
+    'repo-rules',
+    'workstation',
+    'skills',
+    'assistant',
+    'think',
+  ]),
+  wrapperTags: new Set(['user']),
+  machineryPrefixes: [],
 };
 
 /** Fingerprint table — first match wins, evaluated against the raw UA. */
 const PROFILE_MATCHERS: readonly { readonly match: RegExp; readonly profile: HarnessProfile }[] = [
   { match: /claude-cli\//i, profile: CLAUDE_CODE_PROFILE },
+  { match: /codex/i, profile: CODEX_PROFILE },
+  { match: /^omp(?:\/|\s|$)/i, profile: OMP_PROFILE },
 ];
 
 /**

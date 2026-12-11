@@ -160,6 +160,14 @@ export interface ChatCompletionRequest {
      * upstream request (like every router_options field).
      */
     client_ref?: { kind?: string; id?: string };
+    /** `gen_ai.agent.id` for a subagent session (own routing state). */
+    agent_id?: string;
+    /** The parent conversation a branch was spawned from, when named separately. */
+    parent_session_id?: string;
+    /** The spawning agent id for nested branches. */
+    parent_agent_id?: string;
+    /** Explicit request purpose; omitted lets the closed registry decide. */
+    purpose?: 'chat' | 'compaction' | 'title' | 'classification' | 'other';
   };
 }
 
