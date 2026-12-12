@@ -84,7 +84,7 @@ function wallOffset(): number {
  *    but never locally refused: its frozen contract is "the named model
  *    answers or the upstream errors pass through" — no peek-admission there,
  *    and no breaker either (by the same contract).
- *  - internal calls (Layer-2 decision layer calls, breaker health probes) are unmetered
+ *  - internal calls (judge calls, breaker health probes) are unmetered
  *    by design — they share the decision EXECUTOR (decide.ts), and the hooks
  *    deliberately live at the HTTP surface, not in the executor.
  */
@@ -394,7 +394,7 @@ export class RateLimiter {
           }
           const subject = credentialSubject(provider, prefix.trim().toLowerCase());
           // Lower-cased identity: chain prefixes are sha256 hex (always lower);
-          // a hand-written upper-case YAML prefix would otherwise arm a subject
+          // a hand-written upper-case YAML prefix would otherwise activate a subject
           // no call site can ever hit — a silent dead rule.
           const rules = compileRules((entry as { limits?: unknown }).limits, subject);
           if (rules.length > 0) next.set(subject, rules);
@@ -693,7 +693,7 @@ export class RateLimiter {
     store.deleteStale(keep);
   }
 
-  /** Arm the periodic checkpoint (index.ts at boot); unref'd so it never holds the process open. */
+  /** Start the periodic checkpoint (index.ts at boot); unref'd so it never holds the process open. */
   startCheckpointing(intervalMs: number): void {
     this.stopCheckpointing();
     this.checkpointTimer = setInterval(() => this.checkpoint(), intervalMs);
@@ -727,7 +727,7 @@ export class RateLimiter {
    * Reset the live window(s) of ONE subject — administrative escape hatch so
    * a stuck budget can be reopened without a restart. Scoped per subject
    * (optionally per rule label "1m/requests") by design: no global wipe —
-   * a one-button "reset everything" would void inbound key budgets. Armed
+   * a one-button "reset everything" would void inbound key budgets. Active
    * rules are untouched; the next checkpoint GCs the cleared store rows
    * (empty liveEntries() rows are dropped by deleteStale). Returns the
    * number of constraints reset.
@@ -746,7 +746,7 @@ export class RateLimiter {
 
   /**
    * Observability snapshot: every tracked subject × constraint with its live
-   * window sum. Powers /api/admin/ratelimit — operators verify a cap is armed
+   * window sum. Powers /api/admin/ratelimit — operators verify a cap is active
    * and see headroom without reading code.
    */
   snapshot(now: number = nowMs()): RateLimitSnapshotEntry[] {

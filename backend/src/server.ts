@@ -336,7 +336,7 @@ export function createServer(
   });
   // Inbound liveness, spelled from ONE source (utils/server-liveness + the
   // SERVER_* constants): relying on runtime defaults is the same class of bug as
-  // the original 413 — Node arms 300s/60s/5s, Bun arms nothing, so which clients
+  // the original 413 — Node sets 300s/60s/5s, Bun sets nothing, so which clients
   // got served depended on which runtime started the process. Applied to the
   // instance rather than passed as options because these keys are ambiguous across
   // Fastify's http2 overloads and switch its inferred server type.
@@ -873,8 +873,8 @@ export function createServer(
     return registry.getCircuitBreakerManager().getSummary();
   });
 
-  // 1B'. Rate-Limiter Snapshot — every armed window with its live sum, so an
-  // operator can verify a cap is armed (and see headroom) without reading
+  // 1B'. Rate-Limiter Snapshot — every active window with its live sum, so an
+  // operator can verify a cap is active (and see headroom) without reading
   // code. Subjects carry only key ids / sha256 prefixes (display-safe
   // identities), never key material.
   app.get('/api/admin/ratelimit', async () => {
@@ -891,7 +891,7 @@ export function createServer(
   });
 
   // 1B'''. Wipe the event ledger — ring AND its durable mirror (history
-  // cleanup only: windows, armed rules and breaker state are untouched).
+  // cleanup only: windows, active rules and breaker state are untouched).
   // Same contract as POST /api/admin/logs/clear.
   app.post('/api/admin/ratelimit/events/clear', async () => {
     getRateLimitEventLog().clear();
@@ -902,7 +902,7 @@ export function createServer(
   // hatch: clears the sliding-window history so a stuck budget reopens
   // immediately. Scoped per subject (optionally one rule label "1m/requests")
   // BY DESIGN — no global wipe, since a one-button "reset everything" would
-  // void inbound key budgets. Armed rules are untouched; the next checkpoint
+  // void inbound key budgets. Active rules are untouched; the next checkpoint
   // GCs the cleared rows from the durable store.
   app.post('/api/admin/ratelimit/windows/reset', async (req, reply) => {
     const body = (req.body || {}) as { subject?: string; rule?: string };
@@ -926,7 +926,7 @@ export function createServer(
   });
 
   // 1B⁗. Failure-event ledger — every failed upstream MODEL CALL (serving
-  // pool attempts + decision layer wire calls), newest first, coalesced repeats,
+  // pool attempts + routing judge wire calls), newest first, coalesced repeats,
   // bounded ring + traces.db mirror (survives restarts). Optional equality
   // filters narrow server-side; display-only plane, never gates routing.
   app.get('/api/admin/failure-events', async (req) => {

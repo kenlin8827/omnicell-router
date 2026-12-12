@@ -55,7 +55,7 @@ omnicell-router/
 │   │   ├── quota/                       # Declarative DSL prober, SQLite quota_events ledger
 │   │   ├── ratelimit/                   # Sliding window rate limiter & client event log
 │   │   ├── resilience/                  # Circuit breakers, scoped trip state, health views
-│   │   ├── router/                      # Route entries (ADR-0011), decision layer, routing ledger
+│   │   ├── router/                      # Route entries (ADR-0011), judge, auto policy, routing ledger
 │   │   ├── routes/                      # Fastify HTTP route definitions (console, envs, surfaces)
 │   │   ├── session/                     # Monotonic ratchet state machine, zero-header hashing
 │   │   ├── surfaces/                    # Protocol surface table & dispatch layer (ADR-0008)
@@ -100,11 +100,11 @@ All inbound traffic is intercepted by the Fastify server, normalized into an int
                 - Preserves exact byte ordering to optimize upstream KV cache
                                       │
                                       ▼
-               [Step 3: Cascaded Tier & Effort Decision (ADR-0001, ADR-0011, ADR-0012)]
-                - Layer 0: Explicit rules (force_tier, combos, auto-tier aliases)
+               [Step 3: Tier & Effort Routing (ADR-0001, ADR-0011, ADR-0012)]
+                - Explicit rules (force_tier, combos, auto-tier aliases, mode)
                 - RouteEntry Experience Table: SHA-256 prompt hash short-circuit
-                - Layer 2 Decision: Remote System One emits {tier, effort} (opt-in)
-                - Fallback: Hardcoded 'plus' baseline defense
+                - Routing judge: opt-in System One call answers {tier, effort}
+                - Auto policy: default plus tier; judge adoption only
                                       │
                                       ▼
                [Step 4: Monotonic Session Ratchet & Entry Mode (ADR-0002, ADR-0014)]
@@ -121,7 +121,7 @@ All inbound traffic is intercepted by the Fastify server, normalized into an int
                                       │
                                       ▼
                [Step 6: Diagnostic Headers & Stream Delivery]
-                - Injects X-OCR-Request-ID, X-OCR-Session-ID, X-OCR-Tier, X-OCR-Thinking-Source headers
+                - Injects X-OCR-Request-ID, X-OCR-Session-ID, X-OCR-Tier, X-OCR-Routing-Source, X-OCR-Thinking-Source headers
                 - SSE re-chunking and client delivery
 ```
 
@@ -129,29 +129,33 @@ All inbound traffic is intercepted by the Fastify server, normalized into an int
 
 ## 3. Cascaded Arbitration Engine
 
-The decision cascade eliminates crude prompt-length heuristics and replaces them with deterministic layers:
+The routing cascade eliminates crude prompt-length heuristics and replaces them with explicit rules, an experience prior, an optional judge, and a deterministic fallback:
 
-### 3.1 Layer 0: Explicit Rules & Fast Paths
+### 3.1 Explicit Rules & Fast Paths
 1. **Direct Combo**: If `request.model` names a configured combo (ADR-0003), tier arbitration is bypassed. The combo pool selects a member using its configured strategy (`priority` = config-order head, `weighted_round_robin` = smooth weighted rotation, `round_robin` = equal rotation ignoring weights) and confines failover strictly within its members.
 2. **Auto-Tier Aliases**: Models named `lite`, `plus`, `pro`, or `ultra` force the target tier directly and lock the session to an `'explicit'` mode contract.
 3. **Client Options**: `router_options.force_tier` explicitly overrides automatic tiering.
 4. **Global Mode Lever**: `routing.mode: cost` routes to `lite`; `routing.mode: quality` routes to `pro`.
 
 ### 3.2 RouteEntry Experience Table (ADR-0011)
-Before consulting a remote decision layer, the gateway computes the 16-character hex hash:
+Before consulting the judge, the gateway computes the 16-character hex hash:
 $$\mathcal{H}_{\text{prompt}} = \text{SHA256}(\text{normalize}(\text{prompt}))[0 \dots 15]$$
-- If an entry exists in `<envRoot>/data/route-entries.json`, the gateway short-circuits Layer 2, setting `layerUsed: 'entry'` and `reasonCode: 'entry.hit'`.
-- **Write Whitelist Precedence**: `human` (manual operator edits via console) > `l2_confident` (System One decision layer confidence $\ge 0.85$). `@ocr-*` directives never write back — a manual override is a decision, not statistical experience.
+- If an entry exists in `<envRoot>/data/route-entries.json`, the gateway short-circuits the judge and the auto policy, setting `decisionSource: 'route_entry'` and `reasonCode: 'entry.hit'`.
+- **Write Whitelist Precedence**: `human` (manual operator edits via console) > `judge_confident` (an ADOPTED judge at confidence $\ge 0.85$). A judge that was not adopted never writes. `@ocr-*` directives never write back — a manual override is a decision, not statistical experience.
 - Human entries are immutable to automated overwrite.
 
-### 3.3 Layer 2: System One Semantic Decision Layer (ADR-0012)
-- Opt-in via `classifier.layer2.enabled: true` (shipped default is false).
-- Invokes a dedicated lightweight model (`classifier.layer2.model`) via `runSystemoneDecision`.
-- When enabled, the decision layer resolves both `{tier, effort}` in a single round-trip.
-- Decisions are cached in an in-memory LRU+TTL store (`decisionCache`) keyed by prefix and prompt content.
+### 3.3 Routing Judge (ADR-0012)
+- Opt-in via `judge.enabled: true` (shipped default is false; on disk the node is `routing.judge`, schema v14).
+- Invokes a dedicated lightweight model (`judge.model`, falling back to `systemone.defaultModel`) via `runSystemoneDecision`.
+- When enabled, the judge resolves both `{tier, effort}` in a single round-trip. Effort is injected only when the judge's tier was ADOPTED; the effort answer never overrides a client value and is bounded below by `judge.effortFloor` (default `low`).
+- Decisions are cached in an in-memory LRU+TTL store (`decisionCache`) keyed by model, prefix and prompt content.
+- A judge answer is a HINT: below `judge.adoptThreshold` (default 0.65) it is traced but ignored, and the default plus tier answers.
 
-### 3.4 Quality-First Baseline
-When the decision layer is disabled, times out, or fails to classify, the request immediately defaults to the hardcoded `plus` tier (`layerUsed: 'layer0'`, `reasonCode: 'default'`). The gateway never silently routes to cheap micro-models without explicit intent.
+### 3.4 Adaptive Auto Policy (ADR-0001 §2b)
+- The zero-config answer is a hardcoded default plus tier. It never guesses from prompt length or structural bucket.
+- The only override is a judge adoption: a confident answer inside `routing.auto.allowedTiers` serves its tier; everything else serves plus.
+- There is no learning ledger: `data/routing.db` is never opened, and a tier below plus is reachable only by an explicit choice (client tier pin, route entry, directive, cost mode).
+- Any miss, timeout, disabled judge or out-of-set tier lands on the default plus tier — never a silent cheap route.
 
 ### 3.5 Explicit Escalation Directives (ADR-0011)
 Escalation is user-authored, never inferred. Any `@ocr-*` token in the **last** user message moves this turn by one step:
@@ -163,8 +167,8 @@ Escalation is user-authored, never inferred. Any `@ocr-*` token in the **last** 
 
 - **Scrub-everywhere**: every `@ocr-…` token is stripped from every message and role on every request, so the upstream payload is byte-equivalent to one that never carried a directive (stable prefix cache, no reserved word at any vendor). Unknown tokens are scrubbed and ledgered as `directive_unknown`.
 - **Apply-last-user-message**: only the last client-authored `user` message acts, and only for that turn — clients resend history every turn, so position-only effectiveness is what makes repeat sends idempotent. Directives inside tool results / assistant text / system prompts are scrubbed but never effective (injection defence).
-- **Turn scope**: the tier overlay is applied AFTER the monotonic ratchet, so it never raises `session.maxTier` and never re-pins the session. It is also the only legal downgrade source — automatic machinery (L0, experience table, L2) only ever steps up.
-- **Precedence**: client-explicit model / `force_tier` / combo > `@ocr-*` directive > L2 dynamic > experience table > L0 rules > `plus` baseline.
+- **Turn scope**: the tier overlay is applied AFTER the monotonic ratchet, so it never raises `session.maxTier` and never re-pins the session. Explicit directives are the per-turn downgrade source; automatic machinery only ever steps up.
+- **Precedence**: client-explicit model / `force_tier` / combo > `@ocr-*` directive > route-entry hit > adopted judge > default plus tier.
 - Every applied, ignored (`explicit_choice`) or unknown directive is appended to `<envRoot>/data/routing-ledger.jsonl`; the console renders `directive.*` reason codes. Syntax reference: `docs/design/directives.md`.
 
 ---
@@ -231,7 +235,7 @@ At the health aggregation layer, models report status using capability vocabular
 ## 6. Failure Events Ledger & Observability
 
 Implemented under **ADR-0013**, the failure events ledger provides deep visibility into upstream model calls:
-- **Dual Emitters**: Captures failures from both `serving` candidate execution and `decision layer` remote calls.
+- **Dual Emitters**: Captures failures from both `serving` candidate execution and routing-judge remote calls.
 - **Storm Coalescing**: Consecutive identical failures (`model × provider × errorClass × role`) within a 10-second window are coalesced into a single event with an incremented repeat counter ($N$).
 - **Storage**: Bounded in-process ring buffer (500 events) mirrored synchronously into SQLite (`traces.db`, `failure_events` table).
 - **Admin Endpoints**:
@@ -281,7 +285,7 @@ All architectural decisions are codified under `docs/adr/`:
 
 | ADR | Title | Summary |
 | :--- | :--- | :--- |
-| **[ADR-0001](docs/adr/0001-routing-pipeline.md)** | Routing Pipeline | Cascaded tier decisions, System One decision layer decision cache, hardcoded plus quality baseline. |
+| **[ADR-0001](docs/adr/0001-routing-pipeline.md)** | Routing Pipeline | Explicit rules, experience prior, opt-in routing judge, default plus tier. |
 | **[ADR-0002](docs/adr/0002-sessions.md)** | Sessions & Ratchet | 7-layer zero-header identity, monotonic session ratchet, guarded pin eviction. |
 | **[ADR-0003](docs/adr/0003-model-addressing-and-tier-membership.md)** | Model Addressing | Addressing resolution ladder, explicit combo pools, per-key model access controls. |
 | **[ADR-0004](docs/adr/0004-resilience-and-health.md)** | Resilience & Health | 7-class failure taxonomy, scoped circuit breakers, capability health vocabulary. |
@@ -292,7 +296,7 @@ All architectural decisions are codified under `docs/adr/`:
 | **[ADR-0009](docs/adr/0009-quota-probing.md)** | Quota Probing | Declarative 12-construct DSL, 5 banned classes, display-only quota events ledger. |
 | **[ADR-0010](docs/adr/0010-provider-def-ownership.md)** | Provider Def Ownership | `<ocrHome>/providers.json` as single definition truth; `opencode.jsonc` materialized. |
 | **[ADR-0011](docs/adr/0011-route-entries-and-escalation-directives.md)** | Route Entries & Escalation Directives | Persistent prompt experience table (`route-entries.json`), explicit `@ocr-*` escalation directives, routing ledger. |
-| **[ADR-0012](docs/adr/0012-l2-decision-emitted-thinking-effort.md)** | L2-Decision-Emitted Thinking Effort | System One decision layer emits `{tier, effort}` in one call; `effortSource` provenance headers. |
+| **[ADR-0012](docs/adr/0012-judge-emitted-thinking-effort.md)** | Routing-Judge-Emitted Thinking Effort | The adopted judge emits `{tier, effort}` in one call; `effortSource` provenance headers. |
 | **[ADR-0013](docs/adr/0013-failure-events-ledger.md)** | Failure Events Ledger | Upstream model call failure ledger, 10s storm coalescing, SQLite mirror, admin routes. |
 | **[ADR-0014](docs/adr/0014-entry-mode-autonomy.md)** | Entry-Mode Autonomy | Autonomy matrix: only `auto` family moves tier by judgment; forced tiers served verbatim. |
 

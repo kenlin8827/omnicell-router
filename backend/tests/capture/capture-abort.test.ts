@@ -82,7 +82,7 @@ let lastServerSocket: net.Socket | undefined;
 
 /** One-shot mid-flight hold: the NEXT process() call parks after entry. */
 let holdGate: { promise: Promise<void>; release: () => void } | null = null;
-function armHold(): () => void {
+function parkNextCall(): () => void {
   let release: () => void = () => {};
   const promise = new Promise<void>((r) => (release = r));
   holdGate = { promise, release };
@@ -154,7 +154,7 @@ function assertAbortRecord(ev: ClientEvent, urlPath: string): void {
  */
 async function abortCase(urlPath: string, bodyObj: Record<string, unknown>, mechanism: 'client-destroy' | 'server-destroy'): Promise<void> {
   const marker = `ABORT-${mechanism}-${urlPath}-${Date.now()}`;
-  const release = armHold();
+  const release = parkNextCall();
   const sock = await rawPost(
     urlPath,
     JSON.stringify({ ...bodyObj, messages: [{ role: 'user', content: marker }] })

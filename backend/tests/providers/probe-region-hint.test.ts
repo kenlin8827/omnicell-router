@@ -4,7 +4,7 @@ import { probeProvider } from '../../src/opencode/probe.js';
 /**
  * Region-refusal classification (status 400 + FAILED_PRECONDITION). Google's
  * Gemini API answers an unsupported egress region with its own wording, which
- * must land on the same `regionBlocked` limb as the OpenAI/Anthropic-style
+ * must land on the same `regionBlocked` branch as the OpenAI/Anthropic-style
  * "country, region, or territory" text — the console label is the operator's
  * only hint that the fix is an egress/region choice, not the model or key.
  * Real loopback server, same pattern as probe-404-hint.test.ts.
@@ -42,7 +42,7 @@ afterAll(() => {
   server?.stop();
 });
 
-describe('probe region-refusal limbs', () => {
+describe('probe region-refusal branches', () => {
   it('Google FAILED_PRECONDITION body on the gemini wire classifies regionBlocked', async () => {
     const res = await probeProvider({
       baseURL: `${base}/google/v1beta`,

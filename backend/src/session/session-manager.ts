@@ -1568,7 +1568,7 @@ export class SessionManager {
    * Allocate the request's write-time turn identity (ADR-0024 R2.1-R2.3).
    * Called ONCE at the inbound admission gate, after the final session
    * binding and before execution. Re-entries, failover hops, internal
-   * retries and the Layer-2 decision exchange copy the returned value; they never
+   * retries and the judge decision exchange copy the returned value; they never
    * call this again.
    *
    * `seed` is `max(turnIndex)` over retained traces for this session, used

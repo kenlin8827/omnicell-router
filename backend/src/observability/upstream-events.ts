@@ -31,7 +31,7 @@ export class UpstreamEventContext {
    */
   readonly conversationKey?: string;
   /**
-   * Non-default call label. The Layer 2 decision exchange carries 'l2-decision'
+   * Non-default call label. The routing judge decision exchange carries 'judge'
    * so the archive can tell it apart from candidate-execution events that
    * share this request.
    */

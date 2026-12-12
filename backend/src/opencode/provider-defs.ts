@@ -206,7 +206,7 @@ export function setProviderDefsMutationHook(hook: (() => void) | null): void {
  * retired spelling of the other flavor is never read.
  *
  * Add-only: an id already in the defs file is SKIPPED, never overwritten — once
- * imported, the OCR file is the truth, so a re-run (the marker-version re-arm)
+ * imported, the OCR file is the truth, so a re-run (the marker-version re-trigger)
  * can never reset an operator's edit.
  *
  * The client file is READ ONLY here (cp-dataloss: never delete another tool's

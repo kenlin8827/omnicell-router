@@ -1,7 +1,7 @@
 import type { CanonicalRequest } from '../ir/types.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, ReasonParams } from '../types/router.js';
-import { Layer2DecisionConfig } from '../config/types.js';
-import { DEFAULT_LAYER2_TIMEOUT_MS } from '../config/defaults.js';
+import { JudgeConfig } from '../config/types.js';
+import { DEFAULT_JUDGE_TIMEOUT_MS } from '../config/defaults.js';
 import { RoutingDecisionCache, type RoutingCacheStats } from './decision-cache.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { UpstreamEventContext } from '../observability/upstream-events.js';
@@ -11,8 +11,9 @@ import { captureDecision } from '../capture/decision-capture.js';
 import { ErrorClassifier } from '../resilience/index.js';
 import { recordFailureEvent } from '../observability/failure-events.js';
 import { getWarnThrottle } from '../observability/warn-throttle.js';
+import { buildJudgeInput } from './judge-input.js';
 
-export interface Layer2DecisionResult {
+export interface JudgeDecisionResult {
   targetTier: TierLevel;
   confidence: number;
   reason: string;
@@ -21,7 +22,7 @@ export interface Layer2DecisionResult {
   provider: string;
   model: string;
   /**
-   * L2-decided thinking level (ADR-0012) — present only when the
+   * judge-decided thinking level (ADR-0012) — present only when the
    * `effort` question was asked (effortDecision on + client omitted the
    * field) AND the answer parsed. A missing/garbled effort answer never
    * sinks a good tier decision (partial success).
@@ -34,25 +35,24 @@ export interface Layer2DecisionResult {
 const TIERS: TierLevel[] = ['lite', 'plus', 'pro', 'ultra'];
 
 /**
- * Layer 2: Specialized Context-Aware Decision Model.
+ * Routing judge: a registered model that answers the tier question.
  *
- * The decision layer speaks the gateway's OWN System One protocol —
+ * The judge speaks the gateway's OWN System One protocol —
  * there is no vendor SDK and no hand-rolled vendor wire here. One `choice`
  * question over the four-tier vocabulary; the same executor that serves
- * `POST /v1/systemone` serves this call — every model (including the
- * the decision layer itself) answers through protocol conversion over the chat
- * pool.
+ * `POST /v1/systemone` serves this call — every model (including the judge
+ * itself) answers through protocol conversion over the chat pool.
  *
  * Converted probabilities are self-reported estimates, NOT calibrated —
  * the `reason` records which upstream class answered so
  * a consumer reading a trace can tell the two apart.
  */
 /**
- * Outcome of the decision layer's last real wire attempt (ADR-0011 observability):
+ * Outcome of the judge's last real wire attempt (ADR-0011 observability):
  * the /auto page surfaces a failure until a later attempt succeeds. Cache
  * hits are NOT attempts and never overwrite this record.
  */
-export interface DecisionLastOutcome {
+export interface JudgeLastOutcome {
   ts: number;
   modelId: string;
   ok: boolean;
@@ -61,7 +61,7 @@ export interface DecisionLastOutcome {
   latencyMs?: number;
 }
 
-export class Layer2Decision {
+export class RoutingJudge {
   private static readonly TIER_INSTRUCTIONS =
     'Classify the computational task difficulty tier. NEVER decide difficulty by character length: ' +
     'short prompts like "P=NP?" or "Prove Fermat\'s Last Theorem" are high-difficulty.';
@@ -72,11 +72,11 @@ export class Layer2Decision {
    * hide a persisting wire problem. In-memory only — a gateway restart
    * starts blank, and the first attempt after boot re-records it.
    */
-  private static lastOutcome: DecisionLastOutcome | null = null;
+  private static lastOutcome: JudgeLastOutcome | null = null;
 
   /** Console read accessor (GET /api/admin/decider/outcome). */
-  public static getLastOutcome(): DecisionLastOutcome | null {
-    return Layer2Decision.lastOutcome;
+  public static getLastOutcome(): JudgeLastOutcome | null {
+    return RoutingJudge.lastOutcome;
   }
 
   private static readonly TIER_CRITERIA: Record<TierLevel, string> = {
@@ -114,7 +114,7 @@ export class Layer2Decision {
     return askEffort ? `${this.CACHE_SOURCE}+effort` : this.CACHE_SOURCE;
   }
 
-  /** One-shot warnings: a misconfigured decision layer is a per-REQUEST condition, so
+  /** One-shot warnings: a misconfigured judge is a per-REQUEST condition, so
    *  a plain console.warn would flood the log once per uncached request. */
   private static warned = new Set<string>();
 
@@ -124,10 +124,10 @@ export class Layer2Decision {
     console.warn(message);
   }
 
-  // routing decision cache (LRU+TTL over decision layer results)
+  // routing decision cache (LRU+TTL over judge results)
   private static decisionCache: RoutingDecisionCache | null = null;
 
-  private static getDecisionCache(config?: Layer2DecisionConfig): RoutingDecisionCache {
+  private static getDecisionCache(config?: JudgeConfig): RoutingDecisionCache {
     // Singleton instance; the console's knob changes (enabled/ttl/maxEntries)
     // hot-apply through applyConfig on every evaluate — no restart needed.
     if (!this.decisionCache) {
@@ -195,42 +195,42 @@ export class Layer2Decision {
   }
 
   /**
-   * Evaluate request using the Layer 2 decision model over the System One
-   * protocol. Returns null on any miss — a disabled decision layer, an unresolvable
+   * Evaluate request using the routing judge model over the System One
+   * protocol. Returns null on any miss — a disabled judge, an unresolvable
    * model, an upstream failure or a blown deadline all degrade gracefully to
-   * the caller's default (plus baseline) rather than throwing.
+   * the caller's default (plus default tier) rather than throwing.
    *
    * `decisionCapture` is the OUTER request's capture identity (the orchestrator
    * hands it through routeAsync when the capture master is on; undefined
-   * otherwise). The L2-DECISION-CALL gate is checked HERE, at decision layer entry, via the
+   * otherwise). The judge-call gate is checked HERE, at judge entry, via the
    * recorder accessor (the single requestCapture.enabled master):
    * a false verdict passes undefined down the whole chain — today's silence,
    * zero behavior change when the flag is off.
    */
   public static async evaluate(
     request: CanonicalRequest,
-    config: Layer2DecisionConfig | undefined,
+    config: JudgeConfig | undefined,
     registry: ProviderRegistry,
     defaultModel?: string,
     decisionCapture?: UpstreamEventContext,
     /** Owning turn's conversation session — threaded by the orchestrator so
-     *  decision layer failures attribute to the conversation that suffered them. */
+     *  judge failures attribute to the conversation that suffered them. */
     sessionId?: string
-  ): Promise<Layer2DecisionResult | null> {
+  ): Promise<JudgeDecisionResult | null> {
     if (!config?.enabled) return null;
 
     const requested = (config.model || '').trim();
     const modelId =
       requested && requested !== 'auto' ? requested : (defaultModel || '').trim();
-    // An enabled decision layer that names nothing can never answer. Say so ONCE
+    // An enabled judge that names nothing can never answer. Say so ONCE
     // instead of degrading silently forever — this is exactly the upgrade
     // path where a legacy `model: 'typesafe/jev'` (never a registered id)
-    // leaves Layer 2 permanently inert with no trace anywhere.
+    // leaves routing judge permanently inert with no trace anywhere.
     if (!modelId) {
       this.warnOnce(
         'unconfigured',
-        '[Layer2Decision] enabled but no decision model resolves (classifier.layer2.model and ' +
-          'systemone.defaultModel are both unset) — every judgment falls back to the plus baseline.'
+        '[RoutingJudge] enabled but no judge model resolves (judge.model and ' +
+          'systemone.defaultModel are both unset) — every judgment falls back to the plus default tier.'
       );
       return null;
     }
@@ -239,35 +239,22 @@ export class Layer2Decision {
     if (!model) {
       this.warnOnce(
         `missing:${modelId}`,
-        `[Layer2Decision] decision model '${modelId}' is not a registered model — every judgment ` +
-          'falls back to the plus baseline. Register it, or point classifier.layer2.model at ' +
+        `[RoutingJudge] judge model '${modelId}' is not a registered model — every judgment ` +
+          'falls back to the plus default tier. Register it, or point judge.model at ' +
           'systemone.defaultModel.'
       );
       return null;
     }
 
     const askEffort = config.effortDecision === true && request.reasoning?.effort === undefined;
-    const recent = request.input.slice(-4);
-    const userText = recent.map((item) => {
-      if (item.type === 'message') {
-        const content = item.content.map((part) => part.type === 'text' || part.type === 'refusal' ? part.text : '').join(' ');
-        return `${item.role}: ${content}`;
-      }
-      if (item.type === 'tool_result') {
-        return `tool: ${item.content.map((part) => part.type === 'text' ? part.text : '').join(' ')}`;
-      }
-      if (item.type === 'tool_call') return `assistant: [tool_call ${item.name}] ${item.arguments}`;
-      if (item.type === 'reasoning') return `assistant: ${item.text ?? ''}`;
-      return '';
-    }).filter(Boolean).join('\n');
-    // The cache key must describe EXACTLY what the model will see, otherwise two
-    // requests that differ only past the cut-off collide in the model but not
-    // in the cache (pointless upstream calls).
-    const state = userText.slice(0, 4000);
+    const { state, cacheIdentity } = buildJudgeInput(request);
 
-    // reuse a prior identical-context decision before calling out
+    // Reuse a prior identical-context decision before calling out. The cache
+    // key is the rendered digest PLUS the raw current ask: two requests whose
+    // truncated digest collides must not share a decision when their actual
+    // current prompts differ.
     const decisionCache = this.getDecisionCache(config);
-    const cacheKey = RoutingDecisionCache.buildCacheKey(this.cacheSource(askEffort), model.id, state);
+    const cacheKey = RoutingDecisionCache.buildCacheKey(this.cacheSource(askEffort), model.id, cacheIdentity);
     const cached = decisionCache.get(cacheKey);
     if (cached) {
       // Propagate the cached decision's code+params untouched; the cache hit
@@ -286,9 +273,9 @@ export class Layer2Decision {
       };
     }
 
-    const timeoutMs = config.timeoutMs || DEFAULT_LAYER2_TIMEOUT_MS;
+    const timeoutMs = config.timeoutMs || DEFAULT_JUDGE_TIMEOUT_MS;
     const startedAt = Date.now();
-    // The decision layer's own deadline wins over the upstream's: System One is a fast
+    // The judge's own deadline wins over the upstream's: System One is a fast
     // decision surface, and a stale answer is worthless to a routing cascade.
     // Aborting at the deadline stops the work for real where the transport
     // allows it and at minimum suppresses the follow-up
@@ -316,7 +303,7 @@ export class Layer2Decision {
     // binding: a routing decision is not the user's conversation.
     const decisionCaptureCtx: UpstreamEventContext | undefined =
       decisionCapture && decisionCapture.recorder.isEnabled()
-        ? decisionCapture.withPurpose('l2-decision')
+        ? decisionCapture.withPurpose('judge')
         : undefined;
     const pending = runSystemoneDecision(
       registry,
@@ -345,15 +332,15 @@ export class Layer2Decision {
           ? Math.min(1, Math.max(0, raw))
           : 0.9;
         // Calibration honesty (ADR-0001 §4): a vendor-calibrated native answer
-        // is `l2.system_one`; a chat-model conversion stays `..._uncalibrated`.
+        // is `judge.system_one`; a chat-model conversion stays `..._uncalibrated`.
         const reason =
           decision.upstreamKind === 'native'
             ? `System One model ${model.id} classified this as ${tier}`
             : `System One model ${model.id} classified this as ${tier} (self-reported, not yet calibrated)`;
-        const reasonCode = decision.upstreamKind === 'native' ? 'l2.system_one' : 'l2.system_one_uncalibrated';
-        // Opt-in dataset sink (classifier.layer2.collectEnabled, gated inside
+        const reasonCode = decision.upstreamKind === 'native' ? 'judge.system_one' : 'judge.system_one_uncalibrated';
+        // Opt-in dataset sink (judge.collectEnabled, gated inside
         // decision-capture): the decided pair is the raw material for distilling
-        // a dedicated decision model. Recorded ONLY on the race-winner path — an
+        // a dedicated judge model. Recorded ONLY on the race-winner path — an
         // abandoned late result must not pollute the dataset with an answer
         // nobody consumed.
         if (!timedOut) {
@@ -378,11 +365,11 @@ export class Layer2Decision {
           effort: effortAnswer?.effort,
           effortConfidence: effortAnswer?.confidence,
           rawResponse: decision.response,
-        } satisfies Layer2DecisionResult;
+        } satisfies JudgeDecisionResult;
       })
       .catch((err: unknown) => {
         failureReason = err instanceof Error ? err.message : String(err);
-        // Failure-ledger emission (decision layer role): the wire call itself failed.
+        // Failure-ledger emission (judge role): the wire call itself failed.
         // A rejection landing after the deadline already fired the race is
         // skipped — the timeout branch owns that observation; recording both
         // would double-count one abandoned call.
@@ -395,7 +382,7 @@ export class Layer2Decision {
             errorClass: diagnosis.category,
             status: diagnosis.statusCode,
             message: failureReason,
-            role: 'l2-decision',
+            role: 'judge',
             sessionId,
           });
         }
@@ -408,7 +395,7 @@ export class Layer2Decision {
         const error = timedOut ? `timeout after ${timeoutMs}ms` : failureReason || 'decision failed';
         // Console-visible last-wire-attempt record (ADR-0011 observability):
         // the /auto page shows the failure until a later attempt succeeds.
-        Layer2Decision.lastOutcome = {
+        RoutingJudge.lastOutcome = {
           ts: Date.now(),
           modelId: model.id,
           ok: false,
@@ -427,22 +414,22 @@ export class Layer2Decision {
             // prefix) rather than guessing one.
             errorClass: 'TIMEOUT',
             message: error,
-            role: 'l2-decision',
+            role: 'judge',
             sessionId,
           });
         }
         // Throttled warn over the formerly silent failure modes: a dead
-        // decision layer used to produce nothing but a missing tier decision. One
+        // judge used to produce nothing but a missing tier decision. One
         // throttled line per failing model keeps the log honest without a
         // QPS flood; the /auto last-outcome record above still carries the
         // always-fresh single verdict.
         getWarnThrottle().warn(
-          `l2-decision-wire:${model.id}`,
-          `[ocr] decision layer wire call failed on ${model.id}: ${error}`
+          `judge-wire:${model.id}`,
+          `[ocr] judge wire call failed on ${model.id}: ${error}`
         );
         return null;
       }
-      Layer2Decision.lastOutcome = {
+      RoutingJudge.lastOutcome = {
         ts: Date.now(),
         modelId: model.id,
         ok: true,

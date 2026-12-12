@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { deriveSessionEntryMode, type SessionEntryMode } from '../../src/session/session-row.js';
 import type { ExecutionTrace } from '../../src/trace/tracker.js';
 
-// Only request.model and routing.reasonCode are read by the classifier —
+// Only request.model and routing.reasonCode are read by deriveSessionEntryMode —
 // build minimal fake traces instead of full pipeline runs.
 const trace = (model: string, reasonCode?: string): ExecutionTrace =>
   ({ request: { model }, routing: { reasonCode } }) as unknown as ExecutionTrace;

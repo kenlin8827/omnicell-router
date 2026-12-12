@@ -294,7 +294,7 @@ export const ClientsPage: React.FC = () => {
   /** Inventory fetch failed. `agents` deliberately STAYS null: the setup
    *  payload omits agent bindings whenever the inventory has not loaded, and
    *  an empty-list fallback here would let a plain Apply sweep every binding
-   *  off the config. Retry re-arms the lazy-load effect. */
+   *  off the config. Retry re-triggers the lazy-load effect. */
   const [agentsError, setAgentsError] = useState(false);
   /** Per-client agent/role draft: name → gateway model ref ('' = inherit). */
   const [bindSel, setBindSel] = useState<Record<string, Record<string, string>>>({});

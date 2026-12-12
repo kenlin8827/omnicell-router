@@ -963,7 +963,7 @@ export const LocalRunPage: React.FC = () => {
   };
 
   // The build→run chain: when the job this page started finishes, refresh the
-  // model rows (the backend rescanned the verdict) and arm the auto-start.
+  // model rows (the backend rescanned the verdict) and enable the auto-start.
   useEffect(() => {
     const engineId = buildThenRunRef.current;
     if (!engineId) return;
@@ -980,7 +980,7 @@ export const LocalRunPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [builds, modelId]);
 
-  // The armed launch: fires once the rebuilt verdict makes the engine a
+  // The pending launch: fires once the rebuilt verdict makes the engine a
   // launchable choice for this model.
   useEffect(() => {
     if (!pendingAutoStart || activeRun || starting) return;
@@ -1461,7 +1461,7 @@ export const LocalRunPage: React.FC = () => {
                         return {
                           value: `${c.engine}:${c.target}`,
                           label: c.engineName,
-                          label2: several ? c.targetLabel : undefined,
+                          labejudge: several ? c.targetLabel : undefined,
                           title: c.component ?? (c.backend === 'cpu' ? 'CPU' : 'GPU'),
                         };
                       })}

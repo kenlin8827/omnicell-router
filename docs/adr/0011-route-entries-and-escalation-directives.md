@@ -5,15 +5,16 @@
 Implemented — 2026-10-21. **Revised 2026-12**: the automatic repeated-prompt escalation ladder
 (`retry-escalation.ts`, `SessionRetryState`, the `correction` write-back, the
 `routeEntries.escalateOnRetry` knob) was deleted and replaced by the explicit `@ocr-*` directive
-surface described in §4–§6. The experience table (§1–§3) is unchanged. Routing cascade =
-ADR-0001; sessions/ratchet = ADR-0002; decision layer effort = ADR-0012; entry-mode autonomy =
+surface described in §4–§6. The experience table's lookup scope is unchanged; §2 now excludes
+session-ratchet rewrites from the `judge_confident` write. Routing cascade =
+ADR-0001; sessions/ratchet = ADR-0002; routing-judge effort = ADR-0012; entry-mode autonomy =
 ADR-0014.
 
 ## Context
 
-Layer 1 and the learning flywheel are gone (ADR-0001), so the gateway keeps memory in exactly
+The retired local classifier and the learning flywheel are gone (ADR-0001), so the gateway keeps memory in exactly
 one place: a per-prompt experience table. That part works — a recurring developer prompt is
-served at the tier that served it well, without paying for a decision-layer call.
+served at the tier that served it well, without paying for a routing-judge call.
 
 The first revision also added an automatic escalation ladder: a re-sent identical prompt was
 read as "this answer wasn't good enough" and climbed effort → tier. In production that heuristic
@@ -31,7 +32,7 @@ parametric:
    do it again") was silently filtered as noise.
 4. **The `correction` write-back used the weakest evidence for the strongest write.** "The next
    message had a different prompt" cannot distinguish acceptance from abandonment from ordinary
-   conversation flow, yet it wrote a `confidence: 1.0` row that outranked `l2_confident`.
+   conversation flow, yet it wrote a `confidence: 1.0` row that outranked `judge_confident`.
 
 Explicit control fixes all four by construction: the user states the intent, the effect is
 scoped to the turn, and nothing is inferred.
@@ -52,28 +53,47 @@ and never deletes stored ones). Storage bound: `maxEntries` (default 5000), LRU 
 
 ### 2. Write whitelist — two producers, nothing else
 
-- `l2_confident`: a Layer 2 judgment at/above 0.85 confidence, recorded POST-success with the
-  tier that ACTUALLY served (failover/cascade truth beats intent). Schema-cascade turns are
-  skipped — the lite lead owns those tier outcomes. When the decision layer also decided the
-  effort (ADR-0012), the SERVED `actualEffort` rides the same write.
+- `judge_confident`: a routing-judge tier at/above 0.85 confidence, recorded POST-success with the
+  tier that ACTUALLY served (failover/cascade truth beats intent). Only an ADOPTED judge
+  (`decisionSource: 'judge_prior'`) writes; a judge answer that was not adopted never
+  does. Schema-cascade turns are skipped — the lite lead owns those tier outcomes. When the
+  adopted judge also decided the effort (ADR-0012), the SERVED `actualEffort` rides the same write.
+  A turn whose tier was REWRITTEN by the session ratchet is skipped too: a downgrade intercept,
+  or the sticky strategy holding its peak, makes the served tier SESSION evidence, not evidence
+  about this prompt. Persisting that ceiling under the prompt hash would seed every future
+  conversation with one conversation's peak. A monotonic UPGRADE keeps the judge's own proposed
+  tier and remains writable.
 - `human`: a console edit. Confidence 1.0 and IMMUNE to automatic rewrite — operator intent
   outranks observed evidence; delete the row instead.
 
-Priority: `human > l2_confident` (`route-entries.ts` SOURCE_RANK). Rows persisted by the retired
-`correction` producer are folded into `l2_confident` at load (they are ordinary learned routes
-now; no dead source label survives on the console).
+Priority: `human > judge_confident` (`route-entries.ts` SOURCE_RANK). Rows persisted by the
+retired `correction` producer (and by the pre-rename `l2_confident` source) are folded into
+`judge_confident` at load (they are ordinary learned routes now; no dead source label survives on
+the console).
 
 **Directives never write back.** A manual override is a decision, not statistical experience —
 baking it into the table would turn one user's one-off cost decision into everyone's routing.
-Enforced at the `l2_confident` write gate: a turn whose directive CHANGED an axis skips the write
-entirely (a no-op directive changed nothing, so its ordinary observation stays learnable).
+Enforced at the `judge_confident` write gate: a turn whose directive CHANGED an axis skips the
+write entirely (a no-op directive changed nothing, so its ordinary observation stays learnable).
 
-### 3. Cascade position — lookup before the decision layer
+### 3. Cascade position — lookup before the judge and policy
 
-`L0 rules → experience lookup → L2 decision layer → plus baseline`. An entry hit short-circuits
-L2 (the table IS a prior judgment; `layerUsed: 'entry'`, reasonCode `entry.hit`) and applies the
-entry's `effort` unless the client sent an explicit one. Explicit choices (`force_tier` —
-including mode-forced ones, named models, combos) skip the table entirely.
+`explicit rules → experience lookup → routing judge (prior) → auto policy (judge adoption >
+default plus tier) → session ratchet → directive`. Numeric layer names are
+retired; provenance is `decisionSource`. An entry hit short-circuits the judge and the policy
+(the table IS a prior judgment; `decisionSource: 'route_entry'`, reasonCode `entry.hit`) and
+applies the entry's `effort` unless the client sent an explicit one. Explicit choices
+(`force_tier` — including mode-forced ones, named models, combos) skip the table entirely.
+
+Lookup itself stays on every primary turn, not only a session's first prompt: recurring later
+prompts ("run the tests", "fix the lint error") can still skip the judge. The ratchet makes a
+lower entry a no-op and forbids the downgrade, while a higher entry can only raise the turn — the
+same monotonic bound every automatic producer obeys (§6). Tool-loop continuations never consult
+it (`isPrimary` is false), and a directive-only turn carries no prompt identity at all.
+
+A judge answer is adopted only at/above the confidence floor and inside
+`routing.auto.allowedTiers`; otherwise the default plus tier answers. There is no learned policy
+(ADR-0001 §2b).
 
 ### 4. `@ocr-*` directives — vocabulary and the scrub contract
 
@@ -155,7 +175,7 @@ Operator-facing syntax reference: `docs/design/directives.md`.
   directive tier turn the session pin is deliberately not followed, otherwise the directive would
   be a no-op for every established session.
 - **Effort** baseline = the effective ask in play at that point — the client's own value, else the
-  experience-table hit / L2 injection, else the served model's `defaultEffort`. A STEP is
+  experience-table hit / adopted-judge injection, else the served model's `defaultEffort`. A STEP is
   therefore relative to what the turn WOULD have served (the same symmetry as the tier axis, which
   steps from the post-ratchet decision, not from an absolute tier), and it is range-clamped against
   the pre-pick model's declared ladder (up-steps treat the ladder as a range, down-steps
@@ -168,25 +188,33 @@ Operator-facing syntax reference: `docs/design/directives.md`.
 - Pin vs step on one axis: the pin wins, the ignored steps are counted (`ignoredSteps`), and both
   forms may coexist in one message.
 - Precedence (high → low): client-explicit `model` / `force_tier` / combo → `@ocr-*` directive →
-  L2 dynamic (tier, and effort above the floor) → experience table → L0 rules → plus baseline. An
-  explicit client choice outranks a directive (`directive_ignored {cause: 'explicit_choice'}`).
+  adopted judge (tier, and effort above the floor) → default plus tier →
+  experience table. An explicit client choice outranks a directive
+  (`directive_ignored {cause: 'explicit_choice'}`).
 - A directive-only prompt that would leave the chain with no user message at all is a loud 400.
 
 ### 6. Automatic machinery never steps down
 
-Tier: L0 rules, the experience table and the L2 decision layer may only RAISE a turn above its
-baseline (the existing monotonic ratchet, ADR-0002/ADR-0014). Downgrading is reserved for the
-explicit `@ocr-tier-down` / `@ocr-effort-down` levers. Rationale is asymmetric harm: an over-served
-turn costs money (visible, bounded, reversible), an under-served turn costs answer quality
-silently. A classifier judging "this is not worth that much money" needs budget and priority
-context it structurally does not have — that is a policy call, and policies belong to the
-operator and the user.
+Tier: a judge adoption and the experience table may only RAISE a turn
+above the default plus tier (the existing monotonic ratchet, ADR-0002/ADR-0014). Downgrading is reserved
+for the explicit directive levers. Rationale is
+asymmetric harm: an over-served turn costs money (visible, bounded, reversible), an under-served
+turn costs answer quality silently. A prompt-level judge deciding "this is not worth that much money"
+needs budget and priority context it structurally does not have — that is a policy call, and
+policies belong to the operator and the user.
 
-Effort keeps one bounded exception: `classifier.layer2.effortDecision` may assign a level below
-the model's `defaultEffort`, but never below `classifier.layer2.effortFloor` (default `low`). The
-effort question is only asked when the client omitted the field, so a client-explicit ask is never
-overridden at all; a floor clamp is ledgered as `effort_change`. Effort has no session state and
-never invalidates a prompt-prefix cache, which is why it is safe to bind this way and a tier
+No automatic mechanism may serve below the default plus tier. The retired
+tier-selection learning policy was the one historical exception (a finalized-observation
+ledger the operator enabled); schema v16 (ADR-0001 §2b) deleted it with its ledger,
+so a plain auto turn can only ever serve `plus` or higher. The session ratchet still
+blocks a mid-session automatic downgrade.
+
+Effort keeps one bounded exception: `judge.effortDecision` may assign a level below the model's
+`defaultEffort`, but never below `judge.effortFloor` (default `low`). The effort question is only
+asked when the client omitted the field, so a client-explicit ask is never overridden at all, and
+the orchestrator injects the answer only when the judge's tier was ADOPTED (a prior-only judge
+does not set effort). A floor clamp is ledgered as `effort_change`. Effort has no session state
+and never invalidates a prompt-prefix cache, which is why it is safe to bind this way and a tier
 downgrade is not.
 
 ### 7. Config and the ledger
@@ -197,13 +225,14 @@ cannot round-trip into a saved config. `directives: { enabled (default true), pr
 `@ocr-`) }` — validated at load by `resolveDirectivePrefix` and hot-applied through
 `pipeline/directive-gate.ts`, because the namespace is a per-request scrub contract and a stale
 copy would silently stop scrubbing the namespace the operator just changed.
-`classifier.layer2: { …, effortDecision, effortFloor }`.
+`judge: { …, effortDecision, effortFloor }` at runtime (materialized as `routing.judge` on disk,
+schema v14).
 
 The `routing-ledger` (`<envRoot>/data/routing-ledger.jsonl`, append-only, prompt HASHES only,
 64 MB cap + one warn) records: `entry_hit`, `entry_write`, `directive_applied` (axis, mode
 `pin`/`step`, token, direction, from/to, delta, clamped, ignoredSteps), `directive_ignored`
 (cause), `directive_unknown` (token), `effort_change`
-(L2 floor clamp). Pure observability — never read back for routing.
+(judge floor clamp). Pure observability — never read back for routing.
 
 ## Consequences
 
@@ -213,8 +242,9 @@ The `routing-ledger` (`<envRoot>/data/routing-ledger.jsonl`, append-only, prompt
   `correction` write-back (and its sticky priority), the shadow-mode knob, and the two
   length-based skip paths. `SessionRetryState` / `recordTurnOutcome` are gone; sessions no longer
   carry retry bookkeeping.
-- Cost control stays explicit: the only automatic upward pressure is the ratchet plus L2, and the
-  only downward levers are `@ocr-tier-down` / `@ocr-effort-down` (per turn) and the session TTL.
+- Cost control stays explicit: automatic upward pressure is the ratchet plus an adopted judge;
+  there is no automatic downward movement, so the per-turn downward levers are the explicit
+  directives (and the session TTL).
 - Known edge: a client whose own protocol swallows `@ocr-*` (e.g. it strips markup from outgoing
   text) simply never triggers a directive — it degrades to plain routing, never to a wrong one.
 - Tests: `directives` (scrub/apply pure functions, prefix validation/relocation, pin semantics

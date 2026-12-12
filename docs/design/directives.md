@@ -88,7 +88,7 @@ ledger records `directive_ignored { cause: 'explicit_choice' }`.
   is deliberately not followed — otherwise the directive would be a no-op for every established
   session.
 - **Effort** baseline = the effective ask already in play: the client's value, else the
-  experience-table hit / L2 injection, else the served model's `defaultEffort`. So the step is
+  experience-table hit / adopted-judge injection, else the served model's `defaultEffort`. So the step is
   relative to what the turn would otherwise have served — symmetric with the tier axis, which steps
   from the post-ratchet decision. A STEP is range-clamped against the pre-pick model's declared
   ladder; a PIN is written verbatim as the ask and the SERVING model translates (`effortMap`) and
@@ -104,19 +104,18 @@ ledger records `directive_ignored { cause: 'explicit_choice' }`.
 ```
 client-explicit model / force_tier / combo   (highest — directive ignored)
 @ocr-* directive
-L2 decision layer (tier; effort above the floor)
-experience table (l2_confident / human rows)
-L0 rules
-plus baseline
+route-entry hit (judge_confident / human rows)
+adopted routing judge (tier; effort above the floor)
+default plus tier
 ```
 
 ## 6. Interaction with the rest of the system
 
 | subsystem | interaction |
 | --- | --- |
-| experience table | a directive turn is hashed on the scrubbed prompt (no double rows) but **never** written back — enforced at the `l2_confident` write gate, which a changed directive skips; a pure "continue" turn has no prompt identity at all, so it cannot hit or rewrite a row |
+| experience table | a directive turn is hashed on the scrubbed prompt (no double rows) but **never** written back — enforced at the `judge_confident` write gate, which a changed directive skips; a pure "continue" turn has no prompt identity at all, so it cannot hit or rewrite a row |
 | session ratchet | untouched by construction (overlay applied after it) |
-| L2 decision layer | tier proposals keep their monotonic "up only" behaviour; `classifier.layer2.effortFloor` (default `low`) bounds the model's own effort answer, clamped values are ledgered as `effort_change` |
+| routing judge | an adopted judge's tier keeps its monotonic "up only" behaviour; automatic machinery never steps down (ADR-0001 §2b); `judge.effortFloor` (default `low`) bounds the model's own effort answer, clamped values are ledgered as `effort_change` |
 | resilience / failover | unaffected — the directive only changes the requested tier/effort, so breaker filtering, in-place retry and cross-tier escalation behave normally |
 | combos | bypass — no directive applies |
 
@@ -129,7 +128,7 @@ plus baseline
 | `directive_applied` | `axis`, `from`, `to`, `delta`, `changed`, `clamped` (+ `model` on the effort axis) |
 | `directive_ignored` | `cause: 'explicit_choice'`, `sessionMode`, `tokens` |
 | `directive_unknown` | `token`, `role` |
-| `effort_change` | `source: 'l2-decision'`, `baseline: 'floor'`, `from`, `to`, `floor` |
+| `effort_change` | `source: 'judge'`, `baseline: 'floor'`, `from`, `to`, `floor` |
 
 The console shows the effect of a directive turn in the request-detail reason line
 (`directive.tier_up`, `directive.tier_down`, `directive.effort_up`, `directive.effort_down`) and in

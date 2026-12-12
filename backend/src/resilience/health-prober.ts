@@ -173,7 +173,7 @@ export class ActiveHealthProber {
           // already holds it — synthetic and real trials never race. The
           // outcome is recorded against the returned prefix, which may differ
           // from the probe target (representative pick for a model-scope
-          // trip: the trial belongs to the armed tuple).
+          // trip: the trial belongs to the active tuple).
           const trial = this.manager.acquireProbeTrial(probe.modelId, prefix);
           if (!trial) continue;
           await this.probeOne(model, prefix, trial.recordPrefix);
@@ -216,7 +216,7 @@ export class ActiveHealthProber {
       // Physical attribution: the stamp inside `diagnosis` names the credential
       // that actually served the ping, so the credential blast radius, the
       // SUSPECT mark and the quota ledger row all land on the culprit — never
-      // on the armed tuple, which was not probed. The armed tuple then takes a
+      // on the active tuple, which was not probed. The active tuple then takes a
       // pair-scoped verdict of its own when that radius never reached it.
       this.manager.recordProbeFailure(
         model.id,

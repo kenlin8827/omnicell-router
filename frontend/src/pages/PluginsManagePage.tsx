@@ -183,7 +183,7 @@ export function PluginsManagePage(): React.ReactElement {
     void runEnvironment(false);
   }, [loadedKey, runEnvironment]);
 
-  /** Dismiss one advisory (or re-arm the package's whole list with `codes: []`).
+  /** Dismiss one advisory (or re-trigger the package's whole list with `codes: []`).
    *  SOFT by contract: the acknowledgement touches the badge only — the package
    *  stays loaded and usable, which is why this is not the disable switch. The
    *  answer carries the refreshed environment, so the row updates without a
@@ -327,7 +327,7 @@ export function PluginsManagePage(): React.ReactElement {
   // refresh and bookmark keep it, the chip's clear button removes it) and
   // opens its settings drawer ONCE per jump. `openedFor` keeps those two
   // roles compatible: closing the drawer must not re-fire the effect while
-  // the filter stays armed. A param naming a plugin the list no longer
+  // the filter stays active. A param naming a plugin the list no longer
   // knows (uninstalled since the jump) filters to an empty table and opens
   // nothing.
   const [searchParams, setSearchParams] = useSearchParams();

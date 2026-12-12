@@ -328,7 +328,7 @@ describe('RateLimiter — reload lifecycle', () => {
     expect(rl.tryDispatch(apiKeySubject('kx'), t0).allowed).toBe(false);
   });
 
-  it('snapshot() reports the live sum per armed constraint', () => {
+  it('snapshot() reports the live sum per choiceed constraint', () => {
     const rl = limiterWith([{ id: 'ks', limits: [{ window: '1m', requests: 4 }, { window: '1d', tokens: 100 }] }]);
     rl.tryDispatch(apiKeySubject('ks'), t0);
     rl.recordUsage(apiKeySubject('ks'), { tokens: 30 }, t0);
@@ -562,7 +562,7 @@ describe('inbound enforcement — server 429', () => {
     expect(admin.statusCode).not.toBe(429);
   });
 
-  it('GET /api/admin/ratelimit exposes the armed windows', async () => {
+  it('GET /api/admin/ratelimit exposes the active windows', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/admin/ratelimit' });
     expect(res.statusCode).toBe(200);
     const win = res.json().windows.find((w: { subject: string }) => w.subject === apiKeySubject('key-rl'));
@@ -573,7 +573,7 @@ describe('inbound enforcement — server 429', () => {
 
   it('GET /api/admin/ratelimit/events records the inbound denial', async () => {
     // Fresh ledger at EXECUTION time (same singleton-replacement hazard as the
-    // rule table above), then push the key past its armed cap once more.
+    // rule table above), then push the key past its active cap once more.
     setRateLimitEventLogForTests(new RateLimitEventLog());
     getRateLimiter().reload(testConfig);
     expect((await call('sk-ocr-rate-limited')).statusCode).toBe(429);
@@ -614,7 +614,7 @@ describe('credential limits overlay route', () => {
   const put = (payload: unknown) =>
     app.inject({ method: 'PUT', url: '/api/admin/credentials/limits', payload: payload as any });
 
-  it('arms an overlay entry, persists it, and reloads the engine', async () => {
+  it('activates an overlay entry, persists it, and reloads the engine', async () => {
     const res = await put({
       provider: 'anthropic',
       keyHashPrefix: 'ab12cd34ef56',
@@ -638,7 +638,7 @@ describe('credential limits overlay route', () => {
     expect(disk.credentials?.anthropic?.[0]?.limits).toEqual([{ window: '1m', requests: 3 }]);
   });
 
-  it('null or [] clears the entry and un-arms the subject', async () => {
+  it('null or [] clears the entry and deactivates the subject', async () => {
     await put({ provider: 'anthropic', keyHashPrefix: 'ab12cd34ef56', limits: [{ window: '1d', costUsd: 5 }] });
     expect(getRateLimiter().isTracked(credentialSubject('anthropic', 'ab12cd34ef56'))).toBe(true);
     const res = await put({ provider: 'anthropic', keyHashPrefix: 'ab12cd34ef56', limits: null });
@@ -683,7 +683,7 @@ describe('credential limits overlay route', () => {
 // ─── identity normalization (hand-edited YAML hygiene) ──────────────────────
 
 describe('prefix case normalization', () => {
-  it('an upper-case hand-written prefix arms the LOWER-case subject call sites use', () => {
+  it('an upper-case hand-written prefix activates the LOWER-case subject call sites use', () => {
     const rl = new RateLimiter();
     rl.reload({
       credentials: { anthropic: [{ keyHashPrefix: 'AB12CD34EF56', limits: [{ window: '1m', requests: 1 }] }] },
@@ -833,7 +833,7 @@ describe('outbound shaping — executeCandidatePool', () => {
     expect(bound).toBeDefined();
     expect(seenByAlpha[seenByAlpha.length - 1]).toBe(bound);
 
-    // arm the cap and spend the window from outside (the first turn ran
+    // activate the cap and spend the window from outside (the first turn ran
     // before any rule existed — the degeneracy promise, no hidden count)
     rl.reload({
       ...config,
@@ -1252,7 +1252,7 @@ describe('RateLimitEventLog — SQLite mirror (persist)', () => {
 // ─── raw-YAML save is a config save too (runtime view + limiter follow) ──────
 
 describe('raw-YAML save syncs the whole runtime auth view', () => {
-  it('POST /api/admin/config/raw refreshes apiKeys/credentials AND arms the limiter', async () => {
+  it('POST /api/admin/config/raw refreshes apiKeys/credentials AND activates the limiter', async () => {
     setRateLimiterForTests(new RateLimiter());
     const fresh = getRateLimiter();
     const { app } = createServer(

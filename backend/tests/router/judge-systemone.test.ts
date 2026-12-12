@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../../src/config/index.js';
 import { bootServer, makeConfig as seamMakeConfig } from '../helpers/systemone-seam.js';
-// This suite always runs with the Layer 2 micro-classifier disabled —
-// pin it once instead of threading the option through every call site.
+// This suite drives the routing judge explicitly, so pin it off in the shared
+// config and enable it per case (never lean on shipped defaults).
 const makeConfig = (providers: any[], models: any[], systemone?: any): RouterConfig =>
-  seamMakeConfig(providers, models, { systemone, disableLayer2Classifier: true });
+  seamMakeConfig(providers, models, { systemone, disableJudge: true });
 import { ModelRegistration, RouterConfig } from '../../src/config/types.js';
-import { Layer2Decision } from '../../src/router/layer2-decision.js';
+import { RoutingJudge } from '../../src/router/judge.js';
 import { RouterEngine } from '../../src/router/index.js';
 import { CaptureRecorder } from '../../src/capture/recorder.js';
 import { resetDecisionCaptureConfig } from '../../src/capture/decision-capture.js';
@@ -18,22 +18,22 @@ import { getRouteEntryStore, normalizePrompt, promptHashOf } from '../../src/rou
 import { currentYaml } from '../helpers/current-config.js';
 import { getEnvPaths } from '../../src/config/env.js';
 import { flushRoutingLedgerForTests } from '../../src/router/routing-ledger.js';
-import { DEFAULT_LAYER2_EFFORT_FLOOR } from '../../src/config/defaults.js';
+import { DEFAULT_JUDGE_EFFORT_FLOOR } from '../../src/config/defaults.js';
 import { ChatCompletionRequest, ChatCompletionResponse } from '../../src/types/openai.js';
 import { evaluateIR, toIR } from '../helpers/ir.js';
 
 // ---------------------------------------------------------------------------
-// Layer 2 rides the gateway's own System One protocol — no vendor
-// SDK. These tests pin the contract: the decision layer speaks a well-formed System One
+// routing judge rides the gateway's own System One protocol — no vendor
+// SDK. These tests pin the contract: the routing judge speaks a well-formed System One
 // request to a registered model, reads the tier out of the typed answer, and
-// degrades to null (→ caller falls back to the plus baseline) on every failure mode.
+// degrades to null (→ caller falls back to the plus default tier) on every failure mode.
 // Plus: decision-call CAPTURE (the single requestCapture.enabled master
-// → upstream-direction event pair with purpose 'l2-decision' on the OUTER
+// → upstream-direction event pair with purpose 'judge' on the OUTER
 // request's trace/session) and the dataset sink's single-key gate
-// (classifier.layer2.collectEnabled).
+// (judge.collectEnabled).
 // ---------------------------------------------------------------------------
 const originalCwd = process.cwd();
-const sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-layer2-'));
+const sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-judge-'));
 const sandbox = path.join(sandboxRoot, 'plain');
 fs.mkdirSync(sandbox);
 // Config + state resolve from OCR_HOME (never the cwd) — isolate a throwaway
@@ -67,7 +67,7 @@ function fakeChat(content: string): ChatCompletionResponse {
   } as ChatCompletionResponse;
 }
 
-/** Chat completion wrapping a decision-answers body (converted decision layer path). */
+/** Chat completion wrapping a decision-answers body (converted routing judge path). */
 function chatAnswers(answers: any): ChatCompletionResponse {
   return fakeChat(JSON.stringify({ answers }));
 }
@@ -75,7 +75,7 @@ function chatAnswers(answers: any): ChatCompletionResponse {
 const PROOF = "Prove Fermat's Last Theorem.";
 
 beforeEach(() => {
-  Layer2Decision.clearDecisionCache();
+  RoutingJudge.clearDecisionCache();
   resetDecisionCaptureConfig();
   // Capture tests assert file presence/absence — start each from clean disk.
   try {
@@ -85,12 +85,12 @@ beforeEach(() => {
   }
 });
 
-describe('Layer 2 decision capture (dataset sink — single-key gate classifier.layer2.collectEnabled)', () => {
-  const capturePath = () => path.join(ENV_DIR, 'data', 'layer2-decisions.jsonl');
+describe('routing judge decision capture (dataset sink — single-key gate judge.collectEnabled)', () => {
+  const capturePath = () => path.join(ENV_DIR, 'data', 'judge-decisions.jsonl');
 
   test('enabled: a decision-model decision lands as one parseable row', async () => {
     fs.writeFileSync(path.join(ENV_DIR, 'config.yaml'),
-      currentYaml('schemaVersion: 3\nclient:\n  port: 3000\n  host: 127.0.0.1\n  apiKeys: []\nrouting:\n  classifier:\n    layer2:\n      collectEnabled: true\n'));
+      currentYaml('schemaVersion: 14\nclient:\n  port: 3000\n  host: 127.0.0.1\n  apiKeys: []\nrouting:\n  judge:\n    collectEnabled: true\n'));
     const upstream = serve({
       port: 0,
       async fetch() {
@@ -99,21 +99,21 @@ describe('Layer 2 decision capture (dataset sink — single-key gate classifier.
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-cap', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
-        [{ id: 'l2-cap/jev', provider: 'l2-cap', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+        [{ name: 'judge-cap', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-cap/jev', provider: 'judge-cap', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
       );
       const { registry } = bootServer(config);
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
 
-      const result = await evaluateIR(request, { enabled: true, model: 'l2-cap/jev', timeoutMs: 5000 }, registry);
+      const result = await evaluateIR(request, { enabled: true, model: 'judge-cap/jev', timeoutMs: 5000 }, registry);
       expect(result).not.toBeNull();
       await new Promise((r) => setTimeout(r, 100));
 
       const lines = fs.readFileSync(capturePath(), 'utf8').trim().split('\n');
       expect(lines.length).toBe(1);
       const row = JSON.parse(lines[0]);
-      expect(row.source).toBe('layer2_decision');
-      expect(row.model).toBe('l2-cap/jev');
+      expect(row.source).toBe('judge_decision');
+      expect(row.model).toBe('judge-cap/jev');
       expect(row.upstreamKind).toBe('converted');
       expect(row.tier).toBe('plus');
       expect(row.confidence).toBeCloseTo(0.77, 10);
@@ -134,13 +134,13 @@ describe('Layer 2 decision capture (dataset sink — single-key gate classifier.
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-cap2', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
-        [{ id: 'l2-cap2/jev', provider: 'l2-cap2', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+        [{ name: 'judge-cap2', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-cap2/jev', provider: 'judge-cap2', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
       );
       const { registry } = bootServer(config);
       await evaluateIR(
         { model: 'auto', messages: [{ role: 'user', content: PROOF }] },
-        { enabled: true, model: 'l2-cap2/jev', timeoutMs: 5000 },
+        { enabled: true, model: 'judge-cap2/jev', timeoutMs: 5000 },
         registry
       );
       await new Promise((r) => setTimeout(r, 100));
@@ -152,24 +152,24 @@ describe('Layer 2 decision capture (dataset sink — single-key gate classifier.
 
   test('an abandoned late result never lands in the dataset', async () => {
     fs.writeFileSync(path.join(ENV_DIR, 'config.yaml'),
-      currentYaml('schemaVersion: 3\nclient:\n  port: 3000\n  host: 127.0.0.1\n  apiKeys: []\nrouting:\n  classifier:\n    layer2:\n      collectEnabled: true\n'));
+      currentYaml('schemaVersion: 14\nclient:\n  port: 3000\n  host: 127.0.0.1\n  apiKeys: []\nrouting:\n  judge:\n    collectEnabled: true\n'));
     const upstream = serve({
       port: 0,
       async fetch() {
-        // Valid answer, but slower than the decision layer deadline.
+        // Valid answer, but slower than the routing judge deadline.
         await new Promise((r) => setTimeout(r, 400));
         return Response.json(chatAnswers({ tier: { type: 'choice', choice: 'ultra', confidence: 0.99 } }));
       },
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-cap3', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test', timeoutMs: 60_000 }],
-        [{ id: 'l2-cap3/jev', provider: 'l2-cap3', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+        [{ name: 'judge-cap3', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test', timeoutMs: 60_000 }],
+        [{ id: 'judge-cap3/jev', provider: 'judge-cap3', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
       );
       const { registry } = bootServer(config);
       const result = await evaluateIR(
         { model: 'auto', messages: [{ role: 'user', content: PROOF }] },
-        { enabled: true, model: 'l2-cap3/jev', timeoutMs: 150 },
+        { enabled: true, model: 'judge-cap3/jev', timeoutMs: 150 },
         registry
       );
       expect(result).toBeNull();
@@ -181,8 +181,8 @@ describe('Layer 2 decision capture (dataset sink — single-key gate classifier.
   });
 });
 
-describe('Layer 2 decision layer speaks the System One protocol', () => {
-  test('System One decision layer upstream: typed answers become the routing tier', async () => {
+describe('routing judge speaks the System One protocol', () => {
+  test('System One routing judge upstream: typed answers become the routing tier', async () => {
     let received: any = null;
     const upstream = serve({
       port: 0,
@@ -193,11 +193,11 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-native', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ name: 'judge-native', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
         [
           {
-            id: 'l2-native/jev',
-            provider: 'l2-native',
+            id: 'judge-native/jev',
+            provider: 'judge-native',
             upstreamModel: 'jev-latest',
             tier: 'plus',
             pricing: { input: 0, output: 0, cacheRead: 0 },
@@ -209,16 +209,16 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
 
       const result = await evaluateIR(
         request,
-        { enabled: true, model: 'l2-native/jev', timeoutMs: 5000 },
+        { enabled: true, model: 'judge-native/jev', timeoutMs: 5000 },
         registry
       );
 
       expect(result).not.toBeNull();
       expect(result!.targetTier).toBe('pro');
       expect(result!.confidence).toBeCloseTo(0.91, 10);
-      expect(result!.model).toBe('l2-native/jev');
-      expect(result!.reasonCode).toBe('l2.system_one_uncalibrated');
-      expect(result!.reasonParams).toEqual({ model: 'l2-native/jev', tier: 'pro' });
+      expect(result!.model).toBe('judge-native/jev');
+      expect(result!.reasonCode).toBe('judge.system_one_uncalibrated');
+      expect(result!.reasonParams).toEqual({ model: 'judge-native/jev', tier: 'pro' });
       expect(result!.reason).toContain('not yet calibrated');
 
       // The upstream saw the JSON-constrained chat call: the STATE/QUESTIONS
@@ -246,11 +246,11 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-native', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ name: 'judge-native', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
         [
           {
-            id: 'l2-native/jev',
-            provider: 'l2-native',
+            id: 'judge-native/jev',
+            provider: 'judge-native',
             upstreamModel: 'jev-latest',
             tier: 'plus',
             pricing: { input: 0, output: 0, cacheRead: 0 },
@@ -259,33 +259,33 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       );
       const { registry } = bootServer(config);
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
-      const decisionConfig = { enabled: true, model: 'l2-native/jev', timeoutMs: 5000 } as const;
+      const decisionConfig = { enabled: true, model: 'judge-native/jev', timeoutMs: 5000 } as const;
 
       // Wire attempt fails → the console surface gets a failure record.
       expect(await evaluateIR(request, decisionConfig, registry)).toBeNull();
-      const failed = Layer2Decision.getLastOutcome();
+      const failed = RoutingJudge.getLastOutcome();
       expect(failed).not.toBeNull();
       expect(failed!.ok).toBe(false);
-      expect(failed!.modelId).toBe('l2-native/jev');
+      expect(failed!.modelId).toBe('judge-native/jev');
       expect(String(failed!.error)).toContain('429');
 
       // Next attempt succeeds → the failure record is replaced.
       fail = false;
       expect(await evaluateIR(request, decisionConfig, registry)).not.toBeNull();
-      const okOutcome = Layer2Decision.getLastOutcome();
+      const okOutcome = RoutingJudge.getLastOutcome();
       expect(okOutcome!.ok).toBe(true);
       expect(okOutcome!.latencyMs).toBeGreaterThanOrEqual(0);
 
       // A cache hit is NOT a wire attempt: the record must stay untouched.
-      const before = Layer2Decision.getLastOutcome()!.ts;
+      const before = RoutingJudge.getLastOutcome()!.ts;
       expect(await evaluateIR(request, decisionConfig, registry)).not.toBeNull();
-      expect(Layer2Decision.getLastOutcome()!.ts).toBe(before);
+      expect(RoutingJudge.getLastOutcome()!.ts).toBe(before);
     } finally {
       upstream.stop(true);
     }
   });
 
-  test('any registered chat model serves the decision layer by conversion, flagged uncalibrated', async () => {
+  test('any registered chat model serves the routing judge by conversion, flagged uncalibrated', async () => {
     const seen: any[] = [];
     const upstream = serve({
       port: 0,
@@ -306,7 +306,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const config = makeConfig(
         [
           {
-            name: 'l2-chat',
+            name: 'judge-chat',
             type: 'openai-chat',
             baseUrl: `http://localhost:${upstream.port}`,
             apiKey: 'sk-test',
@@ -315,8 +315,8 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
         ],
         [
           {
-            id: 'l2-chat/model',
-            provider: 'l2-chat',
+            id: 'judge-chat/model',
+            provider: 'judge-chat',
             upstreamModel: 'upstream-chat',
             tier: 'plus',
             pricing: { input: 1, output: 1, cacheRead: 0 },
@@ -326,14 +326,14 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const { registry } = bootServer(config);
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
 
-      const result = await evaluateIR(request, { enabled: true, timeoutMs: 5000 }, registry, 'l2-chat/model');
+      const result = await evaluateIR(request, { enabled: true, timeoutMs: 5000 }, registry, 'judge-chat/model');
 
       expect(result).not.toBeNull();
       expect(result!.targetTier).toBe('ultra');
       expect(result!.confidence).toBeCloseTo(0.62, 10);
       // Fidelity is visible in the code/params: a converted answer is a self-report.
-      expect(result!.reasonCode).toBe('l2.system_one_uncalibrated');
-      expect(result!.reasonParams).toEqual({ model: 'l2-chat/model', tier: 'ultra' });
+      expect(result!.reasonCode).toBe('judge.system_one_uncalibrated');
+      expect(result!.reasonParams).toEqual({ model: 'judge-chat/model', tier: 'ultra' });
       expect(result!.reason).toContain('not yet calibrated');
       expect(seen.length).toBe(1);
       expect(seen[0].response_format).toEqual({ type: 'json_object' });
@@ -354,11 +354,11 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-cache', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ name: 'judge-cache', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
         [
           {
-            id: 'l2-cache/jev',
-            provider: 'l2-cache',
+            id: 'judge-cache/jev',
+            provider: 'judge-cache',
             upstreamModel: 'jev',
             tier: 'plus',
             pricing: { input: 0, output: 0, cacheRead: 0 },
@@ -367,7 +367,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       );
       const { registry } = bootServer(config);
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
-      const config2 = { enabled: true, model: 'l2-cache/jev', timeoutMs: 5000 };
+      const config2 = { enabled: true, model: 'judge-cache/jev', timeoutMs: 5000 };
 
       const first = await evaluateIR(request, config2, registry);
       const second = await evaluateIR(request, config2, registry);
@@ -397,7 +397,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const config = makeConfig(
         [
           {
-            name: 'l2-fail',
+            name: 'judge-fail',
             type: 'openai-chat',
             baseUrl: `http://localhost:${upstream.port}`,
             apiKey: 'sk-test',
@@ -406,8 +406,8 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
         ],
         [
           {
-            id: 'l2-fail/model',
-            provider: 'l2-fail',
+            id: 'judge-fail/model',
+            provider: 'judge-fail',
             upstreamModel: 'upstream-chat',
             tier: 'plus',
             pricing: { input: 1, output: 1, cacheRead: 0 },
@@ -418,22 +418,22 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
 
       // Decision off.
-      expect(await evaluateIR(request, { enabled: false, model: 'l2-fail/model' }, registry)).toBeNull();
+      expect(await evaluateIR(request, { enabled: false, model: 'judge-fail/model' }, registry)).toBeNull();
       // No model configured anywhere.
       expect(await evaluateIR(request, { enabled: true }, registry)).toBeNull();
       // Model not registered.
       expect(await evaluateIR(request, { enabled: true, model: 'nope/absent' }, registry)).toBeNull();
       // Upstream 500 → upstream_error is swallowed, routing falls back.
-      expect(await evaluateIR(request, { enabled: true, model: 'l2-fail/model', timeoutMs: 5000 }, registry)).toBeNull();
+      expect(await evaluateIR(request, { enabled: true, model: 'judge-fail/model', timeoutMs: 5000 }, registry)).toBeNull();
     } finally {
       upstream.stop(true);
     }
   });
 
-  test('the decision layer deadline returns null so the cascade keeps moving', async () => {
+  test('the routing judge deadline returns null so the cascade keeps moving', async () => {
     const upstream = serve({
       port: 0,
-      // Never answers — only the decision layer's own deadline can end this call.
+      // Never answers — only the routing judge's own deadline can end this call.
       fetch() {
         return new Promise<Response>(() => {});
       },
@@ -442,7 +442,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const config = makeConfig(
         [
           {
-            name: 'l2-slow',
+            name: 'judge-slow',
             type: 'openai-chat',
             baseUrl: `http://localhost:${upstream.port}`,
             apiKey: 'sk-test',
@@ -451,8 +451,8 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
         ],
         [
           {
-            id: 'l2-slow/model',
-            provider: 'l2-slow',
+            id: 'judge-slow/model',
+            provider: 'judge-slow',
             upstreamModel: 'upstream-chat',
             tier: 'plus',
             pricing: { input: 1, output: 1, cacheRead: 0 },
@@ -463,7 +463,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const request: ChatCompletionRequest = { model: 'user', messages: [{ role: 'user', content: PROOF }] };
 
       const started = Date.now();
-      const result = await evaluateIR(request, { enabled: true, model: 'l2-slow/model', timeoutMs: 300 }, registry);
+      const result = await evaluateIR(request, { enabled: true, model: 'judge-slow/model', timeoutMs: 300 }, registry);
       expect(result).toBeNull();
       expect(Date.now() - started).toBeLessThan(3000);
     } finally {
@@ -471,9 +471,9 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
     }
   });
   test('a late result after the deadline must not poison the decision cache', async () => {
-    // The decision layer gives up at 150ms; the upstream answers a VALID tier at 400ms.
+    // The routing judge gives up at 150ms; the upstream answers a VALID tier at 400ms.
     // The abandoned `.then` still runs — but only the race winner may write
-    // the cache, so a second identical-context decision layer call must go upstream
+    // the cache, so a second identical-context routing judge call must go upstream
     // again (2 calls total). Had the loser written the cache, this would be 1.
     const seen: number[] = [];
     const started = Date.now();
@@ -487,11 +487,11 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-late', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test', timeoutMs: 60_000 }],
+        [{ name: 'judge-late', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test', timeoutMs: 60_000 }],
         [
           {
-            id: 'l2-late/jev',
-            provider: 'l2-late',
+            id: 'judge-late/jev',
+            provider: 'judge-late',
             upstreamModel: 'jev',
             tier: 'plus',
             pricing: { input: 0, output: 0, cacheRead: 0 },
@@ -500,7 +500,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       );
       const { registry } = bootServer(config);
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
-      const decisionCfg = { enabled: true, model: 'l2-late/jev', timeoutMs: 150 };
+      const decisionCfg = { enabled: true, model: 'judge-late/jev', timeoutMs: 150 };
 
       expect(await evaluateIR(request, decisionCfg, registry)).toBeNull();
       // Immediate re-decision of the identical context: the abandoned call must
@@ -515,10 +515,10 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
     }
   });
 
-  test('the deadline never fires a repair call after the decision layer gave up', async () => {
+  test('the deadline never fires a repair call after the routing judge gave up', async () => {
     // Regression guard: an unusable first reply used to trigger the conversion
-    // repair retry EVEN AFTER the decision layer stopped waiting — a second full chat
-    // call spent for an answer nobody reads. The decision layer's signal must suppress it.
+    // repair retry EVEN AFTER the routing judge stopped waiting — a second full chat
+    // call spent for an answer nobody reads. The routing judge's signal must suppress it.
     const seen: number[] = [];
     const started = Date.now();
     const upstream = serve({
@@ -534,7 +534,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const config = makeConfig(
         [
           {
-            name: 'l2-repair',
+            name: 'judge-repair',
             type: 'openai-chat',
             baseUrl: `http://localhost:${upstream.port}`,
             apiKey: 'sk-test',
@@ -543,8 +543,8 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
         ],
         [
           {
-            id: 'l2-repair/model',
-            provider: 'l2-repair',
+            id: 'judge-repair/model',
+            provider: 'judge-repair',
             upstreamModel: 'upstream-chat',
             tier: 'plus',
             pricing: { input: 1, output: 1, cacheRead: 0 },
@@ -554,7 +554,7 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
       const { registry } = bootServer(config);
       const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
 
-      const result = await evaluateIR(request, { enabled: true, model: 'l2-repair/model', timeoutMs: 150 }, registry);
+      const result = await evaluateIR(request, { enabled: true, model: 'judge-repair/model', timeoutMs: 150 }, registry);
       expect(result).toBeNull();
 
       // Wait past the first call's own duration: no repair may have been sent.
@@ -567,20 +567,19 @@ describe('Layer 2 decision layer speaks the System One protocol', () => {
 
 });
 
-describe('retired Layer 2 vendor keys are stripped at load time', () => {
+describe('retired routing judge vendor keys are stripped at load time', () => {
   test('provider / baseUrl / apiKey never survive a config round-trip', () => {
-    const legacyPath = path.join(sandboxRoot, 'legacy-layer2.yaml');
+    const legacyPath = path.join(sandboxRoot, 'legacy-judge.yaml');
     fs.writeFileSync(
       legacyPath,
       currentYaml([
-        'schemaVersion: 3',
+        'schemaVersion: 14',
         'client:',
         '  port: 3000',
         '  host: 127.0.0.1',
         '  apiKeys: []',
         'routing:',
-        '  classifier:',
-        '    layer2:',
+        '  judge:',
         '      enabled: true',
         '      provider: "typesafe"',
         '      baseUrl: "https://api.typesafe.ai/v1"',
@@ -589,17 +588,17 @@ describe('retired Layer 2 vendor keys are stripped at load time', () => {
         '',
       ].join('\n'))
     );
-    const layer2 = loadConfig(legacyPath).classifier?.layer2 as Record<string, unknown>;
-    expect(layer2.enabled).toBe(true);
-    expect(layer2.timeoutMs).toBe(900);
-    expect(layer2.provider).toBeUndefined();
-    expect(layer2.baseUrl).toBeUndefined();
-    expect(layer2.apiKey).toBeUndefined();
+    const judge = loadConfig(legacyPath).judge as Record<string, unknown>;
+    expect(judge.enabled).toBe(true);
+    expect(judge.timeoutMs).toBe(900);
+    expect(judge.provider).toBeUndefined();
+    expect(judge.baseUrl).toBeUndefined();
+    expect(judge.apiKey).toBeUndefined();
   });
 });
 
-describe('routeAsync wires the Layer 2 decision layer', () => {
-  test('an enabled decision layer answers through routeAsync with layerUsed=layer2', async () => {
+describe('routeAsync wires the routing judge', () => {
+  test('an enabled routing judge answers through routeAsync with decisionSource=judge_prior', async () => {
     const upstream = serve({
       port: 0,
       async fetch() {
@@ -608,13 +607,20 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
     });
     try {
       const config = makeConfig(
-        [{ name: 'l2-route', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ name: 'judge-route', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
         [
           {
-            id: 'l2-route/jev',
-            provider: 'l2-route',
+            id: 'judge-route/jev',
+            provider: 'judge-route',
             upstreamModel: 'jev',
             tier: 'plus',
+            pricing: { input: 0, output: 0, cacheRead: 0 },
+          },
+          {
+            id: 'judge-route/pro',
+            provider: 'judge-route',
+            upstreamModel: 'jev',
+            tier: 'pro',
             pricing: { input: 0, output: 0, cacheRead: 0 },
           },
         ]
@@ -624,26 +630,26 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
 
       const decision = await RouterEngine.routeAsync(
         toIR(request),
-        { layer2: { enabled: true, model: 'auto', timeoutMs: 5000 } },
+        { enabled: true, model: 'auto', timeoutMs: 5000 },
         registry,
-        'l2-route/jev' // systemone.defaultModel, reached via model: 'auto'
+        'judge-route/jev' // systemone.defaultModel, reached via model: 'auto'
       );
 
-      expect(decision.layerUsed).toBe('layer2');
+      expect(decision.decisionSource).toBe('judge_prior');
       expect(decision.targetTier).toBe('pro');
     } finally {
       upstream.stop(true);
     }
   });
 
-  test('no registry → the default plus baseline stands (decision layer-less callers keep working)', async () => {
+  test('no registry → the default plus tier stands (judge-less callers keep working)', async () => {
     const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: 'hi' }] };
-    const decision = await RouterEngine.routeAsync(toIR(request), { layer2: { enabled: true } });
-    expect(decision.layerUsed).toBe('layer0');
+    const decision = await RouterEngine.routeAsync(toIR(request), { enabled: true });
+    expect(decision.decisionSource).toBe('default');
     expect(decision.targetTier).toBe('plus');
   });
 
-  test('an enabled but unconfigured decision layer never silently picks a model — the default baseline answers', async () => {
+  test('an enabled but unconfigured routing judge never silently picks a model — the default tier answers', async () => {
     const upstream = serve({
       port: 0,
       async fetch() {
@@ -651,13 +657,13 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
       },
     });
     try {
-      // Models exist, but NEITHER classifier.layer2.model NOR
-      // systemone.defaultModel names one. The decision layer must stay inert rather
+      // Models exist, but NEITHER judge.model NOR
+      // systemone.defaultModel names one. The routing judge must stay inert rather
       // than cascade into the tier pool — System One serves the model named.
       const config = makeConfig(
         [
           {
-            name: 'l2-unset',
+            name: 'judge-unset',
             type: 'openai-chat',
             baseUrl: `http://localhost:${upstream.port}`,
             apiKey: 'sk-test',
@@ -666,8 +672,8 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
         ],
         [
           {
-            id: 'l2-unset/lite',
-            provider: 'l2-unset',
+            id: 'judge-unset/lite',
+            provider: 'judge-unset',
             upstreamModel: 'upstream-chat',
             tier: 'lite',
             pricing: { input: 1, output: 1, cacheRead: 0 },
@@ -680,9 +686,9 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
         messages: [{ role: 'user', content: PROOF }],
       };
 
-      const decision = await RouterEngine.routeAsync(toIR(request), { layer2: { enabled: true } }, registry);
+      const decision = await RouterEngine.routeAsync(toIR(request), { enabled: true }, registry);
 
-      expect(decision.layerUsed).toBe('layer0');
+      expect(decision.decisionSource).toBe('default');
       expect(decision.targetTier).not.toBe('ultra');
     } finally {
       upstream.stop(true);
@@ -690,11 +696,11 @@ describe('routeAsync wires the Layer 2 decision layer', () => {
   });
 });
 // ---------------------------------------------------------------------------
-// L2-DECISION-CALL CAPTURE: when a routed chat turn cascades into the
-// Layer 2 decision layer, the decision-model HTTP exchange is recorded as an upstream-
+// judge-DECISION-CALL CAPTURE: when a routed chat turn cascades into the
+// routing judge, the decision-model HTTP exchange is recorded as an upstream-
 // direction http-exchange PAIR attached to the OUTER request's trace/session,
-// labeled purpose 'l2-decision'. Gate: the single requestCapture.enabled
-// master, checked inside the decision layer — when off, EVERYTHING stays
+// labeled purpose 'judge'. Gate: the single requestCapture.enabled
+// master, checked inside the routing judge — when off, EVERYTHING stays
 // silent (the exact pre-feature call shape): the decision pair, the turn's own
 // client and candidate-execution events alike. Both upstream classes
 // are covered: the CONVERTED path (registry.execute plumbing) and the NATIVE
@@ -737,10 +743,10 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
     }
   }
 
-  /** Route one real /v1/chat/completions turn whose Layer-2 decision layer dials the
+  /** Route one real /v1/chat/completions turn whose routing judge dials the
    *  given provider kind; returns every http-exchange event written. */
   async function routedTurn(opts: { captureEnabled: boolean }): Promise<{ events: Evt[]; marker: string }> {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-l2dec-cap-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-judge-cap-'));
     const marker = `DECCAP-${Date.now()}`;
     // Decision upstream: answers the System One question as a JSON-constrained
     // chat completion (converted path — the only path).
@@ -753,12 +759,12 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
         );
       },
     });
-    // Execution upstream: serves the outer turn after the decision layer picks plus.
+    // Execution upstream: serves the outer turn after the routing judge picks plus.
     const execUpstream = serve({
       port: 0,
       hostname: '127.0.0.1',
       async fetch() {
-        return Response.json(fakeChat('executed after decision layer'));
+        return Response.json(fakeChat('executed after routing judge'));
       },
     });
     try {
@@ -767,7 +773,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
         id: `${decisionProvider.name}/decider`,
         provider: decisionProvider.name,
         upstreamModel: 'l2dec-upstream',
-        // ULTRA tier keeps the decision layer model OUT of the plus pool the decision layer
+        // ULTRA tier keeps the routing judge model OUT of the plus pool the routing judge
         // itself selects — the outer execution then demonstrably runs a
         // different (purpose-less) call.
         tier: 'ultra',
@@ -788,9 +794,9 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
         maxTotalMB: 64,
         maxBodyBytes: 65536,
       };
-      config.classifier = {
-        ...config.classifier,
-        layer2: { enabled: true, model: decisionModel.id, timeoutMs: 5000 },
+      config.judge = {
+        ...config.judge,
+        enabled: true, model: decisionModel.id, timeoutMs: 5000,
       };
       const { app } = bootServer(config);
       try {
@@ -802,7 +808,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
         });
         expect(res.statusCode).toBe(200);
         if (opts.captureEnabled) {
-          // Settle: outer client pair + execution pair + the decision layer
+          // Settle: outer client pair + execution pair + the routing judge
           // pair (3 response events — the count is part of what the OFF/ON
           // pair pins).
           await waitUntil(() => readEvents(tmp).filter((e) => e.phase === 'response').length >= 3);
@@ -823,7 +829,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
   }
 
   function assertDecisionPair(events: Evt[], marker: string): void {
-    const decisionEvents = events.filter((e) => e.purpose === 'l2-decision');
+    const decisionEvents = events.filter((e) => e.purpose === 'judge');
     expect(decisionEvents.length).toBe(2);
     const req = decisionEvents.find((e) => e.phase === 'request')!;
     const resp = decisionEvents.find((e) => e.phase === 'response')!;
@@ -835,7 +841,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
     const outer = events.find((e) => e.direction === 'client' && e.phase === 'request')!;
     expect(req.requestId).toBe(outer.requestId);
     expect(req.sessionId).toBe(outer.sessionId);
-    // The decision layer's decision wire carried the conversation state (marker) and
+    // The routing judge's decision wire carried the conversation state (marker) and
     // the credential header reached disk ONLY redacted.
     expect(req.wire.requestBody).toContain(marker);
     expect(req.wire.requestHeaders.authorization).toBe('[REDACTED]');
@@ -846,7 +852,7 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
     expect(exec.length).toBeGreaterThanOrEqual(1);
   }
 
-  test('capture master ON: outer turn archives a purpose l2-decision upstream pair on the outer trace', async () => {
+  test('capture master ON: outer turn archives a purpose judge upstream pair on the outer trace', async () => {
     const { events, marker } = await routedTurn({ captureEnabled: true });
     assertDecisionPair(events, marker);
   });
@@ -859,18 +865,18 @@ describe('decision-call capture (requestCapture.enabled master)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// ADR-0012: L2-emitted thinking effort. With classifier.layer2.
-// effortDecision ON and a client-omitted reasoning_effort, the decision layer's ONE
+// ADR-0012: judge-emitted thinking effort. With judge.
+// effortDecision ON and a client-omitted reasoning_effort, the routing judge's ONE
 // System One call asks tier AND effort (7-level ladder). Pinned here:
 // the question shape on the wire, client-explicit suppression, tolerant
 // parse (a garbled effort never sinks a good tier), the cache-namespace
 // split on the gate, and the full chain (injection → serving payload →
 // trace effortSource → experience-table learning).
 // ---------------------------------------------------------------------------
-describe('L2-emitted thinking effort (ADR-0012)', () => {
+describe('judge-emitted thinking effort (ADR-0012)', () => {
   const PRICING = { input: 1, output: 1, cacheRead: 0 };
 
-  /** System One decision layer upstream answering the given answers body (converted). */
+  /** System One routing judge upstream answering the given answers body (converted). */
   function decisionUpstream(answers: any, onBody?: (body: any) => void) {
     return serve({
       port: 0,
@@ -1012,7 +1018,7 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
       expect(second!.effort).toBe('low'); // the effort answer survives the cache round-trip
       expect(calls).toBe(1); // the second judgment was served from cache
 
-      // Gate OFF: same state, different namespace → a fresh decision layer call, no effort.
+      // Gate OFF: same state, different namespace → a fresh routing judge call, no effort.
       const off = await evaluateIR(req, { enabled: true, model: 'je5/jev', timeoutMs: 5000 }, registry);
       expect(off!.effort).toBeUndefined();
       expect(off!.reason).not.toContain('[Decision Cache]');
@@ -1022,7 +1028,7 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
     }
   });
 
-  test('full chain: L2-decided effort reaches the serving payload, the X-OCR headers, the trace, and the experience table', async () => {
+  test('full chain: judge-decided effort reaches the serving payload, the X-OCR headers, the trace, and the experience table', async () => {
     const execSeen: any[] = [];
     const decisionSrv = decisionUpstream({
       tier: { type: 'choice', choice: 'pro', confidence: 0.95 },
@@ -1033,7 +1039,7 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
       hostname: '127.0.0.1',
       async fetch(req) {
         execSeen.push(await req.json());
-        return Response.json(fakeChat('served with L2 decision effort'));
+        return Response.json(fakeChat('served with judge decision effort'));
       },
     });
     try {
@@ -1043,7 +1049,7 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
           { name: 'fc-exec', type: 'openai-chat', baseUrl: `http://127.0.0.1:${exec.port}`, apiKey: 'sk-e', timeoutMs: 5000 },
         ],
         [
-          // ULTRA keeps the decision layer model out of the pro pool it selects.
+          // ULTRA keeps the routing judge model out of the pro pool it selects.
           { id: 'fc-decision/jev', provider: 'fc-decision', upstreamModel: 'jev', tier: 'ultra', pricing: PRICING },
           {
             id: 'fc-exec/pro-chat',
@@ -1055,9 +1061,9 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
           },
         ]
       );
-      config.classifier = {
-        ...config.classifier,
-        layer2: { enabled: true, model: 'fc-decision/jev', timeoutMs: 5000, effortDecision: true },
+      config.judge = {
+        ...config.judge,
+        enabled: true, model: 'fc-decision/jev', timeoutMs: 5000, effortDecision: true,
       };
       const { app, orchestrator } = bootServer(config);
       try {
@@ -1069,7 +1075,7 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
         });
         expect(res.statusCode).toBe(200);
 
-        // 1. The serving upstream received the L2-decided level.
+        // 1. The serving upstream received the judge-decided level.
         expect(execSeen.length).toBe(1);
         expect(execSeen[0].reasoning_effort).toBe('high');
 
@@ -1078,24 +1084,24 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
         expect(res.headers['x-ocr-thinking-requested']).toBe('high');
         expect(res.headers['x-ocr-thinking-actual']).toBe('high');
         expect(res.headers['x-ocr-thinking-degraded']).toBe('false');
-        expect(res.headers['x-ocr-thinking-source']).toBe('l2-decision');
+        expect(res.headers['x-ocr-thinking-source']).toBe('judge');
 
-        // 3. The trace attributes the ask to the decision layer (ADR-0012 §2).
+        // 3. The trace attributes the ask to the routing judge (ADR-0012 §2).
         const sessionId = String(res.headers['x-ocr-session-id']);
         const traces = orchestrator.getTraceTracker().getTracesBySession(sessionId);
         expect(traces.length).toBe(1);
         expect(traces[0].execution.requestedEffort).toBe('high');
         expect(traces[0].execution.actualEffort).toBe('high');
         expect(traces[0].execution.reasoningDegraded).toBe(false);
-        expect(traces[0].execution.effortSource).toBe('l2-decision');
+        expect(traces[0].execution.effortSource).toBe('judge');
 
         // 4. The experience table learned the level with the tier
-        //    (l2_confident write-back — confidence 0.95 ≥ 0.85).
+        //    (judge_confident write-back — confidence 0.95 ≥ 0.85).
         const entry = getRouteEntryStore().peek(promptHashOf(normalizePrompt(PROOF)));
         expect(entry).toBeDefined();
         expect(entry!.tier).toBe('pro');
         expect(entry!.effort).toBe('high');
-        expect(entry!.source).toBe('l2_confident');
+        expect(entry!.source).toBe('judge_confident');
       } finally {
         await app.close();
       }
@@ -1105,14 +1111,14 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
     }
   });
 
-  test('effortFloor: an L2 decision BELOW the floor serves AT the floor and ledgers the clamp', async () => {
+  test('effortFloor: an judge decision BELOW the floor serves AT the floor and ledgers the clamp', async () => {
     const execSeen: any[] = [];
     // NOT `PROOF`: an earlier test in this file writes a PROOF experience row
     // (with its own effort) into the process-wide route-entry store, and
-    // `beforeEach` cannot evict it — an entry hit would pre-empt the L2
+    // `beforeEach` cannot evict it — an entry hit would pre-empt the judge
     // injection this case is about.
     const FLOOR_PROMPT = 'Explain why the floor exists.';
-    // The decision layer picks 'none' — below the default floor ('low').
+    // The routing judge picks 'none' — below the default floor ('low').
     // ADR-0011 §6: automatic machinery never strips thinking below the floor;
     // the only lever lower is the user's @ocr-effort-down.
     const decisionSrv = decisionUpstream({
@@ -1145,9 +1151,9 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
           },
         ]
       );
-      config.classifier = {
-        ...config.classifier,
-        layer2: { enabled: true, model: 'fl-decision/jev', timeoutMs: 5000, effortDecision: true },
+      config.judge = {
+        ...config.judge,
+        enabled: true, model: 'fl-decision/jev', timeoutMs: 5000, effortDecision: true,
       };
       const { app, orchestrator } = bootServer(config);
       try {
@@ -1160,9 +1166,9 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
         expect(res.statusCode).toBe(200);
 
         // The wire carries the FLOOR, not the sub-floor decision.
-        expect(execSeen[0].reasoning_effort).toBe(DEFAULT_LAYER2_EFFORT_FLOOR);
-        expect(res.headers['x-ocr-thinking-requested']).toBe(DEFAULT_LAYER2_EFFORT_FLOOR);
-        expect(res.headers['x-ocr-thinking-source']).toBe('l2-decision');
+        expect(execSeen[0].reasoning_effort).toBe(DEFAULT_JUDGE_EFFORT_FLOOR);
+        expect(res.headers['x-ocr-thinking-requested']).toBe(DEFAULT_JUDGE_EFFORT_FLOOR);
+        expect(res.headers['x-ocr-thinking-source']).toBe('judge');
 
         // The clamp is ledgered so the operator sees whose judgement landed.
         await flushRoutingLedgerForTests();
@@ -1175,10 +1181,10 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
         const clamp = rows.find((r) => r.kind === 'effort_change');
         expect(clamp).toBeDefined();
         expect(clamp.detail).toMatchObject({
-          source: 'l2-decision',
+          source: 'judge',
           baseline: 'floor',
           from: 'none',
-          to: DEFAULT_LAYER2_EFFORT_FLOOR,
+          to: DEFAULT_JUDGE_EFFORT_FLOOR,
         });
       } finally {
         await app.close();
@@ -1186,6 +1192,142 @@ describe('L2-emitted thinking effort (ADR-0012)', () => {
     } finally {
       decisionSrv.stop(true);
       exec.stop(true);
+    }
+  });
+});
+
+describe('routing judge input window (ADR-0001 §4)', () => {
+  test('keeps the current prompt, tool roster, system digest, and only the last 3 prior turns', async () => {
+    let seenState = '';
+    const upstream = serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as any;
+        const payload = JSON.parse(body.messages[1].content.split('\n').slice(1).join('\n'));
+        seenState = payload.state;
+        return Response.json(chatAnswers({ tier: { type: 'choice', choice: 'plus', confidence: 0.9 } }));
+      },
+    });
+    try {
+      const config = makeConfig(
+        [{ name: 'judge-window', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-window/jev', provider: 'judge-window', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+      );
+      const { registry } = bootServer(config);
+      const messages: any[] = [
+        { role: 'system', content: 'SYSTEM RULES FOR A CODING GATEWAY' },
+        { role: 'user', content: 'TURN 1' },
+        { role: 'assistant', content: 'ANSWER 1' },
+        { role: 'user', content: 'TURN 2' },
+        { role: 'assistant', content: 'ANSWER 2' },
+        { role: 'user', content: 'TURN 3' },
+        { role: 'assistant', content: 'ANSWER 3' },
+        { role: 'user', content: 'TURN 4' },
+        { role: 'assistant', content: 'ANSWER 4' },
+        { role: 'user', content: 'TURN 5' },
+        { role: 'assistant', content: 'ANSWER 5' },
+        { role: 'user', content: `CURRENT_START ${'x'.repeat(7000)} CURRENT_TAIL` },
+      ];
+      const result = await evaluateIR(
+        {
+          model: 'auto',
+          messages,
+          tools: [{
+            type: 'function',
+            function: { name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: {} } },
+          }],
+        },
+        { enabled: true, model: 'judge-window/jev', timeoutMs: 5000 },
+        registry
+      );
+      expect(result).not.toBeNull();
+      expect(seenState).toContain('tools(1): read_file');
+      expect(seenState).toContain('system: SYSTEM RULES');
+      expect(seenState).toContain('CURRENT_START');
+      expect(seenState).toContain('CURRENT_TAIL');
+      expect(seenState).toContain('user: TURN 5');
+      expect(seenState).not.toContain('user: TURN 2');
+      expect(seenState.length).toBeLessThan(13000);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('collapses tool results to name + size instead of replaying their content', async () => {
+    let seenState = '';
+    const upstream = serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as any;
+        const payload = JSON.parse(body.messages[1].content.split('\n').slice(1).join('\n'));
+        seenState = payload.state;
+        return Response.json(chatAnswers({ tier: { type: 'choice', choice: 'pro', confidence: 0.8 } }));
+      },
+    });
+    try {
+      const config = makeConfig(
+        [{ name: 'judge-tools', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-tools/jev', provider: 'judge-tools', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+      );
+      const { registry } = bootServer(config);
+      await evaluateIR(
+        {
+          model: 'auto',
+          messages: [
+            { role: 'user', content: 'inspect the file' },
+            {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"x"}' } }],
+            } as any,
+            { role: 'tool', tool_call_id: 'call_1', content: 'R'.repeat(5000) } as any,
+            { role: 'assistant', content: 'done' },
+            { role: 'user', content: 'now fix it' },
+          ],
+        },
+        { enabled: true, model: 'judge-tools/jev', timeoutMs: 5000 },
+        registry
+      );
+      expect(seenState).toContain('tool: [tool_result read_file, 5000 chars]');
+      expect(seenState).not.toContain('R'.repeat(100));
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('cache identity includes the raw current prompt, not just the truncated digest', async () => {
+    let calls = 0;
+    const upstream = serve({
+      port: 0,
+      async fetch(req) {
+        calls++;
+        const body = (await req.json()) as any;
+        const payload = JSON.parse(body.messages[1].content.split('\n').slice(1).join('\n'));
+        const state = payload.state;
+        const choice = state.includes('Question A') ? 'lite' : state.includes('Question B') ? 'ultra' : 'plus';
+        return Response.json(chatAnswers({ tier: { type: 'choice', choice, confidence: 0.9 } }));
+      },
+    });
+    try {
+      const config = makeConfig(
+        [{ name: 'judge-cache', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-cache/jev', provider: 'judge-cache', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+      );
+      const { registry } = bootServer(config);
+      const common = [
+        { role: 'user', content: 'earlier turn' },
+        { role: 'assistant', content: 'H'.repeat(5000) },
+      ] as any[];
+      const judgeConfig = { enabled: true, model: 'judge-cache/jev', timeoutMs: 5000 } as const;
+
+      const first = await evaluateIR({ model: 'auto', messages: [...common, { role: 'user', content: 'Question A' }] }, judgeConfig, registry);
+      const second = await evaluateIR({ model: 'auto', messages: [...common, { role: 'user', content: 'Question B' }] }, judgeConfig, registry);
+
+      expect(calls).toBe(2);
+      expect(first?.targetTier).toBe('lite');
+      expect(second?.targetTier).toBe('ultra');
+    } finally {
+      upstream.stop(true);
     }
   });
 });

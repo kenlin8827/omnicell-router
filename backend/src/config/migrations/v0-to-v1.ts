@@ -23,7 +23,6 @@
 import type {
   ApiKeyConfig,
   CatalogConfig,
-  ClassifierConfig,
   ClientProfileMemoryEntry,
   ComboConfig,
   CompressionConfig,
@@ -54,6 +53,9 @@ import type { CircuitBreakerConfig } from '../../resilience/types.js';
 import type { RouteEntriesConfig, RetryConfig } from '../types.js';
 import type { Migration } from '../schema.js';
 import { toDiskConfigWith, type SectionMove } from '../layout.js';
+
+/** Frozen v1 disk shape of the retired classifier wrapper. */
+type ClassifierConfig = { layer2?: Record<string, unknown>; [key: string]: unknown };
 /** Disk `resilience.retry` = the runtime retry tree + the escalation fallback. */
 export type DiskRetryConfigV1 = RetryConfig & { escalation?: FallbackConfig };
 

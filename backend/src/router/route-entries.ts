@@ -8,14 +8,16 @@ import { getEnvPaths } from '../config/env.js';
 import { loadConfig } from '../config/index.js';
 
 /**
- * RouteEntry experience table — the persistent memory that replaced the
- * learning flywheel. One entry per NORMALIZED user prompt (sha256 prefix of
- * the whitespace-collapsed text): the tier (and optional effort) that served
+ * RouteEntry experience table — persistent routing memory. One entry per
+ * NORMALIZED user prompt (sha256 prefix of the whitespace-collapsed text):
+ * the tier (and optional effort) that served
  * it well, where it was seen, and how the knowledge was earned.
  *
  * Write whitelist (ADR-0011) — exactly two producers, nothing else:
- *   - 'l2_confident': a Layer 2 decision at/above the confidence bar,
- *     recorded after the turn actually served (the served tier is the truth).
+ *   - 'judge_confident': a routing judge decision at/above the confidence bar,
+ *     recorded after the turn actually served (the served tier is the truth,
+ *     except when the SESSION ratchet rewrote it — that is session evidence,
+ *     not this prompt's evidence, and is never persisted).
  *   - 'human'       : a console edit. confidence 1.0, and it can NEVER be
  *     overwritten by the automatic producer (operator intent outranks
  *     observed evidence; delete the row instead).
@@ -33,7 +35,7 @@ import { loadConfig } from '../config/index.js';
  * snippets without deleting stored ones).
  */
 
-export type RouteEntrySource = 'l2_confident' | 'human';
+export type RouteEntrySource = 'judge_confident' | 'human';
 
 export interface RouteEntry {
   /** sha256 hex prefix of the normalized prompt (see promptHashOf). */
@@ -65,8 +67,8 @@ export interface RouteEntryUpsert {
 
 const SESSIONS_CAP = 20;
 const SAVE_DEBOUNCE_MS = 2_000;
-/** Layer 2 decisions at/above this confidence earn an entry (frozen design). */
-export const L2_CONFIDENT_THRESHOLD = 0.85;
+/** routing judge decisions at/above this confidence earn an entry (frozen design). */
+export const JUDGE_CONFIDENT_THRESHOLD = 0.85;
 
 /** Collapse whitespace and trim: the normalization behind promptHashOf. */
 export function normalizePrompt(text: string): string {
@@ -130,10 +132,12 @@ export class RouteEntryStore {
       for (const e of Object.values(parsed.entries ?? {})) {
         if (!e || typeof e.promptHash !== 'string' || !e.tier) continue;
         // Migration: the retired 'correction' producer (automatic retry
-        // escalation) left learned rows behind. They are ordinary learned
-        // routes now, so fold them into 'l2_confident' instead of rendering an
+        // escalation) left learned rows behind, and the pre-rename automatic
+        // source was spelled 'l2_confident'. Both are ordinary learned routes
+        // now, so fold them into 'judge_confident' instead of rendering an
         // unknown source label on the console.
-        if ((e as { source?: string }).source === 'correction') e.source = 'l2_confident';
+        const source: string = e.source;
+        if (source === 'correction' || source === 'l2_confident') e.source = 'judge_confident';
         this.entries.set(e.promptHash, e);
       }
     } catch (err: any) {
@@ -190,7 +194,7 @@ export class RouteEntryStore {
   }
 
   /**
-   * Whitelisted write. Priority: human > l2_confident — a human row is
+   * Whitelisted write. Priority: human > judge_confident — a human row is
    * immutable to the automatic producer (delete it explicitly instead).
    * Creation registers the originating session too.
    */
@@ -311,9 +315,9 @@ export class RouteEntryStore {
   }
 }
 
-/** l2_confident < human; the human guard in upsert enforces the top rank. */
+/** judge_confident < human; the human guard in upsert enforces the top rank. */
 const SOURCE_RANK: Record<RouteEntrySource, number> = {
-  l2_confident: 0,
+  judge_confident: 0,
   human: 1,
 };
 

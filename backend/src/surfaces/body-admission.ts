@@ -648,7 +648,7 @@ export function isBodyAdmissionError(err: unknown): err is BodyAdmissionError {
  *  alternative is an answer the client never sees. */
 const REFUSAL_DRAIN_BEFORE_ANSWER_MS = 2000;
 /** The idle window a refusal waits for the NEXT chunk before it gives up on the
- *  sender. Re-armed per chunk, so a continuous upload is read to its end while a
+ *  sender. Re-reset per chunk, so a continuous upload is read to its end while a
  *  client that stopped (or never started) is answered promptly — a client with
  *  `Expect: 100-continue` declares a length and then waits for US. */
 const REFUSAL_DRAIN_IDLE_MS = 250;
@@ -698,7 +698,7 @@ function startRefusalDrain(
     const onData = (chunk: Buffer | string): void => {
       // Bytes are flowing: this client really is mid-upload, so finish reading
       // its body (bounded) — that is what keeps the refusal readable. The idle
-      // timer is re-armed on every chunk, so a client that STOPS is answered
+      // timer is re-reset on every chunk, so a client that STOPS is answered
       // within one idle window instead of waiting out the whole budget.
       clearTimeout(idle);
       idle = setTimeout(() => stop(), REFUSAL_DRAIN_IDLE_MS);

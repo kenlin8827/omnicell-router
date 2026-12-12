@@ -191,8 +191,8 @@ export const TiersPage: React.FC = () => {
   // Pointer-based drag-sort. `drag` holds the in-flight row (tier + REAL
   // member index) and drives row styling; `dragRef` mirrors it so the
   // pointermove handler always reads the CURRENT position without waiting
-  // for a re-render. This replaces the old armed-drag HTML5 DnD, which broke
-  // mid-drag: `draggable` was armed by index at grip-mousedown and went stale
+  // for a re-render. This replaces the old HTML5 drag-and-drop, which broke
+  // mid-drag: `draggable` was set by index at grip-mousedown and went stale
   // after the first live swap, and dragover swapped without a midpoint rule,
   // so the row oscillated back and forth.
   const [drag, setDrag] = useState<{ tier: Tier; index: number } | null>(null);

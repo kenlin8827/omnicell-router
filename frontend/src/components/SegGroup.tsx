@@ -36,9 +36,9 @@ export const SegGroup: React.FC<{
   /** `icon` renders before the label; omit `label` for an icon-only switch (the title becomes the
    *  accessible name). `disabled` greys the segment out (e.g. a ctx step above the
    *  planner's ceiling) — the option stays visible but cannot be picked. */
-  options: { value: string; label?: string; /** Second half of a SPLIT segment (`label` = engine, `label2` = build): one
+  options: { value: string; label?: string; /** Second half of a SPLIT segment (`label` = engine, `labejudge` = build): one
    *  option still, rendered as left half │ right half with a thin internal
-   *  divider — a compound fact reads as one button, not two. */ label2?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
+   *  divider — a compound fact reads as one button, not two. */ labejudge?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
   size?: 'sm' | 'md' | 'lg';
   embedded?: 'start' | 'end' | 'none';
   /** Fixed control height (px or CSS length). Only for a row where the NEIGHBOURS are pinned to the
@@ -134,7 +134,7 @@ export const SegGroup: React.FC<{
         >
           {o.icon}
           {o.label}
-          {o.label2 != null && (
+          {o.labejudge != null && (
             /* The split's internal divider: stretches the segment's full height,
              *  tinted from the segment's own text color so it stays visible on
              *  both the active (primary-bg) and inactive fill. */
@@ -143,7 +143,7 @@ export const SegGroup: React.FC<{
               style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px' }}
             />
           )}
-          {o.label2}
+          {o.labejudge}
         </button>
       );
     })}

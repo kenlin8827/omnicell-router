@@ -1061,7 +1061,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           references.push({ kind: 'key', ref: `${key.name} (${key.id})` });
         }
       }
-      if (config.classifier?.layer2?.model === previousGatewayId) references.push({ kind: 'setting', ref: 'classifier.layer2.model' });
+      if (config.judge?.model === previousGatewayId) references.push({ kind: 'setting', ref: 'judge.model' });
       if (config.systemone?.defaultModel === previousGatewayId) references.push({ kind: 'setting', ref: 'systemone.defaultModel' });
       if (config.defaultModels?.translation === previousGatewayId) references.push({ kind: 'setting', ref: 'defaultModels.translation' });
     }

@@ -267,7 +267,7 @@ async function revalidate<T>(
       });
       if (canRetry) {
         // AWAIT the wait, then the next attempt, so this promise settles only
-        // when the WHOLE retry chain does. Returning after arming the timer made
+        // when the WHOLE retry chain does. Returning after activating the timer made
         // `refresh()` resolve on the FIRST failure — the caller then believed the
         // read had settled while a retry was still queued, and every test of the
         // budget had to race it.

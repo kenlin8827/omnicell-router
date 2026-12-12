@@ -3,7 +3,7 @@
 - **Status**: Implemented
 - **Amended 2026-12**: explicit models are NEVER cross-model substituted — the execution chain is the named model alone (in-place same-model retry and credential re-spread stay). Previously the chain was `[named, ...tier pool]` (silent in-tier substitution, e.g. qwen → glm). Per-request opt-in: `router_options.failover: true`. The old 'failover within its tier' contract contradicted this ADR's own rationale #1 (silent drift must fail loud) and is retired.
 - **Date**: 2026-10-21
-- **Related**: ADR-0001 (routing pipeline), ADR-0002 (sessions/ratchet), ADR-0003 (model addressing), ADR-0011 (escalation directives), ADR-0012 (decision layer effort)
+- **Related**: ADR-0001 (routing pipeline), ADR-0002 (sessions/ratchet), ADR-0003 (model addressing), ADR-0011 (escalation directives), ADR-0012 (routing-judge effort)
 
 ## Context
 
@@ -20,7 +20,7 @@ corrected matrix as a contract.
 
 | Entry mode | Tier may move by gateway judgment? | Effort may be inferred? | Session interaction |
 | :--- | :--- | :--- | :--- |
-| `auto` (bare alias) / unregistered names (resolve to `auto`, §1 step 7 of ADR-0003) | **YES** — full autonomy | YES (decision layer, entry table, `@ocr-*` directives) | `'ratchet'` — upgrade, downgrade interception, pin read/follow |
+| `auto` (bare alias) / unregistered names (resolve to `auto`, §1 step 7 of ADR-0003) | **YES** — full autonomy | YES (routing judge, entry table, `@ocr-*` directives) | `'ratchet'` — upgrade, downgrade interception, pin read/follow |
 | Forced tier: tier alias (`lite`/`plus`/`pro`/`ultra`), `routing.mode` lever, `router_options.force_tier` | **NO** — the forced tier is a contract | NO inference (client value / variant pin / model spec only) | `'explicit'` — recorded, proposal NEVER rewritten downward; a forced tier ABOVE the peak is a sanctioned ceiling rise (re-pins the session, as any upgrade); at/below the peak the pin in another tier is neither followed nor rewritten (untouched for later auto turns); zombie ids repair to the forced tier's healthy head; the empty-tier degraded landing still follows |
 | Explicit model (full id / `#variant` / bare name) | **NO** — the named model serves or errors; NEVER substituted (no cross-model failover; in-place same-model retry and credential re-spread stay). A client may opt in per request via `router_options.failover: true` | NO inference (same as forced tier) | `'explicit'` — plus pin write-back when the named model served |
 | Combo | **NO** — the composition is authoritative | NO | `'bypass'` — no session entity, no pin, no ceiling |
@@ -34,7 +34,7 @@ corrected matrix as a contract.
   (`sessionMode === 'ratchet'`); an explicit client choice outranks them and they say so in the
   ledger. They are also the ONLY legal downgrade source.
 - **Schema-assertion lite-lead cascade** — 5A/5B: lite first, assert, escalate to
-  `fallback.escalateTier` on failure. Arms only for the auto family; both directions are tier
+  `fallback.escalateTier` on failure. Applies only to the auto family; both directions are tier
   moves (lite-lead serves BELOW a forced plus; the escalation call serves ABOVE a forced lite).
   Cascade eligibility skips the pre-execution auto draw, so each served stage draws exactly
   once, never for a model the request discards. A session pin does not suppress the cascade.
@@ -42,7 +42,7 @@ corrected matrix as a contract.
   `COST_MODE_TIER_CEILING` (`plus`, ADR-0001 §2), and `routing.costEscalation: 'never'`
   refuses the lite lead outright.
 - **Cross-tier pool escalation tail** — `executeCandidatePool({ allowEscalate })` appends plus
-  candidates behind an exhausted lite chain. Arms only for the auto family
+  candidates behind an exhausted lite chain. Applies only to the auto family
   (`!explicitModel ∧ !force_tier ∧ tierCrossPolicy='allow_escalate' ∧ tier='lite'`).
   Under a cost pin its append target is the clamped `plus` ceiling, and
   `routing.costEscalation: 'never'` suppresses the tail entirely (ADR-0001 §2).
@@ -73,7 +73,7 @@ corrected matrix as a contract.
 ## Implementation anchors
 
 - `orchestrator.ts` §4A `directivesApplicable` (explicit-choice gate); `routeAutoDecision` entry gate (`!force_tier`);
-  `RouterEngine.routeAsync` forced early-return (decision layer unreachable for forced tiers).
+  `RouterEngine.routeAsync` forced early-return (routing judge unreachable for forced tiers).
 - `orchestrator.ts` §4 `sessionMode` resolution — `explicitModel || force_tier → 'explicit'`.
 - `orchestrator.ts` §5 cascade gate (`!explicitModel ∧ !comboId ∧ !force_tier`);
   direct-path `allowEscalate` tail gate; combo `needsSchemaValidation: false`.

@@ -1698,8 +1698,8 @@ export function forgetPluginSource(id: string): void {
  * opens the market page — while the update badge, an upgrade, and an install all
  * read the same row set. One process-level timer closes that gap.
  *
- * It is armed only while the operator has NOT opted out (`registrySync`), so a
- * gateway told to phone nowhere opens no connection and arms no timer.
+ * It is set only while the operator has NOT opted out (`registrySync`), so a
+ * gateway told to phone nowhere opens no connection and sets no timer.
  * `unref()`s so it can never hold the process open, and calls the SAME
  * `syncRemoteRegistry` the read path calls — so a tick, a Refresh and a boot read
  * are one operation, one ETag, one in-flight guard.
@@ -1714,7 +1714,7 @@ export class RegistrySyncScheduler {
     this.reconcile();
   }
 
-  /** Arm or disarm to match the CURRENT setting. Idempotent; call it after the
+  /** Enable or disable to match the CURRENT setting. Idempotent; call it after the
    *  operator flips the switch so a running gateway reacts without a restart. */
   reconcile(): void {
     const configured = readMarketSettings().registrySync;

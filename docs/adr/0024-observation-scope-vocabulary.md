@@ -59,13 +59,13 @@ Two honesty rules ship with the ladder. First, `session`, `request`,
 pair, never a container: `client ↔ gateway` and `gateway ↔ upstream` are two
 different HTTP requests and therefore two different exchanges. A request owns
 2–N exchanges: the client pair, every upstream failover attempt, and the
-Layer-2 decision pair (`purpose: 'l2-decision'`, routed in the upstream direction).
+routing-judge pair (`purpose: 'judge'`, routed in the upstream direction).
 
 ### 2. The id column is the authority
 
 `exchangeId` connects exactly one request event to its response event on the
 same side. `requestId` connects ALL exchanges of one inbound call: the client pair,
-the upstream pair, every failover attempt and the Layer-2 decision pair. This
+the upstream pair, every failover attempt and the routing-judge pair. This
 is the same shape as the OpenTelemetry HTTP retry convention, where one
 inbound SERVER span owns a CLIENT span per send attempt. `requestId` is not a
 trace: a caller's `traceparent` may cover a whole conversation, so a trace is a
@@ -105,7 +105,7 @@ boundary: an image- or attachment-only user prompt IS a new turn.
 - A client resending the same prompt after a timeout is a NEW turn. The gateway
   does not guess intent; idempotency is the client's option, not a heuristic.
 - No user message at all: `no_prompt`, `turnIndex: null`.
-- Failover hops, internal retries, re-entries and the Layer-2 decision call are
+- Failover hops, internal retries, re-entries and the routing-judge call are
   the SAME request and never allocate.
 
 ### 5. One writer, observation only

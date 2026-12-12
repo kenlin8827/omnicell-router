@@ -44,7 +44,7 @@ import { createClientStreamWatchdog, writeWithBackpressure, type ClientStreamWat
  * A STALLED body is refused too, with 408 (see `requestBodyTimeout`). The
  * server-level `requestTimeout` cannot express it: that clock covers the whole
  * request, so one byte per minute never trips it — and on Bun no such clock is
- * armed at all. This timer is re-armed on every chunk, so liveness is measured on
+ * set at all. This timer is re-reset on every chunk, so liveness is measured on
  * the axis that actually fails in practice: progress, not elapsed time.
  *
  * `idleMs` is a seam (a test cannot wait a minute, and a later config knob needs
@@ -63,7 +63,7 @@ export function readRequestBody(
       if (idle) clearTimeout(idle);
       idle = undefined;
     };
-    const armIdle = (): void => {
+    const scheduleIdle = (): void => {
       clearIdle();
       idle = setTimeout(() => {
         idle = undefined;
@@ -76,7 +76,7 @@ export function readRequestBody(
       idle.unref?.();
     };
     req.on('data', (d: Buffer) => {
-      armIdle();
+      scheduleIdle();
       total += d.length;
       if (total > capBytes) {
         clearIdle();

@@ -424,7 +424,7 @@ const CaptureDrawer: React.FC<{
   loading?: boolean;
   /** Request's bodies fall outside the read window (long archive, tail kept). */
   outOfWindow?: boolean;
-  /** Tab to land on when opened from a timeline badge (the decision layer's
+  /** Tab to land on when opened from a timeline badge (the routing judge's
    *  first exchange); defaults to the first tab = the inbound request. */
   initialTab?: DrawerTabPreset;
   onClose: () => void;
@@ -451,12 +451,12 @@ const CaptureDrawer: React.FC<{
       label: string;
       ev?: CaptureEvent;
       direction: CaptureExchangeDirection;
-      purpose?: 'l2-decision';
+      purpose?: 'judge';
       phase: 'request' | 'response';
     }[] = [];
     for (const ex of request.exchanges ?? []) {
       for (const phase of ['request', 'response'] as const) {
-        const kind = ex.purpose === 'l2-decision' ? 'decision' : ex.direction;
+        const kind = ex.purpose === 'judge' ? 'decision' : ex.direction;
         const base = t(`captures.${TAB_LABEL_KEY[`${kind}:${phase}`] ?? 'tabClientRequest'}`);
         out.push({
           key: `${ex.exchangeId}:${phase}`,
@@ -473,7 +473,7 @@ const CaptureDrawer: React.FC<{
 
   useEffect(() => {
     const wanted = initialTab === 'decision'
-      ? tabs.find(x => x.purpose === 'l2-decision' && x.phase === 'request')?.key
+      ? tabs.find(x => x.purpose === 'judge' && x.phase === 'request')?.key
       : undefined;
     setTab(wanted ?? tabs[0]?.key ?? '');
     // Keyed by the gateway request id: one request = one drawer, independent
@@ -502,7 +502,7 @@ const CaptureDrawer: React.FC<{
   // forced to SSE (`client.mode: always`) asked JSON but the reader saw the
   // streamed body. Upstream exchanges have no response tag — their transport IS
   // the request tag. Undefined = pre-tag archive / no signal → no chip.
-  const streamTag = (direction: CaptureExchangeDirection, purpose?: 'l2-decision'): boolean | undefined => {
+  const streamTag = (direction: CaptureExchangeDirection, purpose?: 'judge'): boolean | undefined => {
     const ex = primaryExchange(request, direction, purpose);
     if (!ex) return undefined;
     return direction === 'client' && ex.responseStream !== undefined && ex.responseStream !== ex.requestStream
@@ -511,7 +511,7 @@ const CaptureDrawer: React.FC<{
   };
   const clientStream = streamTag('client');
   const upstreamStream = streamTag('upstream');
-  const decisionStream = streamTag('upstream', 'l2-decision');
+  const decisionStream = streamTag('upstream', 'judge');
 
   return createPortal(
     <div
@@ -687,7 +687,7 @@ const CaptureDrawer: React.FC<{
           )}
           {/* Upstream-side protocol tag: what the gateway actually sent. */}
           {upstreamStream !== undefined && <StreamChip stream={upstreamStream} tip={t('sessions.outboundStreamTip')} />}
-          {/* L2 decision layer badge: latency chip + the decision layer model, so the two
+          {/* routing judge badge: latency chip + the routing-judge model, so the two
               upstream calls of one request are distinguishable at a glance. */}
           {request.decisionRequest && (
             <span
@@ -3084,7 +3084,7 @@ export const CapturesPage: React.FC = () => {
                                     <ArrowUpRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}{sideRateText(request, 'upstream')}
                                   </span>
                                 )}
-                                {/* L2 decision layer: one compact badge — latency inline,
+                                {/* routing judge: one compact badge — latency inline,
                                     model + explanation in the tooltip. Click opens
                                     the drawer's decision tabs (full wire). */}
                                 {request.decisionRequest && (

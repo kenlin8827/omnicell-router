@@ -490,7 +490,7 @@ export const INGRESS_PROXY_HANG_TIMEOUT_MS = 60_000;
  *
  * `REQUEST_BODY_IDLE_TIMEOUT_MS` is the bound the server-level timeouts cannot
  * express: `requestTimeout` measures the WHOLE request, so a client that trickles
- * one byte per minute never trips it on either runtime. This one is armed per chunk
+ * one byte per minute never trips it on either runtime. This one is reset per chunk
  * in `readRequestBody`, so a stalled upload is refused with 408 while the ceiling
  * still guards the size axis.
  */
@@ -499,7 +499,7 @@ export const SERVER_HEADERS_TIMEOUT_MS = 60_000;
 export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 export const REQUEST_BODY_IDLE_TIMEOUT_MS = 60_000;
 
-/** Ingress-proxy tunnel keepalive: TCP probe interval armed on both sides of
+/** Ingress-proxy tunnel keepalive: TCP probe interval set on both sides of
  * every relayed connection (blind tunnels and `Upgrade:` relays). There is no
  * application-level idle timeout — a tunnel may legitimately carry a silent
  * protocol (IMAP IDLE) — so this is what reaps a peer that vanished without
@@ -538,16 +538,22 @@ export const INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000;
  * only ever closes a connection that has already outlived it. */
 export const INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000;
 
-/** Layer-2 decision layer timeout when `classifier.layer2.timeoutMs` is unset. */
-export const DEFAULT_LAYER2_TIMEOUT_MS = 5000;
+/** Routing judge timeout when `judge.timeoutMs` is unset. */
+export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
 
 /**
- * Lowest thinking level the L2 decision layer may assign when
- * `classifier.layer2.effortDecision` is on (ADR-0011). A client-explicit ask is
- * never overridden at all; this floor only bounds the model's OWN choice, so a
- * classifier mistake can never silently strip thinking from a turn.
+ * Judge adoption floor when `judge.adoptThreshold` is unset: a judge answer
+ * below this confidence is traced but never served (ADR-0001 §2b).
  */
-export const DEFAULT_LAYER2_EFFORT_FLOOR: ReasoningEffort = 'low';
+export const DEFAULT_JUDGE_ADOPT_THRESHOLD = 0.65;
+
+/**
+ * Lowest thinking level the routing judge may assign when
+ * `judge.effortDecision` is on (ADR-0011). A client-explicit ask is never
+ * overridden at all; this floor only bounds the model's OWN choice, so a
+ * judge mistake can never silently strip thinking from a turn.
+ */
+export const DEFAULT_JUDGE_EFFORT_FLOOR: ReasoningEffort = 'low';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;
@@ -574,6 +580,18 @@ export const CREDENTIAL_WEIGHT_MAX = 100;
 /** Plugin package (.zip) upload cap — route bodyLimit and the handler's
  *  413 check both read this so they can never desync. */
 export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Environment-archive zip caps (ADR-0007 §6). The per-entry number is the
+ * zip-bomb defense — checked against the central directory BEFORE inflation —
+ * so it is never raised to fit a payload. Nothing else derives from it: the
+ * judge decision dataset left the payload set (ADR-0001 §5) and carries its
+ * own corpus ceiling, so a large training corpus can never make a book-set
+ * un-importable.
+ */
+export const ZIP_MAX_ENTRY_BYTES = 32 * 1024 * 1024;
+/** Total decompressed budget across all entries (2× the 64 MB compressed body limit). */
+export const ZIP_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
 /** Cap on the OFFICIAL plugin registry document (ADR-0037 §12). A registry is a
  *  list of `owner/repo` strings plus comments — kilobytes in practice — so the

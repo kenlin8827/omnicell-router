@@ -39,7 +39,11 @@ import { migrationV7ToV8 } from './migrations/v7-to-v8.js';
 import { migrationV8ToV9 } from './migrations/v8-to-v9.js';
 import { migrationV9ToV10 } from './migrations/v9-to-v10.js';
 import { migrationV10ToV11 } from './migrations/v10-to-v11.js';
-import { migrationV11ToV12, SECTION_MOVES_V12, type DiskConfigV12 } from './migrations/v11-to-v12.js';
+import { migrationV11ToV12 } from './migrations/v11-to-v12.js';
+import { migrationV12ToV13 } from './migrations/v12-to-v13.js';
+import { migrationV13ToV14 } from './migrations/v13-to-v14.js';
+import { migrationV14ToV15 } from './migrations/v14-to-v15.js';
+import { migrationV15ToV16, SECTION_MOVES_V16, type DiskConfigV16 } from './migrations/v15-to-v16.js';
 import {
   toDiskConfigWith,
   toRuntimeConfigWith,
@@ -48,16 +52,16 @@ import {
 } from './layout.js';
 import type { RouterConfig } from './types.js';
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 16;
 
 /** The current disk type — re-exported from the LATEST version's file. */
-export type DiskConfig = DiskConfigV12;
+export type DiskConfig = DiskConfigV16;
 
 /**
- * The CURRENT layout pointer. Bump to `SECTION_MOVES_V10` (etc.) when the
- * newest migration file ships — the single edit a new version makes here.
+ * The CURRENT layout pointer. Bump to `SECTION_MOVES_V<n>` when the newest
+ * migration file ships — the single edit a new version makes here.
  */
-const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V12;
+const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V16;
 
 export interface Migration {
   from: number;
@@ -86,6 +90,10 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   migrationV9ToV10,
   migrationV10ToV11,
   migrationV11ToV12,
+  migrationV12ToV13,
+  migrationV13ToV14,
+  migrationV14ToV15,
+  migrationV15ToV16,
 ];
 
 /** Runtime flat config → current-version disk shape. */

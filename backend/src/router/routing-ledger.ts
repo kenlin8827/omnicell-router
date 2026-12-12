@@ -3,10 +3,10 @@ import path from 'node:path';
 import { getEnvPaths } from '../config/env.js';
 
 /**
- * Routing ledger — the append-only audit trail that replaced the learning
- * flywheel's dataset. One JSONL line per experience-table lifecycle event
+ * Routing ledger - the append-only audit trail for routing decisions. One
+ * JSONL line per experience-table lifecycle event
  * (entry hit, entry write) and per `@ocr-*` directive outcome (applied,
- * ignored, unknown), plus L2 effort-floor clamps. The directive events exist
+ * ignored, unknown), plus judge effort-floor clamps. The directive events exist
  * so a non-effect is auditable too — an ignored directive (explicit client
  * choice) or a typo'd token would otherwise leave the operator staring at
  * "nothing happened" with no trace. Pure
@@ -14,8 +14,10 @@ import { getEnvPaths } from '../config/env.js';
  * carry prompt HASHES only (never prompt text), and every write failure
  * degrades to a warn — the ledger must never touch a live request.
  *
- * Size cap mirrors the L2 decision sink: past 64 MB sampling pauses with a
- * single warn per process; deleting/rotating the file resumes writes.
+ * Size cap: 64 MB, deliberately INDEPENDENT of the judge decision sink's
+ * ceiling — this file stores prompt HASHES only and is NOT an environment-
+ * archive payload, so it carries no transport bound. Past the cap writes pause
+ * with a single warn per process; deleting/rotating the file resumes them.
  */
 
 export type RoutingLedgerKind =

@@ -147,7 +147,7 @@ describe('native systemone passthrough', () => {
       tiers: {},
     } as unknown as RouterConfig;
     // The BOOT path feeds the provider config through registerProvider (not
-    // the constructor) — the native limb reads baseUrl + custom headers from
+    // the constructor) — the native path reads baseUrl + custom headers from
     // exactly this registration, so the test mirrors it.
     const registry = new ProviderRegistry(config, false);
     registry.registerProvider('ts', {

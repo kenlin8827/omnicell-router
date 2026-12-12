@@ -33,11 +33,11 @@ const TEST_REASON_KEY: Record<string, string> = {
 };
 
 /**
- * Short classification limb of a failed probe: `HTTP <status> —— <category>`.
+ * Short classification branch of a failed probe: `HTTP <status> —— <category>`.
  * This is what the compact card row shows; the provider's own error body and
  * the rotation trail stay in composeProbeError (hover detail). The label is a
  * CLASSIFICATION only (product rule 2026-10-14: classify, never speculate or
- * instruct). Transport/unroutable failures are single localized limbs. Unknown
+ * instruct). Transport/unroutable failures are single localized branches. Unknown
  * codes stay raw + loud (gap #8 rule).
  */
 export const composeProbeErrorShort = (r: TestProviderResult, t: TFn): string => {
@@ -141,7 +141,7 @@ export interface ModelTestOutcome {
 }
 
 /**
- * Localized egress limb of a probe verdict lives in `components/EgressIcon.tsx`:
+ * Localized egress branch of a probe verdict lives in `components/EgressIcon.tsx`:
  * one glyph on screen, the redacted endpoint in its hover tip.
  */
 
@@ -180,7 +180,7 @@ export const useModelTest = () => {
       if (target.credentialId) payload.credentialId = target.credentialId;
       if (target.protocol) payload.protocol = target.protocol;
       const r = await opencodeApi.testProvider(target.providerId, Object.keys(payload).length ? payload : undefined);
-      // The wire carries machine limbs only — compose the localized display
+      // The wire carries machine fields only — compose the localized display
       // ONCE here so every outcome surface (card/badge/toast/title) stays raw.
       const outcome: ModelTestOutcome = r.ok
         ? { ...r }

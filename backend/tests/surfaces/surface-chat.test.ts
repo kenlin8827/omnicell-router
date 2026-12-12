@@ -307,7 +307,7 @@ describe('chat surface — frozen §1.3 order', () => {
     assert.equal((send.args[1] as any).model, 'mock-1');
     const headers = send.args[2] as Record<string, string>;
     for (const key of [
-      'X-OCR-Tier', 'X-OCR-Layer', 'X-OCR-Model', 'X-OCR-Failover', 'X-OCR-Failover-Attempts',
+      'X-OCR-Tier', 'X-OCR-Routing-Source', 'X-OCR-Model', 'X-OCR-Failover', 'X-OCR-Failover-Attempts',
       'X-OCR-Failover-Path', 'X-OCR-InPlace-Retries', 'X-OCR-Breaker-State', 'X-OCR-Session-ID',
       'X-OCR-Session-Ratchet', 'X-OCR-Session-Lookup', 'X-OCR-Request-ID',
       'X-OCR-Latency-MS',

@@ -4,13 +4,14 @@
 
 已实现 —— 2026-10-21。**2026-12 修订**：自动的「重复提问升档」阶梯（`retry-escalation.ts`、
 `SessionRetryState`、`correction` 写回、`routeEntries.escalateOnRetry` 开关）已整体删除，
-由 §4–§6 的显式 `@ocr-*` 指令面取代。经验表（§1–§3）不变。路由级联 = ADR-0001；会话/棘轮 =
-ADR-0002；决策层级别 = ADR-0012；入口模式自治 = ADR-0014。
+由 §4–§6 的显式 `@ocr-*` 指令面取代。经验表的查询范围不变；§2 现在把会话棘轮改写排除在
+`judge_confident` 写入之外。路由级联 = ADR-0001；会话/棘轮 =
+ADR-0002；路由判官级别 = ADR-0012；入口模式自治 = ADR-0014。
 
 ## 背景
 
-Layer 1 与学习飞轮已删除（ADR-0001），网关的记忆只剩一个位置：按 prompt 的经验表。这部分是
-成立的——高频出现的开发者提示词直接按历史服务档位执行，不必为一次决策层调用付费。
+已退役的本地分类器与学习飞轮已删除（ADR-0001），网关的记忆只剩一个位置：按 prompt 的经验表。这部分是
+成立的——高频出现的开发者提示词直接按历史服务档位执行，不必为一次路由判官调用付费。
 
 上一版修订还加了自动升档阶梯：原样重发同一 prompt 被解读为「这个答案不够好」，于是 effort → tier
 逐级抬升。生产环境下这套启发式有四个缺陷，且都不是靠调参能修掉的，因为它们属于语义层：
@@ -22,7 +23,7 @@ Layer 1 与学习飞轮已删除（ADR-0001），网关的记忆只剩一个位�
 3. **长度门槛与语言无关。** `≥20 字符` 对英文约 3 个单词，对中文是一整句，于是「还是不对，再来」
    这类产品主语言下最典型的纠偏短语被静默当成噪音滤掉。
 4. **`correction` 写回用最弱的证据写了最强的行。**「下一条消息换了 prompt」无法区分接受、放弃与
-   普通对话推进，却写入了 `confidence: 1.0` 并压过 `l2_confident` 的行。
+   普通对话推进，却写入了 `confidence: 1.0` 并压过 `judge_confident` 的行。
 
 显式控制把这四点从构造上消掉：用户自己声明意图，效果限定在当轮，不推断任何东西。
 
@@ -40,24 +41,37 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 
 ### 2. 写入白名单——两个生产者，别无其他
 
-- `l2_confident`：置信度 ≥ 0.85 的 L2 判定，在**成功后**以实际服务的档位落库（故障转移/级联的
-  事实优先于意图）。schema 级联轮次跳过——那类档位结果归 lite 主控。决策层同时决定级别时
-  （ADR-0012），实际服务的 `actualEffort` 随同一次写入落库。
+- `judge_confident`：置信度 ≥ 0.85 的路由判官档位，在**成功后**以实际服务的档位落库（故障转移/
+  级联的事实优先于意图）。schema 级联轮次跳过——那类档位结果归 lite 主控。只有判官档位被**采纳**
+  （`decisionSource: 'judge_prior'`）时才写入；未被采纳的判官答案永不写入。判官同时决定
+  级别时（ADR-0012），实际服务的 `actualEffort` 随同一次写入落库。被会话棘轮**改写**档位的轮次
+  同样跳过：降档拦截、或 sticky 策略维持峰值，都会让实际服务档位变成**会话**证据，而不是关于这条
+  prompt 的证据。把该天花板写进 prompt 哈希，等于让某一次会话的峰值成为此后所有会话的起点。单调
+  **升档**保留判官自己提出的档位，仍可写入。
 - `human`：控制台人工编辑。置信度 1.0，且对自动写入**免疫**——算子意图优先于观测证据；要改就删行
   重建。
 
-优先级：`human > l2_confident`（`route-entries.ts` SOURCE_RANK）。历史遗留在磁盘上的 `correction`
-行在加载时折叠为 `l2_confident`（它们现在就是普通的习得行，不留死掉的来源标签）。
+优先级：`human > judge_confident`（`route-entries.ts` SOURCE_RANK）。历史遗留在磁盘上的 `correction`
+行（以及更名前的 `l2_confident` 来源）在加载时折叠为 `judge_confident`（它们现在就是普通的习得行，
+不留死掉的来源标签）。
 
 **指令永不写回。** 手动覆盖是决策，不是统计经验——把它固化进表里，等于把一个用户一次性的成本
-决定变成所有人的路由。这条在 `l2_confident` 写入门上强制执行：指令**改变了**某一轴的轮次整条
+决定变成所有人的路由。这条在 `judge_confident` 写入门上强制执行：指令**改变了**某一轴的轮次整条
 跳过写入（空操作指令什么都没改变，其观测仍可学习）。
 
-### 3. 级联位置——决策层之前查表
+### 3. 级联位置——判官与策略之前查表
 
-`L0 规则 → 经验表查询 → L2 决策层 → plus 基线`。命中即短路 L2（表本身就是一个既有判断；
-`layerUsed: 'entry'`，reasonCode `entry.hit`），并在客户端未显式指定时套用条目的 `effort`。
-显式选择（`force_tier`——含模式强制、命名模型、combo）完全跳过经验表。
+`显式规则 → 经验表查询 → 路由判官（先验）→ 自动策略（采纳判官 > plus 默认兜底梯队）→
+会话棘轮 → 指令`。数字层级名称已退役，来源统一用 `decisionSource`。命中即短路判官与策略（表本身
+就是一个既有判断；`decisionSource: 'route_entry'`，reasonCode `entry.hit`），并在客户端未显式指定时
+套用条目的 `effort`。显式选择（`force_tier`——含模式强制、命名模型、combo）完全跳过经验表。
+
+查询本身仍发生在**每个** primary 轮次，而不只是会话的首个 prompt：后续反复出现的高频提示词
+（「跑测试」「修掉 lint 错误」）依旧可以跳过判官。棘轮会让更低的条目变成空操作并禁止降档，而
+更高的条目只能抬升当轮——与所有自动生产者遵守的同一条单调边界（§6）。工具循环的续写请求永不查表
+（`isPrimary` 为 false），纯指令轮次则根本没有 prompt 身份。
+
+判官答案只在置信度门限之上、且落在 `routing.auto.allowedTiers` 内时才被采纳；否则由 plus 默认兜底梯队回答。不存在学习策略（ADR-0001 §2b）。
 
 ### 4. 升档指令——词表与抹除契约
 
@@ -122,7 +136,7 @@ assistant 文本、system 提示同样被抹除但**永不生效**——否则�
 - **tier** 在会话棘轮**之后**应用：指令是逐轮覆盖，因此永不抬升 `session.maxTier`，也永不重钉
   会话（当轮即信号作用域）。带 tier 指令的轮次刻意不跟随会话 pin，否则对任何已建立的会话，指令
   都会退化为空操作。
-- **effort** 基线 = 该时点实际在用的有效所求——客户端自己的值，否则经验表命中 / L2 判定注入，
+- **effort** 基线 = 该时点实际在用的有效所求——客户端自己的值，否则经验表命中 / 采纳判官注入，
   否则所服务模型的 `defaultEffort`。步进是相对于「这一轮本来会服务什么」（与 tier 轴从棘轮后
   的决策出发同构），并按选型前模型声明的阶梯做区间钳制（上步把阶梯视作区间，下步降级或相等）。
   钉住则是原样所求：由所服务模型先经 `effortMap` 翻译、再按能力钳制，与客户端字段一致。两种结果
@@ -130,22 +144,25 @@ assistant 文本、system 提示同样被抹除但**永不生效**——否则�
 - 钳制范围：tier ∈ [lite, ultra]，effort ∈ [none, max]。被截断的步进在台账中标记 `clamped: true`。
   钉住不会越界（词表本身就是边界）；其能力处理属于服务平面，以 `reasoningDegraded` 呈现。
 - 同轴「钉住 vs 步进」：钉住胜出，被压过的步进计数（`ignoredSteps`），两种形式可共存于一条消息。
-- 优先级（高 → 低）：客户端显式 `model` / `force_tier` / combo → `@ocr-*` 指令 → L2 动态（tier，
-  以及高于下界的 effort）→ 经验表 → L0 规则 → plus 基线。显式客户端选择优先于指令
+- 优先级（高 → 低）：客户端显式 `model` / `force_tier` / combo → `@ocr-*` 指令 → 采纳判官（tier，
+  以及高于下界的 effort）→ plus 默认兜底梯队 → 经验表。显式客户端选择优先于指令
   （`directive_ignored {cause: 'explicit_choice'}`）。
 - 若一条纯指令 prompt 会令消息链中不再有任何 user 消息，则直接 400。
 
 ### 6. 自动机制永不降档
 
-tier：L0 规则、经验表、L2 决策层只能在基线之上**抬升**（既有的单调棘轮，ADR-0002/ADR-0014）。
-降档只保留给显式的 `@ocr-tier-down` / `@ocr-effort-down`。理由是代价不对称：过度配置花的是钱
-（可见、有界、可回滚），配置不足花的是**静默的**质量。分类器要判断「这题不值这么多钱」需要预算
-与重要性上下文，而它结构上拿不到——那是政策判断，政策属于算子与用户。
+tier：采纳判官与经验表只能在 plus 默认兜底梯队之上**抬升**（既有的单调棘轮，ADR-0002/ADR-0014）。
+降档只保留给显式指令。理由是代价不对称：过度配置花的是钱（可见、
+有界、可回滚），配置不足花的是**静默的**质量。分类器要判断「这题不值这么多钱」需要预算与重要性
+上下文，而它结构上拿不到——那是政策判断，政策属于算子与用户。
 
-effort 保留一个有界的例外：`classifier.layer2.effortDecision` 可以把级别定在模型 `defaultEffort`
-之下，但不得低于 `classifier.layer2.effortFloor`（默认 `low`）。effort 问题只在客户端省略该字段时
-才会提出，因此客户端显式值根本不会被覆盖；被下界抬回的钳制记为 `effort_change`。effort 没有会话
-状态、也永不使 prompt 前缀缓存失效——这正是它可以这样绑定、而 tier 降档不可以的原因。
+不存在自动降档：plus 默认兜底梯队是普通 auto 轮次的最低点。历史上唯一的例外是算子开启的梯队选择学习策略（按桶结算观测的账本），schema v16（ADR-0001 §2b）已把它连同账本一起删除，因此普通 auto 轮次只能服务 `plus` 或更高。会话棘轮仍然阻止会话中途的自动降档。
+
+effort 保留一个有界的例外：`judge.effortDecision` 可以把级别定在模型 `defaultEffort` 之下，但不得
+低于 `judge.effortFloor`（默认 `low`）。effort 问题只在客户端省略该字段时才会提出，因此客户端显式
+值根本不会被覆盖；编排器只在判官档位被**采纳**时注入该答案（仅作先验时不注入）。被下界抬回的
+钳制记为 `effort_change`。effort 没有会话状态、也永不使 prompt 前缀缓存失效——这正是它可以这样
+绑定、而 tier 降档不可以的原因。
 
 ### 7. 配置与台账
 
@@ -154,11 +171,11 @@ effort 保留一个有界的例外：`classifier.layer2.effortDecision` 可以�
 `directives: { enabled（默认 true）, prefix（默认 `@ocr-`） }`——加载时由 `resolveDirectivePrefix`
 校验，并经 `pipeline/directive-gate.ts` 热应用：命名空间是「每次请求的抹除契约」，读一份过期副本会
 让运营者刚换过的命名空间悄悄停止抹除。
-`classifier.layer2: { …, effortDecision, effortFloor }`。
+`judge: { …, effortDecision, effortFloor }`（运行时；磁盘上物化为 `routing.judge`，schema v14）。
 
 `routing-ledger`（`<envRoot>/data/routing-ledger.jsonl`，仅追加、只存 prompt 哈希、64 MB 封顶并
 告警一次）记录：`entry_hit`、`entry_write`、`directive_applied`（轴、from/to、delta、clamped）、
-`directive_ignored`（原因）、`directive_unknown`（token）、`effort_change`（L2 下界钳制）。纯观测
+`directive_ignored`（原因）、`directive_unknown`（token）、`effort_change`（判官下界钳制）。纯观测
 ——永不被路由读取。
 
 ## 后果
@@ -168,8 +185,8 @@ effort 保留一个有界的例外：`classifier.layer2.effortDecision` 可以�
 - 随启发式一并删除：三条件检测器、A3 能力跳步、`correction` 写回（及其粘性优先级）、影子模式开关、
   两条基于长度的跳过路径。`SessionRetryState` / `recordTurnOutcome` 不复存在，会话不再携带重试
   记账。
-- 成本控制保持显式：唯一自动的向上压力是棘轮与 L2，唯一向下的手段是 `@ocr-tier-down` /
-  `@ocr-effort-down`（逐轮）与会话 TTL。
+- 成本控制保持显式：自动向上压力是棘轮与采纳判官；不存在自动向下，逐轮
+  向下的手段仍是显式指令与会话 TTL。
 - 已知边界：若客户端自身协议会吞掉 `@ocr-*`（例如对外发文本做了标记清理），指令就不会触发——它
   退化为普通路由，而不会退化成错误路由。
 - 测试：`directives`（抹除/生效纯函数）、`route-entries`（存储语义）、`route-escalation-e2e`

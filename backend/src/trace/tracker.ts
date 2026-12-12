@@ -1,4 +1,4 @@
-import { ReasoningEffort, EffortSource, ReasonParams, TierLevel } from '../types/router.js';
+import { ReasoningEffort, EffortSource, ReasonParams, TierLevel, type DecisionSource } from '../types/router.js';
 import { getEnvPaths } from '../config/env.js';
 import type { TracePersistConfig } from '../config/types.js';
 import type { CaptureKeyIdentity } from '../capture/recorder.js';
@@ -136,7 +136,6 @@ export interface ExecutionTrace {
     clientRef?: ClientConversationRef;
   };
   routing: {
-    layerUsed: 'layer0' | 'entry' | 'layer2';
     targetTier: TierLevel;
     confidence: number;
     reason: string;
@@ -144,6 +143,10 @@ export interface ExecutionTrace {
     reasonParams?: ReasonParams;
     sessionRatchetApplied: boolean;
     sessionLookupType?: string;
+    decisionSource?: DecisionSource;
+    isPrimary?: boolean;
+    turnId?: string;
+    priorSignal?: { tier: TierLevel; confidence: number };
   };
   execution: {
     modelUsed: string;
@@ -234,7 +237,7 @@ export interface ExecutionTrace {
     reasoningDegraded?: boolean;
     /**
      * WHO authored the effective ask (ADR-0012): 'client' = the request's
-     * own field; 'l2-decision' / 'entry' / 'directive' / 'default' are gateway
+     * own field; 'judge' / 'entry' / 'directive' / 'default' are gateway
      * decisions injected after the client value was snapshotted. Same
      * forward-compat rule as the siblings: absent on pre-field rows.
      */

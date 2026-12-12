@@ -65,7 +65,7 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(flat.rateLimit?.inboundGraceMs, 1200);
     assert.equal(flat.routing?.mode, 'cost');
     assert.deepEqual(flat.tiers?.exclude, ['blocked/*']);
-    assert.equal(flat.classifier?.layer2?.enabled, true);
+    assert.equal(flat.judge?.enabled, true);
     assert.equal(flat.session?.strategy, 'sticky');
     assert.equal(flat.routeEntries?.maxEntries, 900);
     assert.equal(flat.systemone?.defaultModel, 'openai/gpt-4o-mini');
@@ -305,5 +305,63 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal('routing' in once, false);
     const twice = migrateConfig(structuredClone(once)).disk as Record<string, unknown>;
     assert.deepEqual(twice, once);
+  });
+
+  it('v14 → v15: routing.auto.starter is retired; starter:false becomes judge.adoptThreshold 0', () => {
+    const legacy = {
+      schemaVersion: 14,
+      routing: { auto: { starter: true, allowedTiers: [] }, learning: { mode: 'shadow' } },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(legacy));
+    assert.equal(fromVersion, 14);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing as Record<string, unknown>;
+    assert.deepEqual(routing.auto, { allowedTiers: [] });
+    assert.ok(warnings.some((w) => w.includes('routing.auto.starter')));
+
+    // `starter: false` meant full judge adoption, which exists only as the
+    // adoption threshold; an explicit threshold the old flag ignored is
+    // overwritten because that is what the file actually produced.
+    const off = migrateConfig({
+      schemaVersion: 14,
+      routing: { auto: { starter: false }, judge: { adoptThreshold: 0.9 } },
+    }).disk as unknown as { routing?: Record<string, unknown> };
+    const offRouting = (off.routing ?? {}) as { auto?: unknown; judge?: Record<string, unknown> };
+    assert.equal('auto' in offRouting, false);
+    assert.equal(offRouting.judge?.adoptThreshold, 0);
+    const offFlat = toRuntimeConfig(off as never) as RouterConfig;
+    assert.equal(offFlat.judge?.adoptThreshold, 0);
+
+    // Idempotent: a stamped v15 re-save is unchanged.
+    const once = migrateConfig(structuredClone(legacy)).disk;
+    assert.deepEqual(migrateConfig(structuredClone(once)).disk, once);
+  });
+
+  it('v15 → v16: routing.learning and routing.judge.priorWeight are retired', () => {
+    const legacy = {
+      schemaVersion: 15,
+      routing: {
+        auto: { allowedTiers: ['plus', 'pro'] },
+        learning: { mode: 'on', minObservations: 10 },
+        judge: { adoptThreshold: 0.7, priorWeight: 0.5 },
+      },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(legacy));
+    assert.equal(fromVersion, 15);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing as Record<string, unknown>;
+    assert.equal('learning' in routing, false);
+    assert.deepEqual(routing.auto, { allowedTiers: ['plus', 'pro'] });
+    assert.deepEqual(routing.judge, { adoptThreshold: 0.7 });
+    assert.ok(warnings.some((w) => w.includes('routing.learning')));
+
+    // Runtime view carries neither retired key.
+    const flat = toRuntimeConfig(disk as never) as unknown as RouterConfig & { learning?: unknown; judge?: Record<string, unknown> };
+    assert.equal(flat.learning, undefined);
+    assert.equal(flat.judge?.priorWeight, undefined);
+
+    // Idempotent: a stamped v16 re-save is unchanged.
+    const once = migrateConfig(structuredClone(legacy)).disk;
+    assert.deepEqual(migrateConfig(structuredClone(once)).disk, once);
   });
 });

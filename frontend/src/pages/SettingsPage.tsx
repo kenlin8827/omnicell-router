@@ -243,7 +243,7 @@ export const SettingsPage: React.FC = () => {
 
   // The capture master (requestCapture.enabled) is the SINGLE gate: on =
   // full-chain capture everywhere, including /v1/systemone (client pair +
-  // the gateway's upstream pair, plus the L2 decision pair). Subordinate
+  // the gateway's upstream pair, plus the judge decision pair). Subordinate
   // sections render ONLY while the master is on — the off state stays a
   // single compact row.
   const captureOn = config.requestCapture?.enabled ?? false;
@@ -830,9 +830,9 @@ export const SettingsPage: React.FC = () => {
           {/* Model settings — the auto-resync switch plus the picks the
               gateway itself spends on, in one group: the System One protocol
               surface's fallback (`systemone.defaultModel` — it backs
-              /v1/systemone requests sent without a model and doubles as the L2
-              decision layer's fallback decision model when
-              classifier.layer2.model is unset; it is a protocol-surface
+              /v1/systemone requests sent without a model and doubles as the
+              routing judge's fallback decision model when `judge.model` is
+              unset; it is a protocol-surface
               default, NOT a routing default-model container) and the console's
               internal translation spend (`defaultModels.translation` — the
               `lite` alias is the tail and `auto` never enters the chain

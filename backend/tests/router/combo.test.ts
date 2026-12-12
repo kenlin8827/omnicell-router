@@ -400,7 +400,7 @@ describe('Custom Model Combos: operator disable', () => {
     assert.deepEqual(registry.resolveCombo('combo-disabled').map(m => m.id), ['lite-1']);
   });
 
-  it('routing a disabled combo fails loud with 404 (never classifier-routed)', async () => {
+  it('routing a disabled combo fails loud with 404 (never auto-routed)', async () => {
     const { orchestrator } = makeOrchestrator(baseConfig);
 
     await assert.rejects(

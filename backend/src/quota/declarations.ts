@@ -5,7 +5,7 @@ import { DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS } from '../config/defaults.js';
  * Built-in declaration table (L-b) — ships with the release, keyed by the OCR
  * CATALOG provider id (never another project's id namespace). Coverage here is
  * independent of the live credential pool: a covered provider's credential
- * appearing anywhere in the store arms its probes automatically.
+ * appearing anywhere in the store activates its probes automatically.
  *
  * Per-entry discipline:
  *  - every host was cross-checked against the catalog inference baseURL so

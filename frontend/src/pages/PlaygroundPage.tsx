@@ -96,13 +96,19 @@ const HDR = {
   thinkSource: 'X-OCR-Thinking-Source',
 } as const;
 
-/** Decision wire only: which limb served the call (native passthrough vs
+/** Decision wire only: which path served the call (native passthrough vs
  *  chat-model conversion). Absent on every other surface. */
 const HDR_SYSTEMONE_UPSTREAM = 'X-OCR-Systemone-Upstream';
 
 /** Self-declared client id header (backend/src/utils/client-families.ts
  *  `CLIENT_HINT_HEADER`). Carries the same value as the outbound UA. */
 const HDR_CLIENT_HINT = 'X-Ocr-Client';
+
+/** Explicit helper-call claim (`x-ocr-purpose`; backend
+ *  `session/session-purpose.ts`). A helper call that omits `x-session-id` would
+ *  otherwise be classified as a conversation turn and mint its own session
+ *  beside the conversation it serves. */
+const HDR_PURPOSE = 'x-ocr-purpose';
 
 /** Self-declared client id on every gateway call this page makes.
  *
@@ -2444,10 +2450,12 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   };
 
   /** Ask the same gateway, on the same key and wire, for a one-line summary of
-   *  the conversation. Deliberately WITHOUT `x-session-id`: this is a helper
-   *  call, not a turn of the observed conversation, so the gateway mints its own
-   *  one-shot session — exactly the traffic the Sessions page's `Hide one-shot`
-   *  filter removes.
+   *  the conversation. Deliberately WITHOUT `x-session-id` — this is a helper
+   *  call, not a turn of the observed conversation — and WITH
+   *  `x-ocr-purpose: title`, so the gateway keeps it stateless (a request-scoped
+   *  `sess_util_` handle, or the existing session only when the content anchors
+   *  attach it) instead of minting a second one-shot session beside the
+   *  conversation it names.
    *  Resolves false on any failure; the caller decides whether to say so. */
   const generateTitle = async (
     convId: string,
@@ -2473,6 +2481,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
           'Content-Type': 'application/json',
           'User-Agent': PG_CLIENT_ID,
           [HDR_CLIENT_HINT]: PG_CLIENT_ID,
+          [HDR_PURPOSE]: 'title',
           Authorization: `Bearer ${activeKey}`,
         },
         body: JSON.stringify(body),
@@ -2639,7 +2648,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const watchdogMs = (stream ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : DEFAULT_PROVIDER_TIMEOUT_MS) + 15_000;
     let timedOut = false;
     let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
-    const armWatchdog = () => {
+    const startWatchdog = () => {
       if (watchdogTimer !== undefined) clearTimeout(watchdogTimer);
       watchdogTimer = setTimeout(() => {
         timedOut = true;
@@ -2652,7 +2661,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         watchdogTimer = undefined;
       }
     };
-    armWatchdog();
+    startWatchdog();
     try {
       const res = await fetch(wire.path, {
         method: 'POST',
@@ -2667,7 +2676,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         signal: controller.signal,
       });
       if (!isCurrent()) return null;
-      armWatchdog();
+      startWatchdog();
       const facts = readFacts((n) => res.headers.get(n) ?? undefined, res.status);
 
       if (!res.ok) {
@@ -2759,7 +2768,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         const { value, done } = await reader.read();
         if (!isCurrent()) return null;
         if (done) break;
-        armWatchdog();
+        startWatchdog();
         // Normalize CRLF on the concatenated buffer so a `\r\n\r\n` frame
         // boundary split across chunks (`...\r\n\r` + `\n`) stays intact.
         buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
@@ -3964,7 +3973,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('chat.toolSandboxHint')}</div>
                   {/* An empty selection is a REAL state of the request (no `tools`
                     field at all), not a neutral one — say so instead of letting
-                    the panel look armed while every reply comes back plain. */}
+                    the panel look active while every reply comes back plain. */}
                   {selectedTools.length === 0 && (
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>
                       {t('chat.toolNoneHint')}

@@ -5,8 +5,9 @@ import { strToU8, zipSync } from 'fflate';
 import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter, configure } from '@zip.js/zip.js';
 import { parse, stringify } from 'yaml';
 import { APP_VERSION } from '../version.js';
-import { DEFAULT_ENV_NAME, EnvType, getEnvMeta, getEnvPaths, isValidEnvName } from './env.js';
+import { DEFAULT_ENV_NAME, EnvPaths, EnvType, getEnvMeta, getEnvPaths, isValidEnvName } from './env.js';
 import { sanitizeWebAuthInput } from './index.js';
+import { ZIP_MAX_ENTRY_BYTES, ZIP_MAX_TOTAL_BYTES } from './defaults.js';
 
 // zip.js drives the AE-2 encrypted archive path AND the uniform read path;
 // web workers don't exist under Bun/Node — everything stays on this thread.
@@ -18,7 +19,7 @@ configure({ useWebWorkers: false });
  * A portable { config.yaml text + curated payload files } bundle. NEVER
  * contains: webAuth.passwordHash (dropped in BOTH modes), the session secret,
  * CA material, traces, capture archives, logs. Payload = the curated
- * knowledge files (decision-layer dataset, catalog customizations) that give
+ * knowledge files (routing-judge dataset, catalog customizations) that give
  * a new machine a head start; data starts empty for
  * everything else (book-set intuition: export carries KNOWLEDGE, not state).
  *
@@ -47,11 +48,8 @@ export const ARCHIVE_SUFFIX = '.orc_env.zip';
 export const ZIP_MANIFEST_ENTRY = 'manifest.json';
 export const ZIP_CONFIG_ENTRY = 'config.yaml';
 
-/** Per-entry decompressed cap — checked against the central directory BEFORE
- * inflation, so a bomb never gets inflated at all. */
-export const ZIP_MAX_ENTRY_BYTES = 32 * 1024 * 1024;
-/** Total decompressed budget across all entries (2× the 64 MB compressed body limit). */
-export const ZIP_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+// Byte caps live in config/defaults.ts: the judge decision dataset derives its
+// sink ceiling from the per-entry number, so the two can never drift apart.
 
 /** Hard cap accepted by the import route (fastify bodyLimit). */
 export const IMPORT_BODY_LIMIT_BYTES = 64 * 1024 * 1024;
@@ -76,13 +74,14 @@ export interface EnvEnvelope {
 
 /** Envelope key → on-disk file within the env (relative to the env root).
  *
- * This is the ONLY payload set, export and import alike. `catalog/custom.json`
- * is gone with the custom model store it belonged to (ADR-0010 unification
- * amendment): the file is read by nothing, so an archive carrying it is refused
- * outright rather than half-imported.
+ * The EXPORT set: import accepts these plus the import-only keys declared
+ * below. `catalog/custom.json` is gone with the custom model store it belonged
+ * to (ADR-0010 unification amendment): the file is read by nothing, so an
+ * archive carrying it is refused outright rather than half-imported. The judge
+ * decision dataset LEFT this set (ADR-0001 §5) — machine-local training
+ * material, its ceiling is a corpus bound and never this archive's entry cap.
  */
-const PAYLOAD_EXPORT_FILES: Array<{ key: string; resolve: (p: ReturnType<typeof getEnvPaths>) => string }> = [
-  { key: 'data/layer2-decisions.jsonl', resolve: (p) => path.join(p.dataDir, 'layer2-decisions.jsonl') },
+const PAYLOAD_EXPORT_FILES: Array<{ key: string; resolve: (p: EnvPaths) => string }> = [
   // Field-level catalog overrides (hide/rename/cost edits made in the viewer)
   // — user-authored knowledge, unrecoverable if lost (overrides-store.ts).
   // ocr.json itself stays excluded: a sig-keyed cache that rebuilds on boot.
@@ -90,19 +89,43 @@ const PAYLOAD_EXPORT_FILES: Array<{ key: string; resolve: (p: ReturnType<typeof 
 ];
 
 /**
- * The ONLY payload keys an envelope may carry (v1). Import enforces this
- * WHITELIST, not merely traversal safety: `config.yaml` / `env.json` /
- * `webauth-secret` as payload keys would silently overwrite the sanitized
- * config, flip the env type, or plant a valid session secret — a backdoored
- * book-set (L3 review P1-1).
+ * The payload keys this build EXPORTS (v1). Import accepts these plus the
+ * import-only and legacy aliases below — never an arbitrary path: the
+ * whitelist is what stops `config.yaml` / `env.json` / `webauth-secret` from
+ * silently overwriting sanitized config, flipping the env type, or planting a
+ * valid session secret (a backdoored book-set, L3 review P1-1).
  */
 export const PAYLOAD_IMPORT_KEYS: readonly string[] = PAYLOAD_EXPORT_FILES.map((f) => f.key);
+
+/**
+ * Payload keys this build ACCEPTS but never EXPORTS. The dataset left the
+ * export set (ADR-0001 §5) and stays here so an archive written by an earlier
+ * build still restores its samples instead of being refused; nothing emits it.
+ */
+const PAYLOAD_IMPORT_ONLY_KEYS: readonly string[] = ['data/judge-decisions.jsonl'];
+
+/**
+ * Pre-rename dataset keys accepted on IMPORT only and written under the
+ * current name. Export never emits them; the two spellings name one file, so a
+ * book-set exported before the judge rename still restores its samples instead
+ * of being refused outright.
+ */
+export const PAYLOAD_LEGACY_IMPORT_KEYS: Readonly<Record<string, string>> = {
+  'data/layer2-decisions.jsonl': 'data/judge-decisions.jsonl',
+};
+
+/** Every payload key an envelope may carry (export set + import-only + legacy aliases). */
+const PAYLOAD_ACCEPTED_KEYS: readonly string[] = [
+  ...PAYLOAD_IMPORT_KEYS,
+  ...PAYLOAD_IMPORT_ONLY_KEYS,
+  ...Object.keys(PAYLOAD_LEGACY_IMPORT_KEYS),
+];
 
 /** Only these zip entries can ever be extracted — and therefore written. */
 const ZIP_ALLOWED_ENTRIES: ReadonlySet<string> = new Set([
   ZIP_MANIFEST_ENTRY,
   ZIP_CONFIG_ENTRY,
-  ...PAYLOAD_IMPORT_KEYS,
+  ...PAYLOAD_ACCEPTED_KEYS,
 ]);
 
 const sha256 = (text: string): string => 'sha256:' + crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -382,7 +405,7 @@ export async function parseZipArchiveAsync(
     }
     if (typeof nameOverride === 'string' && nameOverride) m.name = nameOverride;
     const payload: Record<string, string> = {};
-    for (const key of PAYLOAD_IMPORT_KEYS) {
+    for (const key of PAYLOAD_ACCEPTED_KEYS) {
       const text = texts.get(key);
       if (text !== undefined) payload[key] = text;
     }
@@ -579,11 +602,11 @@ export function parseAndValidateEnvelope(
     // P1-1 whitelist: traversal-safe is not enough — reserved env filenames
     // (config.yaml / env.json / webauth-secret) would overwrite sanitized
     // content AFTER the sanitizer wrote it. Only known data files import.
-    if (!PAYLOAD_IMPORT_KEYS.includes(key)) {
+    if (!PAYLOAD_ACCEPTED_KEYS.includes(key)) {
       return {
         ok: false,
         code: 400,
-        error: `Unsupported payload key "${key}" — v1 archives carry only: ${PAYLOAD_IMPORT_KEYS.join(', ')}`,
+        error: `Unsupported payload key "${key}" — v1 archives carry only: ${PAYLOAD_ACCEPTED_KEYS.join(', ')}`,
       };
     }
     payload[key] = value;
@@ -615,6 +638,16 @@ export function parseAndValidateEnvelope(
   for (const [key, text] of Object.entries(payload)) {
     const err = expect(key, text);
     if (err) return { ok: false, code: 400, error: err };
+  }
+
+  // Legacy read aliases are normalized AFTER checksum verification (the
+  // manifest still names the spelling the archive was exported with). A
+  // hand-merged archive may carry both spellings; the current one wins.
+  for (const [legacy, current] of Object.entries(PAYLOAD_LEGACY_IMPORT_KEYS)) {
+    if (legacy in payload) {
+      if (!(current in payload)) payload[current] = payload[legacy];
+      delete payload[legacy];
+    }
   }
 
   // Sanitizing chain: strip sentinels, then never-importable login material.

@@ -55,7 +55,7 @@ export function createFastifyTransport(
    * even though the upstream finished.
    */
   let clientLeftMidStream = false;
-  // Stall deadline for the SSE transport, armed at beginSse (see
+  // Stall deadline for the SSE transport, set at beginSse (see
   // `createClientStreamWatchdog`): a peer that stops draining and never reports
   // close would otherwise park the exchange — and its terminal capture event —
   // behind an awaited write that nothing can cancel.

@@ -238,10 +238,10 @@ describe('resolveProxyUrl', () => {
     expect(resolveProxyUrl('https://api.anthropic.com/v1/messages', anthropicCall)).toBeUndefined();
   });
 
-  test('layer2 decision layer participates via its own provider/model', () => {
+  test('routing judge participates via its own provider/model', () => {
     initProxyConfig({ enabled: true, url: 'http://proxy:8080', includes: ['openrouter/*'] } as ProxyConfig);
     expect(resolveProxyUrl('https://openrouter.ai/api/v1/chat/completions', { provider: 'openrouter', model: 'mistral-7b' })).toBe('http://proxy:8080');
-    // Layer 2 rides the native System One wire, not a vendor SDK call.
+    // The routing judge rides the native System One wire, not a vendor SDK call.
     expect(resolveProxyUrl('https://api.typesafe.ai/v1/systemone', { provider: 'typesafe', model: 'typesafe/jev' })).toBeUndefined();
   });
 

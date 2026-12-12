@@ -229,7 +229,7 @@ client could not address. That split is the reason this rule is automatic:
   error path) and stops being reachable once every record is named.
 - **A rename is loud, never silent-rewriting.** The rename route scans the
   config for references to the OLD gateway id (tier members and excludes,
-  combos, API-key model access, classifier and default-model settings) and
+  combos, API-key model access, judge and default-model settings) and
   returns them as `references[]` in the response; the operator rewrites them
   deliberately. Nothing is patched in place, because a silently retargeted tier
   member is exactly the "the router quietly decided" failure mode §1 exists to

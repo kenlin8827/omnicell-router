@@ -69,7 +69,7 @@ describe('rate-limit window store (real SQLite round-trip)', () => {
 
   it('engine wiring: reload-then-attach rehydrates, checkpoint preserves, reset GCs the row', async () => {
     // The boot-order contract (review CRITICAL-1 regression pin): the
-    // constraint table MUST be armed BEFORE attachWindowStore — otherwise
+    // constraint table MUST be active BEFORE attachWindowStore — otherwise
     // every persisted row is skipped at rehydrate and the first checkpoint's
     // deleteStale([]) wipes them all.
     const engine = new RateLimiter();
@@ -80,11 +80,11 @@ describe('rate-limit window store (real SQLite round-trip)', () => {
 
     const store = (await openRateLimitWindowStore(tracesDir + '-engine'))!;
     // Seed a persisted row the way a previous lifetime's checkpoint would
-    // (wall-clock pairs): one live event for the armed constraint.
+    // (wall-clock pairs): one live event for the active constraint.
     store.save(`${apiKeySubject('w1')}|60000|requests`, JSON.stringify([[Date.now(), 7]]));
 
     const rehydrated = engine.attachWindowStore(store);
-    assert.strictEqual(rehydrated, 1, 'the armed constraint rehydrates its row');
+    assert.strictEqual(rehydrated, 1, 'the active constraint rehydrates its row');
 
     // The rehydrated history binds: it counts into the live sum.
     const snap = engine.snapshot().find((w) => w.subject === apiKeySubject('w1'));

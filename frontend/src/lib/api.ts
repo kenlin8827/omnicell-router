@@ -1016,7 +1016,6 @@ export interface TraceRecord {
     inboundWire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses';
   };
   routing: {
-    layerUsed: 'layer0' | 'entry' | 'layer2';
     targetTier: 'lite' | 'plus' | 'pro' | 'ultra';
     confidence: number;
     reason: string;
@@ -1024,6 +1023,11 @@ export interface TraceRecord {
     reasonCode?: string;
     reasonParams?: ReasonParams;
     sessionRatchetApplied: boolean;
+    /** Tier provenance (ADR-0001 §1); absent on legacy rows. */
+    decisionSource?: 'forced' | 'mode' | 'route_entry' | 'combo' | 'judge_prior' | 'default' | 'session_pinned';
+    isPrimary?: boolean;
+    turnId?: string;
+    priorSignal?: { tier: 'lite' | 'plus' | 'pro' | 'ultra'; confidence: number };
   };
   execution: {
     modelUsed: string;
@@ -1053,10 +1057,10 @@ export interface TraceRecord {
     actualEffort?: ReasoningEffort;
     reasoningDegraded?: boolean;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
-     *  (l2-decision / entry / directive / model default; legacy rows from the
+     *  (judge / entry / directive / model default; legacy rows from the
      *  retired retry-escalation ladder may still read 'escalation' — display
      *  only). Absent on old rows. */
-    effortSource?: 'client' | 'l2-decision' | 'entry' | 'directive' | 'default' | 'escalation';
+    effortSource?: 'client' | 'judge' | 'entry' | 'directive' | 'default' | 'escalation';
     /**
      * OUTBOUND stream tag of the served attempt: `'sse'` = the upstream SSE
      * reader ran, `'buffered'` = one buffered provider call. `'sse'` with
@@ -1254,7 +1258,6 @@ export interface CaptureEvent {
   wire: RawWireCapture;
   routing?: {
     tierUsed?: string;
-    layerUsed?: string;
     modelUsed?: string;
     provider?: string;
     fallbackOccurred?: boolean;
@@ -1265,8 +1268,8 @@ export interface CaptureEvent {
   error?: string;
   /** Redacted proxy origin when the upstream call went through a proxy (upstream events only). */
   proxy?: string;
-  /** Why this exchange happened when it is NOT ordinary turn traffic. 'l2-decision' = the L2 decision layer's decision-model call. Absent = ordinary traffic. */
-  purpose?: 'l2-decision';
+  /** Why this exchange happened when it is NOT ordinary turn traffic. 'judge' = the routing judge's decision-model call. Absent = ordinary traffic. */
+  purpose?: 'judge';
   /**
    * SSE tag for THIS phase (mirrors the backend event). On a REQUEST event:
    * the body asked for a streamed answer (client side: the caller's `stream`
@@ -1300,15 +1303,15 @@ export type CaptureExchangeDirection = 'client' | 'upstream';
 /**
  * ONE HTTP exchange = one request event + its response event, paired by
  * `exchangeId`. A request owns 2-N of these (client, upstream, every failover
- * attempt, the Layer-2 decision pair). `attempt` is 1-based within
+ * attempt, the routing judge decision pair). `attempt` is 1-based within
  * `(requestId, direction, purpose)`; no hop is ever overwritten.
  */
 export interface CaptureExchange {
   direction: CaptureExchangeDirection;
   attempt: number;
   exchangeId: string;
-  /** `l2-decision` marks the Layer-2 decision pair (an upstream-direction exchange). */
-  purpose?: 'l2-decision';
+  /** `judge` marks the routing judge decision pair (an upstream-direction exchange). */
+  purpose?: 'judge';
   request?: CaptureEvent;
   response?: CaptureEvent;
   /** response.ts - request.ts (whole exchange duration). */
@@ -1352,12 +1355,12 @@ export interface CaptureRequest {
 
 /**
  * The last exchange of one direction — the one that served the client. Omit
- * `purpose` for the ordinary exchange; pass `'l2-decision'` for the decision pair.
+ * `purpose` for the ordinary exchange; pass `'judge'` for the decision pair.
  */
 export function primaryExchange(
   request: CaptureRequest,
   direction: CaptureExchangeDirection,
-  purpose?: 'l2-decision'
+  purpose?: 'judge'
 ): CaptureExchange | undefined {
   let found: CaptureExchange | undefined;
   for (const ex of request.exchanges ?? []) {
@@ -1372,7 +1375,7 @@ export function exchangeEvent(
   request: CaptureRequest,
   direction: CaptureExchangeDirection,
   phase: 'request' | 'response',
-  purpose?: 'l2-decision'
+  purpose?: 'judge'
 ): CaptureEvent | undefined {
   return primaryExchange(request, direction, purpose)?.[phase];
 }
@@ -1410,12 +1413,12 @@ export function toCaptureRequestView(raw: CaptureRequest): CaptureRequestView {
     clientResponse: exchangeEvent(raw, 'client', 'response'),
     upstreamRequest: exchangeEvent(raw, 'upstream', 'request'),
     upstreamResponse: exchangeEvent(raw, 'upstream', 'response'),
-    decisionRequest: exchangeEvent(raw, 'upstream', 'request', 'l2-decision'),
-    decisionResponse: exchangeEvent(raw, 'upstream', 'response', 'l2-decision'),
+    decisionRequest: exchangeEvent(raw, 'upstream', 'request', 'judge'),
+    decisionResponse: exchangeEvent(raw, 'upstream', 'response', 'judge'),
   };
   const client = primaryExchange(raw, 'client');
   const upstream = primaryExchange(raw, 'upstream');
-  const decision = primaryExchange(raw, 'upstream', 'l2-decision');
+  const decision = primaryExchange(raw, 'upstream', 'judge');
   if (client) {
     view.gatewayLatencyMs = client.latencyMs;
     view.gatewayTtftMs = client.ttftMs;
@@ -1691,7 +1694,7 @@ export interface SessionRecord {
    */
   lastRequestedEffort?: ReasoningEffort;
   lastActualEffort?: ReasoningEffort;
-  lastEffortSource?: 'client' | 'l2-decision' | 'entry' | 'directive' | 'default' | 'escalation';
+  lastEffortSource?: 'client' | 'judge' | 'entry' | 'directive' | 'default' | 'escalation';
   lastReasoningDegraded?: boolean;
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
@@ -1827,7 +1830,7 @@ export interface CombosResponse {
 }
 
 /** Result of the combo end-to-end test (POST /api/admin/combos/:id/test).
- * Mirror of the console contract — machine limbs only; the page composes the
+ * Mirror of the console contract — machine fields only; the page composes the
  * display. `ok:false` is a real test outcome (chain exhausted, member
  * rejected); precondition failures (inactive id) throw OcApiError instead. */
 export interface ComboTestResult {
@@ -1844,7 +1847,7 @@ export interface ComboTestResult {
 }
 
 /** Result of the tier end-to-end test (POST /api/admin/tiers/:tier/test).
- * Same limbs as ComboTestResult but keyed by `tier`. ok:false is a real test
+ * Same fields as ComboTestResult but keyed by `tier`. ok:false is a real test
  * outcome (chain exhausted, every member rejected); an unknown tier name is a
  * precondition that throws OcApiError with reasonCode instead. */
 export interface TierTestResult {
@@ -1881,7 +1884,7 @@ export type TierName = 'lite' | 'plus' | 'pro' | 'ultra';
 
 /* ─── Route-entry experience table (ADR-0011, admin API client) ─────────── */
 
-export type RouteEntrySource = 'l2_confident' | 'human';
+export type RouteEntrySource = 'judge_confident' | 'human';
 
 export interface RouteEntryRow {
   promptHash: string;
@@ -4183,7 +4186,6 @@ export interface LocalPlanResponse {
   };
 }
 
-
 export const api = {
   async getStatus(): Promise<GatewayStatusResponse> {
     const res = await fetch('/api/admin/status');
@@ -4465,6 +4467,27 @@ export const api = {
     if (!res.ok) return null;
     const json = await res.json();
     return json?.outcome ?? null;
+  },
+
+  /** Judge decision-sample sink: bytes against its ceiling + pause state. */
+  async getDecisionDataset(): Promise<{
+    enabled: boolean;
+    path: string;
+    sizeBytes: number;
+    capBytes: number;
+    paused: boolean;
+  }> {
+    const res = await fetch('/api/admin/decider/dataset');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()).dataset;
+  },
+
+  /** Archive the sample file aside (never truncate) so collection resumes. */
+  async archiveDecisionDataset(): Promise<{ ok: boolean; archivedAs?: string; error?: string }> {
+    const res = await fetch('/api/admin/decider/dataset', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    return { ok: json.ok, archivedAs: json.archivedAs, error: json.error };
   },
 
   /** Comment-dictionary language for config.yaml (re-)annotation: derived
@@ -4916,7 +4939,7 @@ export const api = {
   /** One-shot combo end-to-end test — a REAL minimal completion through the
    * production pipeline (burns quota, lands in logs). 4xx preconditions
    * (combo_inactive) throw OcApiError with the reasonCode for local
-   * composition; a failed test itself answers 200 with ok:false limbs. */
+   * composition; a failed test itself answers 200 with ok:false results. */
   async testCombo(id: string): Promise<ComboTestResult> {
     const res = await fetch(`/api/admin/combos/${encodeURIComponent(id)}/test`, { method: 'POST' });
     if (!res.ok) {
@@ -4934,7 +4957,7 @@ export const api = {
    * tier via the auto-<tier> virtual entry, the same force_tier path a
    * client's request takes (burns quota, lands in logs). Unknown tier names
    * throw OcApiError with the reasonCode; a failed test answers 200 with
-   * ok:false limbs. */
+   * ok:false results. */
   async testTier(tier: string): Promise<TierTestResult> {
     const res = await fetch(`/api/admin/tiers/${encodeURIComponent(tier)}/test`, { method: 'POST' });
     if (!res.ok) {
@@ -5600,7 +5623,7 @@ export const api = {
     return res.json();
   },
 
-  /** Rate-limiter snapshot — live windows for every armed subject. */
+  /** Rate-limiter snapshot — live windows for every active subject. */
   async getRateLimitWindows(): Promise<{ status: string; windows: RateLimitSnapshotEntry[] }> {
     const res = await fetch('/api/admin/ratelimit');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -6720,7 +6743,7 @@ export const api = {
   /** Manual refresh (POST /api/admin/quota/refresh): one pair, or the whole
    *  schedule when no identity given. The backend invalidates and then runs
    *  ONE bounded probe cycle inside the request — resolving means the next
-   *  GET already carries fresh numbers, unless an armed 429 gate stopped it
+   *  GET already carries fresh numbers, unless an active 429 gate stopped it
    *  (`rateLimited`) or the budget ran out (`pending` left for the next tick). */
   async refreshQuota(target?: { providerId: string; keyHashPrefix: string }): Promise<{
     status: string;
@@ -6742,7 +6765,7 @@ export const api = {
   },
 
   /**
-   * Arm / clear ONE credential's outbound caps (config `credentials:` overlay
+   * Set / clear ONE credential's outbound caps (config `credentials:` overlay
    * write — the credential itself is not touched). `limits: []` or `null`
    * clears the entry. Hot: the gateway reloads the rule table on save.
    */
@@ -8376,7 +8399,7 @@ export type ProbeHintCode =
   | 'egressRefused';
 
 /** Result of the one-shot provider/model connectivity probe (POST .../test).
- * Mirror of backend ProbeResult (opencode/probe.ts) — machine limbs only;
+ * Mirror of backend ProbeResult (opencode/probe.ts) — machine fields only;
  * the console composes the localized display via composeProbeError().
  * HTTP failures carry no diagnosis text by design (product decision
  * 2026-10-14): status + echoed upstream body only. */
@@ -8552,7 +8575,7 @@ export type CredentialHealth = CredentialMeta & {
   openPairs: number;
   /** Latest OPEN pair breaker's cooldown end (epoch ms) — only present when openPairs > 0. */
   cooldownUntilMs?: number;
-  /** Outbound rate-limit rules armed for THIS credential (config `credentials:` overlay). */
+  /** Outbound rate-limit rules active for THIS credential (config `credentials:` overlay). */
   limits?: RateLimitRule[];
   /**
    * Quota tracking overlay — present ONLY when the credential's
@@ -8784,7 +8807,7 @@ export interface RateLimitEvent {
  * of the same model+provider+credential+errorClass+role fold into one entry
  * (`count`, `lastTs`) within the 10s coalescing window.
  */
-export type FailureEventRole = 'serving' | 'l2-decision' | 'probe';
+export type FailureEventRole = 'serving' | 'judge' | 'probe';
 
 /** Mirrors backend `FailureErrorClass`: the breaker classifier's category
  *  vocabulary plus TIMEOUT (decision deadline — no HTTP status to classify). */
@@ -9282,7 +9305,7 @@ export const opencodeApi = {
   },
 
   /** Dismiss one package's environment advisories for the installed version, or
-   *  re-arm them by passing no codes (ADR-0042). This is the escape hatch: the
+   *  re-trigger them by passing no codes (ADR-0042). This is the escape hatch: the
    *  verdict is the package's, a package can be wrong, and a soft warning with
    *  no way to silence it is a badge the operator can never clear. */
   async acknowledgePluginEnvironment(id: string, codes: string[]): Promise<{ status: string; acknowledged: string[] }> {

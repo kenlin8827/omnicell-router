@@ -33,7 +33,7 @@ import type { TransportContext } from './types.js';
  * so the OFF path still produces zero events, byte-identical to the
  * structural capture exemption.
  * The FULL CHAIN is emitted: the client exchange AND — through the ctx passed
- * to the executor — the upstream call, whichever limb serves it (native
+ * to the executor — the upstream call, whichever path serves it (native
  * vendor passthrough or the synthesized conversion call). FinOps
  * rows and trace records stay excluded.
  */
@@ -171,7 +171,7 @@ export async function runDecisionSurface(
   // conversion chat call, per the model's wire)
   // emits its request/response pair too — the full chain is visible
   // on one turn. No `purpose`: within this surface's own turn the upstream
-  // events are unambiguous (unlike the L2 decision exchange inside a CHAT turn).
+  // events are unambiguous (unlike the judge decision exchange inside a CHAT turn).
   // The gateway-response event is finalized by the transport's terminal send
   // once the client ctx is registered — the same lazy-ctx mechanism the chat
   // path uses on both transports.
@@ -239,7 +239,7 @@ export async function runDecisionSurface(
   // Outbound rate-limit accounting for this pool-free wire. The decision
   // executor bypasses executeCandidatePool (and the breaker) by contract, so
   // the limiter hooks live HERE — at the SURFACE, never in decide.ts (that
-  // executor is shared with the L2 decision layer, and internal calls stay unmetered
+  // executor is shared with the routing judge, and internal calls stay unmetered
   // by policy). Serving identity: the default credential is the credential
   // registry.execute serves with when no selector is passed (registry
   // invariant), so no chain = nothing addressable = pure no-op degeneracy.

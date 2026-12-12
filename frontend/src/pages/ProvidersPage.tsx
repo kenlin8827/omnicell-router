@@ -652,7 +652,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
           {formatCountdown(remaining)}
         </span>
       )}
-      {/* Outbound caps armed for THIS credential (config credentials: overlay).
+      {/* Outbound caps active for THIS credential (config credentials: overlay).
           The count is the rule count; per-rule detail lives in the tooltip. */}
       {(credential.limits ?? []).length > 0 && (
         <span
@@ -1120,7 +1120,7 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
 /**
  * Outbound rate-limit overlay editor for ONE credential. Caps shape traffic
  * toward the provider (outbound); the window list is the live sliding-ledger
- * view, so what the operator arms is immediately verifiable.
+ * view, so what the operator enables is immediately verifiable.
  */
 const CredentialLimitsDialog: React.FC<{
   providerId: string;
@@ -1977,7 +1977,7 @@ export const ProvidersPage: React.FC = () => {
   };
 
   /** Open the overlay editor for one credential: seed the draft from the row's
-   *  armed rules and pull the live windows so usage shows up immediately. */
+   *  active rules and pull the live windows so usage shows up immediately. */
   const openLimitsDialog = async (providerId: string, a: CredentialHealth) => {
     if (!a.keyHashPrefix) return;
     setLimitsTarget({ providerId, credential: a });
@@ -2026,7 +2026,7 @@ export const ProvidersPage: React.FC = () => {
   };
 
   /**
-   * Password dialog — the LOCKED arm of the copy gesture (see
+   * Password dialog — the LOCKED branch of the copy gesture (see
    * `handleCredentialCopyKey`). The key never transits this page's state: every
    * response passes straight into the clipboard and is forgotten.
    */

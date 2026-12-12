@@ -365,9 +365,26 @@ export type RoutingMode = 'smart' | 'cost' | 'quality';
  */
 export type CostEscalation = 'to_fallback_tier' | 'never';
 
+/**
+ * Zero-config routing policy for `auto` turns (ADR-0001 §1).
+ *
+ * Every auto turn without a judge adoption serves the default plus tier. It
+ * never means "cheapest": a cold gateway keeps the historical plus quality
+ * default, and tool/schema turns are never downgraded below plus.
+ */
+export interface RoutingAutoConfig {
+  /**
+   * Tiers a judge adoption may consider. Absent = all four. A tier excluded
+   * here is never selected, even when its pool has healthy members (e.g. an
+   * operator keeps ultra manual-only).
+   */
+  allowedTiers?: TierLevel[];
+}
+
 export interface RoutingConfig {
-  mode: RoutingMode; // smart = rules/Layer2 decision layer cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
+  mode: RoutingMode; // smart = rules/judge cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
   costEscalation?: CostEscalation; // cost-mode failure escalation; missing = 'to_fallback_tier'
+  auto?: RoutingAutoConfig;
 }
 
 export interface OpenCodeConfig {
@@ -629,7 +646,7 @@ export interface MihomoConfig {
 }
 
 /**
- * Outbound proxy for upstream calls (model providers, Layer2 decision layer, catalog sync).
+ * Outbound proxy for upstream calls (model providers, judge, catalog sync).
  * Resolution order: loopback targets are NEVER proxied → excludes (force direct)
  * → includes (allowlist: an EMPTY list means nothing is proxied) → the effective
  * endpoint → direct.
@@ -654,7 +671,7 @@ export interface MihomoConfig {
  * `egressEndpointUrl()`, which has no list gate (ADR-0018 §4).
  */
 export interface ProxyConfig {
-  enabled?: boolean; // master switch; default false — arms the allowlist, never routes by itself
+  enabled?: boolean; // master switch; default false — activates the allowlist, never routes by itself
   mode?: ProxyMode; // default 'manual' — pre-existing files keep proxy.url
   url?: string; // manual-mode proxy URL, http(s)://[user:pass@]host:port — embedded credentials are sent as Proxy-Authorization (verified on Bun and Node, incl. CONNECT); empty = direct
   includes?: string[]; // allowlist: ONLY matching models/providers go through proxy; empty = all direct
@@ -823,55 +840,54 @@ export interface IngressProxyConfig {
  */
 
 /**
- * Layer 2 decision layer configuration. The decision layer calls a REGISTERED model over the
+ * Routing judge configuration. The judge calls a REGISTERED model over the
  * gateway's own System One protocol — there is no vendor endpoint,
  * credential or wire format to configure: `provider`, `baseUrl` and `apiKey`
  * are gone. Point `model` at any registered id (any chat model serves via
  * protocol conversion); when it is omitted, `systemone.defaultModel` is used.
  */
-export interface Layer2DecisionConfig {
+export interface JudgeConfig {
   enabled: boolean;
   /** Registered model id, or 'auto' to fall back to `systemone.defaultModel`. */
   model?: string;
   timeoutMs?: number;
-  decisionCache?: { // reuse prior decision layer decisions for identical contexts
+  /**
+   * Minimum self-reported confidence for the judge to serve its tier
+   * directly. Below it the default plus tier answers. Default 0.65.
+   */
+  adoptThreshold?: number;
+  decisionCache?: { // reuse prior judge decisions for identical contexts
     enabled?: boolean; // default true
     ttlSeconds?: number; // default 1800
     maxEntries?: number; // default 500
   };
   /**
-   * L2 decision DATASET sampling — single-key gate: records sampled decisions
-   * (state + answer + tier) to data/layer2-decisions.jsonl for future
-   * decision-model distillation. Default OFF (state carries user conversation
-   * content); hot-applied on config save — no restart; writes pause once the
-   * file exceeds 64 MB. NOT to be confused with the requestCapture audit
-   * log, which captures the decision layer's HTTP exchange under the single
-   * capture master instead.
+   * Judge decision DATASET sampling — single-key gate: records sampled
+   * decisions (state + answer + tier) to data/judge-decisions.jsonl for
+   * future decision-model distillation. Default OFF (state carries user
+   * conversation content); hot-applied on config save — no restart; writes
+   * pause once the file exceeds 512 MB. NOT to be confused with the
+   * requestCapture audit log, which captures the judge's HTTP exchange under
+   * the single capture master instead.
    */
   collectEnabled?: boolean;
   /**
-   * L2-decided thinking level (ADR-0012): the decision layer's System One call
-   * also asks for an effort level (7-level ladder) for requests that omit
-   * `reasoning_effort`. Default FALSE — a decision model-decided level spends
-   * thinking tokens nobody explicitly ordered, so it is opt-in. The
-   * decision cache namespaces on this flag, so toggling never resurrects
-   * stale effort answers.
+   * Judge-decided thinking level (ADR-0012): the judge's System One call also
+   * asks for an effort level (7-level ladder) for requests that omit
+   * `reasoning_effort`. Default FALSE — a judge-decided level spends thinking
+   * tokens nobody explicitly ordered, so it is opt-in. The decision cache
+   * namespaces on this flag, so toggling never resurrects stale effort answers.
    */
   effortDecision?: boolean;
   /**
-   * Lowest effort level the decision layer may assign (ADR-0011). Only bounds
-   * the model's own answer — a client-explicit `reasoning_effort` is never
+   * Lowest effort level the judge may assign (ADR-0011). Only bounds the
+   * model's own answer — a client-explicit `reasoning_effort` is never
    * touched (the effort question is not even asked then). Default 'low':
    * automatic machinery never silently strips thinking below that, while
-   * explicit `@ocr-effort-down` remains the user's own lever.
+   * explicit `` remains the user's own lever.
    */
   effortFloor?: ReasoningEffort;
   // Retired keys `decisionCapture` (pre-collectEnabled) are stripped at load.
-}
-
-
-export interface ClassifierConfig {
-  layer2?: Layer2DecisionConfig;
 }
 
 /**
@@ -1424,7 +1440,7 @@ export interface RouterConfig {
   port: number;
   host: string;
   /** Admin key (client.adminKey on disk): full /v1/* access, never metered,
-   *  and the programmatic Bearer limb for /api/admin/* when webAuth is active. */
+   *  and the programmatic Bearer path for /api/admin/* when webAuth is active. */
   adminKey?: string;
   /** Per-client inference keys (client.apiKeys on disk): each sk-ocr-* key has
    *  its own limits / modelAccess / expiry and is metered. */
@@ -1446,7 +1462,7 @@ export interface RouterConfig {
   tiers?: TiersConfig;
   routing?: RoutingConfig;
   fallback: FallbackConfig;
-  classifier?: ClassifierConfig;
+  judge?: JudgeConfig;
   /** System One protocol surface (POST /v1/systemone). */
   systemone?: SystemoneSurfaceConfig;
   /** OpenAI Responses protocol surface (POST /v1/responses). */
@@ -1508,7 +1524,7 @@ export interface RouterConfig {
  * Quota tracking scheduler knobs. The KNOWLEDGE (probe table +
  * code adapters) ships with the release; this section only tunes scheduling:
  * `enabled` is the kill switch (default ON — activation follows credentials,
- * a covered provider's credential appearing arms its probes), `intervalMs`
+ * a covered provider's credential appearing activates its probes), `intervalMs`
  * is the due-based tick (clamped [10s, 1h] at construction).
  */
 export interface QuotaConfig {

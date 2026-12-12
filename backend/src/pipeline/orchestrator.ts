@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent, InputItem, MessageItem } from '../ir/types.js';
-import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TIER_RANK, TierLevel, COST_MODE_TIER_CEILING, clampTierToCeiling, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, clampTierToCeiling, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
@@ -12,12 +12,12 @@ import {
   routeEntriesGate,
   promptHashOf,
   normalizePrompt,
-  L2_CONFIDENT_THRESHOLD,
+  JUDGE_CONFIDENT_THRESHOLD,
 } from '../router/route-entries.js';
 import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDirectives, type DirectiveScan } from './directives.js';
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
-import { DEFAULT_LAYER2_EFFORT_FLOOR } from '../config/defaults.js';
+import { DEFAULT_JUDGE_EFFORT_FLOOR } from '../config/defaults.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
@@ -391,8 +391,9 @@ const PROMPT_HINT_HEADER = 'x-ocr-prompt-hint';
 
 /**
  * Envelope resolution inputs for ONE request: the harness profile scoped from
- * the User-Agent (layer 2, vocabulary) and the self-declared prompt (layer 0,
- * authoritative). Resolved once per request on the display path.
+ * the User-Agent (ADR-0025's vocabulary rung) and the self-declared prompt
+ * (the declared-prompt rung, authoritative). Resolved once per request on the
+ * display path.
  */
 interface EnvelopeHints {
   readonly profile?: HarnessProfile;
@@ -541,22 +542,34 @@ export class PipelineOrchestrator {
   }
 
   /**
-   * Auto-request routing with the experience table in front of the decision layer
-   * (ADR-0011): an entry hit short-circuits L2 entirely — the table IS a
+   * Auto-request routing with the experience table in front of the judge
+   * (ADR-0011): an entry hit short-circuits the judge entirely — the table IS a
    * prior judgment. Explicit request tiers (`forceTier`) and the global
-   * routing mode's tier pin (`modeTier`) skip the table: both are layer0
-   * decisions by definition. On an L2 judgment the router behaves exactly as
-   * before (decision layer → plus baseline).
+   * routing mode's tier pin (`modeTier`) skip the table: both are
+   * deterministic decisions by definition. A table miss falls through to the
+   * judge, then the plus default tier (ADR-0001 §2b).
    */
   private async routeAutoDecision(
     request: CanonicalRequest,
     decisionCapture: UpstreamEventContext | undefined,
     sessionId: string,
     promptHash: string | undefined,
-    modeTier?: TierLevel
+    modeTier: TierLevel | undefined,
+    context: {
+      isPrimary: boolean;
+      turnIndex: number | null;
+      turnId?: string;
+      sessionTier?: TierLevel;
+    },
   ): Promise<RoutingDecision> {
     const gate = routeEntriesGate();
-    if (gate.enabled !== false && promptHash && !request.routerOptions?.forceTier && !modeTier) {
+    if (
+      context.isPrimary &&
+      gate.enabled !== false &&
+      promptHash &&
+      !request.routerOptions?.forceTier &&
+      !modeTier
+    ) {
       const entry = getRouteEntryStore().hit(promptHash, sessionId);
       if (entry) {
         // The entry's effort is part of the experience; a client-explicit
@@ -576,24 +589,34 @@ export class PipelineOrchestrator {
           reason: `Experience table hit — this prompt previously served at ${entry.tier}`,
           reasonCode: 'entry.hit',
           reasonParams: { tier: entry.tier, source: entry.source, hits: entry.hitCount },
-          layerUsed: 'entry',
           needsSchemaValidation: declaresJsonContract(request),
+          isPrimary: true,
+          turnId: context.turnId,
+          decisionSource: 'route_entry',
         };
       }
     }
     return RouterEngine.routeAsync(
       request,
-      this.config.classifier,
+      this.config.judge,
       this.registry,
       this.config.systemone?.defaultModel,
       // Archive label for the decision wire, present only while capture is on.
       // The conversation id itself is `sessionId` above; the decision exchange
       // copies it onto events and does not own the session.
       decisionCapture,
-      // Failure attribution: decision layer wire failures land in the failure_events
+      // Failure attribution: judge wire failures land in the failure_events
       // ledger tagged with THIS conversation, whatever the capture switch.
       sessionId,
-      modeTier
+      modeTier,
+      this.config.routing,
+      {
+        isPrimary: context.isPrimary,
+        turnIndex: context.turnIndex,
+        turnId: context.turnId,
+        sessionTier: context.sessionTier,
+        judgeAdoptThreshold: this.config.judge?.adoptThreshold,
+      },
     );
   }
 
@@ -1059,18 +1082,22 @@ export class PipelineOrchestrator {
       });
     }
 
-    // 3. Multi-Layer Hierarchical Router (Layer 0 rules -> experience table ->
-    // Layer 2 System One decision -> plus baseline)
-    // Combo requests bypass the classifier entirely: the combo id IS the
+    // 3. Automatic router (explicit choices -> experience table -> judge ->
+    // plus default tier).
+    // Combo requests bypass the judge entirely: the combo id IS the
     // explicit routing decision; targetTier here is a placeholder — the
     // executed member's real tier overwrites it after the pool run.
     //
     // ADR-0012 honesty snapshot: the CLIENT's wire value is captured before
-    // ANY gateway injection (routeAutoDecision's entry hit, the decision layer
+    // ANY gateway injection (routeAutoDecision's entry hit, the judge
     // injection below, the `@ocr-effort-*` directive, model defaultEffort). The
     // local `requestedEffort` read later is the EFFECTIVE ask the machinery
     // served against; `effortSource` says whose ask it was.
     const clientEffort = effortOf(normalizedRequest);
+    const turnIndex = requestTurn.turnIndex;
+    const isPrimaryTurn = requestTurn.isPromptStart && turnIndex !== null;
+    const turnId = turnIndex !== null ? `${sessionId}:${turnIndex}` : undefined;
+    const sessionTier = this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
     const initialDecision: RoutingDecision = comboId
       ? {
         targetTier: 'plus',
@@ -1078,10 +1105,17 @@ export class PipelineOrchestrator {
         reason: `Using custom combo '${comboId}' — your chosen models, no automatic routing`,
         reasonCode: 'combo',
         reasonParams: { combo: comboId },
-        layerUsed: 'layer0',
         needsSchemaValidation: false,
+        isPrimary: isPrimaryTurn,
+        turnId,
+        decisionSource: 'combo',
       }
-      : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier);
+      : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier, {
+        isPrimary: isPrimaryTurn,
+        turnIndex,
+        turnId,
+        sessionTier,
+      });
 
     // Explicit-model honesty: the engine's 'forced' code here reflects the
     // forceTier address resolution INJECTED from the named model's registration
@@ -1097,19 +1131,20 @@ export class PipelineOrchestrator {
       initialDecision.reasonParams = { model: explicitModel.id, ...(explicitModel.tier ? { tier: explicitModel.tier } : {}) };
     }
 
-    // ADR-0012 §1 + ADR-0011 floor: L2-decided effort joins the request
+    // ADR-0012 §1 + ADR-0011 floor: judge-decided effort joins the request
     // exactly like a route-entry hit — only into an omitted field (the
-    // decision layer is only ASKED when the client omitted it, so the guard is
-    // belt-and-braces), and it is floored at `classifier.layer2.effortFloor`.
+    // judge is only ASKED when the client omitted it, so the guard is
+    // belt-and-braces), and it is floored at `judge.effortFloor`.
     // Automatic machinery never strips thinking below that on its own; the
-    // only lever below the floor is the user's `@ocr-effort-down`.
+    // only lever below the floor is the user's own explicit effort request
+    // (client field or directive).
     if (
       !comboId &&
-      initialDecision.layerUsed === 'layer2' &&
+      initialDecision.decisionSource === 'judge_prior' &&
       initialDecision.effort &&
       effortOf(normalizedRequest) === undefined
     ) {
-      const floor = this.config.classifier?.layer2?.effortFloor ?? DEFAULT_LAYER2_EFFORT_FLOOR;
+      const floor = this.config.judge?.effortFloor ?? DEFAULT_JUDGE_EFFORT_FLOOR;
       const floorRank = EFFORT_LADDER.indexOf(floor);
       const servedEffort =
         EFFORT_LADDER.indexOf(initialDecision.effort) < floorRank ? floor : initialDecision.effort;
@@ -1120,14 +1155,14 @@ export class PipelineOrchestrator {
         ...(initialDecision.effortConfidence !== undefined ? { effortConfidence: initialDecision.effortConfidence } : {}),
       };
       if (servedEffort !== initialDecision.effort) {
-        // Floor clamp is the one silent-quality-loss risk in the L2 effort
+        // Floor clamp is the one silent-quality-loss risk in the judge effort
         // path — ledger it so the operator can see whose judgement landed.
         appendRoutingLedger({
           kind: 'effort_change',
           sessionId,
           promptHash,
           detail: {
-            source: 'l2-decision',
+            source: 'judge',
             baseline: 'floor',
             from: initialDecision.effort,
             to: servedEffort,
@@ -1139,15 +1174,15 @@ export class PipelineOrchestrator {
 
     // Provenance (ADR-0012 §2): whoever first filled the field after the
     // snapshot owns the ask. The entry hit mutates the request INSIDE
-    // routeAutoDecision; the decision layer injection lands just above.
+    // routeAutoDecision; the judge injection lands just above.
     // Directive and model-default writes re-attribute at their own sites below.
     let effortSource: EffortSource | undefined =
       clientEffort !== undefined
         ? 'client'
         : effortOf(normalizedRequest) !== undefined
-          ? initialDecision.layerUsed === 'entry'
+          ? initialDecision.decisionSource === 'route_entry'
             ? 'entry'
-            : 'l2-decision'
+            : 'judge'
           : undefined;
 
     // 4. Apply Monotonic Session Ratchet — three session-interaction modes,
@@ -1175,6 +1210,7 @@ export class PipelineOrchestrator {
           : 'ratchet';
     let decision: RoutingDecision;
     let ratchetApplied = false;
+    let ratchetRewroteTier = false;
     let sessionRequestCount: number;
     if (sessionMode === 'stateless') {
       decision = {
@@ -1236,6 +1272,13 @@ export class PipelineOrchestrator {
       decision.sessionRatchetApplied = ratchetResult.ratchetApplied;
       decision.sessionLookupType = preResolvedSession.lookupType;
       ratchetApplied = ratchetResult.ratchetApplied;
+      // A rewrite (downgrade intercept, or sticky keeping its peak) makes the
+      // served tier SESSION evidence, not this prompt's evidence: it must never
+      // become a global RouteEntry row. A monotonic upgrade keeps the judge's
+      // own proposed tier, so it stays writable.
+      ratchetRewroteTier =
+        ratchetResult.ratchetApplied &&
+        ratchetResult.finalDecision.targetTier !== initialDecision.targetTier;
       sessionRequestCount = ratchetResult.session.requestCount;
     }
 
@@ -1608,6 +1651,7 @@ export class PipelineOrchestrator {
       this.registry.getCandidateModelsForTier(actualTier, true, { costOrder })[0] ||
       this.registry.getCandidateModelsForTier(actualTier, false, { costOrder })[0] ||
       this.registry.getModelForTier(actualTier, true, costOrder);
+
     // Reasoning-effort matching. `requestedEffort` is the
     // literal value the client sent (undefined if the field was omitted —
     // distinct from `'none'`, which is the client EXPLICITLY asking for no
@@ -1657,7 +1701,7 @@ export class PipelineOrchestrator {
     // Effort directives (`<prefix>effort-up` / `<prefix>effort-down`,
     // ADR-0011 rewrite) — EFFORT axis.
     // Baseline = the effective ask already in play (client value, else the
-    // entry/L2 injection, else the model default pinned just above), so the
+    // entry/judge injection, else the model default pinned just above), so the
     // step is relative to what this turn WOULD have served — symmetric with the
     // tier axis, which steps from the post-ratchet decision. Capability handling
     // belongs to the SERVING model, exactly like a client field: a STEP is
@@ -1984,7 +2028,7 @@ export class PipelineOrchestrator {
             // streams under the same commit-point contract as the direct path.
             relay,
             streamRouting: {
-              layerUsed: decision.layerUsed || 'layer0',
+              decisionSource: decision.decisionSource,
               sessionId,
               sessionRatchetApplied: ratchetApplied,
               sessionLookupType: preResolvedSession.lookupType,
@@ -2084,7 +2128,7 @@ export class PipelineOrchestrator {
           // preserved on the first candidate.
           let pool = this.registry.getCandidateModelsForTier(actualTier, true, { costOrder });
           if (pool.length === 0) pool = this.registry.getCandidateModelsForTier(actualTier, false, { costOrder });
-          // Bare-auto under a model-access policy: the classifier may land in a
+          // Bare-auto under a model-access policy: the judge may land in a
           // tier that holds no admissible model (allow: none whitelisted in that
           // tier; deny: every model of that tier tier-denied) — widen the pool
           // to every allowed model across tiers (chosen tier first, then by
@@ -2183,7 +2227,7 @@ export class PipelineOrchestrator {
           // output the cascade is about to throw away.
           relay,
           streamRouting: {
-            layerUsed: decision.layerUsed || 'layer0',
+            decisionSource: decision.decisionSource,
             sessionId,
             sessionRatchetApplied: ratchetApplied,
             sessionLookupType: preResolvedSession.lookupType,
@@ -2429,28 +2473,33 @@ export class PipelineOrchestrator {
     }
 
     // 7B. Experience-table write (ADR-0011) — post-success only: a failed turn
-    // leaves no trace, so only served truth is learned. The l2_confident write
+    // leaves no trace, so only served truth is learned. The judge_confident write
     // records what ACTUALLY served (failover/cascade truth), skipping
     // schema-cascade turns where the lite lead owns the tier decision.
     // Directives deliberately write NOTHING back: a manual override is an
     // operator/user decision, not statistical experience to bake into routing.
     // A NO-OP directive changed nothing, so the ordinary observation stays
     // learnable; a directive that CHANGED an axis skips the write entirely.
+    // A session-ratchet REWRITE is also skipped: persisting the session ceiling
+    // under a prompt hash would turn one conversation's peak into every future
+    // conversation's starting tier (ADR-0011 §2). A monotonic upgrade still
+    // writes the judge's own tier.
     if (routeEntriesOn && promptHash) {
       const entryStore = getRouteEntryStore();
       if (
-        decision.layerUsed === 'layer2' &&
-        (decision.confidence ?? 0) >= L2_CONFIDENT_THRESHOLD &&
+        decision.decisionSource === 'judge_prior' &&
+        (decision.confidence ?? 0) >= JUDGE_CONFIDENT_THRESHOLD &&
         !decision.needsSchemaValidation &&
         !tierDirectiveChanged &&
-        !effortDirectiveChanged
+        !effortDirectiveChanged &&
+        !ratchetRewroteTier
       ) {
         entryStore.upsert(
           {
             promptHash,
             tier: actualTier,
             effort: actualEffort,
-            source: 'l2_confident',
+            source: 'judge_confident',
             confidence: decision.confidence,
             // Display aid only: client metadata envelopes (Cursor's
             // `<timestamp>`, Claude Code's `<system-reminder>`) are dropped so
@@ -2473,7 +2522,7 @@ export class PipelineOrchestrator {
           kind: 'entry_write',
           sessionId,
           promptHash,
-          detail: { source: 'l2_confident', tier: actualTier, confidence: decision.confidence },
+          detail: { source: 'judge_confident', tier: actualTier, confidence: decision.confidence },
         });
       }
     }
@@ -2534,7 +2583,6 @@ export class PipelineOrchestrator {
         ...(clientRef ? { clientRef } : {}),
       },
       routing: {
-        layerUsed: (decision.layerUsed || 'layer0') as any,
         targetTier: actualTier,
         confidence: decision.confidence,
         reason: decision.reason,
@@ -2542,6 +2590,10 @@ export class PipelineOrchestrator {
         reasonParams: decision.reasonParams,
         sessionRatchetApplied: ratchetApplied,
         sessionLookupType: preResolvedSession.lookupType,
+        decisionSource: decision.decisionSource,
+        isPrimary: decision.isPrimary,
+        turnId: decision.turnId ?? turnId,
+        priorSignal: decision.priorSignal,
       },
       execution: {
         modelUsed: actualModel.id,
@@ -2636,7 +2688,10 @@ export class PipelineOrchestrator {
       response: finalResponse!,
       tierUsed: actualTier,
       modelUsed: actualModel.id,
-      layerUsed: decision.layerUsed || 'layer0',
+      decisionSource: decision.decisionSource,
+      isPrimary: decision.isPrimary ?? isPrimaryTurn,
+      turnId: decision.turnId ?? turnId,
+      priorSignal: decision.priorSignal,
       protocolUsed: protocolForWire(actualModel.wire ?? 'openai-chat'),
       fallbackOccurred,
       fallbackReason,
@@ -3378,7 +3433,7 @@ export class PipelineOrchestrator {
             );
           }
 
-          // Failure-ledger emission (serving role): the attempt's classifier
+          // Failure-ledger emission (serving role): the attempt's error-classifier
           // verdict is in hand — record the failed call regardless of whether
           // a later candidate rescues the turn (failover outcome is routing;
           // a failed call is fact). Repeats coalesce in the ledger, so a 429

@@ -1604,7 +1604,7 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     expect(body.credentials.map((a: { id: string }) => a.id)).toEqual(['c-b', 'c-a']);
     expect(body.credentials[0].suspect).toBe(false);
     expect(body.credentials[0].openPairs).toBe(0);
-    // masked-only wire contract (Decision 1 risk limb)
+    // masked-only wire contract (Decision 1 risk branch)
     expect(res.body).not.toContain(keyA);
     expect(res.body).not.toContain(keyB);
   });

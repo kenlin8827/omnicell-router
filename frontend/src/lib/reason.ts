@@ -14,6 +14,7 @@ export type Translate = (path: string, params?: Record<string, string | number>)
 const REASON_KEY: Record<string, string> = {
   forced: 'routing.reason.forced',
   default: 'routing.reason.default',
+  'auto.default': 'routing.reason.default',
   'entry.hit': 'routing.reason.entryHit',
   'directive.tier_up': 'routing.reason.directiveTierUp',
   'directive.tier_down': 'routing.reason.directiveTierDown',
@@ -21,12 +22,16 @@ const REASON_KEY: Record<string, string> = {
   'directive.effort_down': 'routing.reason.directiveEffortDown',
   'directive.tier_set': 'routing.reason.directiveTierSet',
   'directive.effort_set': 'routing.reason.directiveEffortSet',
-  'l2.system_one': 'routing.reason.l2SystemOne',
-  'l2.system_one_uncalibrated': 'routing.reason.l2SystemOneUncalibrated',
+  'judge.system_one': 'routing.reason.judgeSystemOne',
+  'judge.system_one_uncalibrated': 'routing.reason.judgeSystemOneUncalibrated',
+  // Legacy wire codes from persisted traces (pre-rename spelling).
+  'l2.system_one': 'routing.reason.judgeSystemOne',
+  'l2.system_one_uncalibrated': 'routing.reason.judgeSystemOneUncalibrated',
   'explicit.model': 'routing.reason.explicitModel',
   'session.escalated': 'routing.reason.sessionEscalated',
   'session.ratchet': 'routing.reason.sessionRatchet',
   'session.preserved': 'routing.reason.sessionPreserved',
+  'session.continuation': 'routing.reason.sessionContinuation',
   'session.sticky': 'routing.reason.sessionSticky',
   combo: 'routing.reason.combo',
   // Circuit-breaker trip reasons (backend BreakerReasonCode): cause codes render

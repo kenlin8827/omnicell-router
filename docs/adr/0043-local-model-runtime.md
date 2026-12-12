@@ -223,7 +223,7 @@ restart never loses sight of a live server:
   load is not a server.
 - Crash auto-restart is bounded (`LOCAL_RUN_MAX_RESTARTS` = 3 per
   `LOCAL_RUN_RESTART_WINDOW_MS` = 5 min, the counter resets after stable
-  serving), and only when the run asked for it. A restart re-arms the readiness
+  serving), and only when the run asked for it. A restart re-triggers the readiness
   window (`startedAt` = now, `readyAt` cleared): the 10-minute load guard
   measures from the NEW load, or a model that had served for hours before
   crashing would be killed as "load timed out" the moment it came back.

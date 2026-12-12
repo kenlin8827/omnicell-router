@@ -1,5 +1,5 @@
 /**
- * Scoped envelope vocabulary per agent harness — Layer 2 of the client
+ * Scoped envelope vocabulary per agent harness — harness-specific layer of the client
  * envelope resolution design (see docs/adr/0025-client-envelope-resolution.md).
  *
  * The structural rules in utils/client-envelope.ts are client-agnostic and

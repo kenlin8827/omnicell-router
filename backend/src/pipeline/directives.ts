@@ -28,7 +28,7 @@ import { DEFAULT_DIRECTIVE_PREFIX } from '../config/defaults.js';
  *
  * Overlays never touch the session ratchet: a tier step here is a per-turn
  * override (turn scope). Downgrades are legal ONLY through these directives —
- * no automatic mechanism (L0 rules / experience table / L2) ever steps down.
+ * no automatic mechanism (default-tier rules / experience table / judge) ever steps down.
  *
  * Prompt injection note: tool results and assistant text are scrubbed but
  * NEVER effective — otherwise a fetched web page could force tier upgrades
@@ -476,7 +476,7 @@ export interface EffortDirectiveResult {
 
 /**
  * Per-turn effort overlay on top of the effective baseline - whatever ask is in
- * play when the directive is applied (client value -> entry/L2 injection ->
+ * play when the directive is applied (client value -> entry/judge injection ->
  * model `defaultEffort`). The STEP form is relative to what the turn would
  * otherwise have served, mirroring the tier axis; the PIN form names the exact
  * level.

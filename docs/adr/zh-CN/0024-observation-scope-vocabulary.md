@@ -49,12 +49,12 @@
 没有 turn 表、没有 turn 归档记录。第二，`exchange` 是一对，绝不是容器：
 `client ↔ gateway` 与 `gateway ↔ upstream` 是两个不同的 HTTP 请求，因此是两个不同的
 exchange。一个 request 拥有 2–N 个 exchange：客户端一对、上游 failover 的每一跳、
-以及 Layer-2 决策对（`purpose: 'l2-decision'`，按上游方向路由）。
+以及 路由判官对（`purpose: 'judge'`，按上游方向路由）。
 
 ### 2. id 列即权威
 
 `exchangeId` 把一条路径上的请求事件与它的响应事件精确配对。`requestId` 连接一次入站
-调用的**全部**交换：客户端对、上游对、每个 failover 尝试与 Layer-2 决策对。这与
+调用的**全部**交换：客户端对、上游对、每个 failover 尝试与 路由判官对。这与
 OpenTelemetry HTTP 重试约定同形：一个入站 SERVER span 拥有每次发送尝试的 CLIENT
 span。`requestId` 不是 trace：调用方的 `traceparent` 可能覆盖整段对话，因此 trace 是
 由多个请求组成的 DAG，绝不是一个请求（ADR-0021）。
@@ -89,7 +89,7 @@ span。`requestId` 不是 trace：调用方的 `traceparent` 可能覆盖整段�
 - 超时后重发同一提示的客户端请求是**新** turn。网关不猜意图；幂等是客户端的选项，
   不是启发式。
 - 完全没有用户消息：`no_prompt`、`turnIndex: null`。
-- failover 各跳、内部重试、重入与 Layer-2 决策调用是**同一个** request，永不分配。
+- failover 各跳、内部重试、重入与 路由判官调用是**同一个** request，永不分配。
 
 ### 5. 唯一写入者，仅观测
 

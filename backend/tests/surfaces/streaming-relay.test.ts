@@ -62,7 +62,7 @@ const bufferedResult = (over: Partial<ExecutionResult> = {}): ExecutionResult =>
   }),
   tierUsed: 'lite',
   modelUsed: 'p/m',
-  layerUsed: 'layer0',
+  decisionSource: 'default',
   fallbackOccurred: false,
   failoverOccurred: false,
   failoverAttempts: 1,
@@ -176,7 +176,7 @@ describe('client-side chunk forwarding', () => {
     const { t, ops } = makeTransport();
     const orchestrator = {
       process: async (_req: CanonicalRequest, _c: unknown, relay?: any) => {
-        relay.stageRouting({ modelUsed: 'p/m', tierUsed: 'lite', layerUsed: 'layer0', requestId: 't', sessionId: 's' });
+        relay.stageRouting({ modelUsed: 'p/m', tierUsed: 'lite', decisionSource: 'default', requestId: 't', sessionId: 's' });
         relay.onChunk({ type: 'response.created', id: 'resp-1', model: 'p/m', createdAt: 1 });
         relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'message', role: 'assistant', content: [] } });
         relay.onChunk({ type: 'response.output_text.delta', index: 0, partIndex: 0, text: 'ok' });
@@ -254,7 +254,7 @@ describe('chat pipeline relay ordering', () => {
       process: async (req: CanonicalRequest, ctx: Record<string, unknown>, relay?: any) => {
         seen.hasRelay = relay !== undefined;
         if (!relay) return bufferedResult();
-        relay.stageRouting({ modelUsed: 'p/m', tierUsed: 'lite', layerUsed: 'layer0', requestId: 't', sessionId: 's' });
+        relay.stageRouting({ modelUsed: 'p/m', tierUsed: 'lite', decisionSource: 'default', requestId: 't', sessionId: 's' });
         relay.onChunk({ type: 'response.created', id: 'resp-1', model: 'p/m', createdAt: 1 });
         relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'message', role: 'assistant', content: [] } });
         relay.onChunk({ type: 'response.content_part.added', index: 0, partIndex: 0, part: { type: 'text', text: '' } });

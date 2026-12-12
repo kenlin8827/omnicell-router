@@ -1369,7 +1369,7 @@ export async function refreshPluginEnvironment(
  *
  * Applied at READ time, never stored: an acknowledgement is a statement about
  * the operator, and the probe's answer is a statement about the machine — folding
- * one into the other would make a re-armed probe inherit an old dismissal, and
+ * one into the other would make a re-triggered probe inherit an old dismissal, and
  * would lose which is which. Acknowledged reports stay in `reports` (the panel
  * lists them as ignored); the badge is what stops counting them.
  */
@@ -1409,7 +1409,7 @@ export function acknowledgePluginEnvironment(id: string, codes: readonly string[
   };
 }
 
-/** Re-arm every advisory for one package (forget its acknowledgements). */
+/** Re-trigger every advisory for one package (forget its acknowledgements). */
 export function clearPluginEnvironmentAcks(id: string): void {
   clearEnvironmentAcks(environmentAckPath(), id);
 }

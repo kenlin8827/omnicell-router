@@ -8,8 +8,8 @@ import { createServer } from '../../src/server.js';
  * button. The route must exercise the SAME resolution a client request takes:
  * the `auto-<tier>` virtual entry pins the tier through router_options
  * force_tier (a BARE tier name is not addressable on the chat wire — it would
- * classifier-route), so a plus-tier test serves the plus pool even though the
- * tiny probe text would classify as lite. An EMPTY tier degrades inside
+ * auto-route), so a plus-tier test serves the plus pool even though the
+ * tiny probe text would land in lite. An EMPTY tier degrades inside
  * getModelForTier (session-pin birth representative) — the landing model
  * shows up in modelUsed, so the drift stays visible.
  */
@@ -93,9 +93,9 @@ describe('Tier console end-to-end test route', () => {
     assert.deepEqual(body.failoverPath, ['lite-1']);
   });
 
-  it('should serve the FORCED tier, not the classifier pick (plus probe would classify as lite)', async () => {
-    // The discriminating pin check: a 'ping' body classifies into the lite
-    // tier, so a route that sent a bare tier name (or ignored force_tier)
+  it('should serve the FORCED tier, not the auto pick (plus probe would land in lite)', async () => {
+    // The discriminating pin check: a 'ping' body lands in the lite tier,
+    // so a route that sent a bare tier name (or ignored force_tier)
     // would answer with lite-1 here. The virtual-entry pin must land plus-1.
     const { app } = createServer(baseConfig, true);
 
