@@ -1045,10 +1045,11 @@ export const TiersPage: React.FC = () => {
           outside it in normal flow, so it stays fixed while only the cards
           scroll — no sticky/fixed needed. alignContent:start keeps rows at
           content height (no stretch-to-fill on tall viewports). */}
-      {/* Responsive 1→3 columns: the column floor is max(480px, ⅓ of the
-          container), so wide viewports get exactly 3 columns, mid screens 2,
-          below ~1000px a single column — and a card is never squeezed below
-          480px (member rows keep usable model-id space). */}
+      {/* Responsive 1→4 columns: the column floor is max(480px, ¼ of the
+          container), so ultrawide viewports (≥ ~1970px of grid width: four
+          480px cards + gaps) get all four tiers in ONE row, wide screens 3,
+          mid screens 2, below ~1000px a single column — and a card is never
+          squeezed below 480px (member rows keep usable model-id space). */}
       <div
         style={{
           flex: 1,
@@ -1056,7 +1057,7 @@ export const TiersPage: React.FC = () => {
           overflowY: 'auto',
           alignContent: 'start',
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(max(480px, calc(100% / 3 - 11px)), 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(max(480px, calc(100% / 4 - 12px)), 1fr))',
           gap: '16px',
           padding: '0 4px 12px',
         }}
