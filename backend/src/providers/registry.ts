@@ -6,7 +6,7 @@ import { OpenAIResponsesProvider } from './executors/openai-responses.js';
 import { GoogleGeminiProvider } from './executors/google-gemini.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { ModelRegistration, ModelVariant, ProviderConfig, RouterConfig, TiersConfig, TierMemberRule, ComboConfig, ComboModelRef } from '../config/types.js';
-import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, downgradeReasoning, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, matchEffortToSupport, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
@@ -21,6 +21,7 @@ import { canonicalProtocol } from './protocol.js';
 import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
+import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
 import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
@@ -136,9 +137,13 @@ export class ProviderRegistry {
   private mockMode = false;
   private autoRefreshMembers = true;
   private lastMembersRefreshAt = 0;
+  /** Live config object (the hot-reload target): read per call so a
+   *  `routing.effortFallback` save takes effect without a restart. */
+  private config: RouterConfig;
 
   constructor(config: RouterConfig, mockMode = false, providerConfigs: ProviderConfig[] = []) {
     this.mockMode = mockMode;
+    this.config = config;
     this.tierPolicies = config.tiers || {};
     // The breaker rules resolver borrows trip.rateLimit.hardTripAboveMs's
     // default from retry.inplace.maxRateLimitWaitMs (spec: the breaker-side
@@ -906,46 +911,59 @@ export class ProviderRegistry {
   }
 
   /**
-   * Best candidate for `requested` under the translation contract:
-   * each candidate is first TRANSLATED by its pool entry's effortMap, then
-   * clamped by its declared capability (downgradeReasoning). Candidates whose
-   * clamp yields `'none'` while the mapped target was a real level are
+   * Best candidate for `requested` under the translation contract: each
+   * candidate is first TRANSLATED by its pool entry's effortMap, then matched
+   * against its declared capability under `routing.effortFallback`. Candidates
+   * whose match yields `'none'` while the mapped target was a real level are
    * skipped — the honesty contract still forbids silently dropping requested
-   * thinking. Ordering: smallest gap = rank(requested) − rank(actual) first (a
-   * mapped-UP candidate has a negative gap and wins; a mapped-down one loses
-   * to a native server); ties fall to pool order.
+   * thinking. Ordering follows the policy: `down` keeps the historical signed
+   * gap (rank(requested) − rank(actual); a mapped-UP candidate has a negative
+   * gap and wins); `up` prefers the nearest declared rung ABOVE the ask, then
+   * the nearest below; `nearest` takes the smallest absolute distance, a tie
+   * preferring the lower rung. Ties fall to pool order.
    */
   private bestEffortMatch(
     pool: { model: ModelRegistration; effortMap?: EffortMap }[],
     requested: ReasoningEffort,
   ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean } | null {
     const reqRank = EFFORT_LADDER.indexOf(requested);
-    let best: { model: ModelRegistration; actualEffort: ReasoningEffort; gap: number } | null = null;
+    const fallback = this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK;
+    const scoreOf = (actualRank: number): number => {
+      const diff = actualRank - reqRank;
+      if (fallback === 'up') return diff >= 0 ? diff : reqRank - actualRank + EFFORT_LADDER.length;
+      if (fallback === 'nearest') return Math.abs(diff) * 2 + (diff > 0 ? 1 : 0);
+      return -diff;
+    };
+    let best: { model: ModelRegistration; actualEffort: ReasoningEffort; score: number } | null = null;
     for (const { model: m, effortMap } of pool) {
       const target = applyEffortMap(effortMap, requested);
       if (target === 'none') {
         // Explicit translation to none (or an unmapped `none` request):
         // serves without thinking. NOT skipped on requested !== 'none' —
         // mapping TO none is an explicit operator choice.
-        const gap = reqRank;
-        if (best === null || gap < best.gap) best = { model: m, actualEffort: 'none', gap };
+        const score = scoreOf(0);
+        if (best === null || score < best.score) best = { model: m, actualEffort: 'none', score };
         continue;
       }
       const supported = modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable);
       if (!supported) continue; // no explicit effort control → cannot serve a mapped level
-      // Deliberately the 2-arg form: this is ROUTING, where an unreachable ask
-      // means SKIP the candidate (never serve above what was asked). The
-      // always-think floor belongs to the sites that must serve one fixed model
+      // Routing deliberately passes no always-think floor: this is where an
+      // unreachable ask means SKIP the candidate. The always-think floor
+      // belongs to the sites that must serve one fixed model
       // (orchestrator / directives), not here.
-      const actual = downgradeReasoning(target, supported);
+      const actual = matchEffortToSupport(target, supported, false, fallback);
       if (actual === 'none') continue; // capability can't reach any real level → skip
-      const gap = reqRank - EFFORT_LADDER.indexOf(actual);
-      if (best === null || gap < best.gap) {
-        best = { model: m, actualEffort: actual, gap };
+      const score = scoreOf(EFFORT_LADDER.indexOf(actual));
+      if (best === null || score < best.score) {
+        best = { model: m, actualEffort: actual, score };
       }
     }
     if (!best) return null;
-    return { model: best.model, actualEffort: best.actualEffort, degraded: best.gap > 0 };
+    return {
+      model: best.model,
+      actualEffort: best.actualEffort,
+      degraded: EFFORT_LADDER.indexOf(best.actualEffort) < reqRank,
+    };
   }
 
   public getModelForTier(tier: TierLevel, healthyOnly = true, costOrder = false): ModelRegistration {

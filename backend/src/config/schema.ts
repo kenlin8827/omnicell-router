@@ -22,26 +22,34 @@
  *     versions); the final skeleton is the composition of all steps.
  *   - Business clamping (junk → default, ms floors, …) stays in loadConfig's
  *     value cleaners — migrations move shapes, never enforce semantics.
- *   - Writers ALWAYS emit the current version (a save upgrades the file);
- *     there is no downgrade path.
- *   - A file authored against a NEWER schema than this build refuses to load
- *     (fail-safe: defaults + one warn — the same "upgrade OCR" contract as the
- *     env-container import gate).
+ *   - Writers ALWAYS emit the current version (a save upgrades the file).
+ *     There is no inverse migration: the previous version's shadow file is a
+ *     forward-only PROJECTION of the current shape through that version's own
+ *     layout table (`projectDiskToPreviousVersion`).
+ *   - A file authored against a NEWER schema than this build takes the boot
+ *     recovery path first (`upgradeConfigFile` restores the newest per-version
+ *     snapshot this build can read and keeps the newer file); with no such
+ *     snapshot it refuses to load (fail-safe: defaults + one warn — the same
+ *     "upgrade OCR" contract as the env-container import gate). `migrateConfig`
+ *     itself never interprets a newer file.
  */
-import { legacySurfaceWarnings, migrationV0ToV1 } from './migrations/v0-to-v1.js';
-import { migrationV1ToV2 } from './migrations/v1-to-v2.js';
-import { migrationV2ToV3 } from './migrations/v2-to-v3.js';
-import { migrationV3ToV4 } from './migrations/v3-to-v4.js';
-import { migrationV4ToV5 } from './migrations/v4-to-v5.js';
-import { migrationV5ToV6 } from './migrations/v5-to-v6.js';
-import { migrationV6ToV7 } from './migrations/v6-to-v7.js';
-import { migrationV7ToV8 } from './migrations/v7-to-v8.js';
-import { migrationV8ToV9 } from './migrations/v8-to-v9.js';
-import { migrationV9ToV10 } from './migrations/v9-to-v10.js';
-import { migrationV10ToV11 } from './migrations/v10-to-v11.js';
-import { migrationV11ToV12 } from './migrations/v11-to-v12.js';
-import { migrationV12ToV13, SECTION_MOVES_V13, type DiskConfigV13 } from './migrations/v12-to-v13.js';
+import { legacySurfaceWarnings, migrationV0ToV1, SECTION_MOVES_V1 } from './migrations/v0-to-v1.js';
+import { migrationV1ToV2, SECTION_MOVES_V2 } from './migrations/v1-to-v2.js';
+import { migrationV2ToV3, SECTION_MOVES_V3 } from './migrations/v2-to-v3.js';
+import { migrationV3ToV4, SECTION_MOVES_V4 } from './migrations/v3-to-v4.js';
+import { migrationV4ToV5, SECTION_MOVES_V5 } from './migrations/v4-to-v5.js';
+import { migrationV5ToV6, SECTION_MOVES_V6 } from './migrations/v5-to-v6.js';
+import { migrationV6ToV7, SECTION_MOVES_V7 } from './migrations/v6-to-v7.js';
+import { migrationV7ToV8, SECTION_MOVES_V8 } from './migrations/v7-to-v8.js';
+import { migrationV8ToV9, SECTION_MOVES_V9 } from './migrations/v8-to-v9.js';
+import { migrationV9ToV10, SECTION_MOVES_V10 } from './migrations/v9-to-v10.js';
+import { migrationV10ToV11, SECTION_MOVES_V11 } from './migrations/v10-to-v11.js';
+import { migrationV11ToV12, SECTION_MOVES_V12 } from './migrations/v11-to-v12.js';
+import { migrationV12ToV13, SECTION_MOVES_V13 } from './migrations/v12-to-v13.js';
+import { migrationV13ToV14, SECTION_MOVES_V14, type DiskConfigV14 } from './migrations/v13-to-v14.js';
 import {
+  getPath,
+  setPath,
   toDiskConfigWith,
   toRuntimeConfigWith,
   toRuntimePathWith,
@@ -49,16 +57,100 @@ import {
 } from './layout.js';
 import type { RouterConfig } from './types.js';
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /** The current disk type — re-exported from the LATEST version's file. */
-export type DiskConfig = DiskConfigV13;
+export type DiskConfig = DiskConfigV14;
 
 /**
  * The CURRENT layout pointer. Bump to `SECTION_MOVES_V<n>` when the newest
  * migration file ships — the single edit a new version makes here.
  */
-const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V13;
+const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V14;
+
+/**
+ * Per-version layout tables, indexed by the version they describe (v0 has
+ * none — it was the pre-grouping flat shape). Every table stays exported by
+ * its frozen migration file, so the current build can PROJECT its disk shape
+ * back to the previous version without an inverse migration: the downgrade
+ * shadow writes `config.yaml.v<current-1>` from the CURRENT runtime values
+ * through the previous table.
+ */
+const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> = [
+  undefined,
+  SECTION_MOVES_V1,
+  SECTION_MOVES_V2,
+  SECTION_MOVES_V3,
+  SECTION_MOVES_V4,
+  SECTION_MOVES_V5,
+  SECTION_MOVES_V6,
+  SECTION_MOVES_V7,
+  SECTION_MOVES_V8,
+  SECTION_MOVES_V9,
+  SECTION_MOVES_V10,
+  SECTION_MOVES_V11,
+  SECTION_MOVES_V12,
+  SECTION_MOVES_V13,
+  SECTION_MOVES_V14,
+];
+
+export interface PreviousVersionProjection {
+  version: number;
+  /** Disk shape at `version`, `schemaVersion` first key included. */
+  disk: Record<string, unknown>;
+  /** Disk paths of the current layout the previous version cannot express. */
+  dropped: string[];
+}
+
+/**
+ * Project a CURRENT-version disk shape back to the immediately previous
+ * schema (ADR-0016 §2). Round-trips through the runtime flat shape, so no
+ * inverse migration exists or can drift: the previous version's own layout
+ * table decides which paths survive. Returns null when there is no previous
+ * schema (v1).
+ */
+export function projectDiskToPreviousVersion(disk: Record<string, unknown>): PreviousVersionProjection | null {
+  const version = SCHEMA_VERSION - 1;
+  const moves = LAYOUT_BY_VERSION[version];
+  if (!moves) return null;
+  const flat = toRuntimeConfigWith(LATEST_LAYOUT, disk);
+  const projected = toDiskConfigWith(moves, flat);
+  const expressible = new Set(moves.map(([diskPath]) => diskPath));
+  return {
+    version,
+    disk: { schemaVersion: version, ...projected },
+    dropped: LATEST_LAYOUT.map(([diskPath]) => diskPath).filter((p) => !expressible.has(p)),
+  };
+}
+
+/**
+ * Carry-forward for a round trip (ADR-0016 §2): when a file from the
+ * IMMEDIATE predecessor is upgraded, any current-layout path that version's
+ * table has no row for could not have been edited there, so its value is
+ * taken from `config.yaml.v<current>` — the file kept when the newer build was
+ * last replaced by this one. A deeper source version is deliberately NOT
+ * carried: its layout differs semantically (v12's `classifier` vs v13's
+ * `judge`), and the migration already chose the right values.
+ */
+export function carryForwardFromPreviousSnapshot(
+  disk: Record<string, unknown>,
+  sourceVersion: number,
+  snapshot: Record<string, unknown>,
+): string[] {
+  if (sourceVersion !== SCHEMA_VERSION - 1) return [];
+  const source = LAYOUT_BY_VERSION[sourceVersion];
+  if (!source) return [];
+  const expressible = new Set(source.map(([diskPath]) => diskPath));
+  const carried: string[] = [];
+  for (const [diskPath] of LATEST_LAYOUT) {
+    if (expressible.has(diskPath)) continue;
+    const value = getPath(snapshot, diskPath);
+    if (value === undefined) continue;
+    setPath(disk, diskPath, value);
+    carried.push(diskPath);
+  }
+  return carried;
+}
 
 export interface Migration {
   from: number;
@@ -88,6 +180,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   migrationV10ToV11,
   migrationV11ToV12,
   migrationV12ToV13,
+  migrationV13ToV14,
 ];
 
 /** Runtime flat config → current-version disk shape. */

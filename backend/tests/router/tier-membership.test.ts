@@ -25,7 +25,12 @@ const model = (id: string, tier: ModelRegistration['tier'], extra: Partial<Model
   ...extra,
 });
 
-function makeRegistry(models: ModelRegistration[], tiers: RouterConfig['tiers'] = {}, combos: RouterConfig['combos'] = []): ProviderRegistry {
+function makeRegistry(
+  models: ModelRegistration[],
+  tiers: RouterConfig['tiers'] = {},
+  combos: RouterConfig['combos'] = [],
+  routing?: RouterConfig['routing'],
+): ProviderRegistry {
   const config = {
     port: 3000,
     host: '127.0.0.1',
@@ -34,6 +39,7 @@ function makeRegistry(models: ModelRegistration[], tiers: RouterConfig['tiers'] 
     models,
     tiers,
     combos,
+    ...(routing ? { routing } : {}),
   } as unknown as RouterConfig;
   const registry = new ProviderRegistry(config, false);
   registry.setAutoRefreshMembers(false); // no disk re-reads in tests
@@ -308,5 +314,47 @@ describe('effortMap — selection side (pickModelForEffort / bestEffortMatch)', 
     );
     registry.reclassifyTiers(members([], maps, [], []));
     expect(registry.pickModelForEffort('plus', 'medium')).toBeNull();
+  });
+
+  it("effortFallback 'down' skips a model whose ladder sits entirely above the ask", () => {
+    const maps = [rule('p/above')];
+    const registry = makeRegistry(
+      [effortModel('p/above', { supportedReasoningEfforts: ['high', 'max'] })],
+      { plus: { members: maps } },
+    );
+    registry.reclassifyTiers(members([], maps, [], []));
+    expect(registry.pickModelForEffort('plus', 'medium')).toBeNull();
+  });
+
+  it("effortFallback 'up' makes that model eligible and serves its nearest rung above", () => {
+    const maps = [rule('p/above')];
+    const registry = makeRegistry(
+      [effortModel('p/above', { supportedReasoningEfforts: ['high', 'max'] })],
+      { plus: { members: maps } },
+      [],
+      { mode: 'smart', effortFallback: 'up' },
+    );
+    registry.reclassifyTiers(members([], maps, [], []));
+    const pick = registry.pickModelForEffort('plus', 'medium');
+    expect(pick?.model.id).toBe('p/above');
+    expect(pick?.actualEffort).toBe('high');
+    expect(pick?.degraded).toBe(false);
+  });
+
+  it("effortFallback 'up' prefers the nearest rung above over a farther one", () => {
+    const maps = [rule('p/far'), rule('p/near')];
+    const registry = makeRegistry(
+      [
+        effortModel('p/far', { supportedReasoningEfforts: ['max'] }),
+        effortModel('p/near', { supportedReasoningEfforts: ['high', 'max'] }),
+      ],
+      { plus: { members: maps } },
+      [],
+      { mode: 'smart', effortFallback: 'up' },
+    );
+    registry.reclassifyTiers(members([], maps, [], []));
+    const pick = registry.pickModelForEffort('plus', 'medium');
+    expect(pick?.model.id).toBe('p/near');
+    expect(pick?.actualEffort).toBe('high');
   });
 });

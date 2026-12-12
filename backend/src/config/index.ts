@@ -5,7 +5,7 @@ import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
-import { EFFORT_LADDER } from '../types/router.js';
+import { EFFORT_LADDER, normalizeEffortFallback } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
@@ -35,6 +35,7 @@ import {
   BODY_LIMIT_MAX_BYTES,
   DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
   DEFAULT_ROUTE_ENTRIES_MAX,
+  DEFAULT_ROUTING_EFFORT_FALLBACK,
   DEFAULT_GATEWAY_PORT,
   DEFAULT_MIHOMO_CONTROLLER_PORT,
   DEFAULT_MIHOMO_GROUP,
@@ -51,7 +52,16 @@ import {
 } from './defaults.js';
 import { getRateLimiter } from '../ratelimit/rate-limiter.js';
 import { getQuotaProber } from '../quota/prober.js';
-import { migrateConfig, toDiskConfig, toRuntimeConfig, SCHEMA_VERSION, type DiskConfig } from './schema.js';
+import {
+  carryForwardFromPreviousSnapshot,
+  migrateConfig,
+  projectDiskToPreviousVersion,
+  toDiskConfig,
+  toRuntimeConfig,
+  SCHEMA_VERSION,
+  type DiskConfig,
+  type MigrationResult,
+} from './schema.js';
 import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
 import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
 
@@ -71,6 +81,7 @@ function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
   return {
     mode: raw.mode === 'cost' || raw.mode === 'quality' ? raw.mode : 'smart',
     costEscalation: raw.costEscalation === 'never' ? 'never' : 'to_fallback_tier',
+    effortFallback: normalizeEffortFallback(raw.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK),
     auto: {
       // Preserve an EXPLICIT empty list: it means "no judge adoption", which
       // is different from omitting the key ("all four").
@@ -1411,50 +1422,225 @@ export function ensureDefaultConfigFile(): { created: boolean; path: string } {
 }
 
 /**
+ * Per-version config snapshot (`config.yaml.v<n>`): the file as some build
+ * wrote it, before a LATER build rewrote it. `upgradeConfigFile` leaves one
+ * behind on every schema upgrade, and every successful save refreshes the
+ * PREVIOUS version's file (the downgrade shadow) — together they make a
+ * downgrade recoverable: an older build that meets a newer file restores the
+ * newest snapshot it itself understands instead of being bricked by the
+ * version gate.
+ */
+export function configSnapshotPath(version: number, configPath = getConfigPath()): string {
+  return `${configPath}.v${version}`;
+}
+
+let _shadowDroppedWarned = false;
+let _shadowWriteWarned = false;
+
+/**
+ * Downgrade shadow (ADR-0016 §2): project the CURRENT disk shape onto the
+ * immediately previous schema and keep it in `config.yaml.v<current-1>`. Runs
+ * after every successful save and at boot, so a one-version downgrade
+ * restores the config the operator last saved — not the bytes captured at
+ * upgrade time. The projection is the previous version's own layout table
+ * (`projectDiskToPreviousVersion`), never an inverse migration. Paths the
+ * older schema has no row for cannot enter that file; they are named once and
+ * remain in the newer file and its snapshot.
+ */
+function writeDowngradeShadow(configPath: string, disk: Record<string, unknown>): void {
+  try {
+    const projected = projectDiskToPreviousVersion(disk);
+    if (!projected) return;
+    const target = configSnapshotPath(projected.version, configPath);
+    const body = stringify(projected.disk);
+    try {
+      if (fs.readFileSync(target, 'utf8') === body) return;
+    } catch {
+      /* no shadow yet */
+    }
+    const temp = `${target}.tmp`;
+    fs.writeFileSync(temp, body, 'utf8');
+    fs.renameSync(temp, target);
+    if (!_shadowDroppedWarned && projected.dropped.length > 0) {
+      _shadowDroppedWarned = true;
+      console.warn(
+        `[Config] ${target}: downgrade shadow cannot express ${projected.dropped.join(', ')} ` +
+          `(schemaVersion ${SCHEMA_VERSION} only) — those values live only in the newer file.`
+      );
+    }
+  } catch (err: any) {
+    if (!_shadowWriteWarned) {
+      _shadowWriteWarned = true;
+      console.warn(`[Config] Could not write the downgrade shadow next to ${configPath}: ${err.message}`);
+    }
+  }
+}
+
+/**
+ * Carry-forward source: `config.yaml.v<current>` — the file a newer build
+ * left behind when this one took over. Only a file that declares the CURRENT
+ * version is a valid source; anything else is not this build's own shape.
+ */
+function carryForwardFromNewerSnapshot(configPath: string, disk: Record<string, unknown>): string[] {
+  try {
+    const snapshot: unknown = parse(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION, configPath), 'utf8'));
+    if (snapshot === null || typeof snapshot !== 'object' || Array.isArray(snapshot)) return [];
+    if (!('schemaVersion' in snapshot) || snapshot.schemaVersion !== SCHEMA_VERSION) return [];
+    const record = snapshot as Record<string, unknown>;
+    return carryForwardFromPreviousSnapshot(disk, SCHEMA_VERSION - 1, record);
+  } catch {
+    return []; // absent or corrupt: nothing to carry
+  }
+}
+
+export interface ConfigUpgradeResult {
+  migrated: boolean;
+  fromVersion: number;
+  /** Set when a file from a NEWER build was replaced by a supported snapshot. */
+  recoveredFrom?: number;
+}
+
+interface RestoredSnapshot {
+  version: number;
+  migration: MigrationResult;
+}
+
+/**
+ * Downgrade recovery: swap in the newest per-version snapshot this build can
+ * load, preserving the unreadable newer file as the snapshot for ITS version.
+ * A candidate must parse, declare a version <= SCHEMA_VERSION, and its
+ * declared version must agree with the filename (a mislabelled copy is not a
+ * recovery source). Returns null when nothing can be recovered — the caller
+ * then keeps the fail-fast boot error.
+ */
+function restoreSupportedSnapshot(configPath: string, newerVersion: number): RestoredSnapshot | null {
+  for (let v = SCHEMA_VERSION; v >= 0; v--) {
+    const candidate = configSnapshotPath(v, configPath);
+    if (!fs.existsSync(candidate)) continue;
+    let snapshot: unknown;
+    try {
+      snapshot = parse(fs.readFileSync(candidate, 'utf8'));
+    } catch {
+      continue; // unreadable snapshot — try the next older one
+    }
+    const migration = migrateConfig(snapshot);
+    if (migration.tooNew || migration.fromVersion !== v) continue;
+    // Keep the unreadable newer file as the snapshot for ITS version, so a
+    // later upgrade can still reach the values the operator wrote there.
+    try {
+      fs.copyFileSync(configPath, configSnapshotPath(newerVersion, configPath));
+    } catch {
+      /* best effort: the restore never depends on this copy */
+    }
+    fs.copyFileSync(candidate, configPath);
+    return { version: v, migration };
+  }
+  return null;
+}
+
+/**
  * Boot-time config schema upgrade (ADR-0016): the ONE place a legacy/older
  * config.yaml is migrated. Runs before the first loadConfig of the process;
  * on success the on-disk file IS the current schema — the runtime read path
  * (loadConfig) never migrates, it only asserts the version.
  *   - file version < current  → migrate the chain, rewrite in place
- *     (`.bak` snapshot first — the raw page's rollback promise), warn the
- *     change list once.
- *   - file version > current  → BOOT ERROR ("upgrade OCR"), same contract as
- *     the env-container import gate; fail-fast, never silent fallback.
+ *     (`config.yaml.v<n>` snapshot of the pre-upgrade file plus a `.bak`
+ *     snapshot — the raw page's rollback promise), warn the change list once.
+ *   - file version > current  → restore the newest `config.yaml.v<n>` snapshot
+ *     with n <= SCHEMA_VERSION (downgrade recovery: the newer file is kept as
+ *     its own version's snapshot and the operator is warned that changes made
+ *     by the newer build are not in the restored file). With no recoverable
+ *     snapshot the boot still fails ("upgrade OCR") — never a silent fallback;
+ *     an older build cannot invent the semantics of a newer schema.
+ *   - every successful save refreshes `config.yaml.v<SCHEMA_VERSION-1>` (the
+ *     downgrade shadow, see `writeDowngradeShadow`), so a one-version
+ *     downgrade restores the last saved values rather than upgrade-time bytes.
  * Idempotent: a current-version file is untouched.
  */
-export function upgradeConfigFile(): { migrated: boolean; fromVersion: number } {
+export function upgradeConfigFile(): ConfigUpgradeResult {
   const configPath = getConfigPath();
   if (!fs.existsSync(configPath)) return { migrated: false, fromVersion: SCHEMA_VERSION };
   let parsed: unknown;
   try {
     parsed = parse(fs.readFileSync(configPath, 'utf8'));
-  } catch (err: any) {
+  } catch {
     // Syntax errors are loadConfig's lenient tier — not an upgrade concern.
     return { migrated: false, fromVersion: SCHEMA_VERSION };
   }
-  const { disk, fromVersion, warnings, tooNew } = migrateConfig(parsed);
-  if (tooNew) {
-    throw new Error(
-      `config.yaml schemaVersion ${fromVersion} is NEWER than this build supports (current ${SCHEMA_VERSION}). ` +
-        `Upgrade OmniCellRouter — refusing to start with a newer schema.`
+  let migration = migrateConfig(parsed);
+  let recoveredFrom: number | undefined;
+  if (migration.tooNew) {
+    const newerVersion = migration.fromVersion;
+    const restored = restoreSupportedSnapshot(configPath, newerVersion);
+    if (!restored) {
+      throw new Error(
+        `config.yaml schemaVersion ${newerVersion} is NEWER than this build supports (current ${SCHEMA_VERSION}). ` +
+          `Upgrade OmniCellRouter, or restore a snapshot this build can read ` +
+          `(${configSnapshotPath(SCHEMA_VERSION, configPath)} or another config.yaml.v<n> with n <= ${SCHEMA_VERSION}) — ` +
+          `refusing to start with a newer schema.`
+      );
+    }
+    recoveredFrom = newerVersion;
+    migration = restored.migration;
+    console.warn(
+      `[Config] ${configPath}: schemaVersion ${newerVersion} is newer than this build supports (${SCHEMA_VERSION}) — ` +
+        `restored ${configSnapshotPath(restored.version, configPath)} (schemaVersion ${restored.version}). ` +
+        `The newer file is kept as ${configSnapshotPath(newerVersion, configPath)}; ` +
+        `configuration changes made by the newer build are NOT in the restored file.`
     );
   }
-  if (fromVersion === SCHEMA_VERSION) return { migrated: false, fromVersion };
+  const { disk, fromVersion, warnings } = migration;
+  if (fromVersion === SCHEMA_VERSION) {
+    // Current file (including a just-restored downgrade snapshot): refresh
+    // the previous version's shadow so a later downgrade starts from what
+    // this build last saw, not from an upgrade-time capture.
+    writeDowngradeShadow(configPath, disk as Record<string, unknown>);
+    return recoveredFrom === undefined
+      ? { migrated: false, fromVersion }
+      : { migrated: true, fromVersion, recoveredFrom };
+  }
+  // Round trip back from the immediate predecessor: the fields that version
+  // could not express are still in `config.yaml.v<current>` from the
+  // downgrade, so return them to the upgraded file. A deeper source is
+  // skipped (its layout differs semantically, see the helper).
+  if (fromVersion === SCHEMA_VERSION - 1) {
+    const carried = carryForwardFromNewerSnapshot(configPath, disk as Record<string, unknown>);
+    if (carried.length > 0) {
+      console.warn(
+        `[Config] ${configPath}: carried ${carried.join(', ')} forward from ` +
+          `${configSnapshotPath(SCHEMA_VERSION, configPath)} (a v${fromVersion} file cannot express them).`
+      );
+    }
+  }
   try {
+    try {
+      fs.copyFileSync(configPath, configSnapshotPath(fromVersion, configPath));
+    } catch {
+      /* best effort: the upgrade itself must not depend on the snapshot */
+    }
     fs.copyFileSync(configPath, `${configPath}.bak`);
     fs.writeFileSync(configPath, stringify(disk), 'utf8');
-  } catch (err: any) {
+    // A one-hop upgrade already captured the exact previous-version file
+    // above; a multi-hop jump additionally materialises the intermediate
+    // version so a downgrade by one still lands on readable, current values.
+    if (fromVersion !== SCHEMA_VERSION - 1) writeDowngradeShadow(configPath, disk as Record<string, unknown>);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
     // Rewrite failure must not brick the boot: loadConfig will see the old
     // version and fall back to defaults with its own warn (same tier as a
     // broken file), and the next boot retries the upgrade.
-    console.warn(`[Config] Could not rewrite ${configPath} at schemaVersion ${SCHEMA_VERSION}: ${err.message}`);
-    return { migrated: false, fromVersion };
+    console.warn(`[Config] Could not rewrite ${configPath} at schemaVersion ${SCHEMA_VERSION}: ${message}`);
+    return recoveredFrom === undefined
+      ? { migrated: false, fromVersion }
+      : { migrated: true, fromVersion, recoveredFrom };
   }
   if (warnings.length > 0) {
     console.warn(`[Config] ${configPath}: config schema upgraded v${fromVersion} → v${SCHEMA_VERSION}:`);
     for (const w of warnings) console.warn(`  - ${w}`);
   }
-  return { migrated: true, fromVersion };
+  return recoveredFrom === undefined
+    ? { migrated: true, fromVersion }
+    : { migrated: true, fromVersion, recoveredFrom };
 }
 
 export function getRawConfig(): string {
@@ -1515,6 +1701,7 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     const firstIsVersion = parsed.schemaVersion === SCHEMA_VERSION && Object.keys(parsed)[0] === 'schemaVersion';
     const writeVerbatim = fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection;
     fs.writeFileSync(configPath, writeVerbatim ? yamlContent : stringify(disk), 'utf8');
+    writeDowngradeShadow(configPath, disk as Record<string, unknown>);
     if (warnings.length > 0) {
       console.warn(`[Config] ${configPath}: draft upgraded v${fromVersion} → v${SCHEMA_VERSION}:`);
       for (const w of warnings) console.warn(`  - ${w}`);
@@ -1645,6 +1832,10 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // hand-built PUT) that still posts an unknown/retired spelling must never
     // reach disk — it resolves to the default `priority`.
     canonicalizeSelectionValues(merged);
+    // `routing.effortFallback` (schema v14) is ladder-validated on read; a
+    // hand-built PUT or a stale tab must not persist an out-of-ladder value
+    // (ADR-0011). Same write-boundary rule as the selection spellings above.
+    merged.routing = sanitizeRoutingInput(merged.routing);
     // Runtime-projection-only rule fields never reach disk: `exact` is derived
     // by markExactFullIds / combo expansion at commit time, so a stale console
     // tab (or a hand-built PUT) that echoes committed rules back must not
@@ -1686,10 +1877,13 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     }
     // Writers ALWAYS emit the CURRENT schema: the flat runtime merge is
     // regrouped through the single mapping table before serialization
-    // (ADR-0016 — a save upgrades the file, there is no downgrade path).
-    // ZERO-COMMENT disk contract: values only — comments are console-rendered
-    // on demand from comments-zh.ts / comments-en.ts.
-    fs.writeFileSync(configPath, stringify({ schemaVersion: SCHEMA_VERSION, ...toDiskConfig(merged) }), 'utf8');
+    // (ADR-0016 — a save upgrades the file; the previous version's shadow is
+    // refreshed, never loaded). ZERO-COMMENT disk contract: values only —
+    // comments are console-rendered on demand from comments-zh.ts /
+    // comments-en.ts.
+    const disk = { schemaVersion: SCHEMA_VERSION, ...toDiskConfig(merged) };
+    fs.writeFileSync(configPath, stringify(disk), 'utf8');
+    writeDowngradeShadow(configPath, disk);
     // Single sync routine for both writers (see syncRuntimeAuthRef doc): the
     // running gateway's key snapshot, the credentials overlay and the limiter
     // rule table follow every save (key CRUD, visual editor, raw YAML — all

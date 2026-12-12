@@ -122,7 +122,7 @@ the console can show whose judgement landed. When a pin and steps share an axis,
 wins and the steps are recorded as `ignoredSteps` / `ignoredCause: 'pin_wins'` — never silently
 dropped. A pinned effort is written as the turn's absolute ASK, verbatim; the SERVING model then
 translates it through its own `effortMap` and capability-clamps it exactly like a client's explicit
-`reasoning_effort` (degraded-or-equal) — the serving ladder is not known when the directive is
+`reasoning_effort` (degraded-or-equal by default; see the fallback policy in section 6) — the serving ladder is not known when the directive is
 applied, so the capability truth is routing-time, surfaced as `reasoningDegraded` /
 `X-OCR-Thinking-Degraded`, never a pre-pick guess.
 
@@ -217,6 +217,18 @@ does not set effort). A floor clamp is ledgered as `effort_change`. Effort has n
 and never invalidates a prompt-prefix cache, which is why it is safe to bind this way and a tier
 downgrade is not.
 
+**Capability matching is a policy, not a silent assumption.** A serving model's declared ladder
+often omits the requested rung. `routing.effortFallback` decides what is served then: `down`
+(default) takes the highest declared level at/below the ask — the ask is a CEILING, the historical
+degraded-or-equal contract; `up` takes the nearest declared level above the ask and falls back to
+the highest below only when nothing sits above (ceil-else-floor); `nearest` takes the smallest
+absolute rank distance, a tie going to the lower rung. An explicit `none` is never raised (thinking
+off is a request, not a mismatched rung); the always-think floor (ADR-0035) still applies.
+`up`/`nearest` spend MORE thinking than the client asked for, so they are opt-in and the serve is
+still reported honestly through `actualEffort` / `X-OCR-Thinking-Actual` (`degraded` stays false
+for an upward serve). The policy feeds both selection (`bestEffortMatch`) and the serving clamp
+(`resolveServedEffort`, directive steps).
+
 ### 7. Config and the ledger
 
 `routeEntries: { enabled (default true), snippetEnabled (default true), maxEntries (default 5000) }`
@@ -226,7 +238,7 @@ cannot round-trip into a saved config. `directives: { enabled (default true), pr
 `pipeline/directive-gate.ts`, because the namespace is a per-request scrub contract and a stale
 copy would silently stop scrubbing the namespace the operator just changed.
 `judge: { …, effortDecision, effortFloor }` at runtime (materialized as `routing.judge` on disk,
-schema v13).
+schema v13); `routing.effortFallback` (schema v14) is read per request, so a console save is hot.
 
 The `routing-ledger` (`<envRoot>/data/routing-ledger.jsonl`, append-only, prompt HASHES only,
 64 MB cap + one warn) records: `entry_hit`, `entry_write`, `directive_applied` (axis, mode

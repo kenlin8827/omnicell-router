@@ -31,7 +31,7 @@ That comment was false. The qoder catalog row carries the table:
 
 The plugin dropped the field, wrote a toggle, and the toggle was worse than
 nothing. `effortLadderFor` (`backend/src/providers/boot-direct.ts`) resolves a
-level-less toggle to `[]`, and `downgradeReasoning` (`backend/src/types/router.ts`)
+level-less toggle to `[]`, and `matchEffortToSupport` (`backend/src/types/router.ts`)
 returns `candidates[0] ?? 'none'` — so **every** requested effort level collapsed
 to `none`. A client asking GLM-5.4 for `high` silently got the cheapest depth.
 On the models whose vendor forbids turning thinking off (`thinking_config` with
@@ -71,7 +71,7 @@ pin) strip `none` from the resolved set — a bare reasoning boolean expands to
 the full ladder INCLUDING `none`, so without the carried fact an always-think
 model with no table would still be offered thinking-off and reproduce the
 refusal. When such a model must serve a fixed choice and the ask sits BELOW its
-declared floor, the serve lands on its lowest declared rung (`downgradeReasoning`
+declared floor, the serve lands on its lowest declared rung (`matchEffortToSupport`
 third argument), never on the `none` the vendor rejects — the flag is the ONLY
 thing that may answer below an ask. Routing is exempt: an unreachable ask makes
 the candidate SKIPPED there, because choosing a model is not a promise to serve
@@ -287,7 +287,7 @@ consumers of the fields the mapper emits:
 
 | Def field | Consumer |
 | --- | --- |
-| `reasoningOptions` | `effortLadderFor` (`providers/boot-direct.ts`) → `downgradeReasoning` (`types/router.ts`) → the wire's effort parameter |
+| `reasoningOptions` | `effortLadderFor` (`providers/boot-direct.ts`) → `matchEffortToSupport` (`types/router.ts`) → the wire's effort parameter |
 | `defaultEffort` | tier/entry effort defaults and the console's pre-selected level |
 | `attachment` | console capability badge (`routes/console.ts`), `providers/virtual-meta.ts` |
 | `modalities.input` | client agent assignment (`cli/clients/model-meta.ts`) |

@@ -34,6 +34,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'tiers.*.selection': '主选策略：priority 优先级（链首）/ weighted_round_robin 加权轮询（平滑加权轮转，成员权重即轮转份额）/ round_robin 顺序轮询（等权顺序轮转，权重被忽略）',
   'routing.mode': '路由模式：smart=plus 默认兜底梯队 + judge 采纳（默认）/ cost=lite 梯队内按价格选最便宜，失败升档上限 plus / quality=始终 pro',
   'routing.costEscalation': 'cost 模式的失败升档策略：to_fallback_tier（默认）= lite 失败后允许升档、上限 plus（绝不升到 pro/ultra，绝不预先升档）/ never = 硬钉 lite',
+  'routing.effortFallback': '服务模型未声明请求的思考档位时如何取档：down（默认）取不高于请求的最高已声明档，请求即上限；up 取高于请求的最近已声明档，只有上方无档时才回落到下方最高档；nearest 取绝对距离最近的档，平局取低档。显式 `none` 永不被抬高（ADR-0011）',
   'routing.auto': 'Auto 策略：没有 judge 采纳的 auto 轮次一律服务 plus 默认兜底梯队（ADR-0001 §1）',
   'routing.auto.allowedTiers': 'judge 采纳可考虑的梯队；缺省为全部四个。在此排除的梯队永不被 judge 答案采纳（plus 默认兜底仍然生效）',
   fallback: '失败兜底：重试耗尽后按梯队升级重试',

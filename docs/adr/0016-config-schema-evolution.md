@@ -73,11 +73,12 @@ classifier wrapper), adds `routing.auto.allowedTiers`, and retires the router's
 automatic policy layers: `routing.auto.starter` disappears (`starter: false`
 becomes `judge.adoptThreshold: 0`, the behaviour it actually produced), and
 `routing.learning` / `routing.judge.priorWeight` are dropped, so
-`data/routing.db` is no longer read. The current layout is therefore
-`migrations/v12-to-v13.ts`. The v13 change was authored as four unreleased
-steps (add starter+learning, rename the classifier, retire the starter, retire
-learning); the unreleased-step rule squashes them into one hop because no
-shipped build ever wrote v14–v16.
+`data/routing.db` is no longer read. Schema v14 (ADR-0011) adds the
+`routing.effortFallback` disk row — another identity step (the layout row is the
+whole change), so the current layout is `migrations/v13-to-v14.ts`. The v13
+change was authored as four unreleased steps (add starter+learning, rename the
+classifier, retire the starter, retire learning); the unreleased-step rule
+squashes them into one hop because no shipped build ever wrote v14–v16.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -91,14 +92,40 @@ exists only between disk and runtime through ONE declarative mapping table
   (built-in defaults + one warn). The runtime has zero legacy tolerance.
 - **`upgradeConfigFile()` runs once at gateway boot** (before the first
   `loadConfig`): a file older than the current version is migrated and
-  REWRITTEN IN PLACE (`.bak` snapshot first, change list warned once). After
-  boot, the disk file IS the current schema. A file NEWER than this build
-  fails boot ("upgrade OCR") — fail-fast, never silent fallback (same
-  philosophy as ADR-0007's env resolution).
+  REWRITTEN IN PLACE, with the pre-upgrade bytes kept as BOTH
+  `config.yaml.bak` and the per-version snapshot `config.yaml.v<old>`; the
+  change list is warned once. After boot, the disk file IS the current schema.
+  A file NEWER than this build is a downgrade, not corruption: boot restores
+  the newest `config.yaml.v<n>` snapshot with `n <= SCHEMA_VERSION` (a
+  candidate must parse and declare the version its filename names), keeps the
+  newer file as `config.yaml.v<newer>` so a later upgrade can still reach it,
+  and warns that changes made on the newer build are not in the restored file;
+  the one-version shadow (below) narrows that loss to the fields the older
+  schema cannot express.
+  With no recoverable snapshot the boot still fails ("upgrade OCR") — an older
+  build cannot invent a newer schema's semantics, so this is a restore, never
+  a silent load of a newer file.
+- **The downgrade shadow is refreshed on every write.** After a successful
+  save (and once at boot) the current build also rewrites
+  `config.yaml.v<SCHEMA_VERSION - 1>` as a projection of the current disk
+  shape through the PREVIOUS version's layout table
+  (`projectDiskToPreviousVersion`) — a layout projection, not an inverse
+  migration, so it cannot drift from the chain. A one-version downgrade
+  therefore restores the config the operator last saved, not the bytes
+  captured at upgrade time; a path the older layout does not list cannot
+  enter that file, and its value stays in the newer file and its own snapshot.
+  Each build maintains the shadow for ITS immediate predecessor only, so the
+  guarantee is one version deep (which is what a rollout rollback needs);
+  deeper jumps fall back to the older snapshots. Upgrading back from that
+  immediate predecessor carries the paths its layout could not express out of
+  `config.yaml.v<current>` (the file kept when the newer build was replaced),
+  so a downgrade/upgrade round trip keeps the newer-only settings as they
+  were; a deeper source version is never carried, because its layout differs
+  semantically and the migration already chose those values.
 - **Every writer emits the current version** — `saveConfig`,
   `defaultConfigYaml()`, and the raw-YAML editor save (which migrates an
-  older draft; a newer draft is refused). A save upgrades the file; there is
-  no downgrade path. `saveConfig` also snapshots the previous file to
+  older draft; a newer draft is refused). A save upgrades the file and never
+  down-migrates it. `saveConfig` also snapshots the previous file to
   `config.yaml.bak` on every write (best effort, one generation): a console
   save must never be the only copy of the config it replaced.
 

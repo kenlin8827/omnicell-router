@@ -205,6 +205,12 @@ export const MEMBER_WEIGHT_MAX = 1_000_000;
  *  both in the same commit. */
 export const DEFAULT_ROUTING_COST_ESCALATION = 'to_fallback_tier';
 
+/** `routing.effortFallback` backend default (ADR-0011) — the ask is a ceiling
+ *  when a model cannot serve it exactly. Mirrors
+ *  `DEFAULT_ROUTING_EFFORT_FALLBACK` (backend/src/config/defaults.ts). Update
+ *  both in the same commit. */
+export const DEFAULT_ROUTING_EFFORT_FALLBACK = 'down';
+
 /** `judge.timeoutMs` backend default — mirrors
  *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
