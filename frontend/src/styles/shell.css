@@ -841,6 +841,14 @@ kbd {
   .app-header { padding-inline: 16px; }
   .app-main { padding: 20px 16px; }
 }
+/* Settings header: title · quick-nav chips · save share one flex row on wide
+   screens; once the chips fill the row their flex gaps collapse to 0, so the
+   three controls touched. State the minimum spacing explicitly (the <=640px
+   grid below re-declares the same 12px between its two rows). */
+.settings-header {
+  gap: 12px;
+}
+
 @media (max-width: 640px) {
   :root { --shell-header-height: auto; }
   /* The header wraps to auto height on phones, but the rail is a drawer there
