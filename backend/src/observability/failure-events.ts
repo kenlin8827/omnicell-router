@@ -16,13 +16,13 @@ import type { ErrorCategory } from '../resilience/types.js';
  * history that no other plane answers. The trace table records executed
  * turns only (failed rounds have no turn to record), the circuit breaker
  * keeps state but no reason/timeline, and the log tail is unaggregated raw
- * text: a chain of 429s or a dead decision layer was invisible to every one of them.
+ * text: a chain of 429s or a dead routing judge was invisible to every one of them.
  *
  * One event per failed upstream MODEL CALL, from two emitters:
  *  - serving  — each diagnosed candidate failure inside the orchestrator's
- *               candidate pool (the classifier verdict is already in hand
+ *               candidate pool (the error-classifier verdict is already in hand
  *               at that point)
- *  - decision layer    — the L2 decision layer's wire call failing or blowing its
+ *  - routing judge    — the routing judge's wire call failing or blowing its
  *               deadline (a late rejection after the deadline never
  *               double-records — the timeout already owned the observation)
  *
@@ -54,14 +54,14 @@ import type { ErrorCategory } from '../resilience/types.js';
  * never fold into each other. A repeat UPSERTs the same row by `id`.
  */
 
-export type FailureEventRole = 'serving' | 'l2-decision' | 'probe';
+export type FailureEventRole = 'serving' | 'judge' | 'probe';
 
 /**
  * `errorClass` vocabulary: the error classifier's category (the same words
  * the breaker rules and the /auto surface speak), extended by TIMEOUT for
- * the decision layer's deadline — an abandoned call has no HTTP status to classify.
+ * the routing judge's deadline — an abandoned call has no HTTP status to classify.
  * `probe` rows (health prober) share the table for one day an emitter
- * lands there; today only serving and decision layer write.
+ * lands there; today only serving and routing judge write.
  */
 export type FailureErrorClass = ErrorCategory | 'TIMEOUT';
 
@@ -88,7 +88,7 @@ export interface FailureEvent {
   message: string;
   role: FailureEventRole;
   /** Conversation session the failure belongs to — the serving pool's owning
-   *  turn, or (decision layer rows) the conversation whose routing the decision layer was
+   *  turn, or (routing judge rows) the conversation whose routing the routing judge was
    *  deciding, threaded by the orchestrator. Undefined for sessionless
    *  callers (direct evaluate() invocations, probes). */
   sessionId?: string;
@@ -269,6 +269,14 @@ export async function openFailureEventStore(dir: string): Promise<FailureEventSt
             } catch {
               return null; // skip corrupted rows
             }
+          })
+          .map((e) => {
+            if (!e) return e;
+            // Read-time alias: old rows carry the pre-rename literal, which
+            // is outside the current union but names the same plane.
+            const persistedRole: string = e.role;
+            if (persistedRole === 'l2-decision') e.role = 'judge';
+            return e;
           })
           .filter((e): e is FailureEvent => e !== null)
           .reverse();

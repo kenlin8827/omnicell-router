@@ -693,7 +693,7 @@ describe('status lifecycle', () => {
     healthy = true;
   });
 
-  test('a crash-restart re-arms the readiness window (the load-timeout guard must not kill it)', async () => {
+  test('a crash-restart re-triggers the readiness window (the load-timeout guard must not kill it)', async () => {
     // The guard in listLocalRuns() measures `Date.now() - startedAt`. A model
     // that had been serving for hours and then crashed is ALREADY past the
     // 10-minute budget, so without a fresh window its respawned engine would be

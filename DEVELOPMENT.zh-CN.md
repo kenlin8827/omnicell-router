@@ -54,7 +54,7 @@ omnicell-router/
 │   │   ├── quota/                       # 声明式 DSL 探测器、SQLite quota_events 账本
 │   │   ├── ratelimit/                   # 滑动窗口速率限制器与客户端限流事件日志
 │   │   ├── resilience/                  # 熔断器状态机、作用域熔断状态、健康视图
-│   │   ├── router/                      # RouteEntry 经验表 (ADR-0011)、决策层、路由审计账本
+│   │   ├── router/                      # RouteEntry 经验表 (ADR-0011)、判官、自动策略、路由审计账本
 │   │   ├── routes/                      # Fastify HTTP 路由注册 (控制台、环境管理、协议面)
 │   │   ├── session/                     # 单调会话棘轮状态机、零 Header 哈希
 │   │   ├── surfaces/                    # 统一协议面映射表与分发层 (ADR-0008)
@@ -99,11 +99,11 @@ omnicell-router/
                 - 严格保全规范化字节序，保护上游 Provider KV Prompt Cache
                                       │
                                       ▼
-               [Step 3: 级联梯队与思考强度决策 (ADR-0001, ADR-0011, ADR-0012)]
-                - Layer 0: 显式规则直通 (force_tier, combos, auto-tier 别名)
-                - RouteEntry 经验表: SHA-256 提示词哈希命中直接短路判决
-                - Layer 2 决策层: System One 远程单次调用联合决策 {tier, effort} (可选)
-                - 默认保底: 硬编码 plus 质量基准线防御
+               [Step 3: 档位与思考强度路由 (ADR-0001, ADR-0011, ADR-0012)]
+                - 显式规则直通 (force_tier, combos, auto-tier 别名, 模式)
+                - RouteEntry 经验表: SHA-256 提示词哈希命中直接短路
+                - 路由判官: 可选的 System One 单次调用联合决策 {tier, effort}
+                - 自动策略: 确定性 plus 默认兜底梯队；仅 judge 采纳可覆盖
                                       │
                                       ▼
                [Step 4: 单调会话棘轮与接入模式自治 (ADR-0002, ADR-0014)]
@@ -120,7 +120,7 @@ omnicell-router/
                                       │
                                       ▼
                [Step 6: 链路诊断标头注入与客户端流式交付]
-                - 注入 X-OCR-Request-ID、X-OCR-Session-ID、X-OCR-Tier、X-OCR-Thinking-Source 等标头
+                - 注入 X-OCR-Request-ID、X-OCR-Session-ID、X-OCR-Tier、X-OCR-Routing-Source、X-OCR-Thinking-Source 等标头
                 - 执行 SSE 重新分块切片并推向客户端
 ```
 
@@ -128,29 +128,33 @@ omnicell-router/
 
 ## 3. 级联仲裁分发引擎
 
-网关彻底废弃传统的“字符长度规则”，采用分层确定的仲裁逻辑：
+网关彻底废弃传统的“字符长度规则”，改由显式规则、经验先验、可选判官与确定性兜底组成：
 
-### 3.1 Layer 0: 显式规则与快速直通
+### 3.1 显式规则与快速直通
 1. **组合直通 (Combos)**：若请求的 `model` 为已配置的自定义组合（ADR-0003），直接绕过梯队仲裁。组合池根据其自身配置的分配策略（`priority` = 配置序链首, `weighted_round_robin` = 平滑加权轮转, `round_robin` = 等权轮转且忽略权重）选出领头模型，故障转移严格局限于组合内。
 2. **强制梯队列名**：如 `auto-lite`, `auto-plus`, `auto-pro`, `auto-ultra`，直接选定目标梯队，会话进入 `'explicit'` 模式合约。
 3. **客户端选项**：请求体中携带的 `router_options.force_tier` 具有最高控制优先级。
 4. **全局模式杠杆**：配置 `routing.mode: cost` 强制默认导向 `lite`，配置 `routing.mode: quality` 导向 `pro`。
 
 ### 3.2 RouteEntry 持久化经验表 (ADR-0011)
-在调用任何远程决策调用前，网关计算提示词的 16 进制 SHA-256 哈希：
+在调用判官前，网关计算提示词的 16 进制 SHA-256 哈希：
 $$\mathcal{H}_{\text{prompt}} = \text{SHA256}(\text{normalize}(\text{prompt}))[0 \dots 15]$$
-- 若在 `<envRoot>/data/route-entries.json` 中存在该记录，直接以 `layerUsed: 'entry'` 和 `reasonCode: 'entry.hit'` 短路返回对应层级与思考预算。
-- **写入白名单权威阶梯**：`human`（控制台人工编辑） > `l2_confident`（System One 决策层置信度 $\ge 0.85$）。`@ocr-*` 指令永不写回——手动覆盖是决策，不是统计经验。
+- 若在 `<envRoot>/data/route-entries.json` 中存在该记录，直接以 `decisionSource: 'route_entry'` 和 `reasonCode: 'entry.hit'` 短路判官与自动策略，返回对应层级与思考预算。
+- **写入白名单权威阶梯**：`human`（控制台人工编辑） > `judge_confident`（被**采纳**的判官置信度 $\ge 0.85$）。未被采纳的判官答案永不写入。`@ocr-*` 指令永不写回——手动覆盖是决策，不是统计经验。
 - 人工编辑的经验条目具备不可覆盖性。
 
-### 3.3 Layer 2: System One 语义决策层 (ADR-0012)
-- 由配置项 `classifier.layer2.enabled: true` 主动开启（默认关闭）。
-- 通过 `runSystemoneDecision` 异步调用轻量级决策层模型（`classifier.layer2.model`）。
-- 开启时，决策层在单次调用中联合返回 `{tier, effort}`，彻底省去两次往返延迟。
-- 决策缓存在进程内的 LRU+TTL 缓存（`decisionCache`）中。
+### 3.3 路由判官 (ADR-0012)
+- 由配置项 `judge.enabled: true` 主动开启（默认关闭；磁盘上该节点为 `routing.judge`，schema v13）。
+- 通过 `runSystemoneDecision` 调用轻量级判官模型（`judge.model`，缺省回落 `systemone.defaultModel`）。
+- 开启时，判官在单次调用中联合返回 `{tier, effort}`。只有判官档位被**采纳**时才注入 effort；effort 永不覆盖客户端显式值，并受 `judge.effortFloor`（默认 `low`）下界约束。
+- 决策缓存在进程内的 LRU+TTL 缓存（`decisionCache`）中，键包含模型、前缀与提示词内容。
+- 判官答案只是**提示**：低于 `judge.adoptThreshold`（默认 0.65）时只留痕、不采纳，由 plus 默认兜底梯队回答。
 
-### 3.4 质量优先保底基准线
-当决策层未启用、超时或因上游故障未命中时，系统强制回退至硬编码的 **`plus`** 梯队（`layerUsed: 'layer0'`, `reasonCode: 'default'`）。零配置网关绝不会暗中向廉价微模型降级。
+### 3.4 自适应自动策略 (ADR-0001 §2b)
+- 零配置答案就是硬编码的 plus 默认兜底梯队，绝不按提示词长度或结构桶猜测。
+- 唯一覆盖来源是 judge 采纳：落在 `routing.auto.allowedTiers` 内且足够自信的答案才服务它的档位，其余一律服务 plus。
+- 不存在学习账本：`data/routing.db` 永不再打开，低于 plus 的档位只能由显式选择抵达（客户端梯队钉、经验表、指令、cost 模式）。
+- 判官未启用、超时、失败或档位不在集合内时，一律落回 plus 默认兜底梯队——绝不静默走廉价路由。
 
 ### 3.5 显式升档指令 (ADR-0011)
 升档由用户书写，而非推断。**最后一条** user 消息里的任意 `@ocr-*` token 让当轮移动一步：
@@ -162,8 +166,8 @@ $$\mathcal{H}_{\text{prompt}} = \text{SHA256}(\text{normalize}(\text{prompt}))[0
 
 - **全链抹除**：每次请求都会把所有 `@ocr-…` token 从全部消息与角色中剥离，上行 payload 与「从未写过指令」逐字节等价（前缀缓存稳定、任何厂商都看不到保留字）。未知 token 同样抹除并记 `directive_unknown`。
 - **仅末条 user 生效**：只有最后一条客户端 user 消息可以生效，且只作用于当轮——客户端每轮都会重发历史，按位置生效正是重发幂等的来源。tool 结果 / assistant 文本 / system 提示中的指令会被抹除但永不生效（注入防御）。
-- **当轮作用域**：tier 覆盖在单调棘轮**之后**应用，因此永不抬升 `session.maxTier`、永不重钉会话。它也是唯一合法的降档来源——自动机制（L0、经验表、L2）只升不退。
-- **优先级**：客户端显式 model / `force_tier` / combo > `@ocr-*` 指令 > L2 动态 > 经验表 > L0 规则 > `plus` 基线。
+- **当轮作用域**：tier 覆盖在单调棘轮**之后**应用，因此永不抬升 `session.maxTier`、永不重钉会话。显式指令是逐轮降档来源；自动机制只升不退。
+- **优先级**：客户端显式 model / `force_tier` / combo > `@ocr-*` 指令 > 经验表命中 > 采纳判官 > plus 默认兜底梯队。
 - 生效 / 被忽略（`explicit_choice`）/ 未知的指令都会追加到 `<envRoot>/data/routing-ledger.jsonl`；控制台渲染 `directive.*` reason 码。语法参考：`docs/design/directives.md`。
 
 ---
@@ -185,7 +189,7 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 
 | 接入模式 | 触发标识 | 允许网关决策调级 | `@ocr-*` 指令 | 会话棘轮锁定 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`auto`** | 纯 `auto`, `default`, 决策层模型标识 | 允许（走完整级联） | 双轴生效 (effort + tier) | 是 |
+| **`auto`** | 纯 `auto`, `default`, 判官模型标识 | 允许（走完整级联） | 双轴生效 (effort + tier) | 是 |
 | **`explicit`** | 注册的具体物理模型、强制 `auto-*` 别名 | 严禁（合约忠实执行） | 忽略（台账记 `explicit_choice`） | 否 (固定执行目标) |
 | **`combo`** | 配置的虚拟组合模型 ID | 严禁（内部自主轮转） | 忽略 | 否 |
 
@@ -229,7 +233,7 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 ## 6. 调用故障账本与可观测性
 
 依照 **ADR-0013** 构建，专注于物理模型级调用故障的全局审计：
-- **双重发射源**：统一捕获 `serving` 业务候选调用与 `l2-decision` 决策层模型调用中的物理故障。
+- **双重发射源**：统一捕获 `serving` 业务候选调用与路由判官模型调用中的物理故障。
 - **10 秒风暴聚合**：10 秒窗口内发生的相同故障（`model × provider × errorClass × role`）自动合并为一条记录，递增计数器 $N$。
 - **存储介质**：内存环形缓冲（500 条）+ SQLite 数据库同步镜像（`traces.db` 的 `failure_events` 表）。
 - **管理路由**：
@@ -289,7 +293,7 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 | **[ADR-0009](docs/adr/0009-quota-probing.md)** | 声明式额度探测 | 12 项 DSL 语法、5 类封禁行为、只读展示与 quota_events 账本。 |
 | **[ADR-0010](docs/adr/0010-provider-def-ownership.md)** | 服务商定义所有权 | `<ocrHome>/providers.json` 为单一源，`opencode.jsonc` 降为物化目标。 |
 | **[ADR-0011](docs/adr/0011-route-entries-and-escalation-directives.md)** | 经验表与显式升档指令 | 提示词经验表 (`route-entries.json`)、`@ocr-*` 显式升档指令、路由审计账本。 |
-| **[ADR-0012](docs/adr/0012-l2-decision-emitted-thinking-effort.md)** | 决策层联合思考级别决策 | System One 决策层单次联合决策 `{tier, effort}`、思考预算决策溯源标头。 |
+| **[ADR-0012](docs/adr/0012-judge-emitted-thinking-effort.md)** | 路由判官联合思考级别决策 | 被采纳的判官单次联合决策 `{tier, effort}`、思考预算决策溯源标头。 |
 | **[ADR-0013](docs/adr/0013-failure-events-ledger.md)** | 调用故障事件账本 | 上游物理调用故障记录、10 秒风暴聚合、SQLite 持久化镜像、管理端点。 |
 | **[ADR-0014](docs/adr/0014-entry-mode-autonomy.md)** | 接入模式自治矩阵 | 模式权限矩阵：仅 auto 家族允许网关调级；强制梯队与物理模型忠实直通。 |
 

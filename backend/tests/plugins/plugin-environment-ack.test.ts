@@ -24,7 +24,7 @@ import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
  *
  * Three properties are pinned here, because each is invisible when broken:
  *  - acknowledging changes NO lifecycle state (the package stays loaded);
- *  - acknowledging is scoped to the installed VERSION, so an upgrade re-arms it;
+ *  - acknowledging is scoped to the installed VERSION, so an upgrade re-triggers it;
  *  - the report is still DELIVERED (flagged `acknowledged`), not dropped, so the
  *    panel can show what was ignored.
  */
@@ -84,7 +84,7 @@ describe('environment advisory acknowledgement', () => {
     expect(env[ID].reports[0]).toMatchObject({ code: 'cli_missing', acknowledged: true });
   });
 
-  it('an upgrade re-arms the advisory; reinstalling the same version restores the dismissal', async () => {
+  it('an upgrade re-triggers the advisory; reinstalling the same version restores the dismissal', async () => {
     install('1.0.0');
     await loadInstalledPlugins();
     acknowledgePluginEnvironment(ID, ['cli_missing']);
@@ -102,7 +102,7 @@ describe('environment advisory acknowledgement', () => {
     expect(upgraded[ID].reports[0]?.acknowledged).toBeUndefined();
   });
 
-  it('clearing the record re-arms every advisory for that package', async () => {
+  it('clearing the record re-triggers every advisory for that package', async () => {
     install('1.0.0', ['cli_missing', 'auth_missing']);
     await loadInstalledPlugins();
     acknowledgePluginEnvironment(ID, ['cli_missing', 'auth_missing']);

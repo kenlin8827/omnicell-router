@@ -5,7 +5,8 @@ import type { ReasoningEffort } from '../types/router.js';
 export interface StreamRoutingFacts {
   modelUsed?: string;
   tierUsed?: string;
-  layerUsed?: 'layer0' | 'entry' | 'layer2';
+  /** What picked the tier; absent on pre-policy rows. */
+  decisionSource?: string;
   sessionId?: string;
   sessionRatchetApplied?: boolean;
   sessionLookupType?: string;

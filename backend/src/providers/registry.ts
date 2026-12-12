@@ -162,7 +162,7 @@ export class ProviderRegistry {
         this.providers.set(pConfig.name, new OpenAIChatProvider(pConfig));
       } else if (wire === 'systemone') {
         // Decision-wire providers have NO chat executor (ADR-0008 §7) — the
-        // native decision limb calls them through protocols/systemone/native.ts.
+        // native decision path calls them through protocols/systemone/native.ts.
         // Register a placeholder that fails any chat dispatch honestly.
         this.providers.set(pConfig.name, {
           name: pConfig.name,
@@ -257,7 +257,7 @@ export class ProviderRegistry {
     credentialChain?: CallCredential[],
     /** Boot config for the provider (baseUrl/headers/…). Required for wires
      *  whose executors read provider config at CALL time — the native System
-     *  One decision limb reads baseUrl + custom headers from here. Chat-wire
+     *  One decision path reads baseUrl + custom headers from here. Chat-wire
      *  executors bake their config into the LLMProvider instance, so for them
      *  this is informational (still recorded for the host index). */
     config?: ProviderConfig
@@ -1047,7 +1047,7 @@ export class ProviderRegistry {
    *  - explicit syntax form `<baseId>#<variantId>`.
    * Callers check exact registered models FIRST — a real id always wins.
    * Returns null when nothing matches; the caller decides whether that means
-   * a hard error (`#` syntax must not silently degrade) or plain classifier
+   * a hard error (`#` syntax must not silently degrade) or plain auto-routing
    * fallback (unregistered names keep the existing contract).
    */
   public resolveVariantRef(modelId: string): { base: ModelRegistration; variant: ModelVariant } | null {

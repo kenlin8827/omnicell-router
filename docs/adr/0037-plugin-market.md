@@ -736,7 +736,7 @@ knows a pull happened.
   timeout on every visit (the snapshot on disk is exactly what SWR means to
   serve). The tick exists because "lazy" would otherwise mean an idle gateway
   serves a week-old list to the update badge and to upgrades that never open the
-  market page: one `unref()`'d timer, armed only while the pull is ON.
+  market page: one `unref()`'d timer, set only while the pull is ON.
 - **`ETag` / `If-None-Match`** make an unchanged upstream cost one 304 instead of
   a re-download, and the pull rides the ENV token tier (`GITHUB_TOKEN`), never a
   source's PAT — a registry is not a per-repository grant.

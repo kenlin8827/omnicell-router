@@ -46,7 +46,7 @@ function chain(...prefixes: string[]): CallCredential[] {
   return prefixes.map((keyHashPrefix) => ({ keyHashPrefix, label: `acct-${keyHashPrefix}`, key: `raw-${keyHashPrefix}` }));
 }
 
-describe('CredentialStateStore — disabled limb', () => {
+describe('CredentialStateStore — disabled branch', () => {
   it('disable / isDisabled / enable round-trip and persists to the state file', () => {
     const paths = tmpPaths('roundtrip');
     const store = new CredentialStateStore({ paths, now: () => 1000 });

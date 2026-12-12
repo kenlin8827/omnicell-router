@@ -134,7 +134,7 @@ describe('sessionTitleOf (console title, entity-independent)', () => {
   });
 });
 
-// The classifier moved here with the row contract; one smoke case so a bad
+// The entry-mode derivation moved here with the row contract; one smoke case so a bad
 // re-export in server.ts cannot silently break the console tier column.
 describe('deriveSessionEntryMode (re-exported from the row contract)', () => {
   it('classifies an empty trace list as mixed (safe fallback)', () => {

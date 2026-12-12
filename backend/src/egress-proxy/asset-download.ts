@@ -348,7 +348,7 @@ async function streamBody(
       opts.onProgress?.(start, total);
       let stalled = false;
       let idle: ReturnType<typeof setTimeout> | undefined;
-      const armIdle = (): void => {
+      const scheduleIdle = (): void => {
         if (idle) clearTimeout(idle);
         idle = setTimeout(() => {
           stalled = true;
@@ -356,7 +356,7 @@ async function streamBody(
         }, BODY_IDLE_TIMEOUT_MS);
         (idle as unknown as { unref?: () => void }).unref?.();
       };
-      const disarmIdle = (): void => {
+      const disscheduleIdle = (): void => {
         if (idle) clearTimeout(idle);
         idle = undefined;
       };
@@ -371,9 +371,9 @@ async function streamBody(
             await reader.cancel().catch(() => undefined);
             break;
           }
-          armIdle();
+          scheduleIdle();
           const { done, value } = await reader.read();
-          disarmIdle();
+          disscheduleIdle();
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           const piece = trimToLimit(value);
@@ -412,7 +412,7 @@ async function streamBody(
           }
         }
       } finally {
-        disarmIdle();
+        disscheduleIdle();
       }
       if (stalled) {
         // The suffix is worth keeping: the next attempt asks for the tail.

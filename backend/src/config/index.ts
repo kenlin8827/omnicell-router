@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
@@ -25,8 +25,9 @@ import {
   DEFAULT_HEADROOM_TIMEOUT_MS,
   DEFAULT_DIRECTIVE_PREFIX,
   DEFAULT_HEADROOM_URL,
-  DEFAULT_LAYER2_EFFORT_FLOOR,
-  DEFAULT_LAYER2_TIMEOUT_MS,
+  DEFAULT_JUDGE_ADOPT_THRESHOLD,
+  DEFAULT_JUDGE_EFFORT_FLOOR,
+  DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_BODY_BYTES,
   GATEWAY_MAX_BODY_BYTES,
   ADMIN_MAX_BODY_BYTES,
@@ -55,6 +56,28 @@ import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
 import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
 
 export { getRuntimeConfigRef, registerRuntimeConfigRef };
+
+/**
+ * Routing sanitizer: `routing.auto` is a nested object, so a shallow section
+ * merge would drop defaults when an operator edits only `allowedTiers`.
+ */
+function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
+  const raw = input !== null && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const rawAuto = raw.auto !== null && typeof raw.auto === 'object' ? (raw.auto as Record<string, unknown>) : {};
+  const allowedTiers = Array.isArray(rawAuto.allowedTiers)
+    ? [...new Set(rawAuto.allowedTiers.filter((t): t is 'lite' | 'plus' | 'pro' | 'ultra' =>
+        t === 'lite' || t === 'plus' || t === 'pro' || t === 'ultra'))]
+    : undefined;
+  return {
+    mode: raw.mode === 'cost' || raw.mode === 'quality' ? raw.mode : 'smart',
+    costEscalation: raw.costEscalation === 'never' ? 'never' : 'to_fallback_tier',
+    auto: {
+      // Preserve an EXPLICIT empty list: it means "no judge adoption", which
+      // is different from omitting the key ("all four").
+      ...(allowedTiers !== undefined ? { allowedTiers } : {}),
+    },
+  };
+}
 // Bootstrap levers (OCR_ENV / OCR_HOME) come from the REAL process environment
 // only — there is no .env loader. A file-based override would be a second,
 // cwd-dependent source of truth next to the envs/current pointer.
@@ -113,23 +136,26 @@ const DEFAULT_CONFIG: RouterConfig = {
     pro: {},
     ultra: {},
   },
-  routing: { mode: 'smart', costEscalation: 'to_fallback_tier' },
+  routing: {
+    mode: 'smart',
+    costEscalation: 'to_fallback_tier',
+    auto: {},
+  },
   fallback: {
     enabled: true,
     maxRetries: 1,
     escalateTier: 'plus',
     injectErrorContext: true,
   },
-  classifier: {
-    layer2: {
-      enabled: false,
-      // No model pinned by default — the decision layer then follows
-      // `systemone.defaultModel`.
-      timeoutMs: DEFAULT_LAYER2_TIMEOUT_MS,
-      collectEnabled: false, // dataset sampling: sampled decisions → data/layer2-decisions.jsonl (single-key gate, opt-in)
-      effortDecision: false, // decision layer also decides the thinking level (ADR-0012) — spends thinking tokens, opt-in
-      effortFloor: DEFAULT_LAYER2_EFFORT_FLOOR, // lowest level L2 may assign (client-explicit asks are never touched)
-    },
+  judge: {
+    enabled: false,
+    // No model pinned by default — the judge then follows
+    // `systemone.defaultModel`.
+    timeoutMs: DEFAULT_JUDGE_TIMEOUT_MS,
+    collectEnabled: false, // dataset sampling: sampled decisions → data/judge-decisions.jsonl (single-key gate, opt-in)
+    effortDecision: false, // judge also decides the thinking level (ADR-0012) — spends thinking tokens, opt-in
+    effortFloor: DEFAULT_JUDGE_EFFORT_FLOOR, // lowest level the judge may assign (client-explicit asks are never touched)
+    adoptThreshold: DEFAULT_JUDGE_ADOPT_THRESHOLD, // below this the judge answer does not override the default tier
   },
   directives: {
     enabled: true, // false = both the scrub and the effect are off (@ocr-* travel as text)
@@ -338,16 +364,16 @@ function sanitizeCombos(input: unknown): ComboConfig[] {
 }
 
 /**
- * Layer 2 sanitizer: drops the retired vendor-connection keys (`provider`,
- * `baseUrl`, `apiKey`) left over from the pre-System-One decision layer, which talked
- * to a hand-configured vendor endpoint. The decision layer now addresses a REGISTERED
+ * Judge sanitizer: drops the retired vendor-connection keys (`provider`,
+ * `baseUrl`, `apiKey`) left over from the pre-System-One judge, which talked
+ * to a hand-configured vendor endpoint. The judge now addresses a REGISTERED
  * model through the gateway's own System One protocol, so those
  * keys are meaningless — and keeping them would re-persist dead settings on
  * every console save. `decisionCapture` joins the drop list after the
- * dataset-sampling move to classifier.layer2.collectEnabled (old key ignored).
+ * dataset-sampling move to judge.collectEnabled (old key ignored).
  */
-function sanitizeLayer2Input(input: unknown): Layer2DecisionConfig {
-  const merged = { ...DEFAULT_CONFIG.classifier?.layer2, ...(input as Layer2DecisionConfig) } as Layer2DecisionConfig & {
+function sanitizeJudgeInput(input: unknown): JudgeConfig {
+  const merged = { ...DEFAULT_CONFIG.judge, ...(input as JudgeConfig) } as JudgeConfig & {
     provider?: unknown;
     baseUrl?: unknown;
     apiKey?: unknown;
@@ -363,8 +389,13 @@ function sanitizeLayer2Input(input: unknown): Layer2DecisionConfig {
   // A hand-edited/garbage floor must never silently strip thinking: any value
   // outside the ladder falls back to the default.
   if (!EFFORT_LADDER.includes(merged.effortFloor as (typeof EFFORT_LADDER)[number])) {
-    merged.effortFloor = DEFAULT_LAYER2_EFFORT_FLOOR;
+    merged.effortFloor = DEFAULT_JUDGE_EFFORT_FLOOR;
   }
+  const num = (value: unknown, fallback: number, min: number, max: number): number => {
+    const n = Number(value ?? fallback);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  merged.adoptThreshold = num(merged.adoptThreshold, DEFAULT_JUDGE_ADOPT_THRESHOLD, 0, 1);
   return merged;
 }
 
@@ -1286,16 +1317,13 @@ export function loadConfig(configPath?: string): RouterConfig {
         // warning points at the /tiers page. Cloned so a future in-place
         // edit cannot poison the module template.
         tiers: flat.tiers || structuredClone(DEFAULT_CONFIG.tiers),
-        routing: { ...DEFAULT_CONFIG.routing, ...flat.routing },
+        routing: sanitizeRoutingInput(flat.routing),
         fallback: { ...DEFAULT_CONFIG.fallback, ...flat.fallback },
-        // Retired classifier keys (`localModel` / `layer1` — the Layer 1
-        // micro-classifier is gone) are stripped alongside the retired Layer 2
-        // vendor keys (`provider` / `baseUrl` / `apiKey` — the decision layer now calls
-        // a registered model over the System One protocol) so stale values
-        // don't get re-persisted on the next console save.
-        classifier: {
-          layer2: sanitizeLayer2Input(flat.classifier?.layer2),
-        },
+        // Retired judge vendor keys (`provider` / `baseUrl` / `apiKey` — the
+        // judge now calls a registered model over the System One protocol)
+        // are stripped so stale values don't get re-persisted on the next
+        // console save.
+        judge: sanitizeJudgeInput(flat.judge),
         routeEntries: sanitizeRouteEntriesInput(flat.routeEntries),
         directives: sanitizeDirectivesInput(flat.directives),
         proxy: sanitizeProxyConfig(flat.proxy ?? DEFAULT_CONFIG.proxy),
@@ -1524,16 +1552,16 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     live.quota = fresh.quota;
     // rateLimit (inbound grace) too: resolveActiveAuthConfig reads the boot
     // snapshot FIRST (`config.rateLimit?.inboundGraceMs ?? disk…` — the disk
-    // arm never fires because loadConfig always resolves the section), so
+    // timer never fires because loadConfig always resolves the section), so
     // without this line the grace knob would silently ignore every save.
     live.rateLimit = fresh.rateLimit;
-    // classifier / routing / systemone hot-apply too (per-request reads only —
-    // the decision layer resolves model/timeout/effortDecision per evaluate, the mode
+    // judge / routing / systemone hot-apply too (per-request reads only —
+    // the judge resolves model/timeout/effortDecision per evaluate, the mode
     // lever per processInternal, the System One defaultModel per decision):
     // the /auto page's "restart to apply" era is over for everything it edits.
     // Sections with boot-time consumers (models, tiers bootstrap, plugin
     // streams) deliberately stay restart-only.
-    live.classifier = fresh.classifier;
+    live.judge = fresh.judge;
     live.routing = fresh.routing;
     live.systemone = fresh.systemone;
     // streaming too: both axes are read PER REQUEST (surfaces/chat-pipeline.ts

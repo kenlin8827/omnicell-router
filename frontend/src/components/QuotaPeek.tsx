@@ -68,7 +68,7 @@ export const QuotaPeek: React.FC = () => {
   // Close model follows Radix HoverCard's safe-polygon pattern: while the
   // panel is open, document-level pointermove is the ONLY close trigger.
   // A pointer that moves OUTSIDE both the chip and the panel (each rect
-  // padded, so the chip→panel gap stays traversable) arms a short close
+  // padded, so the chip→panel gap stays traversable) starts a short close
   // timer; any move back inside disarms it. Nothing else closes the panel:
   // a stationary cursor never fires pointermove, so layout shifts (the
   // status-segment swap shrinking this bottom-anchored panel out from under

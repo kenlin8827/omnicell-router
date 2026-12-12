@@ -44,7 +44,7 @@ function fakeChat(content: string) {
 const TEST_KEY = 'sk-ocr-surface-headers-test';
 const BASE15 = [
   'x-ocr-tier',
-  'x-ocr-layer',
+  'x-ocr-routing-source',
   'x-ocr-model',
   'x-ocr-protocol',
   'x-ocr-failover',

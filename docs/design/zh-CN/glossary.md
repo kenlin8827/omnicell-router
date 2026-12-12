@@ -61,7 +61,7 @@
 ### request
 
 - 定义：**一次入站客户端请求**及它引发的全部 HTTP 交换（客户端对、上游对、failover
-  各跳、Layer-2 决策对）。
+  各跳、路由判官对）。
 - 身份：`requestId`——网关铸造、唯一、不可变，是 trace 记录主键、控制台行身份、
   捕获 join 键、`X-OCR-Request-ID`。
 - 子级：exchange。
@@ -83,7 +83,7 @@
 - 代码：`observability/http-exchange.ts emitClientRequest` / `emitClientResponse`
   （客户端方向）、`emitUpstreamRequest` / `emitUpstreamResponse`（上游方向）、
   `mintExchangeId()`。
-- 基数：每 request 2–N 个——客户端、上游、failover 每跳、Layer-2 决策调用。
+- 基数：每 request 2–N 个——客户端、上游、failover 每跳、路由判官调用。
   每一跳都保持可见：读平面按 `(direction, attempt)` 分桶 `exchanges[]`，绝无
   last-write-wins。
 - 不得称为：整个推理调用、配对容器、单条事件。
@@ -120,7 +120,7 @@
 | :--- | :--- | :--- |
 | `direction` | `client` / `upstream` | 从网关视角看是哪条**方向**；命名方向而非向量——响应与其请求取值相同 |
 | `phase` | `request` / `response` | exchange 的哪一侧 |
-| `purpose` | `l2-decision`（唯一值，`ExchangePurpose`） | 网关发起的决策调用，挂上游方向 |
+| `purpose` | `judge`（唯一值，`ExchangePurpose`） | 网关发起的路由判官调用，挂上游方向 |
 | `attempt` | `(requestId, direction)` 内 1..N | failover / 重试序号；客户端方向恒为 1 |
 
 `direction: 'gateway'` 被禁。网关没有第三个方向：`normalizedRequest` 是无 socket、
@@ -142,7 +142,7 @@ upstreamRequest` 是报文形状链（字段/调试视图），不是一组事�
 | `gatewayResponse` | `clientResponse` | 已退役：响应按方向命名，与 `clientRequest` 一致 |
 | `gatewayRequest` | `request` | 网关不会给自己发请求 |
 | `traceId`、`spanId` | `requestId`、`clientRequestId` | ADR-0021 |
-| `direction: 'gateway'` | `purpose: 'l2-decision'` | 不存在该网络方向 |
+| `direction: 'gateway'` | `purpose: 'judge'` | 不存在该网络方向 |
 | 捕获平面之外的裸 `event` | `ledger event` | 三本观测账本存 ledger events |
 
 ## 6. 已知例外

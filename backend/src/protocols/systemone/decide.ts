@@ -1,15 +1,15 @@
 /**
  * System One decision execution — ONE implementation shared by every caller.
  *
- * Limb selection is wire-driven (ADR-0008 §7): wire 'systemone' models
+ * Path selection is wire-driven (ADR-0008 §7): wire 'systemone' models
  * (npm '@ai-sdk/typesafe-ai') serve via NATIVE vendor passthrough
  * (native.ts); every chat-wire model serves via protocol conversion — one
  * JSON-constrained chat completion carries all questions; the reply is
  * normalized back into the System One answers shape (probabilities are
  * best-effort estimates).
  *
- * Shared by the /v1/systemone route (client-facing) and the Layer 2 router
- * decision layer (internal). Keeping one executor means the vendor-error effort
+ * Shared by the /v1/systemone route (client-facing) and the routing judge router
+ * routing judge (internal). Keeping one executor means the vendor-error effort
  * calibration below — the subtle part — is tuned once and benefits both.
  */
 import { ProviderRegistry } from '../../providers/registry.js';
@@ -34,7 +34,7 @@ const CONVERSION_REPAIR_ATTEMPTS = 1;
 export interface SystemoneDecision {
   response: SystemoneResponse;
   /**
-   * Which limb served the call: 'native' = wire 'systemone' vendor passthrough
+   * Which path served the call: 'native' = wire 'systemone' vendor passthrough
    * (npm '@ai-sdk/typesafe-ai', ADR-0008 §7); 'converted' = chat-model
    * protocol conversion. Rides X-OCR-Systemone-Upstream.
    */
@@ -270,9 +270,9 @@ export interface SystemoneDecisionOptions {
    */
   signal?: AbortSignal;
   /**
-   * Upstream capture context for L2-DECISION-CALL capture (Layer 2): the caller
+   * Upstream capture context for judge-call capture (routing judge): the caller
    * has already checked the requestCapture.enabled master and passes the
-   * OUTER request's identity with purpose 'l2-decision' — or
+   * OUTER request's identity with purpose 'judge' — or
    * undefined, which keeps both paths silent exactly as before. The
    * /v1/systemone HTTP surface never passes it (its client side is gated by
    * the same master in the surface pipeline).
@@ -281,7 +281,7 @@ export interface SystemoneDecisionOptions {
 }
 
 /**
- * Run one System One request against the named model. The limb is selected by
+ * Run one System One request against the named model. The path is selected by
  * the model's RESOLVED wire, never by config: wire 'systemone' → native vendor
  * passthrough; every chat wire → protocol conversion. Callers own their own
  * error envelope: `conversion_failed` errors carry `statusCode: 502`.

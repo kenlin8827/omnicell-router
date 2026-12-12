@@ -959,7 +959,7 @@ export const ApiKeysPage: React.FC = () => {
                                 ? t('apiKeys.accessAllowBadge', { n: item.modelAccess.models.length })
                                 : t('apiKeys.accessDenyBadge', { n: item.modelAccess.models.length })}
                           </span>
-                          {/* Rate-limit caps chip — one per armed rule, echoes the YAML shape. */}
+                          {/* Rate-limit caps chip — one per choiceed rule, echoes the YAML shape. */}
                           {(item.limits ?? []).length > 0 && (
                             <span
                               className="badge"

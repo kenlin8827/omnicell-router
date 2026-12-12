@@ -164,7 +164,7 @@ describe('restore keeps what reconciliation must not touch', () => {
     );
     expect(manager.restoreState()).toEqual({ pairs: 1 });
     expect(manager.getPairBreaker(X, 'K1')?.getState()).toBe('HALF_OPEN');
-    expect(manager.canExecuteScoped(X, 'K1').allowed).toBe(true); // re-armed probe slot
+    expect(manager.canExecuteScoped(X, 'K1').allowed).toBe(true); // re-triggered probe slot
   });
 
   it('manual OPEN records survive EVERY trip switch off (operator intent, not a rule)', () => {
@@ -256,7 +256,7 @@ describe('legacy record files without the new fields sanitize to 0/undefined', (
     // reasonCode-less records are NOT reconciliation targets: quota-off would still keep this one.
   });
 
-  it('a HALF_OPEN legacy record re-arms the refreshed counters on restore', () => {
+  it('a HALF_OPEN legacy record re-triggers the refreshed counters on restore', () => {
     const { manager } = bootedWith(
       'legacy-halfopen',
       {
@@ -278,6 +278,6 @@ describe('legacy record files without the new fields sanitize to 0/undefined', (
     expect(snap.state).toBe('HALF_OPEN');
     expect(snap.halfOpenProbes).toBe(0); // today's quota refresh
     expect(snap.halfOpenSuccesses).toBe(0); // new counter refreshed too (rule #10)
-    expect(snap.halfOpenEnteredAt).toBe(1_000_000); // maxWait clock re-arms from now
+    expect(snap.halfOpenEnteredAt).toBe(1_000_000); // maxWait clock re-activates from now
   });
 });

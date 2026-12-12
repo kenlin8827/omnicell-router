@@ -378,7 +378,7 @@ export interface BreakerRecord {
   halfOpenProbes: number;
   /** HALF_OPEN trial-batch progress (spec rule #10 persistence; 0 outside a trial). */
   halfOpenSuccesses: number;
-  /** Epoch ms the current/last HALF_OPEN episode began (0 = never). Restored HALF_OPEN re-arms it to now. */
+  /** Epoch ms the current/last HALF_OPEN episode began (0 = never). Restored HALF_OPEN re-triggers it to now. */
   halfOpenEnteredAt: number;
   /** Sliding-window ring buffer (true = success) — what makes rate trips survive. */
   outcomeWindow: boolean[];

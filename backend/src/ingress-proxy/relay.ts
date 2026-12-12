@@ -40,7 +40,7 @@ export interface SpliceOptions {
  * starts — the obvious way to "peek" a tunnel — silently eats everything that
  * arrives during the async dial.)
  *
- * TCP keepalive is armed on BOTH sockets. A relayed connection has no
+ * TCP keepalive is enabled on BOTH sockets. A relayed connection has no
  * application-level idle timeout on purpose (a tunnel may carry a legitimately
  * silent protocol — IMAP IDLE keeps quiet for ~29 minutes), so the only way a
  * peer that vanished without FIN/RST gets reaped is the kernel probe. The
@@ -63,7 +63,7 @@ export function splice(a: net.Socket, b: net.Socket, opts: SpliceOptions = {}): 
   const { tap, onActivity } = opts;
   /** Set by the first relayed chunk; disarms the abandoned-tunnel watchdog. */
   let spoke = false;
-  /** Armed by the first half-close; finishes a teardown `close` never starts. */
+  /** Set by the first half-close; finishes a teardown `close` never starts. */
   let halfCloseReap: ReturnType<typeof setTimeout> | undefined;
   const abandoned = setTimeout(() => {
     if (spoke) return;
@@ -77,7 +77,7 @@ export function splice(a: net.Socket, b: net.Socket, opts: SpliceOptions = {}): 
     }
   }, opts.abandonedTunnelMs ?? INGRESS_PROXY_ABANDONED_TUNNEL_MS);
   (abandoned as unknown as { unref?: () => void }).unref?.();
-  const disarm = (): void => {
+  const disable = (): void => {
     if (spoke) return;
     spoke = true;
     clearTimeout(abandoned);
@@ -87,7 +87,7 @@ export function splice(a: net.Socket, b: net.Socket, opts: SpliceOptions = {}): 
     target.destroyed === true || (target as unknown as { readyState?: string }).readyState === 'closed';
 
   a.on('data', (d: Buffer) => {
-    disarm();
+    disable();
     onActivity?.();
     tap?.('a2b', d);
     if (peerGone(b)) {
@@ -102,7 +102,7 @@ export function splice(a: net.Socket, b: net.Socket, opts: SpliceOptions = {}): 
     }
   });
   b.on('data', (d: Buffer) => {
-    disarm();
+    disable();
     onActivity?.();
     tap?.('b2a', d);
     if (peerGone(a)) {
@@ -128,13 +128,13 @@ export function splice(a: net.Socket, b: net.Socket, opts: SpliceOptions = {}): 
     try {
       b.end();
     } catch {}
-    armHalfCloseReap();
+    scheduleHalfCloseReap();
   });
   b.on('end', () => {
     try {
       a.end();
     } catch {}
-    armHalfCloseReap();
+    scheduleHalfCloseReap();
   });
   a.on('error', () => {
     try {
@@ -177,7 +177,7 @@ export function splice(a: net.Socket, b: net.Socket, opts: SpliceOptions = {}): 
    * ledger's stale window: it exists to finish a teardown that has already
    * started, never to time out a live idle tunnel.
    */
-  const armHalfCloseReap = (): void => {
+  const scheduleHalfCloseReap = (): void => {
     if (halfCloseReap) return;
     halfCloseReap = setTimeout(() => {
       for (const s of [a, b]) {

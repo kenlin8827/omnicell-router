@@ -19,7 +19,7 @@ export function bootServer(config: RouterConfig, mockMode = false) {
 export function makeConfig(
   providers: any[],
   models: any[],
-  opts: { systemone?: any; disableLayer2Classifier?: boolean } = {}
+  opts: { systemone?: any; disableJudge?: boolean } = {}
 ): RouterConfig {
   const base = loadConfig();
   const config = {
@@ -27,9 +27,7 @@ export function makeConfig(
     apiKeys: [],
     models,
     ...(opts.systemone ? { systemone: opts.systemone } : {}),
-    ...(opts.disableLayer2Classifier
-      ? { classifier: { ...base.classifier, layer2: { ...base.classifier?.layer2, enabled: false } } }
-      : {}),
+    ...(opts.disableJudge ? { judge: { ...base.judge, enabled: false } } : {}),
     requestCapture: { ...base.requestCapture, enabled: false },
     session: { ...base.session, enabled: false },
     tracePersist: { ...base.tracePersist, enabled: false },

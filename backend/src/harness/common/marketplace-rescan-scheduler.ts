@@ -5,8 +5,8 @@ import { harvestAll } from '../plugin/catalog.js';
 /**
  * Rescan scheduler for operator git-marketplaces (ADR-0015 §D6).
  *
- * One process-level timer, armed only when at least one source has `rescan.enabled` — an operator
- * who never arms one pays nothing. A tick probes each due source; a probe failure is recorded by
+ * One process-level timer, active only when at least one source has `rescan.enabled` — an operator
+ * who never enables one pays nothing. A tick probes each due source; a probe failure is recorded by
  * simply not moving the snapshot (the next tick retries), while a successful probe appends the diff
  * to the snapshot file. A rescan NEVER touches installed copies: reporting is its whole contract.
  */

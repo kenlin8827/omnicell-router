@@ -232,10 +232,10 @@ async function main() {
     }
 
     // 0.5b-bis Window checkpoints — rehydrate last lifetime's sliding windows
-    //     (must run AFTER the boot reload armed the constraints) and arm the
+    //     (must run AFTER the boot reload activated the constraints) and activate the
     //     periodic 30s checkpoint. A `1d` cost/token budget now survives a
     //     restart instead of resetting. Memory-only without bun:sqlite.
-    //     Boot ordering matters: reload() HERE arms the constraint table
+    //     Boot ordering matters: reload() HERE activates the constraint table
     //     before attachWindowStore, or every persisted row is skipped at
     //     rehydrate and the first checkpoint's deleteStale([]) would wipe
     //     them all. createServer reloads again later (idempotent swap).
@@ -281,7 +281,7 @@ async function main() {
   // 0.6 Bind the credential store (ALWAYS the OCR file) and initialize the
   //     credential-sync engine BEFORE the direct pool builds —
   //     a one-shot migration pulls opencode-v2-db-only keys into the OCR file
-  //     so the store flip never breaks routing, auto-sync timers arm, and the
+  //     so the store flip never breaks routing, auto-sync timers are set, and the
   //     auto-write hook attaches to the bound store. Never crashes boot:
   //     sync failures land as recorded outcomes on credential-sync.json.
   //     The handle is kept for the quota prober's activation source (below):
@@ -462,7 +462,7 @@ async function main() {
 
   const { app } = createServer(config, false, registry, orchestrator);
 
-  // Plugin-market REGISTRY pull (ADR-0037 §12): one unref'd timer, armed unless
+  // Plugin-market REGISTRY pull (ADR-0037 §12): one unref'd timer, set unless
   // the operator opted out. It re-pulls the OFFICIAL list (a constant URL — this
   // repository's own plugins/registry.json) on an interval so an idle gateway
   // still has a fresh list for the update badge and upgrades; with the pull off
@@ -555,7 +555,7 @@ async function main() {
     // Rate-limit windows: flush the last checkpoint so a controlled restart
     // (console restart route included) rehydrates with zero under-count, then
     // stop the periodic timer and close the SQLite handle — explicit teardown
-    // of the durability machinery this process armed at boot.
+    // of the durability machinery this process started at boot.
     getRateLimiter().checkpoint();
     getRateLimiter().stopCheckpointing();
     getRateLimiter().closeWindowStore();

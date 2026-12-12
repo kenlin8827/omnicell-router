@@ -19,7 +19,7 @@ import { WriteFailedError, keyHashPrefix } from '../../src/opencode/credentials/
  * Leak-surface sweep — every serialization boundary a WRITE
  * path touches, asserted against a seeded raw key:
  *   - CredentialMeta / StoreStatus / provider-list merge (masked-only contract,
- *     Decision 1 risk limb: no management route ever receives raw secrets),
+ *     Decision 1 risk branch: no management route ever receives raw secrets),
  *   - the opencode v2 service's error-response ECHO (an upstream that repeats the
  *     submitted key in its 500 body must not get that key re-served through
  *     the 502 error field, the sync outcome persisted to credential-sync.json,
@@ -121,7 +121,7 @@ afterEach(() => {
   resetCredentialStoreForTests();
 });
 
-describe('masked-surface contract (Decision 1 risk limb)', () => {
+describe('masked-surface contract (Decision 1 risk branch)', () => {
   it('OcrStore: maskSecret on EVERY CredentialMeta surface — list, connect, activate, rename, resolveKey, probe', async () => {
     const paths = sandboxPaths();
     const store = new OcrStore({ paths, now: () => 1 });
@@ -236,7 +236,7 @@ describe('error-message ECHO containment (write-path leak hunt)', () => {
       err = e;
     }
     expect(err).toBeInstanceOf(WriteFailedError);
-    // the diagnostic limb (method/route/status) SURVIVES redaction…
+    // the diagnostic detail (method/route/status) SURVIVES redaction…
     expect((err as Error).message).toContain('POST');
     expect((err as Error).message).toContain('HTTP 500');
     // …but the echoed secret is contained: no raw key in any error string.

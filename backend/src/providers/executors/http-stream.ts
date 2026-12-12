@@ -226,7 +226,7 @@ export async function postProviderStream(options: {
    * One I/O wait, bounded by the idle budget. The deadline is a RACE, not just
    * an `abort()`: abort settles a pending body read (verified on the Bun
    * runtime) but it interrupts I/O, not a suspended caller — and it cannot be
-   * armed before the response head exists. Racing gives the provider call one
+   * set before the response head exists. Racing gives the provider call one
    * mechanism for "no bytes for an idle budget", covering the head wait (which
    * otherwise had no deadline until the total timeout), the SSE body loop and
    * the buffered-body loop.
@@ -312,8 +312,8 @@ export async function postProviderStream(options: {
     async *[Symbol.asyncIterator]() {
       consumed = true;
       const reader = responseBody.getReader();
-      // One body read under the idle deadline; `armIdle` used to re-arm a timer
-      // that only aborted — this both arms it and guarantees the wait itself ends.
+      // One body read under the idle deadline; `scheduleIdle` used to re-trigger a timer
+      // that only aborted — this both sets it and guarantees the wait itself ends.
       const readIdle = (): Promise<Awaited<ReturnType<typeof reader.read>>> => raceIdle(reader.read());
       const bytes = new TextDecoder('utf-8');
       const parser = new SseParser();

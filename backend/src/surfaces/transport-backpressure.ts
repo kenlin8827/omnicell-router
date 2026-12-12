@@ -84,7 +84,7 @@ export function writeWithBackpressure(
 export interface ClientStreamWatchdog {
   /** A frame reached the wire: push the deadline out. */
   progress(): void;
-  /** The transport finished (or the socket closed): disarm. */
+  /** The transport finished (or the socket closed): disable. */
   stop(): void;
 }
 
@@ -110,7 +110,7 @@ export function createClientStreamWatchdog(options: {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
-  const arm = (): void => {
+  const schedule = (): void => {
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (stopped) return;
@@ -121,10 +121,10 @@ export function createClientStreamWatchdog(options: {
     // (graceful shutdown with a pending write, single-shot CLI / test process).
     // `stop()` clears it, so it cannot hold the process open past a live transport.
   };
-  arm();
+  schedule();
   return {
     progress: () => {
-      if (!stopped) arm();
+      if (!stopped) schedule();
     },
     stop: () => {
       stopped = true;

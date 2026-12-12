@@ -40,7 +40,7 @@
 
 探测：per-class 连续失败阶梯 + 滑动失败率窗（默认阈值 3/窗 20/50%；`initialCooldownMs` 30s、×2 递增、`maxCooldownMs` 5h 顶；quota 固定 12h）。恢复试飞：`recovery.halfOpen.{maxProbes,successThreshold,maxWaitMs}` + `onCanaryFailure: backoff|initial|close`（MANUAL 强制 backoff；默认阈值 1 = 金丝雀一击即闭）。试飞是**按元组**的：模型级扇出跳闸后每个元组各自需要 `successThreshold` 次成功，故整模型恢复时延随凭证数增长（有意为之——元组只在其**自己的** key 再次服务成功时关闭）。每模型探针预算（每探测周期 `halfOpen.maxProbes`）在同一模型的诸元组间共享，扇出无法放大后台负载。
 
-- **OPEN 吸收证据**：元组已 OPEN 期间观察到的失败会被分类并写入事件账，但**不**喂断路器的任何计数——阶梯、失败率窗、总量皆然（`recordFailure`/`recordHardTrip` 提前返回）：跳闸已为该次中断定价，冷却期内持续的流量不得把恢复后的阶梯顶高（否则一场 5h 中断会在恢复后第一次抖动就以阈值 3 重新武装）。
+- **OPEN 吸收证据**：元组已 OPEN 期间观察到的失败会被分类并写入事件账，但**不**喂断路器的任何计数——阶梯、失败率窗、总量皆然（`recordFailure`/`recordHardTrip` 提前返回）：跳闸已为该次中断定价，冷却期内持续的流量不得把恢复后的阶梯顶高（否则一场 5h 中断会在恢复后第一次抖动就以阈值 3 重新触发）。
 - **消耗门** `canExecuteScoped` 只在紧贴上游调用前被调——它是**那一个**元组的门（+SUSPECT）；`canExecute(modelId)` 是哨兵元组的门（链外路径）。**Peek** `peekExecute`（选择、池过滤、leader 挑选、控制台）永不占探针槽——查找会把恢复中的元组饿死在永久 HALF_OPEN。
 - 凭证级裁定不触其他凭证的元组；元组状态才是控制台卡片的自身真相，派生的模型折叠只是展示背景，永不刷到健康的兄弟卡片上。
 - 非惩罚结局（规则 drop、`shouldTripBreaker:false`）释放已消耗的探针槽；客户端侧 413/499 根本到不了断路器（无上游调用即无记录）。
@@ -67,7 +67,7 @@
 
 全部凭证 out 的链在本周期跳过。**消耗式准入**：每轮试飞前先过 `manager.acquireProbeTrial`（取探针槽——驱动 OPEN→HALF_OPEN、占用试飞槽、真实金丝雀已持槽时直接跳过，合成与真实试飞永不竞争）；探针行在失败账上带 `role:'probe'`，控制台据此把合成试飞与服务流量分开。探针**不**自带宽裕槽位、也不吃「自己的一份预算」——它用的就是 `halfOpen.maxProbes` 这份真实试飞预算（按模型计，跨元组共享）；SUSPECT 凭证永不自动回场。
 
-若探针目标自身从未失败过（模型级跳闸的"代表凭证"挑选），试飞归该模型**武装中（到期）**的元组，结果记在**那里**——关闭真正持槽的断路器，否则成功无法释放它已消耗的槽。因此失败的探针会交付**两件**事实（`manager.recordProbeFailure`）：(1) 真正服务那次 ping 的凭证给出的**物理**事实——该凭证的 credential 作用域（它在每个模型上的 pair）、SUSPECT 标记与 `quota_events` 行全部归因于它；若改记在武装前缀上，就会去冷却、甚至标记一把从未失败的健康凭证，而真正出错的凭证保持 CLOSED；(2) 武装元组的裁定，当上述作用域尚未覆盖它时——按 pair 记、绝不扇出，因为试飞槽就在那个元组上，一个没吃到阶梯的 OPEN 元组会把槽永远卡住；死模型也必须像服务流量那样重新冷却。两刀是互补的：(1) 单打在物理答案比 model 更窄时不会冷却武装元组，(2) 单打在代表凭证不是武装凭证时不会冷却真凶。探针**作为探针**永不设置 SUSPECT：该标记只随 credential 作用域诊断的物理记录走（`trip.auth.markSuspect`），即服务流量拿到的同一条行政断言；而探针驱动的元组跳闸已经凭 auth 冷却期把那把凭证从选择中摘除。探测把被动等冷却变成有验证的恢复，代价约等于零 token。
+若探针目标自身从未失败过（模型级跳闸的"代表凭证"挑选），试飞归该模型**待触发（已到期）**的元组，结果记在**那里**——关闭真正持槽的断路器，否则成功无法释放它已消耗的槽。因此失败的探针会交付**两件**事实（`manager.recordProbeFailure`）：(1) 真正服务那次 ping 的凭证给出的**物理**事实——该凭证的 credential 作用域（它在每个模型上的 pair）、SUSPECT 标记与 `quota_events` 行全部归因于它；若改记在待触发前缀上，就会去冷却、甚至标记一把从未失败的健康凭证，而真正出错的凭证保持 CLOSED；(2) 待触发元组的裁定，当上述作用域尚未覆盖它时——按 pair 记、绝不扇出，因为试飞槽就在那个元组上，一个没吃到阶梯的 OPEN 元组会把槽永远卡住；死模型也必须像服务流量那样重新冷却。两刀是互补的：(1) 单打在物理答案比 model 更窄时不会冷却待触发元组，(2) 单打在代表凭证不是待触发凭证时不会冷却真凶。探针**作为探针**永不设置 SUSPECT：该标记只随 credential 作用域诊断的物理记录走（`trip.auth.markSuspect`），即服务流量拿到的同一条行政断言；而探针驱动的元组跳闸已经凭 auth 冷却期把那把凭证从选择中摘除。探测把被动等冷却变成有验证的恢复，代价约等于零 token。
 
 ### 7. 限流——另一根轴：配额整形，不是健康
 
@@ -75,7 +75,7 @@
 
 ### 8. 操作员表面
 
-`X-OCR-*` 头单点归属 `surfaces/ocr-headers.ts`（默认值是冻结契约；传输层决定**送达方式**而非内容）：chat 交换 13 基头（`Tier`、`Tier-Escalated`、`Layer`、`Model`、`Failover`、`Failover-Attempts`、`Failover-Path`、`InPlace-Retries`、`Breaker-State`、`Session-ID`、`Session-Ratchet`、`Session-Lookup`、`Request-ID`、`Latency-MS`）+ 条件 `TTFT-MS`/`Gen-MS`（仅当落定尝试真正流式时——网关实测的首 token 等待与解码窗口，两者相除即控制台的输出速度（output speed，OTel `time_per_output_token` 的倒数）；缓冲轮次两首都缺席）、`Thinking-Requested/Actual/Degraded` 与 `Variant`；决策面恰 3 头（ADR-0008）。断路器管理 API：`GET /api/admin/health/circuit-breakers`（模型+pair 快照 + 规则横幅）、`POST .../reset?scope=model|credential|pair|provider&credential=<keyHashPrefix>&provider=<id>`（清冷却/失败计数/滑窗/阶梯位——**从不**清 SUSPECT）、`POST .../trip`（手动，默认 1h，钳 [1s, 7d]；同款四级作用域——`provider` 必须带 provider id，model/provider 下架经注册表贯通该 provider 的完整凭证链；落在零个元组上的跳闸回 400 且带 `affected:0`，绝不假成功）、`POST /api/admin/health/suspect-credentials/clear`。重复的配置告警一律过 `WarnThrottle`（每进程去重一次 + 60s ≤ 50 条折叠）。`/api/admin/status` 的 `circuitBreakers` 块还额外携带静态 `classifier` 参考映射（§1），供熔断规则只读参考弹窗渲染；它是增量字段，旧网关省略时头部按钮不渲染。
+`X-OCR-*` 头单点归属 `surfaces/ocr-headers.ts`（默认值是冻结契约；传输层决定**送达方式**而非内容）：chat 交换 13 基头（`Tier`、`Tier-Escalated`、`Model`、`Failover`、`Failover-Attempts`、`Failover-Path`、`InPlace-Retries`、`Breaker-State`、`Session-ID`、`Session-Ratchet`、`Session-Lookup`、`Request-ID`、`Latency-MS`）+ 条件 `TTFT-MS`/`Gen-MS`（仅当落定尝试真正流式时——网关实测的首 token 等待与解码窗口，两者相除即控制台的输出速度（output speed，OTel `time_per_output_token` 的倒数）；缓冲轮次两首都缺席）、`Thinking-Requested/Actual/Degraded` 与 `Variant`；决策面恰 3 头（ADR-0008）。断路器管理 API：`GET /api/admin/health/circuit-breakers`（模型+pair 快照 + 规则横幅）、`POST .../reset?scope=model|credential|pair|provider&credential=<keyHashPrefix>&provider=<id>`（清冷却/失败计数/滑窗/阶梯位——**从不**清 SUSPECT）、`POST .../trip`（手动，默认 1h，钳 [1s, 7d]；同款四级作用域——`provider` 必须带 provider id，model/provider 下架经注册表贯通该 provider 的完整凭证链；落在零个元组上的跳闸回 400 且带 `affected:0`，绝不假成功）、`POST /api/admin/health/suspect-credentials/clear`。重复的配置告警一律过 `WarnThrottle`（每进程去重一次 + 60s ≤ 50 条折叠）。`/api/admin/status` 的 `circuitBreakers` 块还额外携带静态 `classifier` 参考映射（§1），供熔断规则只读参考弹窗渲染；它是增量字段，旧网关省略时头部按钮不渲染。
 
 ## 后果
 

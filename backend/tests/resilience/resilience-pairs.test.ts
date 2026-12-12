@@ -632,7 +632,7 @@ describe('(f) prober probes one representative pair per model', () => {
     return prober.probeTrippedModels().then(() => {
       expect(calls.map((c) => c.prefix)).toEqual(['K4']);
       // The probe EXECUTES through K4 (the live representative), but the trial
-      // slot belongs to the armed sentinel tuple — the outcome closes THAT one
+      // slot belongs to the active sentinel tuple — the outcome closes THAT one
       // (verified recovery; see acquireProbeTrial). K4 never failed, so no K4
       // tuple is created, and K1 was never probed (budget spent).
       expect(manager.getPairBreaker('p/x', 'K4')).toBeUndefined();
@@ -694,18 +694,18 @@ describe('(f) prober probes one representative pair per model', () => {
   });
 });
 
-// ─── recordProbeFailure: physical fact + armed verdict ──────────────────────
+// ─── recordProbeFailure: physical fact + active verdict ──────────────────────
 
 describe('recordProbeFailure attribution', () => {
   it('a failed representative probe also cools the credential that served it', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     // K2 holds the trial slot; the ping physically ran through K1 (the live
-    // representative of a model-scope trip). Charging only the armed tuple left
+    // representative of a model-scope trip). Charging only the active tuple left
     // K1 CLOSED, so it was re-picked as representative on every cycle while the
     // console showed nothing but a role:'probe' ledger row.
     manager.recordProbeFailure('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K2', 'K1');
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // armed: its own pair-scoped verdict
+    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // active: its own pair-scoped verdict
     expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // probe target: the physical record
   });
 
@@ -733,15 +733,15 @@ describe('recordProbeFailure attribution', () => {
     expect(rung()).toBe(1);
     manager.recordProbeFailure('p/x', counted({ tripScope: 'provider' }), 'p', 'K2', 'K1');
     expect(rung()).toBe(2); // one fan-out rung, physical record skipped
-    expect(manager.getPairBreaker('p/x', 'K2')).toBeUndefined(); // no chain: armed tuple not materialized
+    expect(manager.getPairBreaker('p/x', 'K2')).toBeUndefined(); // no chain: active tuple not materialized
   });
 
-  it('a credential-scope probe verdict charges the credential that served it, never the armed one', () => {
+  it('a credential-scope probe verdict charges the credential that served it, never the active one', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
     // K2 holds the trial slot; the ping physically ran through K1 and got a 401.
-    // Charging the armed prefix would have cooled K2 across every model it can
+    // Charging the active prefix would have cooled K2 across every model it can
     // serve AND marked it SUSPECT (administrative, never self-returning) while
     // K1 — the dead key — stayed selectable.
     manager.recordProbeFailure(
@@ -752,16 +752,16 @@ describe('recordProbeFailure attribution', () => {
       'K1'
     );
     expect(manager.isSuspect('p/x', 'K1')).toBe(true); // the culprit is flagged
-    expect(manager.isSuspect('p/x', 'K2')).toBe(false); // the armed tuple is not
+    expect(manager.isSuspect('p/x', 'K2')).toBe(false); // the active tuple is not
     expect(manager.getPairBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide on the culprit
-    expect(manager.getPairBreaker('p/y', 'K2')).toBeUndefined(); // armed stays pair-scoped
+    expect(manager.getPairBreaker('p/y', 'K2')).toBeUndefined(); // active stays pair-scoped
     expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // ...but its trial slot is released
   });
 
-  it('a sentinel armed prefix never turns the physical record into a model-wide fan-out', () => {
+  it('a sentinel active prefix never turns the physical record into a model-wide fan-out', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
-    // armedPrefix '' is the chain-less sentinel, not a credential: the physical
+    // duePrefix '' is the chain-less sentinel, not a credential: the physical
     // verdict must stay a single pair rung on K1 (and no sentinel tuple at all).
     manager.recordProbeFailure('p/x', diagnosis({ tripScope: 'pair' }), 'p', '', 'K1');
     expect(manager.getPairBreaker('p/x', 'K1')?.getSnapshot().consecutiveFailures).toBe(1);
@@ -806,31 +806,31 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     expect(manager.acquireProbeTrial('p/x', 'K1')).toBeUndefined();
   });
 
-  it('routes a healthy representative pick onto the ARMED tuple (own CLOSED must not swallow the trial)', () => {
+  it('routes a healthy representative pick onto the ACTIVE tuple (own CLOSED must not swallow the trial)', () => {
     const clock = makeClock();
     const { manager } = makeManager(CELL_CFG, clock);
     manager.registerModel(model('p/x', 'p'));
     // K4 took one counted pair failure — below threshold, own tuple CLOSED.
     manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
-    // Arm the sentinel DIRECTLY (a model-scope hard trip would blast every
+    // Set the sentinel DIRECTLY (a model-scope hard trip would blast every
     // existing tuple OPEN — the (d)/(c3) whole-chain contract — and this
-    // scenario is about a healthy representative coexisting with an armed
+    // scenario is about a healthy representative coexisting with an active
     // model tuple, not about the blast radius).
     manager.tripPair('p/x', '', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // sentinel due (HALF_OPEN after refresh)
 
     const trial = manager.acquireProbeTrial('p/x', 'K4');
-    // The trial belongs to the armed sentinel — NOT to K4's healthy CLOSED
+    // The trial belongs to the active sentinel — NOT to K4's healthy CLOSED
     // tuple (recording there would leave the sentinel HALF_OPEN forever).
     expect(trial?.recordPrefix).toBe('');
 
-    // Deliver the verdict the way probeOne does: success on the armed tuple.
+    // Deliver the verdict the way probeOne does: success on the active tuple.
     manager.recordSuccessScoped('p/x', trial!.recordPrefix, 'p');
     expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED'); // verified recovery
     expect(manager.getPairBreaker('p/x', 'K4')?.getSnapshot().consecutiveFailures).toBe(1); // ladder untouched
   });
 
-  it('skips a SUSPECT tuple in the armed-tuple scan (the due slot is not burned)', () => {
+  it('skips a SUSPECT tuple in the active-tuple scan (the due slot is not burned)', () => {
     const clock = makeClock();
     const paths = sandboxPaths();
     const store = new CredentialStateStore({ paths, now: clock.now });
@@ -841,12 +841,12 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     // K1: tripped AND suspect — planProbes would never pick it.
     store.mark('p', 'K1', 'dead key');
     manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
-    // Sentinel armed directly.
+    // Sentinel set directly.
     manager.tripPair('p/x', '', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // all three due (HALF_OPEN after refresh)
 
     // Probe target is the representative K4; without the SUSPECT skip the scan
-    // would arm K1's due tuple (its HALF_OPEN slot burned on a credential the
+    // would set K1's due tuple (its HALF_OPEN slot burned on a credential the
     // plan phase rejects). With the skip, the trial lands on the sentinel.
     const trial = manager.acquireProbeTrial('p/x', 'K4');
     expect(trial?.recordPrefix).toBe('');
@@ -890,13 +890,13 @@ describe('probe admission never touches operator-disabled credentials', () => {
       // Only the enabled sibling was planned and executed: the disabled K1
       // can never auto-return, so probing it would burn budget for nothing.
       expect(calls.map((c) => c.prefix)).toEqual(['K2']);
-      // Verified recovery on K2; the disabled tuple stays armed untouched.
+      // Verified recovery on K2; the disabled tuple stays active untouched.
       expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('CLOSED');
       expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('HALF_OPEN');
     });
   });
 
-  it('skips a DISABLED tuple in the armed-tuple scan (the due slot is not burned)', () => {
+  it('skips a DISABLED tuple in the active-tuple scan (the due slot is not burned)', () => {
     const clock = makeClock();
     const paths = sandboxPaths();
     const store = new CredentialStateStore({ paths, now: clock.now });
@@ -907,12 +907,12 @@ describe('probe admission never touches operator-disabled credentials', () => {
     // K1: tripped AND operator-disabled — the plan phase would never pick it.
     store.disable('p', 'K1', 'operator takedown');
     manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
-    // Sentinel armed directly.
+    // Sentinel set directly.
     manager.tripPair('p/x', '', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // all three due (HALF_OPEN after refresh)
 
     // Probe target is the representative K4; without the DISABLED skip the
-    // scan would arm K1's due tuple on a credential the operator took down.
+    // scan would set K1's due tuple on a credential the operator took down.
     // With it, the trial lands on the sentinel — and K1's HALF_OPEN slot is
     // untouched, claimable by a real canary once the credential is re-enabled.
     const trial = manager.acquireProbeTrial('p/x', 'K4');
@@ -930,7 +930,7 @@ describe('probe admission never touches operator-disabled credentials', () => {
     manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // pair cooldown elapsed, but the credential is DISABLED
 
-    // Both the own-tuple path and the armed scan (same single tuple) deny.
+    // Both the own-tuple path and the active scan (same single tuple) deny.
     expect(manager.acquireProbeTrial('p/x', 'K1')).toBeUndefined();
   });
 

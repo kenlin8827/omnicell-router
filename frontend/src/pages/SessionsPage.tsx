@@ -471,19 +471,19 @@ const ProviderNsChip: React.FC<{ ns: string }> = ({ ns }) => {
  * gateway actually served. `requested→actual` in amber when the turn was
  * degraded below the ask (the same signal X-OCR-Thinking-Degraded carries);
  * '—' when no explicit level was in play or the trace predates the fields.
- * A gateway-decided ask (ADR-0012: L2 decision / experience entry / `@ocr-*`
+ * A gateway-decided ask (ADR-0012: judge decision / experience entry / `@ocr-*`
  * directive / model default) carries the localized `auto·` prefix and a
  * source line in the tooltip — a client ask renders bare. The gateway mark
  * renders as a micro Waypoints icon inline (the text `auto·` mark survives
  * only in text-only contexts, i.e. the tooltip lines built by lastEffortTip).
  */
 // Legacy wire values from persisted traces map onto their current
-// equivalents ('judge' was renamed to 'l2-decision'); unknown values fall
+// equivalents ('l2-decision' was renamed to 'judge'); unknown values fall
 // through to the default label so a stale disk row can never crash the cell.
 const EFFORT_SOURCE_KEY: Record<string, string> = {
   client: 'sessions.thinkSrcClient',
-  'l2-decision': 'sessions.thinkSrcL2Decision',
-  judge: 'sessions.thinkSrcL2Decision',
+  judge: 'sessions.thinkSrcJudge',
+  'l2-decision': 'sessions.thinkSrcJudge',
   entry: 'sessions.thinkSrcEntry',
   directive: 'sessions.thinkSrcDirective',
   // Legacy wire value: pre-directive traces recorded 'escalation'.
@@ -684,7 +684,7 @@ interface SwitchEvent {
   /** When the reason template carries a `{tier}` slot: the localized text
    *  around it, plus the raw tier id for badge lookup (TIER_BADGE/TIER_LABEL).
    *  The trail row renders pre + tier badge + post; `detail` stays the clean
-   *  plain string for the tooltip. `model` (L2 decision codes only) joins the
+   *  plain string for the tooltip. `model` (judge decision codes only) joins the
    *  tooltip as a suffix line — never inline. */
   tieredDetail?: { tier: string; pre: string; post: string; model?: string };
 }
@@ -739,8 +739,8 @@ const commonProviderOf = (models: ReadonlyArray<string | null | undefined>): str
  * did not survive the rebuild (unknown code -> raw-reason fallback) — the
  * guard is structural, no code allowlist needed.
  *
- * The L2 decision layer's model id never renders inline (it reads like the tier was
- * inferred FROM the model — it is not; the decision layer is a dedicated decision
+ * The routing judge's model id never renders inline (it reads like the tier was
+ * inferred FROM the model — it is not; the routing judge is a dedicated decision
  * pair): it rides back as `model` for a tooltip suffix line instead.
  */
 const TIER_SENTINEL = '\u0000';
@@ -756,8 +756,8 @@ const tieredDetailOf = (
     {
       ...params,
       tier: TIER_SENTINEL,
-      // Decision confidence as a 0-100 integer for the l2 templates — the
-      // number is the decision layer's own (self-reported on the converted path,
+      // Decision confidence as a 0-100 integer for the judge templates — the
+      // number is the routing judge's own (self-reported on the converted path,
       // which is exactly what the "uncalibrated" caveat marks). Other
       // {tier} templates have no {confidence} slot and ignore it.
       confidence: Math.round((tr.routing?.confidence ?? 0) * 100),
@@ -773,7 +773,8 @@ const tieredDetailOf = (
     pre: withSentinel.slice(0, cut),
     post: withSentinel.slice(cut + TIER_SENTINEL.length),
     model:
-      (code === 'l2.system_one' || code === 'l2.system_one_uncalibrated') &&
+      (code === 'judge.system_one' || code === 'judge.system_one_uncalibrated' ||
+        code === 'l2.system_one' || code === 'l2.system_one_uncalibrated') &&
       typeof params.model === 'string'
         ? params.model
         : undefined,
@@ -796,7 +797,7 @@ const buildSwitchTimeline = (traces: TraceRecord[], t: Translate): SwitchEvent[]
     // every helper/main pair into a fabricated conversation model change.
     if (tr.turnIndex === null) continue;
     const model = tr.execution.modelUsed;
-    // Merge decision confidence (0-100) into the params so the l2 templates'
+    // Merge decision confidence (0-100) into the params so the judge templates'
     // {confidence} slot renders on this path too — the backend reasonParams
     // carry only {model, tier} (+{effort}). Other templates have no
     // {confidence} slot and ignore it, so this is safe for every code.
@@ -3386,7 +3387,7 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                   // raw reason can be the bare target ref) is pure noise.
                   const detail =
                     ev.detail && ev.detail !== ev.to && ev.detail !== `${ev.from} → ${ev.to}` ? ev.detail : undefined;
-                  // L2 decision identity lives in the tooltip only (suffix line) —
+                  // judge decision identity lives in the tooltip only (suffix line) —
                   // an inline model id reads like reverse inference.
                   const detailTip =
                     ev.tieredDetail?.model && detail

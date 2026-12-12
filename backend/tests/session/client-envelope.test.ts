@@ -149,7 +149,7 @@ describe('displayPromptText — client envelope normalizer', () => {
   });
 });
 
-describe('harness profiles — scoped envelope vocabulary (ADR-0025 layer 2)', () => {
+describe('harness profiles — scoped envelope vocabulary (ADR-0025 harness-profile rung)', () => {
   const claudeCode = harnessProfileOf('claude-cli/2.1.317 (external, cli)');
 
   it('fingerprints by User-Agent, first match wins, unknown stays unprofiled', () => {

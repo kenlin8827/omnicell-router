@@ -253,10 +253,10 @@ describe('default env binds envs/default paths', () => {
     expect(getConfigPath()).toBe(path.join(HOME, 'envs', 'default', 'config.yaml'));
   });
 
-  it('L2 decision sink lands under the env data dir', () => {
+  it('judge decision sink lands under the env data dir', () => {
     const dataDir = path.join(HOME, 'envs', 'default', 'data');
     const gate = applyDecisionCaptureConfig({ collectEnabled: false });
-    expect(gate.datasetPath).toBe(path.resolve(dataDir, 'layer2-decisions.jsonl'));
+    expect(gate.datasetPath).toBe(path.resolve(dataDir, 'judge-decisions.jsonl'));
   });
 });
 

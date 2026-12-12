@@ -20,7 +20,7 @@ const mkTrace = (over: { sessionId: string; timestamp: number } & Partial<Execut
     hasToolsOrSchema: false,
   },
   routing: {
-    layerUsed: 'layer0',
+    decisionSource: 'default',
     targetTier: 'lite',
     confidence: 0.5,
     reason: 'test',
@@ -131,7 +131,7 @@ describe('TraceTracker SQLite persistence (write-through + boot replay)', () => 
             requestedEffort: 'xhigh',
             actualEffort: 'high',
             reasoningDegraded: true,
-            effortSource: 'l2-decision',
+            effortSource: 'judge',
           },
         })
       );
@@ -146,7 +146,7 @@ describe('TraceTracker SQLite persistence (write-through + boot replay)', () => 
       assert.strictEqual(tr.execution.requestedEffort, 'xhigh');
       assert.strictEqual(tr.execution.actualEffort, 'high');
       assert.strictEqual(tr.execution.reasoningDegraded, true);
-      assert.strictEqual(tr.execution.effortSource, 'l2-decision');
+      assert.strictEqual(tr.execution.effortSource, 'judge');
     } finally {
       await cleanup(dir, opened);
     }

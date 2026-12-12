@@ -17,7 +17,7 @@ describe('Zero-Hardcoding Model-Driven Semantic Router', () => {
     const decision = await route(req);
     assert.strictEqual(decision.targetTier, 'pro');
     assert.strictEqual(decision.confidence, 1.0);
-    assert.strictEqual(decision.layerUsed, 'layer0');
+    assert.strictEqual(decision.decisionSource, 'forced');
   });
 
   it('should flag structured-output requests for the schema-assertion cascade', async () => {
@@ -31,7 +31,7 @@ describe('Zero-Hardcoding Model-Driven Semantic Router', () => {
     assert.strictEqual(decision.needsSchemaValidation, true);
   });
 
-  it('does not arm the schema cascade from tools alone (no JSON contract to assert)', async () => {
+  it('does not trigger the schema cascade from tools alone (no JSON contract to assert)', async () => {
     const req: ChatCompletionRequest = {
       model: 'auto',
       messages: [{ role: 'user', content: 'Read a file and answer.' }],
@@ -51,15 +51,14 @@ describe('Zero-Hardcoding Model-Driven Semantic Router', () => {
     assert.strictEqual(decision.needsSchemaValidation, false);
   });
 
-  it('should default safely to plus quality when no decision layer answers, never degrading to lite tier', async () => {
-    // Ultra-short query (P=NP?) with no decision layer configured
+  it('should default safely to plus quality when no judge answer resolves, never degrading to lite tier', async () => {
+    // Ultra-short query (P=NP?) with no routing judge configured
     const req1: ChatCompletionRequest = {
       model: 'auto',
       messages: [{ role: 'user', content: 'P=NP?' }],
     };
     const dec1 = await route(req1);
-    assert.strictEqual(dec1.targetTier, 'plus', 'Must default to Plus quality baseline, never degraded to Lite!');
-    assert.strictEqual(dec1.layerUsed, 'layer0');
+    assert.strictEqual(dec1.targetTier, 'plus', 'Must serve the default Plus tier, never degraded to Lite!');
 
     // Another short query
     const req2: ChatCompletionRequest = {
@@ -67,7 +66,7 @@ describe('Zero-Hardcoding Model-Driven Semantic Router', () => {
       messages: [{ role: 'user', content: 'Compose a sonnet' }],
     };
     const dec2 = await route(req2);
-    assert.strictEqual(dec2.targetTier, 'plus', 'Must default to Plus quality baseline!');
+    assert.strictEqual(dec2.targetTier, 'plus', 'Must serve the default Plus tier!');
   });
 });
 
@@ -95,7 +94,7 @@ describe('global routing mode pin', () => {
     assert.strictEqual(decision.targetTier, 'lite');
     assert.strictEqual(decision.reasonCode, 'mode');
     assert.deepStrictEqual(decision.reasonParams, { mode: 'cost', tier: 'lite' });
-    assert.strictEqual(decision.layerUsed, 'layer0');
+    assert.strictEqual(decision.decisionSource, 'mode');
     assert.strictEqual(decision.confidence, 1);
   });
 
@@ -118,6 +117,90 @@ describe('global routing mode pin', () => {
     const decision = await routeWithMode(req, 'lite');
     assert.strictEqual(decision.targetTier, 'plus');
     assert.strictEqual(decision.reasonCode, 'forced');
+  });
+});
+
+describe('turn-scoped policy', () => {
+  it('reuses the session pin for a continuation instead of re-classifying', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'continue' }],
+    };
+    const decision = await RouterEngine.routeAsync(
+      toIR(req),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { isPrimary: false, turnIndex: 2, sessionTier: 'pro', turnId: 's:2' },
+    );
+    assert.equal(decision.targetTier, 'pro');
+    assert.equal(decision.reasonCode, 'session.continuation');
+    assert.equal(decision.decisionSource, 'session_pinned');
+    assert.equal(decision.isPrimary, false);
+  });
+
+  it('keeps an explicit forceTier on a continuation request', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      router_options: { force_tier: 'plus' },
+      messages: [{ role: 'user', content: 'continue' }],
+    };
+    const decision = await RouterEngine.routeAsync(
+      toIR(req),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { isPrimary: false, turnIndex: 2, sessionTier: 'pro', turnId: 's:2' },
+    );
+    assert.equal(decision.targetTier, 'plus');
+    assert.equal(decision.reasonCode, 'forced');
+    assert.equal(decision.reasonParams?.tier, 'plus');
+  });
+
+  it('keeps the session pin on a continuation even after a mode switch', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'continue' }],
+    };
+    const decision = await RouterEngine.routeAsync(
+      toIR(req),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'lite',
+      undefined,
+      { isPrimary: false, turnIndex: 2, sessionTier: 'pro', turnId: 's:2' },
+    );
+    assert.equal(decision.targetTier, 'pro');
+    assert.equal(decision.reasonCode, 'session.continuation');
+    assert.equal(decision.decisionSource, 'session_pinned');
+  });
+
+  it('names the mode pin as the decision source', async () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const decision = await RouterEngine.routeAsync(
+      toIR(req),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'lite',
+    );
+    assert.equal(decision.decisionSource, 'mode');
   });
 });
 

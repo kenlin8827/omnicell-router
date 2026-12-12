@@ -24,7 +24,7 @@ function chatResult(overrides: Partial<ExecutionResult> = {}): ExecutionResult {
 
 const BASE_15 = [
   'X-OCR-Tier',
-  'X-OCR-Layer',
+  'X-OCR-Routing-Source',
   'X-OCR-Model',
   'X-OCR-Protocol',
   'X-OCR-Failover',
@@ -50,7 +50,7 @@ describe('buildChatOcrHeaders — frozen base set', () => {
     const headers = buildChatOcrHeaders(
       chatResult({
         fallbackOccurred: true,
-        layerUsed: 'layer2',
+        decisionSource: 'judge_prior',
         failoverOccurred: true,
         failoverAttempts: 3,
         failoverPath: ['a/1', 'b/2', 'c/3'],
@@ -64,7 +64,7 @@ describe('buildChatOcrHeaders — frozen base set', () => {
       'lite'
     );
     assert.equal(headers['X-OCR-Tier'], 'lite-escalated');
-    assert.equal(headers['X-OCR-Layer'], 'layer2');
+    assert.equal(headers['X-OCR-Routing-Source'], 'judge_prior');
     assert.equal(headers['X-OCR-Model'], 'mock-model');
     // Empty (stub result carries no protocol) — never a guessed id.
     assert.equal(headers['X-OCR-Protocol'], '');
@@ -157,10 +157,10 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
 
   it('6b. effortSource appends X-OCR-Thinking-Source only when known (ADR-0012)', () => {
     const withSource = buildChatOcrHeaders(
-      chatResult({ requestedEffort: 'high', actualEffort: 'high', effortSource: 'l2-decision' }),
+      chatResult({ requestedEffort: 'high', actualEffort: 'high', effortSource: 'judge' }),
       'auto'
     );
-    assert.equal(withSource['X-OCR-Thinking-Source'], 'l2-decision');
+    assert.equal(withSource['X-OCR-Thinking-Source'], 'judge');
     // No source knowledge → no header (pre-ADR executions stay byte-identical).
     const without = buildChatOcrHeaders(chatResult({ requestedEffort: 'high' }), 'auto');
     assert.equal('X-OCR-Thinking-Source' in without, false);
@@ -224,7 +224,7 @@ describe('buildChatOcrHeaders — stub tolerance (frozen ?? / || defaults)', () 
     const stub = { response: {}, tierUsed: 'plus', fallbackOccurred: false } as unknown as ExecutionResult;
     const headers = buildChatOcrHeaders(stub, 'stub-fallback');
     assert.equal(headers['X-OCR-Tier'], 'plus');
-    assert.equal(headers['X-OCR-Layer'], 'layer0');
+    assert.equal(headers['X-OCR-Routing-Source'], 'default');
     assert.equal(headers['X-OCR-Model'], 'stub-fallback');
     assert.equal(headers['X-OCR-Failover'], 'false');
     assert.equal(headers['X-OCR-Failover-Attempts'], '1');

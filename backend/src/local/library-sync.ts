@@ -146,7 +146,7 @@ export function syncLibraries(sources: readonly LibrarySyncSourceId[]): LibraryS
   return snapshot();
 }
 
-/** Arm the boot pass and the periodic beat. Idempotent (tests, a re-mounted
+/** Start the boot pass and the periodic beat. Idempotent (tests, a re-mounted
  *  router) and unref'd so the gateway's lifetime never depends on it. */
 export function startLibrarySync(): void {
   if (timer) return;

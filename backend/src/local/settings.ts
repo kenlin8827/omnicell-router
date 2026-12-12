@@ -202,7 +202,7 @@ export function readLocalModelSettings(): LocalModelSettings {
     }
     // Library auto-sync opt-ins: only an explicit `true` turns a source on.
     // `false`/junk read as off and are dropped on the next write, so a
-    // hand-edited file can never arm a background scan by accident.
+    // hand-edited file can never activate a background scan by accident.
     const librarySync = parsed.librarySync;
     if (librarySync && typeof librarySync === 'object' && !Array.isArray(librarySync)) {
       const clean: LocalLibrarySyncSettings = {};

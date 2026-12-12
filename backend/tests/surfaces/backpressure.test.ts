@@ -17,7 +17,7 @@ import { responseIR, toIR } from '../helpers/ir.js';
 function bufferedResult() {
   return {
     response: responseIR('hello'),
-    tierUsed: 'plus', modelUsed: 'p/m', layerUsed: 'layer0',
+    tierUsed: 'plus', modelUsed: 'p/m', decisionSource: 'default',
     fallbackOccurred: false, failoverOccurred: false, failoverAttempts: 1,
     failoverPath: ['p/m'], inplaceRetries: 0, latencyMs: 1,
     sessionId: 's', requestId: 'r', actualEffort: 'low', requestedEffort: 'low',

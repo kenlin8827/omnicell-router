@@ -102,7 +102,7 @@ Strata 没有 `-ngl`。分层由 `--expert-cache auto` 拥有，运维的杠杆�
   回退服务于回填之前写下的注册文件（以及“已注册但未启动”的错误路径），每条记录都有
   名字之后它不再可达。
 - **改名是显式动作，绝不悄悄改写。** 改名路由会扫描配置中对**旧**网关 id 的引用
-  （tier 成员与排除、combo、API 密钥的 modelAccess、classifier 与默认模型设置），以
+  （tier 成员与排除、combo、API 密钥的 modelAccess、judge 与默认模型设置），以
   `references[]` 返回；由运维决定如何改写，绝不在原地静默修补 —— 因为一条被静默改
   向的 tier 成员，正是 §1 所要防止的“路由悄悄做了决定”。
 - **pool 刷新走 §6**：改名通过同一条 `buildDirectPool` 路径重建注册，`/v1/models`

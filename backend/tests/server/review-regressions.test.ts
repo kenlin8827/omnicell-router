@@ -1082,7 +1082,7 @@ describe('review proof: goal pass-4 surfaces, capture migration, IPv6 CSRF, and 
       tierUsed: 'pro',
       modelUsed: 'p/m',
       protocolUsed: 'openai-compatible',
-      layerUsed: 'layer0',
+      decisionSource: 'default',
       fallbackOccurred: true,
       failoverOccurred: true,
       failoverAttempts: 2,

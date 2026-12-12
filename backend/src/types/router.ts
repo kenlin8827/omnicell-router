@@ -102,15 +102,15 @@ export function effortFromThinkingBudget(tokens: number): ReasoningEffort {
  * WHO authored the effective effort ask (ADR-0012). Every value except
  * 'client' is a gateway decision injected after the client's wire value was
  * snapshotted:
- *   client     — the request's own `reasoning_effort` field
- *   decision layer      — the L2 decision layer's effort answer (classifier.layer2.effortDecision)
- *   entry      — a route-entry experience hit (ADR-0011)
- *   directive  — an `@ocr-effort-up` / `@ocr-effort-down` user directive (ADR-0011)
- *   default    — the served model's `defaultEffort` pin
+ *   client    — the request's own `reasoning_effort` field
+ *   judge     — the routing judge's effort answer (`judge.effortDecision`)
+ *   entry     — a route-entry experience hit (ADR-0011)
+ *   directive — an `` / `` user directive (ADR-0011)
+ *   default   — the served model's `defaultEffort` pin
  * `requestedEffort` stays the EFFECTIVE ask the machinery served against;
  * this field says whose ask it was. undefined = no level in play at all.
  */
-export type EffortSource = 'client' | 'l2-decision' | 'entry' | 'directive' | 'default';
+export type EffortSource = 'client' | 'judge' | 'entry' | 'directive' | 'default';
 
 /**
  * Returns the highest effort level `supported` is allowed to substitute
@@ -268,12 +268,27 @@ export type RequestPurposeSource = 'explicit' | 'template' | 'default';
 /**
  * Machine-readable routing-reason vocabulary carried alongside the English
  * `reason` on every decision and trace. Producers emit a code from the locked
- * set ('forced', 'mode', 'default', 'combo', 'l2.*', 'session.*') plus the
- * params needed to render it; the console localizes from code+params and falls
- * back to the raw `reason` for unknown or legacy values. `mode` marks a tier
- * pinned by the global `routing.mode` lever; `forced` stays client-authored.
+ * set (`forced`, `mode`, `default`, `combo`, `entry.hit`, `judge.*`,
+ * `session.*`, `directive.*`, `auto.*`) plus the params needed to render it;
+ * the console localizes from code+params and falls back to the raw `reason`
+ * for unknown or legacy values. `mode` marks a tier pinned by the global
+ * `routing.mode` lever; `forced` stays client-authored.
  */
 export type ReasonParams = Record<string, string | number | boolean>;
+
+/**
+ * WHO picked the effective tier. `forced` / `combo` / `mode` / `route_entry`
+ * are taken before the policy, `session_pinned` is a continuation, and
+ * `judge_prior` / `default` are the auto policy's two answers.
+ */
+export type DecisionSource =
+  | 'forced'
+  | 'combo'
+  | 'mode'
+  | 'route_entry'
+  | 'judge_prior'
+  | 'default'
+  | 'session_pinned';
 
 export interface RoutingDecision {
   targetTier: TierLevel;
@@ -281,10 +296,9 @@ export interface RoutingDecision {
   reason: string;
   reasonCode?: string;
   reasonParams?: ReasonParams;
-  layerUsed?: 'layer0' | 'entry' | 'layer2';
   /**
    * The request declares a machine-checkable JSON output contract
-   * (`response_format` json_object / json_schema). Arms the orchestrator's
+   * (`response_format` json_object / json_schema). Triggers the orchestrator's
    * lite-first schema-assertion cascade (ADR-0001 §2); a `tools` list alone
    * does NOT set it — there is no JSON contract for the assertion to check.
    */
@@ -293,15 +307,23 @@ export interface RoutingDecision {
   sessionRatchetApplied?: boolean;
   sessionLookupType?: SessionLookupType;
   pinnedModel?: string;
+  /** Provenance of the tier answer (ADR-0001 §1). */
+  decisionSource?: DecisionSource;
+  /** `false` on every request of a turn after its first prompt-start HTTP call. */
+  isPrimary?: boolean;
+  /** One id per user prompt turn (`sessionId:turnIndex`). */
+  turnId?: string;
+  /** Judge answer when it was present, whether or not it was adopted. */
+  priorSignal?: { tier: TierLevel; confidence: number };
   /**
-   * L2-decided thinking level (ADR-0012): set only by the L2 decision layer when
+   * Judge-decided thinking level (ADR-0012): set only by the routing judge when
    * the client omitted `reasoning_effort` and `effortDecision` is on. The
    * orchestrator injects it into the request (the same precedence as a
    * route-entry hit — below a client-explicit value, below an `@ocr-*`
    * directive). Per-turn and unratcheted by design.
    */
   effort?: ReasoningEffort;
-  /** The decision layer's self-reported confidence in `effort` — trace metadata only. */
+  /** The judge's self-reported confidence in `effort` — trace metadata only. */
   effortConfidence?: number;
 }
 
@@ -310,7 +332,10 @@ export interface ExecutionResult {
   response?: CanonicalResponse;
   tierUsed?: TierLevel;
   modelUsed: string;
-  layerUsed?: 'layer0' | 'entry' | 'layer2';
+  decisionSource?: DecisionSource;
+  isPrimary?: boolean;
+  turnId?: string;
+  priorSignal?: { tier: TierLevel; confidence: number };
   /**
    * OUTBOUND protocol id of the SERVED attempt (the provider protocol id the
    * gateway spoke to the upstream, e.g. `openai-chat`). Distinct from the
@@ -398,7 +423,7 @@ export interface ExecutionResult {
   reasoningDegraded?: boolean;
   /**
    * WHO authored the effective ask (ADR-0012): 'client' = the request's own
-   * field; anything else is a gateway decision (decision layer / entry /
+   * field; anything else is a gateway decision (judge / entry /
    * directive / model default). Surfaced as `X-OCR-Thinking-Source`.
    */
   effortSource?: EffortSource;

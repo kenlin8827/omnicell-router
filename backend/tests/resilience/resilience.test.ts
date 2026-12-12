@@ -430,7 +430,7 @@ describe('Resilience: Circuit Breaker State Machine & Cooldown Transitions', () 
     breaker.recordFailure(net);
     assert.equal(breaker.getState(), 'CLOSED');
 
-    // Re-arming holds: it takes a FULL fresh window to trip again.
+    // Re-activating holds: it takes a FULL fresh window to trip again.
     breaker.recordFailure(net);
     breaker.recordFailure(net);
     assert.equal(breaker.getState(), 'CLOSED');

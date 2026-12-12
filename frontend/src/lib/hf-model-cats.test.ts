@@ -37,7 +37,7 @@ describe('hfModelCats', () => {
       tags: ['gguf', 'conversational'],
     })).toEqual(['chat', 'vision']);
     // Versioned and glued spellings of the same family marker.
-    expect(hfModelCats({ id: 'deepseek-ai/deepseek-vl2-small', tags: ['gguf'] }))
+    expect(hfModelCats({ id: 'deepseek-ai/deepseek-vjudge-small', tags: ['gguf'] }))
       .toEqual(['chat', 'vision']);
     expect(hfModelCats({ id: 'HuggingFaceTB/SmolVLM-Instruct-GGUF', tags: ['gguf'] }))
       .toEqual(['chat', 'vision']);

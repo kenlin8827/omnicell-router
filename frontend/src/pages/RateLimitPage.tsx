@@ -21,7 +21,7 @@ import { FONT_MONO } from '../lib/fonts';
  *   inbound  = client API key hit its `apiKeys[].limits` window (429 / grace)
  *   outbound = an credential credential hit its `credentials:` overlay window
  *              (candidate skip / policy force / spread shaping)
- * plus the live window snapshot (headroom per armed constraint). The ledger
+ * plus the live window snapshot (headroom per choiceed constraint). The ledger
  * is a bounded ring durably mirrored in traces.db (backend
  * ratelimit/event-log.ts) — it survives restarts via boot replay, while the
  * counting windows themselves stay memory-only.

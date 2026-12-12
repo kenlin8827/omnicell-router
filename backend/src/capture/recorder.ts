@@ -157,7 +157,6 @@ export interface CaptureEvent {
   /** Optional routing decision, attached when known (mostly on upstream-response). */
   routing?: {
     tierUsed?: string;
-    layerUsed?: string;
     modelUsed?: string;
     provider?: string;
     fallbackOccurred?: boolean;
@@ -202,8 +201,8 @@ export interface CaptureEvent {
   proxy?: string;
   /**
    * Why this exchange happened when it is NOT the turn's ordinary client or
-   * candidate-execution traffic. `l2-decision` marks the HTTP exchange the Layer 2
-   * decision layer fires inside a routed turn (upstream direction, attached to the
+   * candidate-execution traffic. `judge` marks the HTTP exchange the routing judge
+   * routing judge fires inside a routed turn (upstream direction, attached to the
    * outer request's requestId/sessionId). Absent = ordinary traffic.
    */
   purpose?: ExchangePurpose;
@@ -231,7 +230,7 @@ export interface CaptureEvent {
 }
 
 /** Label for capture events that carry a non-default call purpose. */
-export type ExchangePurpose = 'l2-decision';
+export type ExchangePurpose = 'judge';
 
 /**
  * Stable identity of the client API key that authenticated a turn — the
@@ -249,14 +248,14 @@ export type CaptureExchangeDirection = 'client' | 'upstream';
 /**
  * ONE HTTP exchange = one request event + its response event, paired by
  * `exchangeId`. A request owns 2-N of these (client, upstream, every failover
- * attempt, the Layer-2 decision pair). `attempt` is 1-based within
+ * attempt, the routing judge decision pair). `attempt` is 1-based within
  * `(requestId, direction, purpose)`; no hop is ever overwritten.
  */
 export interface CaptureExchange {
   direction: CaptureExchangeDirection;
   attempt: number;
   exchangeId: string;
-  /** `l2-decision` marks the Layer-2 decision pair (an upstream-direction exchange). */
+  /** `judge` marks the routing judge decision pair (an upstream-direction exchange). */
   purpose?: ExchangePurpose;
   request?: CaptureEvent;
   response?: CaptureEvent;
@@ -282,7 +281,7 @@ export interface CaptureExchange {
 
 /**
  * The last exchange of one direction — the one that served the client. Omit
- * `purpose` for the ordinary exchange; pass `'l2-decision'` for the decision pair.
+ * `purpose` for the ordinary exchange; pass `'judge'` for the decision pair.
  */
 export function primaryExchange(
   summary: CaptureRequestSummary,
@@ -1157,10 +1156,12 @@ export class CaptureRecorder {
    * only when it is a COMPLETE schema-2 http-exchange event: every scope
    * field written by the admission gate must be present, including the
    * first-class `turnIndex: null` for prompt-less requests. There is no
-   * legacy vocabulary, no field mapping and no derived fallback: a line is
-   * read in the shape the writer produced or not at all. A schema-1 archive
-   * is never read here — the migrator chain (`capture/migrate/`) rewrites it
-   * in place at boot, and it does so for EVERY line it can parse.
+   * legacy vocabulary and no derived fallback: a line is read in the shape the
+   * writer produced, except the pre-rename decision purpose `l2-decision`,
+   * which is the same exchange as `judge` and is folded at the read boundary.
+   * A schema-1 archive is never read here — the migrator chain
+   * (`capture/migrate/`) rewrites it in place at boot, and it does so for
+   * EVERY line it can parse.
    */
   private static parseArchivedEvent(obj: Record<string, unknown>): CaptureEvent | null {
     if (
@@ -1178,6 +1179,8 @@ export class CaptureRecorder {
       (obj.direction !== 'client' && obj.direction !== 'upstream') ||
       (obj.phase !== 'request' && obj.phase !== 'response')
     ) return null;
+    // Read-time alias: the pre-rename decision purpose is the same exchange.
+    if (obj.purpose === 'l2-decision') obj.purpose = 'judge';
     return obj as unknown as CaptureEvent;
   }
 
@@ -1681,7 +1684,7 @@ export class CaptureRecorder {
   /**
    * Group a flat list of capture events into REQUESTS by the gateway-owned
    * `requestId`. Each request owns an `exchanges[]` list bucketed by
-   * `(direction, purpose, attempt)`, so EVERY failover hop and the Layer-2 decision pair
+   * `(direction, purpose, attempt)`, so EVERY failover hop and the routing judge decision pair
    * survive — nothing is last-write-wins.
    *
    * No turn boundary, prompt, message count or ordinal is derived here:

@@ -374,7 +374,7 @@ export function shouldRetryOriginAttempt(
 /**
  * Classify an origin-connection error.
  *
- * `timedOut` is passed by the callers that arm their own hang guard (the guard
+ * `timedOut` is passed by the callers that set their own hang guard (the guard
  * destroys the request with a synthetic `upstream timeout` error, so the code
  * is ours, not the socket's).
  */

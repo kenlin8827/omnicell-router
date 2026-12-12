@@ -64,8 +64,20 @@ identity: it deletes the key from `forwardProxy` and emits a one-shot warning
 (the absence turns a credential-gated listener into an open one, so it cannot be
 a silent shrink). It adds no disk path, but it RENAMES one: the `forwardProxy`
 section becomes `ingressProxy` (see the amendment below), so `SECTION_MOVES_V10`
-is the v9 table with that one row retargeted. The current layout is therefore
-`migrations/v9-to-v10.ts`.
+is the v9 table with that one row retargeted. Schema v11 (ADR-0038) adds
+`ops.sessionSnapshots`; schema v12 (ADR-0048) adds the top-level `github`
+section. Both steps move nothing — identity transforms, the layout row is the
+whole change. Schema v13 (ADR-0001) replaces `routing.classifier.layer2` with
+the flat `routing.judge` (MOVES the old `layer2` block and drops the retired
+classifier wrapper), adds `routing.auto.allowedTiers`, and retires the router's
+automatic policy layers: `routing.auto.starter` disappears (`starter: false`
+becomes `judge.adoptThreshold: 0`, the behaviour it actually produced), and
+`routing.learning` / `routing.judge.priorWeight` are dropped, so
+`data/routing.db` is no longer read. The current layout is therefore
+`migrations/v12-to-v13.ts`. The v13 change was authored as four unreleased
+steps (add starter+learning, rename the classifier, retire the starter, retire
+learning); the unreleased-step rule squashes them into one hop because no
+shipped build ever wrote v14–v16.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -122,7 +134,7 @@ v0 = every pre-ADR-0016 file (flat, no `schemaVersion`). The step:
 3. renames `adminApiKey` → `adminKey` (disk: `client.adminKey`; env lever
    `ROUTER_API_KEY` stays a legacy fallback for the new `OCR_ADMIN_KEY`):
    the master key keeps its job — full `/v1/*` access (never metered) and
-   the programmatic Bearer limb for `/api/admin/*` when webAuth is active —
+   the programmatic Bearer path for `/api/admin/*` when webAuth is active —
    it just gets a name that matches what it does.
 
 `env-archive` redaction keeps guarding `adminApiKey` in raw (possibly v0)

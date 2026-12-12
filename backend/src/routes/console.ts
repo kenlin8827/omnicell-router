@@ -22,12 +22,12 @@ import { YAML_FILE_HEADER_ZH, YAML_FIELD_COMMENTS_ZH, type CommentLang } from '.
 import { YAML_FILE_HEADER_EN, YAML_FIELD_COMMENTS_EN } from '../config/comments-en.js';
 
 import { getEnvPaths, resolveEnvName } from '../config/env.js';
-import { applyConfig as applyDecisionCaptureConfig } from '../capture/decision-capture.js';
+import { applyConfig as applyDecisionCaptureConfig, archiveDataset, datasetStats } from '../capture/decision-capture.js';
 import { applyRouteEntriesConfig, getRouteEntryStore, routeEntriesGate } from '../router/route-entries.js';
 import { applyDirectivesConfig } from '../pipeline/directive-gate.js';
 import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
-import { Layer2Decision } from '../router/layer2-decision.js';
+import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
 import { runChatJsonDecision, runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { buildRegroupPrompt, parseRegroupResponse, sanitizeRegroupModels } from '../combos/regroup.js';
@@ -732,7 +732,7 @@ async function buildQuotaPairRows(
   for (const m of registry.getAllModels()) {
     // No machine-login pair here ON PURPOSE: the machine login lives only in the
     // credential store (the connect door is its only writer), so step 1 already
-    // covers every claimed login. A registry fallback would re-arm monitoring for
+    // covers every claimed login. A registry fallback would re-enable monitoring for
     // a login the operator never claimed — a loaded plugin is a capability, not a
     // credential (ADR-0009 amendment 2026-12-09).
     if (providerUsesCliLogin(m.provider)) continue;
@@ -786,7 +786,7 @@ type CredentialHealth = CredentialMeta & {
   disabled: boolean;
   /** The operator's note attached at takedown time — display only, only when disabled. */
   disabledReason?: string;
-  /** Outbound rate-limit rules armed for THIS credential (config `credentials:` overlay). */
+  /** Outbound rate-limit rules active for THIS credential (config `credentials:` overlay). */
   limits?: RateLimitRule[];
   /** Quota tracking overlay — present only when the provider is
    *  covered; absence != `unverified` badge. */
@@ -889,7 +889,7 @@ const UNAUTH_REFUSAL_RE =
  * non-opencode-v1-sink binding): config providers from the defs file ∪ store
  * credentials, in the existing OpenCodeProviderView shape — no new shape.
  * Raw keys never enter the view (CredentialMeta is masked by interface
- * contract; Decision 1 risk limb).
+ * contract; Decision 1 risk branch).
  */
 async function storeProviderViews(store: CredentialStore, lang?: string): Promise<OpenCodeProviderView[]> {
   const { listConfigProviders } = await import('../opencode/user-config.js');
@@ -1975,7 +1975,7 @@ export function registerConsoleRoutes(
   // run ONE bounded probe cycle INSIDE the request — the page awaits this and
   // re-reads the snapshot, so fresh numbers land before it repaints. The
   // interval tick and its due-based cadence are untouched; the engine-level
-  // 429 gate still wins (armed gate refuses, mid-cycle 429 stops the cycle).
+  // 429 gate still wins (active gate refuses, mid-cycle 429 stops the cycle).
   app.post('/api/admin/quota/refresh', async (req) => {
     const body = req.body as { providerId?: string; keyHashPrefix?: string };
     const prober = getQuotaProber();
@@ -2081,13 +2081,28 @@ export function registerConsoleRoutes(
     return { status: 'ok', removed };
   });
 
-  // 3E. Layer 2 decision layer last wire-attempt outcome — the /auto page surfaces a
+  // 3E. routing judge last wire-attempt outcome — the /auto page surfaces a
   // failure until a later attempt succeeds (cache hits never clear it).
   app.get('/api/admin/decider/outcome', async () => ({
     status: 'ok',
-    outcome: Layer2Decision.getLastOutcome(),
+    outcome: RoutingJudge.getLastOutcome(),
   }));
 
+  // 3E. Judge decision-sample sink (ADR-0001 §5): how full the dataset is and
+  // whether writing has paused. The file is machine-local training material —
+  // NOT an env-archive payload — so its ceiling is its own corpus bound.
+  app.get('/api/admin/decider/dataset', async () => ({
+    status: 'ok',
+    dataset: datasetStats(),
+  }));
+
+  // Resume path: archive (rename aside), never truncate — every row carries
+  // user conversation content and is the distillation corpus. The archived name
+  // is outside the archive's import whitelist, so it never rides an env export.
+  app.delete('/api/admin/decider/dataset', async () => ({
+    status: 'ok',
+    ...archiveDataset(),
+  }));
   // 4. Client Interception Setup / Teardown
   const handleSetup = async (req: any, reply: any) => {
     const { client } = req.params as { client: string };
@@ -2418,7 +2433,7 @@ export function registerConsoleRoutes(
     let response;
     let upstreamKind: string = 'unknown';
     // Hard deadline: a dead/slow upstream must not hang the console request
-    // forever (the native limb has no built-in timeout; the converted limb
+    // forever (the native path has no built-in timeout; the converted path
     // honors the signal for its repair retry).
     const abort = new AbortController();
     const deadline = setTimeout(() => abort.abort(), CONSOLE_DECIDER_TIMEOUT_MS);
@@ -2637,7 +2652,7 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
-    applyDecisionCaptureConfig(loadConfig().classifier?.layer2); // L2 dataset sampling: single-key gate classifier.layer2.collectEnabled, hot too
+    applyDecisionCaptureConfig(loadConfig().judge); // judge dataset sampling: single-key gate judge.collectEnabled, hot too
     applyRouteEntriesConfig(loadConfig().routeEntries); // experience-table gate: hot-applies lookup/writes
     applyDirectivesConfig(loadConfig().directives); // directive gate: hot-applies the reserved namespace + kill switch
     applyStreamingPosture(loadConfig().streaming); // streaming posture: both axes are read per request, so a save lands immediately
@@ -2675,7 +2690,7 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
-    applyDecisionCaptureConfig(loadConfig().classifier?.layer2); // hot-apply the L2 dataset-sampling gate too (classifier.layer2.collectEnabled)
+    applyDecisionCaptureConfig(loadConfig().judge); // hot-apply the judge dataset-sampling gate too (judge.collectEnabled)
     applyRouteEntriesConfig(loadConfig().routeEntries); // hot-apply the experience-table gate too
     applyDirectivesConfig(loadConfig().directives); // hot-apply the directive namespace too
     applyStreamingPosture(loadConfig().streaming); // hot-apply the streaming posture too (two axes, per-request reads)
@@ -3315,7 +3330,7 @@ export function registerConsoleRoutes(
       // Same status mapping as the chat surface's execution-error policy:
       // explicit 4xx/5xx pass through, anything else collapses to 500. The
       // chain-exhausted / zero-registered-member fast-fails arrive here as
-      // orchestrator throws — machine limbs + the gateway's own message.
+      // orchestrator throws — machine fields + the gateway's own message.
       const e = err as { statusCode?: unknown; message?: string } | null | undefined;
       const statusCode = e?.statusCode;
       const status =
@@ -3434,7 +3449,7 @@ export function registerConsoleRoutes(
     const cb = registry.getCircuitBreakerManager();
     const credentialState = cb.getCredentialStateStore();
     const pairSnaps = cb.snapshotsWithPairs().filter((s) => s.keyHashPrefix !== undefined);
-    // Rate-limit overlay (config `credentials:`): the armed rules per prefix, so
+    // Rate-limit overlay (config `credentials:`): the active rules per prefix, so
     // every credential row carries its caps beside breaker state — ProvidersPage
     // stays the single credential panel, no second surface learns this join.
     const limitOverlay = (getRuntimeConfigRef() || loadConfig()).credentials?.[providerId] ?? [];
@@ -5559,13 +5574,13 @@ export function registerConsoleRoutes(
       return { status: 'ok', environment };
     });
     /**
-     * Dismiss (or re-arm) one package's environment advisories (ADR-0042).
+     * Dismiss (or re-trigger) one package's environment advisories (ADR-0042).
      *
      * The escape hatch a SOFT warning requires: the verdict comes from the
      * package's own probe, and a package can be wrong. Acknowledging changes NO
      * lifecycle state — the package stays loaded, enabled and routable; it only
      * stops the dismissed codes from counting toward the badge. Records are
-     * scoped to the installed VERSION, so a new build re-arms them.
+     * scoped to the installed VERSION, so a new build re-triggers them.
      *
      * `codes` omitted/empty clears the package's record (the console's "show
      * these again"); a non-empty list adds to it.
@@ -6108,7 +6123,7 @@ export function registerConsoleRoutes(
         }
       }
       const saved = writeMarketSettings(body);
-      // Arm/disarm the background pull to match what was just stored. Turning it
+      // Enable/disable the background pull to match what was just stored. Turning it
       // ON pulls once immediately — the operator asked for the list, so they
       // should see it without waiting for the next tick or reopening the page.
       startRegistrySyncScheduler().reconcile();
@@ -6367,7 +6382,7 @@ export function registerConsoleRoutes(
     }
     // Live windows for the addressed subject. Constraints whose
     // (windowMs,countable) survived the reload keep their accumulated sums;
-    // newly armed or reshaped constraints start empty — the response reflects
+    // newly active or reshaped constraints start empty — the response reflects
     // exactly what the reloaded engine enforces.
     const subject = credentialSubject(provider, prefix);
     const windows = getRateLimiter().snapshot().filter((w) => w.subject === subject);

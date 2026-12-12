@@ -204,3 +204,7 @@ export const MEMBER_WEIGHT_MAX = 1_000_000;
  *  unless this is `'never'`. Mirrors backend `DEFAULT_CONFIG.routing`. Update
  *  both in the same commit. */
 export const DEFAULT_ROUTING_COST_ESCALATION = 'to_fallback_tier';
+
+/** `judge.timeoutMs` backend default — mirrors
+ *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */
+export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;

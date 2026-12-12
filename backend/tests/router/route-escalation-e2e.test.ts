@@ -60,7 +60,7 @@ describe('Directive escalation — orchestrator end to end (mock mode)', () => {
   // file here so the lifecycle counts below see ONLY this file's events.
   fs.rmSync(path.join(getEnvPaths().dataDir, 'routing-ledger.jsonl'), { force: true });
 
-  it('turn 1: fresh prompt serves the plus baseline', async () => {
+  it('turn 1: fresh prompt serves the default plus tier', async () => {
     const r = await turn('auto', user(PROMPT_A));
     assert.equal(r.tierUsed, 'plus');
     assert.ok(r.sessionId);
@@ -82,7 +82,7 @@ describe('Directive escalation — orchestrator end to end (mock mode)', () => {
     assert.ok(!String(trace?.request?.userPromptSummary ?? '').includes('@ocr-'));
   });
 
-  it('turn 3: the plain next turn is back at the baseline (no residue)', async () => {
+  it('turn 3: the plain next turn is back at the default tier (no residue)', async () => {
     const r = await turn(
       'auto',
       user(PROMPT_A),
@@ -172,7 +172,7 @@ describe('Directive escalation — orchestrator end to end (mock mode)', () => {
       const r = await turn('auto', ...history);
       tiers.push(r.tierUsed);
     }
-    assert.deepEqual(tiers, ['pro', 'pro', 'pro', 'pro', 'pro'], 'one step from the baseline, every time');
+    assert.deepEqual(tiers, ['pro', 'pro', 'pro', 'pro', 'pro'], 'one step from the default tier, every time');
     assert.equal(orchestrator.getSessionManager().getSession(sessionId)?.maxTier, 'plus');
   });
 
@@ -252,7 +252,7 @@ describe('Route-entry console API contract (what /route-entries consumes)', () =
   });
 
   it('GET lists rows with the gate attached', async () => {
-    store.upsert({ promptHash: hash, tier: 'plus', source: 'l2_confident', confidence: 0.9, snippet: 'probe' });
+    store.upsert({ promptHash: hash, tier: 'plus', source: 'judge_confident', confidence: 0.9, snippet: 'probe' });
     const res = await app.inject({ method: 'GET', url: '/api/admin/route-entries' });
     assert.equal(res.statusCode, 200);
     const body = res.json();
@@ -273,7 +273,7 @@ describe('Route-entry console API contract (what /route-entries consumes)', () =
     assert.equal(ok.json().entry.confidence, 1.0);
     // The immunity contract, through the real route: the automatic producer
     // can't drag the human row back down.
-    store.upsert({ promptHash: hash, tier: 'lite', source: 'l2_confident', confidence: 1.0 });
+    store.upsert({ promptHash: hash, tier: 'lite', source: 'judge_confident', confidence: 1.0 });
     assert.equal(store.peek(hash)?.tier, 'ultra');
     // effort validates against the ladder (null clears)
     const effort = await app.inject({ method: 'PATCH', url: `/api/admin/route-entries/${hash}`, payload: { tier: 'ultra', effort: 'high' } });
@@ -405,31 +405,31 @@ describe('Absolute pins — @ocr-tier-<level> / @ocr-effort-<level> (mock mode)'
   });
 });
 
-describe('Experience table — directives never write back, even on an L2-confident turn (ADR-0011 §2)', () => {
-  // The write gate is `layerUsed === 'layer2' && confidence >= 0.85`; the
-  // production suite cannot mint a genuinely confident L2 judgment, so the
+describe('Experience table — directives never write back, even on an judge-confident turn (ADR-0011 §2)', () => {
+  // The write gate is `decisionSource === 'judge_prior' && confidence >= 0.85`; the
+  // production suite cannot mint a genuinely confident judge judgment, so the
   // decision seam is stubbed. Everything downstream — directive application,
   // execution, the write gate itself — runs for real.
-  function l2Harness() {
+  function judgeHarness() {
     const cfg = {
       port: 0,
       host: '127.0.0.1',
-      baselineModel: 'l2-plus',
+      baselineModel: 'judge-plus',
       fallback: { enabled: false, maxRetries: 0, escalateTier: 'plus', injectErrorContext: false },
       models: [
         {
-          id: 'l2-plus',
+          id: 'judge-plus',
           provider: 'mock',
-          upstreamModel: 'l2-plus',
+          upstreamModel: 'judge-plus',
           tier: 'plus',
           pricing: { input: 1, output: 2, cacheRead: 0.5 },
           supportedReasoningEfforts: ['low', 'high'],
           wire: 'openai-chat',
         },
         {
-          id: 'l2-pro',
+          id: 'judge-pro',
           provider: 'mock',
-          upstreamModel: 'l2-pro',
+          upstreamModel: 'judge-pro',
           tier: 'pro',
           pricing: { input: 1, output: 2, cacheRead: 0.5 },
           wire: 'openai-chat',
@@ -441,27 +441,133 @@ describe('Experience table — directives never write back, even on an L2-confid
     (orch as unknown as { routeAutoDecision: () => Promise<unknown> }).routeAutoDecision = async () => ({
       targetTier: 'plus',
       confidence: 0.93,
-      reason: 'stubbed confident L2 decision (test)',
-      reasonCode: 'layer2',
-      layerUsed: 'layer2',
+      reason: 'stubbed confident judge decision (test)',
+      reasonCode: 'judge.adopted',
+      decisionSource: 'judge_prior',
       needsSchemaValidation: false,
     });
     return orch;
   }
 
   it('control: a directive-free confident turn IS learned', async () => {
-    const orch = l2Harness();
-    const prompt = 'confident L2 control prompt about consistent hashing';
+    const orch = judgeHarness();
+    const prompt = 'confident judge control prompt about consistent hashing';
     const r = await processIR(orch, { model: 'auto', messages: [user(prompt)] } as ChatCompletionRequest);
-    assert.equal(r.modelUsed, 'l2-plus');
+    assert.equal(r.modelUsed, 'judge-plus');
     const row = getRouteEntryStore().peek(promptHashOf(prompt));
-    assert.equal(row?.source, 'l2_confident');
+    assert.equal(row?.source, 'judge_confident');
     assert.equal(row?.tier, 'plus');
   });
 
-  it('a tier-directive turn writes NOTHING back, even when L2 is confident', async () => {
-    const orch = l2Harness();
-    const prompt = 'confident L2 tier-directive prompt about vector clocks';
+  it('a ratchet-rewritten mid-session decision writes NOTHING back', async () => {
+    const orch = judgeHarness();
+    const firstPrompt = 'ratchet write probe opening prompt about CRDTs';
+    const laterPrompt = 'ratchet write probe later prompt about quorum reads';
+    let call = 0;
+    (orch as unknown as { routeAutoDecision: () => Promise<unknown> }).routeAutoDecision = async () => ({
+      targetTier: call++ === 0 ? 'pro' : 'lite',
+      confidence: 0.93,
+      reason: 'stubbed confident judge decision (test)',
+      reasonCode: 'judge.adopted',
+      decisionSource: 'judge_prior',
+      needsSchemaValidation: false,
+    });
+    const first = await processIR(orch, { model: 'auto', messages: [user(firstPrompt)] } as ChatCompletionRequest);
+    assert.equal(first.tierUsed, 'pro');
+    assert.equal(getRouteEntryStore().peek(promptHashOf(firstPrompt))?.tier, 'pro');
+
+    const later = await processIR(orch, {
+      model: 'auto',
+      messages: [user(firstPrompt), assistant('mock reply'), user(laterPrompt)],
+    } as ChatCompletionRequest);
+    assert.equal(later.tierUsed, 'pro', 'the ratchet keeps the session at pro');
+    assert.equal(
+      getRouteEntryStore().peek(promptHashOf(laterPrompt)),
+      undefined,
+      'the session ceiling must not be persisted under the later prompt',
+    );
+  });
+
+  it('a ratchet UPGRADE still records the judge tier', async () => {
+    const orch = judgeHarness();
+    const firstPrompt = 'ratchet upgrade probe opening prompt about B-trees';
+    const laterPrompt = 'ratchet upgrade probe later prompt about LSM compaction';
+    let call = 0;
+    (orch as unknown as { routeAutoDecision: () => Promise<unknown> }).routeAutoDecision = async () => ({
+      targetTier: call++ === 0 ? 'plus' : 'pro',
+      confidence: 0.93,
+      reason: 'stubbed confident judge decision (test)',
+      reasonCode: 'judge.adopted',
+      decisionSource: 'judge_prior',
+      needsSchemaValidation: false,
+    });
+    await processIR(orch, { model: 'auto', messages: [user(firstPrompt)] } as ChatCompletionRequest);
+    const later = await processIR(orch, {
+      model: 'auto',
+      messages: [user(firstPrompt), assistant('mock reply'), user(laterPrompt)],
+    } as ChatCompletionRequest);
+    assert.equal(later.tierUsed, 'pro');
+    assert.equal(getRouteEntryStore().peek(promptHashOf(laterPrompt))?.tier, 'pro');
+  });
+
+  it('a later-prompt entry hit is still consulted, then ratcheted', async () => {
+    const firstPrompt = 'later lookup probe opening prompt about vector clocks';
+    const laterPrompt = 'later lookup probe follow-up prompt about replica lag';
+    getRouteEntryStore().upsert({
+      promptHash: promptHashOf(laterPrompt),
+      tier: 'lite',
+      source: 'human',
+      confidence: 1.0,
+    });
+    const opening = await turn('auto', user(firstPrompt));
+    assert.equal(opening.tierUsed, 'plus');
+    const r = await turn(
+      'auto',
+      user(firstPrompt),
+      assistant('mock reply'),
+      user(laterPrompt),
+    );
+    assert.equal(r.tierUsed, 'plus', 'the session baseline wins over a lower entry');
+    assert.equal(
+      getRouteEntryStore().peek(promptHashOf(laterPrompt))?.hitCount,
+      1,
+      'the later prompt still hit the experience table',
+    );
+  });
+
+  it('a later-prompt entry above the session ceiling upgrades the turn', async () => {
+    const firstPrompt = 'later upgrade probe opening prompt about consistent snapshots';
+    const laterPrompt = 'later upgrade probe follow-up prompt about leader leases';
+    getRouteEntryStore().upsert({
+      promptHash: promptHashOf(laterPrompt),
+      tier: 'pro',
+      source: 'human',
+      confidence: 1.0,
+    });
+    const opening = await turn('auto', user(firstPrompt));
+    assert.equal(opening.tierUsed, 'plus');
+    const r = await turn(
+      'auto',
+      user(firstPrompt),
+      assistant('mock reply'),
+      user(laterPrompt),
+    );
+    assert.equal(r.tierUsed, 'pro', 'a higher known prompt raises this turn');
+    assert.equal(
+      orchestrator.getSessionManager().getSession(r.sessionId!)?.maxTier,
+      'pro',
+      'the upgrade advances the session ceiling',
+    );
+    assert.equal(
+      getRouteEntryStore().peek(promptHashOf(laterPrompt))?.hitCount,
+      1,
+      'the later prompt hit the experience table',
+    );
+  });
+
+  it('a tier-directive turn writes NOTHING back, even when the judge is confident', async () => {
+    const orch = judgeHarness();
+    const prompt = 'confident judge tier-directive prompt about vector clocks';
     const r = await processIR(orch, { model: 'auto', messages: [user(`@ocr-tier-up ${prompt}`)] } as ChatCompletionRequest);
     assert.equal(r.tierUsed, 'pro', 'the directive acted on this turn');
     assert.equal(
@@ -472,8 +578,8 @@ describe('Experience table — directives never write back, even on an L2-confid
   });
 
   it('an effort-pin turn writes NOTHING back either', async () => {
-    const orch = l2Harness();
-    const prompt = 'confident L2 effort-pin prompt about Raft log compaction';
+    const orch = judgeHarness();
+    const prompt = 'confident judge effort-pin prompt about Raft log compaction';
     const r = await processIR(orch, { model: 'auto', messages: [user(`@ocr-effort-high ${prompt}`)] } as ChatCompletionRequest);
     assert.equal(r.effortSource, 'directive', 'the pin acted on this turn');
     assert.equal(getRouteEntryStore().peek(promptHashOf(prompt)), undefined);

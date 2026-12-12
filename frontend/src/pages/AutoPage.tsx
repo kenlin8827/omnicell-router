@@ -1,18 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { BrainCircuit, Save, Check, Scale, Network, Database, ArrowRight, Zap, TriangleAlert } from 'lucide-react';
+import { BrainCircuit, Save, Check, Scale, Network, TriangleAlert, TableProperties, Gavel, ShieldCheck, ChevronRight } from 'lucide-react';
 import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { sortModelOptions, modelOption } from '../lib/model-options';
-import { DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
+import { formatBytes } from '../lib/playground-protocols';
+import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
 
 /**
- * /auto — Auto virtual-model routing (decision layer).
- * Aggregates: routing.mode, Layer 2 Decision + decision cache.
- * Tier composition lives at /tiers; cache stats at /cache; hit traces at /traces.
+ * /auto — Auto virtual-model routing (routing judge).
+ * Aggregates: routing.mode, routing judge + decision cache.
  */
 export const AutoPage: React.FC = () => {
   const { t } = useI18n();
@@ -22,13 +21,14 @@ export const AutoPage: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState(false);
   const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   const [decisionOutcome, setDecisionOutcome] = useState<{ ts: number; modelId: string; ok: boolean; error?: string } | null>(null);
+  const [datasetStats, setDatasetStats] = useState<{ enabled: boolean; path: string; sizeBytes: number; capBytes: number; paused: boolean } | null>(null);
 
   useEffect(() => {
     api.getConfig().then(data => {
       setConfig(data);
       setLoading(false);
     }).catch(console.error);
-    // Registered physical models only (kind 'model') — the decision layer resolves ids
+    // Registered physical models only (kind 'model') — the routing judge resolves ids
     // through registry.getModel, so virtual aliases/combos/variants would
     // leave it permanently inert.
     api.listGatewayModels().then(ms =>
@@ -38,8 +38,10 @@ export const AutoPage: React.FC = () => {
     // succeeds (cache hits never clear it). Light poll so the warning tracks
     // reality (e.g. a rate-limit reset makes it disappear on its own).
     const poll = () => api.getDecisionOutcome().then(setDecisionOutcome).catch(() => {});
+    const pollDataset = () => api.getDecisionDataset().then(setDatasetStats).catch(() => {});
     poll();
-    const t = setInterval(poll, 30_000);
+    pollDataset();
+    const t = setInterval(() => { poll(); pollDataset(); }, 30_000);
     return () => clearInterval(t);
   }, []);
 
@@ -57,16 +59,27 @@ export const AutoPage: React.FC = () => {
     return <div style={{ color: 'var(--text-dim)' }}>Loading...</div>;
   }
 
-  const layer2 = config.classifier?.layer2 || {};
-  const setLayer2 = (patch: any) =>
-    setConfig({ ...config, classifier: { ...config.classifier, layer2: { ...layer2, ...patch } } });
-  const decisionCache = layer2.decisionCache || {};
-  const setDecisionCache = (patch: any) => setLayer2({ decisionCache: { ...decisionCache, ...patch } });
-  // What the decision layer would actually call: its own model wins, else the System
+  const judge = config.judge || {};
+  const setJudge = (patch: any) =>
+    setConfig({ ...config, judge: { ...judge, ...patch } });
+  const decisionCache = judge.decisionCache || {};
+  const setDecisionCache = (patch: any) => setJudge({ decisionCache: { ...decisionCache, ...patch } });
+  // What the routing judge would actually call: its own model wins, else the System
   // One surface default (systemone.defaultModel, edited on the Settings page
-  // — read-only here). Both unset = the decision layer never answers (warns once,
-  // every auto request serves the plus baseline, no experience is recorded).
-  const effectiveDecisionModel: string = (layer2.model || config.systemone?.defaultModel || '').trim();
+  // — read-only here). Both unset = the routing judge never answers (warns once,
+  // every auto request serves the default plus tier).
+  const effectiveDecisionModel: string = (judge.model || config.systemone?.defaultModel || '').trim();
+  const archiveDataset = async () => {
+    if (!window.confirm(t('auto.judgeCollectArchiveConfirm'))) return;
+    try {
+      const res = await api.archiveDecisionDataset();
+      if (!res.ok) throw new Error(res.error || 'archive failed');
+      setDatasetStats(await api.getDecisionDataset());
+      toast.success(t('auto.judgeCollectArchived', { file: res.archivedAs || '—' }));
+    } catch (err: unknown) {
+      toast.error(t('common.failed') + (err instanceof Error ? err.message : String(err)));
+    }
+  };
 
   // Surface = global .sub-card; only the flex layout stays local.
   const cardStyle: React.CSSProperties = {
@@ -76,6 +89,13 @@ export const AutoPage: React.FC = () => {
   };
   const rowStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' };
   const labelStyle: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' };
+  // The three decision producers on the auto path, in evaluation order. The
+  // judge cell is muted while judge.enabled is off (its answer never applies).
+  const decisionPath = [
+    { label: t('auto.flowRoute'), hint: t('auto.flowRouteHint'), icon: TableProperties, color: 'var(--accent)', dim: false },
+    { label: t('auto.flowJudge'), hint: t('auto.flowJudgeHint'), icon: Gavel, color: 'var(--accent-violet)', dim: judge.enabled !== true },
+    { label: t('auto.flowFallback'), hint: t('auto.flowFallbackHint'), icon: ShieldCheck, color: 'var(--accent-emerald)', dim: false },
+  ];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -98,13 +118,64 @@ export const AutoPage: React.FC = () => {
           </div>
         )}
 
-        {/* Alias family overview */}
-        <div style={{ padding: '14px', borderRadius: '10px', border: '1px dashed var(--card-border)', display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
-          {(['famAuto', 'famLite', 'famPlus', 'famPro', 'famUltra'] as const).map(k => (
-            <div key={k} style={{ flex: '1 1 200px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Zap size={13} color="var(--accent)" />
-              <span>{t('auto.' + k)}</span>
-            </div>
+        {/* Decision path: route table -> judge adoption -> plus fallback. */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'stretch',
+            marginBottom: '20px',
+            border: '1px solid var(--card-border)',
+            borderRadius: '12px',
+            background: 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 4%, transparent), transparent)',
+            overflow: 'hidden',
+          }}
+        >
+          {decisionPath.map((step, i) => (
+            <React.Fragment key={step.label}>
+              {i > 0 && (
+                <div aria-hidden="true" style={{ alignSelf: 'center', color: 'var(--text-dim)', opacity: 0.6 }}>
+                  <ChevronRight size={15} />
+                </div>
+              )}
+              <div
+                style={{
+                  flex: '1 1 0',
+                  minWidth: 0,
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  padding: '13px 14px',
+                  opacity: step.dim ? 0.5 : 1,
+                  transition: 'opacity 150ms ease',
+                }}
+              >
+                <div
+                  style={{
+                    flexShrink: 0,
+                    width: 30,
+                    height: 30,
+                    borderRadius: 9,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: `color-mix(in srgb, ${step.color} 13%, transparent)`,
+                    border: `1px solid color-mix(in srgb, ${step.color} 28%, transparent)`,
+                    color: step.color,
+                  }}
+                >
+                  <step.icon size={15} />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-bold)', fontVariantNumeric: 'tabular-nums', color: step.color }}>
+                      {String(i + 1).padStart(2, '0')}
+                    </span>
+                    <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)' }}>{step.label}</span>
+                  </div>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{step.hint}</div>
+                </div>
+              </div>
+            </React.Fragment>
           ))}
         </div>
 
@@ -154,78 +225,78 @@ export const AutoPage: React.FC = () => {
             )}
           </div>
 
-          {/* Card B: Layer 2 Decision + decision cache */}
+          {/* Card B: Routing judge + decision cache */}
           <div className="sub-card" style={cardStyle}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Scale size={14} />
-              {t('auto.layer2Title')}
+              {t('auto.judgeTitle')}
             </div>
             <label style={rowStyle}>
-              <span>{t('auto.layer2Enable')}</span>
+              <span>{t('auto.judgeEnable')}</span>
               <Switch
-                checked={layer2.enabled ?? false}
-                onChange={v => setLayer2({ enabled: v })}
+                checked={judge.enabled ?? false}
+                onChange={v => setJudge({ enabled: v })}
               />
             </label>
-            {/* Decision-model resolution (ADR-0001 cascade): a decision layer that
-                names nothing can never answer — classifier.layer2.model wins,
+            {/* Decision-model resolution (ADR-0001 judge cascade): a routing judge that
+                names nothing can never answer — judge.model wins,
                 else systemone.defaultModel (configured on the Settings page —
                 it is the /v1/systemone surface default, not a routing knob),
                 else inert with a one-time warn. Surfacing the resolution here
                 is the console-side fix for "enabled but silently dead". */}
             <div>
-              <label style={labelStyle}>{t('auto.l2ModelLabel')}</label>
+              <label style={labelStyle}>{t('auto.judgeModelLabel')}</label>
               <Combobox
-                value={layer2.model ?? ''}
-                onChange={(v: string) => setLayer2({ model: v || undefined })}
+                value={judge.model ?? ''}
+                onChange={(v: string) => setJudge({ model: v || undefined })}
                 options={modelOptions}
                 clearable
-                placeholder={t('auto.l2ModelFollow')}
+                placeholder={t('auto.judgeModelFollow')}
               />
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '4px' }}>
-                {t('auto.l2ModelHint')}
+                {t('auto.judgeModelHint')}
               </div>
             </div>
             <div>
-              <label style={labelStyle}>{t('auto.l2TimeoutLabel')}</label>
+              <label style={labelStyle}>{t('auto.judgeTimeoutLabel')}</label>
               <input
                 type="number"
                 min={500}
                 step={500}
-                value={layer2.timeoutMs ?? 5000}
-                onChange={e => setLayer2({ timeoutMs: parseInt(e.target.value, 10) || undefined })}
+                value={judge.timeoutMs ?? DEFAULT_JUDGE_TIMEOUT_MS}
+                onChange={e => setJudge({ timeoutMs: parseInt(e.target.value, 10) || undefined })}
                 className="input"
                 style={{ width: 140 }}
               />
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '4px' }}>
-                {t('auto.l2TimeoutHint')}
+                {t('auto.judgeTimeoutHint')}
               </div>
             </div>
             <div>
               <label style={rowStyle}>
-                <span>{t('auto.l2EffortDecision')}</span>
+                <span>{t('auto.judgeEffortDecision')}</span>
                 <Switch
-                  checked={layer2.effortDecision ?? false}
-                  onChange={v => setLayer2({ effortDecision: v })}
+                  checked={judge.effortDecision ?? false}
+                  onChange={v => setJudge({ effortDecision: v })}
                 />
               </label>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('auto.l2EffortDecisionHint')}
+                {t('auto.judgeEffortDecisionHint')}
               </div>
             </div>
-            {(layer2.enabled ?? false) && effectiveDecisionModel && (
+            {(judge.enabled ?? false) && effectiveDecisionModel && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Check size={13} />
-                <span>{t('auto.l2ModelEffective', { model: effectiveDecisionModel })}</span>
+                <span>{t('auto.judgeModelEffective', { model: effectiveDecisionModel })}</span>
               </div>
             )}
-            {(layer2.enabled ?? false) && !effectiveDecisionModel && (
+            {(judge.enabled ?? false) && !effectiveDecisionModel && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: '6px', lineHeight: 'var(--leading-normal)' }}>
                 <TriangleAlert size={13} style={{ flexShrink: 0 }} />
-                <span>{t('auto.l2ModelUnset')}</span>
+                <span>{t('auto.judgeModelUnset')}</span>
               </div>
             )}
-            {(layer2.enabled ?? false) && decisionOutcome && !decisionOutcome.ok && (
+            {(judge.enabled ?? false) && decisionOutcome && !decisionOutcome.ok && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)', padding: '6px 8px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)' }}>
                 <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
                 {/* Upstream error bodies are unbroken JSON (request ids, tokens):
@@ -241,20 +312,36 @@ export const AutoPage: React.FC = () => {
             {/* Distillation dataset — NOT the request-capture audit log (that
                 lives under the single requestCapture.enabled master on the
                 Settings page). Opt-in: the recorded state carries user
-                conversation content. setLayer2 spreads the full layer2 node,
+                conversation content. setJudge spreads the full judge node,
                 so model / timeoutMs / decisionCache survive this write (save
                 shallow-merges nodes). */}
             <div>
               <label style={rowStyle}>
-                <span>{t('auto.l2CollectEnable')}</span>
+                <span>{t('auto.judgeCollectEnable')}</span>
                 <Switch
-                  checked={layer2.collectEnabled ?? false}
-                  onChange={v => setLayer2({ collectEnabled: v })}
+                  checked={judge.collectEnabled ?? false}
+                  onChange={v => setJudge({ collectEnabled: v })}
                 />
               </label>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('auto.l2CollectHint')}
+                {t('auto.judgeCollectHint')}
               </div>
+              {datasetStats && (datasetStats.sizeBytes > 0 || (judge.collectEnabled ?? false)) && (
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '6px', fontSize: 'var(--text-xs)', color: datasetStats.paused ? 'var(--accent-amber)' : 'var(--text-dim)' }}>
+                  <span>{t('auto.judgeCollectSize', { size: formatBytes(datasetStats.sizeBytes), cap: formatBytes(datasetStats.capBytes) })}</span>
+                  {datasetStats.paused && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <TriangleAlert size={12} />
+                      {t('auto.judgeCollectPaused')}
+                    </span>
+                  )}
+                  {datasetStats.sizeBytes > 0 && (
+                    <button className="btn" style={{ padding: '2px 8px', fontSize: 'var(--text-xs)' }} onClick={archiveDataset}>
+                      {t('auto.judgeCollectArchive')}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <label style={rowStyle}>
@@ -289,26 +376,6 @@ export const AutoPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Card D: quick links along the chain */}
-          <div className="sub-card" style={cardStyle}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-emerald)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Database size={14} />
-              {t('auto.linksTitle')}
-            </div>
-            {([
-              { to: '/tiers', label: t('auto.linkTiers') },
-              { to: '/cache', label: t('auto.linkCache') },
-              { to: '/sessions', label: t('auto.linkSessions') },
-            ]).map(l => (
-              /* .btn is nowrap by default (an atomic action label), but these are
-                 multi-word navigation links: a narrow card must wrap the label
-                 instead of pushing the text past the card edge. */
-              <Link key={l.to} to={l.to} className="btn" style={{ fontSize: 'var(--text-sm)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', whiteSpace: 'normal', textAlign: 'left' }}>
-                <span style={{ flex: 1, minWidth: 0 }}>{l.label}</span>
-                <ArrowRight size={13} style={{ flexShrink: 0 }} />
-              </Link>
-            ))}
-          </div>
         </div>
       </div>
     </div>

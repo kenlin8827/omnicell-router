@@ -103,6 +103,16 @@ const TEMPLATES: readonly PurposeTemplate[] = [
     purpose: 'title',
     match: /you name coding-agent sessions|write a 3-6 word title/i,
   },
+  // The console's own Playground auto-title call (`TITLE_SYSTEM` in
+  // frontend/src/pages/PlaygroundPage.tsx): no tools, no session id. A served
+  // copy of the console that predates its `x-ocr-purpose` claim still names a
+  // conversation, and an unclassified title call minted a second session
+  // beside it. The claim is the contract; this template is the fallback.
+  {
+    family: 'playground',
+    purpose: 'title',
+    match: /you name chat conversations/i,
+  },
   {
     family: 'opencode',
     purpose: 'compaction',

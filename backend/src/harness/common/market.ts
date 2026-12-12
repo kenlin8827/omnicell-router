@@ -426,7 +426,7 @@ export interface MarketplaceEntry {
   enabled: boolean;
   addedAt: number;
   rescan: {
-    /** Off by default: a rescan is a network caller the operator arms deliberately. */
+    /** Off by default: a rescan is a network caller the operator enables deliberately. */
     enabled: boolean;
     intervalMs: number;
   };
@@ -1440,7 +1440,7 @@ export async function probeMarketplace(
   return { ok: true, snapshot };
 }
 
-/** Entries whose rescan is armed and due. Called by the scheduler tick in `server.ts`.
+/** Entries whose rescan is active and due. Called by the scheduler tick in `server.ts`.
  *  Package sources (`npm` / `pypi`) are excluded: their freshness is a registry read owned by the
  *  source's own rescan route, and handing one to the git prober would only ever answer `bad_request`. */
 export function dueMarketplaceEntries(now = Date.now()): { entry: MarketplaceEntry; snapshot: MarketplaceSnapshot | null }[] {
