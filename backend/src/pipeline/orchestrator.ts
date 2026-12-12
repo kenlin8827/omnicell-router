@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent, InputItem, MessageItem } from '../ir/types.js';
-import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, clampTierToCeiling, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, clampTierToCeiling, matchEffortToSupport, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
@@ -17,7 +17,7 @@ import {
 import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDirectives, type DirectiveScan } from './directives.js';
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
-import { DEFAULT_JUDGE_EFFORT_FLOOR } from '../config/defaults.js';
+import { DEFAULT_JUDGE_EFFORT_FLOOR, DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
@@ -1724,7 +1724,13 @@ export class PipelineOrchestrator {
           ? declared
           : modelSupportsEfforts(declared, actualModel.supportsReasoningEffort, actualModel.reasoningDisableable);
       const before = effortOf(normalizedRequest);
-      const effortDirective = applyEffortDirectives(directiveActions, before, supportedEfforts, actualModel.reasoningDisableable === false);
+      const effortDirective = applyEffortDirectives(
+        directiveActions,
+        before,
+        supportedEfforts,
+        actualModel.reasoningDisableable === false,
+        this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK
+      );
       effortDirectiveChanged = effortDirective.changed;
       if (effortDirective.applied) {
         const suffix = effortDirective.suffix ?? (effortDirective.delta > 0 ? 'effort-up' : 'effort-down');
@@ -1868,7 +1874,7 @@ export class PipelineOrchestrator {
         actualEffort = target === 'none' ? undefined : requestedEffort;
         reasoningDegraded = requestedEffort !== undefined && requestedEffort !== 'none';
       } else {
-        let recomputed = downgradeReasoning(target, supported, alwaysThink);
+        let recomputed = matchEffortToSupport(target, supported, alwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
         // Same contradictory-data rule as resolveServedEffort: an empty resolved
         // ladder on an always-think model never rewrites to the forbidden `none`.
         if (recomputed === 'none' && alwaysThink && supported.length === 0) recomputed = target;
@@ -2784,10 +2790,10 @@ export class PipelineOrchestrator {
     // or an effortMap that translates to none. It clamps to its lowest rung.
     const forbidsNone = alwaysThink && supported.length > 0;
     if (target === 'none' && ask === 'none' && !forbidsNone) return { actualEffort: effectiveRequested, degraded: false };
-    // `downgradeReasoning` carries the always-think floor: a below-floor ask on
-    // a model whose vendor forbids thinking-off serves its lowest declared rung,
-    // never the `none` that earns a 400 (ADR-0035).
-    let actual = target === 'none' && !forbidsNone ? 'none' : downgradeReasoning(target, supported, alwaysThink);
+    // `matchEffortToSupport` carries the always-think floor: a below-floor ask
+    // on a model whose vendor forbids thinking-off serves its lowest declared
+    // rung, never the `none` that earns a 400 (ADR-0035).
+    let actual = target === 'none' && !forbidsNone ? 'none' : matchEffortToSupport(target, supported, alwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
     // Contradictory data: the vendor says always-think but the resolved ladder
     // is EMPTY (e.g. an operator override of only `none`, stripped to []).
     // There is no declared rung to clamp to; minting `none` would write the
@@ -3250,7 +3256,7 @@ export class PipelineOrchestrator {
             candidateReq = { ...request, reasoning: { ...request.reasoning, effort: undefined } };
           }
         } else if (!(target === 'none' && ask === 'none') || forbidsNone) {
-          let candidateEffort = target === 'none' && !forbidsNone ? 'none' : downgradeReasoning(target, supported, candidateAlwaysThink);
+          let candidateEffort = target === 'none' && !forbidsNone ? 'none' : matchEffortToSupport(target, supported, candidateAlwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
           if (candidateEffort === 'none' && candidateAlwaysThink && supported.length === 0) {
             candidateEffort = ask;
           }

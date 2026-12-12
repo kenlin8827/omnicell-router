@@ -113,19 +113,62 @@ export function effortFromThinkingBudget(tokens: number): ReasoningEffort {
 export type EffortSource = 'client' | 'judge' | 'entry' | 'directive' | 'default';
 
 /**
- * Returns the highest effort level `supported` is allowed to substitute
- * for `requested`. "Degraded or equal": a `medium` request can be served
- * by anything `≤ medium`, never above. `undefined` `supported` → the full
- * `EFFORT_LADDER` (assume the model supports everything); an explicit
- * EMPTY array → `'none'` (the model serves no explicit level).
+ * What to serve when a model cannot honour the requested level exactly
+ * (`routing.effortFallback`):
+ *   down    — the highest declared level at/below the ask (default: the ask is
+ *             a ceiling, never spend more than the client ordered)
+ *   up      — the nearest declared level above the ask; only when nothing sits
+ *             above, the highest declared level below (ceil-else-floor)
+ *   nearest — the declared level with the smallest absolute rank distance;
+ *             a tie prefers the lower rung
+ * An explicit `none` is never raised by this policy: thinking-off is a request,
+ * not a mismatched rung. The always-think floor (ADR-0035) still applies.
  */
-export function downgradeReasoning(
+export type EffortFallback = 'down' | 'up' | 'nearest';
+
+/** Read-side normalizer for `routing.effortFallback` — junk falls to `down`. */
+export function normalizeEffortFallback(value: unknown): EffortFallback {
+  return value === 'up' || value === 'nearest' ? value : 'down';
+}
+
+/**
+ * Resolve the level a model actually serves for `requested` under the
+ * operator's fallback policy. `down` is the historical "degraded or equal"
+ * contract: a `medium` request can be served by anything `≤ medium`, never
+ * above. `up` / `nearest` may serve above the ask, which the caller must
+ * report honestly through `actualEffort`. An `undefined` `supported` means the
+ * full `EFFORT_LADDER`; an explicit EMPTY array means the model serves no
+ * explicit level (`'none'`).
+ */
+export function matchEffortToSupport(
   requested: ReasoningEffort,
   supported: readonly ReasoningEffort[] | undefined,
-  alwaysThink = false
+  alwaysThink = false,
+  fallback: EffortFallback = 'down'
 ): ReasoningEffort {
+  const set = supported ?? EFFORT_LADDER;
   const reqRank = EFFORT_LADDER.indexOf(requested);
-  const candidates = (supported ?? EFFORT_LADDER)
+  if (fallback !== 'down' && requested !== 'none' && set.length > 0) {
+    const ranked = set
+      .map((lvl) => EFFORT_LADDER.indexOf(lvl))
+      .filter((rank) => rank >= 0)
+      .sort((a, b) => a - b);
+    if (ranked.includes(reqRank)) return requested;
+    if (ranked.length > 0) {
+      if (fallback === 'up') {
+        const above = ranked.find((rank) => rank > reqRank);
+        return EFFORT_LADDER[above ?? ranked[ranked.length - 1]!]!;
+      }
+      let best = ranked[0]!;
+      for (const rank of ranked) {
+        const distance = Math.abs(rank - reqRank);
+        const bestDistance = Math.abs(best - reqRank);
+        if (distance < bestDistance || (distance === bestDistance && rank < best)) best = rank;
+      }
+      return EFFORT_LADDER[best]!;
+    }
+  }
+  const candidates = set
     .filter((lvl) => EFFORT_LADDER.indexOf(lvl) <= reqRank)
     .sort((a, b) => EFFORT_LADDER.indexOf(b) - EFFORT_LADDER.indexOf(a));
   if (candidates.length > 0) return candidates[0]!;

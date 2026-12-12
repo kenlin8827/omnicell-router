@@ -6483,7 +6483,7 @@ export function registerConsoleRoutes(
           // Declared thinking levels (ADR-0003 vocabulary). Console pickers that
           // write a level into a config field (tier effort maps, variant pins)
           // offer ONLY these — anything else would be clamped right back by
-          // downgradeReasoning. `[]` is a REAL answer ("no explicit level
+          // matchEffortToSupport. `[]` is a REAL answer ("no explicit level
           // control", e.g. a toggle-only model), never "unknown".
           efforts: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable) ?? [],
           // Resolved upstream wire (model-level npm beats provider npm, see

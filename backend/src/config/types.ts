@@ -1,4 +1,4 @@
-import { EffortMap, ModelPricing, ReasoningEffort, TierLevel } from '../types/router.js';
+import { EffortFallback, EffortMap, ModelPricing, ReasoningEffort, TierLevel } from '../types/router.js';
 
 import { CircuitBreakerConfig, RetryConfig } from '../resilience/types.js';
 
@@ -318,7 +318,7 @@ export interface TierMemberRule {
    * Inline thinking-level translation (client-requested → upstream
    * value), e.g. `{ none: 'high', low: 'high' }`. Missing key = passthrough.
    * Applied per candidate at selection AND at execution; capability clamps
-   * afterwards (downgradeReasoning) keep the honesty contract.
+   * afterwards (`matchEffortToSupport`) keep the honesty contract.
    */
   effortMap?: EffortMap;
   /**
@@ -384,6 +384,14 @@ export interface RoutingAutoConfig {
 export interface RoutingConfig {
   mode: RoutingMode; // smart = rules/judge cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
   costEscalation?: CostEscalation; // cost-mode failure escalation; missing = 'to_fallback_tier'
+  /**
+   * Capability matching when the serving model does not declare the requested
+   * thinking level: `down` = highest level at/below the ask (default, the ask
+   * is a ceiling), `up` = nearest level above (else highest below), `nearest`
+   * = smallest absolute distance (tie goes down). An explicit `none` is never
+   * raised. Missing = `down`.
+   */
+  effortFallback?: EffortFallback;
   auto?: RoutingAutoConfig;
 }
 

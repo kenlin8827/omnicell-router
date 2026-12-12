@@ -7,7 +7,7 @@ import { Switch } from '../components/Switch';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import { formatBytes } from '../lib/playground-protocols';
-import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
+import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION, DEFAULT_ROUTING_EFFORT_FALLBACK } from '../lib/defaults';
 
 /**
  * /auto — Auto virtual-model routing (routing judge).
@@ -200,6 +200,26 @@ export const AutoPage: React.FC = () => {
               ))}
             </div>
             <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.modeHint')}</div>
+            {/* Capability matching when a model lacks the requested thinking
+                level (ADR-0011). `down` keeps the ask a ceiling; `up` takes the
+                nearest declared rung above it; `nearest` takes the closest. */}
+            <div style={{ marginTop: '4px' }}>
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px' }}>{t('auto.effortFallbackLabel')}</div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {(['down', 'up', 'nearest'] as const).map(v => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={(config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK) === v ? 'btn btn-primary' : 'btn'}
+                    style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                    onClick={() => setConfig({ ...config, routing: { ...(config.routing || {}), effortFallback: v } })}
+                  >
+                    {t(v === 'down' ? 'auto.effortFallbackDown' : v === 'up' ? 'auto.effortFallbackUp' : 'auto.effortFallbackNearest')}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.effortFallbackHint')}</div>
+            </div>
             {/* Cost-mode failure policy (ADR-0001 §2): only meaningful under the
                 cost pin, so it renders only then. The soft default lets a
                 failing Lite answer rise to Plus after the failure — capped at

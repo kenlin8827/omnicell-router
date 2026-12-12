@@ -212,6 +212,18 @@ describe('applyEffortDirectives', () => {
     assert.equal(unspecified.changed, false);
   });
 
+  it('a DOWN step matches capability through routing.effortFallback', () => {
+    const down = applyEffortDirectives(['effort_down'], 'high', ['low', 'high'], false, 'down');
+    assert.equal(down.effort, 'low');
+    assert.equal(down.direction, 'down');
+    // `up` cannot land between the declared rungs: the step stays on `high`
+    // rather than over-shooting to `low`, and reports no direction change.
+    const up = applyEffortDirectives(['effort_down'], 'high', ['low', 'high'], false, 'up');
+    assert.equal(up.effort, 'high');
+    assert.equal(up.changed, false);
+    assert.equal(up.direction, 'none');
+  });
+
   it('never rises above the model capability, flagged as clamped', () => {
     const r = applyEffortDirectives(['effort_up'], 'high', ['none', 'low', 'medium', 'high']);
     assert.equal(r.effort, 'high');

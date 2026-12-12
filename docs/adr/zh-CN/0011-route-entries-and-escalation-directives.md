@@ -96,7 +96,7 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 `direction: 'down'`，控制台据此显示到底是谁的判断落地。同轴上钉住与步进并存时，**最后一个钉住
 胜出**，被压过的步进记为 `ignoredSteps` / `ignoredCause: 'pin_wins'`，绝不静默丢弃。被钉住的
 effort 按原样写成当轮的绝对**所求**；由所服务模型把它经自己的 `effortMap` 翻译、再按能力钳制，
-与客户端显式 `reasoning_effort` 完全一致（degraded-or-equal）——指令应用时并不知道最终服务的
+与客户端显式 `reasoning_effort` 完全一致（默认 degraded-or-equal；能力匹配策略见第 6 节）——指令应用时并不知道最终服务的
 能力表，因此能力真相属于路由期，以 `reasoningDegraded` / `X-OCR-Thinking-Degraded` 呈现，而非
 选型前的猜测。
 
@@ -164,6 +164,16 @@ effort 保留一个有界的例外：`judge.effortDecision` 可以把级别定�
 钳制记为 `effort_change`。effort 没有会话状态、也永不使 prompt 前缀缓存失效——这正是它可以这样
 绑定、而 tier 降档不可以的原因。
 
+
+**能力匹配是策略，不是静默假设。** 服务模型的已声明档位表经常缺少所请求的档位。
+`routing.effortFallback` 决定此时服务哪一档：`down`（默认）取不高于请求的最高已声明档——请求即
+**上限**，即历史的 degraded-or-equal 契约；`up` 取高于请求的最近已声明档，只有上方无档时才回落到
+下方最高档（向上取整、否则向下取整）；`nearest` 取绝对档位距离最近的档，平局取低档。显式 `none`
+永不被该策略抬高（关闭思考是请求，不是错配的档位）；always-think 地板（ADR-0035）仍然生效。
+`up` / `nearest` 会比客户端要求花更多思考，因此必须显式开启，且真实服务档位仍如实写入
+`actualEffort` / `X-OCR-Thinking-Actual`（向上服务时 `degraded` 保持 false）。该策略同时作用于
+选型（`bestEffortMatch`）与服务侧钳制（`resolveServedEffort`、指令步进）。
+
 ### 7. 配置与台账
 
 `routeEntries: { enabled（默认 true）, snippetEnabled（默认 true）, maxEntries（默认 5000） }`——
@@ -171,7 +181,8 @@ effort 保留一个有界的例外：`judge.effortDecision` 可以把级别定�
 `directives: { enabled（默认 true）, prefix（默认 `@ocr-`） }`——加载时由 `resolveDirectivePrefix`
 校验，并经 `pipeline/directive-gate.ts` 热应用：命名空间是「每次请求的抹除契约」，读一份过期副本会
 让运营者刚换过的命名空间悄悄停止抹除。
-`judge: { …, effortDecision, effortFloor }`（运行时；磁盘上物化为 `routing.judge`，schema v14）。
+`judge: { …, effortDecision, effortFloor }`（运行时；磁盘上物化为 `routing.judge`，schema v14）；
+`routing.effortFallback`（schema v17）逐请求读取，控制台保存即时热生效。
 
 `routing-ledger`（`<envRoot>/data/routing-ledger.jsonl`，仅追加、只存 prompt 哈希、64 MB 封顶并
 告警一次）记录：`entry_hit`、`entry_write`、`directive_applied`（轴、from/to、delta、clamped）、

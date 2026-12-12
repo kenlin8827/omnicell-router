@@ -41,6 +41,7 @@ export const YAML_FIELD_COMMENTS_EN: Record<string, string> = {
   'tiers.*.selection': 'Primary-pick strategy: priority (chain head) / weighted_round_robin (smooth weighted rotation; member weight = rotation share) / round_robin (equal sequential rotation; weights ignored)',
   'routing.mode': 'Routing strategy: smart = default plus tier + judge adoption (default) / cost = the cheapest priced model in the lite tier, failure escalation capped at plus / quality = always pro',
   'routing.costEscalation': 'cost mode failure escalation: to_fallback_tier (default) = a failing lite answer may escalate after the failure, capped at plus (never pro/ultra, never preemptively) / never = hard lite pin',
+  'routing.effortFallback': 'When the serving model does not declare the requested thinking level: down (default) serves the highest declared level at/below the ask — the ask is a ceiling; up serves the nearest declared level above it and falls back to the highest below only when nothing sits above; nearest serves the smallest absolute distance, ties going to the lower rung. An explicit `none` is never raised (ADR-0011)',
   'routing.auto': 'Auto policy: every auto turn without a judge adoption serves the default plus tier (ADR-0001 §1)',
   'routing.auto.allowedTiers': 'Tiers a judge adoption may consider. Absent = all four. A tier excluded here is never ADOPTED from a judge answer (the plus default fallback still applies)',
   fallback: 'Final fallback: after retries are exhausted, escalate a tier and retry',

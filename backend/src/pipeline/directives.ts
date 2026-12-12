@@ -1,5 +1,5 @@
 import type { CacheBreakpoint, ContentPart, InputItem, Role } from '../ir/types.js';
-import { EFFORT_LADDER, ReasoningEffort, TierLevel, TIER_RANK, downgradeReasoning } from '../types/router.js';
+import { EFFORT_LADDER, ReasoningEffort, TierLevel, TIER_RANK, matchEffortToSupport, type EffortFallback } from '../types/router.js';
 import { DEFAULT_DIRECTIVE_PREFIX } from '../config/defaults.js';
 
 /**
@@ -491,8 +491,10 @@ export interface EffortDirectiveResult {
  *     a rung above the range clips to its ceiling; a rung BELOW the range keeps
  *     the baseline instead of falling into a downgrade (an up-ask must never
  *     serve less thinking than it started with - ADR-0003 honesty rule).
- *   - DOWN - plain degraded-or-equal: the highest supported level at/below the
- *     ask. Downward over-shoot is legal there (the promise is only "never
+ *   - DOWN - the serving model's capability match under
+ *     `routing.effortFallback` (default `down`: the highest supported level
+ *     at/below the ask; `up`/`nearest` may land above it). Downward
+ *     over-shoot is legal under the default (the promise is only "never
  *     ABOVE what was asked").
  *
  * A PIN is an absolute ask, so it is written VERBATIM: the serving model
@@ -514,7 +516,10 @@ export function applyEffortDirectives(
   /** The model's vendor forbids thinking-off (ADR-0035). A step or pin that
    *  cannot land at-or-above a declared rung serves the LOWEST declared rung
    *  rather than the `none` this model cannot answer. */
-  alwaysThink = false
+  alwaysThink = false,
+  /** Capability-matching policy for the DOWN step (`routing.effortFallback`);
+   *  the UP step keeps its range semantics above. */
+  effortFallback: EffortFallback = 'down'
 ): EffortDirectiveResult {
   const supportedEmpty = !!supportedEfforts && supportedEfforts.length === 0;
   const noop = (delta: number, pinned: boolean, suffix?: string): EffortDirectiveResult => ({
@@ -596,7 +601,7 @@ export function applyEffortDirectives(
     };
   }
 
-  const served = downgradeReasoning(candidate, supportedEfforts, alwaysThink);
+  const served = matchEffortToSupport(candidate, supportedEfforts, alwaysThink, effortFallback);
   return {
     effort: served,
     delta,
@@ -604,7 +609,12 @@ export function applyEffortDirectives(
     clamped: served !== candidate || requestedRank < 0 || requestedRank > MAX_EFFORT_RANK,
     applied: true,
     pinned: false,
-    direction: served === baseEffort ? 'none' : delta > 0 ? 'up' : 'down',
+    direction:
+      served === baseEffort
+        ? 'none'
+        : EFFORT_LADDER.indexOf(served) > (baseEffort === undefined ? 0 : EFFORT_LADDER.indexOf(baseEffort))
+          ? 'up'
+          : 'down',
     suffix: delta > 0 ? 'effort-up' : 'effort-down',
     ignoredSteps: 0,
   };

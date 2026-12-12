@@ -4,7 +4,7 @@ import { normalizeModelsDev } from '../../src/opencode/catalog/sources/models-de
 import { effortLadderFor } from '../../src/providers/boot-direct.js';
 import { modelsDevBlock } from '../../src/providers/virtual-meta.js';
 import { catalogDisableable } from '../../src/opencode/catalog/reasoning-declaration.js';
-import { EFFORT_LADDER, EFFORT_TO_BUDGET, downgradeReasoning } from '../../src/types/router.js';
+import { EFFORT_LADDER, EFFORT_TO_BUDGET, matchEffortToSupport } from '../../src/types/router.js';
 import type { CatalogModel } from '../../src/opencode/catalog/types.js';
 
 /**
@@ -66,7 +66,7 @@ describe('ADR-0035 §3a–3f invariant matrix (no network)', () => {
       if (d !== false) continue;
       const arr = effortLadderFor(model, true) ?? [];
       assert.ok(!arr.includes('none'), `${label}: always-think advertised none`);
-      const served = downgradeReasoning('none', arr, true);
+      const served = matchEffortToSupport('none', arr, true);
       assert.notEqual(served, 'none', `${label}: none-ask returned none`);
       assert.ok(arr.includes(served), `${label}: none-ask served '${served}' outside the declared ladder`);
     }

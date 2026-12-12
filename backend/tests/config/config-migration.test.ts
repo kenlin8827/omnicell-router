@@ -364,4 +364,20 @@ describe('config schema evolution (ADR-0016)', () => {
     const once = migrateConfig(structuredClone(legacy)).disk;
     assert.deepEqual(migrateConfig(structuredClone(once)).disk, once);
   });
+
+  it('v16 → v17 is an identity that exposes routing.effortFallback', () => {
+    const raw = {
+      schemaVersion: 16,
+      routing: { strategy: 'smart', costEscalation: 'never', auto: { allowedTiers: ['plus'] } },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(raw));
+    assert.equal(fromVersion, 16);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    assert.ok(warnings.some((w) => w.includes('routing.effortFallback')));
+    assert.deepEqual(migrateConfig(structuredClone(disk)).disk, disk);
+
+    // The layout row makes the new key survive BOTH directions.
+    const back = toDiskConfig({ routing: { mode: 'smart', effortFallback: 'nearest' } });
+    assert.equal(back.routing?.effortFallback, 'nearest');
+  });
 });

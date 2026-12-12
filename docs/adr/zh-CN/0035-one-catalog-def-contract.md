@@ -22,7 +22,7 @@
 }
 ```
 
-插件把这个字段丢掉了，改写成 toggle，而 toggle **比什么都不写更糟**。`effortLadderFor`（`backend/src/providers/boot-direct.ts`）把无档位的 toggle 解析成 `[]`，`downgradeReasoning`（`backend/src/types/router.ts`）返回 `candidates[0] ?? 'none'` —— 于是**每一个**请求档位都被压成 `none`。客户端向 GLM-5.4 要 `high`，静默拿到的是最浅的那一档。
+插件把这个字段丢掉了，改写成 toggle，而 toggle **比什么都不写更糟**。`effortLadderFor`（`backend/src/providers/boot-direct.ts`）把无档位的 toggle 解析成 `[]`，`matchEffortToSupport`（`backend/src/types/router.ts`）返回 `candidates[0] ?? 'none'` —— 于是**每一个**请求档位都被压成 `none`。客户端向 GLM-5.4 要 `high`，静默拿到的是最浅的那一档。
 
 而在厂商禁止关闭思考的模型上（`thinking_config` 有 `enabled` 块、没有 `disabled` 块），`none` 不只是「最便宜」，而是**被拒绝**：HTTP 400，上游错误码 `1210`（`该模型始终思考，不支持关闭思考；请使用 low、high 或 max`）。
 
@@ -34,7 +34,7 @@
 
 **1. 只有一个映射器，任何插件都不得手写 def。** `backend/src/plugins/catalog-def.ts` 的 `toOcrDef` 把规范化的 `VendorCapabilities` 转成拉取引擎写入的 def。插件只负责把厂商词汇翻译成 `VendorCapabilities`，仅此而已。某个插件想另搞一套，就必须改这份契约 —— 而所有其他插件和共享测试套件都在那里看着。
 
-**2. 只有档位表才算「声明了档位」。** `{type:'effort',values}` 只能来自厂商声明的表（或单个钉死的档位，写成单值表）。裸 `{type:'toggle'}` **只**在厂商明确声明「只有开/关、没有档位」时才发出 —— 那是它唯一为真的场景。厂商禁止关闭思考的模型标记为 `disableable: false`，映射器会从它的档位表中剔除 `none`，路由器因此永远不可能请求它。这个剔除是绝对的：即使厂商给出自相矛盾的表（唯一档位就是 `none`），也只写布尔值（不写档位表），绝不回退到把被剔除的 `none` 重新发布出去 —— 那样的回退会重新打开本规则要防的那个拒答。这个事实还会以 `reasoningDisableable: false` 随 def 传递：启动梯度（`effortLadderFor`）与每一处路由解析（`modelSupportsEfforts`、编排器钳制、System One 决策钉档）都会从解析出的档位集中剔除 `none` —— 裸 reasoning 布尔值会展开成包含 `none` 的完整梯度，若不携带该事实，无表的始终思考模型仍会被提供「关闭思考」并重演拒答。当这类模型必须服务一个已钉死的选定、而请求档位低于其声明下限时，服务档位落在它声明的最低档（`downgradeReasoning` 第三个参数），绝不是厂商拒收的 `none` —— 只有这个事实才允许向下应答。路由除外：在路由里够不到的请求是跳过该候选，因为选模型不等于承诺服务某个模型。厂商说「它会思考」但没发布表时，只写布尔值：不编造梯度，也不写一个会抹掉客户端档位的 toggle。
+**2. 只有档位表才算「声明了档位」。** `{type:'effort',values}` 只能来自厂商声明的表（或单个钉死的档位，写成单值表）。裸 `{type:'toggle'}` **只**在厂商明确声明「只有开/关、没有档位」时才发出 —— 那是它唯一为真的场景。厂商禁止关闭思考的模型标记为 `disableable: false`，映射器会从它的档位表中剔除 `none`，路由器因此永远不可能请求它。这个剔除是绝对的：即使厂商给出自相矛盾的表（唯一档位就是 `none`），也只写布尔值（不写档位表），绝不回退到把被剔除的 `none` 重新发布出去 —— 那样的回退会重新打开本规则要防的那个拒答。这个事实还会以 `reasoningDisableable: false` 随 def 传递：启动梯度（`effortLadderFor`）与每一处路由解析（`modelSupportsEfforts`、编排器钳制、System One 决策钉档）都会从解析出的档位集中剔除 `none` —— 裸 reasoning 布尔值会展开成包含 `none` 的完整梯度，若不携带该事实，无表的始终思考模型仍会被提供「关闭思考」并重演拒答。当这类模型必须服务一个已钉死的选定、而请求档位低于其声明下限时，服务档位落在它声明的最低档（`matchEffortToSupport` 第三个参数），绝不是厂商拒收的 `none` —— 只有这个事实才允许向下应答。路由除外：在路由里够不到的请求是跳过该候选，因为选模型不等于承诺服务某个模型。厂商说「它会思考」但没发布表时，只写布尔值：不编造梯度，也不写一个会抹掉客户端档位的 toggle。
 
 **3. 绝不发明。** `tool_call`、`temperature`、`structured_output`、`limit.input`、`cost` 除非厂商声明过，否则一律省略。写错的 `true` 会让网关发送上游拒收的参数；写错的 `false` 会隐藏模型真实拥有的能力。`undefined` 表示「未声明」，那就保持未声明。
 
@@ -108,7 +108,7 @@ models.dev 从不把「一个模型」建模成多类型，所以 `type` 保持*
 
 | Def 字段 | 消费方 |
 | --- | --- |
-| `reasoningOptions` | `effortLadderFor`（`providers/boot-direct.ts`）→ `downgradeReasoning`（`types/router.ts`）→ 线上 effort 参数 |
+| `reasoningOptions` | `effortLadderFor`（`providers/boot-direct.ts`）→ `matchEffortToSupport`（`types/router.ts`）→ 线上 effort 参数 |
 | `defaultEffort` | 分层/入口的 effort 默认值、控制台预选档位 |
 | `attachment` | 控制台能力徽章（`routes/console.ts`）、`providers/virtual-meta.ts` |
 | `modalities.input` | 客户端 agent 分配（`cli/clients/model-meta.ts`） |

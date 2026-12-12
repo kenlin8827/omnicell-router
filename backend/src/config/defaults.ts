@@ -1,4 +1,4 @@
-import type { ReasoningEffort } from '../types/router.js';
+import type { EffortFallback, ReasoningEffort } from '../types/router.js';
 import type { IngressProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
 
 /**
@@ -554,6 +554,16 @@ export const DEFAULT_JUDGE_ADOPT_THRESHOLD = 0.65;
  * judge mistake can never silently strip thinking from a turn.
  */
 export const DEFAULT_JUDGE_EFFORT_FLOOR: ReasoningEffort = 'low';
+
+/**
+ * Capability-matching policy when a model does not declare the requested
+ * thinking level (ADR-0011). `down` keeps the ask a ceiling — the historical
+ * degraded-or-equal contract; `up` takes the nearest declared rung above the
+ * ask (falling back below only when nothing sits above); `nearest` takes the
+ * smallest absolute rank distance, tie to the lower rung. An explicit `none`
+ * is never raised.
+ */
+export const DEFAULT_ROUTING_EFFORT_FALLBACK: EffortFallback = 'down';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;
