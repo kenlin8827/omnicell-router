@@ -3306,26 +3306,31 @@ export const ProvidersPage: React.FC = () => {
                     <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
                     {/* id + protocol share the secondary line so the display
                         name gets the full card width (it was truncating at
-                        "Volcengine A…" whenever the npm badge sat beside it). */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        "Volcengine A…" whenever the npm badge sat beside it).
+                        The plugin badge lives here too and the row WRAPS:
+                        on a narrow card the badge drops to its own line instead
+                        of being pushed past the card edge (it sat in the outer
+                        header flex with flexShrink 0, so a short name column
+                        could not absorb it). */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, rowGap: 2, minWidth: 0, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.id}</span>
                       {(c.protocols?.length ?? 0) > 0 && (
                         <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0, border: '1px solid var(--chip-bg)', borderRadius: 4, padding: '0 4px' }} title={t('catalogPage.ocrEditNpmHint')}>
                           {(c.protocols ?? []).map((x) => displayProtocol(x) ?? x).join(', ')}
                         </span>
                       )}
+                      {c.pluginOrigin && (
+                        <Link
+                          to={`/plugins/installed?plugin=${c.pluginOrigin}`}
+                          style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', flexShrink: 0, whiteSpace: 'nowrap', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '1px 4px', textDecoration: 'none' }}
+                          title={t('op.pluginOriginTip', { plugin: c.pluginOrigin })}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {t('op.pluginTag')} · {c.pluginOrigin}
+                        </Link>
+                      )}
                     </div>
                   </div>
-                  {c.pluginOrigin && (
-                    <Link
-                      to={`/plugins/installed?plugin=${c.pluginOrigin}`}
-                      style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', flexShrink: 0, border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '1px 4px', textDecoration: 'none' }}
-                      title={t('op.pluginOriginTip', { plugin: c.pluginOrigin })}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {t('op.pluginTag')} · {c.pluginOrigin}
-                    </Link>
-                  )}
                   {(c.baseURL || c.api) && (
                     <button
                       className="btn btn-sm"
