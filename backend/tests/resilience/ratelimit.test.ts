@@ -1506,6 +1506,43 @@ describe('window checkpoint round-trip', () => {
     expect(store.rows.size).toBe(0); // GCed
   });
 
+  it('a clock that moved BACKWARD is bounded to one window, not to the size of the jump', () => {
+    // A stored event can never be newer than the reader's now. When it is, the
+    // wall clock ran ahead of this boot (or was moved back between the two
+    // lifetimes) and the rebase overshoots — into the FUTURE, which `prune`
+    // cannot reach (`ts <= now - windowMs` never matches). Unbounded, a 1d
+    // budget would count those events as live for a day on top of the jump, so
+    // a legitimate subject stayed locked out for 1d + 1h.
+    const store = fakeStore();
+    const t0 = 1_700_000_000_000;
+    const oneHour = 3_600_000;
+    const oneDay = 86_400_000;
+
+    // Lifetime 1 burned the whole 1000-token budget, then the clock was moved back 1h.
+    const rl1 = limiterWith([{ id: 'kj', limits: [{ window: '1d', tokens: 1000 }] }]);
+    rl1.attachWindowStore(store, t0);
+    rl1.recordUsage(apiKeySubject('kj'), { tokens: 1200 }, t0);
+    rl1.checkpoint();
+
+    const now = t0 - oneHour; // this boot's timebase, one hour "earlier"
+    const rl2 = limiterWith([{ id: 'kj', limits: [{ window: '1d', tokens: 1000 }] }]);
+    const warn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => void warnings.push(args.join(' '));
+    try {
+      expect(rl2.attachWindowStore(store, now)).toBe(1);
+    } finally {
+      console.warn = warn;
+    }
+    expect(warnings.some((w) => w.includes('ahead of this one'))).toBe(true);
+
+    // The budget is NOT forgiven by the repair — the usage still counts.
+    expect(rl2.peek(apiKeySubject('kj'), now).allowed).toBe(false);
+    // …and it ages out ONE window from this boot, not one window plus the jump.
+    expect(rl2.peek(apiKeySubject('kj'), now + oneDay - 1).allowed).toBe(false);
+    expect(rl2.peek(apiKeySubject('kj'), now + oneDay + 1).allowed).toBe(true);
+  });
+
   it('a corrupted checkpoint row is skipped (fail-open), not fatal', () => {
     const store = fakeStore();
     store.save('apikey:kc|86400000|tokens', '{not json');

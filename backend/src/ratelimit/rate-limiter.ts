@@ -15,9 +15,21 @@ function nowMs(): number {
   return performance.now();
 }
 
-/** wall-clock → engine-timebase offset for the CURRENT instant. */
+/**
+ * wall-clock → engine-timebase offset for the CURRENT instant.
+ *
+ * Frozen on first use, because `checkpoint()` assumes the inverse it applies
+ * (`wall = engineTs + offset`) is the exact inverse of the boot-time rebase in
+ * `attachWindowStore`. Recomputing it per call would break that assumption the
+ * moment the wall clock is stepped mid-process: events written before the step
+ * would then be re-read against a different origin. A step BETWEEN two process
+ * lifetimes still shifts the whole checkpoint, which `EventWindow.rehydrate`
+ * bounds (an event can never be newer than now).
+ */
+let processWallOffset: number | undefined;
 function wallOffset(): number {
-  return Date.now() - nowMs();
+  if (processWallOffset === undefined) processWallOffset = Date.now() - nowMs();
+  return processWallOffset;
 }
 
 /**
@@ -313,9 +325,23 @@ class EventWindow {
    * are pre-pruned live events in the ENGINE timebase; replaces any state.
    * liveSum is recomputed here — the incremental invariant is rebuilt, not
    * trusted from the checkpoint.
+   *
+   * A stored event can never be newer than `now`: the checkpoint was written in
+   * this process's past. One that claims to be later means the wall clock ran
+   * AHEAD of this one when the checkpoint was taken (or moved backward between
+   * the two lifetimes), so the rebase overshoots. `prune` cannot reach such an
+   * event — its test is `ts <= now - windowMs` — so a 1d budget would count it
+   * as live for a day and a legitimate subject would stay locked out for the
+   * size of the jump. Repair by shifting the whole set so the newest event
+   * lands on `now`: the order and every delta survive, and the lockout is
+   * bounded by one window instead of by the clock error.
    */
   rehydrate(entries: { ts: number; amount: number }[], now: number, windowMs: number): void {
-    this.events = entries.slice();
+    let newest = -Infinity;
+    for (const e of entries) if (e.ts > newest) newest = e.ts;
+    const shift = newest > now ? newest - now : 0;
+    this.events =
+      shift === 0 ? entries.slice() : entries.map((e) => ({ ts: e.ts - shift, amount: e.amount }));
     this.head = 0;
     this.liveSum = 0;
     for (const e of this.events) this.liveSum += e.amount;
@@ -642,6 +668,7 @@ export class RateLimiter {
     this.windowStore = store;
     const offset = wallOffset();
     let rehydrated = 0;
+    let overshootMs = 0;
     try {
       for (const { key, data } of store.loadAll()) {
         const subject = key.split('|')[0];
@@ -659,6 +686,9 @@ export class RateLimiter {
         const converted = entries
           .filter((e) => Array.isArray(e) && Number.isFinite(e[0]) && Number.isFinite(e[1]) && e[1] > 0)
           .map((e) => ({ ts: e[0] - offset, amount: e[1] }));
+        let newest = -Infinity;
+        for (const e of converted) if (e.ts > newest) newest = e.ts;
+        if (newest > now) overshootMs = Math.max(overshootMs, newest - now);
         const win = this.windows.get(key) ?? new EventWindow();
         win.rehydrate(converted, now, windowMs);
         this.windows.set(key, win);
@@ -666,6 +696,14 @@ export class RateLimiter {
       }
     } catch {
       // fail open — replay must never break boot
+    }
+    if (overshootMs > 0) {
+      // Visible on purpose: the budgets are intact but their timestamps were
+      // shifted (rehydrate), and the operator should know a clock changed
+      // rather than rediscover it as a subject that "stayed" at cap.
+      console.warn(
+        `[ratelimit] window checkpoints were written by a clock ${Math.round(overshootMs / 1000)}s ahead of this one; event times were rebased onto this boot so the windows keep ageing`,
+      );
     }
     return rehydrated;
   }
