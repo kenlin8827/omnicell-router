@@ -10,9 +10,10 @@
  *                 the marker below; Gemini renders an error-shaped
  *                 `functionResponse` (`{ error: <text> }`) that never lands in
  *                 the `{result:'ok'}` fallback of `wrapToolResponse`.
- *  - `'none'`   — no representation at all (openai-responses has neither a
- *                 lossless field nor an in-band convention): the conversion
- *                 gate refuses with `tool_result_error`.
+ *  - `'none'`   — no representation at all: the conversion gate refuses with
+ *                 `tool_result_error`. No core wire is at this tier (Responses
+ *                 moved to `'inband'`, ADR-0054 §1); it exists for a plugin wire
+ *                 whose vendor truly has neither a field nor a convention.
  *
  * The canonical IR is never mutated: the encoding exists only on the
  * southbound rendered wire (same policy as the plugin boundary's

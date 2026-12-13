@@ -255,7 +255,7 @@ export class SessionSnapshotStore {
       status: input.response.status,
       ...(input.response.reason ? { reason: input.response.reason } : {}),
       output: sanitizeItems<OutputItem>(input.response.output),
-      usage: structuredClone(input.response.usage),
+      ...(input.response.usage ? { usage: structuredClone(input.response.usage) } : {}),
     };
     const turn: SnapshotTurn = {
       schema: SNAPSHOT_SCHEMA,

@@ -2,6 +2,7 @@ import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_TO_BUDGET } from '../../types/router.js';
 import { IrUnsupportedError } from '../errors.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { planSystemPlacement } from '../system-placement.js';
 import type {
   CanonicalCandidate,
   CanonicalRequest,
@@ -295,7 +296,12 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
     }
   }
   flush();
-  const systemText = [ir.instructions, ...ir.input.flatMap((item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer')
+  // Gemini has ONE prompt-level `systemInstruction` slot and no system turn inside
+  // `contents`, so leading and mid instructions both fold into it (a documented
+  // degradation, never a silent drop of live content). An instruction whose `clear_at`
+  // scope has already passed is still not replayed: it expired with its turn.
+  const expiredSystem = planSystemPlacement(ir.input).expired;
+  const systemText = [ir.instructions, ...ir.input.flatMap((item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer') && !expiredSystem.includes(item)
     ? [item.content.map((part) => part.type === 'text' ? part.text : fail('system_part', 'Gemini system instructions carry text only.')).join('\n\n')]
     : [])].filter(Boolean).join('\n\n');
   const generation: Wire = {};
@@ -360,7 +366,8 @@ function audioTokens(raw: unknown): number | undefined {
   return total > 0 ? total : undefined;
 }
 
-function usageFromWire(raw: unknown): Usage {
+function usageFromWire(raw: unknown): Usage | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const usage = record(raw);
   const audioInputTokens = audioTokens(usage.promptTokensDetails);
   const audioOutputTokens = audioTokens(usage.candidatesTokensDetails);
@@ -382,7 +389,8 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
   if (!rawCandidates.length) {
     const blocked = record(body.promptFeedback);
     return {
-      status: 'incomplete', reason: 'content_filter', output: [], usage: usageFromWire(body.usageMetadata),
+      status: 'incomplete', reason: 'content_filter', output: [],
+      ...(body.usageMetadata ? { usage: usageFromWire(body.usageMetadata) } : {}),
       vendor: { google: { blockReason: blocked.blockReason ?? 'EMPTY_CANDIDATES' } },
     };
   }
@@ -427,7 +435,7 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
     reason: primary.reason,
     output: primary.output,
     ...(candidates.length > 1 ? { candidates } : {}),
-    usage: usageFromWire(body.usageMetadata),
+    ...(body.usageMetadata ? { usage: usageFromWire(body.usageMetadata) } : {}),
   };
 }
 

@@ -152,8 +152,13 @@ describe('IR fail-visible request gates', () => {
     const parts = gemini.contents.at(-1)!.parts as Array<{ functionResponse?: { name: string; response: Record<string, unknown> } }>;
     expect(parts[0]!.functionResponse).toMatchObject({ name: 'ls', response: { error: 'failed' } });
 
-    // 'none' tier: Responses has neither a lossless field nor a convention.
-    expect(() => canonicalToResponsesPayload(request({ input: toolInput }), model)).toThrow(/error marker/);
+    // Responses has neither a lossless field nor a vendor convention, so it re-encodes
+    // in band like the chat wires (ADR-0054 §1 retired `tool_result_error`).
+    const responses = canonicalToResponsesPayload(request({ input: toolInput }), model) as unknown as {
+      input: Array<Record<string, unknown>>;
+    };
+    const toolOutput = responses.input.find((item) => item.type === 'function_call_output');
+    expect(toolOutput?.output).toBe(`${TOOL_RESULT_ERROR_MARKER}failed`);
 
     const cached: CanonicalRequest['input'] = [{
       type: 'message', role: 'user', content: [{ type: 'text', text: 'x', cache: { raw: { mode: 'explicit' } } }],

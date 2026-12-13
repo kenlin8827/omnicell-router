@@ -144,6 +144,93 @@ const TokenStatRow: React.FC<{ label: string; value: string; color?: string; tit
 );
 
 /**
+ * Bytes per token used to estimate a prompt's token cost from measured BYTES.
+ *
+ * The gateway never sees the model's tokenizer, so this is an estimate and the
+ * UI says so (`≈`). 3.6 is the ratio measured on the production traffic this
+ * note was written from — `docs/design/prefix-overhead.md` states the figure and
+ * its derivation; change it there first, then here.
+ */
+const PREFIX_BYTES_PER_TOKEN = 3.6;
+
+/**
+ * Share of a session's prompt that its FIXED prefix consumes before the
+ * advisory is worth a row. Below this the prefix is not where the money or the
+ * context window goes, and a permanent extra line would cost every row height
+ * to say nothing.
+ */
+const PREFIX_ADVISORY_SHARE = 0.25;
+
+interface FixedPrefixAdvisory {
+  /** Estimated share of the session's average prompt, as an integer percent. */
+  pct: number;
+  /** Average prefix KB per request — the size the operator would act on. */
+  kb: number;
+}
+
+/**
+ * The overhead advisory's arithmetic, or `null` when this row cannot state it.
+ *
+ * Use only traces with measured prefixes for both sides of the ratio.
+ * Older gateways and sessions without measurements have no advisory.
+ */
+function fixedPrefixAdvisory(s: SessionRecord): FixedPrefixAdvisory | null {
+  if (!(s.fixedPrefixTurns > 0 && s.fixedPrefixInputTokens > 0)) return null;
+  const share = s.fixedPrefixBytes / PREFIX_BYTES_PER_TOKEN / s.fixedPrefixInputTokens;
+  if (share < PREFIX_ADVISORY_SHARE) return null;
+  return {
+    pct: Math.round(share * 100),
+    kb: Math.round(s.fixedPrefixBytes / s.fixedPrefixTurns / 1024),
+  };
+}
+
+/**
+ * Fixed-prefix overhead row for the tokens cell.
+ *
+ * ADVISORY ONLY, and deliberately a separate row rather than a badge on the hit
+ * rate: the gateway relays these bytes unchanged (prompt integrity), so the only
+ * honest output is a number plus the CLIENT-side levers — never an action here.
+ * Rendered only above {@link PREFIX_ADVISORY_SHARE}, so an ordinary session keeps
+ * the 4-row stack the column height was measured against.
+ */
+const FixedPrefixRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  const advisory = fixedPrefixAdvisory(s);
+  if (!advisory) return null;
+  return (
+    <TokenStatRow
+      label={t('sessions.prefixShare')}
+      value={`≈${advisory.pct}%`}
+      title={t('sessions.prefixShareTip', { pct: advisory.pct, kb: advisory.kb })}
+      color="var(--accent-amber)"
+    />
+  );
+};
+
+/**
+ * Absorbed-cache-marker row.
+ *
+ * ADR-0053 lets the gate DROP a breakpoint the served wire cannot place, because
+ * the wire caches that prefix unprefixed anyway. A drop is the one outcome the
+ * client never learns about, so it is counted here — otherwise "my cache markers
+ * are being honoured" and "my markers are being silently discarded" read the same
+ * on this page. Rendered only when a trace actually absorbed one, so a session
+ * that never carried a marker keeps the measured cell height.
+ */
+const AbsorbedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  if (!s.absorbedCacheTurns) return null;
+  return (
+    <TokenStatRow
+      label={t('sessions.cacheAbsorbed')}
+      value={String(s.absorbedCacheMarkers)}
+      title={t('sessions.cacheAbsorbedTip', { count: s.absorbedCacheTurns })}
+      color="var(--accent-amber)"
+    />
+  );
+};
+
+/**
  * Last-active cell. The clock line is the row's staleness anchor; a row from
  * another day stacks its localized date above the clock so "14:32" on a
  * three-day-old session never reads as today. The extra line costs no height —
@@ -1719,6 +1806,21 @@ export const SessionsPage: React.FC = () => {
           >
             {tr.execution.modelUsed}
           </span>
+          {/* Members the pool stood down BEFORE dialing (ADR-0033 amendment): a
+              structural refusal is a fact about (wire × request), so it cost no
+              failover slot — a different event from "tried and rejected", and
+              the operator needs to tell the two apart when a combo feels slow. */}
+          {(tr.execution.structuralSkips?.length ?? 0) > 0 && (
+            <span
+              title={[
+                t('sessions.structuralSkipTip'),
+                ...(tr.execution.structuralSkips ?? []).map((skip) => `${skip.model} · ${skip.wire} · ${skip.message}`),
+              ].join('\n')}
+              style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
+            >
+              ⊘{tr.execution.structuralSkips?.length}
+            </span>
+          )}
         </td>
         <td style={{ padding: '6px 8px', minWidth: 0 }}>
           <PromptCell text={tr.request?.userPromptSummary ?? ''} />
@@ -2395,7 +2497,10 @@ export const SessionsPage: React.FC = () => {
                   >
                     {/* Volume: In / Cached / Out / Hit — 1×4 stack, same
                         shape as the speed cell (see .tokens-stat-grid in
-                        index.css for why 1×4 beats 2×2 here). */}
+                        index.css for why 1×4 beats 2×2 here). A session whose
+                        fixed prefix dominates adds a fifth ADVISORY row; the
+                        column's height was measured against four, so the fifth
+                        stays behind fixedPrefixAdvisory's threshold. */}
                     <div className="tokens-stat-grid">
                       <TokenStatRow
                         label={t('sessions.tokenIn')}
@@ -2432,6 +2537,11 @@ export const SessionsPage: React.FC = () => {
                         }
                         color="var(--text-dim)"
                       />
+                      {/* Repeated fixed prefix (instructions + tool defs), from the
+                          traces' byte measurement — see fixedPrefixAdvisory. */}
+                      <FixedPrefixRow s={s} />
+                      {/* Cache breakpoints the served wire absorbed (ADR-0053). */}
+                      <AbsorbedCacheRow s={s} />
                     </div>
                   </td>
                   <td

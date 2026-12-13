@@ -93,7 +93,11 @@ describe('Anthropic upstream wire: tools mapping', () => {
       },
       model
     ) as any;
-    assert.strictEqual(p.system[0].text, 'first\n\nsecond');
+    assert.strictEqual(p.system[0].text, 'first');
+    // The instruction sent after the conversation started keeps its position as its own
+    // system turn instead of joining the prompt (see ir/system-placement.ts).
+    assert.deepEqual(p.messages.map((m: any) => m.role), ['user', 'system', 'user']);
+    assert.strictEqual(p.messages[1].content[0].text, 'second');
   });
 
   it('joins text parts inside one system message with a blank line', () => {

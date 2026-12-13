@@ -393,12 +393,16 @@ export function synthesizeSystemoneResponse(
   }
   if (problems.length > 0) return { ok: false, reason: problems.join('; ') };
 
-  const usage = {
-    input_tokens: response.usage.inputTokens,
-    output_tokens: response.usage.outputTokens,
-  };
+  // Usage is echoed only when the upstream reported it — never a fabricated
+  // zero (ADR-0050 §2.5): an absent upstream usage must stay absent on the wire.
   return {
     ok: true,
-    response: { model: modelId, answers, ...(usage ? { usage } : {}) },
+    response: {
+      model: modelId,
+      answers,
+      ...(response.usage
+        ? { usage: { input_tokens: response.usage.inputTokens, output_tokens: response.usage.outputTokens } }
+        : {}),
+    },
   };
 }

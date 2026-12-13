@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { ContentPart, OutputItem, StreamEvent, Usage } from '../types.js';
+import type { ContentPart, OutputItem, StreamEvent } from '../types.js';
 import { IrUpstreamError } from '../errors.js';
 import { googleUsageFromWire } from './google-gemini.js';
 import { upstreamToolCallId } from '../tool-identity.js';
@@ -46,8 +46,8 @@ export class GoogleGeminiStreamDecoder {
     const events: StreamEvent[] = [];
     this.ensureCreated(body, events);
     if (body.usageMetadata) {
-      const usage: Usage = googleUsageFromWire(body.usageMetadata);
-      events.push({ type: 'response.usage', usage });
+      const usage = googleUsageFromWire(body.usageMetadata);
+      if (usage) events.push({ type: 'response.usage', usage });
     }
     if (body.error) {
       this.nativeTerminal = true;

@@ -14,6 +14,7 @@
 | 流式 posture | 客户端 `allow/deny/always` × 上游 `follow/stream/buffered` | 9 | `backend/tests/ir/ir-matrix.test.ts` |
 | 原生 transport 与 JSON fallback | 四个 provider 实现 | 全部 | `backend/tests/providers/provider-native-streams.test.ts` |
 | 脱敏持久化流语料 | Chat／Responses／Anthropic／Gemini golden JSON | 4 | `backend/tests/ir/ir-golden-fixtures.test.ts` 与 `backend/tests/fixtures/ir/` |
+| 脱敏生产会话重放（对话中途 system） | Anthropic 输入 → Chat／Responses／Anthropic／Gemini，仅 mock（无 provider、无 HTTP 客户端） | 9 | `backend/tests/ir/prod-replay-system-placement.test.ts` 与 `backend/tests/fixtures/ir/prod-mid-system-replay.json` |
 
 公共 fixture 只包含所有目标均可表达的语义：instructions、有序对话输入、函数定义与调用、工具结果、助手正文、终态与缓存 usage。它不意味着所有厂商特性都能移植。特性专项负例证明：不支持的映射必须显式失败，不得静默消失。
 
@@ -29,10 +30,10 @@
 | 工具定义 | 仅 function（可移植） | function、custom、builtin | function | function |
 | 结构化输出 | JSON object／schema | JSON object／schema | JSON schema 映射 | JSON object／schema |
 | 推理控制 | effort 映射 | effort、budget、summary、签名 | budget、签名 | budget、thought 签名 |
-| 工具结果错误状态 | 带内文本前缀（`[tool error] `） | 拒绝——既无无损字段也无带内约定 | `is_error` 字段 | `functionResponse` 中的 `error` 键 |
+| 工具结果错误状态 | 带内文本前缀（`[tool error] `） | 带内文本前缀（`[tool error] `） | `is_error` 字段 | `functionResponse` 中的 `error` 键 |
 | 多候选 | 支持 | 不支持 | 不支持 | 支持 |
 | 响应 annotations | 不支持 | 支持 | 支持 | 仅 opaque 载体扩展 |
-| 请求缓存控制 | key 与载体自有断点；通用上游剥离异载体标记 | key、retention、options、part 断点 | part／tool／item `cache_control` | 未声明支持 |
+| 请求缓存控制 | key 与载体自有断点；通用上游剥离异载体标记 | key、retention、options、part／item 断点 | system／part／tool／item `cache_control`，支持单个标记的 `ttl`，拒绝请求级 retention | 未声明支持 |
 | item reference／有状态上游 | 不支持 | 支持 | 不支持 | 不支持 |
 
 其他门禁覆盖媒体 source 类型、strict 工具 schema、allowed tool choice、并行工具调用、generation 字段、verbosity、logprobs、service tier、归因、metadata、item reference 与 stream options。同载体 opaque 扩展可以往返；异载体 opaque item／part 或无法忠实表达的关键特性抛 `unsupported_parameter`。客户端可见的 `error.message` 会点名特性、拨号出站协议、经 registry 拨号时的模型及其声明的 `protocols[]`，以及简短修复提示——不再是一句光秃秃的 “Protocol cannot…”。适配器不会把未知内容字符串化进 prompt，也不会静默丢弃签名推理、引用、工具定义或 usage 明细。
@@ -41,16 +42,23 @@
 
 **Chat 工具种类。** `openai-chat` 只宣称 **function** 工具。该 id 是 OCR 的可移植 OpenAI 兼容 Chat Completions 契约（小米／DeepSeek／Kimi 一类端点）。OpenAI 平台 Chat Completions 在 2025-08 增加了 `type:"custom"`（自由文本／Lark 或正则 grammar）；该方言**不属于**通用 `openai-chat` 线——若在全局矩阵打开，会把仅 OpenAI 支持的载荷转发给会拒绝或过滤它的兼容上游。Responses 继续承载 `custom` 与 `builtin`。Codex 这类客户端若带着 Responses custom／builtin 打到 chat 兼容或仅 Anthropic 的模型，会得到显式的 `unsupported_parameter`，并点名以 `openai-responses`／`protocols[]` 为修复路径——绝不静默改写成 function calling。
 
+**对话中途的 system 指令。** 在第一个 user 轮次**之后**发来的 `system` / `developer` 项是轮次作用域的，不是 prompt 级的，它保持自己的下标（ADR-0051）。边界只在**一个**地方计算：`ir/system-placement.ts:planSystemPlacement` → `{ leading, midConversation, expired }`，切分点是第一个 `user` 消息或 `tool_result`；`prompt-optimizer.ts:normalizeMessages` 与 `compression/index.ts:restoreSystemItems` 只可前置 `leading` 桶里的项。`capabilities.ts:midConversationSystem` 是逐协议事实——`openai-chat` 就地渲染一条真正的 `system` 消息，`anthropic-messages` 渲染一条独立的对话中途 `{role:'system'}` 轮次（回传厂商的 `clear_at`，并由**编码后的载荷**推导 `mid-conversation-system-2026-04-07` / `mid-conversation-system-clear-at-2026-08-21` 两个 beta token，绝不来自配置表）；`openai-responses` 则渲染一条 `input` 中 `role` 为 `system`/`developer` 的消息项，位于客户端给出的原下标（项级缓存断点必须搭车时，该载体本来就会发出这么一个），而只有一个 prompt 槽位的 `google-gemini`（`systemInstruction`）保持**有文档的折叠**，且只合并纯文本项，于是客户端断点绝不会被重新锚定到改写后的文本上。`compatibility.foldMidConversationSystem`（provider 与 model 两级，默认关闭，只由 `systemPlacementFor` 读取）是给无法承载下标 > 0 的 `system` 消息的 chat-compat 宿主的运营者退路；无法放置的指令被折叠而非拒绝，因为 Claude Code 在被拒绝时会 sticky-reject 整个 beta 家族，一次 400 会连带禁用 `mid-conversation-tool-changes-2026-07-01`、`inline-tools` 与 `tool_reference`。作域已过的项（`clearAt: 'next_user_message'` 且其后有 user 或 tool 轮次）在**每一条** wire 上都不发送，折叠线也不例外——折叠一条已过期的规则恰恰是客户端要求移除的永久化。`clear_at_least` 属于 `context-management-2025-06-27`，不在此范围。
+
 **工具结果错误状态。** `tool_result.isError` 是分档能力（`capabilities.ts` 中的
 `toolResultError: 'field' | 'inband' | 'none'`）。Anthropic 拥有无损的 `is_error`
 字段。chat 族线（openai-chat、systemone、所有插件线）将该状态带内重编码：渲染出的
 工具消息文本携带单一来源的 `[tool error] ` 前缀（`ir/adapters/tool-error.ts`），
 Gemini 则渲染错误形状的 `functionResponse`（`{ error: <text> }`），绝不落入
 `{result:'ok'}` 兜底。规范 IR 与反向适配器不受影响——该编码只存在于南向渲染线上，
-回显该标记的 chat 客户端仍会重放出普通成功结果。Responses 既无字段也无约定，以
-`tool_result_error` 拒绝。选线尊重该分档：重放失败工具结果的请求在声明顺序升级扫描
-之前优先选择 `field` 线（`pickDialWire`），因此开放 chat 档不会把本可由已声明
-Anthropic 线无损承载的流量静默降级。
+回显该标记的 chat 客户端仍会重放出普通成功结果。Responses 同样既无字段也无厂商约定，
+因此也带内重编码：`function_call_output.output` 携带同一个 `[tool error] ` 前缀。
+ADR-0054 §1 废弃了 `tool_result_error` 拒绝——它在一次生产会话里的代价是 96 条请求，
+一次工具失败属于普通的 agent 流量，不值得为它让整轮失败。选线尊重**声明顺序**，该分档
+不是超越声明顺序的择线权重：一条已准入请求的线保持拨号，即便后面的线能无损承载失败
+标记——中途换载体等于重写渲染后的 prompt，并双向冷启动前缀缓存（工具失败时切一次，
+下一轮重放一段没有该标记的历史时再切一次）。今天已无任何核心线声明 `'none'`，故该分档
+不改变任何拨号；若某条线处于该档，它会像其他结构性拒绝一样被声明顺序扫描跳过，`field`
+档不再享有额外优先权。
 
 **工具关联标识。** 没有任何载体拥有工具关联 id 的**形状**：chat 客户端控制 `tool_calls[].id`，而 cursor-gateway 插件的 agent 循环（插件树不受 git 跟踪，在源码之外）会把**上一个上游**铸造的 id 重新注入历史——于是从冗长提供方起、落进 Responses 提供方的级联，会把一个新上游从未发过的字符串递回给它。严格的 Responses 上游会字段校验该串并返回 400。因此**出站请求侧**通过一个确定性映射渲染 `call_id`（`responsesCallId`，预算 `RESPONSES_CALL_ID_MAX_LEN`）：已在字符集与长度预算内的 id **逐字节原样**离开——按 `call_` / `toolu_` 形状取键的载体仍看到原值——其余变成 `call_` 加上按预算截短的 SHA-256 摘要（59 位十六进制 = 236 bit），形状也因此保住。该映射是幂等投影（`f(f(x)) === f(x)`），客户端重放网关已改写过的 id 会拿回同一个名字，调用与结果不会跨轮错位；确定性同样是重放前缀能被缓存的原因。**截断原文不是退路**——共享前缀的 id 会把两次调用悄悄合并成同一个关联 id，任何一侧都不报错；空白字符同理是哈希而不是剥离。工具**结果**的空关联 id 抛 `unsupported_parameter`，机器码为 `tool_call_id`，绝不铸造所有无标签调用共用的占位串；而 tool **call** 的空 `call_id` 不会被拒——它有 item id 可退；两者都没有时，`mintToolCallId`（`call_` 加 24 位十六进制，沿用 `syntheticId` 的命名空间）在读侧把它补上，而不是留一个空标签。映射**只存在于预算被强制执行的那一侧，且只作用于 `call_id` 字段**：canonical 状态、`store: true` 链路重放所用的会话存档、以及记录下的 canonical 响应都保留原 id，出站**响应侧不对 `call_id` 做投影**——把摘要交回客户端，它会与下一轮历史里的原值互不相认而成为 orphan，进而让配对修复用合成的“cancelled”占位结果覆盖客户端真正的工具结果。命名只发生在**响应**平面上。请求平面照抄客户端写下的名字，空也照抄：harness 每轮都会重发整段历史，若在读客户端请求体时造名，每次重发都会得到不同名字，出站前缀每轮都在变字节——这是客户端看不见也修不掉的冷缓存。所以把无名配对拒掉才是对无法往返数据的诚实结论，这也是有意不再把 `""` 转发给上游（它会在更晚、更不清楚的地方拒绝）。归档里**上游请求**的正文则是**渲染后**的形态，因为那才是真正发出去的字节。item `id` 是**另一张映射**（`responsesToolItemId`），预算更窄：`RESPONSES_TOOL_ITEM_ID_MAX_LEN` 约束的是 id **正文**，`fc_` / `ctc_` 的 item 类型前缀再加在前面（因此摘要型 item id 为 48 位十六进制 + 3 = 51 字符）。 上游没给 tool call 任何 id 时，锚点在**读到上游响应的那一刻**铸进 canonical 状态（`mintToolCallId`），于是 canonical 状态、`store: true` 重放的会话存档、归档与每个出站载体都只认**同一个名字**；wire 侧只为该规则之前存档的节点补槽位——若在渲染时才铸造，客户端会拿到一个存档里从未有过的锚点，`store: true` 的下一轮就会被本网关自己的 `tool_call_id` 门拒绝，而客户端什么都没做错。这个锚点同时填 `id` 与 `call_id`——空串的摘要是个常量，会把所有无 id 调用并成同一个名字——且流式编码器缓存该锚点，`output_item.added`、`output_item.done` 与终态响应绝不会给同一条目两个称呼。入站流式解码器遵守同一条规则：一个没带 id 的 Responses `function_call` 每帧都会被**独立读一次**，所以 `OpenAIResponsesStreamDecoder` 会记住它为该 output index 造过的名字，`output_item.done` 不会把客户端在流中拿到的锚点换成第二个；Anthropic 与 Gemini 的流式路径也按其缓冲路径的同一命名空间给无名调用命名。`extension` 条目的名字在**自己的 payload 里**，故编码器先读 payload id 再铸造（按类型取 `msg_` / `rs_` / `item_`，tool call 取 `fc_` / `ctc_`），且透传是**复制**——铸造出的名字不会就被写进记录下来的上游 payload。
 
@@ -101,7 +109,7 @@ Anthropic 线无损承载的流量静默降级。
 ## 7. 验证入口
 
 - `bun run test`——隔离、无外网供应商调用的完整测试。
-- `bun run test -- ir-matrix ir-golden-fixtures provider-native-streams compression-integrity stream-resource-boundaries`——聚焦转换／资源套件。
+- `bun run test -- ir-matrix ir-golden-fixtures provider-native-streams compression-integrity system-placement prod-replay-system-placement stream-resource-boundaries`——聚焦转换／资源套件。
 - `bun run bench:ir`——本地确定性基线：四种请求渲染、四种原生解码、长上下文、10k delta、48 种流式组合、慢客户端背压与并发堆使用。结果是机器测量，不是可移植的 CI 时间阈值。
 - `bun run test:live`——只有显式设置 `OCR_LIVE_TEST=1` 和 `OCR_LIVE_PROVIDERS` 才执行。每个选中 provider 需要独立的 `OCR_LIVE_<PROTOCOL>_API_KEY` 与 `_MODEL`；可选 `_BASE_URL`、`_TIMEOUT_MS` 和 Chat `_ORGANIZATION`。运行缓冲／原生流的文本与工具调用契约，返回缓存 usage 时如实报告，不打印凭证，缺配置标记 `skipped`，绝不计作 `pass`。
 
@@ -116,3 +124,4 @@ Anthropic 线无损承载的流量静默降级。
 - 同载体 opaque 扩展可往返，不等于具备跨厂商可移植语义。新方言需要忠实适配器映射和一致性 fixture，否则必须可见地拒绝。
 - Golden fixture 与本地模拟证明网关行为，不能替代每个 provider／model 组合的实网账号互操作测试。
 - OpenAI 平台 Chat `custom` 工具暂缓：该方言的编解码应挂在**默认关闭的 provider 级能力**之后，而不是全局 `OPENAI_CHAT` 矩阵。在相应 ADR 落地前，把 custom／builtin 的 agent 流量路由到具备 Responses 能力的上游。
+- Anthropic `clear_at_least`（`context-management-2025-06-27`）未实现；ADR-0051 只覆盖对话中途指令上的 `clear_at: 'next_user_message'`，该记录的任何内容都不应被理解为清除工具结果。

@@ -5,7 +5,8 @@ import type { CanonicalRequest, InputItem, MessageItem, OutputItem } from '../ir
 import { RoutingDecision, SessionLookupType, TierLevel, TierModelConfig, TIER_RANK } from '../types/router.js';
 import { SessionConfig } from '../config/types.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
-import { classifyTurnBoundary, type TurnAssignment } from '../capture/turn-boundary.js';
+import { classifyTurnBoundary, NO_INSTRUCTIONS_FAMILY, type TurnAssignment } from '../capture/turn-boundary.js';
+import { isCompactionHandover } from '../capture/compaction-handover.js';
 
 /**
  * RESERVED session-id namespace for the gateway's OWN loopback calls
@@ -134,6 +135,18 @@ export interface SessionIdentity {
   clientRef?: ClientConversationRef;
 }
 
+/**
+ * One session's write-time turn bookkeeping: a per-session high-water mark
+ * (so `turnIndex` stays monotone within a session id) plus a message-count
+ * baseline per conversation STREAM — one client session id carries several
+ * interleaved streams, each with its own sequence (ADR-0024 amendment).
+ */
+export interface TurnCounterState {
+  highWater: number;
+  /** Message-count baseline per conversation stream (`turnFamilyKey`). */
+  cursors: Map<string, number>;
+}
+
 // Memory/safety bounds — intentionally NOT config-exposed: they tune memory,
 // not product behavior.
 const TAIL_WINDOW = 8;             // messages per registered tail window
@@ -145,6 +158,8 @@ const MAX_CONVKEY_ENTRIES = 50_000;
 const MAX_BYPASS_ENTRIES = 10_000; // combo turn counters — aligns with the default session capacity
 const MAX_CLIENTREF_ENTRIES = 50_000; // client conversation refs -> session ids
 const MAX_TURN_COUNTER_ENTRIES = 10_000; // (sessionId) -> write-time turn high-water
+/** Message-count cursors retained per session: one per conversation stream. */
+const MAX_TURN_FAMILY_CURSORS = 32;
 const CANDIDATE_CAP = 3;           // sessions a single conversation key may claim
 const ANCHOR_HEX = 20;             // anchor digest length
 const CONVERSATION_KEY_HEX = 24;   // conversation-key digest length
@@ -303,9 +318,15 @@ export class SessionManager {
    * Write-time turn high-water per session (ADR-0024 R2.3). This is the
    * ONLY runtime source of `turnIndex`; retained traces are a seed for a
    * missing/corrupt snapshot, never a fallback on the hot path.
+   *
+   * `highWater` stays PER SESSION, so `turnIndex` remains monotonic within a
+   * session id. `cursors` is the boundary baseline, and it is per conversation
+   * STREAM (see `turnFamilyKey`): one session id carries several interleaved
+   * streams, and a single shared baseline let a 2-message monitor call reset
+   * the count for a 200-message agent loop (ADR-0024 amendment).
    * OBSERVATIONAL: never keys rate-limit budgets, billing or quota.
    */
-  private turnCounters = new Map<string, { highWater: number; lastMessageCount?: number }>();
+  private turnCounters = new Map<string, TurnCounterState>();
   /** Alias key (kind, API-key identity, client conversation id) -> scoped sessionId. */
   private clientRefs = new Map<string, string>();
   /**
@@ -692,7 +713,7 @@ export class SessionManager {
     const parentSessionId = declaredParent;
     const vendorHeader = SessionManager.vendorSessionHeader(identity?.headers);
     const branch = (base: SessionResolveResult): SessionResolveResult | null =>
-      this.withAgent(base, agentId, keyId, allowMint, parentSessionId, parentAgentId, declaredSubagent);
+      this.withAgent(base, agentId, allowMint, parentSessionId, parentAgentId, declaredSubagent);
 
     // Client-supplied ids are claims, not truth. Every claim goes through the
     // same validation and through the divergence alias table BEFORE adoption
@@ -873,7 +894,6 @@ export class SessionManager {
   private withAgent(
     base: SessionResolveResult,
     agentId: string | undefined,
-    keyId: string | undefined,
     allowMint: boolean,
     parentSessionId?: string,
     parentAgentId?: string,
@@ -1574,28 +1594,59 @@ export class SessionManager {
    * `seed` is `max(turnIndex)` over retained traces for this session, used
    * ONLY when the snapshot has no counter for it. The boundary rule is
    * structural (message roles / content parts), never display text.
+   *
+   * `familyKey` names the conversation STREAM the message list belongs to
+   * (`turnFamilyOf(request)`, which resolves declared instructions or the leading system
+   * run), because one session id carries several
+   * interleaved streams and each keeps its own baseline. The allocated
+   * `turnIndex` stays per session: a shared, monotone sequence.
    */
   public allocateTurnIndex(
     sessionId: string,
     messages: Parameters<typeof classifyTurnBoundary>[0],
     seed = 0,
     keyId?: string,
+    familyKey: string = NO_INSTRUCTIONS_FAMILY,
   ): TurnAssignment {
     const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
-    const state = this.turnCounters.get(scopedKey) ?? { highWater: Math.max(0, seed) };
-    const verdict = classifyTurnBoundary(messages, state.lastMessageCount);
-    if (verdict.isPromptStart) state.highWater += 1;
+    const state = this.turnCounters.get(scopedKey) ?? { highWater: Math.max(0, seed), cursors: new Map<string, number>() };
+    const prevMessageCount = state.cursors.get(familyKey);
+    const verdict = classifyTurnBoundary(messages, prevMessageCount);
+    // A post-compaction RESUME re-sends a rewritten, drastically shorter history.
+    // The shrink is the CLIENT's artifact, so it must not mint a turn: doing that
+    // reported 32 turns for ~18 real prompts on a production session, 14 of them
+    // compaction cycles. Recognition is deliberately narrow (a declared preamble
+    // at the first user message, only consulted once the structural rule already
+    // saw a shrink), and `isPromptStart` keeps the structural answer because it
+    // feeds bandit attribution elsewhere.
+    const handover = verdict.turnDecision === 'ambiguous_compaction' && isCompactionHandover(messages);
+    if (verdict.isPromptStart && !handover) state.highWater += 1;
     // A continuation always belongs to a turn. If a session opens with one
     // (no preceding prompt in the retained window), start its sequence at 1
     // rather than leaking a second meaning for `null`.
     if (verdict.turnDecision !== 'no_prompt' && state.highWater === 0) state.highWater = 1;
-    state.lastMessageCount = verdict.messageCount;
+    // `no_prompt` is not a boundary decision, so it must not move the baseline:
+    // a request with no user message says nothing about how far the stream got.
+    if (verdict.turnDecision !== 'no_prompt') {
+      // Re-insert to keep the map LRU-ordered: `set` on an existing key leaves its
+      // insertion position alone, so a plain `set` made this FIFO and evicted the stream
+      // that was used MOST (the agent loop) before the ones used least (title namer,
+      // monitor). The evicted stream then re-baselined on its next request and read as a
+      // fresh prompt — the turn inflation this cursor exists to prevent.
+      state.cursors.delete(familyKey);
+      state.cursors.set(familyKey, verdict.messageCount);
+      while (state.cursors.size > MAX_TURN_FAMILY_CURSORS) {
+        const oldest = state.cursors.keys().next();
+        if (oldest.done) break;
+        state.cursors.delete(oldest.value);
+      }
+    }
     this.setBounded(this.turnCounters, scopedKey, state, MAX_TURN_COUNTER_ENTRIES);
     this.markDirty();
     return {
       turnIndex: verdict.turnDecision === 'no_prompt' ? null : state.highWater,
       isPromptStart: verdict.isPromptStart,
-      turnDecision: verdict.turnDecision,
+      turnDecision: handover ? 'compaction_handover' : verdict.turnDecision,
       messageCount: verdict.messageCount,
     };
   }
@@ -1792,13 +1843,25 @@ export class SessionManager {
       }
       if (data.turnCounters && typeof data.turnCounters === 'object') {
         for (const [k, v] of Object.entries(data.turnCounters)) {
-          const c = v as { highWater?: unknown; lastMessageCount?: unknown };
+          const c = v as { highWater?: unknown; cursors?: unknown; lastMessageCount?: unknown };
           if (typeof k === 'string' && typeof c?.highWater === 'number' &&
             Number.isInteger(c.highWater) && c.highWater >= 0) {
-            this.setBounded(this.turnCounters, k, {
-              highWater: c.highWater,
-              ...(typeof c.lastMessageCount === 'number' ? { lastMessageCount: c.lastMessageCount } : {}),
-            }, MAX_TURN_COUNTER_ENTRIES);
+            const cursors = new Map<string, number>();
+            const persisted = c.cursors && typeof c.cursors === 'object' ? Object.entries(c.cursors) : [];
+            for (const [family, count] of persisted) {
+              if (typeof count === 'number' && Number.isInteger(count) && count >= 0) {
+                cursors.set(family, count);
+              }
+            }
+            // A snapshot written before per-stream cursors existed carries one
+            // scalar baseline. It is applied to the stream that reports no
+            // declared instructions, which is where the pre-amendment writer
+            // would have put it too.
+            if (typeof c.lastMessageCount === 'number' && Number.isInteger(c.lastMessageCount) &&
+              c.lastMessageCount >= 0) {
+              cursors.set(NO_INSTRUCTIONS_FAMILY, c.lastMessageCount);
+            }
+            this.setBounded(this.turnCounters, k, { highWater: c.highWater, cursors }, MAX_TURN_COUNTER_ENTRIES);
           }
         }
       }
@@ -1850,7 +1913,9 @@ export class SessionManager {
         bypassTurns: Object.fromEntries(this.bypassTurns),
         clientRefs: Object.fromEntries(this.clientRefs),
         sessionAliases: Object.fromEntries(this.sessionAliases),
-        turnCounters: Object.fromEntries(this.turnCounters),
+        turnCounters: Object.fromEntries(
+          [...this.turnCounters].map(([k, v]) => [k, { highWater: v.highWater, cursors: Object.fromEntries(v.cursors) }]),
+        ),
       };
       fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
       const tmp = `${this.persistPath}.tmp`;

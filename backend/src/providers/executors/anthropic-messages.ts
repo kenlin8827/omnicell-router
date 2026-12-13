@@ -1,7 +1,7 @@
 import type { LLMProvider, UpstreamEventContext, CallCredential } from '../base.js';
 import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
-import { anthropicResponseToIR, canonicalToAnthropicPayload } from '../../ir/adapters/anthropic-messages.js';
+import { anthropicResponseToIR, canonicalToAnthropicPayload, requiredBetaTokens } from '../../ir/adapters/anthropic-messages.js';
 import { AnthropicMessagesStreamDecoder } from '../../ir/adapters/anthropic-messages-stream.js';
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
@@ -26,7 +26,12 @@ export class AnthropicMessagesProvider implements LLMProvider {
     return this.config.baseUrl;
   }
 
-  private headers(credential?: CallCredential): Record<string, string> {
+  /**
+   * @param betas the `anthropic-beta` tokens the ENCODED payload earns (`requiredBetaTokens`),
+   * declared for THIS request only. An unconditional token would 400 on an Anthropic-compatible
+   * host that has no such beta.
+   */
+  private headers(credential?: CallCredential, betas: readonly string[] = []): Record<string, string> {
     const headers: Record<string, string> = {
       ...this.config.headers,
     };
@@ -35,6 +40,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
     const apiKey = credential?.key ?? this.config.apiKey;
     if (apiKey) setHeaderCaseInsensitive(headers, 'x-api-key', apiKey);
     mergeCommaHeader(headers, 'anthropic-beta', 'prompt-caching-2024-07-31');
+    for (const beta of betas) mergeCommaHeader(headers, 'anthropic-beta', beta);
     return headers;
   }
 
@@ -44,10 +50,11 @@ export class AnthropicMessagesProvider implements LLMProvider {
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
   ): Promise<CanonicalResponse> {
+    const payload = canonicalToAnthropicPayload(request, model, model.compatibility ?? this.config.compatibility);
     const data = await postProviderJson({
       url: anthropicMessagesUrl(this.config.baseUrl),
-      headers: this.headers(credential),
-      payload: canonicalToAnthropicPayload(request, model),
+      headers: this.headers(credential, requiredBetaTokens(payload)),
+      payload,
       model,
       provider: this.name,
       label: 'anthropic',
@@ -63,10 +70,11 @@ export class AnthropicMessagesProvider implements LLMProvider {
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
   ): Promise<AsyncIterable<StreamEvent>> {
+    const payload = canonicalToAnthropicPayload(request, model, model.compatibility ?? this.config.compatibility);
     return postProviderStream({
       url: anthropicMessagesUrl(this.config.baseUrl),
-      headers: this.headers(credential),
-      payload: { ...canonicalToAnthropicPayload(request, model), stream: true },
+      headers: this.headers(credential, requiredBetaTokens(payload)),
+      payload: { ...payload, stream: true },
       model,
       provider: this.name,
       label: 'anthropic',

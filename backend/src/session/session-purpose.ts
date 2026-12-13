@@ -39,21 +39,54 @@ function itemText(item: InputItem): string {
   return parts.filter(Boolean).join('\n');
 }
 
-function promptText(request: CanonicalRequest): string {
-  const texts: string[] = [];
-  if (request.instructions) texts.push(request.instructions);
+/**
+ * The prompt blocks a template may match against, kept SEPARATE.
+ *
+ * Matching a joined string makes the join separator part of the haystack: a system
+ * block ending "respond with text only." followed by a user block starting "Do not call
+ * any tools" would satisfy the compaction template's "both clauses" requirement even
+ * though neither block contains the instruction. A template describes ONE block the
+ * client emits, so one block is what it may look at.
+ */
+function promptBlocks(request: CanonicalRequest): string[] {
+  const blocks: string[] = [];
+  if (request.instructions) blocks.push(request.instructions);
+  // System/developer instructions carry the helper template itself; a
+  // client that keeps them as message items instead of `instructions` must
+  // match too.
+  let lastUser: InputItem | undefined;
   for (const item of request.input) {
     if (item.type !== 'message') continue;
-    const text = itemText(item);
-    if (!text) continue;
-    // System/developer prompts carry the helper instruction; user text is the
-    // fallback when a client sends the template as the user turn (OpenCode's
-    // title/summary calls do). Assistant/tool history is never a template.
-    if (item.role === 'system' || item.role === 'developer' || item.role === 'user') {
-      texts.push(text);
+    if (item.role === 'system' || item.role === 'developer') {
+      const text = itemText(item);
+      if (text) blocks.push(text);
+    } else if (item.role === 'user') {
+      // Only the LAST user message: a template describes the instruction this
+      // request carries now. Reading the whole history re-classifies a real agent
+      // turn as a helper call as soon as the conversation quotes a helper prompt —
+      // Claude Code keeps its compaction request in the resumed transcript, so a
+      // history-wide match would have silently stopped allocating turns for every
+      // post-compaction request.
+      lastUser = item;
     }
   }
-  return texts.join('\n\n');
+  const lastText = lastUser ? itemText(lastUser) : '';
+  if (lastText) blocks.push(lastText);
+  return blocks;
+}
+
+/** The block a template matched, or `undefined`. */
+function matchTemplate(
+  blocks: readonly string[],
+  match: RegExp,
+): string | undefined {
+  for (const block of blocks) {
+    // `lastIndex` is only meaningful on a `g`/`y` regex; resetting keeps a shared
+    // template object safe across requests either way.
+    match.lastIndex = 0;
+    if (match.test(block)) return block;
+  }
+  return undefined;
 }
 
 /**
@@ -66,6 +99,16 @@ interface PurposeTemplate {
   family: string;
   purpose: Exclude<RequestPurpose, 'chat'>;
   match: RegExp;
+  /**
+   * `true` when the helper call still declares tool definitions. Claude Code's
+   * ghost-text suggester, its recap and its compaction summarizer re-send the
+   * agent's tool list with the whole history while asking for prose only, so a
+   * tools-are-present veto would leave them stateful — and each one then minted
+   * a turn (measured: suggestion 6, recap 5, compaction 33 of 48 phantom
+   * turns). A template may only open that door when it names a fixed
+   * instruction the family actually emits.
+   */
+  allowTools?: boolean;
 }
 
 const TEMPLATES: readonly PurposeTemplate[] = [
@@ -79,6 +122,44 @@ const TEMPLATES: readonly PurposeTemplate[] = [
     family: 'claude-code',
     purpose: 'title',
     match: /generate a concise[^\n]*title|sentence-case title/i,
+  },
+  // Claude Code 2.1.325+ names a session with a fixed no-tools call that wraps
+  // the source turn in `<session>` and ends with this language directive; the
+  // older templates above never matched it, so every title call allocated a
+  // turn of its own (measured: 12 of 42 turns in one production session).
+  {
+    family: 'claude-code',
+    purpose: 'title',
+    match: /write the title in the predominant language of the session/i,
+  },
+  // Claude Code's security monitor runs before an action the agent proposes.
+  // Same session id, no tools, two messages, `max_tokens: 2112` — a verdict
+  // about the conversation, never a turn of it.
+  {
+    family: 'claude-code',
+    purpose: 'classification',
+    match: /you are a security monitor for autonomous ai coding agents/i,
+  },
+  // Claude Code's compaction summarizer (2.1.325 wording). It re-sends the whole
+  // history and only writes a summary, so it is not a turn — and leaving it
+  // stateful made the post-compaction request look like a shrink
+  // (`ambiguous_compaction`) on every compaction cycle.
+  {
+    family: 'claude-code',
+    purpose: 'compaction',
+    // Both clauses must land in the SAME block: `respond with text only` alone is the
+    // legitimate compaction trigger a user may also quote in their CLAUDE.md.
+    match: /respond with text only\.?\s+do not call any tools/i,
+    allowTools: true,
+  },
+  // Claude Code's ghost-text suggester re-sends the full history to propose what
+  // the user might type next, and the "stepped away" recap re-sends it to
+  // summarize. Both read the conversation without continuing it.
+  {
+    family: 'claude-code',
+    purpose: 'other',
+    match: /\[suggestion mode:|the user stepped away and is coming back/i,
+    allowTools: true,
   },
   // Claude Code's stage-1 blocking guard. It is a fixed no-tools side call
   // carrying the main `cc_` session id but explicitly selecting a smaller
@@ -176,15 +257,19 @@ export function classifyRequestPurpose(
     return { purpose: explicit, stateful: explicit === 'chat', source: 'explicit' };
   }
 
-  // Helper calls are emitted without tool definitions. A request that offers
-  // tools is an agent turn even when its shorthand prompt looks like a title.
-  if (!request.tools?.length && clientFamily && clientFamily !== UNKNOWN_CLIENT_FAMILY_ID) {
-    const text = promptText(request);
-    if (text) {
+  // A helper call is a request whose prompt is one of the known templates, matched
+  // block by block (see `promptBlocks`). A request that offers tools is an agent turn
+  // unless the template lists itself under `allowTools` — the compaction summarizer
+  // and the suggestion/recap calls carry the main session's tool definitions.
+  if (clientFamily && clientFamily !== UNKNOWN_CLIENT_FAMILY_ID) {
+    const blocks = promptBlocks(request);
+    if (blocks.length) {
+      const hasTools = (request.tools?.length ?? 0) > 0;
       for (const template of TEMPLATES) {
-        if (template.family === clientFamily && template.match.test(text)) {
-          return { purpose: template.purpose, stateful: false, source: 'template' };
-        }
+        if (hasTools && !template.allowTools) continue;
+        if (template.family !== clientFamily) continue;
+        if (matchTemplate(blocks, template.match) === undefined) continue;
+        return { purpose: template.purpose, stateful: false, source: 'template' };
       }
     }
   }

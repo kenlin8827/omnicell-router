@@ -14,7 +14,7 @@ import { canonicalResponseToEvents } from '../ir/stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { loadConfig } from '../config/index.js';
 import { getEnvPaths } from '../config/env.js';
-import { RespStore, newResponseId, type RespNode } from '../session/resp-store.js';
+import { RespStore, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
 import { WarnThrottle } from '../observability/warn-throttle.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
@@ -98,6 +98,9 @@ function gatewayUnsupported(body: Record<string, any>): string | null {
   if (body.truncation === 'auto') {
     return 'Unsupported parameter: "truncation" — automatic context trimming is not implemented; shorten the input or send "truncation": "disabled".';
   }
+  if (body.context_management !== undefined && body.context_management !== null) {
+    return 'Unsupported parameter: "context_management" — native context compaction is not implemented by this gateway; omit "context_management" and let the client compact locally.';
+  }
   return null;
 }
 
@@ -160,6 +163,11 @@ export const responsesSurface: ChatSurface = {
       input = [...built.input, ...delta];
       sessionIdBind = built.sessionId;
     }
+    // ADR-0050 §3: a client's live delta can itself carry pre-barrier history
+    // (emulated-compaction clients keep pre-compaction messages around). The
+    // trailing `compaction_trigger` directive is KEPT here — native v2
+    // upstreams expect it as the input tail; buildInput drops it on replay.
+    input = truncateAtMostRecentBarrier(input);
     const request: CanonicalRequest = { ...parsed, input };
     // These controls describe the gateway-owned emulation, not an upstream call.
     delete request.store;
@@ -186,7 +194,7 @@ export const responsesSurface: ChatSurface = {
   afterResult(result: ExecutionResult, state: unknown): void {
     const s = state as ResponsesState;
     const node: RespNode = {
-      v: 2,
+      v: 3,
       id: s.respId,
       parent: s.parent,
       sessionId: result.sessionId || s.sessionIdBind || '',

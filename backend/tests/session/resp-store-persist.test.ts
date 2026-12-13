@@ -7,8 +7,8 @@ import { RespNode, RespStore } from '../../src/session/resp-store.js';
 
 /**
  * L2 recovery-log tests for RespStore:
- * restart round-trip, TTL/malformed/oversized replay filters, fail-soft
- * writes, compaction budgets, clear non-resurrection. Every store here is a
+ * restart round-trip, TTL/malformed replay filters, oversized-node chain
+ * integrity, fail-soft writes, compaction budgets, clear non-resurrection. Every store here is a
  * standalone instance — the surface singleton is untouched.
  */
 
@@ -85,7 +85,7 @@ describe('RespStore L2 recovery log', () => {
     assert.ok(s.get('r1'));
   });
 
-  it('oversized nodes: runtime skip (L1 keeps them) and replay skip', async () => {
+  it('oversized nodes are persisted: a restart keeps the chain intact (ADR-0050 §5)', async () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const s = new RespStore();
     s.enablePersistence({ filePath: file, maxNodeBytes: 400 });
@@ -95,13 +95,29 @@ describe('RespStore L2 recovery log', () => {
 
     const raw = fs.readFileSync(file, 'utf8');
     assert.ok(raw.includes('"small"'));
-    assert.ok(!raw.includes('"big"'));
-    assert.ok(s.buildInput('small')); // L1 unaffected by the skip
+    assert.ok(raw.includes('"big"'), 'the oversized node is written, never skipped');
+    assert.ok(s.buildInput('small')); // L1 unaffected
 
     const t = new RespStore();
     const stats = t.enablePersistence({ filePath: file, maxNodeBytes: 400 });
-    assert.strictEqual(stats.loaded, 1);
-    assert.strictEqual(stats.oversized, 0); // line never made it to disk
+    assert.strictEqual(stats.loaded, 2);
+    assert.strictEqual(stats.oversized, 1, 'counted as a stat, not filtered');
+    const rebuilt = t.buildInput('big');
+    assert.ok(rebuilt, 'the chain survives the restart');
+    assert.strictEqual(texts(rebuilt.input)[2], 'x'.repeat(5000));
+  });
+
+  it('compaction never empties the log over one node larger than the whole budget', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const s = new RespStore();
+    // Budget far below the single node's serialized size.
+    s.enablePersistence({ filePath: file, maxTotalMB: 0.0001 });
+    s.append(node('big', null, 'y'.repeat(5000)));
+    await s.flushPersistence();
+    await s.compact();
+
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"big"'), 'chain integrity beats the budget trim');
   });
 
   it('a failing disk write never fails the request path', async () => {

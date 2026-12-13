@@ -196,6 +196,71 @@ trace 二者存其一，`max+1` 种子就能恢复高水位；要发生键碰撞
 | 捕获平面之外的裸 `event` | 三本观测账本（失败/限流/配额）存 `ledger events`；无限定词的 `event` 只指捕获阶段记录 |
 | 新增 `round*` 读平面符号 | `roundNumber` / `totalRounds` / `CaptureRoundIndexEntry` 已**删除**；turn 由写时 `turnIndex` 作键。不得重新引入窗口内重编号 |
 
+## 修订案（2026-12）—— 辅助调用不是轮次，基线属于对话流
+
+在一个生产环境的 Claude Code 会话上实测（372 条客户端请求，共用一个
+`x-claude-code-session-id`）：上述边界规则给约 10 条真实输入分配了 **42 个轮次**，
+其中第 1/4/7/9/12/15/17/19/21/23/25/28 轮分别是会话标题生成、安全监控、幽灵补全
+建议与压缩摘要。用下列规则重放同一份归档得到 33 个轮次，并把全部辅助调用移出了
+计数器（共 91 次：标题 14、安全监控 51、建议/回顾 11、压缩摘要 15）。
+
+两个互相独立的原因，都在写入时闸口修复：
+
+1. **决定是否成为轮次的是用途，不是位置。** 同一客户端在同一个会话 ID 上会产生多个
+   请求族：标题生成、每次工具动作前的安全监控、幽灵补全建议、"用户离开后回顾"、
+   压缩摘要，以及真正的 agent 主循环。它们都不是对话的轮次，而其中多数会重发整份
+   历史（因而消息数很大、随后又塌缩），从而污染了主循环的基线。现在只有
+   `purpose: "chat"` 才会走到 `SessionManager.allocateTurnIndex()`——
+   `classifyRequestPurpose()` 增补了命名这些辅助调用的 Claude Code 模板，并且模板
+   可以声明 `allowTools`，因为建议、回顾与压缩摘要确实会携带 agent 的工具表
+   （原先"有工具即否决"把这三类全留成了有状态）。模板只读最后一条 user 消息与
+   `instructions`，绝不读整份历史：该客户端会把压缩请求保留在恢复后的transcript 里，
+   判定整份历史会让真实 agent 循环在第一次压缩之后被永久误判、完全不再分配轮次。
+2. **消息数基线属于对话流，而不是会话。** 一个不是轮次的辅助调用仍然携带了消息数，
+   写入它就把主循环用于比较的计数器重置了。因此 `turnCounters` 在
+   （apiKey, sessionId）上保留 `highWater`——会话的轮次序列仍是单一单调编号，不变——
+   另按流保留 `cursors: familyKey → count`，族键为声明的 `instructions` 的 `sha256`
+   （`turnFamilyKey`，`capture/turn-boundary.ts`）。声明的指令是每个族唯一固定的
+   结构性事实；会话中途的条目（日期提醒、压缩交接说明）会随时间变化，会把同一条
+   流拆成多条。`no_prompt` 判定绝不写入游标，因为没有 user 消息的请求无法说明任何
+   一条流走到了哪里。快照以对象形式携带 `cursors`（按会话有界）；修订前的标量
+   `lastMessageCount` 落到空指令族，旧时间戳永不重写。
+
+`turnDecision` 未被拓宽——`new_prompt` / `continuation` / `ambiguous_compaction` /
+`no_prompt` 语义不变，压缩后的恢复仍记录 `ambiguous_compaction`，因为历史确实被重写了。
+这里没有任何读取时的启发式：读者依旧只拷贝时间戳。
+
+## 修订案（2026-12）—— 客户端声明的压缩交接，回到它离开的那一轮
+
+本修订案推翻上一修订案的最后一段：`turnDecision` 确实被拓宽了，只多一个值，且压缩后的
+恢复不再记录 `ambiguous_compaction`。理由是一个闸口现在能**读到**而不是**推断**的事实。
+
+用同一份生产归档重放，上面两个修复后的残留是：剩下 32 个轮次里有 **14 个是压缩循环**
+——每一个都是 `ambiguous_compaction`，因为它们报告的“塌缩”是客户端自己的重写，不是新的
+用户输入。而客户端早就用带内方式声明了这件事，只是没有人读：压缩后的请求会以一句固定
+的前导（`"This session is being continued from a previous conversation that ran out of
+context…"`）作为它的**第一条 user 消息**开头。
+
+- **识别器是一张封闭的表，不是启发式**（`capture/compaction-handover.ts`）：每个客户端
+  措辞一条正则，只匹配**第一条** `user` 消息 `trimStart` 之后的**前 200 个字符**。它绝不
+  搜索正文，因此引用了这句话的 transcript 或摘要不可能误触发。新客户端＝新增一行。
+- **只在结构规则已经看见塌缩时才咨询它** ——`verdict.turnDecision ===
+  'ambiguous_compaction' && isCompactionHandover(input)`——所以它永远无法凭空造出一个结构
+  并未质疑的边界。识别成功就把该判定改写成 `compaction_handover` 且**不铸造轮次**：恢复
+  属于那段历史原本所属的那一轮。
+- **`isPromptStart` 一字未动。** 它喂给 `RoutingDecision.isPrimary`（bandit 归因，
+  `pipeline/orchestrator.ts`）和归档正文保留集（`capture/recorder.ts`），所以修轮次计数器
+  的提交不得移动这两者。学到前导这件事的只有计数器。
+- **这种不对称是刻意的。** 漏识别就保持今天的行为——照样铸造轮次，计数只会多报。误识别
+  则会把用户的真实输入藏进上一轮，那是读者唯一无法察觉的错误。所以未知措辞的代价是某一
+  列上的数字偏大，而绝不是数据丢失。
+- **v1→v2 迁移步骤刻意不改。** 它重放的是 schema-1 的结构规则，而 schema-1 归档根本
+  没有 `turnDecision`；`compaction_handover` 是 v2 的**写入期**值。重新迁移一份旧归档
+  不得追溯重写当年闸口能知道的东西，因此两套规则有意不同。
+
+重开条件：某个客户端压缩时不做声明（此时该值对它不可达，结构性多报就是诚实答案），或者
+前导措辞发生变化（新增表行，绝不放松正则）。
+
 ## 后果
 
 - 新代码、注释、测试标题、ADR 散文与控制台文案遵循层级。

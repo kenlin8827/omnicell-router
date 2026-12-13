@@ -1431,6 +1431,19 @@ hiddenBadge: string;
     samples: string;
     thTokensCached: string;
     cacheHitRate: string;
+    /** Session token cell: label of the FIXED-prefix overhead advisory row. */
+    prefixShare: string;
+    /** Tooltip of that row: the estimated share, its KB size, the byte/token
+     *  caveat, and the CLIENT-side levers (the gateway forwards the prefix
+     *  unchanged). */
+    prefixShareTip: string;
+    /** Session row label: how many cache breakpoints the served wire absorbed
+     *  (dropped, never refused) over the traces that absorbed at least one. */
+    cacheAbsorbed: string;
+    /** Tooltip of that row: which traces absorbed, that the wire caches the same
+     *  prefix on its own, and that this row is the only place the drop is
+     *  visible (ADR-0053). */
+    cacheAbsorbedTip: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;
@@ -1528,6 +1541,12 @@ hiddenBadge: string;
     outboundStreamTip: string;
     /** Protocol-map tooltip (inbound surface → outbound wireKind). */
     protocolTip: string;
+    /**
+     * Model cell: members the pool stood down BEFORE dialing, because the
+     * request could not be encoded on their outbound wire (ADR-0033
+     * amendment). Absent from the trace when every member was dialable.
+     */
+    structuralSkipTip: string;
     /** Summary-card row: first request's protocol + transport map. */
     firstRequestTip: string;
     firstRequestLabel: string;

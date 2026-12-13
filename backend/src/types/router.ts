@@ -3,6 +3,7 @@ import type { CanonicalResponse } from '../ir/types.js';
 // value-direction import cycle can never exist.
 import type { CircuitBreakerSnapshot } from '../resilience/types.js';
 import type { ModelAvailability } from '../resilience/circuit-breaker-manager.js';
+import type { StructuralSkip } from '../providers/dial-wire.js';
 
 export type TierLevel = 'lite' | 'plus' | 'pro' | 'ultra';
 
@@ -438,6 +439,11 @@ export interface ExecutionResult {
   failoverOccurred?: boolean;
   failoverAttempts?: number;
   failoverPath?: string[];
+  /**
+   * Chain members that could not even encode this request, reported apart from
+   * `failoverPath` because nothing was dialed on them (ADR-0033 amendment).
+   */
+  structuralSkips?: StructuralSkip[];
   inplaceRetries?: number;
   breakerState?: string;
   /**

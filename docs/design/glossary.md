@@ -47,16 +47,33 @@ Two rules outrank any intuition about the words:
 ### turn
 
 - Definition: ONE user prompt plus every request it drove. A tool-result
-  continuation resends history but does NOT open a new turn.
+  continuation resends history but does NOT open a new turn, and neither does a
+  helper call (title namer, security monitor, ghost-text suggestion, recap,
+  compaction summarizer) even when it re-sends the whole history: those carry a
+  non-`chat` `purpose` and never reach the counter (ADR-0024 amendment).
 - Identity: `turnIndex`, 1-based and monotonic within one `sessionId`,
   immutable, allocated once at the admission gate after the final session
   binding; the key is `(sessionId, turnIndex)` and there is no turn id.
   `turnIndex: null` is a first-class value (no user prompt).
 - Provenance: `isPromptStart` (opener flag) and `turnDecision`
-  (`new_prompt` / `continuation` / `ambiguous_compaction` / `no_prompt`).
+  (`new_prompt` / `continuation` / `ambiguous_compaction` /
+  `compaction_handover` / `no_prompt`).
+- Compaction hand-over: a client that rewrites and shrinks its own history says
+  so in band — the first `user` message of the resuming request opens with a
+  fixed preamble. Recognized against a closed table
+  (`capture/compaction-handover.ts`), that verdict becomes
+  `compaction_handover` and mints NO turn: the resume belongs to the turn the
+  history belonged to. `isPromptStart` is unchanged — it feeds bandit
+  attribution and archive retention, which a counter must not move (ADR-0024
+  amendment).
+- Boundary baseline: one message-count cursor per conversation STREAM, keyed by
+  `turnFamilyKey(instructions)`, inside the session's `turnCounters` state — one
+  session id can carry several interleaved streams, and a shared cursor made
+  each stream's count look like a shrink (ADR-0024 amendment).
 - Children: requests.
-- Code: `capture/turn-boundary.ts` (structural boundary),
+- Code: `capture/turn-boundary.ts` (structural boundary, `turnFamilyKey`),
   `session-manager.ts allocateTurnIndex()` (the one writer),
+  `session-purpose.ts classifyRequestPurpose()` (which calls are turns at all),
   `thTurns` / `thTurnsTip` in all eight locales,
   `session-row.ts promptTurnsOf()` (counts `isPromptStart` traces),
   `CaptureTurnIndexEntry` / `totalTurns` (whole-archive index, keyed by

@@ -1,10 +1,11 @@
-import type { CanonicalRequest } from '../ir/types.js';
+import type { CanonicalRequest, InputItem, MessageItem } from '../ir/types.js';
 import type { CompressionConfig } from '../config/types.js';
 import type { ChatMessage } from '../types/openai.js';
 import { compressToolOutputs, formatCompressionLog, CompressionStats } from './tool-output.js';
 import { compressWithHeadroom, formatHeadroomLog, HeadroomResult } from './headroom.js';
 import { injectCaveman } from './caveman.js';
 import { chatRequestToIR, irToChatRequest } from '../ir/adapters/openai-chat.js';
+import { planSystemPlacement, isSystemItem, isUserTurn } from '../ir/system-placement.js';
 
 /** Text of the system message `irToChatRequest` built from `instructions`. */
 function instructionText(message: ChatMessage): string | undefined {
@@ -12,6 +13,48 @@ function instructionText(message: ChatMessage): string | undefined {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return undefined;
   return content.map((part) => (part.type === 'text' ? part.text ?? '' : '')).filter(Boolean).join('\n\n');
+}
+
+/**
+ * Write the compressed history back without relocating instructions.
+ *
+ * The restore used to prepend EVERY input-owned system/developer item, which put a
+ * turn-scoped instruction (Claude Code's date line, its compaction hand-over note)
+ * ahead of the history it qualifies — the relocation the adapters no longer perform.
+ * The sidecar may also rewrite an instruction, and its contract is to compress
+ * history, not policy, so the ORIGINALS always win and every echo the sidecar
+ * returned is discarded (this is what prevents a duplicated instruction):
+ *  - `leading` originals go back in front, in client order;
+ *  - a mid original keeps the position the sidecar left for it, which preserves
+ *    the item and its cache breakpoints verbatim;
+ *  - a mid original whose echo the sidecar removed is appended at the END rather
+ *    than hoisted to the front: keeping the text is mandatory, changing what it
+ *    governs is not.
+ *
+ * The projection is built with NO `compatibility`, so the Chat encoder always
+ * gives a mid-conversation instruction its own message; a FOLDED projection is
+ * therefore impossible here, and there is deliberately no hoisting write-back to
+ * fall into it. A canonical mid item is restored at its own index, and the wire
+ * that actually serves the request decides where it lands.
+ */
+function systemMatchKey(item: MessageItem): string {
+  // A non-text part has no comparable rendering, so it keys as a marker that can
+  // never match an echo: the original is preserved verbatim at the end instead.
+  return item.content.map((part) => (part.type === 'text' ? part.text : '\u0000non-text')).join('\n\n');
+}
+
+export function restoreSystemItems(original: InputItem[], restored: InputItem[]): InputItem[] {
+  const plan = planSystemPlacement(original);
+  const pending = plan.midConversation.map((item) => ({ item, key: systemMatchKey(item), used: false }));
+  const firstTurn = restored.findIndex(isUserTurn);
+  const body: InputItem[] = [];
+  restored.forEach((item, index) => {
+    if (!isSystemItem(item)) { body.push(item); return; }
+    if (firstTurn >= 0 && index <= firstTurn) return; // leading echo: the original is prepended
+    const entry = pending.find((candidate) => !candidate.used && candidate.key === systemMatchKey(item));
+    if (entry) { entry.used = true; body.push(entry.item); }
+  });
+  return [...plan.leading, ...body, ...pending.filter((entry) => !entry.used).map((entry) => entry.item)];
 }
 
 export interface CompressionOutcome {
@@ -46,27 +89,13 @@ export async function applyCompression(
         // untouched, otherwise its system/developer items (and cache breakpoints)
         // vanish from every downstream adapter while the response stays 200.
         if (!request.instructions) {
-          // No instructions slot: preserve original input-owned system/developer
-          // items (including per-part cache breakpoints) if the leading system
-          // message was not rewritten by the sidecar, while still applying
-          // compressed conversation history.
-          const origSystemItems = request.input.filter(
-            (item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer'),
-          );
-          const folded = projected.messages[0];
-          const compressedFirst = result.messages[0];
-          const systemUnchanged =
-            origSystemItems.length > 0 &&
-            folded?.role === 'system' &&
-            compressedFirst?.role === 'system' &&
-            instructionText(folded) === instructionText(compressedFirst);
-          if (systemUnchanged) {
-            const restoredBody = chatRequestToIR({ ...projected, messages: result.messages.slice(1) });
-            request.input = [...origSystemItems, ...restoredBody.input];
-          } else {
-            const restored = chatRequestToIR({ ...projected, messages: result.messages });
-            request.input = restored.input;
-          }
+          // All instructions belong to the input. Restore their original
+          // roles and scopes even when the transcript starts with a user.
+          const messages = projected.messages[0]?.role === 'system' && result.messages[0]?.role === 'system'
+            ? result.messages.slice(1)
+            : result.messages;
+          const restored = chatRequestToIR({ ...projected, messages });
+          request.input = restoreSystemItems(request.input, restored.input);
         } else {
           const folded = projected.messages[0];
           const foldedText = folded && folded.role === 'system' ? instructionText(folded) : undefined;
@@ -79,9 +108,6 @@ export async function applyCompression(
             // into instructions vs input would silently drop prompt text.
             throw new Error('headroom returned a non-system leading message');
           }
-          const origSystemItems = request.input.filter(
-            (item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer'),
-          );
           const suffix = inputSuffix ? `\n\n${inputSuffix}` : '';
           const keptInputSuffix = Boolean(suffix && compressedText.endsWith(suffix));
           const nextInstructions = keptInputSuffix
@@ -93,7 +119,7 @@ export async function applyCompression(
           // a conversion failure fails open without partial writes.
           const restoredBody = chatRequestToIR({ ...projected, messages: result.messages.slice(1) });
           request.instructions = nextInstructions;
-          request.input = [...origSystemItems, ...restoredBody.input];
+          request.input = restoreSystemItems(request.input, restoredBody.input);
         }
         outcome.headroom = result;
         const log = formatHeadroomLog(result);

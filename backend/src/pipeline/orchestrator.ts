@@ -6,7 +6,7 @@ import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
 import { applyCompression } from '../compression/index.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
-import { declaresJsonContract, hasToolsOrSchema } from '../router/request-traits.js';
+import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
   getRouteEntryStore,
   routeEntriesGate,
@@ -23,13 +23,25 @@ import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
 import { ProviderRegistry, type AttemptEgress } from '../providers/registry.js';
 import { resolveModel } from '../providers/model-resolution.js';
-import { pickDialWire } from '../providers/dial-wire.js';
+import { pickDialWire, pickDialWireDecision, type StructuralSkip } from '../providers/dial-wire.js';
 import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
 import { protocolForWire } from '../providers/vocabulary.js';
 import { capabilitiesFor } from '../ir/capabilities.js';
 import { IrUnsupportedError } from '../ir/errors.js';
+import { withDialContext } from '../ir/validate.js';
+import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
+import { planCacheMarkers } from '../ir/cache-markers.js';
+
+/**
+ * Gate codes a LATER step of the candidate loop can still cure for the same
+ * candidate, so a refusal carrying them must stay attempt-bound and must never
+ * authorise a structural skip: the encrypted/signed-reasoning strip only runs
+ * once the chain has already failed over, and skipping on the refusal that strip
+ * exists to remove would withhold the very candidate it rescues.
+ */
+const STRUCTURAL_SKIP_DEFERRED_CODES = new Set<string>(['reasoning_signature']);
 import { computeRequestCost } from '../metrics/request-cost.js';
 import {
   getRateLimiter,
@@ -55,7 +67,7 @@ interface ForcedPassRecord {
   noteCode: RateLimitNoteCode;
 }
 import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event-log.js';
-import { NO_TURN, type TurnIdentity } from '../capture/turn-boundary.js';
+import { NO_TURN, turnFamilyOf, type TurnIdentity } from '../capture/turn-boundary.js';
 import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
 
 /**
@@ -634,13 +646,20 @@ export class PipelineOrchestrator {
   }
 
   /** One-shot allocation of the write-time turn identity (ADR-0024). */
-  private allocateTurn(sessionId: string, input: readonly InputItem[], keyId?: string): TurnIdentity {
+  private allocateTurn(sessionId: string, request: CanonicalRequest, keyId?: string): TurnIdentity {
     // Retained traces seed the counter for sessions that predate the scoped
     // snapshot; the scoped counter itself is authoritative once present.
     const seed = this.traceTracker
       .getTracesBySession(sessionId)
       .reduce((max, t) => Math.max(max, t.turnIndex ?? 0), 0);
-    const a = this.sessionManager.allocateTurnIndex(sessionId, input, seed, keyId);
+    // The boundary baseline is per conversation STREAM, identified by the
+    // declared instructions: one session id carries interleaved streams (title
+    // namer, security monitor, the agent loop) whose message counts are
+    // unrelated, and one shared baseline let a 2-message side call reset the
+    // agent's count (ADR-0024 amendment).
+    const a = this.sessionManager.allocateTurnIndex(
+      sessionId, request.input, seed, keyId, turnFamilyOf(request),
+    );
     return {
       turnIndex: a.turnIndex,
       isPromptStart: a.isPromptStart,
@@ -745,7 +764,7 @@ export class PipelineOrchestrator {
     // event. Retries, failover and the decision exchange copy it. A helper
     // call has no turn.
     turnIdentity.turn = purpose.stateful
-      ? this.allocateTurn(admissionSessionId, snapshotRequest.input, preResolvedSession.keyId)
+      ? this.allocateTurn(admissionSessionId, snapshotRequest, preResolvedSession.keyId)
       : NO_TURN;
 
     let upstreamEventContext: UpstreamEventContext | undefined;
@@ -1895,6 +1914,10 @@ export class PipelineOrchestrator {
     let failoverAttempts = 1;
     let failoverPath: string[] = [];
     let inplaceRetries = 0;
+    // Candidates that could not even ENCODE this request (a verdict about the
+    // pair wire × request shape, never a failed attempt): reported on the trace
+    // so a chain member that stood down is explained, ADR-0033 amendment.
+    let structuralSkips: StructuralSkip[] = [];
     // the credential (keyHash prefix) that actually served;
     // undefined = legacy no-prefix path (chain-less provider or single key).
     let servedCredentialPrefix: string | undefined = undefined;
@@ -1988,6 +2011,7 @@ export class PipelineOrchestrator {
           failoverOccurred = liteResult.failoverOccurred;
           failoverAttempts = liteResult.failoverAttempts;
           failoverPath = liteResult.failoverPath;
+          structuralSkips = liteResult.structuralSkips ?? [];
           inplaceRetries += liteResult.inplaceRetries;
           servedCredentialPrefix = liteResult.servedCredentialPrefix;
           upstreamStream = liteResult.transport;
@@ -2062,6 +2086,7 @@ export class PipelineOrchestrator {
             .filter(
               (m) =>
                 !plusResult.failoverPath.includes(m.id) &&
+                !plusResult.structuralSkips?.some((skip) => skip.model === m.id) &&
                 (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
             );
           throw routeExhaustedError(`escalation tier '${escalateTier}'`, plusResult.failoverPath, escErr, escRemaining);
@@ -2080,6 +2105,7 @@ export class PipelineOrchestrator {
         failoverOccurred = plusResult.failoverOccurred;
         failoverAttempts = plusResult.failoverAttempts;
         failoverPath = plusResult.failoverPath;
+        structuralSkips = plusResult.structuralSkips ?? [];
         inplaceRetries += plusResult.inplaceRetries;
         servedCredentialPrefix = plusResult.servedCredentialPrefix;
         poolTiming = plusResult.timing;
@@ -2296,6 +2322,7 @@ export class PipelineOrchestrator {
         const remaining = chain.filter(
           (m) =>
             !execResult.failoverPath.includes(m.id) &&
+            !execResult.structuralSkips?.some((skip) => skip.model === m.id) &&
             this.getCircuitBreakerManager().isAvailable(m.id) &&
             (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
         );
@@ -2324,6 +2351,7 @@ export class PipelineOrchestrator {
       failoverOccurred = execResult.failoverOccurred;
       failoverAttempts = execResult.failoverAttempts;
       failoverPath = execResult.failoverPath;
+      structuralSkips = execResult.structuralSkips ?? [];
       inplaceRetries = execResult.inplaceRetries;
       servedCredentialPrefix = execResult.servedCredentialPrefix;
 
@@ -2442,10 +2470,10 @@ export class PipelineOrchestrator {
     this.tracker.record({
       tier: actualTier,
       fallbackOccurred,
-      inputTokens: usage.inputTokens,
+      inputTokens: usage?.inputTokens ?? 0,
       cachedTokens,
-      outputTokens: usage.outputTokens,
-      reasoningTokens: usage.reasoningTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      reasoningTokens: usage?.reasoningTokens ?? 0,
       latencyMs,
     });
 
@@ -2456,11 +2484,11 @@ export class PipelineOrchestrator {
     // above), so failed turns carry usage: 0 without a second ledger write.
     // Cached tokens are included in input; reasoning tokens in output.
     const rlUsage = {
-      tokens: usage.inputTokens + usage.outputTokens,
+      tokens: (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0),
       // A vendor-reported committed cost (plugin wires whose upstream bills
       // itself, e.g. qoder credits) is the invoice; the catalog table is only
       // an estimate and exists as the fallback for wires that report none.
-      costUsd: usage.vendorCostUsd ?? computeRequestCost(usage, actualModel.pricing),
+      costUsd: usage?.vendorCostUsd ?? computeRequestCost(usage, actualModel.pricing),
     };
     let usageCredentialPrefix: string | undefined;
     {
@@ -2542,6 +2570,14 @@ export class PipelineOrchestrator {
     // prompt in its history and must not render a duplicate header. Text is
     // never consulted to DECIDE that boundary — `isPromptStart` is.
     const lastUserTextForSummary = messageText(lastUserMessage(normalizedRequest.input));
+    // ADR-0051: one placement plan for the observability pair below — the SAME
+    // boundary the encoders consume, so a trace row cannot disagree with the
+    // payload that went out.
+    const systemPlanForTrace = planSystemPlacement(normalizedRequest.input);
+    // Fixed-prefix size (instructions + tool definitions) for the console's
+    // overhead advisory. Reported, never acted on: `prefixBytesOf` explains why
+    // the gateway hands these bytes to every model unchanged.
+    const prefixBytes = prefixBytesOf(normalizedRequest);
     const userPromptSummary = requestTurn.isPromptStart
       ? (envelopeHints.declaredPrompt ??
         clipDisplayText(displayPromptText(lastUserTextForSummary, { profile: envelopeHints.profile })))
@@ -2579,6 +2615,14 @@ export class PipelineOrchestrator {
         hasSystemPrompt: Boolean(normalizedRequest.instructions)
           || normalizedRequest.input.some((item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer')),
         hasToolsOrSchema: hasToolsOrSchema(normalizedRequest),
+        // Bytes of the repeated prefix this request carried; `0` is a measured
+        // zero, absent means the trace predates the fields.
+        systemPromptBytes: prefixBytes.systemBytes,
+        toolsSchemaBytes: prefixBytes.toolsBytes,
+        // ADR-0053: counted against the wire that actually served, on the same IR the
+        // encoder received, so the reported number describes this response and not a
+        // candidate that was planned and skipped.
+        absorbedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).absorbed,
         // Response shape actually written to the client (surface-owned: the
         // C-3-normalized ask, or `client.mode: always` forcing SSE).
         clientStream: context?.clientStream === true,
@@ -2587,6 +2631,14 @@ export class PipelineOrchestrator {
         inboundWire: context?.wire as 'openai-chat' | 'anthropic-messages' | 'openai-responses' | undefined,
         clientHeaders: extractClientHeaders(context?.headers),
         ...(clientRef ? { clientRef } : {}),
+        // ADR-0051: how many instructions arrived mid-conversation, and which
+        // placement regime the served wire put them under. Counted on the
+        // normalized inbound IR, so it names what the client sent even when the
+        // encoder folded it away.
+        midConversationSystemCount: systemPlanForTrace.midConversation.length,
+        midConversationSystemPlacement: systemPlanForTrace.midConversation.length === 0 && systemPlanForTrace.expired.length > 0
+          ? 'clear-at-expired'
+          : systemPlacementFor(servedWire, actualModel.compatibility),
       },
       routing: {
         targetTier: actualTier,
@@ -2631,6 +2683,9 @@ export class PipelineOrchestrator {
         failoverOccurred,
         failoverAttempts,
         failoverPath,
+        // Members of the chain this turn could not even encode — reported apart
+        // from failover because nothing was dialed on them (ADR-0033 amendment).
+        ...(structuralSkips.length > 0 ? { structuralSkips } : {}),
         inplaceRetries,
         // Thinking-effort observability — the same values ExecutionResult
         // carries onto the X-OCR-Thinking-* headers; recorded per turn so
@@ -2642,8 +2697,8 @@ export class PipelineOrchestrator {
         effortSource,
       },
       finops: {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
+        inputTokens: usage?.inputTokens ?? 0,
+        outputTokens: usage?.outputTokens ?? 0,
         cachedTokens,
         costUsd: rlUsage.costUsd,
       },
@@ -2704,6 +2759,7 @@ export class PipelineOrchestrator {
       failoverOccurred,
       failoverAttempts,
       failoverPath,
+      ...(structuralSkips.length > 0 ? { structuralSkips } : {}),
       inplaceRetries,
       breakerState,
       servedCredentialPrefix,
@@ -2933,6 +2989,15 @@ export class PipelineOrchestrator {
     lastError?: any;
     /** True when the key's model policy left zero admissible candidates. */
     policyDenied?: boolean;
+    /**
+     * Candidates skipped WITHOUT spending an attempt because the dialed wire can
+     * never encode this request. They are absent from `failoverPath` and from
+     * `failoverAttempts` on purpose (ADR-0033 amendment: a structural refusal is
+     * a verdict about the pair wire × request shape, so retrying cannot change
+     * it and it must not shrink a combo's finite attempt budget). Callers exclude
+     * them from the "still available" set.
+     */
+    structuralSkips?: StructuralSkip[];
     /** Display-safe keyHash prefix of the credential that served (undefined = baked-key path). */
     servedCredentialPrefix?: string;
     /**
@@ -3018,6 +3083,7 @@ export class PipelineOrchestrator {
           failoverAttempts: 0,
           failoverPath: [],
           inplaceRetries: 0,
+          structuralSkips: [],
           lastError: new Error(
             `API key model policy (${opts.modelAccess.mode}) admits none of the ${opts.label ? ` '${opts.label}'` : ` tier '${tier}'`} candidate models`
           ),
@@ -3030,6 +3096,7 @@ export class PipelineOrchestrator {
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;
     const failoverPath: string[] = [];
+    const structuralSkips: StructuralSkip[] = [];
 
     // the affinity session is resolved once (live map
     // object; a bind persisted by THIS call only happens right before the
@@ -3045,6 +3112,36 @@ export class PipelineOrchestrator {
 
       if (failoverAttempts >= attemptCap) {
         break;
+      }
+
+      // Reject impossible pairs before selecting credentials or consuming a
+      // half-open probe. A skip explains an empty pool but cannot supersede
+      // an upstream failure. Mock executors have no wire constraints.
+      const dialPick = pickDialWireDecision(
+        candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined),
+        opts.inboundWire,
+        request,
+      );
+      const skipRefusal =
+        !this.registry.isMockMode &&
+        dialPick.admitted === false &&
+        dialPick.refusal !== undefined &&
+        !STRUCTURAL_SKIP_DEFERRED_CODES.has(dialPick.refusal.code)
+          ? withDialContext(dialPick.refusal, {
+              modelId: candidate.id,
+              dialWire: dialPick.wire,
+              protocols: candidate.protocols,
+            })
+          : undefined;
+      if (skipRefusal) {
+        structuralSkips.push({
+          model: candidate.id,
+          wire: dialPick.wire,
+          code: skipRefusal.code,
+          message: skipRefusal.message,
+        });
+        lastError ??= skipRefusal;
+        continue;
       }
 
       // Per-candidate credential selection (Decision 7). The chain belongs to the
@@ -3204,13 +3301,10 @@ export class PipelineOrchestrator {
         });
       }
 
-      // Prefer-native dial for THIS attempt — effort prep, staging headers, and
-      // the returned modelUsed.wire must match what registry.execute dials.
-      const dialWire = pickDialWire(
-        candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined),
-        opts.inboundWire,
-        request,
-      );
+      // Prefer-native dial for THIS attempt — resolved by the structural gate
+      // above, so effort prep, staging headers and the returned modelUsed.wire all
+      // stay keyed to the wire that was actually scanned for encodability.
+      const dialWire = dialPick.wire;
       const dialCandidate: ModelRegistration =
         dialWire === candidate.wire ? candidate : { ...candidate, wire: dialWire };
 
@@ -3271,8 +3365,11 @@ export class PipelineOrchestrator {
       // On cross-protocol failover candidates, strip non-portable reasoning
       // signatures / encrypted blobs so long multi-turn threads can still fail over
       // to Chat-only upstreams instead of failing with 400 on the backup model.
+      // A STRUCTURAL SKIP counts as cross-protocol here too: nothing was dialed on
+      // the skipped member, but its wire was refused for exactly these fields, so
+      // the surviving candidate still gets the curve.
       if (
-        failoverAttempts > 1 &&
+        (failoverAttempts > 1 || structuralSkips.length > 0) &&
         !capabilitiesFor(protocolForWire(dialCandidate.wire ?? 'openai-chat')).reasoningSignature &&
         candidateReq.input.some((item) => item.type === 'reasoning' && (item.signature !== undefined || item.encrypted !== undefined))
       ) {
@@ -3472,6 +3569,7 @@ export class PipelineOrchestrator {
               failoverAttempts,
               failoverPath,
               inplaceRetries: totalInplaceRetries,
+              structuralSkips,
               lastError: err,
             };
           }
@@ -3484,6 +3582,7 @@ export class PipelineOrchestrator {
               failoverAttempts,
               failoverPath,
               inplaceRetries: totalInplaceRetries,
+              structuralSkips,
               lastError: err,
             };
           }
@@ -3539,6 +3638,7 @@ export class PipelineOrchestrator {
           failoverAttempts,
           failoverPath,
           inplaceRetries: totalInplaceRetries,
+          structuralSkips,
           servedCredentialPrefix: credentialPrefix,
           timing:
             firstChunkAt !== undefined && streamEndAt !== undefined
@@ -3566,6 +3666,7 @@ export class PipelineOrchestrator {
       failoverAttempts,
       failoverPath,
       inplaceRetries: totalInplaceRetries,
+      structuralSkips,
       lastError: lastError || new Error(`No available models for ${label ?? `tier '${tier}'`}`),
     };
   }

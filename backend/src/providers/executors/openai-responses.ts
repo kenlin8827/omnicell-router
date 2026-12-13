@@ -67,10 +67,11 @@ export class OpenAIResponsesProvider implements LLMProvider {
     credential?: CallCredential,
   ): Promise<CanonicalResponse> {
     const headers = this.headers(credential);
+    const compat = model.compatibility ?? this.config.compatibility;
     const data = await postProviderJson({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/responses`,
       headers,
-      payload: canonicalToResponsesPayload(request, model),
+      payload: canonicalToResponsesPayload(request, model, false, compat),
       model,
       provider: this.name,
       label: 'responses',
@@ -87,10 +88,11 @@ export class OpenAIResponsesProvider implements LLMProvider {
     credential?: CallCredential,
   ): Promise<AsyncIterable<StreamEvent>> {
     const headers = this.headers(credential);
+    const compat = model.compatibility ?? this.config.compatibility;
     return postProviderStream({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/responses`,
       headers,
-      payload: canonicalToResponsesPayload(request, model, true),
+      payload: canonicalToResponsesPayload(request, model, true, compat),
       model,
       provider: this.name,
       label: 'responses',

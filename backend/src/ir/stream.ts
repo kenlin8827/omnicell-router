@@ -31,7 +31,7 @@ export function createEventAccumulator(options: { maxChars?: number } = {}): {
   let model: string | undefined;
   let createdAt: number | undefined;
   let systemFingerprint: string | undefined;
-  let usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  let usage: Usage | undefined;
   let status: CanonicalResponse['status'] = 'completed';
   let reason: string | undefined;
   let error: CanonicalResponse['error'];
@@ -144,7 +144,7 @@ export function createEventAccumulator(options: { maxChars?: number } = {}): {
       return {
         ...(id ? { id } : {}), ...(model ? { model } : {}), ...(createdAt ? { createdAt } : {}),
         status, ...(reason ? { reason } : {}), ...(error ? { error } : {}), output: primary?.output ?? [],
-        ...(all.length > 1 ? { candidates: all } : {}), usage,
+        ...(all.length > 1 ? { candidates: all } : {}), ...(usage ? { usage } : {}),
         ...(systemFingerprint ? { systemFingerprint } : {}),
       };
     },
@@ -218,7 +218,7 @@ export function canonicalResponseToEvents(response: CanonicalResponse): StreamEv
       events.push({ type: 'response.output_item.done', candidateIndex: candidate.index, index, item });
     }
   }
-  events.push({ type: 'response.usage', usage: response.usage });
+  if (response.usage) events.push({ type: 'response.usage', usage: response.usage });
   events.push(response.status === 'failed'
     ? {
       type: 'response.failed',

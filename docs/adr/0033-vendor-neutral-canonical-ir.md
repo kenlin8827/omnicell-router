@@ -265,6 +265,76 @@ OCR-owned models carry `protocols: string[]` (ADR-0010). Northbound conversion i
    wire whose `toolResultError` tier is `'field'` before this scan: the
    lossless carrier wins the escalation even when an in-band chat-family wire
    is declared first.
-4. If none admit, dial `protocols[0]` and let the existing gate refuse visibly.
+4. If none admit, try the first wire with an unknown verdict. If all refuse, report the refusal for `protocols[0]`.
 
 One attempt still speaks exactly one wire. Multi-protocol is a dial set, not a parallel fan-out. Plugin wires and `systemone` participate when listed; they are never invented by the dialer.
+
+## Amendment — a structural refusal is reported apart from failover
+
+The verdict `assertCanonicalRequestSupported` returns is a fact about the PAIR
+(candidate's dialed wire × this request shape). Retrying the same candidate
+cannot change it, so the candidate pool treats it differently from a failed
+attempt:
+
+- The refused candidate is stood down **without spending a failover slot**: no
+  `failoverAttempts` increment, no `failoverPath` entry, no outbound limiter
+  slot, and no circuit-breaker probe (the structural check runs before the consuming breaker gate
+  precisely so a doomed candidate never burns a half-open trial). A three-member
+  combo whose first member's wire cannot carry the request therefore still has
+  three attempts' worth of chain left, not two.
+- The refusal is recorded on `structuralSkips[]` (`{ model, wire, code, message }`,
+  absent when empty) so the trace and the console state WHY a chain member never
+  served, instead of leaving it indistinguishable from a member that was never
+  reached.
+- `failoverPath` keeps its meaning: members that were actually dialed and
+  rejected. "Remaining / still available" math subtracts both sets.
+- When EVERY candidate is refused structurally, the pool fails with the gate's
+  own error — model id, declared `protocols[]`, and the unsupported feature — so
+  the client sees the same refusal an attempted dial would have produced. A
+  generic "no available models" would hide the actual cause. A later skip
+  preserves the last upstream failure when a dial was attempted.
+- Two families of refusal stay attempt-bound even though they look structural,
+  because a later step of the same attempt removes exactly the offending field:
+  `reasoning_signature` (the cross-protocol signature strip runs once the chain
+  has failed over) and the cache-breakpoint codes a generic Chat dial strips
+  (`carrierExtensions: false`). The scan therefore runs with the dialing
+  executor's own strip policy — a wire that strips a marker is not a wire that
+  cannot encode the request.
+- An UNKNOWN verdict (inbound-match short circuit, plugin/decision wire the
+  capability matrix does not describe, or a non-gate throw) never authorises a
+  skip: only a typed `IrUnsupportedError` from the gate itself does.
+- The console reads the same field off the trace (`execution.structuralSkips`) and
+  renders it on the turn's model cell, apart from the failover path: "stood down"
+  and "tried and rejected" are different events, and a chain that silently loses a
+  member is indistinguishable from a slow one without it.
+
+## Amendment — the declaration order is never re-ordered for fidelity
+
+`pickDialWireDecision` used to run a fidelity pass BEFORE the declaration-order
+scan: a request replaying a failed tool result (`tool_result.isError`) preferred a
+wire whose error tier is the lossless `field`, so opening the in-band Chat tier
+could not silently demote traffic a declared Anthropic wire would have carried
+losslessly. That pass is removed. It bought nothing the scan did not already buy
+and it cost the prefix cache:
+
+- It overrode a wire that ADMITTED the request. The tier is a degenerate
+  preference, not a refusal: Chat answers `toolResultError: 'inband'` and renders
+  the `[tool error] ` marker, so the request was servable on the wire the
+  operator declared first — and it was moved anyway.
+- The property flips mid-session. One failed tool call re-ordered the dial set
+  for that turn; the next turn replays a history without the marker and the order
+  snaps back. Every prompt byte after the history's first difference changes both
+  times, so a session that was hitting its prefix cache cold-starts it twice for
+  no gain.
+- "Rescue" already has a home: the scan skips a REFUSING wire and keeps going. A
+  chain that reaches an error-carrying wire therefore still lands on it, while a
+  chain whose first wire admits the request never moves. `field` is reached
+  exactly when it is the only tier left, which is the moment it is worth
+  something.
+
+The rule this leaves is the one that was always implied: **a wire is chosen by
+what it CANNOT do, never by what it does better.** Declared order is the routing
+contract; fidelity decides only whether a member is skipped. Once the refusal
+ledger (ADR-0054) moves `openai-responses` off `toolResultError: 'none'`, no core
+wire refuses an error-marked tool result at all, and the skip path exists purely
+for genuine structural gaps.

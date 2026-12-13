@@ -1,0 +1,261 @@
+{
+  "kind": "ocr-encodability-census",
+  "version": 1,
+  "note": "The recorded encodability verdict of every shape the gateway knows how to carry, per CORE wire. A null means admitted; a string is the IrUnsupportedError code. This is a RECORD OF TODAY: refused shapes stay refused until the commit that implements them also flips the row here (ADR-0054). Regenerate with OCR_CENSUS_UPDATE=1, then review the diff.",
+  "cases": [
+    {
+      "id": "plain-turn",
+      "why": "A text turn with one function tool — the shape every request carries.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "mid-conversation-system",
+      "why": "The declared mid-conversation system item (ADR-0051): 307/307 requests in the production replay carried one.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "expired-mid-system",
+      "why": "A mid item that declares clear_at: next user message (ADR-0051 expiry) — it is dropped before any wire sees it.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "tool-result-error",
+      "why": "A tool_result marked isError. 96 production requests on the openai-responses wire hit this shape; ADR-0054 §1 retired the refusal, so every core wire now carries it — Anthropic by field, Chat/Gemini/Responses in band.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "generation-stop",
+      "why": "stop sequences. 51 production requests on the openai-responses wire hit this shape.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": "generation_stop",
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "top-k",
+      "why": "A sampling knob only some carriers expose.",
+      "expected": {
+        "openai-chat": "generation_topK",
+        "openai-responses": "generation_topK",
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "anthropic-cache-control",
+      "why": "Anthropic-declared ephemeral breakpoints on system, user and a tool definition — the money marker.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "responses-prompt-cache-key",
+      "why": "prompt_cache_key / retention declared on a Responses-shaped request.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": "cache_key",
+        "google-gemini": "cache_key"
+      }
+    },
+    {
+      "id": "responses-item-breakpoint",
+      "why": "A bare message-level breakpoint with no part slot of its own (ADR-0052).",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "tool-strict",
+      "why": "A function tool declaring strict: true, which collapses on carriers without strict support.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": "tool_strict"
+      }
+    },
+    {
+      "id": "image-url",
+      "why": "A URL image part.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "audio-part",
+      "why": "An audio part — the one modality only some carriers accept.",
+      "expected": {
+        "openai-chat": "audio_part",
+        "openai-responses": "audio_part",
+        "anthropic-messages": "audio_part",
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "anthropic-extension-part",
+      "why": "An anthropic-messages extension part (tool_reference): the exact 400 that burned 4 production requests.",
+      "expected": {
+        "openai-chat": "extension_part",
+        "openai-responses": "extension_part",
+        "anthropic-messages": null,
+        "google-gemini": "extension_part"
+      }
+    },
+    {
+      "id": "custom-tool-kind",
+      "why": "A custom (grammar-constrained) tool, the OpenAI-only tool kind.",
+      "expected": {
+        "openai-chat": "tool_type",
+        "openai-responses": null,
+        "anthropic-messages": "tool_type",
+        "google-gemini": "tool_type"
+      }
+    },
+    {
+      "id": "reasoning-effort",
+      "why": "An effort level with no universal ladder.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "structured-output",
+      "why": "A json_schema response format.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "every-cache-marker-at-once",
+      "why": "All four marker sites in one request: a part, an item, a tool definition and the request-level retention window. ADR-0053 says a marker an auto-cached wire cannot place is ABSORBED, not refused, so the wires that cache implicitly admit it — the position-dependent refusal that used to answer here is gone, and byte-identity of the drop is pinned in tests/ir/cache-absorb. Anthropic keeps ONE honest refusal: it has no request-level retention field, and a LIFETIME is not a boundary hint an absorbing wire can satisfy.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": "cache_retention",
+        "google-gemini": "cache_retention"
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "code": "audio_part",
+      "wires": [
+        "anthropic-messages",
+        "openai-chat",
+        "openai-responses"
+      ],
+      "status": "permanent",
+      "reason": "Chat Completions carries input_audio only on the audio-capable endpoints, and the Responses/Anthropic input schemas carry no audio part at all. The Chat half is a MODEL fact rather than a protocol gap, and this gate adjudicates PROTOCOLS: 'permanent' here means permanent for this gate - closing it would need a per-model capability axis, not another wire promise (ADR-0054 §6).",
+      "adr": "ADR-0054"
+    },
+    {
+      "code": "cache_key",
+      "wires": [
+        "anthropic-messages",
+        "google-gemini"
+      ],
+      "status": "permanent",
+      "reason": "A client-supplied cache KEY changes WHERE the prefix is stored, not merely whether it is hinted, so no wire can absorb it: Anthropic honours cache_control but has no key field, and Gemini caches implicitly with no key at all. ADR-0053 keeps `key` off the absorb ladder for exactly that reason (`absorb` claims the drop costs nothing).",
+      "adr": "ADR-0053"
+    },
+    {
+      "code": "cache_retention",
+      "wires": [
+        "anthropic-messages",
+        "google-gemini"
+      ],
+      "status": "permanent",
+      "reason": "Anthropic keeps cache lifetime PER MARKER (`cache_control.ttl`) and has no request-level retention field, so a request-wide window has nowhere to go. Gemini caches implicitly with no lifetime control at all: the request-level window has nowhere to land, and it is not absorbable either — `absorb` claims the drop costs nothing, and dropping a lifetime silently shortens how long the client's prefix stays cached — a cost in money, not bytes (ADR-0053).",
+      "adr": "ADR-0053"
+    },
+    {
+      "code": "extension_part",
+      "wires": [
+        "google-gemini",
+        "openai-chat",
+        "openai-responses"
+      ],
+      "status": "permanent",
+      "reason": "A carrier extension is only replayable by the carrier that produced it (ADR-0033: keep same-carrier extensions only). Re-encoding `tool_reference` for another wire would invent semantics the target does not have — this is the exact shape that produced the four production 400s.",
+      "adr": "ADR-0033"
+    },
+    {
+      "code": "generation_stop",
+      "wires": [
+        "openai-responses"
+      ],
+      "status": "permanent",
+      "reason": "The Responses schema has no stop field at all. Emulating it means buffering the stream and truncating at the terminator, which is wrong on the streaming path (the client has already been handed the text), and the upstream still bills the withheld tokens. Refusing is the honest answer until the vendor adds the field.",
+      "adr": "ADR-0054"
+    },
+    {
+      "code": "generation_topK",
+      "wires": [
+        "openai-chat",
+        "openai-responses"
+      ],
+      "status": "permanent",
+      "reason": "Neither the Chat Completions schema nor the Responses schema defines top_k; it is a vendor extension some compatible servers accept and others reject. A protocol-level promise cannot be made on a field the protocol does not own, so the parameter is refused instead of silently dropped (AGENTS.md: never silently dropped).",
+      "adr": "ADR-0033"
+    },
+    {
+      "code": "tool_strict",
+      "wires": [
+        "google-gemini"
+      ],
+      "status": "permanent",
+      "reason": "Gemini function declarations carry no strict flag and no schema-enforcement switch, so a tool that requires strict argument validation cannot be honestly represented. Dropping the flag would silently weaken the guarantee the client asked for.",
+      "adr": "ADR-0054"
+    },
+    {
+      "code": "tool_type",
+      "wires": [
+        "anthropic-messages",
+        "google-gemini",
+        "openai-chat"
+      ],
+      "status": "permanent",
+      "reason": "The custom/freeform tool kind (grammar-constrained input) exists only on the OpenAI wires. It is a default-off capability for compatible chat servers rather than a portable tool kind, so the other wires refuse it instead of demoting it to a function tool with invented JSON-schema semantics.",
+      "adr": "ADR-0033"
+    }
+  ],
+  "divergences": []
+}

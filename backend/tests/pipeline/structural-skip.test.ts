@@ -1,0 +1,250 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { serve } from 'bun';
+import type { RouterConfig, ProviderConfig } from '../../src/config/types.js';
+import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
+import { ProviderRegistry } from '../../src/providers/registry.js';
+import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
+import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
+
+/**
+ * A structural refusal is a verdict about the PAIR (candidate's dialed wire ×
+ * this request shape), not a failed attempt — retrying it on the same candidate
+ * cannot change the answer (ADR-0033 amendment).
+ *
+ * The pool must therefore:
+ *  - stand a doomed candidate down WITHOUT spending a failover slot on it
+ *    (a 3-member combo must not shrink to 2 attempts because a member's wire
+ *    cannot carry the request), and
+ *  - still answer with the real gate error when EVERY member refuses, naming the
+ *    model and its declared protocols[] instead of a generic "no models".
+ *
+ * The skip is reported on `structuralSkips`, apart from `failoverPath`: nothing
+ * was dialed on that member, so calling it a failover would be a lie the console
+ * then repeats.
+ */
+
+const plainUser: InputItem = {
+  type: 'message',
+  role: 'user',
+  content: [{ type: 'text', text: 'read the file' }],
+};
+
+const chatProvider: ProviderConfig = { name: 'chat', type: 'openai-chat', baseUrl: '', apiKey: 'sk-test' };
+
+function makeConfig(chatBase: string): RouterConfig {
+  return {
+    port: 3000,
+    host: '127.0.0.1',
+    baselineModel: 'combo-mixed',
+    fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+    circuitBreaker: { enabled: true, failureThreshold: 5 },
+    retry: {
+      enabled: true,
+      inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
+      failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'allow_escalate' },
+    },
+    // `gem` declares ONLY the Gemini wire, whose capability table has no cache
+    // slot at all (`cache: {}`): a request replaying an item-level cache
+    // breakpoint has no representation there, so the pair is structurally
+    // impossible and the member must stand down unspent.
+    models: [
+      { id: 'gem', provider: 'gem', upstreamModel: 'gem', tier: 'plus', priority: 1, isDefaultInTier: true, wire: 'google-gemini', pricing: { input: 1, cacheRead: 0.1, output: 2 } },
+      { id: 'chat', provider: 'chat', upstreamModel: 'up-chat', tier: 'plus', priority: 2, wire: 'openai-chat', pricing: { input: 1, cacheRead: 0.1, output: 2 } },
+    ],
+    combos: [
+      { id: 'combo-mixed', selection: 'priority', models: ['gem', 'chat'] },
+      { id: 'combo-gem-only', selection: 'priority', models: ['gem'] },
+    ],
+    ...({} as Partial<RouterConfig>),
+  } as RouterConfig;
+}
+
+/**
+ * A tool DEFINITION that declares `strict: true`. Gemini's capability table says
+ * `toolStrict: false` (no such field on its wire) while Chat carries it, so the
+ * pair separates cleanly and durably.
+ *
+ * It used to be a cache breakpoint on a tool call. ADR-0053 changed that answer:
+ * a wire that caches the stable prefix implicitly ABSORBS a marker it cannot
+ * place, so the marker is no longer a refusal on Gemini — pinning the old shape
+ * here would pin the defect. The absorb ruling is asserted separately below.
+ */
+const strictTool = {
+  type: 'function' as const,
+  function: { name: 'read_file', parameters: { type: 'object', properties: {} }, strict: true },
+};
+
+/** A tool call carrying an Anthropic cache breakpoint (the Claude Code replay shape). */
+const cachedToolCall: InputItem = {
+  type: 'tool_call',
+  id: 'call_1',
+  name: 'Read',
+  arguments: '{"path":"a.ts"}',
+  cache: { type: 'ephemeral' },
+} as InputItem;
+
+function request(
+  model: string,
+  input: InputItem[] = [plainUser],
+  extra: Partial<CanonicalRequest> = {},
+): CanonicalRequest {
+  return { model, stream: false, input, ...extra };
+}
+
+function boot(chatBase: string, chatFirst = false) {
+  const config = makeConfig(chatBase);
+  if (chatFirst) config.combos![0]!.models.reverse();
+  const providers: ProviderConfig[] = [
+    { ...chatProvider, baseUrl: chatBase },
+    // The Gemini provider is never dialed in these tests; it exists only so the
+    // registry has an addressable provider for the declaring model.
+    { name: 'gem', type: 'google-gemini', baseUrl: chatBase, apiKey: 'sk-test' },
+  ];
+  const registry = new ProviderRegistry(config, false, providers);
+  return new PipelineOrchestrator(config, registry, new FinOpsTracker());
+}
+
+let server: ReturnType<typeof serve> | null = null;
+
+afterEach(() => {
+  server?.stop(true);
+  server = null;
+});
+
+async function startChatUpstream(): Promise<{ base: string; hits: () => number }> {
+  let hits = 0;
+  const started = serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req) {
+      hits++;
+      return Response.json({
+        id: 'chatcmpl-skip',
+        object: 'chat.completion',
+        created: 1_700_000_000,
+        model: 'up-chat',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'served' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+      });
+    },
+  });
+  server = started;
+  return { base: `http://127.0.0.1:${started.port}/v1`, hits: () => hits };
+}
+
+async function startGemUpstream(): Promise<{ base: string; hits: () => number }> {
+  let hits = 0;
+  const started = serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch() {
+      hits++;
+      return Response.json({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'served' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1, totalTokenCount: 6 },
+      });
+    },
+  });
+  server = started;
+  return { base: `http://127.0.0.1:${started.port}/v1beta`, hits: () => hits };
+}
+
+describe('structural skip — an unencodable candidate spends no attempt', () => {
+  it('stands the Gemini member down and serves from the Chat member with ONE attempt', async () => {
+    const upstream = await startChatUpstream();
+    const orchestrator = boot(upstream.base);
+
+    const result = await orchestrator.process(request('combo-mixed', [plainUser], { tools: [strictTool] }));
+
+    expect(result.modelUsed).toBe('chat');
+    // The skip spent no slot: the served candidate is attempt #1.
+    expect(result.failoverAttempts).toBe(1);
+    expect(result.failoverPath).toEqual(['chat']);
+    // ...and it is reported, apart from failover, with the gate's own code.
+    expect(result.structuralSkips?.map((s) => s.model)).toEqual(['gem']);
+    expect(result.structuralSkips?.[0]?.code).toBe('tool_strict');
+    expect(upstream.hits()).toBe(1);
+    // The console reads the TRACE plane, not the HTTP result, so the skip has to
+    // reach it or the operator can never learn why a chain member never served.
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace.execution.structuralSkips?.map((s) => s.model)).toEqual(['gem']);
+    // ...and it stays OUT of the failover story: nothing was dialed on that member.
+    expect(trace.execution.failoverPath).toEqual(['chat']);
+  });
+
+  it('reports the real gate error — naming the model and its protocols — when every member refuses', async () => {
+    const upstream = await startChatUpstream();
+    const orchestrator = boot(upstream.base);
+
+    const failure = await orchestrator.process(
+      request('combo-gem-only', [plainUser], { tools: [strictTool] }),
+    ).catch((err: Error) => err);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/strict function schemas/i);
+    // The refusal names WHAT could not be encoded and on WHICH wire.
+    expect((failure as Error).message).toMatch(/google-gemini/);
+    // Nothing was dialed, so a refused-everywhere pool must not claim an attempt.
+    expect(upstream.hits()).toBe(0);
+  });
+
+  it('serves the FIRST member when its wire only has to ABSORB a cache marker', async () => {
+    // ADR-0053, end to end: the same cache-marked request that used to stand Gemini
+    // down now reaches it. A stand-down here would cost the operator a chain member to
+    // protect a breakpoint the wire satisfies implicitly — and, because the pool picks
+    // by declaration order, it would silently move the session to another carrier.
+    const upstream = await startGemUpstream();
+    const orchestrator = boot(upstream.base);
+
+    const result = await orchestrator.process(request('combo-mixed', [plainUser, cachedToolCall]));
+
+    expect(result.structuralSkips).toBeUndefined();
+    expect(result.modelUsed).toBe('gem');
+    expect(upstream.hits()).toBe(1);
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace.request.absorbedCacheMarkers).toBe(1);
+  });
+
+  it('reports NO structural skip when the request is encodable on the dialed wire', async () => {
+    const upstream = await startChatUpstream();
+    const orchestrator = boot(upstream.base);
+
+    const result = await orchestrator.process(request('combo-mixed', [plainUser]));
+
+    // Nothing stood down: the field stays absent rather than an empty array, so
+    // "no skips" and "never evaluated" cannot be confused on the trace.
+    expect(result.structuralSkips).toBeUndefined();
+    expect(result.modelUsed).toBe('gem');
+    // The candidate really was dialed (the stub counted a request): the gate let
+    // it through instead of silently standing it down.
+    expect(upstream.hits()).toBe(1);
+  });
+});
+
+it('keeps the upstream failure when only the remaining candidate refuses', async () => {
+  let hits = 0;
+  server = serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch() {
+      hits++;
+      return Response.json({ error: { message: 'unavailable' } }, { status: 503 });
+    },
+  });
+  const gateway = boot('http://127.0.0.1:' + server.port, true);
+  const error = await gateway.process(request('combo-mixed', [plainUser], { tools: [strictTool] })).catch(e => e);
+  expect(hits).toBe(1);
+  expect(error.statusCode).toBe(503);
+});
+
+it('never calls the consuming breaker gate for an unencodable model', async () => {
+  const upstream = await startChatUpstream();
+  const gateway = boot(upstream.base);
+  const manager = gateway.getCircuitBreakerManager();
+  const original = manager.canExecuteScoped.bind(manager);
+  const checked: string[] = [];
+  manager.canExecuteScoped = (model, key) => {
+    checked.push(model);
+    return original(model, key);
+  };
+  await gateway.process(request('combo-mixed', [plainUser], { tools: [strictTool] }));
+  expect(checked).toEqual(['chat']);
+});

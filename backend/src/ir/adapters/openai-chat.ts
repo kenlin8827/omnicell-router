@@ -9,6 +9,7 @@ import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { planSystemPlacement, systemItemCache, systemItemText, systemPlacementFor } from '../system-placement.js';
 import {
   assertCanonicalRequestSupported,
   assertCanonicalResponseSupported,
@@ -39,7 +40,17 @@ export interface ChatAdapterOptions {
    * DeepSeek/Qwen/Kimi host that reads `enable_thinking` / `thinking.type` and
    * would otherwise ignore or 400 the OpenAI spelling.
    */
-  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean };
+  compatibility?: {
+    reasoningField?: string;
+    suppressReasoningEffort?: boolean;
+    /**
+     * Restore the legacy single-message fold for a host that rejects a `system`
+     * message anywhere but index 0. Default false: an instruction the client sent
+     * after the first user turn stays at that position, because relocating it above
+     * the history it qualifies changes the prompt the model is told to obey.
+     */
+    foldMidConversationSystem?: boolean;
+  };
 }
 
 function unsupported(code: string, message: string): never {
@@ -394,20 +405,42 @@ export function irToChatRequest(
     }
     return assistant;
   };
-  // Mirror Responses/Anthropic/Google: fold instructions + system/developer into
-  // ONE system message so cross-provider failover cannot duplicate the prompt.
+  // Instructions BEFORE the conversation started fold into the wire's one prompt-level
+  // system message, so cross-provider failover cannot duplicate the prompt. Instructions
+  // the client sent AFTER the first user turn stay where they were sent — a chat message
+  // list carries a role at any index, and this host-agnostic mapping is what keeps a
+  // per-turn rule (a date line, a compaction hand-over note) scoped to its turn instead
+  // of promoting it to a permanent head-of-prompt instruction.
+  const systemPlan = planSystemPlacement(ir.input);
+  const foldMidSystem = systemPlacementFor('openai-chat', options.compatibility) === 'fold';
   const systemChunks: string[] = [];
   let systemCache: CacheBreakpoint | undefined;
   if (ir.instructions) systemChunks.push(ir.instructions);
 
   for (const item of ir.input) {
     if (item.type === 'message' && (item.role === 'system' || item.role === 'developer')) {
+      if (systemPlan.expired.includes(item)) continue;
+      if (!foldMidSystem && systemPlan.midConversation.includes(item)) {
+        assistant = undefined;
+        messages.push({
+          // `developer` is mapped to `system` here exactly as the leading fold does:
+          // the long tail of chat-compat hosts 400 on the OpenAI `developer` role, and
+          // `supportsDeveloperRole` stays inert (config/types.ts) for this adapter.
+          role: 'system',
+          content: systemItemText(item, () => unsupported('system_part', 'Chat system/developer messages carry text only.')),
+          ...(options.carrierExtensions !== false && systemItemCache(item)
+            ? { cache_control: cacheControlOf(systemItemCache(item)!) }
+            : {}),
+        });
+        continue;
+      }
       const texts = item.content.map((part) => {
         if (part.type !== 'text') unsupported('system_part', 'Chat system/developer messages carry text only.');
         if (!systemCache && part.cache) systemCache = part.cache;
         return part.text;
       });
-      if (texts.length) systemChunks.push(texts.join('\n\n'));
+      if (!texts.length) continue; // an empty block is not a block: emitting it adds separators only
+      systemChunks.push(texts.join('\n\n'));
       if (!systemCache && item.cache) systemCache = item.cache;
       continue;
     }
@@ -590,7 +623,8 @@ export function irToChatRequest(
   };
 }
 
-export function usageToIR(usage: ChatCompletionResponse['usage']): Usage {
+export function usageToIR(usage: ChatCompletionResponse['usage']): Usage | undefined {
+  if (!usage) return undefined;
   return {
     inputTokens: usage?.prompt_tokens ?? 0,
     outputTokens: usage?.completion_tokens ?? 0,
@@ -665,7 +699,7 @@ export function chatResponseToIR(resp: ChatCompletionResponse): CanonicalRespons
     ...(primary.reason ? { reason: primary.reason } : {}),
     output: primary.output,
     ...(candidates.length > 1 ? { candidates } : {}),
-    usage: usageToIR(resp.usage),
+    ...(resp.usage ? { usage: usageToIR(resp.usage) } : {}),
     ...(resp.system_fingerprint ? { systemFingerprint: resp.system_fingerprint } : {}),
   };
 }
@@ -716,41 +750,46 @@ export function irToChatResponse(ir: CanonicalResponse, id: string, model: strin
   const candidates = ir.candidates?.length
     ? ir.candidates
     : [{ index: 0, status: ir.status, ...(ir.reason ? { reason: ir.reason } : {}), output: ir.output }];
+  const usage = ir.usage;
   return {
     id,
     object: 'chat.completion',
     created: ir.createdAt ?? Math.floor(Date.now() / 1000),
     model,
     choices: candidates.map(candidateToChatChoice),
-    usage: {
-      prompt_tokens: ir.usage.inputTokens,
-      completion_tokens: ir.usage.outputTokens,
-      total_tokens: ir.usage.totalTokens ?? ir.usage.inputTokens + ir.usage.outputTokens,
-      ...(ir.usage.cachedInputTokens !== undefined || ir.usage.audioInputTokens !== undefined
-        ? {
-          prompt_tokens_details: {
-            ...(ir.usage.cachedInputTokens !== undefined ? { cached_tokens: ir.usage.cachedInputTokens } : {}),
-            ...(ir.usage.audioInputTokens !== undefined ? { audio_tokens: ir.usage.audioInputTokens } : {}),
-          },
-        }
-        : {}),
-      ...(ir.usage.reasoningTokens !== undefined || ir.usage.audioOutputTokens !== undefined ||
-        ir.usage.acceptedPredictionTokens !== undefined ||
-        ir.usage.rejectedPredictionTokens !== undefined
-        ? {
-          completion_tokens_details: {
-            ...(ir.usage.reasoningTokens !== undefined ? { reasoning_tokens: ir.usage.reasoningTokens } : {}),
-            ...(ir.usage.audioOutputTokens !== undefined ? { audio_tokens: ir.usage.audioOutputTokens } : {}),
-            ...(ir.usage.acceptedPredictionTokens !== undefined
-              ? { accepted_prediction_tokens: ir.usage.acceptedPredictionTokens }
-              : {}),
-            ...(ir.usage.rejectedPredictionTokens !== undefined
-              ? { rejected_prediction_tokens: ir.usage.rejectedPredictionTokens }
-              : {}),
-          },
-        }
-        : {}),
-    },
+    ...(usage
+      ? {
+        usage: {
+          prompt_tokens: usage.inputTokens,
+          completion_tokens: usage.outputTokens,
+          total_tokens: usage.totalTokens ?? usage.inputTokens + usage.outputTokens,
+          ...(usage.cachedInputTokens !== undefined || usage.audioInputTokens !== undefined
+            ? {
+              prompt_tokens_details: {
+                ...(usage.cachedInputTokens !== undefined ? { cached_tokens: usage.cachedInputTokens } : {}),
+                ...(usage.audioInputTokens !== undefined ? { audio_tokens: usage.audioInputTokens } : {}),
+              },
+            }
+            : {}),
+          ...(usage.reasoningTokens !== undefined || usage.audioOutputTokens !== undefined ||
+            usage.acceptedPredictionTokens !== undefined ||
+            usage.rejectedPredictionTokens !== undefined
+            ? {
+              completion_tokens_details: {
+                ...(usage.reasoningTokens !== undefined ? { reasoning_tokens: usage.reasoningTokens } : {}),
+                ...(usage.audioOutputTokens !== undefined ? { audio_tokens: usage.audioOutputTokens } : {}),
+                ...(usage.acceptedPredictionTokens !== undefined
+                  ? { accepted_prediction_tokens: usage.acceptedPredictionTokens }
+                  : {}),
+                ...(usage.rejectedPredictionTokens !== undefined
+                  ? { rejected_prediction_tokens: usage.rejectedPredictionTokens }
+                  : {}),
+              },
+            }
+            : {}),
+        },
+      }
+      : {}),
     ...(ir.systemFingerprint ? { system_fingerprint: ir.systemFingerprint } : {}),
   };
 }

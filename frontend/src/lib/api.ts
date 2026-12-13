@@ -997,6 +997,11 @@ export interface TraceRecord {
   request: {
     model: string;
     userPromptSummary: string;
+    systemPromptBytes?: number;
+    toolsSchemaBytes?: number;
+    absorbedCacheMarkers?: number;
+    midConversationSystemCount?: number;
+    midConversationSystemPlacement?: 'mid-conversation' | 'fold' | 'clear-at-expired';
     messageCount: number;
     hasSystemPrompt: boolean;
     hasToolsOrSchema: boolean;
@@ -1045,6 +1050,14 @@ export interface TraceRecord {
     failoverOccurred?: boolean;
     failoverAttempts?: number;
     failoverPath?: string[];
+    /**
+     * Chain members stood down WITHOUT a dial (ADR-0033 amendment): the request
+     * could not be encoded on the wire that member would have dialed, which is a
+     * fact about (wire × request) that a retry cannot change — so no attempt,
+     * limiter slot or breaker canary was spent on them. Absent when every member
+     * was dialable (an empty array is never recorded).
+     */
+    structuralSkips?: Array<{ model: string; wire: string; code: string; message: string }>;
     inplaceRetries?: number;
     /**
      * Thinking-effort observability (mirrors backend ExecutionTrace):
@@ -1235,7 +1248,12 @@ export interface CaptureEvent {
   /** Write-time turn identity, copied onto EVERY event of the request. */
   turnIndex: number | null;
   isPromptStart: boolean;
-  turnDecision: 'new_prompt' | 'continuation' | 'ambiguous_compaction' | 'no_prompt';
+  turnDecision:
+    | 'new_prompt'
+    | 'continuation'
+    | 'ambiguous_compaction'
+    | 'compaction_handover'
+    | 'no_prompt';
   /** 1-based attempt ordinal within (requestId, direction). */
   attempt: number;
   /** One HTTP request/response pair shares one exchangeId. */
@@ -1343,7 +1361,12 @@ export interface CaptureRequest {
   /** Immutable, session-scoped write-time turn ordinal. `null` = no turn. */
   turnIndex: number | null;
   isPromptStart: boolean;
-  turnDecision: 'new_prompt' | 'continuation' | 'ambiguous_compaction' | 'no_prompt';
+  turnDecision:
+    | 'new_prompt'
+    | 'continuation'
+    | 'ambiguous_compaction'
+    | 'compaction_handover'
+    | 'no_prompt';
   /** Display-only prompt text, present on the prompt-start request. */
   promptSummary?: string;
   /** 1-based REQUEST ordinal inside the read window (the pager's unit). */
@@ -1696,6 +1719,26 @@ export interface SessionRecord {
   lastActualEffort?: ReasoningEffort;
   lastEffortSource?: 'client' | 'judge' | 'entry' | 'directive' | 'default' | 'escalation';
   lastReasoningDegraded?: boolean;
+  /**
+   * Summed FIXED-PREFIX bytes over the traces that measured one, and how many
+   * traces that was. The prefix is the instruction text plus the tool
+   * definitions — the part a conversation re-sends unchanged on every request.
+   * Divide over `fixedPrefixTurns`, never over `traces`: `0`/`0` means
+   * unmeasured (every trace predates the fields), which is not zero overhead.
+   * See `docs/design/prefix-overhead.md`.
+   */
+  fixedPrefixBytes: number;
+  fixedPrefixTurns: number;
+  fixedPrefixInputTokens: number;
+  /**
+   * Cache breakpoints the CLIENT sent that the served wire cannot place, summed
+   * over the traces that absorbed at least one, plus how many of them there were.
+   * ADR-0053: an unplaceable marker is ABSORBED (dropped, never a 400) because the
+   * carrier caches that prefix on its own — so this pair is the operator's only
+   * evidence that a marker went nowhere. `0`/`0` means no request absorbed any.
+   */
+  absorbedCacheMarkers: number;
+  absorbedCacheTurns: number;
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
   apiKeys?: CaptureKeyIdentity[];

@@ -5,6 +5,7 @@ import type { CaptureKeyIdentity } from '../capture/recorder.js';
 import type { ClientConversationRef } from '../session/session-manager.js';
 import { mintRequestId } from '../observability/request-identity.js';
 import type { TurnDecision } from '../capture/turn-boundary.js';
+import type { StructuralSkip } from '../providers/dial-wire.js';
 import { openTraceStore, type TraceStore } from './persist.js';
 import { percentile } from '../utils/percentile.js';
 
@@ -83,6 +84,33 @@ export interface ExecutionTrace {
     hasSystemPrompt: boolean;
     hasToolsOrSchema: boolean;
     /**
+     * UTF-8 size of the FIXED PREFIX this request carried: its instruction text
+     * (declared `instructions` plus every leading system
+     * item, joined the way the encoders join it) and its serialized tool
+     * definitions. Measured on the normalized inbound IR by `prefixBytesOf`.
+     *
+     * Observability only. The gateway relays these bytes unchanged — pruning an
+     * unused tool definition or rewriting a schema would breach prompt integrity
+     * and the stable-prefix rule of the cache gate — so their size exists to
+     * SHOW an operator the repeated overhead, never to shrink it here. The
+     * console divides them by a byte-per-token estimate and says so; the figures
+     * are bytes, not tokens (`docs/design/prefix-overhead.md`).
+     *
+     * Forgiving forward-compat: absent on traces written before the fields
+     * existed (and on internal calls that carry no request), where the session
+     * aggregate reports the prefix as UNMEASURED instead of zero.
+     */
+    systemPromptBytes?: number;
+    toolsSchemaBytes?: number;
+    /**
+     * Cache markers the served wire ACCEPTED but could not place, so it dropped
+     * them (ADR-0053: the wire caches the stable prefix implicitly, so the drop
+     * costs no bytes). Recorded so an absorbed drop is never invisible — this is
+     * the number that says "the client asked for a breakpoint and the wire
+     * satisfied the same boundary on its own".
+     */
+    absorbedCacheMarkers?: number;
+    /**
      * INBOUND stream tag: the response shape actually written to the client
      * (client `stream === true` after the C-3 normalization, or
      * `streaming.client.mode: always`). Forgiving forward-compat: traces
@@ -134,6 +162,24 @@ export interface ExecutionTrace {
      * wires that carry no client id at all).
      */
     clientRef?: ClientConversationRef;
+    /**
+     * How many `system`/`developer` instructions arrived AFTER the first user
+     * turn (ADR-0051). Counted on the normalized inbound IR, before any encoder
+     * runs, so it describes what the client sent rather than what the wire
+     * could carry. `0` is the ordinary case.
+     */
+    midConversationSystemCount?: number;
+    /**
+     * The placement regime this request's instructions were served under
+     * (ADR-0051): `mid-conversation` = a mid-conversation instruction kept at its index,
+     * `fold` = the outbound protocol has no mid slot (or the operator opted into
+     * `compatibility.foldMidConversationSystem`) so it joined the head, and
+     * `clear-at-expired` = an instruction whose `clear_at` scope had already
+     * passed was withheld. Recorded so an operator can tell which regime a route
+     * ran under without diffing payloads. Forgiving forward-compat: absent on
+     * rows written before this field existed.
+     */
+    midConversationSystemPlacement?: 'mid-conversation' | 'fold' | 'clear-at-expired';
   };
   routing: {
     targetTier: TierLevel;
@@ -222,6 +268,12 @@ export interface ExecutionTrace {
     failoverOccurred?: boolean;
     failoverAttempts?: number;
     failoverPath?: string[];
+    /**
+     * Chain members the turn could not even encode — a verdict about the pair
+     * wire × request shape, so they are NOT failover entries: nothing was dialed
+     * and no attempt was spent (ADR-0033 amendment). Absent when empty.
+     */
+    structuralSkips?: StructuralSkip[];
     inplaceRetries?: number;
     /**
      * Thinking-effort observability (mirrors ExecutionResult):
@@ -716,6 +768,27 @@ export class TraceTracker {
     lastActualEffort?: ReasoningEffort;
     lastEffortSource?: EffortSource;
     lastReasoningDegraded?: boolean;
+    /**
+     * Sum of the per-request fixed-prefix bytes over the traces that reported
+     * them, and how many traces that was. Kept as a SUM + COUNT pair rather than
+     * a rate so the console divides over the SAME subset: a legacy trace without
+     * the fields must not dilute a measured prefix, and `0` / `0` means
+     * UNMEASURED (no trace ever reported), which is not the same statement as a
+     * genuine zero-byte prefix.
+     */
+    fixedPrefixBytes: number;
+    fixedPrefixTurns: number;
+    fixedPrefixInputTokens: number;
+    /**
+     * Absorbed cache markers: a client sent cache breakpoints the served wire
+     * cannot place, so the gate DROPPED them (ADR-0053 — absorbed, never refused).
+     * Sum + count of the traces that reported one, because the count is what
+     * makes the row honest: `0` / `0` means no absorption happened, and the
+     * console renders nothing rather than "0 dropped" on a session that never
+     * carried a marker.
+     */
+    absorbedCacheMarkers: number;
+    absorbedCacheTurns: number;
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -729,6 +802,11 @@ export class TraceTracker {
     let genMsSum = 0;
     let stalledMsSum = 0;
     let stallWindowMs = 0;
+    let fixedPrefixBytes = 0;
+    let fixedPrefixTurns = 0;
+    let fixedPrefixInputTokens = 0;
+    let absorbedCacheMarkers = 0;
+    let absorbedCacheTurns = 0;
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
@@ -766,6 +844,18 @@ export class TraceTracker {
         stalledMsSum += t.execution.stalledMs;
         stallWindowMs += t.execution.genMs;
       }
+      const prefixBytes = typeof t.request.systemPromptBytes === 'number' || typeof t.request.toolsSchemaBytes === 'number'
+        ? (t.request.systemPromptBytes ?? 0) + (t.request.toolsSchemaBytes ?? 0)
+        : null;
+      if (prefixBytes !== null) {
+        fixedPrefixBytes += prefixBytes;
+        fixedPrefixTurns++;
+        fixedPrefixInputTokens += t.finops.inputTokens;
+      }
+      if (typeof t.request.absorbedCacheMarkers === 'number' && t.request.absorbedCacheMarkers > 0) {
+        absorbedCacheMarkers += t.request.absorbedCacheMarkers;
+        absorbedCacheTurns++;
+      }
     }
     const last = traces[traces.length - 1];
     const byModel =
@@ -797,6 +887,11 @@ export class TraceTracker {
       lastActualEffort: last?.execution.actualEffort,
       lastEffortSource: last?.execution.effortSource,
       lastReasoningDegraded: last?.execution.reasoningDegraded,
+      fixedPrefixBytes,
+      fixedPrefixTurns,
+      fixedPrefixInputTokens,
+      absorbedCacheMarkers,
+      absorbedCacheTurns,
     };
   }
 

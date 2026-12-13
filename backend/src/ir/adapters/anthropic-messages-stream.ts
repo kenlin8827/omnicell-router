@@ -27,7 +27,7 @@ export class AnthropicMessagesStreamDecoder {
   private nativeTerminal = false;
   private terminalSent = false;
   private stopReason: string | undefined;
-  private usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  private usage: Usage | undefined;
 
   public get terminated(): boolean {
     return this.nativeTerminal;
@@ -46,7 +46,7 @@ export class AnthropicMessagesStreamDecoder {
           ...(typeof message.id === 'string' ? { id: message.id } : {}),
           ...(typeof message.model === 'string' ? { model: message.model } : {}),
         },
-        { type: 'response.usage', usage: this.usage },
+        ...(this.usage ? [{ type: 'response.usage', usage: this.usage } satisfies StreamEvent] : []),
       ];
     }
     if (type === 'content_block_start') {
@@ -155,8 +155,8 @@ export class AnthropicMessagesStreamDecoder {
       if (typeof delta.stop_reason === 'string') this.stopReason = delta.stop_reason;
       const events: StreamEvent[] = [];
       if (frame.usage && typeof frame.usage === 'object') {
-        this.mergeUsage(record(frame.usage));
-        events.push({ type: 'response.usage', usage: this.usage });
+        const usage = this.mergeUsage(record(frame.usage));
+        events.push({ type: 'response.usage', usage });
       }
       return events;
     }
@@ -233,23 +233,24 @@ export class AnthropicMessagesStreamDecoder {
     return [{ type: 'response.output_item.done', index, item: { ...state.item } }];
   }
 
-  private mergeUsage(raw: Record<string, any>): void {
-    const next = anthropicUsageFromWire(raw);
+  private mergeUsage(raw: Record<string, any>): Usage {
+    const prev = this.usage ?? { inputTokens: 0, outputTokens: 0 };
+    const next = anthropicUsageFromWire(raw) ?? { inputTokens: 0, outputTokens: 0 };
     const prevUncached = Math.max(
       0,
-      this.usage.inputTokens - (this.usage.cachedInputTokens ?? 0) - (this.usage.cacheWriteTokens ?? 0),
+      prev.inputTokens - (prev.cachedInputTokens ?? 0) - (prev.cacheWriteTokens ?? 0),
     );
     const uncached = typeof raw.input_tokens === 'number' ? raw.input_tokens : prevUncached;
     const cached = typeof raw.cache_read_input_tokens === 'number'
       ? raw.cache_read_input_tokens
-      : (this.usage.cachedInputTokens ?? 0);
+      : (prev.cachedInputTokens ?? 0);
     const write = typeof raw.cache_creation_input_tokens === 'number'
       ? raw.cache_creation_input_tokens
-      : (this.usage.cacheWriteTokens ?? 0);
+      : (prev.cacheWriteTokens ?? 0);
     const hasInput = raw.input_tokens !== undefined || raw.cache_read_input_tokens !== undefined ||
       raw.cache_creation_input_tokens !== undefined;
-    this.usage = {
-      ...this.usage,
+    const merged: Usage = {
+      ...prev,
       ...(hasInput ? {
         inputTokens: uncached + cached + write,
         cachedInputTokens: cached,
@@ -260,7 +261,9 @@ export class AnthropicMessagesStreamDecoder {
       ...(raw.output_tokens !== undefined ? { outputTokens: next.outputTokens } : {}),
       ...(next.reasoningTokens !== undefined ? { reasoningTokens: next.reasoningTokens } : {}),
     };
-    this.usage.totalTokens = this.usage.inputTokens + this.usage.outputTokens;
+    merged.totalTokens = merged.inputTokens + merged.outputTokens;
+    this.usage = merged;
+    return merged;
   }
 
   private wireIndex(value: unknown): number {

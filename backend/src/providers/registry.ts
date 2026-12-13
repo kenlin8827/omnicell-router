@@ -319,6 +319,15 @@ export class ProviderRegistry {
   }
 
   /**
+   * True when every dial is answered locally (see {@link execute}): there is no
+   * outbound wire to scan for encodability, so a structural refusal would
+   * describe a wire that is never used.
+   */
+  public get isMockMode(): boolean {
+    return this.mockMode;
+  }
+
+  /**
    * Aggregate model availability across its credential chain:
    * the chain's credential prefixes feed `modelAvailability`, so a model whose
    * credentials are ALL tuple-OPEN/SUSPECT reads as unavailable. A model-scope

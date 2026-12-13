@@ -68,10 +68,16 @@ export interface ProviderConfig {
    * upstream — that does NOT read `reasoning_effort` — actually controllable
    * instead of silently ignoring or 400-ing. `suppressReasoningEffort: true`
    * drops the field entirely for an upstream that rejects it.
+   *  - `foldMidConversationSystem: true` — collapse instructions that arrive
+   *    AFTER the first user turn into the head system message instead of
+   *    relaying them at their position. The opt-out for a host that 400s (or
+   *    silently misreads) a mid-list `system` message; default OFF, because
+   *    relocating one promotes a per-turn rule to a permanent one.
    */
   compatibility?: {
     reasoningField?: string;
     suppressReasoningEffort?: boolean;
+    foldMidConversationSystem?: boolean;
   };
 }
 
@@ -162,10 +168,14 @@ export interface ModelRegistration {
    *    that rejects it. NOT editable in the console model form, so a console
    *    save preserves it from the existing def (only `reasoningField` is
    *    form-managed; a save must not erase the half it cannot edit).
+   *  - `foldMidConversationSystem: true` — fold instructions sent after the
+   *    first user turn into the head system message. The escape hatch for an
+   *    upstream that cannot carry a mid-list system message; absent means the
+   *    position is preserved (see `ir/system-placement.ts`).
    * A per-provider `ProviderConfig.compatibility` is the fallback when the model
    * carries none.
    */
-  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean };
+  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean };
   /**
    * Developer-role capability flag, retained for config forward-compatibility.
    * The OpenAI `developer` role (o1 series) is accepted by OpenAI official

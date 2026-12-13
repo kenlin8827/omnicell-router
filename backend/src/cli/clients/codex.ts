@@ -426,6 +426,15 @@ export class CodexClientAdapter implements ClientAdapter {
       experimental_supported_tools: [],
       context_window: window,
       max_context_window: window,
+      // Compaction boundary (ADR-0050 §5, measured): the binary compacts at
+      // this percent of `context_window`, and its own stock rows declare 95.
+      // A synthetic row carries a window WE reported (a catalog
+      // `contextWindow`, else 262,144), so an overflow is a hard 400 in the
+      // middle of a session while early compaction costs one summary — 80
+      // buys the room. Deliberately NOT paired with
+      // `auto_compact_token_limit`: it declares the same boundary a second
+      // time, and a percentage scales with whatever window the row carries.
+      effective_context_window_percent: 80,
       input_modalities: image ? ['text', 'image'] : ['text'],
     };
   }

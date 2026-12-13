@@ -50,8 +50,6 @@ export interface CacheParams {
   key?: string;
   retention?: string;
   options?: Record<string, unknown>;
-  /** Message- or part-level marker without a dedicated part slot. */
-  breakpoints?: CacheBreakpoint[];
 }
 
 export interface GenerationParams {
@@ -170,6 +168,11 @@ export interface MessageItem {
   content: ContentPart[];
   name?: string;
   cache?: CacheBreakpoint;
+  /** Carrier `clear_at` (`anthropic-messages`): the instruction is scoped to the turn
+   *  it arrived in and expires when the next user message arrives, so it must never
+   *  become a permanent prompt-level rule. Only the literal the vendor defines is
+   *  carried; an unknown value stays absent (treated as "no scope stated"). */
+  clearAt?: 'next_user_message';
   vendor?: VendorBag;
 }
 
@@ -224,13 +227,29 @@ export interface ExtensionItem {
   payload: unknown;
 }
 
+/**
+ * Responses context-compaction item (ADR-0050 §3). The blob is opaque: the
+ * four known fields are typed, every other field stays in `payload` and is
+ * passed through untouched. On readback it is also a BARRIER — readers
+ * truncate history AT it and never cross it.
+ */
+export interface CompactionItem {
+  type: 'compaction';
+  id?: string;
+  encrypted_content?: string;
+  internal_chat_message_metadata_passthrough?: unknown;
+  /** Every field beyond the four known ones, passed through untouched. */
+  payload: Record<string, unknown>;
+}
+
 export type InputItem =
   | MessageItem
   | ToolCallItem
   | ToolResultItem
   | ReasoningItem
   | ItemReferenceItem
-  | ExtensionItem;
+  | ExtensionItem
+  | CompactionItem;
 
 export interface FunctionTool {
   name: string;
@@ -376,7 +395,8 @@ export type OutputItem =
   | AssistantMessageItem
   | ToolCallItem
   | ReasoningItem
-  | ExtensionItem;
+  | ExtensionItem
+  | CompactionItem;
 
 export interface CanonicalCandidate {
   index: number;
@@ -394,7 +414,8 @@ export interface CanonicalResponse {
   output: OutputItem[];
   /** Additional chat candidates; the primary candidate remains in `output`. */
   candidates?: CanonicalCandidate[];
-  usage: Usage;
+  /** Unknown when the upstream reported none; northbound wires then omit it (ADR-0050 §2.5). */
+  usage?: Usage;
   serviceTier?: string;
   systemFingerprint?: string;
   previousResponseId?: string;

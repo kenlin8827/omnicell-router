@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WarnThrottle } from '../observability/warn-throttle.js';
-import type { InputItem, OutputItem } from '../ir/types.js';
+import type { CompactionItem, InputItem, OutputItem } from '../ir/types.js';
 import type { ChatCompletionResponse, ChatMessage } from '../types/openai.js';
 import { chatRequestToIR, chatResponseToIR } from '../ir/adapters/openai-chat.js';
 
@@ -13,12 +13,19 @@ import { chatRequestToIR, chatResponseToIR } from '../ir/adapters/openai-chat.js
  */
 const MAX_NODES = 20_000;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_MAX_NODE_BYTES = 256 * 1024;
+/**
+ * Warn-only per-node size threshold (ADR-0050 §5). A node above it is still
+ * persisted: the node is already in memory, and dropping it from the recovery
+ * log would silently break `previous_response_id` chains on restart. Real
+ * compaction turns carry ~112KiB blobs plus the expanded history, so the
+ * default leaves headroom while still flagging pathological growth.
+ */
+const DEFAULT_MAX_NODE_BYTES = 1024 * 1024;
 const DEFAULT_MAX_TOTAL_MB = 64;
 const COMPACT_EVERY_APPENDS = 1000;
 
 export interface RespNode {
-  v: 2;
+  v: 3;
   id: string;
   parent: string | null;
   sessionId: string;
@@ -30,6 +37,7 @@ export interface RespNode {
 
 export interface RespStorePersistenceOptions {
   filePath: string;
+  /** Warn threshold, not a persistence cutoff — oversized nodes are still written. */
   maxNodeBytes?: number;
   maxTotalMB?: number;
 }
@@ -55,15 +63,98 @@ export function newResponseId(): string {
   return 'resp_' + crypto.randomBytes(12).toString('hex');
 }
 
+function extensionPayloadType(item: InputItem | OutputItem): string | undefined {
+  if (item.type !== 'extension') return undefined;
+  const p = item.payload;
+  if (typeof p !== 'object' || p === null || Array.isArray(p)) return undefined;
+  const t = (p as Record<string, unknown>).type;
+  return typeof t === 'string' ? t : undefined;
+}
+
+/** True for a compaction barrier in either representation: the first-class
+ * item, or a legacy extension catch-all slot (ADR-0050 §3 read-time). */
+export function isCompactionBarrier(item: InputItem | OutputItem): boolean {
+  return item.type === 'compaction' || extensionPayloadType(item) === 'compaction';
+}
+
+/** True for the trailing `compaction_trigger` directive (native v2). */
+export function isCompactionTrigger(item: InputItem | OutputItem): boolean {
+  return item.type !== 'compaction' && extensionPayloadType(item) === 'compaction_trigger';
+}
+
+/**
+ * ADR-0050 §3: keep everything from the most recent barrier ONWARDS — a reader
+ * truncates AT a compaction item (the barrier itself stays, it carries the
+ * summary) and never crosses back before it.
+ */
+export function truncateAtMostRecentBarrier<T extends InputItem>(input: T[]): T[] {
+  let last = -1;
+  for (let i = 0; i < input.length; i += 1) {
+    if (isCompactionBarrier(input[i]!)) last = i;
+  }
+  return last >= 0 ? input.slice(last) : input;
+}
+
+/** Drop stored `compaction_trigger` directives on REPLAY only (ADR-0050:114):
+ * replaying a directive re-triggers compaction every turn. */
+function dropCompactionTriggers(input: InputItem[]): InputItem[] {
+  return input.filter((item) => !isCompactionTrigger(item));
+}
+
+/** Promote a legacy extension-slot compaction item to first-class (idempotent). */
+function promoteCompaction<T extends InputItem | OutputItem>(item: T): T | CompactionItem {
+  if (item.type !== 'extension' || item.protocol !== 'openai-responses') return item;
+  const p = item.payload;
+  if (typeof p !== 'object' || p === null || Array.isArray(p)) return item;
+  const rec = p as Record<string, unknown>;
+  if (rec.type !== 'compaction') return item;
+  const { id, encrypted_content, internal_chat_message_metadata_passthrough } = rec;
+  const payload: Record<string, unknown> = { ...rec };
+  delete payload.type;
+  delete payload.id;
+  delete payload.encrypted_content;
+  delete payload.internal_chat_message_metadata_passthrough;
+  return {
+    type: 'compaction',
+    ...(typeof id === 'string' ? { id } : {}),
+    ...(typeof encrypted_content === 'string' ? { encrypted_content } : {}),
+    ...(internal_chat_message_metadata_passthrough !== undefined
+      ? { internal_chat_message_metadata_passthrough }
+      : {}),
+    payload,
+  };
+}
+
+/**
+ * ADR-0050 §3: PERMANENT read-time normalizer. Nodes persisted before
+ * compaction became first-class stored the blob in the extension catch-all;
+ * promote those items on every load. It is not a migration step to delete
+ * later — the raw payload fields survive verbatim, only the carrier slot
+ * changes, and the promotion is idempotent for already-normalized nodes.
+ */
+function normalizeNode(node: RespNode): RespNode {
+  return {
+    ...node,
+    v: 3,
+    input: node.input.map(promoteCompaction),
+    output: node.output.map(promoteCompaction),
+  };
+}
+
 /** Explicit v1 recovery-log migration; the live store is IR-only. */
 function nodeFromJson(raw: unknown): RespNode | null {
-  const n = raw as Partial<RespNode> & {
+  const n = raw as Omit<Partial<RespNode>, 'v'> & {
+    /** On disk this is a version NUMBER; v2 lines predate the v3 literal type. */
+    v?: number;
     assistant?: { role: 'assistant'; content: string; tool_calls?: unknown[]; reasoning_content?: string; refusal?: string };
   };
   if (!n || typeof n.id !== 'string' || (n.parent !== null && typeof n.parent !== 'string') ||
     typeof n.sessionId !== 'string' || typeof n.model !== 'string' || typeof n.createdAt !== 'number' ||
     !Array.isArray(n.input)) return null;
-  if (n.v === 2) return Array.isArray(n.output) ? n as RespNode : null;
+  if (n.v === 2 || n.v === 3) {
+    if (!Array.isArray(n.output)) return null;
+    return normalizeNode({ ...n, v: 3 } as RespNode);
+  }
   if (!n.assistant || n.assistant.role !== 'assistant' || typeof n.assistant.content !== 'string') return null;
   try {
     const input = chatRequestToIR({
@@ -82,10 +173,10 @@ function nodeFromJson(raw: unknown): RespNode | null {
       }],
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
     };
-    return {
-      v: 2, id: n.id, parent: n.parent, sessionId: n.sessionId, model: n.model,
+    return normalizeNode({
+      v: 3, id: n.id, parent: n.parent, sessionId: n.sessionId, model: n.model,
       input, output: chatResponseToIR(legacy).output, createdAt: n.createdAt,
-    };
+    });
   } catch {
     return null;
   }
@@ -110,7 +201,12 @@ export class RespStore {
     return this.nodes.size;
   }
 
-  /** Rebuild canonical history through the parent, preserving item boundaries. */
+  /**
+   * Rebuild canonical history through the parent, preserving item boundaries.
+   * ADR-0050 §3: the rebuild truncates AT the most recent compaction barrier —
+   * a reader never crosses one — and drops replayed `compaction_trigger`
+   * directives (:114), which would re-trigger compaction on every turn.
+   */
   public buildInput(parentId: string): { sessionId: string; input: InputItem[] } | null {
     const parent = this.nodes.get(parentId);
     if (!parent) return null;
@@ -128,7 +224,7 @@ export class RespStore {
     for (const node of pathNodes) {
       input.push(...node.input, ...node.output);
     }
-    return { sessionId: parent.sessionId, input };
+    return { sessionId: parent.sessionId, input: dropCompactionTriggers(truncateAtMostRecentBarrier(input)) };
   }
 
   private sweep(): void {
@@ -203,10 +299,9 @@ export class RespStore {
     const replay: RespNode[] = [];
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
-      if (Buffer.byteLength(line) > this.persist.maxNodeBytes) {
-        stats.oversized++;
-        continue;
-      }
+      // Oversized is a STAT, not a filter: the line is loaded anyway — a
+      // skipped node would silently break its chain on restart (ADR-0050 §5).
+      if (Buffer.byteLength(line) > this.persist.maxNodeBytes) stats.oversized++;
       let node: RespNode | null = null;
       try {
         node = nodeFromJson(JSON.parse(line));
@@ -230,7 +325,7 @@ export class RespStore {
     }
     stats.loaded = replay.length;
     this.sweep();
-    if (stats.expired || stats.malformed || stats.oversized) void this.compact();
+    if (stats.expired || stats.malformed) void this.compact();
     return stats;
   }
 
@@ -246,9 +341,10 @@ export class RespStore {
     }
     const bytes = Buffer.byteLength(line);
     if (bytes > p.maxNodeBytes) {
+      // Warn-only: the node is chain-critical (ADR-0050 §5). Persisting it
+      // keeps `previous_response_id` chains intact across restarts.
       this.warns.warn('resp-store-oversized',
-        `[resp-store] node ${node.id} (${bytes}B) exceeds the per-node cap — kept in memory only, it will not survive a restart.`);
-      return;
+        `[resp-store] node ${node.id} (${bytes}B) exceeds the per-node warn threshold — persisted anyway, skipping it would break its chain on restart.`);
     }
     p.appendsSinceCompact++;
     p.writeChain = p.writeChain
@@ -289,9 +385,11 @@ export class RespStore {
               for (let i = live.length - 1; i >= 0; i--) {
                 const line = JSON.stringify(live[i]) + '\n';
                 const bytes = Buffer.byteLength(line);
-                if (bytes > p.maxNodeBytes) continue;
-                if (bytes > budget) break;
-                budget -= bytes;
+                if (bytes > budget && kept.length > 0) break;
+                // A single node larger than the whole budget still wins over an
+                // empty log (ADR-0050 §5): chain integrity beats the trim.
+                if (bytes > budget) budget = 0;
+                else budget -= bytes;
                 kept.unshift(line);
               }
               const tmp = `${p.filePath}.tmp`;

@@ -112,7 +112,7 @@ export interface SnapshotResponseView {
   status: CanonicalResponse['status'];
   reason?: string;
   output: OutputItem[];
-  usage: Usage;
+  usage?: Usage;
   /**
    * Set when the wire stopped early: how many characters had reached the client
    * before it ended (ADR-0040). A reader uses this to say "interrupted after N

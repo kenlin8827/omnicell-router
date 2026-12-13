@@ -695,6 +695,54 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(status.extraModels?.sort()).toEqual(['gpt-4o']);
   });
 
+  it('Codex catalog writes schema-valid types, because one wrong field voids the whole file', async () => {
+    // Measured against codex-cli 0.166.0 (ADR-0050 §5): the catalog is all-or-nothing.
+    // `effective_context_window_percent: "eighty"` is answered with
+    // `failed to parse model_catalog_json … invalid type: string "eighty", expected i64` and the
+    // binary then serves its built-in stock catalog, so every OCR model disappears while
+    // config.toml still points at our file. Same for a missing required field — a leading row
+    // without `supported_reasoning_levels` voided an entire hand-built catalog the same way.
+    const configPath = path.join(tmpDir, 'codex-catalog-types.toml');
+    fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+
+    const adapter = new CodexClientAdapter();
+    adapter.getConfigPath = () => configPath;
+    adapter.stockCatalogLoader = fixtureStockCatalog;
+
+    await adapter.setup({
+      port: 4000,
+      models: { main: 'pro' },
+      apiKey: 'sk-test',
+      extraModels: ['gpt-4o'],
+      virtualModels: ['pro'],
+    });
+
+    const catalog = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8'),
+    ) as { models: Array<Record<string, unknown>> };
+    const entry = catalog.models.find((m) => m.slug === 'pro');
+    expect(entry).toBeDefined();
+
+    // Integers the parser type-checks as i64.
+    for (const field of ['priority', 'context_window', 'max_context_window']) {
+      expect(Number.isInteger(entry?.[field])).toBe(true);
+    }
+    expect(Number.isInteger((entry?.truncation_policy as { limit?: unknown }).limit)).toBe(true);
+    // The compaction boundary (ADR-0050 §5): pinned as a value, not merely as an integer, because
+    // 95 is the binary's own default and writing it would declare nothing while reading as a
+    // decision. A synthetic row's window is one WE reported, so the row takes the headroom.
+    expect(entry?.effective_context_window_percent).toBe(80);
+    expect(entry).not.toHaveProperty('auto_compact_token_limit');
+    // The required array whose absence rejects the whole catalog.
+    const levels = entry?.supported_reasoning_levels as Array<{ effort: string }>;
+    expect(Array.isArray(levels)).toBe(true);
+    for (const level of levels) expect(typeof level.effort).toBe('string');
+
+    // Nothing may rely on JSON.stringify dropping an undefined: an absent optional field must be
+    // absent from the object literal, never present-as-undefined (it would mask a typo in a name).
+    expect(JSON.parse(JSON.stringify(entry))).toEqual(entry);
+  });
+
   it('Codex teardown after double-setup restore-then-strips openai_base_url', async () => {
     const configPath = path.join(tmpDir, 'codex-double-url.toml');
     fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
