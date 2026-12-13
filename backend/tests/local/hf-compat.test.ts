@@ -18,7 +18,6 @@ import {
 import { fetchHfEngineCompat, resetHfCache, type HfFileEntry } from '../../src/local/hf.js';
 import { writeLocalModelSettings } from '../../src/local/settings.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
-import { MAGNITUDE_INDEX } from '../../../plugins/magnitude-engine/catalog.js';
 
 const NATIVE_ID = 'compat-native-stub';
 const INPLACE_ID = 'compat-inplace-stub';
@@ -211,26 +210,47 @@ describe('fetchHfEngineCompat — header evidence outranks a config hint', () =>
   });
 });
 
-describe('Magnitude recognition', () => {
-  test('a repo whose GGUF header is a declared Magnitude arch is verified', async () => {
-    const id = 'compat-magnitude-catalog-stub';
-    // The REAL committed catalog: recognition must follow its `architectures`
-    // declarations, not a fixture that could drift from the plugin.
+describe('catalog-declared architectures', () => {
+  test('a GGUF header matching a declared arch is verified, and an undeclared one is not', async () => {
+    const id = 'compat-arch-catalog-stub';
+    // The catalog's own `architectures` list is the ONLY vocabulary the header
+    // probe consults (`engineServedArches` reads `familyArches` plus every
+    // family's `architectures`), so this block drives the probe through a
+    // catalog instead of a runtime list. The catalog is built inline: a unit
+    // test never imports a `plugins/` tree, because that tree is gitignored and a
+    // dependency on one turned this file red on a clean checkout.
     registerEngine(engineDef(id, {
       placement: 'gateway',
       accepts: { ngl: true, kv: false, spec: false, vision: false },
       serves: () => ({ serves: true, family: true }),
       spawnPlan: async () => ({ error: 'test double never launches' }),
-      catalog: () => MAGNITUDE_INDEX,
+      catalog: () => ({
+        families: [{
+          id: 'arch-family',
+          title: 'Arch Family',
+          by: 'example',
+          about: 'test double',
+          architectures: ['qwen35moe'],
+          layout: { kind: 'gguf-pack' },
+          models: [],
+        }],
+      }),
     }));
     const realFetch = globalThis.fetch;
+    let arch = 'qwen35moe';
     globalThis.fetch = (async () => new Response(new Uint8Array(buildGguf([
-      { key: 'general.architecture', type: 'string', value: 'qwen35moe' },
+      { key: 'general.architecture', type: 'string', value: arch },
     ])), { status: 206 })) as typeof fetch;
     try {
       resetHfCache();
-      const compat = await fetchHfEngineCompat('example/magnitude-arch', [file('model.gguf')]);
-      expect(compat!.engines[id]).toBe('verified');
+      const declared = await fetchHfEngineCompat('example/arch-declared', [file('model.gguf')]);
+      expect(declared!.engines[id]).toBe('verified');
+      // A header the catalog does NOT declare is `unsupported`, never a guess:
+      // the same probe, one architecture over.
+      resetHfCache();
+      arch = 'qwen3moe';
+      const undeclared = await fetchHfEngineCompat('example/arch-undeclared', [file('model.gguf')]);
+      expect(undeclared!.engines[id]).toBe('unsupported');
     } finally {
       globalThis.fetch = realFetch;
       unregisterEngine(id);
