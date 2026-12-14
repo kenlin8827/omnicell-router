@@ -211,6 +211,13 @@ describe('surface table — row-level shape', () => {
       assert.equal(detectSurface(s.routePath.toUpperCase()), s, `${s.wire}: detection is case-insensitive`);
       assert.ok(INFERENCE_ROUTE_PATHS.has(s.routePath), `${s.wire}: routePath is absent from the metered inference set — its traffic would route and bill but never hit a rate-limit window`);
     }
+    for (const path of [
+      '/v1beta/models/gemini-test:generateContent',
+      '/v1beta/models/gemini-test:streamGenerateContent?alt=sse',
+    ]) {
+      assert.equal(detectSurface(path), null, 'Gemini is an upstream carrier only');
+      assert.ok(!INFERENCE_ROUTE_PATHS.has(path.split('?')[0]!));
+    }
     for (const junk of ['', '/', '/v1/chat/completion', '/v1/chat/completions/extra', '/api/admin/models', '/systemoneX']) {
       assert.equal(detectSurface(junk), null, `'${junk}' must not be claimed by any surface`);
     }

@@ -56,6 +56,15 @@ the selected carriers. It checks that the answer retains a synthetic incident
 code and reports input and cached token counts separately. These checks can
 incur upstream usage. Local fixtures do not establish production cache rates.
 
+For a restart canary, use a staging gateway with Responses persistence and a known
+Responses model that supports explicit compaction. Set `OCR_LIVE_TEST=1` and
+`OCR_LIVE_GATEWAY_BASE_URL`, `OCR_LIVE_GATEWAY_API_KEY`, and `OCR_LIVE_GATEWAY_MODEL`.
+Run `bun --no-env-file scripts/test-live-gateway-restart.ts prepare`. Restart the
+gateway using the same persistence directory, deploy target, and credential.
+Supply the printed checkpoint as `OCR_LIVE_GATEWAY_CHECKPOINT` and rerun with
+`resume`. The script verifies recall using the gateway's response ID and reports
+usage fields without printing the encrypted context. It does not restart the gateway.
+
 The following sections describe the original design and the earlier experiments.
 
 ## §0 Scope

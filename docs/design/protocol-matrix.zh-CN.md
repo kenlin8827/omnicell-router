@@ -117,7 +117,7 @@ ADR-0054 §1 废弃了 `tool_result_error` 拒绝——它在一次生产会话�
 
 ## 8. 明确边界与后续工作
 
-- 没有 Gemini 北向协议面。
+- Gemini 仅作为上游协议使用。网关不注册 Gemini SDK 的推理入口。独立代理透传仍按代理自身的规则处理。
 - Responses 北向 Conversations、background 执行／轮询与自动 truncation 均显式拒绝，不是已实现的网关功能。
 - 插件 model-service API v1 仍是有版本的 Chat 执行器边界；未宣称也未实现插件原生 IR v2。
 - System One 是决策协议，不是另一种 chat item 协议面。

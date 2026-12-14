@@ -128,7 +128,7 @@ Live checks are not part of ordinary CI evidence until they have actually run ag
 
 ## 8. Explicit boundaries and remaining work
 
-- There is no Gemini northbound surface.
+- Gemini is available as an upstream carrier. Gemini SDK inference paths are not mounted as gateway ingress routes. Explicit proxy forwarding outside the gateway protocol surfaces follows its own routing policy.
 - Responses northbound Conversations, background execution/polling and automatic truncation are rejected explicitly; they are not implemented gateway features.
 - Plugin model-service API v1 remains a versioned Chat executor boundary. A native plugin IR v2 contract is not claimed or implemented.
 - System One is a decision protocol, not another chat item surface.

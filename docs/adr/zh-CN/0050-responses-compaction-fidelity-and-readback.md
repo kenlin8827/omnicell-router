@@ -39,6 +39,13 @@ Chat、Anthropic 和 Responses 入口使用核心上游时，网关根据客户�
 可测各选中协议压缩前后的同一段历史。测试检查答复是否保留事故码，并分别报告输入与缓存 token。
 这些检查会产生上游用量，本地样本无法确定生产缓存命中率。
 
+重启检查使用开启 Responses 持久化的预发布网关，以及支持显式压缩的 Responses 模型。
+设置 `OCR_LIVE_TEST=1`、`OCR_LIVE_GATEWAY_BASE_URL`、`OCR_LIVE_GATEWAY_API_KEY`
+和 `OCR_LIVE_GATEWAY_MODEL`，运行 `bun --no-env-file scripts/test-live-gateway-restart.ts prepare`。
+保留同一持久化目录、上游部署和凭证，按原流程重启网关，再将输出的 checkpoint 设为
+`OCR_LIVE_GATEWAY_CHECKPOINT`，以 `resume` 参数运行同一脚本。脚本通过网关响应 ID 检查
+重启后的记忆召回，并报告用量。脚本不会自行重启网关，也不会输出加密压缩内容。
+
 以下各节保留原始设计及早期实测记录。
 
 ## §0 范围
