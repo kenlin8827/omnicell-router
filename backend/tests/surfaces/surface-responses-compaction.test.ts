@@ -12,6 +12,8 @@ import { responseIR } from '../helpers/ir.js';
 import { assertCanonicalRequestSupported } from '../../src/ir/validate.js';
 import { repairToolCallPairing } from '../../src/pipeline/tool-pairing.js';
 import { RespStore } from '../../src/session/resp-store.js';
+import { canonicalToResponsesPayload, responsesRequestToIR } from '../../src/ir/adapters/openai-responses.js';
+import type { ModelRegistration } from '../../src/config/types.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 
 /**
@@ -132,6 +134,13 @@ describe('responses surface — context compaction', () => {
     });
   });
 
+  it('round-trips explicit empty string fields in an opaque compaction item', () => {
+    const item = wireCompaction({ id: '', encrypted_content: '' });
+    const request = responsesRequestToIR({ model: 'auto', input: [item] });
+    const model = { id: 'mock-c', upstreamModel: 'mock-c' } as ModelRegistration;
+    assert.deepEqual(canonicalToResponsesPayload(request, model).input[0], item);
+  });
+
   it('rebuild truncates AT the barrier: pre-compaction history never re-inflates', async () => {
     const { t: t1, sent: sent1 } = makeFakeTransport();
     const o1 = makeStubOrchestrator();
@@ -155,6 +164,34 @@ describe('responses surface — context compaction', () => {
     assert.deepEqual(input[0], {
       type: 'compaction', id: 'c-1', encrypted_content: 'EC', payload: { future_field: 42 },
     }, 'the barrier re-renders verbatim, "before" is gone');
+  });
+
+  it('rejects a broken chain at the surface and accepts a fresh compaction boundary', async () => {
+    const parsed = responsesSurface.parse({ model: 'auto', input: [userMsg('retained tail')] });
+    assert.ok('state' in parsed);
+    const state = parsed.state as Record<string, unknown>;
+    // Simulate a retained response whose earlier node has been evicted.
+    await responsesSurface.afterResult!(stubResult('mock-c', okResponse), {
+      ...state, parent: 'evicted-response-id',
+    });
+
+    const rejected = makeFakeTransport();
+    const first = makeStubOrchestrator();
+    await runChatSurface(rejected.t, responsesSurface, first.orchestrator, {
+      model: 'auto', previous_response_id: state.respId, input: [userMsg('follow-up')],
+    });
+    assert.equal(rejected.sent()[0]!.status, 400);
+    assert.match(JSON.stringify(rejected.sent()[0]!.payload), /required history is missing/);
+    assert.equal(first.processed.length, 0);
+
+    const recovered = makeFakeTransport();
+    const second = makeStubOrchestrator();
+    await runChatSurface(recovered.t, responsesSurface, second.orchestrator, {
+      model: 'auto', previous_response_id: state.respId,
+      input: [userMsg('obsolete'), wireCompaction(), userMsg('new')],
+    });
+    assert.equal(recovered.sent()[0]!.status, 200);
+    assert.deepEqual(second.processed[0]!.request.input.map(item => item.type), ['compaction', 'message']);
   });
 
   it('message-level metadata passthrough survives parse, store and replay (ADR-0050 §2 layer 1)', async () => {

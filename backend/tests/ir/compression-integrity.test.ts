@@ -285,3 +285,36 @@ describe('capture remains on the two original protocol wires', () => {
     }
   });
 });
+
+it('Headroom leaves the canonical request untouched when it rewrites a mid-turn instruction', async () => {
+  const request: CanonicalRequest = {
+    model: 'auto', stream: false, instructions: 'policy',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { type: 'message', role: 'developer', content: [{ type: 'text', text: 'A' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'second' }] },
+      { type: 'message', role: 'developer', content: [{ type: 'text', text: 'B' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'third' }] },
+    ],
+  };
+  const original = structuredClone(request);
+  const server = serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(req) {
+      const { messages } = await req.json() as { messages: { role: string; content: string }[] };
+      messages[0]!.content = 'rewritten policy';
+      messages.find(item => item.role === 'system' && item.content === 'A')!.content = 'rewritten A';
+      return Response.json({ messages });
+    },
+  });
+  try {
+    const outcome = await applyCompression(request, {
+      headroom: { enabled: true, url: 'http://127.0.0.1:' + server.port },
+    });
+    expect(outcome.headroom).toBeNull();
+    expect(outcome.headroomSkippedReason).toMatch(/instruction/);
+    expect(request).toEqual(original);
+  } finally {
+    server.stop(true);
+  }
+});

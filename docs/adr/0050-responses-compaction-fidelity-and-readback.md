@@ -26,7 +26,7 @@ Only (2) crosses this gateway today. Codex compacts locally and then sends the F
 
 **Reopening condition (unchanged in spirit, now cheap)**: the switch now HAS a behaviour probe (`compaction_trigger` present ⇒ ON, `context compacted` ⇒ OFF), so the earlier "no readback = tombstone" argument no longer applies. Native is deferred because the default is already-safe and the implement branch is a separate product decision — not because it is unobservable.
 
-Out of scope: native implementation; a `/v1/responses/compact` passthrough surface; fail-closed on the RespStore rebuild path (§4, deferred); `shell_type` as a change item (§2 quotes it only as triple evidence, one line). `shell_command` on `codex.ts:412` is a **known observation, behaviour unknown, not in this record** — renaming it to `unified_exec` is a behaviour change (a different execution implementation), never a spelling fix.
+Out of scope: native implementation; a `/v1/responses/compact` passthrough surface; `shell_type` as a change item (§2 quotes it only as triple evidence, one line). `shell_command` on `codex.ts:412` is a **known observation, behaviour unknown, not in this record** — renaming it to `unified_exec` is a behaviour change (a different execution implementation), never a spelling fix.
 
 ## §1 Vocabulary
 
@@ -130,9 +130,12 @@ Two different operations share one barrier:
 - `buildInput` (`:127-131`, a pure concat today) **truncates** everything before the most recent barrier. This is the token-inflation bug: the client compacts once, the gateway re-inflates the pre-compaction history, and N blobs pile up along the chain.
 - pairing (`repairToolCallPairing`, a full replacement of `input` at orchestrator `:1036`) and `compression` (`applyCompression` at `:1053`) **skip** opaque items without mutating them and never cross a barrier. Today's order is `serializeInput` `:1025` → pairing `:1029` → snapshot freeze `:1043` → compression `:1053`, so both transformers sit downstream of the barrier and both must be barrier-aware.
 
-## §4 Deferred — fail-closed on the rebuild path
+## §4 Incomplete response history
 
-Deferred to the native record. The `previous_response_id` rebuild path is reachable but has **no reader**: all four plugins send no `previous_response_id`, and Codex runs emulated. Protecting a tree nobody reads is not this record's first step. Meanwhile `s.delta` keeps being appended (`store` defaults true, `:186`/`:211`), and an oversized node is **persisted anyway** — since 2026-12-12 the per-node cap is a warn-only threshold (§5): dropping a node would silently break its `previous_response_id` chain on restart. The warn keys remain as observability (`resp-store-oversized`, `resp-store-write-failed`, `resp-store-compaction-failed`).
+Replay walks backward until it finds a complete root or a compaction barrier.
+An unavailable ancestor before either boundary causes an explicit error. A fresh
+compaction item in the new input replaces earlier history for a recognized
+previous response, even when that response has a missing ancestor.
 
 ## §5 Catalog knobs — CORE, in the client adapter (`backend/src/cli/clients/codex.ts`)
 

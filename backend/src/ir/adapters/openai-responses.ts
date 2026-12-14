@@ -435,8 +435,8 @@ function itemToWire(
     // on the request plane: this names nothing the client did not name.
     return {
       type: 'compaction',
-      ...(item.id ? { id: item.id } : {}),
-      ...(item.encrypted_content ? { encrypted_content: item.encrypted_content } : {}),
+      ...(item.id !== undefined ? { id: item.id } : {}),
+      ...(item.encrypted_content !== undefined ? { encrypted_content: item.encrypted_content } : {}),
       ...(item.internal_chat_message_metadata_passthrough !== undefined
         ? { internal_chat_message_metadata_passthrough: item.internal_chat_message_metadata_passthrough }
         : {}),

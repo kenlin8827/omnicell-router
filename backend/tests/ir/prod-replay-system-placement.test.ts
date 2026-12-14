@@ -438,42 +438,23 @@ describe('capability table', () => {
 });
 
 describe('headroom restore (compression/index)', () => {
-  it('re-inserts an echoed instruction in place and appends a dropped one', () => {
+  it('preserves exact echoes and rejects rewritten or missing instructions', () => {
     for (const item of requests) {
-      const { ir, midTexts, midIndexes } = decode(item);
-      if (!midTexts.length) continue;
+      const { ir, midIndexes } = decode(item);
+      if (!midIndexes.length) continue;
       const original = ir.input;
-      const firstTurn = original.findIndex(isUserTurn);
-
-      // Echo arm: the sidecar kept the instruction, possibly reworded — the
-      // ORIGINAL item must come back, after the turn it qualifies.
-      const echo = original.map((entry, index) =>
-        midIndexes.includes(index)
-          ? ({ type: 'message', role: 'system', content: [{ type: 'text', text: `${midTexts[midIndexes.indexOf(index)]} [rewritten]` }] } as MessageItem)
-          : entry,
+      const echo = original.map((entry, index) => midIndexes.includes(index)
+        ? { ...(entry as MessageItem), role: 'system' as const }
+        : entry,
       );
-      const restored = restoreSystemItems(original, echo);
-      for (const [position, index] of midIndexes.entries()) {
-        void index;
-        const at = restored.findIndex((entry) => isSystemItem(entry) && systemItemText(entry, () => '') === midTexts[position]);
-        expect(at).toBeGreaterThan(firstTurn);
-      }
-
-      // Dropped arm: the sidecar removed it. It is appended at the END, never
-      // hoisted above the history it qualified.
-      const dropped = original.filter((entry, index) => !midIndexes.includes(index));
-      const appended = restoreSystemItems(original, dropped);
-      const kept = appended.filter((entry) => isSystemItem(entry) && midTexts.includes(systemItemText(entry, () => '')));
-      expect(kept).toHaveLength(midTexts.length);
-      expect(appended.slice(0, firstTurn).every((entry) => !isSystemItem(entry))).toBe(true);
-
-      // There is no folded-projection arm to test, because a folded projection
-      // cannot occur: the headroom projection is built with no `compatibility`, so
-      // the Chat encoder gives every mid instruction its own message. Pinning that
-      // here is what keeps `restoreSystemItems` from ever needing a hoisting
-      // write-back — the pre-ADR one front-loaded the very items ADR-0051 protects.
-      const projection = irToChatRequest({ ...ir, input: original }, ir.model);
-      expect(projection.messages.slice(1).some((m) => m.role === 'system' || m.role === 'developer')).toBe(true);
+      expect(restoreSystemItems(original, echo)).toEqual(original);
+      const changed = echo.map((entry, index) => index === midIndexes[0]
+        ? { type: 'message' as const, role: 'system' as const, content: [{ type: 'text' as const, text: 'rewritten' }] }
+        : entry,
+      );
+      expect(() => restoreSystemItems(original, changed)).toThrow(/instruction/);
+      const dropped = echo.filter((_, index) => index !== midIndexes[0]);
+      expect(() => restoreSystemItems(original, dropped)).toThrow(/instruction/);
     }
   });
 });

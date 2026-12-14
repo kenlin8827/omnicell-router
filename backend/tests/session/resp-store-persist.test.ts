@@ -198,3 +198,30 @@ describe('RespStore L2 recovery log', () => {
     );
   });
 });
+
+describe('RespStore compaction boundaries', () => {
+  it('refuses a retained tail whose ancestor is missing', () => {
+    const store = new RespStore();
+    store.append(node('tail', 'evicted', 'tail'));
+    assert.equal(store.buildInput('tail'), null);
+  });
+
+  it('keeps a foreign extension whose payload happens to be called compaction', () => {
+    const store = new RespStore();
+    const root = node('root', null, 'before');
+    root.input.push({ type: 'extension', protocol: 'anthropic-messages', payload: { type: 'compaction' } });
+    store.append(root);
+    assert.deepEqual(store.buildInput('root')?.input, [...root.input, ...root.output]);
+  });
+
+  it('rebuilds from a retained compaction without reading older ancestors', () => {
+    const store = new RespStore();
+    const compacted = node('compacted', 'evicted', 'old');
+    compacted.output = [{ type: 'compaction', id: 'checkpoint', payload: {} }];
+    store.append(compacted);
+    store.append(node('tail', 'compacted', 'new'));
+    const rebuilt = store.buildInput('tail');
+    assert.deepEqual(rebuilt?.input.map(item => item.type), ['compaction', 'message', 'message']);
+    assert.deepEqual(texts(rebuilt!.input), ['', 'new', 'a-new']);
+  });
+});

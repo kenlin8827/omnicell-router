@@ -84,7 +84,10 @@ interface ResponsesState {
 
 const PREVIOUS_NOT_FOUND_PREFIX = 'Unknown previous_response_id "';
 
-function previousNotFoundMessage(id: string): string {
+function previousNotFoundMessage(id: string, incompleteHistory = false): string {
+  if (incompleteHistory) {
+    return PREVIOUS_NOT_FOUND_PREFIX + id + '" (required history is missing). Resend the full conversation input.';
+  }
   return `${PREVIOUS_NOT_FOUND_PREFIX}${id}" (expired, evicted, or from before a gateway restart). Resend the full conversation input.`;
 }
 
@@ -149,7 +152,9 @@ export const responsesSurface: ChatSurface = {
       };
     }
     const delta = parsed.input;
-    let input = delta;
+    // A fresh barrier makes the preceding history irrelevant, including a
+    // missing ancestor of an otherwise recognized previous response.
+    let input = truncateAtMostRecentBarrier(delta);
     let sessionIdBind: string | undefined;
     if (parsed.previousResponseId) {
       if (!persistActive) {
@@ -158,16 +163,23 @@ export const responsesSurface: ChatSurface = {
             'is memory-only and a gateway restart will break continuation (clients then must resend the ' +
             'full input). Set responses.persist: true in config.yaml to survive restarts.');
       }
-      const built = respStore.buildInput(parsed.previousResponseId);
-      if (!built) return { error: previousNotFoundMessage(parsed.previousResponseId) };
-      input = [...built.input, ...delta];
-      sessionIdBind = built.sessionId;
+      if (input !== delta) {
+        const previous = respStore.get(parsed.previousResponseId);
+        if (!previous) return { error: previousNotFoundMessage(parsed.previousResponseId) };
+        sessionIdBind = previous.sessionId;
+      } else {
+        const built = respStore.buildInput(parsed.previousResponseId);
+        if (!built) {
+          return { error: previousNotFoundMessage(parsed.previousResponseId, respStore.get(parsed.previousResponseId) !== undefined) };
+        }
+        input = [...built.input, ...delta];
+        sessionIdBind = built.sessionId;
+      }
     }
     // ADR-0050 §3: a client's live delta can itself carry pre-barrier history
     // (emulated-compaction clients keep pre-compaction messages around). The
     // trailing `compaction_trigger` directive is KEPT here — native v2
     // upstreams expect it as the input tail; buildInput drops it on replay.
-    input = truncateAtMostRecentBarrier(input);
     const request: CanonicalRequest = { ...parsed, input };
     // These controls describe the gateway-owned emulation, not an upstream call.
     delete request.store;

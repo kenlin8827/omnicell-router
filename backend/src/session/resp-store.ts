@@ -64,7 +64,7 @@ export function newResponseId(): string {
 }
 
 function extensionPayloadType(item: InputItem | OutputItem): string | undefined {
-  if (item.type !== 'extension') return undefined;
+  if (item.type !== 'extension' || item.protocol !== 'openai-responses') return undefined;
   const p = item.payload;
   if (typeof p !== 'object' || p === null || Array.isArray(p)) return undefined;
   const t = (p as Record<string, unknown>).type;
@@ -210,21 +210,21 @@ export class RespStore {
   public buildInput(parentId: string): { sessionId: string; input: InputItem[] } | null {
     const parent = this.nodes.get(parentId);
     if (!parent) return null;
-    const pathNodes: RespNode[] = [];
+    const segments: InputItem[][] = [];
     const seen = new Set<string>();
-    let cur: RespNode | undefined = parent;
-    while (cur) {
+    let cur = parent;
+    while (true) {
       if (seen.has(cur.id)) return null;
       seen.add(cur.id);
-      pathNodes.push(cur);
-      cur = cur.parent ? this.nodes.get(cur.parent) : undefined;
+      const items = [...cur.input, ...cur.output];
+      const segment = truncateAtMostRecentBarrier(items);
+      segments.push(segment);
+      if (segment !== items || !cur.parent) break;
+      const previous = this.nodes.get(cur.parent);
+      if (!previous) return null;
+      cur = previous;
     }
-    pathNodes.reverse();
-    const input: InputItem[] = [];
-    for (const node of pathNodes) {
-      input.push(...node.input, ...node.output);
-    }
-    return { sessionId: parent.sessionId, input: dropCompactionTriggers(truncateAtMostRecentBarrier(input)) };
+    return { sessionId: parent.sessionId, input: dropCompactionTriggers(segments.reverse().flat()) };
   }
 
   private sweep(): void {

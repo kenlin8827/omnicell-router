@@ -15,46 +15,36 @@ function instructionText(message: ChatMessage): string | undefined {
   return content.map((part) => (part.type === 'text' ? part.text ?? '' : '')).filter(Boolean).join('\n\n');
 }
 
-/**
- * Write the compressed history back without relocating instructions.
- *
- * The restore used to prepend EVERY input-owned system/developer item, which put a
- * turn-scoped instruction (Claude Code's date line, its compaction hand-over note)
- * ahead of the history it qualifies — the relocation the adapters no longer perform.
- * The sidecar may also rewrite an instruction, and its contract is to compress
- * history, not policy, so the ORIGINALS always win and every echo the sidecar
- * returned is discarded (this is what prevents a duplicated instruction):
- *  - `leading` originals go back in front, in client order;
- *  - a mid original keeps the position the sidecar left for it, which preserves
- *    the item and its cache breakpoints verbatim;
- *  - a mid original whose echo the sidecar removed is appended at the END rather
- *    than hoisted to the front: keeping the text is mandatory, changing what it
- *    governs is not.
- *
- * The projection is built with NO `compatibility`, so the Chat encoder always
- * gives a mid-conversation instruction its own message; a FOLDED projection is
- * therefore impossible here, and there is deliberately no hoisting write-back to
- * fall into it. A canonical mid item is restored at its own index, and the wire
- * that actually serves the request decides where it lands.
- */
-function systemMatchKey(item: MessageItem): string {
-  // A non-text part has no comparable rendering, so it keys as a marker that can
-  // never match an echo: the original is preserved verbatim at the end instead.
-  return item.content.map((part) => (part.type === 'text' ? part.text : '\u0000non-text')).join('\n\n');
-}
-
+/** Restore instruction metadata only when every mid-turn echo matches in order. */
 export function restoreSystemItems(original: InputItem[], restored: InputItem[]): InputItem[] {
   const plan = planSystemPlacement(original);
-  const pending = plan.midConversation.map((item) => ({ item, key: systemMatchKey(item), used: false }));
-  const firstTurn = restored.findIndex(isUserTurn);
   const body: InputItem[] = [];
-  restored.forEach((item, index) => {
-    if (!isSystemItem(item)) { body.push(item); return; }
-    if (firstTurn >= 0 && index <= firstTurn) return; // leading echo: the original is prepended
-    const entry = pending.find((candidate) => !candidate.used && candidate.key === systemMatchKey(item));
-    if (entry) { entry.used = true; body.push(entry.item); }
-  });
-  return [...plan.leading, ...body, ...pending.filter((entry) => !entry.used).map((entry) => entry.item)];
+  let next = 0;
+  let inConversation = false;
+  for (const item of restored) {
+    if (isUserTurn(item)) inConversation = true;
+    if (!isSystemItem(item)) {
+      body.push(item);
+      continue;
+    }
+    const source = plan.midConversation[next];
+    if (!inConversation || !source || instructionItemText(source) !== instructionItemText(item)) {
+      throw new Error('headroom changed a mid-conversation instruction');
+    }
+    body.push(source);
+    next++;
+  }
+  if (next !== plan.midConversation.length) {
+    throw new Error('headroom dropped a mid-conversation instruction');
+  }
+  return [...plan.leading, ...body];
+}
+
+function instructionItemText(item: MessageItem): string {
+  return item.content.map(part => {
+    if (part.type !== 'text') throw new Error('headroom cannot restore a non-text instruction');
+    return part.text;
+  }).join('\n\n');
 }
 
 export interface CompressionOutcome {
@@ -83,6 +73,9 @@ export async function applyCompression(
       const projected = irToChatRequest(request, request.model);
       const result = await compressWithHeadroom(projected.messages, request.model, config.headroom, sessionId);
       if (result) {
+        if (result.messages.some((message, index) => message.role !== projected.messages[index]?.role)) {
+          throw new Error('headroom changed message roles or instruction placement');
+        }
         // `irToChatRequest` folds `instructions` + input system/developer text
         // into ONE leading system message. Only the instructions-owned slot may
         // be rewritten: `request.input` is the canonical payload and must stay
@@ -118,8 +111,9 @@ export async function applyCompression(
           // system/developer items verbatim. Restore before mutating `request` so
           // a conversion failure fails open without partial writes.
           const restoredBody = chatRequestToIR({ ...projected, messages: result.messages.slice(1) });
+          const nextInput = restoreSystemItems(request.input, restoredBody.input);
           request.instructions = nextInstructions;
-          request.input = restoreSystemItems(request.input, restoredBody.input);
+          request.input = nextInput;
         }
         outcome.headroom = result;
         const log = formatHeadroomLog(result);

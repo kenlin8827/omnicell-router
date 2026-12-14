@@ -25,7 +25,7 @@ Responses 线把压缩放在三处：
 
 **重开条件（精神未变，但现在便宜）**：这个开关现在**有**行为探针（尾部出现 `compaction_trigger` ⇒ ON，`context compacted` ⇒ OFF），所以早先「无可回读 = 墓碑」的论证不再适用。defer native 的理由是「默认态已经安全」+「实现那一支是独立的产品决定」，不再是「不可观测」。
 
-不在本篇范围内：native 实现；`/v1/responses/compact` 直通面；RespStore 重建路径上的 fail-closed（§4，已 defer）；`shell_type` 作为改动项（§2 只把它当作三元组证据引用一行）。`codex.ts:412` 的 `shell_command` 是**已知观察、行为未明、不进本篇**——把它改成 `unified_exec` 是行为变更（换成另一套执行实现），永远不是修拼写。
+不在本篇范围内：native 实现；`/v1/responses/compact` 直通面；`shell_type` 作为改动项（§2 只把它当作三元组证据引用一行）。`codex.ts:412` 的 `shell_command` 是**已知观察、行为未明、不进本篇**——把它改成 `unified_exec` 是行为变更（换成另一套执行实现），永远不是修拼写。
 
 ## §1 术语
 
@@ -129,9 +129,10 @@ provider 这一类要拆成三个问题，而只有两个答得出来：
 - `buildInput`（`:127-131`，今天是纯 concat）**截断**到最近一个屏障之前。这就是 token 反而膨胀的 bug：客户端压一次、网关把压缩前的历史重新膨胀回去，且 blob 沿链堆积 N 份。
 - pairing（`repairToolCallPairing`，在 orchestrator `:1036` 整体替换 `input`）与 `compression`（`applyCompression` 在 `:1053`）**跳过**不透明 item、不 mutate，且绝不越过屏障。今天的顺序是 `serializeInput` `:1025` → pairing `:1029` → snapshot 冻结 `:1043` → compression `:1053`，两个变换器都在屏障下游，因此都必须屏障感知。
 
-## §4 已 defer —— 重建路径上的 fail-closed
+## §4 回放历史不完整
 
-移至 native 那篇。`previous_response_id` 重建路径**可达但无读者**：四个插件都不发 `previous_response_id`，Codex 跑 emulated。保护一棵没人读的树，不是本篇的第一步。同时 `s.delta` 照写（`store` 默认 true，`:186`/`:211`），节点超限**照常持久化**——自 2026-12-12 起每节点上限降为 warn-only 阈值（§5），丢弃一个节点会在重启时静默断开它的 `previous_response_id` 链。warn 键保留作可观测性（`resp-store-oversized`、`resp-store-write-failed`、`resp-store-compaction-failed`）。
+回放沿父响应向前查找，直到遇到完整的起点或压缩边界。若此前缺少任一祖先，网关会明确拒绝续跑。
+如果引用的上一条响应仍存在，新请求中的压缩项可替代之前的历史，此时无需读取缺失的祖先。
 
 ## §5 catalog 旋钮 —— 归**核心**所有，在 client adapter 里（`backend/src/cli/clients/codex.ts`）
 

@@ -47,7 +47,7 @@
 | 决定点 | 文件 | 规则 |
 | :--- | :--- | :--- |
 | 快照前的规范化 | `pipeline/prompt-optimizer.ts:normalizeMessages` | 只前置第一个 user 轮次之前的项；其余保持下标 |
-| headroom 恢复（两处回写） | `compression/index.ts:restoreSystemItems` | 把**原始**项（含元数据）重新插入投影保留的位置；前置回声被丢弃（它经 `instructions` 重新进入）；若 sidecar 把某条指令挤出了窗口，追加到**末尾**，绝不前置 |
+| headroom 恢复（两处回写） | `compression/index.ts:restoreSystemItems` | sidecar 原位回显时恢复原始指令及元数据；若 sidecar 改变指令顺序、改写或丢弃中途指令，则保留原请求 |
 | OpenAI Chat | `ir/adapters/openai-chat.ts` | 就地发一条真正的 `system` 消息；`developer` 映射为 `system`，因为 `supportsDeveloperRole` 在文档中是 INERT 的（`config/types.ts`），而长尾 chat-compat 宿主会对 `developer` 返回 400 |
 | Anthropic Messages | `ir/adapters/anthropic-messages.ts` | 一条独立的对话中途 `{role:'system', content:[…]}` 轮次；prompt 级的折叠不变 |
 | Google Gemini | `ir/adapters/google-gemini.ts` | 只有 ONE `systemInstruction` 槽位 → 有文档的折叠 |
