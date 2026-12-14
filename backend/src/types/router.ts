@@ -453,6 +453,8 @@ export interface ExecutionResult {
    * aggregate summary for the served model.
    */
   servedCredentialPrefix?: string;
+  /** Internal provenance saved alongside gateway-owned Responses compaction state. */
+  responsesCompactionOrigin?: import('../ir/types.js').ResponsesCompactionOrigin;
   scopedBreakerSnap?: CircuitBreakerSnapshot;
   modelAvailability?: ModelAvailability;
   /**

@@ -1,6 +1,8 @@
 import { LLMProvider, type UpstreamEventContext, type CallCredential } from './base.js';
 import { pickDialWire } from './dial-wire.js';
+import { createHash } from 'node:crypto';
 import { isCompactionTrigger } from '../session/resp-store.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { OpenAIChatProvider } from './executors/openai-chat.js';
 import { AnthropicMessagesProvider } from './executors/anthropic-messages.js';
 import { OpenAIResponsesProvider } from './executors/openai-responses.js';
@@ -1284,6 +1286,18 @@ export class ProviderRegistry {
    * for the same reason; this keeps the two honest about one verdict. The
    * verdict's `origin` is already redacted, so no credential can ride a trace.
    */
+  public compactionEndpointFingerprint(model: ModelRegistration): string | undefined {
+    const endpoint = this.providers.get(model.provider)?.dialBaseFor?.(model);
+    return endpoint ? createHash('sha256').update(endpoint).digest('hex') : undefined;
+  }
+
+  public compactionCredentialFingerprint(provider: string, prefix?: string): string | undefined {
+    const key = prefix
+      ? this.getCredentialChain(provider)?.find(entry => entry.keyHashPrefix === prefix)?.key
+      : this.providerConfigs.get(provider)?.apiKey;
+    return key ? createHash('sha256').update(key).digest('hex') : undefined;
+  }
+
   public egressFor(model: ModelRegistration): AttemptEgress | undefined {
     if (this.mockMode) return undefined;
     const base = this.providers.get(model.provider)?.dialBaseFor?.(model);
@@ -1322,6 +1336,10 @@ export class ProviderRegistry {
     const provider = this.providers.get(model.provider);
     if (!provider) throw new Error(`Provider '${model.provider}' not found for model '${model.id}'`);
     const dialWire = pickDialWire(model.protocols ?? (model.wire ? [model.wire] : undefined), inboundWire, request);
+    if (inboundWire === 'systemone' && usesGatewayContextBudget(request, dialWire)) {
+      request = await compactCrossProtocolContext(request, crossProtocolContextBudget(request, model),
+        this.config.compression, model.upstreamModel, dialWire);
+    }
     const dialModel: ModelRegistration =
       dialWire === model.wire ? model : { ...model, wire: dialWire };
     const chain = this.credentialChains.get(model.provider);

@@ -165,8 +165,12 @@ describe('responses surface — context compaction', () => {
         name: 'test', type: 'openai-responses', baseUrl: 'http://127.0.0.1:' + server.port + '/v1',
       });
       const transport = makeFakeTransport();
+      const origin = { model: model.id, provider: 'test', upstreamModel: model.upstreamModel, credentialPrefix: 'test-key' };
       const orchestrator = {
-        process: async (request: CanonicalRequest) => stubResult(model.id, await provider.createCompletion(request, model)),
+        process: async (request: CanonicalRequest) => ({
+          ...stubResult(model.id, await provider.createCompletion(request, model)),
+          responsesCompactionOrigin: origin,
+        }),
       } as unknown as Parameters<typeof runChatSurface>[2];
       await runChatSurface(transport.t, responsesCompactSurface, orchestrator, { model: 'auto', input: [retained] });
       assert.equal(transport.sent()[0]!.status, 200);
@@ -176,6 +180,7 @@ describe('responses surface — context compaction', () => {
         model: 'auto', input: [...window, userMsg('continue')], context_management: [{ type: 'compaction' }],
       });
       assert.ok(continued.request);
+      assert.deepEqual(continued.request.responsesCompactionOrigin, origin);
       assert.deepEqual(canonicalToResponsesPayload(continued.request, model).input, [...window, userMsg('continue')]);
       await responsesSurface.afterResult!(stubResult('mock-c', okResponse), continued.state);
       const parent = (continued.state as { respId: string }).respId;

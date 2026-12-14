@@ -214,6 +214,24 @@ describe('RespStore compaction boundaries', () => {
     assert.deepEqual(store.buildInput('root')?.input, [...root.input, ...root.output]);
   });
 
+  it('restores encrypted compaction provenance through the recovery log', async () => {
+    const filePath = path.join(tmpDir(), 'origins.jsonl');
+    const origin = { model: 'model', provider: 'original', upstreamModel: 'deployment', credentialPrefix: 'key' };
+    const first = new RespStore();
+    first.enablePersistence({ filePath });
+    const root = node('secure-root', null, 'old');
+    root.output = [{ type: 'compaction', encrypted_content: 'test-opaque', payload: {} }];
+    root.compactionOrigin = origin;
+    first.append(root);
+    first.append(node('secure-tail', root.id, 'new'));
+    await first.flushPersistence();
+    const restarted = new RespStore();
+    restarted.enablePersistence({ filePath });
+    const chain = restarted.buildInput('secure-tail');
+    assert.deepEqual(chain?.compactionOrigin, origin);
+    assert.deepEqual(restarted.compactionOriginOf(root.output), origin);
+  });
+
   it('rebuilds from a retained compaction without reading older ancestors', () => {
     const store = new RespStore();
     const compacted = node('compacted', 'evicted', 'old');

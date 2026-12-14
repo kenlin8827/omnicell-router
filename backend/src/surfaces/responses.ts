@@ -14,7 +14,7 @@ import { canonicalResponseToEvents } from '../ir/stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { loadConfig } from '../config/index.js';
 import { getEnvPaths } from '../config/env.js';
-import { RespStore, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
+import { RespStore, compactionFingerprint, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
 import { WarnThrottle } from '../observability/warn-throttle.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
@@ -170,6 +170,7 @@ export const responsesSurface: ChatSurface = {
     // missing ancestor of an otherwise recognized previous response.
     let input = truncateAtMostRecentBarrier(delta);
     let sessionIdBind: string | undefined;
+    let compactionOrigin: CanonicalRequest['responsesCompactionOrigin'];
     if (parsed.previousResponseId) {
       if (!persistActive) {
         surfaceWarns.warn('resp-chain-not-persisted',
@@ -188,13 +189,15 @@ export const responsesSurface: ChatSurface = {
         }
         input = [...built.input, ...delta];
         sessionIdBind = built.sessionId;
+        compactionOrigin = built.compactionOrigin;
       }
     }
     // ADR-0050 §3: a client's live delta can itself carry pre-barrier history
     // (emulated-compaction clients keep pre-compaction messages around). The
     // trailing `compaction_trigger` directive is KEPT here — native v2
     // upstreams expect it as the input tail; buildInput drops it on replay.
-    const request: CanonicalRequest = { ...parsed, input };
+    compactionOrigin ??= respStore.compactionOriginOf(input);
+    const request: CanonicalRequest = { ...parsed, input, ...(compactionOrigin ? { responsesCompactionOrigin: compactionOrigin } : {}) };
     // These controls describe the gateway-owned emulation, not an upstream call.
     // The gateway owns the response ID chain. Native compaction works with
     // stateless upstream input and does not require a second response store.
@@ -230,6 +233,7 @@ export const responsesSurface: ChatSurface = {
       model: result.modelUsed,
       input: s.delta,
       output: result.response?.output ?? [],
+      compactionOrigin: result.responsesCompactionOrigin,
       createdAt: Date.now(),
     };
     if (s.store) respStore.append(node);
@@ -359,12 +363,28 @@ export const responsesCompactSurface: ChatSurface = {
         request: {
           model: typeof model === 'string' ? model : 'auto', stream: false, input: items,
           responsesCompact: fields,
+          responsesCompactionOrigin: respStore.compactionOriginOf(items) ?? (items.length === history.input.length ? history.compactionOrigin : undefined),
           ...(history.sessionId ? { routerOptions: { sessionId: history.sessionId } } : {}),
         },
       };
     }
     if (!items.length) return { error: 'Responses compact requires input history.' };
-    return { request: { model: typeof model === 'string' ? model : 'auto', stream: false, input: items, responsesCompact: fields } };
+    return { request: {
+      model: typeof model === 'string' ? model : 'auto', stream: false, input: items, responsesCompact: fields,
+      responsesCompactionOrigin: respStore.compactionOriginOf(items),
+    } };
+  },
+  afterResult(result: ExecutionResult): void {
+    const response = result.response?.vendor?.['openai-responses']?.compactedResponse;
+    if (!isWireItem(response) || !Array.isArray(response.output) || !result.responsesCompactionOrigin) return;
+    const compactionKeys = response.output.flatMap(item => {
+      const fingerprint = compactionFingerprint(item);
+      return fingerprint ? [fingerprint] : [];
+    });
+    if (compactionKeys.length) respStore.append({
+      v: 3, id: newResponseId(), parent: null, sessionId: '', model: result.modelUsed,
+      input: [], output: [], createdAt: Date.now(), compactionKeys, compactionOrigin: result.responsesCompactionOrigin,
+    });
   },
   encodeJson(result: ExecutionResult): unknown {
     const response = result.response?.vendor?.['openai-responses']?.compactedResponse;

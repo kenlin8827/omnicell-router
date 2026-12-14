@@ -321,6 +321,15 @@ export interface RouterOptions {
   purpose?: 'chat' | 'compaction' | 'title' | 'classification' | 'other';
 }
 
+export interface ResponsesCompactionOrigin {
+  model: string;
+  provider: string;
+  upstreamModel: string;
+  endpointFingerprint?: string;
+  credentialFingerprint?: string;
+  credentialPrefix?: string;
+}
+
 export interface CanonicalRequest {
   model: string;
   stream: boolean;
@@ -344,6 +353,8 @@ export interface CanonicalRequest {
   contextManagement?: { type: 'compaction'; compact_threshold?: number | null }[];
   /** Additional wire fields for a buffered Responses compact operation. */
   responsesCompact?: Record<string, unknown>;
+  /** Gateway-owned provenance of a previously stored encrypted context. */
+  responsesCompactionOrigin?: ResponsesCompactionOrigin;
   /** Responses stateful controls; only a stateful carrier may honor them. */
   conversation?: string | { id: string };
   prompt?: { id: string; version?: string; variables?: Record<string, string> };

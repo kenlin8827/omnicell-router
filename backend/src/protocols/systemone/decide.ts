@@ -175,7 +175,7 @@ async function executeDecision(
   let rejections = 0;
   for (;;) {
     try {
-      return await registry.execute(attemptRequest, model, upstreamEventContext);
+      return await registry.execute(attemptRequest, model, upstreamEventContext, undefined, undefined, undefined, 'systemone');
     } catch (err: any) {
       const attemptedEffort = attemptRequest.reasoning?.effort as ReasoningEffort | undefined;
       const attemptedMaxTokens = attemptRequest.generation?.maxOutputTokens;

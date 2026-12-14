@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WarnThrottle } from '../observability/warn-throttle.js';
-import type { CompactionItem, InputItem, OutputItem } from '../ir/types.js';
+import type { CompactionItem, InputItem, OutputItem, ResponsesCompactionOrigin } from '../ir/types.js';
 import type { ChatCompletionResponse, ChatMessage } from '../types/openai.js';
 import { chatRequestToIR, chatResponseToIR } from '../ir/adapters/openai-chat.js';
 
@@ -32,6 +32,9 @@ export interface RespNode {
   model: string;
   input: InputItem[];
   output: OutputItem[];
+  compactionOrigin?: ResponsesCompactionOrigin;
+  /** Fingerprints only, for standalone compact results whose contents we do not retain. */
+  compactionKeys?: string[];
   createdAt: number;
 }
 
@@ -73,6 +76,16 @@ function extensionPayloadType(item: InputItem | OutputItem): string | undefined 
 
 /** True for a compaction barrier in either representation: the first-class
  * item, or a legacy extension catch-all slot (ADR-0050 §3 read-time). */
+export function compactionFingerprint(item: unknown): string | undefined {
+  if (!item || typeof item !== 'object') return undefined;
+  const wire = item as Record<string, unknown>;
+  const payload = wire.type === 'extension' && wire.protocol === 'openai-responses' ? wire.payload : wire;
+  if (!payload || typeof payload !== 'object') return undefined;
+  const flat = payload as Record<string, unknown>;
+  const blob = flat.type === 'compaction' && typeof flat.encrypted_content === 'string' ? flat.encrypted_content : undefined;
+  return blob ? crypto.createHash('sha256').update(blob).digest('hex') : undefined;
+}
+
 export function isCompactionBarrier(item: InputItem | OutputItem): boolean {
   return item.type === 'compaction' || extensionPayloadType(item) === 'compaction';
 }
@@ -184,13 +197,40 @@ function nodeFromJson(raw: unknown): RespNode | null {
 
 export class RespStore {
   private nodes = new Map<string, RespNode>();
+  private compactionOrigins = new Map<string, { createdAt: number; origin: ResponsesCompactionOrigin }>();
   private persist?: PersistState;
   private readonly warns = new WarnThrottle();
 
   public append(node: RespNode): void {
     this.nodes.set(node.id, node);
+    this.indexCompaction(node);
     this.sweep();
     this.persistAppend(node);
+  }
+
+  private indexCompaction(node: RespNode): void {
+    if (!node.compactionOrigin) return;
+    const keys = node.compactionKeys ?? node.output.flatMap(item => {
+      const key = compactionFingerprint(item);
+      return key ? [key] : [];
+    });
+    for (const key of keys) {
+      this.compactionOrigins.set(key, { createdAt: node.createdAt, origin: node.compactionOrigin });
+      if (this.compactionOrigins.size > MAX_NODES) {
+        const oldest = this.compactionOrigins.keys().next().value;
+        if (oldest !== undefined) this.compactionOrigins.delete(oldest);
+      }
+    }
+  }
+
+  public compactionOriginOf(input: readonly InputItem[]): ResponsesCompactionOrigin | undefined {
+    for (let index = input.length - 1; index >= 0; index--) {
+      const key = compactionFingerprint(input[index]);
+      if (!key) continue;
+      const tracked = this.compactionOrigins.get(key);
+      return tracked && Date.now() - tracked.createdAt <= MAX_AGE_MS ? tracked.origin : undefined;
+    }
+    return undefined;
   }
 
   public get(id: string): RespNode | undefined {
@@ -207,24 +247,32 @@ export class RespStore {
    * a reader never crosses one — and drops replayed `compaction_trigger`
    * directives (:114), which would re-trigger compaction on every turn.
    */
-  public buildInput(parentId: string): { sessionId: string; input: InputItem[] } | null {
+  public buildInput(parentId: string): { sessionId: string; input: InputItem[]; compactionOrigin?: ResponsesCompactionOrigin } | null {
     const parent = this.nodes.get(parentId);
     if (!parent) return null;
     const segments: InputItem[][] = [];
     const seen = new Set<string>();
     let cur = parent;
+    let compactionOrigin: ResponsesCompactionOrigin | undefined;
     while (true) {
       if (seen.has(cur.id)) return null;
       seen.add(cur.id);
       const items = [...cur.input, ...cur.output];
       const segment = truncateAtMostRecentBarrier(items);
       segments.push(segment);
-      if (segment !== items || !cur.parent) break;
+      if (segment !== items) {
+        compactionOrigin = cur.compactionOrigin;
+        break;
+      }
+      if (!cur.parent) break;
       const previous = this.nodes.get(cur.parent);
       if (!previous) return null;
       cur = previous;
     }
-    return { sessionId: parent.sessionId, input: dropCompactionTriggers(segments.reverse().flat()) };
+    return {
+      sessionId: parent.sessionId, input: dropCompactionTriggers(segments.reverse().flat()),
+      ...(compactionOrigin ? { compactionOrigin } : {}),
+    };
   }
 
   private sweep(): void {
@@ -241,6 +289,7 @@ export class RespStore {
 
   public clear(): void {
     this.nodes.clear();
+    this.compactionOrigins.clear();
     if (this.persist) void this.compact();
   }
 
@@ -321,7 +370,10 @@ export class RespStore {
     }
     replay.sort((a, b) => a.createdAt - b.createdAt);
     for (const node of replay) {
-      if (!this.nodes.has(node.id)) this.nodes.set(node.id, node);
+      if (!this.nodes.has(node.id)) {
+        this.nodes.set(node.id, node);
+        this.indexCompaction(node);
+      }
     }
     stats.loaded = replay.length;
     this.sweep();

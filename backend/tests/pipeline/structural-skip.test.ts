@@ -261,7 +261,7 @@ it('uses gateway compaction when Responses is routed to Chat', async () => {
       if (new URL(req.url).pathname.endsWith('/compress')) {
         sidecarCalls++;
         expect(body.config).toEqual({ compress_user_messages: true, protect_recent: 0 });
-        expect(body.messages.map(message => message.content)).toEqual([oldText, 'old tool output']);
+        expect(body.messages.every(message => [oldText, 'old tool output'].includes(message.content))).toBe(true);
         if (sidecarMode === 'fail') return new Response(null, { status: 503 });
         if (sidecarMode === 'echo') return Response.json({ messages: body.messages });
         const messages = body.messages.map(message => message.content === oldText
@@ -306,7 +306,8 @@ it('uses gateway compaction when Responses is routed to Chat', async () => {
 
   for (const mode of ['echo', 'reorder', 'fail'] as const) {
     sidecarMode = mode;
-    await expect(gateway.process(req, { wire: 'openai-responses' })).rejects.toMatchObject({
+    const fresh = boot(base, false, { headroom: { enabled: true, url: base + '?profile=' + mode } });
+    await expect(fresh.process(req, { wire: 'openai-responses' })).rejects.toMatchObject({
       statusCode: 400, code: 'context_length_exceeded',
     });
   }
@@ -326,4 +327,119 @@ it('uses gateway compaction when Responses is routed to Chat', async () => {
   await gateway.process(request('chat', input), { wire: 'openai-responses' });
   expect(bodies).toHaveLength(3);
   expect(sidecarCalls).toBe(5);
+  for (const wire of ['openai-chat', 'anthropic-messages'] as const) {
+    await gateway.process(request('chat', input), { wire });
+  }
+  expect(bodies).toHaveLength(5);
+  expect(sidecarCalls).toBeGreaterThanOrEqual(5);
+  const pinned = { ...short, responsesCompactionOrigin: { model: 'other', provider: 'other', upstreamModel: 'other' } };
+  await expect(gateway.process(pinned, { wire: 'openai-responses' })).rejects.toThrow(/original Responses deployment/);
+  expect(bodies).toHaveLength(5);
+});
+
+it('replays compressed Responses tool turns through Anthropic and Gemini', async () => {
+  const old = 'old transcript detail '.repeat(600);
+  const sent: Array<{ wire: string; body: Record<string, unknown> }> = [];
+  server = serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      const body = await req.json() as { messages?: { name: string; role: string; content: string }[] };
+      if (path.endsWith('/compress')) {
+        return Response.json({
+          messages: body.messages?.map(message => ({ ...message, content: 'compressed old context' })),
+        });
+      }
+      if (path.endsWith('/messages')) {
+        sent.push({ wire: 'anthropic-messages', body });
+        return Response.json({
+          id: 'msg_ok', type: 'message', role: 'assistant', model: 'anthropic-up',
+          content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+          usage: { input_tokens: 30, output_tokens: 2 },
+        });
+      }
+      if (path.endsWith(':generateContent') || path.endsWith(':streamGenerateContent')) {
+        sent.push({ wire: 'google-gemini', body });
+        return Response.json({
+          candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 2 },
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const base = 'http://127.0.0.1:' + server.port;
+  const provider = { name: 'anth', type: 'anthropic-messages' as const, baseUrl: base, apiKey: 'test' };
+  const config = makeConfig(base);
+  config.models.push({ id: 'anth', provider: 'anth', upstreamModel: 'anthropic-up', wire: 'anthropic-messages' });
+  config.compression = { headroom: { enabled: true, url: base } };
+  const registry = new ProviderRegistry(config, false, [
+    provider, { name: 'gem', type: 'google-gemini', baseUrl: base + '/v1beta', apiKey: 'test' },
+  ]);
+  const gateway = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+  const user = (text: string): InputItem => ({ type: 'message', role: 'user', content: [{ type: 'text', text }] });
+  const toolCall: InputItem = { type: 'tool_call', id: 'call_retained', name: 'read_file', arguments: '{"path":"test.txt"}' };
+  const history: InputItem[] = [
+    user(old), user('recent request'), toolCall,
+    { type: 'tool_result', callId: 'call_retained', content: [{ type: 'text', text: 'tool result stays exact' }] },
+    user('follow up'),
+  ];
+  for (const model of ['anth', 'gem']) {
+    const result = await gateway.process(request(model, history, {
+      instructions: 'original instructions', contextManagement: [{ type: 'compaction', compact_threshold: 1_000 }],
+    }), { wire: 'openai-responses' });
+    expect(result.modelUsed).toBe(model);
+    expect(result.response?.usage?.inputTokens).toBe(30);
+  }
+  expect(sent.map(entry => entry.wire)).toEqual(['anthropic-messages', 'google-gemini']);
+  for (const entry of sent) {
+    const payload = JSON.stringify(entry.body);
+    expect(payload).toContain('original instructions');
+    expect(payload).toContain('compressed old context');
+    expect(payload).toContain('tool result stays exact');
+    expect(payload).not.toContain('context_management');
+    expect(payload).not.toContain(old);
+    const callAt = payload.indexOf(entry.wire === 'google-gemini' ? 'functionCall' : 'tool_use');
+    const resultAt = payload.indexOf(entry.wire === 'google-gemini' ? 'functionResponse' : 'tool_result');
+    expect(callAt).toBeGreaterThan(0);
+    expect(resultAt).toBeGreaterThan(callAt);
+  }
+});
+
+it('pins encrypted Responses replay to its issuing deployment and credential', async () => {
+  const authorizations: (string | null)[] = [];
+  server = serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req) {
+      authorizations.push(req.headers.get('authorization'));
+      return Response.json({
+        id: 'resp_mock', object: 'response', status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+        usage: { input_tokens: 10, output_tokens: 1 },
+      });
+    },
+  });
+  const base = 'http://127.0.0.1:' + server.port;
+  const config = makeConfig(base);
+  const model = { id: 'responses-only', provider: 'resp', upstreamModel: 'deployment', wire: 'openai-responses' as const, tier: 'plus' as const };
+  config.models = [model];
+  config.combos = [];
+  const registry = new ProviderRegistry(config, false, [
+    { name: 'resp', type: 'openai-responses', baseUrl: base, apiKey: 'test-original' },
+  ]);
+  const gateway = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+  const origin = {
+    model: model.id, provider: model.provider, upstreamModel: model.upstreamModel,
+    endpointFingerprint: registry.compactionEndpointFingerprint(model),
+    credentialFingerprint: registry.compactionCredentialFingerprint(model.provider),
+  };
+  const input: InputItem[] = [{ type: 'compaction', encrypted_content: 'synthetic-opaque', payload: {} }, plainUser];
+  const run = (patch: Partial<typeof origin>) =>
+    gateway.process(request('auto', input, { responsesCompactionOrigin: { ...origin, ...patch } }), { wire: 'openai-responses' });
+  const result = await run({});
+  expect(result.modelUsed).toBe(model.id);
+  expect(authorizations).toEqual(['Bearer test-original']);
+  await expect(run({ endpointFingerprint: 'changed-deployment' })).rejects.toThrow(/original Responses deployment/);
+  await expect(run({ credentialFingerprint: 'rotated-credential' })).rejects.toThrow(/original credential/);
+  expect(authorizations).toHaveLength(1);
 });

@@ -25,9 +25,11 @@ without the encrypted item. Codex's default remains local compaction.
 
 ### Gateway compaction for other upstream wires
 
-When Responses traffic uses OpenAI Chat, Anthropic Messages, or Gemini, the
-gateway checks the client's compaction threshold and the selected model's
-declared context window. It estimates input size and reserves output space.
+On Chat, Anthropic, and Responses ingress, the gateway checks the selected
+core upstream's context window and any client compaction threshold. The
+converted System One path uses the same check. If the catalog omits a window,
+the default estimated input budget is 16,384 tokens unless the client
+specified a threshold. Native Responses compaction bypasses this local check. It estimates input size and reserves output space.
 Below budget it sends the unchanged readable history. Above budget, it applies
 configured RTK tool-output compression and then configured Headroom as needed
 to older text. The gateway retains the last two user turns, system and developer
@@ -37,7 +39,15 @@ Enable one or both compressors in `compression.rtk` and `compression.headroom`.
 When they cannot bring the request within the estimated budget, the gateway can
 try another permitted candidate or return `context_length_exceeded`. Encrypted
 items and explicit native compaction triggers still require Responses. The
-estimate does not replace a provider tokenizer.
+estimate does not replace a provider tokenizer. A bounded per-session
+in-memory memo reuses shortened text for identical inputs. A restart can
+recompute these summaries and change the upstream prefix.
+
+Stored encrypted items bind continuations to their original Responses model,
+provider endpoint and credential. The gateway indexes a hash of the encrypted
+item to recognize standalone compact windows without storing their contents.
+Known provenance survives a restart when Responses persistence is enabled.
+An encrypted item produced outside this gateway may have no known provenance.
 
 The following sections describe the original design and the earlier experiments.
 

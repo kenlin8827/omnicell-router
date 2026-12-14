@@ -5,7 +5,7 @@ import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
 import { applyCompression } from '../compression/index.js';
-import { compactCrossProtocolContext, crossProtocolContextBudget, withoutNativeContextManagement } from '../compression/cross-protocol.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget, withoutNativeContextManagement } from '../compression/cross-protocol.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
 import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
@@ -959,6 +959,13 @@ export class PipelineOrchestrator {
       case 'unresolved':
         break;
     }
+    const origin = request.responsesCompactionOrigin;
+    if (origin && (resolved.kind === 'auto' || resolved.kind === 'tier')) {
+      explicitModel = this.registry.getModel(origin.model);
+      if (!explicitModel || (resolved.kind === 'tier' && !this.registry.tiersOf(explicitModel).includes(resolved.tier))) {
+        throw new IrUnsupportedError('compaction_origin', 'The original Responses deployment is unavailable for this route.');
+      }
+    }
     const comboId = resolved.kind === 'combo' ? resolved.comboId : undefined;
 
     // An explicitly named model outside the key's model policy fails loud
@@ -1071,7 +1078,7 @@ export class PipelineOrchestrator {
     // was recorded yet".
     let snapshotRecorded = false;
     // Responses compression depends on the selected carrier and model budget.
-    const optionalCompression = context?.wire === 'openai-responses' && this.config.compression
+    const optionalCompression = context?.wire && this.config.compression
       ? { caveman: this.config.compression.caveman }
       : this.config.compression;
     await applyCompression(normalizedRequest, optionalCompression, sessionId);
@@ -2763,6 +2770,14 @@ export class PipelineOrchestrator {
       turnId: decision.turnId ?? turnId,
       priorSignal: decision.priorSignal,
       protocolUsed: protocolForWire(actualModel.wire ?? 'openai-chat'),
+      ...(actualModel.wire === 'openai-responses' ? {
+        responsesCompactionOrigin: {
+          model: actualModel.id, provider: actualModel.provider, upstreamModel: actualModel.upstreamModel,
+          endpointFingerprint: this.registry.compactionEndpointFingerprint(actualModel),
+          credentialFingerprint: this.registry.compactionCredentialFingerprint(actualModel.provider, usageCredentialPrefix),
+          credentialPrefix: servedCredentialPrefix ?? this.registry.getCredentialChain(actualModel.provider)?.[0]?.keyHashPrefix,
+        },
+      } : {}),
       fallbackOccurred,
       fallbackReason,
       failoverOccurred,
@@ -3128,6 +3143,15 @@ export class PipelineOrchestrator {
       // an upstream failure. Mock executors have no wire constraints.
       const protocols = candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined);
       let dialPick = pickDialWireDecision(protocols, opts.inboundWire, request);
+      const compactionOrigin = request.responsesCompactionOrigin;
+      if (compactionOrigin && (dialPick.wire !== 'openai-responses' ||
+        candidate.id !== compactionOrigin.model || candidate.provider !== compactionOrigin.provider ||
+        candidate.upstreamModel !== compactionOrigin.upstreamModel ||
+        (compactionOrigin.endpointFingerprint !== undefined &&
+          this.registry.compactionEndpointFingerprint(candidate) !== compactionOrigin.endpointFingerprint))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original Responses deployment. Resend readable history to switch deployments.', dialPick.wire);
+        continue;
+      }
       let executionRequest = request;
       let contextBudget: number | undefined;
       if (opts.inboundWire === 'openai-responses' &&
@@ -3160,10 +3184,13 @@ export class PipelineOrchestrator {
         continue;
       }
 
-      if (contextBudget !== undefined && dialPick.admitted === true) {
+      if (!this.registry.isMockMode && usesGatewayContextBudget(request, dialPick.wire)) {
+        contextBudget ??= crossProtocolContextBudget(request, candidate);
         try {
           executionRequest = await compactCrossProtocolContext(
             executionRequest, contextBudget, this.config.compression, candidate.upstreamModel, dialPick.wire,
+            opts.sessionId && opts.bindAffinity !== false
+              ? JSON.stringify([opts.sessionKeyId ?? null, opts.sessionId, candidate.provider]) : undefined,
           );
         } catch (error) {
           if (!(error instanceof IrUnsupportedError)) throw error;
@@ -3183,7 +3210,16 @@ export class PipelineOrchestrator {
       // The registry's unknown-selector throw is unreachable from here: the
       // resolver only ever returns entries of the live chain (stale-binding
       // recovery happens at this boundary, never as a 500).
-      const selection: CredentialSelection = opts.sessionId && opts.bindAffinity !== false
+      const pinnedPrefix = compactionOrigin?.credentialPrefix;
+      const credentialChain = this.registry.getCredentialChain(candidate.provider);
+      const pinnedCredential = pinnedPrefix ? credentialChain?.find(key => key.keyHashPrefix === pinnedPrefix) : undefined;
+      if (pinnedPrefix && (!pinnedCredential || cbManager.isDisabled(candidate.id, pinnedPrefix))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'The original compaction credential is unavailable. Resend readable history to switch credentials.', dialPick.wire);
+        continue;
+      }
+      const selection: CredentialSelection = pinnedCredential
+        ? { credential: pinnedCredential, forcedMove: false }
+        : opts.sessionId && opts.bindAffinity !== false
         ? selectCredential(
           affinitySession,
           candidate,
@@ -3243,6 +3279,12 @@ export class PipelineOrchestrator {
       // actually proceeds.
       const limitPrefix =
         credentialPrefix ?? this.registry.getCredentialChain(candidate.provider)?.[0]?.keyHashPrefix;
+      if (compactionOrigin && (limitPrefix !== compactionOrigin.credentialPrefix ||
+        (compactionOrigin.credentialFingerprint !== undefined &&
+          this.registry.compactionCredentialFingerprint(candidate.provider, limitPrefix) !== compactionOrigin.credentialFingerprint))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original credential. Resend readable history to switch credentials.', dialPick.wire);
+        continue;
+      }
       const limitSubject = limitPrefix ? credentialSubject(candidate.provider, limitPrefix) : undefined;
       // Deferred cap-override ledger entry for THIS candidate — set at the
       // rate gate, emitted only after the breaker gate confirms the call
