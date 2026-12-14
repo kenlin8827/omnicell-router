@@ -481,18 +481,18 @@ describe('body-admission policy', () => {
       assert.equal(requestContentEncoding({ 'content-encoding': 'identity' }), undefined);
     });
 
-    it('decompresses a buffered body and enforces the cap on the inflated size', () => {
+    it('decompresses a buffered body and enforces the cap on the inflated size', async () => {
       const plain = Buffer.from('{"ok":true}', 'utf8');
       const gz = zlib.gzipSync(plain);
-      assert.deepEqual(decompressBody(gz, { 'content-encoding': 'gzip' }, 1024), plain);
-      assert.deepEqual(decompressBody(gz, {}, 1024), gz, 'no header means no decoding');
+      assert.deepEqual(await decompressBody(gz, { 'content-encoding': 'gzip' }, 1024), plain);
+      assert.deepEqual(await decompressBody(gz, {}, 1024), gz, 'no header means no decoding');
       const bomb = zlib.gzipSync(Buffer.alloc(64 * 1024, 7));
-      assert.throws(
-        () => decompressBody(bomb, { 'content-encoding': 'gzip' }, 8 * 1024),
+      await assert.rejects(
+        decompressBody(bomb, { 'content-encoding': 'gzip' }, 8 * 1024),
         (err: unknown) => err instanceof BodyAdmissionError && err.statusCode === 413
       );
-      assert.throws(
-        () => decompressBody(Buffer.from('x'), { 'content-encoding': 'zstd' }, 1024),
+      await assert.rejects(
+        decompressBody(Buffer.from('x'), { 'content-encoding': 'zstd' }, 1024),
         (err: unknown) => err instanceof BodyAdmissionError && err.statusCode === 415
       );
     });
@@ -1040,6 +1040,27 @@ describe('ambiguous Content-Length (RFC 9112 6.3)', () => {
     assert.equal(strip['expect'], undefined, 'Expect is hop-by-hop (RFC 9110 7.6.1)');
     const keep = filterHeaders({ 'content-length': '1200', host: 'origin.test' } as never);
     assert.equal(keep['content-length'], '1200', 'a single well-formed length is end-to-end');
+  });
+});
+
+describe('preflight admission is header-only', () => {
+  it('accepts a declared decodable coding without decoding anything', () => {
+    // The body has not arrived yet at preflight; decoding an EMPTY buffer here
+    // threw Z_BUF_ERROR and turned every gzip/deflate/br request into a bogus
+    // 400 invalid_json_body. The gate must only consult the coding table.
+    for (const coding of ['gzip', 'x-gzip', 'deflate', 'br']) {
+      assert.equal(
+        preflightBodyAdmission({ 'content-type': 'application/json', 'content-encoding': coding }),
+        undefined,
+        `${coding} is decodable — preflight must not attempt a decode`
+      );
+    }
+  });
+
+  it('still refuses an undecodable coding from the headers alone', () => {
+    const err = preflightBodyAdmission({ 'content-type': 'application/json', 'content-encoding': 'zstd' });
+    assert.equal(err?.statusCode, 415);
+    assert.equal(err?.code, 'unsupported_content_encoding');
   });
 });
 

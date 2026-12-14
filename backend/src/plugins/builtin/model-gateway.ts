@@ -77,7 +77,7 @@ export function createBuiltinModelGateway(orchestrator: PipelineOrchestrator): C
         // the cap re-checked on the INFLATED size (readRequestBody bounded the
         // wire size), then parse. Both throw BodyAdmissionError carrying status,
         // code and the client-facing message, so the two transports cannot drift.
-        body = parseJsonBody(decompressBody(raw, req.headers));
+        body = parseJsonBody(await decompressBody(raw, req.headers));
       } catch (err) {
         if (!isBodyAdmissionError(err)) {
           // A socket/read failure is not an admission decision — answer 400 with
