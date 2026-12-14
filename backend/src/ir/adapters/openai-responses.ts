@@ -445,7 +445,7 @@ function itemToWire(
   }
   if (item.type === 'extension') {
     if (item.protocol !== PROTOCOL) throw new IrUnsupportedError('input_item', `Cannot convert ${item.protocol} item.`, PROTOCOL);
-    return withNormalizedCallId(record(item.payload));
+    return item.wireExact ? record(item.payload) : withNormalizedCallId(record(item.payload));
   }
   if (item.type === 'item_reference') return { type: 'item_reference', id: item.id };
   if (item.type === 'reasoning') {
@@ -603,6 +603,7 @@ export function canonicalToResponsesPayload(
     model: model.upstreamModel,
     input,
     stream,
+    ...(ir.contextManagement ? { context_management: ir.contextManagement } : {}),
     ...(ir.logprobs === true || ir.topLogprobs !== undefined ? { top_logprobs: ir.topLogprobs ?? 0 } : {}),
     ...(instructions ? { instructions } : {}),
     ...(ir.generation?.maxOutputTokens !== undefined ? { max_output_tokens: ir.generation.maxOutputTokens } : {}),
@@ -856,10 +857,29 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
 }
 
 /** OpenAI Responses request → Canonical IR. No Chat-shaped intermediate. */
+function contextManagementFromWire(raw: unknown): CanonicalRequest['contextManagement'] {
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    fail('context_management', 'context_management requires a non-empty array of compaction entries.');
+  }
+  return raw.map((entry: unknown) => {
+    const config = record(entry);
+    if (config.type !== 'compaction' || Object.keys(config).some(key => key !== 'type' && key !== 'compact_threshold')) {
+      fail('context_management', 'context_management only supports compaction entries with compact_threshold.');
+    }
+    const threshold = config.compact_threshold;
+    if (threshold != null && (!Number.isSafeInteger(threshold) || threshold < 1000)) {
+      fail('context_management', 'context_management.compact_threshold must be an integer of at least 1000.');
+    }
+    return { type: 'compaction', ...(threshold !== undefined ? { compact_threshold: threshold } : {}) };
+  });
+}
+
 export function responsesRequestToIR(body: unknown): CanonicalRequest {
   const req = record(body);
   if (req.input === undefined || req.input === null) fail('input', 'Invalid request: "input" is required.');
   const input = responsesInputToIR(req.input);
+  const contextManagement = contextManagementFromWire(req.context_management);
   if (input.length === 0) fail('input', 'Invalid request: "input" resolved to an empty item list.');
   const format = record(record(req.text).format);
   let text: CanonicalRequest['text'];
@@ -922,6 +942,7 @@ export function responsesRequestToIR(body: unknown): CanonicalRequest {
     } : {}),
     ...(typeof req.top_logprobs === 'number' ? { topLogprobs: req.top_logprobs } : {}),
     ...(typeof req.store === 'boolean' ? { store: req.store } : {}),
+    ...(contextManagement ? { contextManagement } : {}),
     ...(typeof req.previous_response_id === 'string' ? { previousResponseId: req.previous_response_id } : {}),
     ...(req.conversation !== undefined ? { conversation: req.conversation as CanonicalRequest['conversation'] } : {}),
     ...(req.prompt !== undefined ? { prompt: req.prompt as CanonicalRequest['prompt'] } : {}),

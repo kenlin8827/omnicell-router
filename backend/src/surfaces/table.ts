@@ -1,6 +1,6 @@
 import { anthropicSurface } from './anthropic.js';
 import { chatSurface } from './chat.js';
-import { responsesSurface } from './responses.js';
+import { responsesCompactSurface, responsesSurface } from './responses.js';
 import { systemoneSurface } from './systemone.js';
 import type { ProtocolSurface } from './types.js';
 
@@ -10,15 +10,15 @@ import type { ProtocolSurface } from './types.js';
  * so a new wire is added by appending an entry — no second switch to keep
  * in sync.
  *
- * Order is the frozen §1 table order (chat, anthropic, responses, systemone;
- * steps 2/3a/3b/4 respectively). Detection is order-independent in practice:
- * the four detectSuffix values are mutually non-overlapping, so no path can
+ * Detection is order-independent: the detectSuffix values are mutually
+ * non-overlapping, so no path can
  * match two entries.
  */
 export const SURFACES: readonly ProtocolSurface[] = [
   chatSurface,
   anthropicSurface,
   responsesSurface,
+  responsesCompactSurface,
   systemoneSurface,
 ];
 

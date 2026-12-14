@@ -88,7 +88,7 @@ export async function runChatSurface(
     );
     return;
   }
-  const wantsStream = clientStreamMode === 'always' ? true : request.stream === true;
+  const wantsStream = !surface.bufferedOnly && (clientStreamMode === 'always' || request.stream === true);
 
   // 5b. Streaming relay — offered when the response is SSE AND the surface
   //    can frame an upstream chunk one-for-one. A surface with `afterResult`

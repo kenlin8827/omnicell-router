@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { responsesSurface } from '../../src/surfaces/responses.js';
+import { responsesSurface, responsesCompactSurface } from '../../src/surfaces/responses.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
 import type { TransportContext } from '../../src/surfaces/types.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
@@ -14,13 +14,15 @@ import { repairToolCallPairing } from '../../src/pipeline/tool-pairing.js';
 import { RespStore } from '../../src/session/resp-store.js';
 import { canonicalToResponsesPayload, responsesRequestToIR } from '../../src/ir/adapters/openai-responses.js';
 import type { ModelRegistration } from '../../src/config/types.js';
+import { OpenAIResponsesProvider } from '../../src/providers/executors/openai-responses.js';
+import { detectSurface, INFERENCE_ROUTE_PATHS } from '../../src/surfaces/table.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 
 /**
  * ADR-0050 §3/§5/§7 regression pins for Responses context compaction:
  * first-class parse + verbatim payload, barrier truncation on rebuild,
  * directive drop on replay (kept in the live delta), barrier-aware tool
- * pairing, the loud `context_management` 400, and the cross-protocol gate.
+ * pairing, validation of `context_management`, and the cross-protocol gate.
  */
 
 function makeFakeTransport() {
@@ -93,7 +95,7 @@ const irCompaction = (payload: Record<string, unknown> = {}): InputItem => ({
 const triggerDirective = () => ({ type: 'compaction_trigger', last: true });
 
 describe('responses surface — context compaction', () => {
-  it('context_management is rejected loudly, null stays a no-op', async () => {
+  it('rejects malformed context_management and accepts null as a no-op', async () => {
     const { t, sent } = makeFakeTransport();
     const { orchestrator, processed } = makeStubOrchestrator();
     await runChatSurface(t, responsesSurface, orchestrator, {
@@ -111,6 +113,82 @@ describe('responses surface — context compaction', () => {
       model: 'auto', input: 'x', context_management: null,
     });
     assert.equal(sent2()[0]!.status, 200, 'null is the standard no-op value');
+  });
+
+  it('relays automatic compaction only to Responses, preserving the opaque state for the next turn', async () => {
+    const rules = [{ type: 'compaction', compact_threshold: 2000 }];
+    const initial = makeFakeTransport();
+    const upstream = makeStubOrchestrator({ result: stubResult('mock-c', {
+      ...okResponse, output: [irCompaction({ revision: 'native' }), ...okResponse.output],
+    }) });
+    await runChatSurface(initial.t, responsesSurface, upstream.orchestrator, {
+      model: 'auto', input: [userMsg('long history')], context_management: rules,
+    });
+    assert.equal(initial.sent()[0]!.status, 200);
+    const request = upstream.processed[0]!.request;
+    const model = { id: 'mock-c', upstreamModel: 'mock-c' } as ModelRegistration;
+    const payload = canonicalToResponsesPayload(request, model, true);
+    assert.deepEqual(payload.context_management, rules);
+    assert.equal(payload.store, false);
+    for (const protocol of ['openai-chat', 'anthropic-messages', 'google-gemini']) {
+      assert.throws(() => assertCanonicalRequestSupported(request, protocol), /context_management/);
+    }
+    const next = responsesSurface.parse({
+      model: 'auto', previous_response_id: initial.sent()[0]!.payload.id, input: 'continue',
+    });
+    assert.ok('request' in next);
+    assert.equal(next.request.input[0]!.type, 'compaction');
+    assert.equal(next.request.input.length, 3);
+  });
+
+  it('compacts via the metered JSON route and replays the complete standalone window', async () => {
+    const route = '/v1/responses/compact';
+    assert.equal(detectSurface(route), responsesCompactSurface);
+    assert.ok(INFERENCE_ROUTE_PATHS.has(route));
+    const retained = { ...userMsg('retain me'), id: 'msg_retained', future_field: { a: 1 } };
+    const window = [retained, wireCompaction({ id: 'cmp_native', opaque: true })];
+    const reply = {
+      object: 'response.compaction', id: 'compact_upstream', created_at: 1,
+      output: window, usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 },
+    };
+    const visited: { url: string; body: unknown }[] = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(req) {
+        visited.push({ url: new URL(req.url).pathname, body: await req.json() });
+        return Response.json(reply);
+      },
+    });
+    try {
+      const model = { id: 'mock-c', upstreamModel: 'upstream-m' } as ModelRegistration;
+      const provider = new OpenAIResponsesProvider({
+        name: 'test', type: 'openai-responses', baseUrl: 'http://127.0.0.1:' + server.port + '/v1',
+      });
+      const transport = makeFakeTransport();
+      const orchestrator = {
+        process: async (request: CanonicalRequest) => stubResult(model.id, await provider.createCompletion(request, model)),
+      } as unknown as Parameters<typeof runChatSurface>[2];
+      await runChatSurface(transport.t, responsesCompactSurface, orchestrator, { model: 'auto', input: [retained] });
+      assert.equal(transport.sent()[0]!.status, 200);
+      assert.deepEqual(transport.sent()[0]!.payload, reply);
+      assert.deepEqual(visited, [{ url: route, body: { model: model.upstreamModel, input: [retained] } }]);
+      const continued = responsesSurface.parse({
+        model: 'auto', input: [...window, userMsg('continue')], context_management: [{ type: 'compaction' }],
+      });
+      assert.ok(continued.request);
+      assert.deepEqual(canonicalToResponsesPayload(continued.request, model).input, [...window, userMsg('continue')]);
+      await responsesSurface.afterResult!(stubResult('mock-c', okResponse), continued.state);
+      const parent = (continued.state as { respId: string }).respId;
+      const compactAgain = responsesCompactSurface.parse({ model: 'auto', previous_response_id: parent });
+      assert.ok(compactAgain.request);
+      const replay = await provider.createCompletion(compactAgain.request, model);
+      assert.deepEqual(replay.usage, { inputTokens: 10, outputTokens: 4, totalTokens: 14 });
+      const priorBody = visited[1]!.body as { input: unknown[]; previous_response_id?: string };
+      assert.deepEqual(priorBody.input.slice(0, 3), [...window, userMsg('continue')]);
+      assert.equal(priorBody.previous_response_id, undefined);
+    } finally {
+      server.stop(true);
+    }
   });
 
   it('parses a compaction input item first-class: typed fields + verbatim payload', () => {
@@ -143,10 +221,13 @@ describe('responses surface — context compaction', () => {
 
   it('rebuild truncates AT the barrier: pre-compaction history never re-inflates', async () => {
     const { t: t1, sent: sent1 } = makeFakeTransport();
-    const o1 = makeStubOrchestrator();
+    const o1 = makeStubOrchestrator({ result: stubResult('mock-c', {
+      ...okResponse, output: [irCompaction({ future_field: 42 }), ...okResponse.output],
+    }) });
     await runChatSurface(t1, responsesSurface, o1.orchestrator, {
       model: 'auto',
-      input: [userMsg('before'), wireCompaction({ future_field: 42 })],
+      input: [userMsg('before')],
+      context_management: [{ type: 'compaction' }],
     });
     const parentTurnId = String(sent1()[0]!.payload.id);
 
@@ -256,6 +337,33 @@ describe('responses surface — context compaction', () => {
       (stored[0] as Extract<InputItem, { type: 'extension' }>).payload,
       { type: 'compaction_trigger', last: true },
     );
+  });
+
+  it('rejects a misplaced trigger and cannot accept a text-only explicit-compaction reply', async () => {
+    const bad = responsesSurface.parse({ model: 'auto', input: [triggerDirective(), userMsg('later')] });
+    assert.equal(bad.errorCode, 'unsupported_parameter');
+    const valid = responsesSurface.parse({ model: 'auto', input: [userMsg('history'), triggerDirective()] });
+    assert.ok(valid.request);
+    const model = { id: 'mock-c', upstreamModel: 'upstream-m' } as ModelRegistration;
+    let sendCompaction = false;
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      fetch() {
+        const output = sendCompaction ? [wireCompaction()] : [userMsg('text only')];
+        return Response.json({ object: 'response', status: 'completed', output });
+      },
+    });
+    try {
+      const provider = new OpenAIResponsesProvider({
+        name: 'test', type: 'openai-responses', baseUrl: 'http://127.0.0.1:' + server.port,
+      });
+      await assert.rejects(provider.createCompletion(valid.request, model), /exactly one encrypted compaction/);
+      sendCompaction = true;
+      const reply = await provider.createCompletion(valid.request, model);
+      assert.deepEqual(reply.output, [irCompaction()]);
+    } finally {
+      server.stop(true);
+    }
   });
 
   it('pairing: a barrier ends open tool turns WITHOUT synthesized results', () => {

@@ -1,5 +1,6 @@
 import { LLMProvider, type UpstreamEventContext, type CallCredential } from './base.js';
 import { pickDialWire } from './dial-wire.js';
+import { isCompactionTrigger } from '../session/resp-store.js';
 import { OpenAIChatProvider } from './executors/openai-chat.js';
 import { AnthropicMessagesProvider } from './executors/anthropic-messages.js';
 import { OpenAIResponsesProvider } from './executors/openai-responses.js';
@@ -1334,9 +1335,10 @@ export class ProviderRegistry {
     try {
       const recovery = toolMarkupRecoveryFor(request, dialModel, this.providerConfigs.get(model.provider));
       if (relay) {
-        const streams = provider.supportsStreaming
+        const bufferedCompaction = request.responsesCompact || request.input.some(isCompactionTrigger);
+        const streams = !bufferedCompaction && (provider.supportsStreaming
           ? provider.supportsStreaming(dialModel)
-          : typeof provider.createStream === 'function';
+          : typeof provider.createStream === 'function');
         if (streams) {
           const accumulate = createEventAccumulator();
           const scanner = recovery ? null : createToolMarkupScanner();

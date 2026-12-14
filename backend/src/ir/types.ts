@@ -225,6 +225,8 @@ export interface ExtensionItem {
   type: 'extension';
   protocol: string;
   payload: unknown;
+  /** A raw item from a caller-managed Responses context window. */
+  wireExact?: true;
 }
 
 /**
@@ -338,6 +340,10 @@ export interface CanonicalRequest {
   /** Ask the carrier to retain the response for `previousResponseId`. */
   store?: boolean;
   previousResponseId?: string;
+  /** Responses-only server-side compaction configuration. */
+  contextManagement?: { type: 'compaction'; compact_threshold?: number | null }[];
+  /** Additional wire fields for a buffered Responses compact operation. */
+  responsesCompact?: Record<string, unknown>;
   /** Responses stateful controls; only a stateful carrier may honor them. */
   conversation?: string | { id: string };
   prompt?: { id: string; version?: string; variables?: Record<string, string> };

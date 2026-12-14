@@ -1,7 +1,7 @@
 import type { LLMProvider, UpstreamEventContext, CallCredential } from '../base.js';
 import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
-import { canonicalToResponsesPayload, responsesResponseToIR } from '../../ir/adapters/openai-responses.js';
+import { canonicalToResponsesPayload, responsesResponseToIR, responsesUsageFromWire } from '../../ir/adapters/openai-responses.js';
 import { OpenAIResponsesStreamDecoder } from '../../ir/adapters/openai-responses-stream.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../../config/defaults.js';
 import { postProviderJson, setDefaultHeaderCaseInsensitive, setHeaderCaseInsensitive } from './http-json.js';
 import { postProviderStream } from './http-stream.js';
+import { isCompactionTrigger } from '../../session/resp-store.js';
 import { redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
 
 function parseCompletion(
@@ -68,17 +69,43 @@ export class OpenAIResponsesProvider implements LLMProvider {
   ): Promise<CanonicalResponse> {
     const headers = this.headers(credential);
     const compat = model.compatibility ?? this.config.compatibility;
+    const encoded = canonicalToResponsesPayload(request, model, false, compat);
+    const compact = request.responsesCompact;
     const data = await postProviderJson({
-      url: `${this.config.baseUrl.replace(/\/+$/, '')}/responses`,
+      url: `${this.config.baseUrl.replace(/\/+$/, '')}/responses${compact ? '/compact' : ''}`,
       headers,
-      payload: canonicalToResponsesPayload(request, model, false, compat),
+      payload: compact ? { ...compact, model: model.upstreamModel, input: encoded.input } : encoded,
       model,
       provider: this.name,
       label: 'responses',
       timeoutMs: this.config.timeoutMs || DEFAULT_PROVIDER_TIMEOUT_MS,
       upstreamEventContext,
     }) as { status?: string; error?: { message?: string } };
-    return parseCompletion(data, this.name, model.id, headers);
+    if (compact) {
+      const response = data as Record<string, unknown>;
+      if (!response || response.object !== 'response.compaction' || !Array.isArray(response.output) ||
+        !response.output.some(item => item?.type === 'compaction' && typeof item.encrypted_content === 'string')) {
+        throw new UpstreamError({
+          message: 'Upstream did not return a valid compacted Responses window.',
+          status: 502, provider: this.name, modelId: model.id,
+        });
+      }
+      return {
+        status: 'completed', output: [],
+        usage: responsesUsageFromWire(response.usage),
+        vendor: { 'openai-responses': { compactedResponse: response } },
+      };
+    }
+    const response = parseCompletion(data, this.name, model.id, headers);
+    if (request.input.some(isCompactionTrigger) &&
+      (response.output.length !== 1 || response.output[0]?.type !== 'compaction' ||
+        typeof response.output[0].encrypted_content !== 'string')) {
+      throw new UpstreamError({
+        message: 'An explicit compaction trigger requires exactly one encrypted compaction output item.',
+        status: 502, provider: this.name, modelId: model.id,
+      });
+    }
+    return response;
   }
 
   public async createStream(

@@ -7,6 +7,18 @@
 - Date: 2026-12-12
 - Related: ADR-0033（厂商中立规范 IR）、ADR-0008（协议面与抓取）、ADR-0024（schema 版本与一次性迁移链）、ADR-0035（单一 catalog-def 契约）、ADR-0017（客户端网关插件）、ADR-0047（客户端版本事实）
 
+## 实现更新（2026-12-14）
+
+网关接受 `/v1/responses` 的 `context_management`，通过无状态调用交给 Responses 上游。网关继续管理
+`previous_response_id`，并以普通上游响应中的压缩项为边界重建历史。末尾的 `compaction_trigger`
+按 Codex v2 契约校验，只有上游返回唯一的加密压缩项才算成功。
+
+`POST /v1/responses/compact` 使用网关推理路由的模型访问控制、路由、限流和用量统计。响应保留上游
+返回的完整 JSON 窗口，包括加密摘要之前的保留项。客户端可把完整窗口作为无状态 Responses 输入。
+带加密状态的后续请求应继续使用兼容的同一上游。跨协议续跑需要客户端提供可读历史。Codex 默认仍在本地压缩。
+
+以下各节保留原始设计及早期实测记录。
+
 ## §0 范围
 
 Responses 线把压缩放在三处：

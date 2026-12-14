@@ -14,7 +14,7 @@ import { canonicalResponseToEvents } from '../ir/stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { loadConfig } from '../config/index.js';
 import { getEnvPaths } from '../config/env.js';
-import { RespStore, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
+import { RespStore, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
 import { WarnThrottle } from '../observability/warn-throttle.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
@@ -101,9 +101,6 @@ function gatewayUnsupported(body: Record<string, any>): string | null {
   if (body.truncation === 'auto') {
     return 'Unsupported parameter: "truncation" — automatic context trimming is not implemented; shorten the input or send "truncation": "disabled".';
   }
-  if (body.context_management !== undefined && body.context_management !== null) {
-    return 'Unsupported parameter: "context_management" — native context compaction is not implemented by this gateway; omit "context_management" and let the client compact locally.';
-  }
   return null;
 }
 
@@ -130,6 +127,14 @@ function echoOf(request: CanonicalRequest, raw: Record<string, any>): ResponsesE
   };
 }
 
+function isWireItem(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function exactResponsesItem(payload: Record<string, unknown>): InputItem {
+  return { type: 'extension', protocol: 'openai-responses', wireExact: true, payload };
+}
+
 export const responsesSurface: ChatSurface = {
   wire: 'openai-responses',
   exec: 'chat-pipeline',
@@ -151,7 +156,16 @@ export const responsesSurface: ChatSurface = {
         ...(err instanceof IrUnsupportedError ? { errorCode: 'unsupported_parameter' } : {}),
       };
     }
-    const delta = parsed.input;
+    const triggerIndex = parsed.input.findIndex(isCompactionTrigger);
+    if (triggerIndex !== -1 && triggerIndex !== parsed.input.length - 1) {
+      return { error: 'compaction_trigger must appear once, as the last input item.', errorCode: 'unsupported_parameter' };
+    }
+    // An explicit stateless window may include retained items before its
+    // compaction record. Its caller is responsible for selecting the window.
+    const preserveWindow = !parsed.previousResponseId &&
+      triggerIndex === -1 && parsed.input.length > 1 && parsed.input.some(isCompactionBarrier) &&
+      Array.isArray(raw.input) && raw.input.every(isWireItem);
+    const delta = preserveWindow ? raw.input.map(exactResponsesItem) : parsed.input;
     // A fresh barrier makes the preceding history irrelevant, including a
     // missing ancestor of an otherwise recognized previous response.
     let input = truncateAtMostRecentBarrier(delta);
@@ -182,7 +196,10 @@ export const responsesSurface: ChatSurface = {
     // upstreams expect it as the input tail; buildInput drops it on replay.
     const request: CanonicalRequest = { ...parsed, input };
     // These controls describe the gateway-owned emulation, not an upstream call.
-    delete request.store;
+    // The gateway owns the response ID chain. Native compaction works with
+    // stateless upstream input and does not require a second response store.
+    if (request.contextManagement || input.some(isCompactionTrigger)) request.store = false;
+    else delete request.store;
     delete request.previousResponseId;
     delete request.background;
     delete request.truncation;
@@ -297,5 +314,63 @@ export const responsesSurface: ChatSurface = {
         },
       },
     };
+  },
+};
+
+/** The compact endpoint returns a caller-managed input window as JSON. */
+export const responsesCompactSurface: ChatSurface = {
+  wire: 'openai-responses',
+  exec: 'chat-pipeline',
+  capture: true,
+  routePath: '/v1/responses/compact',
+  detectSuffix: '/v1/responses/compact',
+  bufferedOnly: true,
+  errorBody: responsesSurface.errorBody,
+  executionError: responsesSurface.executionError,
+  parse(body: unknown): SurfaceParseResult {
+    ensureStoreConfigured();
+    if (!isWireItem(body)) return { error: 'Expected a Responses compact request object.' };
+    const { model, stream, input, previous_response_id: parent, ...fields } = body;
+    if (stream !== undefined && stream !== false) {
+      return { error: 'Responses compact only supports JSON responses.', errorCode: 'unsupported_parameter' };
+    }
+    if (model != null && typeof model !== 'string') return { error: 'Expected a model name.' };
+    if (parent != null && (typeof parent !== 'string' || parent.length === 0)) {
+      return { error: 'Expected a previous_response_id string.' };
+    }
+    if (fields.conversation != null || fields.router_options != null) {
+      return { error: 'Responses compact accepts inline input or a gateway previous_response_id.', errorCode: 'unsupported_parameter' };
+    }
+    let items: InputItem[] = [];
+    if (typeof input === 'string' && input.length) {
+      items = [{ type: 'message', role: 'user', content: [{ type: 'text', text: input }] }];
+    } else if (Array.isArray(input) && input.every(isWireItem)) {
+      items = input.map(exactResponsesItem);
+    } else if (input != null) {
+      return { error: 'Expected Responses input text or an array of input items.' };
+    }
+    if (typeof parent === 'string') {
+      const history = respStore.buildInput(parent);
+      if (!history) return { error: previousNotFoundMessage(parent, respStore.get(parent) !== undefined) };
+      items = [...history.input, ...items];
+      if (!items.length) return { error: 'Responses compact requires input history.' };
+      return {
+        request: {
+          model: typeof model === 'string' ? model : 'auto', stream: false, input: items,
+          responsesCompact: fields,
+          ...(history.sessionId ? { routerOptions: { sessionId: history.sessionId } } : {}),
+        },
+      };
+    }
+    if (!items.length) return { error: 'Responses compact requires input history.' };
+    return { request: { model: typeof model === 'string' ? model : 'auto', stream: false, input: items, responsesCompact: fields } };
+  },
+  encodeJson(result: ExecutionResult): unknown {
+    const response = result.response?.vendor?.['openai-responses']?.compactedResponse;
+    if (!response) throw new Error('Selected upstream did not return a compacted Responses window.');
+    return response;
+  },
+  encodeStream(): string[] {
+    throw new Error('Responses compact only supports JSON responses.');
   },
 };

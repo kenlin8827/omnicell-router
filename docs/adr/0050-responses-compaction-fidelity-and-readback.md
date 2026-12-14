@@ -8,6 +8,23 @@
 - Date: 2026-12-12
 - Related: ADR-0033 (vendor-neutral canonical IR), ADR-0008 (protocol surfaces and capture), ADR-0024 (schema versions and the one-shot migrate chain), ADR-0035 (one catalog-def contract), ADR-0017 (client-gateway plugins), ADR-0047 (client version facts)
 
+## Implementation update (2026-12-14)
+
+The gateway accepts `context_management` on `/v1/responses` and forwards it to
+a Responses upstream. The upstream call is stateless; the gateway still owns
+`previous_response_id` and rebases its history at upstream compaction items.
+A final `compaction_trigger` is checked against the Codex v2 output contract
+before the client receives the result.
+
+`POST /v1/responses/compact` shares inference access checks, routing, metering
+and usage accounting. It returns the upstream JSON compacted window, including
+retained items before the opaque summary. Clients can submit that full window as
+stateless Responses input. Keep the same compatible upstream for encrypted
+state. For cross-protocol continuation, replay client-owned readable history
+without the encrypted item. Codex's default remains local compaction.
+
+The following sections describe the original design and the earlier experiments.
+
 ## §0 Scope
 
 The Responses wire carries compaction in three places:

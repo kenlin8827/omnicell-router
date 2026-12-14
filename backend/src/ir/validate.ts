@@ -193,6 +193,12 @@ export function assertCanonicalRequestSupported(
 ): void {
   const caps = capabilitiesFor(protocol);
   const strip = options.stripCarrierExtensions === true;
+  if (ir.responsesCompact && protocol !== 'openai-responses') {
+    fail(protocol, 'responses_compact', 'Responses compact operation');
+  }
+  if (ir.contextManagement && protocol !== 'openai-responses') {
+    fail(protocol, 'context_management', 'context_management (server-side compaction)');
+  }
   for (const item of ir.input) validateItem(item, protocol, caps, strip, 'request');
   for (const tool of ir.tools ?? []) {
     if (tool.type === 'extension') {

@@ -193,13 +193,10 @@ describe('surface table — row-level shape', () => {
 
   it('routePath is absolute and unique; detectSuffix is lowercase and covers routePath', () => {
     const seenPath = new Set<string>();
-    const seenWire = new Set<string>();
     for (const s of SURFACES) {
       assertRowShape(s);
       assert.ok(!seenPath.has(s.routePath), `${s.wire}.routePath duplicated in the table: ${s.routePath}`);
       seenPath.add(s.routePath);
-      assert.ok(!seenWire.has(s.wire), `wire '${s.wire}' appears twice in the table`);
-      seenWire.add(s.wire);
     }
   });
 
@@ -209,9 +206,9 @@ describe('surface table — row-level shape', () => {
 
   it('detection agrees with registration on every routePath — query stripped, any prefix, any case', () => {
     for (const s of SURFACES) {
-      assert.equal(detectSurface(s.routePath)?.wire, s.wire, `${s.wire}: its own routePath must resolve to itself`);
-      assert.equal(detectSurface(`${s.routePath}?key=x`)?.wire, s.wire, `${s.wire}: query must not break detection`);
-      assert.equal(detectSurface(s.routePath.toUpperCase())?.wire, s.wire, `${s.wire}: detection is case-insensitive`);
+      assert.equal(detectSurface(s.routePath), s, `${s.wire}: its own routePath must resolve to itself`);
+      assert.equal(detectSurface(`${s.routePath}?key=x`), s, `${s.wire}: query must not break detection`);
+      assert.equal(detectSurface(s.routePath.toUpperCase()), s, `${s.wire}: detection is case-insensitive`);
       assert.ok(INFERENCE_ROUTE_PATHS.has(s.routePath), `${s.wire}: routePath is absent from the metered inference set — its traffic would route and bill but never hit a rate-limit window`);
     }
     for (const junk of ['', '/', '/v1/chat/completion', '/v1/chat/completions/extra', '/api/admin/models', '/systemoneX']) {
@@ -274,7 +271,7 @@ describe('surface parse — the IR handshake', () => {
       assert.deepEqual(ops(), ['sendJson'], `${s.wire}: rejected body must terminate with exactly one send, before the gate`);
       const [status, body] = calls[0]!.args;
       assert.equal(status, 400, `${s.wire}: rejected body must be 400`);
-      assert.deepEqual(messageOf(body), spec.invalidBodyError, `${s.wire}: the 400 text is part of the wire contract`);
+      assert.deepEqual(messageOf(body), s.bufferedOnly ? 'Responses compact requires input history.' : spec.invalidBodyError, `${s.wire}: the 400 text is part of the wire contract`);
       assert.equal(seen.length, 0, `${s.wire}: a rejected body must never reach the orchestrator (no capture, no cost)`);
     }
   });
@@ -369,7 +366,12 @@ describe('pipeline terminal send — per wire', () => {
     for (const s of SURFACES.filter(isChatFamily)) {
       const spec = specFor(s);
       const { t, calls, ops } = makeFakeTransport();
-      const { orchestrator } = makeStubOrchestrator();
+      const result = stubResult('served-model');
+      if (s.bufferedOnly) {
+        const vendor = { 'openai-responses': { compactedResponse: { object: 'response.compaction', output: [] } } };
+        result.response = { ...result.response!, vendor };
+      }
+      const { orchestrator } = makeStubOrchestrator({ result });
       await runChatSurface(t, s, orchestrator, { ...spec.validBody(), stream: false });
       assert.deepEqual(ops(), ['enforce', 'captureProcessContext', 'sendJson'], `${s.wire}: exactly one terminal send`);
       assert.equal(calls[2]!.args[0], 200, `${s.wire}: success must be 200`);
@@ -383,6 +385,11 @@ describe('pipeline terminal send — per wire', () => {
       const { t, calls, ops } = makeFakeTransport();
       const { orchestrator } = makeStubOrchestrator();
       await runChatSurface(t, s, orchestrator, { ...spec.validBody(), stream: true });
+      if (s.bufferedOnly) {
+        assert.deepEqual(ops(), ['sendJson']);
+        assert.equal(calls[0]!.args[0], 400);
+        continue;
+      }
 
       const opsList = ops();
       assert.equal(opsList.filter((op) => op === 'beginSse').length, 1, `${s.wire}: exactly one beginSse`);

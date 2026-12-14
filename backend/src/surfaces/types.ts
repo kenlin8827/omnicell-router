@@ -169,6 +169,7 @@ export interface ChatSurface {
   readonly capture: true;
   readonly routePath: string;
   readonly detectSuffix: string;
+  readonly bufferedOnly?: true;
   /** The `model` field stays client-sent verbatim — resolution authority is the orchestrator's fork. */
   parse(body: unknown, pathCtx?: SurfacePathContext): SurfaceParseResult;
   encodeJson(result: ExecutionResult, state: unknown): unknown;

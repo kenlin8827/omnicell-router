@@ -64,7 +64,7 @@ export function newResponseId(): string {
 }
 
 function extensionPayloadType(item: InputItem | OutputItem): string | undefined {
-  if (item.type !== 'extension' || item.protocol !== 'openai-responses') return undefined;
+  if (item.type !== 'extension' || item.protocol !== 'openai-responses' || item.wireExact) return undefined;
   const p = item.payload;
   if (typeof p !== 'object' || p === null || Array.isArray(p)) return undefined;
   const t = (p as Record<string, unknown>).type;
@@ -103,7 +103,7 @@ function dropCompactionTriggers(input: InputItem[]): InputItem[] {
 
 /** Promote a legacy extension-slot compaction item to first-class (idempotent). */
 function promoteCompaction<T extends InputItem | OutputItem>(item: T): T | CompactionItem {
-  if (item.type !== 'extension' || item.protocol !== 'openai-responses') return item;
+  if (item.type !== 'extension' || item.protocol !== 'openai-responses' || item.wireExact) return item;
   const p = item.payload;
   if (typeof p !== 'object' || p === null || Array.isArray(p)) return item;
   const rec = p as Record<string, unknown>;
