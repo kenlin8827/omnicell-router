@@ -25,6 +25,7 @@ export interface HeadroomOptions {
   url?: string; // e.g. http://127.0.0.1:8787
   timeoutMs?: number; // default 3000
   compressUserMessages?: boolean; // forwarded as config.compress_user_messages (not in session mode)
+  protectRecent?: number; // recent messages already filtered by the caller when zero
 }
 
 export interface HeadroomResult {
@@ -79,6 +80,7 @@ export async function compressWithHeadroom(
     config.compress_user_messages = true;
   }
 
+  if (opts.protectRecent !== undefined) config.protect_recent = opts.protectRecent;
   const payload: Record<string, unknown> = { messages, model };
   if (Object.keys(config).length > 0) payload.config = config;
 

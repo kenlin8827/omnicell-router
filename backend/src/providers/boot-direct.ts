@@ -533,6 +533,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         id: `${rec.id}/${mid}`,
         provider: rec.id,
         upstreamModel: (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid),
+        contextWindow: catModel?.limit?.context,
         // Absent for machine-derived models: the claim loop at the end of this
         // function assigns the home tier from the member lists.
         tier: configTier,

@@ -49,7 +49,7 @@ function makeConfig(chatBase: string): RouterConfig {
     // impossible and the member must stand down unspent.
     models: [
       { id: 'gem', provider: 'gem', upstreamModel: 'gem', tier: 'plus', priority: 1, isDefaultInTier: true, wire: 'google-gemini', pricing: { input: 1, cacheRead: 0.1, output: 2 } },
-      { id: 'chat', provider: 'chat', upstreamModel: 'up-chat', tier: 'plus', priority: 2, wire: 'openai-chat', pricing: { input: 1, cacheRead: 0.1, output: 2 } },
+      { id: 'chat', provider: 'chat', upstreamModel: 'up-chat', tier: 'plus', priority: 2, wire: 'openai-chat', contextWindow: 4096, pricing: { input: 1, cacheRead: 0.1, output: 2 } },
     ],
     combos: [
       { id: 'combo-mixed', selection: 'priority', models: ['gem', 'chat'] },
@@ -91,8 +91,8 @@ function request(
   return { model, stream: false, input, ...extra };
 }
 
-function boot(chatBase: string, chatFirst = false) {
-  const config = makeConfig(chatBase);
+function boot(chatBase: string, chatFirst = false, compression?: RouterConfig['compression']) {
+  const config = { ...makeConfig(chatBase), compression };
   if (chatFirst) config.combos![0]!.models.reverse();
   const providers: ProviderConfig[] = [
     { ...chatProvider, baseUrl: chatBase },
@@ -247,4 +247,83 @@ it('never calls the consuming breaker gate for an unencodable model', async () =
   };
   await gateway.process(request('combo-mixed', [plainUser], { tools: [strictTool] }));
   expect(checked).toEqual(['chat']);
+});
+
+it('uses gateway compaction when Responses is routed to Chat', async () => {
+  const oldText = 'ancient conversation detail '.repeat(350);
+  const bodies: { messages: { role: string; content: string }[]; context_management?: unknown }[] = [];
+  let sidecarCalls = 0;
+  let sidecarMode: 'compress' | 'echo' | 'reorder' | 'fail' = 'compress';
+  server = serve({
+    port: 0, hostname: '127.0.0.1',
+    async fetch(req) {
+      const body = await req.json() as typeof bodies[number] & { config?: Record<string, unknown> };
+      if (new URL(req.url).pathname.endsWith('/compress')) {
+        sidecarCalls++;
+        expect(body.config).toEqual({ compress_user_messages: true, protect_recent: 0 });
+        expect(body.messages.map(message => message.content)).toEqual([oldText, 'old tool output']);
+        if (sidecarMode === 'fail') return new Response(null, { status: 503 });
+        if (sidecarMode === 'echo') return Response.json({ messages: body.messages });
+        const messages = body.messages.map(message => message.content === oldText
+          ? { ...message, content: 'old facts retained' } : message);
+        return Response.json({ messages: sidecarMode === 'reorder' ? messages.reverse() : messages });
+      }
+      bodies.push(body);
+      return Response.json({
+        id: 'chat_ok', model: 'up-chat', object: 'chat.completion', created: 1,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 12, completion_tokens: 1 },
+      });
+    },
+  });
+  const base = 'http://127.0.0.1:' + server.port;
+  const gateway = boot(base, false, { headroom: { enabled: true, url: base } });
+  const user = (text: string): InputItem => ({ type: 'message', role: 'user', content: [{ type: 'text', text }] });
+  const input: InputItem[] = [
+    user(oldText),
+    { type: 'tool_call', id: 'call_old', name: 'read_file', arguments: '{"path":"a"}' },
+    { type: 'tool_result', callId: 'call_old', content: [{ type: 'text', text: 'old tool output' }] },
+    user('preserve recent'),
+    { type: 'tool_call', id: 'call_recent', name: 'read_file', arguments: '{"path":"b"}' },
+    { type: 'tool_result', callId: 'call_recent', content: [{ type: 'text', text: 'preserve tool output' }] },
+    user('preserve latest'),
+  ];
+  const req = request('chat', input, {
+    instructions: 'preserve policy',
+    store: false,
+    contextManagement: [{ type: 'compaction', compact_threshold: 1000 }],
+  });
+  await gateway.process(req, { wire: 'openai-responses' });
+  expect(sidecarCalls).toBe(1);
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]!.context_management).toBeUndefined();
+  expect(bodies[0]!.messages.filter(item => item.role !== 'assistant').map(item => item.content)).toEqual([
+    'preserve policy', 'old facts retained', 'old tool output', 'preserve recent', 'preserve tool output', 'preserve latest',
+  ]);
+  expect(bodies[0]!.messages.filter(item => item.role === 'tool').map(item =>
+    (item as { tool_call_id?: string }).tool_call_id)).toEqual(['call_old', 'call_recent']);
+  expect(req.input).toEqual(input);
+
+  for (const mode of ['echo', 'reorder', 'fail'] as const) {
+    sidecarMode = mode;
+    await expect(gateway.process(req, { wire: 'openai-responses' })).rejects.toMatchObject({
+      statusCode: 400, code: 'context_length_exceeded',
+    });
+  }
+  const noSidecar = boot(base);
+  await expect(noSidecar.process(req, { wire: 'openai-responses' })).rejects.toMatchObject({
+    statusCode: 400, code: 'context_length_exceeded',
+  });
+  const opaque = { ...req, input: [{ type: 'compaction' as const, encrypted_content: 'opaque', payload: {} }, ...input] };
+  await expect(gateway.process(opaque, { wire: 'openai-responses' })).rejects.toThrow(/compaction/i);
+  expect(sidecarCalls).toBe(4);
+  expect(bodies).toHaveLength(1);
+  const short = { ...req, input: [user('already small')] };
+  await noSidecar.process(short, { wire: 'openai-responses' });
+  expect(bodies).toHaveLength(2);
+  expect(sidecarCalls).toBe(4);
+  sidecarMode = 'compress';
+  await gateway.process(request('chat', input), { wire: 'openai-responses' });
+  expect(bodies).toHaveLength(3);
+  expect(sidecarCalls).toBe(5);
 });

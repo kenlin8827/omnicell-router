@@ -5,6 +5,7 @@ import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
 import { applyCompression } from '../compression/index.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, withoutNativeContextManagement } from '../compression/cross-protocol.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
 import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
@@ -1069,7 +1070,11 @@ export class PipelineOrchestrator {
     // path, which is why the abort seam can safely assume "a throw means nothing
     // was recorded yet".
     let snapshotRecorded = false;
-    await applyCompression(normalizedRequest, this.config.compression, sessionId);
+    // Responses compression depends on the selected carrier and model budget.
+    const optionalCompression = context?.wire === 'openai-responses' && this.config.compression
+      ? { caveman: this.config.compression.caveman }
+      : this.config.compression;
+    await applyCompression(normalizedRequest, optionalCompression, sessionId);
 
     // 2C. Route-entry experience (ADR-0011). One normalized prompt hash feeds
     // the experience-table lookup and write. Directives were scrubbed above, so
@@ -1981,6 +1986,7 @@ export class PipelineOrchestrator {
           sessionId,
           sessionKeyId,
           bindAffinity: sessionMode !== 'stateless',
+          inboundWire: context?.wire,
         },
         upstreamEventContext
       );
@@ -2294,7 +2300,10 @@ export class PipelineOrchestrator {
             ),
             {
               statusCode: statusCodeOf(lastErr) ?? 502,
-              ...(unsupported ? { name: 'IrUnsupportedError', code: 'unsupported_parameter' } : {}),
+              ...(unsupported ? {
+                name: 'IrUnsupportedError',
+                code: lastErr.code === 'context_length_exceeded' ? lastErr.code : 'unsupported_parameter',
+              } : {}),
             }
           );
         }
@@ -3117,11 +3126,18 @@ export class PipelineOrchestrator {
       // Reject impossible pairs before selecting credentials or consuming a
       // half-open probe. A skip explains an empty pool but cannot supersede
       // an upstream failure. Mock executors have no wire constraints.
-      const dialPick = pickDialWireDecision(
-        candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined),
-        opts.inboundWire,
-        request,
-      );
+      const protocols = candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined);
+      let dialPick = pickDialWireDecision(protocols, opts.inboundWire, request);
+      let executionRequest = request;
+      let contextBudget: number | undefined;
+      if (opts.inboundWire === 'openai-responses' &&
+        ['openai-chat', 'anthropic-messages', 'google-gemini'].includes(dialPick.wire)) {
+        contextBudget = crossProtocolContextBudget(request, candidate);
+        executionRequest = withoutNativeContextManagement(request);
+        if (executionRequest !== request) {
+          dialPick = pickDialWireDecision(protocols, opts.inboundWire, executionRequest);
+        }
+      }
       const skipRefusal =
         !this.registry.isMockMode &&
         dialPick.admitted === false &&
@@ -3142,6 +3158,20 @@ export class PipelineOrchestrator {
         });
         lastError ??= skipRefusal;
         continue;
+      }
+
+      if (contextBudget !== undefined && dialPick.admitted === true) {
+        try {
+          executionRequest = await compactCrossProtocolContext(
+            executionRequest, contextBudget, this.config.compression, candidate.upstreamModel, dialPick.wire,
+          );
+        } catch (error) {
+          if (!(error instanceof IrUnsupportedError)) throw error;
+          const refusal = withDialContext(error, { modelId: candidate.id, dialWire: dialPick.wire, protocols });
+          structuralSkips.push({ model: candidate.id, wire: dialPick.wire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
       }
 
       // Per-candidate credential selection (Decision 7). The chain belongs to the
@@ -3312,7 +3342,7 @@ export class PipelineOrchestrator {
       // through ITS OWN effortMap (`none` included), clamped by its declared
       // capability — the request copy carries exactly what gets sent (a
       // byte-identical request when nothing is in play).
-      let candidateReq = request;
+      let candidateReq = executionRequest;
       {
         const budgetAsk =
           opts.requestedEffort === undefined &&
@@ -3347,7 +3377,7 @@ export class PipelineOrchestrator {
           // default governs. Only rewrite when the request still carries an
           // effort. An UNDECLARED set (undefined) keeps the legacy clamp below.
           if (effortOf(request) !== undefined) {
-            candidateReq = { ...request, reasoning: { ...request.reasoning, effort: undefined } };
+            candidateReq = { ...executionRequest, reasoning: { ...request.reasoning, effort: undefined } };
           }
         } else if (!(target === 'none' && ask === 'none') || forbidsNone) {
           let candidateEffort = target === 'none' && !forbidsNone ? 'none' : matchEffortToSupport(target, supported, candidateAlwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
@@ -3356,7 +3386,7 @@ export class PipelineOrchestrator {
           }
           if (candidateEffort !== effortOf(request)) {
             candidateReq = {
-              ...request,
+              ...executionRequest,
               reasoning: { ...request.reasoning, effort: candidateEffort },
             };
           }

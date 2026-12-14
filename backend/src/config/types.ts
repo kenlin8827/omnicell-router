@@ -85,6 +85,8 @@ export interface ModelRegistration {
   id: string; // e.g., 'gpt-4o-mini', 'claude-3-5-haiku-20241022', 'deepseek-chat'
   provider: string; // matches ProviderConfig.name
   upstreamModel: string; // actual model name sent to upstream
+  /** Provider-declared total context window in tokens. */
+  contextWindow?: number;
   /**
    * DERIVED home tier — the first claim in tier order lite→plus→pro→ultra
    * over `tiers[t].members` (recomputed on every commit; hand-configured

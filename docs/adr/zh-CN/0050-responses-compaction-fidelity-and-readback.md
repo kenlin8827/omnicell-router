@@ -17,6 +17,17 @@
 返回的完整 JSON 窗口，包括加密摘要之前的保留项。客户端可把完整窗口作为无状态 Responses 输入。
 带加密状态的后续请求应继续使用兼容的同一上游。跨协议续跑需要客户端提供可读历史。Codex 默认仍在本地压缩。
 
+### 非 Responses 上游的网关压缩
+
+Responses 流量走 OpenAI Chat、Anthropic Messages 或 Gemini 时，网关根据客户端阈值和所选模型的
+上下文窗口估算输入预算，并预留输出空间。超预算时，网关先对较早的工具输出运行已配置的 RTK，
+仍超预算时再调用已配置的 Headroom 处理较早的文本。系统及开发者指令、最近两个用户轮次、
+工具调用 ID 和原始回放历史均保留。
+
+可通过 `compression.rtk` 和 `compression.headroom` 启用压缩。压缩后仍超预算时尝试其他允许的候选，
+或返回 `context_length_exceeded`。加密压缩项和原生强制压缩指令仍需要 Responses。预算是估算值，
+不代替上游 tokenizer。
+
 以下各节保留原始设计及早期实测记录。
 
 ## §0 范围

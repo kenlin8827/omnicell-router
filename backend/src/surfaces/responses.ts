@@ -290,7 +290,7 @@ export const responsesSurface: ChatSurface = {
   },
 
   executionError(err: unknown): { status: number; body: unknown } {
-    const e = err as { statusCode?: unknown; message?: string; name?: string } | null | undefined;
+    const e = err as { statusCode?: unknown; message?: string; name?: string; code?: string } | null | undefined;
     const statusCode = e?.statusCode;
     if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500) {
       return {
@@ -299,7 +299,8 @@ export const responsesSurface: ChatSurface = {
           error: {
             message: e?.message || 'Bad request.',
             type: 'invalid_request_error',
-            code: e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
+            code: e?.code === 'context_length_exceeded' ? e.code
+              : e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
           },
         },
       };

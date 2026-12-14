@@ -23,6 +23,22 @@ stateless Responses input. Keep the same compatible upstream for encrypted
 state. For cross-protocol continuation, replay client-owned readable history
 without the encrypted item. Codex's default remains local compaction.
 
+### Gateway compaction for other upstream wires
+
+When Responses traffic uses OpenAI Chat, Anthropic Messages, or Gemini, the
+gateway checks the client's compaction threshold and the selected model's
+declared context window. It estimates input size and reserves output space.
+Below budget it sends the unchanged readable history. Above budget, it applies
+configured RTK tool-output compression and then configured Headroom as needed
+to older text. The gateway retains the last two user turns, system and developer
+instructions, tool call identifiers, and the original replay history.
+
+Enable one or both compressors in `compression.rtk` and `compression.headroom`.
+When they cannot bring the request within the estimated budget, the gateway can
+try another permitted candidate or return `context_length_exceeded`. Encrypted
+items and explicit native compaction triggers still require Responses. The
+estimate does not replace a provider tokenizer.
+
 The following sections describe the original design and the earlier experiments.
 
 ## §0 Scope
