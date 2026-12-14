@@ -21,6 +21,7 @@ import { openFinOpsStore } from './trace/persist.js';
 import { openRateLimitEventStore, getRateLimitEventLog } from './ratelimit/event-log.js';
 import { openRateLimitWindowStore } from './ratelimit/window-store.js';
 import { getRateLimiter } from './ratelimit/rate-limiter.js';
+import { flushResponsesRecoveryLog } from './surfaces/responses.js';
 import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS, SNAPSHOT_SHUTDOWN_FLUSH_MS } from './config/index.js';
 import { openQuotaEventStore, getQuotaEventLog } from './quota/events.js';
 import { openFailureEventStore, getFailureEventLog } from './observability/failure-events.js';
@@ -559,15 +560,19 @@ async function main() {
     getRateLimiter().checkpoint();
     getRateLimiter().stopCheckpointing();
     getRateLimiter().closeWindowStore();
-    // Snapshot turns are assembled in the write WORKER, so a fire-and-forget
-    // flush cannot outlive `process.exit()` — the awaits below would never get
-    // an event-loop turn. Await it, bounded: a stalled disk must not turn a
-    // restart into a hang, and the plane fails open by contract.
-    await Promise.race([
-      orchestrator.getSnapshotStore().flush(),
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, SNAPSHOT_SHUTDOWN_FLUSH_MS).unref?.();
-      }),
+    // Snapshot turns are assembled in the write WORKER and the Responses
+    // recovery log holds queued appends, so a fire-and-forget flush cannot
+    // outlive `process.exit()` — the awaits below would never get an
+    // event-loop turn. Await both, bounded: a stalled disk must not turn a
+    // restart into a hang, and both planes fail open by contract.
+    await Promise.all([
+      flushResponsesRecoveryLog(),
+      Promise.race([
+        orchestrator.getSnapshotStore().flush(),
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, SNAPSHOT_SHUTDOWN_FLUSH_MS).unref?.();
+        }),
+      ]),
     ]);
     // Graceful-shutdown observability: print a one-line summary for every
     // deduped warn key when the process is asked to exit. Operators get a

@@ -78,7 +78,9 @@ retires the tier-selection learning layer: `routing.learning` and
 row, so `SECTION_MOVES_V16` is the v15 table minus that row), and
 `data/routing.db` is no longer read. Schema v17 (ADR-0011) adds the
 `routing.effortFallback` disk row — another identity step (the layout row is the
-whole change), so the current layout is `migrations/v16-to-v17.ts`.
+whole change). Schema v18 (ADR-0008 §8) retires `protocol.responses.persist`:
+the step deletes the retired key (`SECTION_MOVES_V18` is the v17 table minus
+that row), so the current layout is `migrations/v17-to-v18.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping

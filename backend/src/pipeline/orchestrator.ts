@@ -3147,10 +3147,18 @@ export class PipelineOrchestrator {
       }
       let executionRequest = request;
       let contextBudget: number | undefined;
-      if (opts.inboundWire === 'openai-responses' &&
-        ['openai-chat', 'anthropic-messages', 'google-gemini'].includes(dialPick.wire)) {
-        contextBudget = crossProtocolContextBudget(request, candidate);
-        executionRequest = withoutNativeContextManagement(request);
+      if (opts.inboundWire === 'openai-responses' && dialPick.wire !== 'openai-responses') {
+        if (['openai-chat', 'anthropic-messages', 'google-gemini'].includes(dialPick.wire)) {
+          contextBudget = crossProtocolContextBudget(request, candidate);
+          executionRequest = withoutNativeContextManagement(request);
+        }
+        if (executionRequest.store === false) {
+          // `store` is the Responses wire's retention control, not a chat field;
+          // `irToChatRequest` would otherwise forward it and a strict
+          // OpenAI-compatible upstream field-validates and 400s.
+          const { store: _store, ...stateless } = executionRequest;
+          executionRequest = stateless;
+        }
         if (executionRequest !== request) {
           dialPick = pickDialWireDecision(protocols, opts.inboundWire, executionRequest);
         }

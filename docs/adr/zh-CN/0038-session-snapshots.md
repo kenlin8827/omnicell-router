@@ -28,7 +28,7 @@
 `RespNode`（`session/resp-store.ts`）存规范 `input`/`output` 条目，但只存这两个——
 不含 `tools` / `instructions` / `toolChoice` / `generation` / `text`（这些在
 `CanonicalRequest` 顶层）。从它恢复会静默丢掉每一个工具定义。且它只覆盖 Responses
-面、24 小时 TTL。
+面、7 天 TTL。
 
 把一段对话迁移到另一实例（或交给另一个客户端）需要模型自己看到的视图：
 `instructions`、system/developer 消息、工具**定义**及其 `toolChoice`、必须原样重放
@@ -186,7 +186,7 @@ Schema v10 → v11 以恒等变换加一行布局（`ops.sessionSnapshots` ↔ `
 - **把捕获归档复用为交接载体。** 否决：默认关、平方级、7 天时钟、单会话封口、写入
   时不可逆脱敏——调试平面无法改造为保真关键的传输格式。
 - **复用 `RespStore` 节点。** 否决：无 `tools` / `instructions` / `toolChoice` /
-  `generation` / `text`，只覆盖 Responses 面，24 小时 TTL。
+  `generation` / `text`，只覆盖 Responses 面，7 天 TTL。
 - **并入环境账本（`ocr-env`）。** 否决：该信封的封闭白名单存在的意义就是把捕获/会话
   字节挡在可共享归档之外（ADR-0007）；会话包是不同生命周期、不同信任决策。
 - **像捕获那样截断超大记录。** 否决：不完整的转录是错误对话，不是更小的对话（§4）。

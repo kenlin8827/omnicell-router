@@ -12,36 +12,32 @@ import {
 } from '../ir/adapters/openai-responses-output.js';
 import { canonicalResponseToEvents } from '../ir/stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { loadConfig } from '../config/index.js';
 import { getEnvPaths } from '../config/env.js';
 import { RespStore, compactionFingerprint, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
-import { WarnThrottle } from '../observability/warn-throttle.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
 
-const respStore = new RespStore();
+let respStore = new RespStore();
+let retentionTimer: ReturnType<typeof setInterval> | undefined;
+const RESPONSE_CHAIN_SWEEP_MS = 10 * 60 * 1000;
+const RESPONSE_CHAIN_FLUSH_TIMEOUT_MS = 2_000;
 let storeConfigured = false;
-let persistActive = false;
-let surfaceWarns = new WarnThrottle();
 
-function ensureStoreConfigured(): void {
+export function ensureResponsesStoreConfigured(): void {
   if (storeConfigured) return;
   storeConfigured = true;
-  let wantPersist = false;
-  try {
-    wantPersist = loadConfig().responses?.persist === true;
-  } catch (err) {
-    surfaceWarns.warn('resp-store-config-unreadable',
-      `[responses] config unreadable (${(err as Error).message}) — responses chain defaults to memory-only.`);
-  }
-  if (!wantPersist) return;
-  persistActive = true;
   try {
     const stats = respStore.enablePersistence({
       filePath: path.join(getEnvPaths().dataDir, 'responses-chain.jsonl'),
     });
+    retentionTimer = setInterval(() => respStore.purgeExpired(), RESPONSE_CHAIN_SWEEP_MS);
+    retentionTimer.unref?.();
+    if (stats.recoveryDisabled) {
+      console.warn('[responses] recovery log unreadable — this process keeps Responses continuity in memory only.');
+      return;
+    }
     console.log(
-      `[responses] recovery log active: replayed ${stats.loaded} nodes ` +
+      `[responses] recovery log active: indexed ${stats.loaded} nodes, warmed ${respStore.size} ` +
         `(${stats.expired} expired, ${stats.malformed} malformed skipped) from responses-chain.jsonl.`
     );
   } catch (err) {
@@ -51,23 +47,37 @@ function ensureStoreConfigured(): void {
   }
 }
 
-export function __resetResponsesSurfaceForTests(): void {
-  storeConfigured = false;
-  persistActive = false;
-  surfaceWarns = new WarnThrottle();
-  respStore.clear();
+export function __resetResponsesSurfaceForTests(filePath?: string): void {
+  if (retentionTimer) clearInterval(retentionTimer);
+  retentionTimer = undefined;
+  respStore = new RespStore();
+  // Mark configured so `onReady` cannot re-enable persistence at the sandbox
+  // env's dataDir behind a test's back; the test opts in via `filePath`.
+  storeConfigured = true;
+  if (filePath) respStore.enablePersistence({ filePath });
+}
+
+/** Bound restarts on a stalled disk without losing queued writes on normal exits. */
+export async function flushResponsesRecoveryLog(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      respStore.flushPersistence(),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, RESPONSE_CHAIN_FLUSH_TIMEOUT_MS); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
  * Console session delete cascade: drop the session's `previous_response_id`
- * nodes (memory + recovery log). `ensureStoreConfigured` runs first so a
- * `responses.persist: true` deployment rewrites the JSONL instead of leaving
- * the purged turns on disk for the next boot to replay. Returns the number of
+ * nodes from memory and the recovery log. Returns the number of
  * nodes removed; a live chain degrades fail-visible (400 full-resend), which
  * is the documented posture for a missing parent.
  */
 export function purgeResponseChainForSession(sessionId: string): number {
-  ensureStoreConfigured();
+  ensureResponsesStoreConfigured();
   return respStore.deleteBySession(sessionId);
 }
 
@@ -88,7 +98,7 @@ function previousNotFoundMessage(id: string, incompleteHistory = false): string 
   if (incompleteHistory) {
     return PREVIOUS_NOT_FOUND_PREFIX + id + '" (required history is missing). Resend the full conversation input.';
   }
-  return `${PREVIOUS_NOT_FOUND_PREFIX}${id}" (expired, evicted, or from before a gateway restart). Resend the full conversation input.`;
+  return `${PREVIOUS_NOT_FOUND_PREFIX}${id}" (expired, evicted, or never retained). Resend the full conversation input.`;
 }
 
 function gatewayUnsupported(body: Record<string, any>): string | null {
@@ -143,7 +153,7 @@ export const responsesSurface: ChatSurface = {
   detectSuffix: '/v1/responses',
 
   parse(body: unknown): SurfaceParseResult {
-    ensureStoreConfigured();
+    ensureResponsesStoreConfigured();
     const raw = (body ?? {}) as Record<string, any>;
     const unsupported = gatewayUnsupported(raw);
     if (unsupported) return { error: unsupported, errorCode: 'unsupported_parameter' };
@@ -172,12 +182,6 @@ export const responsesSurface: ChatSurface = {
     let sessionIdBind: string | undefined;
     let compactionOrigin: CanonicalRequest['responsesCompactionOrigin'];
     if (parsed.previousResponseId) {
-      if (!persistActive) {
-        surfaceWarns.warn('resp-chain-not-persisted',
-          '[responses] previous_response_id in use but responses.persist=false — the conversation chain ' +
-            'is memory-only and a gateway restart will break continuation (clients then must resend the ' +
-            'full input). Set responses.persist: true in config.yaml to survive restarts.');
-      }
       if (input !== delta) {
         const previous = respStore.get(parsed.previousResponseId);
         if (!previous) return { error: previousNotFoundMessage(parsed.previousResponseId) };
@@ -201,7 +205,7 @@ export const responsesSurface: ChatSurface = {
     // These controls describe the gateway-owned emulation, not an upstream call.
     // The gateway owns the response ID chain. Native compaction works with
     // stateless upstream input and does not require a second response store.
-    if (request.contextManagement || input.some(isCompactionTrigger)) request.store = false;
+    if (raw.store === false || request.contextManagement || input.some(isCompactionTrigger)) request.store = false;
     else delete request.store;
     delete request.previousResponseId;
     delete request.background;
@@ -333,7 +337,7 @@ export const responsesCompactSurface: ChatSurface = {
   errorBody: responsesSurface.errorBody,
   executionError: responsesSurface.executionError,
   parse(body: unknown): SurfaceParseResult {
-    ensureStoreConfigured();
+    ensureResponsesStoreConfigured();
     if (!isWireItem(body)) return { error: 'Expected a Responses compact request object.' };
     const { model, stream, input, previous_response_id: parent, ...fields } = body;
     if (stream !== undefined && stream !== false) {

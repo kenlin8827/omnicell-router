@@ -26,6 +26,7 @@ import { applyConfig as applyDecisionCaptureConfig, archiveDataset, datasetStats
 import { applyRouteEntriesConfig, getRouteEntryStore, routeEntriesGate } from '../router/route-entries.js';
 import { applyDirectivesConfig } from '../pipeline/directive-gate.js';
 import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
+import { flushResponsesRecoveryLog } from '../surfaces/responses.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
@@ -6521,9 +6522,10 @@ export function registerConsoleRoutes(
   //     `/health` (retrying a crashed child), and records the verdict in
   //     ocr.restart.json. Without the spawn we would just stop and nothing
   //     would bring the gateway back (there is no resident supervisor).
-  // One handover at a time: this process exits 500 ms after acknowledging, so
-  // a second POST inside that window would spawn a SECOND supervisor and two
-  // replacements would race for the listen port. Idempotent answer instead.
+  // One handover at a time: this process exits shortly after acknowledging
+  // (500 ms, then at most a 2 s recovery-log flush), so a second POST inside
+  // that window would spawn a SECOND supervisor and two replacements would
+  // race for the listen port. Idempotent answer instead.
   let restartInFlight = false;
   const handleRestart = async () => {
     if (restartInFlight) {
@@ -6545,7 +6547,7 @@ export function registerConsoleRoutes(
           message: 'Could not spawn a replacement process — gateway keeps running. Restart it manually when convenient.',
         };
       }
-      setTimeout(() => process.exit(0), 500);
+      setTimeout(() => { void flushResponsesRecoveryLog().finally(() => process.exit(0)); }, 500);
       return { status: 'restarting', message: 'Gateway restart signal acknowledged — the detached supervisor is booting the replacement' };
     } catch (err) {
       // Un-stick the guard: a thrown spawn/config error must not make every

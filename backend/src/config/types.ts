@@ -946,24 +946,6 @@ export interface SessionConfig {
 }
 
 /**
- * OpenAI Responses wire (POST /v1/responses) surface settings.
- */
-export interface ResponsesSurfaceConfig {
-  /**
-   * Mirror the gateway-owned `previous_response_id` conversation tree to an
-   * append-only JSONL recovery log.
-   * Default FALSE — off means the in-memory-only posture holds
-   * byte-for-byte (a restart breaks continuation, fail-visible 400 → the
-   * client resends the full input). On: nodes are replayed at boot (24h TTL,
-   * FIFO + byte budgets), file mode 0600, per-environment path. The log holds
-   * raw conversation text — enabling is a conscious disk-privacy choice, same
-   * content class as requestCapture. Disk failure NEVER fails a request.
-   * Restart-scoped (no hot applyConfig).
-   */
-  persist?: boolean;
-}
-
-/**
  * Client-facing stream mode — the SHAPE written back to the caller.
  * - `allow` (default): the client's own `stream` flag decides; a non-boolean
  *   truthy value keeps the C-3 normalization (only `=== true` streams).
@@ -1251,7 +1233,7 @@ export interface TracePersistConfig {
  * wrong shape to hand a conversation on. This plane is incremental (one line per
  * turn, ~O(turns)), content-addressed media, and exportable as a bundle.
  *
- * Default ON — unlike `requestCapture` / `responses.persist`, this plane is the
+ * Default ON — separate from request capture and the Responses recovery log. This plane is the
  * PREREQUISITE for the console's message list/tree view and for handoff, so
  * defaulting it off would ship a feature that looks unimplemented. Turning a
  * log plane off costs a copy; turning this off costs the feature.
@@ -1485,8 +1467,6 @@ export interface RouterConfig {
   judge?: JudgeConfig;
   /** System One protocol surface (POST /v1/systemone). */
   systemone?: SystemoneSurfaceConfig;
-  /** OpenAI Responses protocol surface (POST /v1/responses). */
-  responses?: ResponsesSurfaceConfig;
   /**
    * Inference streaming posture (see StreamingConfig). Absent = enabled: the
    * upstream SSE body is relayed to the client frame by frame wherever the

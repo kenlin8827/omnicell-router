@@ -76,13 +76,21 @@
 
 `X-OCR-Systemone-Upstream` 携带实际采取的支路（`native` / `converted`）——让两条路径在线上可分辨的诚实标记。2026-10-21 退役的 `systemoneUpstreams[]` 配置支路保持退役：原生支路以**数据**（defs 文件的协议 id，ADR-0010）回归，而非配置节。
 
-### 8. Responses 续接状态（`responses.persist`、`store`）
+### 8. Responses 续接状态（恢复日志、`store`）
 
-`/v1/responses` 链存储以内存 L1 Map 为权威；`responses.persist: false` 默认 = 逐字节的纯内存姿态；ON 时向 append-only JSONL 镜像（`<env dataDir>/responses-chain.jsonl`，0600），启动重放（TTL 24h 过滤 → createdAt 序 → 封顶清扫 → 原子压实；边界 20k 节点 / 256KB 单节点 / 64MB 文件 / 每 1000 append 压实一次）。persist 把**重启失忆**缩到"最后一条未刷盘的轮"——链用型客户端若存储滚了，得到的是有文档的显式失败 400（全量重发降级，提示词保住）；磁盘故障只告警、永不拖垮请求；persist-OFF 的链用客户端每进程恰一条告警讲清这层暴露。
+`/v1/responses` 把最近解析过的会话链保留在内存，其余从本环境的 `responses-chain.jsonl`
+（支持时文件权限 0600）按需恢复。恢复始终开启——原 `protocol.responses.persist`
+开关已在 schema v18 移除。已保存轮次追加到日志；启动时索引有效节点，冷祖先在需要时读回，
+且已解析的链保持常驻，因此续接不会每轮重读历史。保留期为 7 天，读取时检查，并有周期清理，
+随后压实日志；日志按约 64 MB 预算从最新向旧裁剪，单个节点超过整个预算时仍保留（链完整性优先于裁剪）。
+单节点 1 MiB 仅为告警阈值：节点照常写入，跳过它会静默断链。每 1000 次追加压实一次，
+并串行化在写入链上；追加失败会截回到上一个已发布边界，使后续偏移与下次重放保持一致，
+日志不可读时该进程关闭恢复，而不是在看不见的偏移后继续追加。受控关闭和控制台重启
+会等待待写日志，最多两秒。无法续接时返回 400，客户端可重发完整输入。
 
-线上 `store` 标志**按标准生效**（缺省 = true，与 OpenAI 一致）：`store:false` 表示该应答不被保留——两种持久化模式下都不写节点——因此之后用它作 `previous_response_id` 解析不到，客户端得到同一份有文档的全量重发 400。应答对象回显**有效值**：请求了不存储的客户端绝不会被告知链还在。请求捕获是独立的运维面：`store:false` 是协议层面的保留指令，不是捕获开关。
+线上 `store` 标志**按标准生效**（缺省 = true，与 OpenAI 一致）：`store:false` 表示该应答不被保留——内存和日志都不写节点——因此之后用它作 `previous_response_id` 解析不到，客户端得到同一份有文档的全量重发 400。应答对象回显**有效值**：请求了不存储的客户端绝不会被告知链还在。这份请求改由其它 wire 呈现时，`store:false` 会先被剥离：`store` 是 Responses 的保留控制，否则 chat 适配器会把它转发给严格校验字段的 OpenAI 兼容上游并招来 400。请求捕获是独立的运维面：`store:false` 是协议层面的保留指令，不是捕获开关。
 
-部署约束（这是标准的"历史归客户端"姿态，不是需要绕开的限制）：链**按进程、按环境**存在。第二个网关实例、另一个环境、或未开 `responses.persist` 的重启进程，对既有 id 一律回同一个 400——那里根本没有历史。因此链式客户端需要粘性路由，或 `responses.persist: true` + 共享数据目录；以客户端持有历史为一等路径的客户端（每轮发全量 `input`、`previous_response_id` 为 null、`store:false`）完全不受影响，而这条线正是按该姿态设计的。
+部署约束（这是标准的"历史归客户端"姿态，不是需要绕开的限制）：链**按进程、按环境**存在，恢复日志只支持单写者，不能同步并行运行的实例。第二个网关实例或另一个环境，对既有 id 一律回同一个 400——那里根本没有历史。因此链式客户端需要路由到持有会话链的实例。重启进程能恢复本环境日志中已有的轮次；`store:false` 的轮从未写入，引用它仍返回同一个 400。以客户端持有历史为一等路径的客户端（每轮发全量 `input`、`previous_response_id` 为 null、`store:false`）完全不受影响，而这条线正是按该姿态设计的。
 
 未实现但**改变语义**的线型参数一律显式失败、绝不静默降级（§9 的 fail-visible 规则用在请求面上）：`conversation`（Conversations API）、`background: true`（无异步执行/轮询端点）、`truncation: "auto"`（无服务端上下文裁剪）各自返回 400，`error.code = "unsupported_parameter"` 并点名参数。客户端无法察觉被忽略的参数：`conversation` 尤其会让人以为会话在续写、实则每轮从空历史开始，所以报错是唯一诚实的答复。`text.format` 已支持：`json_object` / `json_schema` 成为规范的结构化输出策略，并由支持它们的目标渲染（未知 format 类型仍返回 400）。`metadata`、`service_tier`、`prompt_cache_key`、`safety_identifier`、`parallel_tool_calls` 与 `include` 都保留在 IR 中。原生 Responses 上游会收到 `include`；没有忠实等价物的目标会显式拒绝，而不是接受后忽略。非致命项：上游实际报告的缓存输入、推理与音频 token 明细会回显，未报告的明细省略，而不是编造 0。
 

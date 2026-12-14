@@ -226,7 +226,7 @@ describe('responses surface — parse 400 texts', () => {
     });
     const wire = JSON.stringify(sent()[0]!.payload);
     assert.ok(sent()[0]!.status === 400);
-    assert.ok(wire.includes('"Unknown previous_response_id \\"resp_never_minted_000000\\" (expired, evicted, or from before a gateway restart). Resend the full conversation input."'), wire);
+    assert.ok(wire.includes('"Unknown previous_response_id \\"resp_never_minted_000000\\" (expired, evicted, or never retained). Resend the full conversation input."'), wire);
     assert.ok(wire.includes('"code":"previous_response_not_found"'), wire);
   });
 });

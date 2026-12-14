@@ -32,7 +32,7 @@ import { createFastifyTransport } from './surfaces/transport-fastify.js';
 import { applyInboundLiveness } from './utils/server-liveness.js';
 import { clientFamiliesOf, type ClientFingerprint } from './utils/client-families.js';
 import { dispatchSurface } from './surfaces/dispatch.js';
-import { purgeResponseChainForSession } from './surfaces/responses.js';
+import { ensureResponsesStoreConfigured, flushResponsesRecoveryLog, purgeResponseChainForSession } from './surfaces/responses.js';
 import fastify, { FastifyInstance, LogController } from 'fastify';
 import cors from '@fastify/cors';
 import { RouterConfig, ProviderConfig } from './config/types.js';
@@ -2058,6 +2058,8 @@ export function createServer(
   // same per-form readers the dialog's manual rescan uses — the loop owns no format itself.
   // mockMode is the test seam: it never reaches the network, so it never runs this loop.
   if (!mockMode) {
+    app.addHook('onReady', async () => ensureResponsesStoreConfigured());
+    app.addHook('onClose', flushResponsesRecoveryLog);
     const rescanScheduler = new MarketplaceRescanScheduler(60_000, fetch, (entry) => ({
       ...probeOptionsFor(entry.harness ?? null),
       hosts: allHostProbes(),

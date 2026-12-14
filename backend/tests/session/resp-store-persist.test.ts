@@ -63,7 +63,7 @@ describe('RespStore L2 recovery log', () => {
   it('replay drops TTL-expired nodes', async () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const fresh = JSON.stringify(node('r1', null, 'ok'));
-    const stale = JSON.stringify(node('r2', 'r1', 'old', Date.now() - 25 * 60 * 60 * 1000));
+    const stale = JSON.stringify(node('r2', 'r1', 'old', Date.now() - 8 * 24 * 60 * 60 * 1000));
     fs.writeFileSync(file, `${fresh}\n${stale}\n`);
 
     const s = new RespStore();
@@ -71,6 +71,114 @@ describe('RespStore L2 recovery log', () => {
     assert.strictEqual(stats.loaded, 1);
     assert.strictEqual(stats.expired, 1);
     assert.strictEqual(s.get('r2'), undefined);
+  });
+
+  it('warms the latest 100 nodes and replays cold ancestors after log compaction', async () => {
+    const filePath = path.join(tmpDir(), 'chain.jsonl');
+    const old = Date.now() - 6 * 24 * 60 * 60 * 1000;
+    const records = Array.from({ length: 105 }, (_, index) =>
+      node(`r${index}`, index === 0 ? null : `r${index - 1}`, `第 ${index} 条`, old + index));
+    fs.writeFileSync(filePath, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    const store = new RespStore();
+    assert.equal(store.enablePersistence({ filePath }).loaded, 105);
+    assert.equal(store.size, 100);
+    await store.compact();
+    const rebuilt = store.buildInput('r104');
+    assert.ok(rebuilt);
+    assert.equal(rebuilt.input.length, 210);
+    assert.equal(texts(rebuilt.input)[0], '第 0 条');
+    // Resolving a chain makes it resident: the cold ancestors are not evicted
+    // the moment the rebuild finishes.
+    assert.equal(store.size, 105);
+    assert.equal(store.deleteBySession('sess_t'), 105);
+    await store.flushPersistence();
+    assert.equal(new RespStore().enablePersistence({ filePath }).loaded, 0);
+  });
+
+  it('keeps a resolved chain resident: continuations stop reading the log', async () => {
+    const filePath = path.join(tmpDir(), 'chain.jsonl');
+    const count = 260;
+    const records = Array.from({ length: count }, (_, index) =>
+      node(`r${index}`, index === 0 ? null : `r${index - 1}`, `turn ${index}`, Date.now() - 60_000 + index));
+    fs.writeFileSync(filePath, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    const store = new RespStore();
+    store.enablePersistence({ filePath });
+
+    const mutableFs = fs as unknown as { openSync: (...args: any[]) => number };
+    const origOpen = mutableFs.openSync;
+    let opens = 0;
+    mutableFs.openSync = (...args: any[]) => {
+      opens += 1;
+      return origOpen(...args);
+    };
+    try {
+      assert.ok(store.buildInput(`r${count - 1}`));
+      assert.ok(opens > 0, 'boot warms only the newest window, so the first rebuild reads cold ancestors');
+      opens = 0;
+      assert.ok(store.buildInput(`r${count - 1}`));
+      assert.equal(opens, 0, 'a resolved chain must stay resident instead of being re-read every turn');
+      store.append(node(`r${count}`, `r${count - 1}`, 'next turn'));
+      assert.ok(store.buildInput(`r${count}`));
+      assert.equal(opens, 0);
+    } finally {
+      mutableFs.openSync = origOpen;
+    }
+  });
+
+  it('cuts a failed append back to the last published boundary', async () => {
+    const filePath = path.join(tmpDir(), 'chain.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath });
+
+    const promisesFs = fs.promises as unknown as {
+      appendFile: (...args: any[]) => Promise<void>;
+    };
+    const origAppend = promisesFs.appendFile;
+    let torn = true;
+    promisesFs.appendFile = async (target: any, data: any, opts: any) => {
+      if (!torn) return origAppend(target, data, opts);
+      torn = false;
+      await origAppend(target, String(data).slice(0, 40), opts);
+      throw new Error('simulated partial write');
+    };
+    try {
+      store.append(node('r1', null, 'torn'));
+      await store.flushPersistence();
+      store.append(node('r2', 'r1', 'kept'));
+      await store.flushPersistence();
+    } finally {
+      promisesFs.appendFile = origAppend;
+    }
+
+    const restarted = new RespStore();
+    const stats = restarted.enablePersistence({ filePath });
+    assert.equal(stats.malformed, 0, 'the partial line is cut back, never merged into the next record');
+    assert.equal(stats.loaded, 1);
+    assert.equal(restarted.get('r2')?.id, 'r2');
+  });
+
+  it('an unreadable log disables persistence instead of appending behind a blind index', async () => {
+    const store = new RespStore();
+    const boot = store.enablePersistence({ filePath: tmpDir() });
+    assert.equal(boot.recoveryDisabled, true);
+
+    const promisesFs = fs.promises as unknown as {
+      appendFile: (...args: any[]) => Promise<void>;
+    };
+    const origAppend = promisesFs.appendFile;
+    let appends = 0;
+    promisesFs.appendFile = (...args: any[]) => {
+      appends += 1;
+      return origAppend(...args);
+    };
+    try {
+      store.append(node('r1', null, 'memory only'));
+      await store.flushPersistence();
+    } finally {
+      promisesFs.appendFile = origAppend;
+    }
+    assert.equal(appends, 0);
+    assert.equal(store.get('r1')?.id, 'r1');
   });
 
   it('torn or corrupt lines are skipped, never block boot', () => {
@@ -200,6 +308,26 @@ describe('RespStore L2 recovery log', () => {
 });
 
 describe('RespStore compaction boundaries', () => {
+  it('rejects idle expired history and removes it from the recovery log', async () => {
+    const filePath = path.join(tmpDir(), 'expires-idle.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath });
+    const now = Date.now();
+    store.append(node('expiring', null, 'expired secret', now - 7 * 24 * 60 * 60 * 1000 + 20_000));
+    await store.flushPersistence();
+    const realNow = Date.now;
+    try {
+      Date.now = () => now + 21_000;
+      assert.equal(store.get('expiring'), undefined);
+      assert.equal(store.buildInput('expiring'), null);
+      store.purgeExpired();
+    } finally {
+      Date.now = realNow;
+    }
+    await store.flushPersistence();
+    assert.equal(fs.readFileSync(filePath, 'utf8'), '');
+  });
+
   it('refuses a retained tail whose ancestor is missing', () => {
     const store = new RespStore();
     store.append(node('tail', 'evicted', 'tail'));

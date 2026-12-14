@@ -337,6 +337,27 @@ it('uses gateway compaction when Responses is routed to Chat', async () => {
   expect(bodies).toHaveLength(5);
 });
 
+it('strips a Responses store:false before rendering onto a chat upstream', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  server = serve({
+    port: 0, hostname: '127.0.0.1',
+    async fetch(req) {
+      bodies.push(await req.json() as Record<string, unknown>);
+      return Response.json({
+        id: 'chat_ok', object: 'chat.completion', created: 1, model: 'up-chat',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 1 },
+      });
+    },
+  });
+  const gateway = boot('http://127.0.0.1:' + server.port);
+  // No contextManagement here: nothing else would drop the field, so this pins
+  // the orchestrator's own store handling for the Responses → chat hop.
+  await gateway.process(request('chat', [plainUser], { store: false }), { wire: 'openai-responses' });
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).not.toHaveProperty('store');
+});
+
 it('guards readable tool history across the supported chat ingress and egress matrix', async () => {
   const old = 'old transcript detail '.repeat(600);
   const sent: Array<{ wire: string; body: Record<string, unknown> }> = [];

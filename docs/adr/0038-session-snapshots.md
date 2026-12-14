@@ -37,7 +37,7 @@ The gateway holds conversation identity, routing state and observability, but no
 only `input`/`output` — NOT `tools` / `instructions` / `toolChoice` /
 `generation` / `text`, which live on the top of `CanonicalRequest`. Resuming from
 it would silently drop every tool definition. It is also Responses-surface-only
-and 24-hour TTL.
+and 7-day TTL.
 
 A conversation moved to another instance (or handed to another client) needs the
 model's own view of the turn: `instructions`, the system/developer messages, the
@@ -245,7 +245,7 @@ its layout. Hot-applied on config save like `requestCapture`.
   quadratic, 7-day clock, per-session seal, and irreversible write-time redaction
   — a debug plane cannot be re-purposed as a fidelity-critical transfer format.
 - **Reuse `RespStore` nodes.** Rejected: no `tools` / `instructions` /
-  `toolChoice` / `generation` / `text`, Responses-surface-only, 24-hour TTL.
+  `toolChoice` / `generation` / `text`, Responses-surface-only, 7-day TTL.
 - **Fold into the env book-set (`ocr-env`).** Rejected: that envelope's closed
   whitelist exists to keep captured/session bytes out of a shared archive
   (ADR-0007); a session bundle is a different lifecycle and a different trust

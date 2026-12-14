@@ -46,7 +46,8 @@ recompute these summaries and change the upstream prefix.
 Stored encrypted items bind continuations to their original Responses model,
 provider endpoint and credential. The gateway indexes a hash of the encrypted
 item to recognize standalone compact windows without storing their contents.
-Known provenance survives a restart when Responses persistence is enabled.
+Known provenance survives a restart because Responses recovery is always on
+(ADR-0008 §8).
 An encrypted item produced outside this gateway may have no known provenance.
 
 Set `OCR_LIVE_COMPACTION=1` alongside the existing live provider variables
@@ -56,11 +57,11 @@ the selected carriers. It checks that the answer retains a synthetic incident
 code and reports input and cached token counts separately. These checks can
 incur upstream usage. Local fixtures do not establish production cache rates.
 
-For a restart canary, use a staging gateway with Responses persistence and a known
-Responses model that supports explicit compaction. Set `OCR_LIVE_TEST=1` and
+For a restart canary, use a staging gateway and a known Responses model that
+supports explicit compaction. Set `OCR_LIVE_TEST=1` and
 `OCR_LIVE_GATEWAY_BASE_URL`, `OCR_LIVE_GATEWAY_API_KEY`, and `OCR_LIVE_GATEWAY_MODEL`.
 Run `bun --no-env-file scripts/test-live-gateway-restart.ts prepare`. Restart the
-gateway using the same persistence directory, deploy target, and credential.
+gateway using the same environment data directory, deploy target, and credential.
 Supply the printed checkpoint as `OCR_LIVE_GATEWAY_CHECKPOINT` and rerun with
 `resume`. The script verifies recall using the gateway's response ID and reports
 usage fields without printing the encrypted context. It does not restart the gateway.

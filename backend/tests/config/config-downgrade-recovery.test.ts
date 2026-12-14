@@ -119,7 +119,7 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(fs.existsSync(configSnapshotPath(NEWER))).toBe(false);
   });
 
-  it('projects the current disk shape onto the previous schema, dropping unexpressible paths', () => {
+  it('projects the current disk shape onto the previous schema', () => {
     const projected = projectDiskToPreviousVersion({
       schemaVersion: SCHEMA_VERSION,
       client: { port: 4001 },
@@ -130,9 +130,10 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(asRecord(projected?.disk.client)?.port).toBe(4001);
     expect(asRecord(projected?.disk.routing)?.strategy).toBe('cost');
-    // v17-only row: the v16 layout has no path for it, so it cannot leak in.
-    expect(projected?.dropped).toContain('routing.effortFallback');
-    expect(asRecord(projected?.disk.routing)?.effortFallback).toBeUndefined();
+    // v18 only removes a path — every current path stays expressible in v17,
+    // so the shadow drops nothing and keeps the fallback policy.
+    expect(projected?.dropped).toEqual([]);
+    expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 
   it('refreshes the previous-version shadow on save, so a downgrade keeps recent edits', () => {
@@ -144,15 +145,18 @@ describe('config downgrade recovery (ADR-0016)', () => {
     const shadow = readVersion(configSnapshotPath(SCHEMA_VERSION - 1));
     expect(shadow.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(shadow.client?.port).toBe(4455);
-    expect(shadow.routing?.effortFallback).toBeUndefined();
+    // The predecessor expresses the fallback policy, so the shadow keeps it.
+    expect(shadow.routing?.effortFallback).toBe('up');
 
     // A newer build later wrote the live file; the older build restores the
-    // SHADOW with the value saved above — not an upgrade-time capture.
+    // SHADOW with the values saved above — not an upgrade-time capture — and
+    // the restored file upgrades back without losing them.
     writeConfig(yamlFor(SCHEMA_VERSION + 1, 4999));
     const result = upgradeConfigFile();
 
     expect(result.recoveredFrom).toBe(SCHEMA_VERSION + 1);
     expect(loadConfig(cfgPath).port).toBe(4455);
+    expect(readVersion(cfgPath).routing?.effortFallback).toBe('up');
     expect(readVersion(configSnapshotPath(SCHEMA_VERSION + 1)).schemaVersion).toBe(SCHEMA_VERSION + 1);
   });
 
@@ -170,13 +174,14 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(readVersion(cfgPath).schemaVersion).toBe(SCHEMA_VERSION);
   });
 
-  it('carries current-only fields back when the immediate predecessor upgrades', () => {
+  it('lets the immediate predecessor win every field it can express', () => {
     // What the newer build left behind when this one took over.
     writeSnapshot(
       SCHEMA_VERSION,
       `schemaVersion: ${SCHEMA_VERSION}\nrouting:\n  strategy: quality\n  effortFallback: up\n`
     );
-    // The old build's file: it can express `strategy` but not `effortFallback`.
+    // The old build's file: v17 expresses both routing paths, so an absent
+    // `effortFallback` there is the operator's latest word, not a gap.
     writeConfig(`schemaVersion: ${SCHEMA_VERSION - 1}\nclient:\n  port: 4333\nrouting:\n  strategy: cost\n`);
 
     const result = upgradeConfigFile();
@@ -185,10 +190,10 @@ describe('config downgrade recovery (ADR-0016)', () => {
     const live = readVersion(cfgPath);
     expect(live.schemaVersion).toBe(SCHEMA_VERSION);
     expect(live.client?.port).toBe(4333);
-    // Not expressible in v16 -> returned from the kept newer file.
-    expect(live.routing?.effortFallback).toBe('up');
-    // Expressible there -> the old build's newer choice wins.
+    // Expressibly edited there -> the old build's newer choice wins.
     expect(live.routing?.strategy).toBe('cost');
+    // v18 adds no path the predecessor lacks, so nothing is carried back.
+    expect(live.routing?.effortFallback).toBeUndefined();
   });
 
   it('closes the full round trip: upgrade, edit on the new build, downgrade, edit, upgrade back', () => {
@@ -197,8 +202,8 @@ describe('config downgrade recovery (ADR-0016)', () => {
     upgradeConfigFile();
     expect(readVersion(cfgPath).schemaVersion).toBe(SCHEMA_VERSION);
 
-    // 2. Editing on the newer build refreshes the v16 shadow on every save,
-    //    and the v17-only field is absent there because v16 cannot express it.
+    // 2. Editing on the newer build refreshes the v17 shadow on every save;
+    //    the predecessor expresses the fallback policy, so it keeps it.
     expect(
       saveRawConfig(
         `schemaVersion: ${SCHEMA_VERSION}\nclient:\n  port: 4001\nrouting:\n  effortFallback: up\n`
@@ -206,15 +211,18 @@ describe('config downgrade recovery (ADR-0016)', () => {
     ).toBe(true);
     const shadow = readVersion(configSnapshotPath(SCHEMA_VERSION - 1));
     expect(shadow.client?.port).toBe(4001);
-    expect(shadow.routing?.effortFallback).toBeUndefined();
+    expect(shadow.routing?.effortFallback).toBe('up');
 
     // 3. Downgrade: the older build keeps the newer file as its version's
     //    snapshot (what restoreSupportedSnapshot does) and runs the fresh
-    //    v16 shadow, where the operator changes the port and the strategy.
+    //    v17 shadow, where the operator changes the port and the strategy
+    //    while the fallback policy survives (v17 can express it).
     fs.copyFileSync(cfgPath, configSnapshotPath(SCHEMA_VERSION));
-    writeConfig(`schemaVersion: ${SCHEMA_VERSION - 1}\nclient:\n  port: 4002\nrouting:\n  strategy: cost\n`);
+    writeConfig(
+      `schemaVersion: ${SCHEMA_VERSION - 1}\nclient:\n  port: 4002\nrouting:\n  strategy: cost\n  effortFallback: up\n`
+    );
 
-    // 4. Upgrade back: expressible edits win, the newer-only field returns.
+    // 4. Upgrade back: every field the predecessor expresses comes back with it.
     const result = upgradeConfigFile();
 
     expect(result.migrated).toBe(true);

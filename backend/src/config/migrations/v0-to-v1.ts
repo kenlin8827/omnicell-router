@@ -37,7 +37,6 @@ import type {
   QuotaConfig,
   RateLimitConfig,
   RequestCaptureConfig,
-  ResponsesSurfaceConfig,
   RouterConfig,
   RoutingMode,
   SessionConfig,
@@ -85,7 +84,7 @@ export interface DiskConfigV1 {
   };
   protocol?: {
     systemone?: SystemoneSurfaceConfig;
-    responses?: ResponsesSurfaceConfig;
+    responses?: { persist?: boolean };
   };
   routing?: {
     strategy?: RoutingMode;

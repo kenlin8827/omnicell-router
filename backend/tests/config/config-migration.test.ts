@@ -69,7 +69,7 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(flat.session?.strategy, 'sticky');
     assert.equal(flat.routeEntries?.maxEntries, 900);
     assert.equal(flat.systemone?.defaultModel, 'openai/gpt-4o-mini');
-    assert.equal(flat.responses?.persist, true);
+    assert.equal('responses' in flat, false);
     assert.equal(flat.combos?.[0].id, 'daily-driver');
     // The model-profile bookkeeping (`profile`/`bindings`) is stripped by the
     // v1→v2 step — the entry keeps only the live form-memory fields.
@@ -96,6 +96,12 @@ describe('config schema evolution (ADR-0016)', () => {
     const { tooNew, fromVersion } = migrateConfig({ schemaVersion: SCHEMA_VERSION + 1, client: {} });
     assert.equal(tooNew, true);
     assert.equal(fromVersion, SCHEMA_VERSION + 1);
+  });
+
+  it('removes the v17 Responses persistence opt-out and keeps System One', () => {
+    const systemone = { defaultModel: 'openai/gpt-4o-mini' };
+    const { disk } = migrateConfig({ schemaVersion: 17, protocol: { responses: { persist: false }, systemone } });
+    assert.deepEqual(disk.protocol, { systemone });
   });
 
   it('round-trip: toDiskConfig ∘ toRuntimeConfig is the identity on the migrated v1 view', () => {

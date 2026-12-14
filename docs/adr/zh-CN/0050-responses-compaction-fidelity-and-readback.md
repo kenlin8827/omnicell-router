@@ -31,7 +31,7 @@ Chat、Anthropic 和 Responses 入口使用核心上游时，网关根据客户�
 重新计算，上游缓存前缀也可能变化。
 
 网关记录加密压缩项对应的 Responses 模型、上游端点和凭证，续跑不能改拨。独立压缩只存加密项的
-哈希用于识别回放窗口，不存窗口内容。开启 Responses 持久化后，可在重启后找回已登记的来源。
+哈希用于识别回放窗口，不存窗口内容。Responses 恢复始终开启（ADR-0008 §8），重启后可找回已登记的来源。
 从其他网关或客户端导入的加密项可能没有可验证来源。
 
 在已配置真实供应商测试变量的环境中，设置 `OCR_LIVE_COMPACTION=1`，
@@ -39,10 +39,10 @@ Chat、Anthropic 和 Responses 入口使用核心上游时，网关根据客户�
 可测各选中协议压缩前后的同一段历史。测试检查答复是否保留事故码，并分别报告输入与缓存 token。
 这些检查会产生上游用量，本地样本无法确定生产缓存命中率。
 
-重启检查使用开启 Responses 持久化的预发布网关，以及支持显式压缩的 Responses 模型。
+重启检查使用预发布网关，以及支持显式压缩的 Responses 模型。
 设置 `OCR_LIVE_TEST=1`、`OCR_LIVE_GATEWAY_BASE_URL`、`OCR_LIVE_GATEWAY_API_KEY`
 和 `OCR_LIVE_GATEWAY_MODEL`，运行 `bun --no-env-file scripts/test-live-gateway-restart.ts prepare`。
-保留同一持久化目录、上游部署和凭证，按原流程重启网关，再将输出的 checkpoint 设为
+保留同一环境数据目录、上游部署和凭证，按原流程重启网关，再将输出的 checkpoint 设为
 `OCR_LIVE_GATEWAY_CHECKPOINT`，以 `resume` 参数运行同一脚本。脚本通过网关响应 ID 检查
 重启后的记忆召回，并报告用量。脚本不会自行重启网关，也不会输出加密压缩内容。
 

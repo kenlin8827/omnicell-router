@@ -240,9 +240,8 @@ const DEFAULT_CONFIG: RouterConfig = {
   sessionSnapshots: {
     // ON by default (ADR-0038 amendment): this plane is the PREREQUISITE for the
     // console's message list/tree view and for handoff to another client — not an
-    // optional audit extra. `requestCapture`/`responses.persist` default off
-    // because turning them off costs only a log copy; turning THIS off costs the
-    // feature. The disk/privacy bound is the 30-day retention + 1 GB cap + 8 MB
+    // optional audit extra. Request capture is independently opt-in. The
+    // disk/privacy bound is the 30-day retention + 1 GB cap + 8 MB
     // per-request-record cap below, and an operator who wants nothing on disk
     // turns it off.
     enabled: true,

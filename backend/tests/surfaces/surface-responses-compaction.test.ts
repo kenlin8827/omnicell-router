@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { responsesSurface, responsesCompactSurface } from '../../src/surfaces/responses.js';
+import { responsesSurface, responsesCompactSurface, __resetResponsesSurfaceForTests, flushResponsesRecoveryLog } from '../../src/surfaces/responses.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
 import type { TransportContext } from '../../src/surfaces/types.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
@@ -427,6 +427,36 @@ describe('responses surface — context compaction', () => {
     assert.deepEqual(barrier, {
       type: 'compaction', id: 'c-9', encrypted_content: 'OLD', payload: { meta: 1 },
     }, 'promoted first-class with verbatim residual payload; "ancient" truncated');
+  });
+
+  it('restores saved responses after restart and never retains a store:false turn', async () => {
+    const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'responses-restart-')), 'responses-chain.jsonl');
+    const model = { id: 'mock-c', upstreamModel: 'mock-c' } as ModelRegistration;
+    try {
+      __resetResponsesSurfaceForTests(log);
+      const stored = responsesSurface.parse({ model: 'auto', input: 'kept for the next turn' });
+      assert.ok(stored.request);
+      responsesSurface.afterResult!(stubResult('mock-c', okResponse), stored.state);
+      const ephemeral = responsesSurface.parse({ model: 'auto', input: 'ephemeral turn', store: false });
+      assert.ok(ephemeral.request);
+      assert.equal(canonicalToResponsesPayload(ephemeral.request, model).store, false);
+      responsesSurface.afterResult!(stubResult('mock-c', okResponse), ephemeral.state);
+      await flushResponsesRecoveryLog();
+      assert.ok(!fs.readFileSync(log, 'utf8').includes('ephemeral turn'));
+
+      __resetResponsesSurfaceForTests(log);
+      const retained = responsesSurface.parse({
+        model: 'auto', input: 'follow-up', previous_response_id: (stored.state as { respId: string }).respId,
+      });
+      assert.ok(retained.request);
+      assert.equal(retained.request.input.length, 3);
+      const missing = responsesSurface.parse({
+        model: 'auto', input: 'follow-up', previous_response_id: (ephemeral.state as { respId: string }).respId,
+      });
+      assert.match(missing.error ?? '', /Unknown previous_response_id/);
+    } finally {
+      __resetResponsesSurfaceForTests();
+    }
   });
 
   it('a first-class compaction node survives a persistence round-trip as-is', async () => {

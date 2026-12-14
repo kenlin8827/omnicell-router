@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github } from 'lucide-react';
+import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github } from 'lucide-react';
 import { api } from '../lib/api';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import type { WebAuthConfigView, GithubTokenView } from '../lib/api';
@@ -359,14 +359,6 @@ export const SettingsPage: React.FC = () => {
       setProbing(false);
     }
   };
-  // Same whole-node discipline for `responses`: the
-  // section is one flat boolean today, spread-preserve it so future keys
-  // survive a save round-trip. Restart-scoped — the surface reads it lazily
-  // once per process.
-  const patchResponses = (patch: Record<string, unknown>) => setConfig({
-    ...config,
-    responses: { ...(config.responses || {}), ...patch },
-  });
   // Same whole-node discipline for `routeEntries` (ADR-0011 experience table
   // gate) — hot-applied server-side via applyRouteEntriesConfig on every save.
   // Same whole-node discipline for `directives` (ADR-0011 escalation surface):
@@ -431,7 +423,6 @@ export const SettingsPage: React.FC = () => {
     { key: 'github', label: t('settings.navGithub'), icon: Github, color: 'var(--accent)' },
     { key: 'capture', label: t('settings.navCapture'), icon: Archive, color: 'var(--accent)' },
     { key: 'snapshots', label: t('settings.navSnapshots'), icon: MessagesSquare, color: 'var(--accent)' },
-    { key: 'responses', label: t('settings.navResponses'), icon: Database, color: 'var(--accent-emerald)' },
     { key: 'defaults', label: t('settings.navDefaults'), icon: Cpu, color: 'var(--accent-violet)' },
     { key: 'route', label: t('settings.routingTitle'), icon: Sliders, color: 'var(--accent-violet)' },
     { key: 'routeentries', label: t('settings.reTitle'), icon: Waypoints, color: 'var(--accent-violet)' },
@@ -798,26 +789,6 @@ export const SettingsPage: React.FC = () => {
             )}
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
               {t('settings.snapHotHint')}
-            </div>
-          </div>
-
-          {/* Section 3: Responses wire stateful chain */}
-          <div id="settings-responses" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-emerald)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Database size={14} />
-              {t('settings.respSectionTitle')}
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-              <span>{t('settings.respPersistEnable')}</span>
-              <Switch
-                checked={config.responses?.persist ?? false}
-                onChange={v => patchResponses({ persist: v })}
-              />
-            </label>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.respPersistHint')}
-              <br />
-              {t('settings.respRestartHint')}
             </div>
           </div>
 
