@@ -111,6 +111,9 @@ export async function openQuotaEventStore(dir: string): Promise<QuotaEventStore 
     fs.mkdirSync(dir, { recursive: true });
     db = new Database(path.join(dir, 'traces.db'), { create: true });
     db.run('PRAGMA journal_mode = WAL;');
+    // Per-connection: the default FULL fsyncs every row commit. This ledger is
+    // observation and fails open (persist.ts sets the same on its handles).
+    db.run('PRAGMA synchronous = NORMAL;');
     db.run(`CREATE TABLE IF NOT EXISTS quota_events (
       id TEXT PRIMARY KEY,
       ts INTEGER NOT NULL,

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RequestCaptureConfig } from '../config/types.js';
 import { getEnvPaths } from '../config/env.js';
-import { renameWithRetry } from '../utils/atomic-write.js';
+import { renameWithRetryAsync } from '../utils/atomic-write.js';
 import { DEFAULT_MAX_BODY_BYTES } from '../config/defaults.js';
 import { setCaptureSecretRedaction } from '../observability/http-exchange.js';
 import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
@@ -725,7 +725,7 @@ export class CaptureRecorder {
       if (typeof body !== 'string' || !body) return body;
       return redactUpstreamBody(body, { maxChars: 0, collapseWhitespace: false });
     };
-    const truncatedReq = truncateBody(this.scrubMedia(scrubBody(event.wire?.requestBody), dateDir));
+    const truncatedReq = truncateBody(await this.scrubMedia(scrubBody(event.wire?.requestBody), dateDir));
     const truncatedResp = truncateBody(scrubBody(event.wire?.responseBody));
     const truncated = truncatedReq.truncated || truncatedResp.truncated || undefined;
     const wire: RawWireCapture = {
@@ -2032,7 +2032,7 @@ export class CaptureRecorder {
    * never break the inference hot path, and never silently drop the payload
    * either (worst case the archive keeps the base64 it started with).
    */
-  private scrubMedia(body: WireBody | undefined, dateDir: string): WireBody | undefined {
+  private async scrubMedia(body: WireBody | undefined, dateDir: string): Promise<WireBody | undefined> {
     if (typeof body !== 'string') return body;
     // Cheap guard: the two substrings that must appear for any handled shape
     // (the 'base64' tag/type and the data-URL prefix). Bodies without them
@@ -2041,24 +2041,24 @@ export class CaptureRecorder {
     try {
       const obj = JSON.parse(body) as unknown;
       if (!obj || typeof obj !== 'object') return body;
-      return this.walkScrubMedia(obj, dateDir) ? JSON.stringify(obj) : body;
+      return (await this.walkScrubMedia(obj, dateDir)) ? JSON.stringify(obj) : body;
     } catch {
       return body;
     }
   }
 
   /** Recursive walk; mutates matching string values in place. Returns changed. */
-  private walkScrubMedia(node: unknown, dateDir: string, depth = 0): boolean {
+  private async walkScrubMedia(node: unknown, dateDir: string, depth = 0): Promise<boolean> {
     if (depth > 24 || node === null || typeof node !== 'object') return false;
     let changed = false;
     if (Array.isArray(node)) {
-      for (const item of node) changed = this.walkScrubMedia(item, dateDir, depth + 1) || changed;
+      for (const item of node) changed = (await this.walkScrubMedia(item, dateDir, depth + 1)) || changed;
       return changed;
     }
     const o = node as Record<string, any>;
     // OpenAI chat: {type:'image_url', image_url:{url:'data:image/png;base64,…'}}
     if (o.image_url && typeof o.image_url === 'object' && typeof o.image_url.url === 'string') {
-      const rep = this.scrubMediaValue(o.image_url.url, dateDir);
+      const rep = await this.scrubMediaValue(o.image_url.url, dateDir);
       if (rep !== null) {
         o.image_url.url = rep;
         changed = true;
@@ -2068,7 +2068,7 @@ export class CaptureRecorder {
     if ((o.type === 'image' || o.type === 'document') && o.source && typeof o.source === 'object') {
       const mime = typeof o.source.media_type === 'string' ? o.source.media_type : undefined;
       if (o.source.type === 'base64' && typeof o.source.data === 'string') {
-        const rep = this.scrubMediaValue(o.source.data, dateDir, mime);
+        const rep = await this.scrubMediaValue(o.source.data, dateDir, mime);
         if (rep !== null) {
           o.source.data = rep;
           changed = true;
@@ -2081,14 +2081,14 @@ export class CaptureRecorder {
       const v = o[k];
       if (typeof v === 'string') {
         if (BASE64_SHAPE_RE.test(v) || (v.startsWith('data:') && v.includes(';base64,'))) {
-          const rep = this.scrubMediaValue(v, dateDir);
+          const rep = await this.scrubMediaValue(v, dateDir);
           if (rep !== null) {
             o[k] = rep;
             changed = true;
           }
         }
       } else {
-        changed = this.walkScrubMedia(v, dateDir, depth + 1) || changed;
+        changed = (await this.walkScrubMedia(v, dateDir, depth + 1)) || changed;
       }
     }
     return changed;
@@ -2100,7 +2100,7 @@ export class CaptureRecorder {
    * value is not a scrubbable payload (http(s) data URL, short string,
    * non-base64) so callers keep the original.
    */
-  private scrubMediaValue(s: string, dateDir: string, mimeHint?: string): string | null {
+  private async scrubMediaValue(s: string, dateDir: string, mimeHint?: string): Promise<string | null> {
     let mime = mimeHint;
     let payload = s;
     if (s.startsWith('data:')) {
@@ -2118,7 +2118,7 @@ export class CaptureRecorder {
     if (raw.length === 0) return null;
     const sha = crypto.createHash('sha256').update(raw).digest('hex');
     const ext = MIME_TO_EXT[(mime ?? '').toLowerCase()] ?? 'bin';
-    const file = this.storeMediaFile(raw, sha, ext, dateDir);
+    const file = await this.storeMediaFile(raw, sha, ext, dateDir);
     const head = `[MEDIA ${mime ?? 'unknown'} ${humanBytes(raw.length)} sha256=${sha.slice(0, 16)}`;
     // No file= segment when the switch is off or the write failed — the
     // placeholder still marks the payload and its identity.
@@ -2132,7 +2132,7 @@ export class CaptureRecorder {
    * pointer, or null on any failure (fail-open: caller emits the
    * placeholder without file=).
    */
-  private storeMediaFile(raw: Buffer, sha: string, ext: string, dateDir: string): string | null {
+  private async storeMediaFile(raw: Buffer, sha: string, ext: string, dateDir: string): Promise<string | null> {
     if (!this.storeMedia) return null;
     const dir = path.join(this.rootDir, dateDir, MEDIA_SUBDIR);
     const name = `${sha}.${ext}`;
@@ -2142,8 +2142,10 @@ export class CaptureRecorder {
       this.ensureDir(dir);
       const tmp = `${fp}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
       try {
-        fs.writeFileSync(tmp, raw);
-        renameWithRetry(tmp, fp);
+        // Async write + retried rename: offloaded media can be MB-scale, and a
+        // synchronous write here would park the event loop on disk I/O.
+        await fs.promises.writeFile(tmp, raw);
+        await renameWithRetryAsync(tmp, fp);
       } catch (inner: any) {
         try {
           fs.rmSync(tmp, { force: true });

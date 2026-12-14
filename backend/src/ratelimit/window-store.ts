@@ -46,6 +46,9 @@ export async function openRateLimitWindowStore(dir: string): Promise<RateLimitWi
     fs.mkdirSync(dir, { recursive: true });
     db = new Database(path.join(dir, 'traces.db'), { create: true });
     db.run('PRAGMA journal_mode = WAL;');
+    // Per-connection: the default FULL fsyncs every checkpoint row. A lost
+    // checkpoint only widens the post-restart under-count (fail open).
+    db.run('PRAGMA synchronous = NORMAL;');
     db.run(`CREATE TABLE IF NOT EXISTS ratelimit_windows (
       key TEXT PRIMARY KEY,
       data TEXT NOT NULL

@@ -217,6 +217,9 @@ export async function openRateLimitEventStore(dir: string): Promise<RateLimitEve
     fs.mkdirSync(dir, { recursive: true });
     db = new Database(path.join(dir, 'traces.db'), { create: true });
     db.run('PRAGMA journal_mode = WAL;');
+    // Per-connection: the default FULL fsyncs every row commit. This ledger is
+    // observation and fails open (persist.ts sets the same on its handles).
+    db.run('PRAGMA synchronous = NORMAL;');
     db.run(`CREATE TABLE IF NOT EXISTS ratelimit_events (
       id TEXT PRIMARY KEY,
       last_ts INTEGER NOT NULL,

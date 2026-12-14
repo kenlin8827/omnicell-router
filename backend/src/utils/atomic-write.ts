@@ -27,3 +27,24 @@ export function renameWithRetry(src: string, dest: string): void {
   }
   throw lastError;
 }
+
+/**
+ * Async sibling for callers that must not spin the event loop (capture media
+ * offload): same five attempts and 10/20/30/40 ms backoff, but the wait yields
+ * to the timer phase.
+ */
+export async function renameWithRetryAsync(src: string, dest: string): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await fs.promises.rename(src, dest);
+      return;
+    } catch (e) {
+      lastError = e;
+      if (attempt < 4) {
+        await new Promise((resolve) => setTimeout(resolve, (attempt + 1) * 10));
+      }
+    }
+  }
+  throw lastError;
+}

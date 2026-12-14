@@ -38,9 +38,15 @@ export interface RoutingLedgerEvent {
 }
 
 const MAX_LEDGER_BYTES = 64 * 1024 * 1024;
+/** Re-stat cadence for the cap check; our own appends are counted in between. */
+const SIZE_RECHECK_MS = 2000;
 let capWarned = false;
 let ledgerPath: string | null = null;
 let dirEnsured = false;
+/** Approximate live size: refreshed by one `stat` per SIZE_RECHECK_MS and grown
+ *  by each enqueued line, so a per-event append costs no synchronous stat. */
+let ledgerBytes = 0;
+let bytesCheckedAt = 0;
 /** FIFO write chain: fire-and-forget appendFile promises complete out of
  *  order under load, which would scramble the audit trail's event order
  *  (e.g. a directive event racing the entry write it fed). Chaining serializes
@@ -57,6 +63,8 @@ export function resetRoutingLedgerForTests(): void {
   ledgerPath = null;
   capWarned = false;
   dirEnsured = false;
+  ledgerBytes = 0;
+  bytesCheckedAt = 0;
   writeChain = Promise.resolve();
 }
 
@@ -75,8 +83,19 @@ export function appendRoutingLedger(event: Omit<RoutingLedgerEvent, 'ts'>): void
     if (!dirEnsured) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       dirEnsured = true;
+      ledgerBytes = 0;
+      bytesCheckedAt = 0;
     }
-    if (fs.existsSync(file) && fs.statSync(file).size > MAX_LEDGER_BYTES) {
+    const now = Date.now();
+    if (now - bytesCheckedAt >= SIZE_RECHECK_MS) {
+      try {
+        ledgerBytes = fs.statSync(file).size;
+      } catch {
+        ledgerBytes = 0; // absent/rotated elsewhere
+      }
+      bytesCheckedAt = now;
+    }
+    if (ledgerBytes > MAX_LEDGER_BYTES) {
       if (!capWarned) {
         capWarned = true;
         console.warn(
@@ -86,6 +105,7 @@ export function appendRoutingLedger(event: Omit<RoutingLedgerEvent, 'ts'>): void
       return;
     }
     const line = JSON.stringify({ ts: new Date().toISOString(), ...event } satisfies RoutingLedgerEvent) + '\n';
+    ledgerBytes += Buffer.byteLength(line, 'utf8');
     writeChain = writeChain
       .then(() => fs.promises.appendFile(file, line, 'utf8'))
       .catch(() => {

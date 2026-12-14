@@ -71,6 +71,26 @@ const MAX_DATASET_BYTES = 512 * 1024 * 1024;
 
 let captureConfig: { enabled: boolean; datasetPath: string } | null = null;
 let capWarned = false;
+/** Re-stat cadence for the sink's cap check; enqueued records are counted in
+ *  between, so a decision write costs no synchronous stat. */
+const STAT_RECHECK_MS = 2000;
+let datasetBytesCache: { path: string; bytes: number; checkedAt: number } | null = null;
+
+/** Cached dataset size: one `stat` per STAT_RECHECK_MS (external archive/rotation
+ *  is picked up on the next refresh). */
+function datasetBytesCached(datasetPath: string): number {
+  const now = Date.now();
+  if (!datasetBytesCache || datasetBytesCache.path !== datasetPath || now - datasetBytesCache.checkedAt >= STAT_RECHECK_MS) {
+    let bytes = 0;
+    try {
+      bytes = fs.statSync(datasetPath).size;
+    } catch {
+      bytes = 0; // absent = fresh
+    }
+    datasetBytesCache = { path: datasetPath, bytes, checkedAt: now };
+  }
+  return datasetBytesCache.bytes;
+}
 
 /**
  * Derive the gate from the judge config node: the sink writes
@@ -114,13 +134,16 @@ export function applyConfig(cfg?: JudgeConfig): { enabled: boolean; datasetPath:
 export function datasetHasCapacity(
   datasetPath: string,
   incomingBytes: number,
-  maxBytes: number = MAX_DATASET_BYTES
+  maxBytes: number = MAX_DATASET_BYTES,
+  knownSize?: number
 ): boolean {
-  let size = 0;
-  try {
-    size = fs.statSync(datasetPath).size;
-  } catch {
-    size = 0; // absent = fresh
+  let size = knownSize;
+  if (size === undefined) {
+    try {
+      size = fs.statSync(datasetPath).size;
+    } catch {
+      size = 0; // absent = fresh
+    }
   }
   if (size + incomingBytes > maxBytes) {
     if (!capWarned) {
@@ -148,7 +171,14 @@ export function captureDecision(record: Omit<DecisionCaptureRecord, 'v' | 'ts' |
     JSON.stringify({ v: 1, ts: new Date().toISOString(), source: 'judge_decision', ...record } satisfies DecisionCaptureRecord) + '\n';
   // The check carries this record's bytes: the corpus never crosses its own
   // ceiling, and no archive size gate applies (the file is machine-local).
-  if (!datasetHasCapacity(config.datasetPath, Buffer.byteLength(line, 'utf8'))) return;
+  const incomingBytes = Buffer.byteLength(line, 'utf8');
+  const size = datasetBytesCached(config.datasetPath);
+  if (!datasetHasCapacity(config.datasetPath, incomingBytes, MAX_DATASET_BYTES, size)) return;
+  // Optimistic bookkeeping: the append below is fire-and-forget, so count the
+  // record now; a failed write only pauses sampling slightly early.
+  if (datasetBytesCache && datasetBytesCache.path === config.datasetPath) {
+    datasetBytesCache.bytes += incomingBytes;
+  }
   fs.promises
     .appendFile(config.datasetPath, line, 'utf8')
     .catch((err: unknown) =>
@@ -161,6 +191,7 @@ export function captureDecision(record: Omit<DecisionCaptureRecord, 'v' | 'ts' |
 export function resetDecisionCaptureConfig(): void {
   captureConfig = null;
   capWarned = false;
+  datasetBytesCache = null;
 }
 
 export interface DecisionDatasetStats {
@@ -203,9 +234,13 @@ export function archiveDataset(): { ok: boolean; archivedAs?: string; error?: st
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const target = `${config.datasetPath}.archived.${stamp}`;
   try {
-    if (!fs.existsSync(config.datasetPath)) return { ok: true };
+    if (!fs.existsSync(config.datasetPath)) {
+      datasetBytesCache = null;
+      return { ok: true };
+    }
     fs.renameSync(config.datasetPath, target);
     capWarned = false; // a fresh file can reach the cap again later
+    datasetBytesCache = null; // the archived file no longer sizes the live one
     return { ok: true, archivedAs: path.basename(target) };
   } catch (err: unknown) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
