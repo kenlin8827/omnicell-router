@@ -2552,7 +2552,7 @@ export function registerConsoleRoutes(
     const ok =
       hasWebAuthCredentials(disk.webAuth) &&
       (body?.username?.trim() || '') === (disk.webAuth!.username || '').trim() &&
-      verifyPassword(body?.password || '', disk.webAuth!.passwordHash);
+      (await verifyPassword(body?.password || '', disk.webAuth!.passwordHash));
     if (!ok) {
       recordLoginFailure(ip);
       return reply.status(401).send({ success: false, message: 'Invalid username or password' });
@@ -5320,7 +5320,7 @@ export function registerConsoleRoutes(
       }
       const body = (req.body || {}) as { password?: unknown };
       const password = typeof body.password === 'string' ? body.password : '';
-      if (!verifyPassword(password, disk.webAuth!.passwordHash)) {
+      if (!(await verifyPassword(password, disk.webAuth!.passwordHash))) {
         recordLoginFailure(ip);
         return reply.status(401).send({
           status: 'error',

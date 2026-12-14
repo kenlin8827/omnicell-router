@@ -34,15 +34,15 @@ describe('web-auth core', () => {
     assert.strictEqual(isLoopbackHost(undefined), false);
   });
 
-  it('hashPassword/verifyPassword roundtrip with scrypt format', () => {
+  it('hashPassword/verifyPassword roundtrip with scrypt format', async () => {
     const stored = hashPassword('s3cret-pass');
     assert.match(stored, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
-    assert.strictEqual(verifyPassword('s3cret-pass', stored), true);
-    assert.strictEqual(verifyPassword('wrong', stored), false);
+    assert.strictEqual(await verifyPassword('s3cret-pass', stored), true);
+    assert.strictEqual(await verifyPassword('wrong', stored), false);
     // Plaintext or garbage never verifies
-    assert.strictEqual(verifyPassword('s3cret-pass', 's3cret-pass'), false);
-    assert.strictEqual(verifyPassword('s3cret-pass', undefined), false);
-    assert.strictEqual(verifyPassword('s3cret-pass', 'scrypt$$'), false);
+    assert.strictEqual(await verifyPassword('s3cret-pass', 's3cret-pass'), false);
+    assert.strictEqual(await verifyPassword('s3cret-pass', undefined), false);
+    assert.strictEqual(await verifyPassword('s3cret-pass', 'scrypt$$'), false);
   });
 
   it('session tokens verify, expire, and reject tampering', () => {

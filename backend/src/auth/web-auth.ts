@@ -54,13 +54,21 @@ export function isAdminAuthEndpoint(url: string): boolean {
 
 const SCRYPT_KEYLEN = 64;
 
+/** Threadpool scrypt: verification costs ~30 ms of CPU, and on the gateway's
+ *  single event loop that would stall every in-flight inference stream. */
+function scryptAsync(password: string, salt: Buffer, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, (err, derived) => (err ? reject(err) : resolve(derived)));
+  });
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16);
   const hash = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
-export function verifyPassword(password: string, stored: string | undefined): boolean {
+export async function verifyPassword(password: string, stored: string | undefined): Promise<boolean> {
   if (!stored) return false;
   const parts = stored.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false; // unknown format (e.g. hand-written plaintext) never verifies
@@ -68,7 +76,7 @@ export function verifyPassword(password: string, stored: string | undefined): bo
     const salt = Buffer.from(parts[1], 'hex');
     const expected = Buffer.from(parts[2], 'hex');
     if (salt.length === 0 || expected.length !== SCRYPT_KEYLEN) return false;
-    const actual = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+    const actual = await scryptAsync(password, salt, SCRYPT_KEYLEN);
     return crypto.timingSafeEqual(actual, expected);
   } catch {
     return false;
