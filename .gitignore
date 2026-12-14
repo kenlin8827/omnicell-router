@@ -75,3 +75,11 @@ frontend/.vite/
 /credential-sync.json
 /providers.json
 /envs/
+
+# Ruflo local secrets and runtime data
+.env.local
+.env.*.local
+.claude-flow/data/
+.claude-flow/logs/
+.claude-flow/sessions/
+/CLAUDE.md
