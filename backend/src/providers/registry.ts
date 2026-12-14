@@ -1270,6 +1270,18 @@ export class ProviderRegistry {
     return { pool, excluded };
   }
 
+  public compactionEndpointFingerprint(model: ModelRegistration): string | undefined {
+    const endpoint = this.providers.get(model.provider)?.dialBaseFor?.(model);
+    return endpoint ? createHash('sha256').update(endpoint).digest('hex') : undefined;
+  }
+
+  public compactionCredentialFingerprint(provider: string, prefix?: string): string | undefined {
+    const key = prefix
+      ? this.getCredentialChain(provider)?.find(entry => entry.keyHashPrefix === prefix)?.key
+      : this.providerConfigs.get(provider)?.apiKey;
+    return key ? createHash('sha256').update(key).digest('hex') : undefined;
+  }
+
   /**
    * Outbound egress the CORE transport will take for `model`, resolved from
    * the same `resolveEgress` the executors dial with (ADR-0018 / ADR-0022).
@@ -1286,18 +1298,6 @@ export class ProviderRegistry {
    * for the same reason; this keeps the two honest about one verdict. The
    * verdict's `origin` is already redacted, so no credential can ride a trace.
    */
-  public compactionEndpointFingerprint(model: ModelRegistration): string | undefined {
-    const endpoint = this.providers.get(model.provider)?.dialBaseFor?.(model);
-    return endpoint ? createHash('sha256').update(endpoint).digest('hex') : undefined;
-  }
-
-  public compactionCredentialFingerprint(provider: string, prefix?: string): string | undefined {
-    const key = prefix
-      ? this.getCredentialChain(provider)?.find(entry => entry.keyHashPrefix === prefix)?.key
-      : this.providerConfigs.get(provider)?.apiKey;
-    return key ? createHash('sha256').update(key).digest('hex') : undefined;
-  }
-
   public egressFor(model: ModelRegistration): AttemptEgress | undefined {
     if (this.mockMode) return undefined;
     const base = this.providers.get(model.provider)?.dialBaseFor?.(model);
@@ -1350,6 +1350,20 @@ export class ProviderRegistry {
         throw new Error(`Unknown credential selector '${credentialKeyHashPrefix}' for provider '${model.provider}'`);
       }
     }
+    const prefixUsed = credential?.keyHashPrefix ?? chain?.[0]?.keyHashPrefix;
+    const origin = dialWire === 'openai-responses' ? {
+      model: model.id, provider: model.provider, upstreamModel: model.upstreamModel,
+      endpointFingerprint: this.compactionEndpointFingerprint(dialModel),
+      credentialFingerprint: this.compactionCredentialFingerprint(model.provider, prefixUsed),
+      credentialPrefix: prefixUsed,
+    } : undefined;
+    const expected = request.responsesCompactionOrigin;
+    if (expected && (!origin || origin.model !== expected.model || origin.provider !== expected.provider ||
+      origin.upstreamModel !== expected.upstreamModel || origin.credentialPrefix !== expected.credentialPrefix ||
+      (expected.endpointFingerprint !== undefined && origin.endpointFingerprint !== expected.endpointFingerprint) ||
+      (expected.credentialFingerprint !== undefined && origin.credentialFingerprint !== expected.credentialFingerprint))) {
+      throw new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original Responses deployment and credential.', dialWire);
+    }
     try {
       const recovery = toolMarkupRecoveryFor(request, dialModel, this.providerConfigs.get(model.provider));
       if (relay) {
@@ -1380,16 +1394,16 @@ export class ProviderRegistry {
           const accumulated = accumulate.finish();
           const finished = rewrite ? rewrite.finishResponse(accumulated) : accumulated;
           reportToolMarkupLeak(rewrite ? finished.toolMarkupLeak ?? null : scanner!.leak(), dialModel);
-          return finished;
+          return origin ? { ...finished, responsesCompactionOrigin: origin } : finished;
         }
         relay.onTransport?.('buffered');
       }
       const buffered = await provider.createCompletion(request, dialModel, upstreamEventContext, credential, sessionId);
       const finished = recovery ? recoverToolMarkupInResponse(buffered, request) : buffered;
       const leak = recovery ? finished.toolMarkupLeak ?? null : detectToolMarkupLeak(finished);
-      if (!leak) return finished;
-      reportToolMarkupLeak(leak, dialModel);
-      return { ...finished, toolMarkupLeak: leak };
+      if (leak) reportToolMarkupLeak(leak, dialModel);
+      const result = leak ? { ...finished, toolMarkupLeak: leak } : finished;
+      return origin ? { ...result, responsesCompactionOrigin: origin } : result;
     } catch (err) {
       const used = credential ?? chain?.[0];
       if (used && err && (typeof err === 'object' || typeof err === 'function')) {

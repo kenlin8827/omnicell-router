@@ -2770,14 +2770,7 @@ export class PipelineOrchestrator {
       turnId: decision.turnId ?? turnId,
       priorSignal: decision.priorSignal,
       protocolUsed: protocolForWire(actualModel.wire ?? 'openai-chat'),
-      ...(actualModel.wire === 'openai-responses' ? {
-        responsesCompactionOrigin: {
-          model: actualModel.id, provider: actualModel.provider, upstreamModel: actualModel.upstreamModel,
-          endpointFingerprint: this.registry.compactionEndpointFingerprint(actualModel),
-          credentialFingerprint: this.registry.compactionCredentialFingerprint(actualModel.provider, usageCredentialPrefix),
-          credentialPrefix: servedCredentialPrefix ?? this.registry.getCredentialChain(actualModel.provider)?.[0]?.keyHashPrefix,
-        },
-      } : {}),
+      responsesCompactionOrigin: finalResponse!.responsesCompactionOrigin,
       fallbackOccurred,
       fallbackReason,
       failoverOccurred,

@@ -337,7 +337,7 @@ it('uses gateway compaction when Responses is routed to Chat', async () => {
   expect(bodies).toHaveLength(5);
 });
 
-it('replays compressed Responses tool turns through Anthropic and Gemini', async () => {
+it('guards readable tool history across the supported chat ingress and egress matrix', async () => {
   const old = 'old transcript detail '.repeat(600);
   const sent: Array<{ wire: string; body: Record<string, unknown> }> = [];
   server = serve({
@@ -348,6 +348,22 @@ it('replays compressed Responses tool turns through Anthropic and Gemini', async
       if (path.endsWith('/compress')) {
         return Response.json({
           messages: body.messages?.map(message => ({ ...message, content: 'compressed old context' })),
+        });
+      }
+      if (path.endsWith('/chat/completions')) {
+        sent.push({ wire: 'openai-chat', body });
+        return Response.json({
+          id: 'chat_ok', object: 'chat.completion', created: 1, model: 'up-chat',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 30, completion_tokens: 2 },
+        });
+      }
+      if (path.endsWith('/responses')) {
+        sent.push({ wire: 'openai-responses', body });
+        return Response.json({
+          id: 'resp_mock', object: 'response', status: 'completed',
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+          usage: { input_tokens: 30, output_tokens: 2 },
         });
       }
       if (path.endsWith('/messages')) {
@@ -371,10 +387,16 @@ it('replays compressed Responses tool turns through Anthropic and Gemini', async
   const base = 'http://127.0.0.1:' + server.port;
   const provider = { name: 'anth', type: 'anthropic-messages' as const, baseUrl: base, apiKey: 'test' };
   const config = makeConfig(base);
-  config.models.push({ id: 'anth', provider: 'anth', upstreamModel: 'anthropic-up', wire: 'anthropic-messages' });
+  config.models.push(
+    { id: 'anth', provider: 'anth', upstreamModel: 'anthropic-up', wire: 'anthropic-messages' },
+    { id: 'resp', provider: 'resp', upstreamModel: 'responses-up', wire: 'openai-responses' },
+  );
+  for (const model of config.models) model.contextWindow = 4096;
   config.compression = { headroom: { enabled: true, url: base } };
   const registry = new ProviderRegistry(config, false, [
-    provider, { name: 'gem', type: 'google-gemini', baseUrl: base + '/v1beta', apiKey: 'test' },
+    provider, { ...chatProvider, baseUrl: base },
+    { name: 'gem', type: 'google-gemini', baseUrl: base + '/v1beta', apiKey: 'test' },
+    { name: 'resp', type: 'openai-responses', baseUrl: base, apiKey: 'test' },
   ]);
   const gateway = new PipelineOrchestrator(config, registry, new FinOpsTracker());
   const user = (text: string): InputItem => ({ type: 'message', role: 'user', content: [{ type: 'text', text }] });
@@ -384,14 +406,15 @@ it('replays compressed Responses tool turns through Anthropic and Gemini', async
     { type: 'tool_result', callId: 'call_retained', content: [{ type: 'text', text: 'tool result stays exact' }] },
     user('follow up'),
   ];
-  for (const model of ['anth', 'gem']) {
-    const result = await gateway.process(request(model, history, {
-      instructions: 'original instructions', contextManagement: [{ type: 'compaction', compact_threshold: 1_000 }],
-    }), { wire: 'openai-responses' });
-    expect(result.modelUsed).toBe(model);
-    expect(result.response?.usage?.inputTokens).toBe(30);
+  const targets = ['openai-chat', 'anthropic-messages', 'google-gemini', 'openai-responses'];
+  for (const inbound of ['openai-chat', 'anthropic-messages', 'openai-responses'] as const) {
+    for (const model of ['chat', 'anth', 'gem', 'resp']) {
+      const result = await gateway.process(request(model, history, { instructions: 'original instructions' }), { wire: inbound });
+      expect(result.modelUsed).toBe(model);
+      expect(result.response?.usage?.inputTokens).toBe(30);
+    }
   }
-  expect(sent.map(entry => entry.wire)).toEqual(['anthropic-messages', 'google-gemini']);
+  expect(sent.map(entry => entry.wire)).toEqual([...targets, ...targets, ...targets]);
   for (const entry of sent) {
     const payload = JSON.stringify(entry.body);
     expect(payload).toContain('original instructions');
@@ -399,8 +422,15 @@ it('replays compressed Responses tool turns through Anthropic and Gemini', async
     expect(payload).toContain('tool result stays exact');
     expect(payload).not.toContain('context_management');
     expect(payload).not.toContain(old);
-    const callAt = payload.indexOf(entry.wire === 'google-gemini' ? 'functionCall' : 'tool_use');
-    const resultAt = payload.indexOf(entry.wire === 'google-gemini' ? 'functionResponse' : 'tool_result');
+    const slots: Record<string, [string, string]> = {
+      'openai-chat': ['tool_calls', '"role":"tool"'],
+      'openai-responses': ['"type":"function_call"', '"type":"function_call_output"'],
+      'anthropic-messages': ['tool_use', 'tool_result'],
+      'google-gemini': ['functionCall', 'functionResponse'],
+    };
+    const [call, reply] = slots[entry.wire]!;
+    const callAt = payload.indexOf(call);
+    const resultAt = payload.indexOf(reply);
     expect(callAt).toBeGreaterThan(0);
     expect(resultAt).toBeGreaterThan(callAt);
   }
@@ -438,6 +468,7 @@ it('pins encrypted Responses replay to its issuing deployment and credential', a
     gateway.process(request('auto', input, { responsesCompactionOrigin: { ...origin, ...patch } }), { wire: 'openai-responses' });
   const result = await run({});
   expect(result.modelUsed).toBe(model.id);
+  expect(result.responsesCompactionOrigin).toEqual(origin);
   expect(authorizations).toEqual(['Bearer test-original']);
   await expect(run({ endpointFingerprint: 'changed-deployment' })).rejects.toThrow(/original Responses deployment/);
   await expect(run({ credentialFingerprint: 'rotated-credential' })).rejects.toThrow(/original credential/);

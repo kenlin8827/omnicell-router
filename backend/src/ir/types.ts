@@ -423,6 +423,8 @@ export interface CanonicalCandidate {
 }
 
 export interface CanonicalResponse {
+  /** Internal origin of a Responses result, captured at the serving dial. */
+  responsesCompactionOrigin?: ResponsesCompactionOrigin;
   id?: string;
   model?: string;
   createdAt?: number;

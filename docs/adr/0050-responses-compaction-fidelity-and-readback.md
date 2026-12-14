@@ -49,6 +49,13 @@ item to recognize standalone compact windows without storing their contents.
 Known provenance survives a restart when Responses persistence is enabled.
 An encrypted item produced outside this gateway may have no known provenance.
 
+Set `OCR_LIVE_COMPACTION=1` alongside the existing live provider variables
+to test native Responses compaction and replay with synthetic history. Set
+`OCR_LIVE_HEADROOM_URL` to also compare compressed and original replay on
+the selected carriers. It checks that the answer retains a synthetic incident
+code and reports input and cached token counts separately. These checks can
+incur upstream usage. Local fixtures do not establish production cache rates.
+
 The following sections describe the original design and the earlier experiments.
 
 ## §0 Scope
