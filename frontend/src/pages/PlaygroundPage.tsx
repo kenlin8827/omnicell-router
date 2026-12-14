@@ -23,7 +23,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, Eye, EyeOff, GitBranch, ImagePlus, Link2, Loader2, Pencil, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
+import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, Eye, EyeOff, GitBranch, ImagePlus, Link2, Loader2, Pencil, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api, type ApiKeyItem } from '../lib/api';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../lib/defaults';
@@ -39,6 +39,9 @@ import { Switch } from '../components/Switch';
 import { MD_COMPONENTS, MD_PLUGINS } from '../components/Prose';
 import { copyToClipboard } from '../lib/clipboard';
 import { FONT_MONO } from '../lib/fonts';
+import { HDR_CLIENT_HINT, PG_CLIENT_ID, mintPlaygroundSessionId } from '../lib/playground-client';
+import { SessionReplayDialog, type SessionReplayStart } from '../components/SessionReplayDialog';
+import { runSessionReplay } from '../lib/session-replay';
 import { CAN_MASK_TEXT } from '../lib/secret-mask';
 import { modelOption } from '../lib/model-options';
 import { localModelGatewayId } from '../lib/local-model';
@@ -100,28 +103,11 @@ const HDR = {
  *  chat-model conversion). Absent on every other surface. */
 const HDR_SYSTEMONE_UPSTREAM = 'X-OCR-Systemone-Upstream';
 
-/** Self-declared client id header (backend/src/utils/client-families.ts
- *  `CLIENT_HINT_HEADER`). Carries the same value as the outbound UA. */
-const HDR_CLIENT_HINT = 'X-Ocr-Client';
-
 /** Explicit helper-call claim (`x-ocr-purpose`; backend
  *  `session/session-purpose.ts`). A helper call that omits `x-session-id` would
  *  otherwise be classified as a conversation turn and mint its own session
  *  beside the conversation it serves. */
 const HDR_PURPOSE = 'x-ocr-purpose';
-
-/** Self-declared client id on every gateway call this page makes.
- *
- *  Sent BOTH as `User-Agent` and as the `X-Ocr-Client` hint, because a browser
- *  webview SILENTLY DROPS a script-set `User-Agent` on `fetch` (the browser
- *  sends its own, which the console classifies as `unknown` / `Mozilla/5.0`) —
- *  verified empirically. The custom header survives, and the backend prefers
- *  it over the UA for family classification. The `<product>/<version>` shape is
- *  what `clientFamilyOf` matches in both channels, and the copied cURL samples
- *  carry the same value so a pasted sample reproduces the request that was
- *  actually sent. Display-only, exactly like every other UA (ADR-0002): never
- *  an identity or routing input. */
-const PG_CLIENT_ID = `OmniCellRouter-Playground/${__APP_VERSION__}`;
 
 /** How often the model picker re-reads the live local runs behind its
  *  "Running" badge. A local model stays registered in /v1/models while it is
@@ -304,6 +290,21 @@ const sanitizeChatParams = (raw: unknown): PgChatParams | undefined => {
   };
 };
 
+/** Responses compaction result (ADR-0050): the opaque window returned by
+ *  POST /v1/responses/compact. Replayed verbatim as the input prefix of every
+ *  later request on this conversation, so the turns at or before
+ *  `throughTurnId` are represented by the window and are not sent again. */
+interface PgCompaction {
+  /** Retained items plus the `compaction` barrier, exactly as the upstream
+   *  returned them — the opaque payload must round-trip byte-identical. */
+  items: unknown[];
+  /** Highest turn id already covered by the window. */
+  throughTurnId: number;
+  /** Input item count before compaction (the marker's left side). */
+  before: number;
+  at: number;
+}
+
 interface PgChatConversation {
   id: string;
   title: string;
@@ -323,6 +324,9 @@ interface PgChatConversation {
   /** Configured key row this conversation last sent with. A reference, never a
    *  secret; restoring it is skipped when the row no longer exists. */
   keyId?: string;
+  /** Responses-only compacted context window (ADR-0050). Absent on every other
+   *  wire and on conversations that never compacted. */
+  compaction?: PgCompaction;
   nextId: number;
   createdAt: number;
   updatedAt: number;
@@ -448,6 +452,22 @@ const readImageFile = async (file: File): Promise<WireImage> => {
 
 // ── chat store ──
 
+/** Narrow a stored compaction window: a hand-edited or truncated store must
+ *  not reach the request builder as a half-window (items without an anchor
+ *  would replay an arbitrary prefix). */
+const sanitizeCompaction = (raw: unknown): PgCompaction | undefined => {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Partial<PgCompaction>;
+  if (!Array.isArray(value.items) || value.items.length === 0) return undefined;
+  if (typeof value.throughTurnId !== 'number' || typeof value.before !== 'number') return undefined;
+  return {
+    items: value.items,
+    throughTurnId: value.throughTurnId,
+    before: value.before,
+    at: typeof value.at === 'number' ? value.at : Date.now(),
+  };
+};
+
 const loadChatStore = (): { active: string; conversations: PgChatConversation[] } => {
   try {
     const raw = localStorage.getItem(PG_CHAT_KEY);
@@ -465,6 +485,7 @@ const loadChatStore = (): { active: string; conversations: PgChatConversation[] 
           protocol: asChatProtocolId(c.protocol),
           params: sanitizeChatParams(c.params),
           keyId: typeof c.keyId === 'string' ? c.keyId : undefined,
+          compaction: sanitizeCompaction(c.compaction),
           // A reload or Vite HMR while a stream is in flight leaves
           // `pending: true` in storage with no live fetch behind it; clear it on
           // restore so the bubble never stays stuck on "Waiting for response...".
@@ -523,8 +544,6 @@ const saveDecisionStore = (active: string, conversations: PgDecisionConversation
  *  id minted during render must fall back instead of crashing the page. */
 const pgUid = (): string =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-
-const mintPlaygroundSessionId = (): string => `pg_${pgUid().replace(/-/g, '').slice(0, 16)}`;
 
 /** A conversation that does not exist yet — the empty-store seed and the
  *  target of "new conversation". */
@@ -1262,11 +1281,12 @@ const TurnBubble: React.FC<{
   // a pending turn offers nothing at all), and laying them out by index keeps
   // the gaps right without a per-button offset table. `regenerate` sits closest
   // to the expand glyph, `revert` furthest — it is the destructive one, so its
-  // reach is the longest.
+  // reach is the longest. On a user turn revert means "un-send": the prompt
+  // returns to the composer, so its label says so.
   const actions: TurnAction[] = [];
   if (onRegenerate) actions.push({ key: 'regen', icon: <RotateCcw size={11} />, title: t('chat.regenerate'), onClick: onRegenerate });
   if (onFork) actions.push({ key: 'fork', icon: <GitBranch size={11} />, title: t('chat.forkFrom'), onClick: onFork });
-  if (onRevert) actions.push({ key: 'revert', icon: <Undo2 size={11} />, title: t('chat.revertTo'), onClick: onRevert });
+  if (onRevert) actions.push({ key: 'revert', icon: <Undo2 size={11} />, title: t(isUser ? 'chat.revertPrompt' : 'chat.revertTo'), onClick: onRevert });
   return (
     <div
       style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: isUser ? 'flex-end' : 'flex-start' }}
@@ -1815,7 +1835,19 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   const [imageUrlOpen, setImageUrlOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  /** The composer textarea — a user-turn revert puts the prompt back in it and
+   *  focuses it, so the edit starts where the operator is looking. */
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  /** Session-replay sidecar: the dialog CONFIGURES a run; the run itself lands
+   *  in a NEW conversation as ordinary turns, appended by `startSessionReplay`
+   *  from the pure loop in `lib/session-replay.ts`. */
+  const [replayOpen, setReplayOpen] = useState(false);
+  /** Run progress; `null` = idle. The controller lives in a ref so the Stop
+   *  click reaches the loop without re-creating its closure. */
+  const [replayRun, setReplayRun] = useState<{ done: number; total: number } | null>(null);
+  const replayAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => replayAbortRef.current?.abort(), []);
   const [selectedChatHistoryIds, setSelectedChatHistoryIds] = useState<string[]>([]);
   const [decisionHistoryOpen, setDecisionHistoryOpen] = useState(false);
   const [selectedDecisionHistoryIds, setSelectedDecisionHistoryIds] = useState<string[]>([]);
@@ -1862,6 +1894,10 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   const [activeChatId, setActiveChatId] = useState(chatSeed.active);
   const activeChat = chatConversations.find(c => c.id === activeChatId);
   const [turns, setTurns] = useState<ChatTurn[]>(() => activeChat?.turns ?? []);
+  /** Responses compacted window for the ACTIVE conversation; `undefined` until
+   *  the operator ran the compact action (or after they restore). */
+  const [compaction, setCompaction] = useState<PgCompaction | undefined>(() => activeChat?.compaction);
+  const [compactBusy, setCompactBusy] = useState(false);
   const [draft, setDraft] = useState(() => activeChat?.draft ?? '');
   const [systemPrompt, setSystemPrompt] = useState(() => activeChat?.systemPrompt ?? '');
   const nextIdRef = useRef(activeChat?.nextId ?? 1);
@@ -1911,14 +1947,14 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
             (newLast.content || '').length !== (oldLast?.content || '').length));
         return {
           ...c, turns, draft, systemPrompt, model, protocol, nextId: nextIdRef.current,
-          params: paramsSnapshot, keyId,
+          params: paramsSnapshot, keyId, compaction,
           sessionId: playgroundSessionId, updatedAt: activity ? now : c.updatedAt,
         };
       }),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    turns, draft, systemPrompt, model, protocol, playgroundSessionId, activeChatId,
+    turns, draft, systemPrompt, model, protocol, playgroundSessionId, activeChatId, compaction,
     stream, temperature, maxTokens, effort, selectedTools, toolChoice, parallelTools, autoRunTools, keyId,
   ]);
   useEffect(() => {
@@ -1988,6 +2024,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     cancelActiveChatStream();
     setActiveChatId(conv.id);
     setTurns(conv.turns);
+    setCompaction(conv.compaction);
     setDraft(conv.draft);
     setSystemPrompt(conv.systemPrompt);
     setModel(conv.model);
@@ -2029,6 +2066,76 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     immediateChatSaveRef.current = true;
     setChatConversations(next);
     adoptChatConversation(conv);
+  };
+
+  /** Open a NEW conversation for a session replay and stream its turns into it.
+   *  The loop lives in `lib/session-replay.ts`; this glue only decides where
+   *  each turn lands (plain `setTurns`, not the streaming machinery) and owns
+   *  the run's progress/Stop. A fresh conversation — and its own minted gateway
+   *  session id — keeps the source session's records untouched. */
+  const startSessionReplay = (start: SessionReplayStart) => {
+    if (busy || compactBusy || replayRun !== null) return;
+    const conv: PgChatConversation = {
+      ...emptyChatConversation(),
+      title: start.title,
+      model: start.model,
+      protocol: start.protocol,
+      keyId: start.keyId,
+    };
+    const next = [conv, ...chatConversations].slice(0, PG_MAX_CONVERSATIONS);
+    cancelPendingChatSave();
+    immediateChatSaveRef.current = true;
+    setChatConversations(next);
+    adoptChatConversation(conv);
+    setReplayOpen(false);
+
+    const controller = new AbortController();
+    replayAbortRef.current = controller;
+    setReplayRun({ done: 0, total: start.prompts.length });
+    void (async () => {
+      const result = await runSessionReplay(
+        {
+          prompts: start.prompts,
+          key: start.key,
+          model: start.model,
+          protocol: start.protocol,
+          sessionId: conv.sessionId,
+        },
+        {
+          onUser: (prompt) => {
+            setTurns(prev => [...prev, { id: nextIdRef.current++, role: 'user', content: prompt }]);
+          },
+          onAssistantStart: () => {
+            const id = nextIdRef.current++;
+            setTurns(prev => [...prev, { id, role: 'assistant', content: '', pending: true, protocol: start.protocol }]);
+            return id;
+          },
+          onAssistantDelta: (turnId, answer) => {
+            patchTurn(turnId, { content: answer.content, reasoning: answer.reasoning, usage: answer.usage });
+          },
+          onAssistantDone: (turnId, answer) => {
+            patchTurn(turnId, { content: answer.content, reasoning: answer.reasoning, usage: answer.usage, pending: false });
+          },
+          onAssistantError: (turnId, error) => {
+            patchTurn(turnId, { pending: false, error });
+          },
+          onAssistantCancel: (turnId) => {
+            setTurns(prev => prev.filter(turn => turn.id !== turnId));
+          },
+          onProgress: (done, total) => setReplayRun({ done, total }),
+        },
+        controller.signal,
+      );
+      if (replayAbortRef.current === controller) replayAbortRef.current = null;
+      setReplayRun(null);
+      if (result.outcome === 'completed') {
+        toast.success(t('sessionReplay.statusDone', { count: result.done }));
+      } else if (result.outcome === 'stopped') {
+        toast.info(t('sessionReplay.statusStopped', { done: result.done, total: result.total }));
+      } else {
+        toast.error(t('sessionReplay.statusFailed', { done: result.done, total: result.total }));
+      }
+    })();
   };
 
   const switchChatConversation = (id: string) => {
@@ -2097,6 +2204,12 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       // auto-save effect, and only the active transcript can be forked.
       params: currentChatParams(),
       keyId,
+      // A branch that ends after the compacted boundary still owns the window;
+      // one cut INSIDE the covered region must not replay context the branch
+      // does not show.
+      compaction: compaction && prefix[prefix.length - 1]!.id > compaction.throughTurnId
+        ? compaction
+        : undefined,
       nextId: nextIdRef.current,
     };
     const next = [branch, ...chatConversations].slice(0, PG_MAX_CONVERSATIONS);
@@ -2107,23 +2220,60 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     toast.success(t('chat.forkCreated', { title: title || t('chat.historyUntitled') }));
   };
 
-  /** Truncate the transcript AT `index` — everything after it is gone. Confirmed
-   *  because there is no undo: the auto-save effect overwrites the stored copy
-   *  on the next render. The dialog points at "fork" for the non-destructive
-   *  version of the same intent. `nextId` deliberately does NOT roll back: a
-   *  reused turn id would collide with the React key of a message still mounted
-   *  in the same transcript. */
+  /** Revert at `index`, with a role-dependent meaning. A USER turn is UN-SENT:
+   *  its text and the attachments still held in memory return to the composer,
+   *  and the turn itself plus everything after it is dropped — editing a sent
+   *  prompt means sending it again, and keeping the old copy would duplicate
+   *  it. Offered even while the answer is still generating: there is no result
+   *  to lose, and the in-flight request is aborted. An ASSISTANT turn keeps its
+   *  answer and drops only what follows, which cannot be recovered — that one
+   *  is always confirmed, with "fork" offered as the non-destructive version.
+   *  `nextId` deliberately does NOT roll back: a reused turn id would collide
+   *  with the React key of a message still mounted in the same transcript. */
   const revertChatConversation = async (index: number) => {
-    if (busy) return;
-    const dropped = turns.length - (index + 1);
-    if (dropped <= 0) return;
-    const ok = await confirmDialog({
-      title: t('chat.revertConfirmTitle'),
-      description: t('chat.revertConfirmDesc', { count: dropped }),
-      danger: true,
-    });
-    if (!ok) return;
-    setTurns(turns.slice(0, index + 1));
+    if (compactBusy) return;
+    const target = turns[index];
+    if (!target) return;
+    let kept: ChatTurn[];
+    if (target.role === 'user') {
+      // Only COMPLETED turns after the prompt are lost; a pending answer has no
+      // result yet, so un-sending it needs no confirmation.
+      const dropped = turns.slice(index + 1).filter(turn => !turn.pending).length;
+      if (dropped > 0) {
+        const ok = await confirmDialog({
+          title: t('chat.revertPromptConfirmTitle'),
+          description: t('chat.revertPromptConfirmDesc', { count: dropped }),
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      // Stop before the transcript changes so the stream cannot patch a bubble
+      // that is about to be dropped.
+      cancelActiveChatStream();
+      const restorable = (target.images ?? []).filter(img => img.kind === 'url' || img.data !== '');
+      setDraft(target.content);
+      setPendingImages(restorable);
+      if (restorable.length < (target.images?.length ?? 0)) toast.error(t('chat.revertPromptImageLost'));
+      kept = turns.slice(0, index);
+      composerRef.current?.focus();
+    } else {
+      if (busy) return;
+      const dropped = turns.length - (index + 1);
+      if (dropped <= 0) return;
+      const ok = await confirmDialog({
+        title: t('chat.revertConfirmTitle'),
+        description: t('chat.revertConfirmDesc', { count: dropped }),
+        danger: true,
+      });
+      if (!ok) return;
+      kept = turns.slice(0, index + 1);
+    }
+    setTurns(kept);
+    // Same rule as fork: a transcript that now ends inside the compacted
+    // region can no longer be represented by that window.
+    if (compaction && (kept.length === 0 || kept[kept.length - 1]!.id <= compaction.throughTurnId)) {
+      setCompaction(undefined);
+    }
   };
 
   // ── decision tab ────────────────────────────────────────────────────────
@@ -2621,15 +2771,37 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   });
 
   /** ONE body builder for the send path AND the cURL preview: the sample the
-   *  operator copies must be the request that is actually sent. */
-  const buildRequestBody = (messages: WireMessage[], system: string) =>
-    wire.buildBody(messages, system, wireParams());
+   *  operator copies must be the request that is actually sent. A compacted
+   *  window is prepended on the Responses wire only — it is its own item
+   *  vocabulary and no other wire can carry it. */
+  const compactActive = compaction !== undefined && wire.id === 'openai-responses';
+
+  const buildRequestBody = (messages: WireMessage[], system: string, withCompaction = true) => {
+    const body = wire.buildBody(messages, system, wireParams());
+    if (withCompaction && compactActive && compaction) {
+      const input = Array.isArray(body.input) ? (body.input as unknown[]) : [];
+      body.input = [...compaction.items, ...input];
+    }
+    return body;
+  };
 
   /** Wire history for the CURRENT turns. Pure builder lives in
    *  playground-protocols (`wireHistoryFromTurns`) so Anthropic/Responses
-   *  never see orphan tool_use; unanswered calls are stripped there. */
-  const buildHistory = (extra: WireMessage | undefined, source: ChatTurn[] = turns): WireMessage[] =>
-    wireHistoryFromTurns(source, extra);
+   *  never see orphan tool_use; unanswered calls are stripped there.
+   *  Turns the compacted window already represents are not sent twice;
+   *  `includeCovered` rebuilds the pre-compaction history (a regenerate that
+   *  rewinds before the window). */
+  const buildHistory = (
+    extra: WireMessage | undefined,
+    source: ChatTurn[] = turns,
+    includeCovered = false,
+  ): WireMessage[] =>
+    wireHistoryFromTurns(
+      compactActive && compaction && !includeCovered
+        ? source.filter(turn => turn.id > compaction.throughTurnId)
+        : source,
+      extra,
+    );
 
   /** One HTTP round. Patches the assistant turn as frames arrive and returns
    *  what the next round needs: the answer text (the following assistant turn
@@ -2638,10 +2810,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   const runRound = async (
     messages: WireMessage[],
     assistantId: number,
-    controller: AbortController
+    controller: AbortController,
+    withCompaction = true,
   ): Promise<{ content: string; calls: WireToolCall[] } | null> => {
     const isCurrent = () => abortRef.current === controller;
-    const body = buildRequestBody(messages, systemPrompt.trim());
+    const body = buildRequestBody(messages, systemPrompt.trim(), withCompaction);
     // Client-side watchdog slightly wider than the backend budget so the
     // gateway owns normal timeouts, while a half-open proxy or killed backend
     // never leaves the bubble stuck forever.
@@ -2828,20 +3001,21 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
    *  place, so the caller keeps whatever the last round actually sent. */
   const runTurns = async (
     history: WireMessage[],
-    controller: AbortController
+    controller: AbortController,
+    withCompaction = true,
   ): Promise<{ content: string; calls: WireToolCall[] } | null> => {
     let last: { content: string; calls: WireToolCall[] } | null = null;
     for (let round = 0; ; round += 1) {
       if (abortRef.current !== controller) return null;
       const assistantId = nextIdRef.current++;
-      const body = buildRequestBody(history, systemPrompt.trim());
+      const body = buildRequestBody(history, systemPrompt.trim(), withCompaction);
       setTurns((prev) => [
         ...prev,
         // The drawer shows the body that was ACTUALLY sent, minus the base64
         // blobs: a megabyte string in a JSON viewer is unreadable.
         { id: assistantId, role: 'assistant', content: '', pending: true, requestJson: elideDataUrls(body), protocol },
       ]);
-      const outcome = await runRound(history, assistantId, controller);
+      const outcome = await runRound(history, assistantId, controller, withCompaction);
       // A failed or superseded round ends the loop: there is nothing to hand back.
       if (!outcome || abortRef.current !== controller) return null;
       last = outcome;
@@ -2866,7 +3040,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const images = pendingImages;
     // An image-only turn is a legal request on every wire — the guard is "nothing
     // to say", not "no text".
-    if ((!text && images.length === 0) || busy) return;
+    if ((!text && images.length === 0) || busy || compactBusy) return;
     if (!activeKey) {
       toast.error(t('chat.noKey'));
       return;
@@ -2911,7 +3085,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
    *  following request, so simply typing another message feeds the garbage
    *  back to the model and it keeps apologising instead of answering. */
   const regenerate = async () => {
-    if (busy) return;
+    if (busy || compactBusy || replayRun !== null) return;
     const lastUser = turns.map((turn) => turn.role).lastIndexOf('user');
     if (lastUser < 0) return;
     if (!activeKey) {
@@ -2926,13 +3100,20 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     // by slicing to the last user turn — no pending-tool guard needed here.
     const kept = turns.slice(0, lastUser + 1);
     setTurns(kept);
+    // Rewinding into the compacted region cannot replay the window (it covers
+    // turns the operator just asked to re-run), so the pre-compaction history
+    // replaces it for this request and the window is dropped.
+    const lastKept = kept[lastUser];
+    const rewindsBeforeCompaction =
+      compaction !== undefined && lastKept !== undefined && lastKept.id <= compaction.throughTurnId;
+    if (rewindsBeforeCompaction) setCompaction(undefined);
     setBusy(true);
     const convId = activeChatId;
     const controller = new AbortController();
     abortRef.current = controller;
-    const history = buildHistory(undefined, kept);
+    const history = buildHistory(undefined, kept, rewindsBeforeCompaction);
     try {
-      const outcome = await runTurns(history, controller);
+      const outcome = await runTurns(history, controller, !rewindsBeforeCompaction);
       if (outcome) autoTitle(convId, history, outcome.content, { model, protocol });
     } finally {
       if (abortRef.current === controller) {
@@ -2943,6 +3124,66 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   };
 
   const stop = () => abortRef.current?.abort();
+
+  /** Responses-only context compression (ADR-0050 §3): POST the current flat
+   *  input items to /v1/responses/compact and keep the returned window as this
+   *  conversation's input prefix. The upstream owns the summary; the page only
+   *  replays the opaque blob verbatim, which is the property under test. */
+  const compactContext = async () => {
+    if (busy || compactBusy) return;
+    if (wire.id !== 'openai-responses') {
+      toast.error(t('chat.compactTip'));
+      return;
+    }
+    if (!activeKey) {
+      toast.error(t('chat.noKey'));
+      return;
+    }
+    if (turns.length === 0) return;
+    // The SAME builder the next chat request uses: body fields are discarded
+    // below, only `input` crosses, so a tool loop's function_call items keep
+    // their wire shape. `stream` is already false on the compact surface.
+    const input = buildRequestBody(buildHistory(undefined), systemPrompt.trim()).input;
+    if (!Array.isArray(input) || input.length === 0) return;
+    setCompactBusy(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_PROVIDER_TIMEOUT_MS);
+    try {
+      const res = await fetch('/v1/responses/compact', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': PG_CLIENT_ID,
+          [HDR_CLIENT_HINT]: PG_CLIENT_ID,
+          // A helper call, not a conversation turn: without the claim the
+          // gateway would allocate a turn for the compaction request.
+          [HDR_PURPOSE]: 'compaction',
+          Authorization: `Bearer ${activeKey}`,
+          'x-session-id': playgroundSessionId,
+        },
+        body: JSON.stringify({ model: model.trim() || 'auto', input }),
+        signal: controller.signal,
+      });
+      const raw = await res.text();
+      if (!res.ok) {
+        toast.error(t('chat.compactFailed', { error: `HTTP ${res.status} ${raw.slice(0, 400)}` }));
+        return;
+      }
+      const parsed = JSON.parse(raw) as { output?: unknown[] };
+      if (!Array.isArray(parsed.output) || parsed.output.length === 0) {
+        toast.error(t('chat.compactFailed', { error: 'no compacted window returned' }));
+        return;
+      }
+      const throughTurnId = turns.reduce((max, turn) => Math.max(max, turn.id), 0);
+      setCompaction({ items: parsed.output, throughTurnId, before: input.length, at: Date.now() });
+      toast.success(t('chat.compactDone', { before: input.length, after: parsed.output.length }));
+    } catch (err) {
+      toast.error(t('chat.compactFailed', { error: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      clearTimeout(timer);
+      setCompactBusy(false);
+    }
+  };
 
   const clearAll = async () => {
     if (turns.length === 0) return;
@@ -2956,6 +3197,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const nextSessionId = mintPlaygroundSessionId();
     nextIdRef.current = 1;
     setTurns([]);
+    setCompaction(undefined);
     setPendingImages([]);
     setImageUrl('');
     setImageUrlOpen(false);
@@ -2965,7 +3207,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     setChatConversations((prev) =>
       prev.map((c) =>
         c.id === activeChatId
-          ? { ...c, title: '', turns: [], nextId: 1, sessionId: nextSessionId, updatedAt: Date.now() }
+          ? { ...c, title: '', turns: [], nextId: 1, sessionId: nextSessionId, compaction: undefined, updatedAt: Date.now() }
           : c,
       ),
     );
@@ -3187,7 +3429,32 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   };
 
   const sendDisabled =
-    busy || (!draft.trim() && pendingImages.length === 0) || !activeKey || decisionWire;
+    busy || compactBusy || replayRun !== null || (!draft.trim() && pendingImages.length === 0) || !activeKey || decisionWire;
+
+  /** Index of the first turn the compacted window does NOT cover; `-1` closes
+   *  the transcript (every visible turn is represented by the window). */
+  const compactionAt = compaction
+    ? turns.findIndex(turn => turn.id > compaction.throughTurnId)
+    : -1;
+  /** The boundary marker doubles as the window's only affordance: dropping it
+   *  returns the conversation to replaying the full transcript. */
+  const compactionDivider = compaction ? (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}>
+      <div style={{ flex: 1, borderTop: '1px dashed var(--divider)' }} />
+      <span>{t('chat.compactDone', { before: compaction.before, after: compaction.items.length })}</span>
+      <button
+        type="button"
+        className="btn btn-ghost"
+        onClick={() => setCompaction(undefined)}
+        title={t('chat.compactRestore')}
+        style={{ minHeight: 0, height: 22, padding: '0 6px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+      >
+        <Undo2 size={11} />
+        <span>{t('chat.compactRestore')}</span>
+      </button>
+      <div style={{ flex: 1, borderTop: '1px dashed var(--divider)' }} />
+    </div>
+  ) : null;
 
   /** Shared chat-conversation list body — rendered by the history Dialog. Rows
    *  are recency-ordered: `updatedAt` is written by the turns effect, the
@@ -3429,7 +3696,14 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                     <Copy size={13} />
                     <span>{t('chat.copyCurl')}</span>
                   </button>
-                  <button className="btn btn-sm" onClick={() => void clearAll()} disabled={busy || turns.length === 0}>
+                  {/* Replay opens a NEW conversation for the run — the source
+                    session's records stay untouched — so it belongs to the mode
+                    toolbar, not the conversation-actions row. One run at a time. */}
+                  <button className="btn btn-sm" onClick={() => setReplayOpen(true)} title={t('sessionReplay.title')} disabled={replayRun !== null || busy || compactBusy}>
+                    <RotateCcw size={13} />
+                    <span>{t('sessionReplay.button')}</span>
+                  </button>
+                  <button className="btn btn-sm" onClick={() => void clearAll()} disabled={busy || compactBusy || replayRun !== null || turns.length === 0}>
                     <Eraser size={13} />
                     <span>{t('chat.clear')}</span>
                   </button>
@@ -4153,14 +4427,45 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 </span>
               </div>
               <div style={{ flex: 1 }} />
-              <button className="btn btn-sm" onClick={newChatConversation}>
+              {replayRun !== null && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                  <span style={{ fontFamily: FONT_MONO }}>
+                    {t('sessionReplay.progress', { done: replayRun.done, total: replayRun.total })}
+                  </span>
+                  <button className="btn btn-sm" onClick={() => replayAbortRef.current?.abort()}>
+                    <Square size={12} />
+                    <span>{t('chat.stop')}</span>
+                  </button>
+                </div>
+              )}
+              <button className="btn btn-sm" onClick={newChatConversation} disabled={replayRun !== null}>
                 <Plus size={13} />
                 <span>{t('chat.historyNew')}</span>
               </button>
-              <button className="btn btn-sm" onClick={() => setChatHistoryOpen(v => !v)}>
+              <button className="btn btn-sm" onClick={() => setChatHistoryOpen(v => !v)} disabled={replayRun !== null}>
                 <Clock size={13} />
                 <span>{t('chat.historyTitle')}</span>
               </button>
+              {/* Compaction rewrites what THIS conversation sends from now on
+                (the boundary marker renders inside the transcript), so it sits
+                with the conversation actions — and stays reachable in expanded
+                mode, where this row is the only chrome. Responses owns the
+                endpoint; the other wires have no equivalent, so the action is
+                absent rather than disabled. */}
+              {protocol === 'openai-responses' && (
+                <button
+                  className="btn btn-sm"
+                  onClick={() => void compactContext()}
+                  disabled={busy || compactBusy || turns.length === 0}
+                  title={t('chat.compactTip')}
+                >
+                  {compactBusy
+                    ? <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                    : <Archive size={13} />}
+                  <span>{compactBusy ? t('chat.compactBusy') : t('chat.compact')}</span>
+                </button>
+              )}
               {/* Fullscreen hides the page chrome, so the wide/narrow toggle —
                 which decides THIS card's width — must ride along. In-page, the
                 chrome button already serves it; no duplicate. */}
@@ -4203,6 +4508,13 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 </div>
               </Dialog>
             )}
+            {replayOpen && (
+              <SessionReplayDialog
+                onClose={() => setReplayOpen(false)}
+                runActive={replayRun !== null}
+                onStart={startSessionReplay}
+              />
+            )}
             <div
               ref={scrollRef}
               style={{
@@ -4223,20 +4535,37 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   <div>{t('chat.emptyHint')}</div>
                 </div>
               ) : (
-                turns.map((turn, i) => (
-                  <TurnBubble
-                    key={turn.id}
-                    turn={turn}
-                    onRegenerate={
-                      turn.role === 'assistant' && i === turns.length - 1 && !busy ? regenerate : undefined
-                    }
-                    // Fork is offered on EVERY turn (that is the point: branch
-                    // between any two messages), revert only where something
-                    // actually follows — on the last turn it would be a no-op.
-                    onFork={busy ? undefined : () => forkChatConversation(i)}
-                    onRevert={busy || i === turns.length - 1 ? undefined : () => revertChatConversation(i)}
-                  />
-                ))
+                <>
+                  {turns.map((turn, i) => (
+                    <React.Fragment key={turn.id}>
+                      {compaction && compactionAt === i && compactionDivider}
+                      <TurnBubble
+                        turn={turn}
+                        onRegenerate={
+                          turn.role === 'assistant' && i === turns.length - 1 && !busy && !compactBusy && replayRun === null ? regenerate : undefined
+                        }
+                        // Fork is offered on EVERY turn (that is the point: branch
+                        // between any two messages). A user turn is un-sent even
+                        // while its answer is generating (the prompt returns to
+                        // the composer); reverting an assistant turn keeps that
+                        // answer, so it only makes sense when something follows.
+                        onFork={busy || compactBusy || replayRun !== null ? undefined : () => forkChatConversation(i)}
+                        onRevert={
+                          compactBusy || replayRun !== null
+                            ? undefined
+                            : turn.role === 'user'
+                              ? () => revertChatConversation(i)
+                              : busy || i === turns.length - 1
+                                ? undefined
+                                : () => revertChatConversation(i)
+                        }
+                      />
+                    </React.Fragment>
+                  ))}
+                  {/* Every visible turn is covered by the window: the boundary
+                    closes the transcript instead of sitting between turns. */}
+                  {compaction && compactionAt === -1 && compactionDivider}
+                </>
               )}
             </div>
 
@@ -4311,6 +4640,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
                 <textarea
+                  ref={composerRef}
                   className="input"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}

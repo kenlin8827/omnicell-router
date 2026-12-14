@@ -744,16 +744,20 @@ export function messageText(m: TranscriptMessage): string {
     .trim();
 }
 
+/** True when a user text opens on a known harness-injected marker (system
+ *  reminders, project instructions, runtime context) — never a typed prompt. */
+export function isHarnessInjectionText(text: string): boolean {
+  const trimmed = text.trim();
+  return INJECTION_PREFIXES.some(p => trimmed.startsWith(p));
+}
+
 /** A pure injection message: user-role, text-only, opening on a known harness marker. */
 export function isInjectionMessage(m: TranscriptMessage): boolean {
   if (m.role !== 'user') return false;
   if (m.toolCalls.length > 0) return false;
   if (m.blocks.some(b => b.kind !== 'text')) return false;
-  const text = messageText(m);
-  return INJECTION_PREFIXES.some(p => text.startsWith(p));
+  return isHarnessInjectionText(messageText(m));
 }
-
-// ------------------------------------------------------------- reconstruction
 
 // ------------------------------------------------------------- reconstruction
 

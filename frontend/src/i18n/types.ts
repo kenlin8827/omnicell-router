@@ -155,6 +155,18 @@ export interface TranslationDict {
     stop: string;
     clear: string;
     clearConfirm: string;
+    /** Responses-only: compress the conversation via POST /v1/responses/compact. */
+    compact: string;
+    /** Button label while the compaction request is in flight. */
+    compactBusy: string;
+    /** Marker + toast: {before} input items → {after} compacted-window items. */
+    compactDone: string;
+    /** Toast when compaction fails; {error} carries the status/message. */
+    compactFailed: string;
+    /** Marker action: drop the compacted window and replay the full transcript. */
+    compactRestore: string;
+    /** Tooltip: what the action does and which wire supports it. */
+    compactTip: string;
     copyCurl: string;
     curlCopied: string;
     curlFailed: string;
@@ -265,9 +277,50 @@ export interface TranslationDict {
     revertConfirmTitle: string;
     /** `{count}` is the number of turns about to be dropped. */
     revertConfirmDesc: string;
+    /** Bubble action on a USER turn: un-send this prompt — it goes back into
+     *  the composer (offered even while its answer is generating). */
+    revertPrompt: string;
+    revertPromptConfirmTitle: string;
+    /** `{count}` is the number of completed turns after the prompt about to be
+     *  dropped; the prompt itself is recovered into the composer. */
+    revertPromptConfirmDesc: string;
+    /** Some attachments were elided before the store write, so they could not
+     *  be put back into the composer with the prompt text. */
+    revertPromptImageLost: string;
     /** Expanded-message header: copies the message TEXT (markdown source for an
      *  assistant reply, the typed text for a user turn). */
     copyMessageText: string;
+  };
+  /** Session replay sidecar (`components/SessionReplayDialog.tsx`): re-sends a
+   *  stored session's user prompts through the gateway one at a time. */
+  sessionReplay: {
+    /** Header button that opens the dialog. */
+    button: string;
+    title: string;
+    /** One paragraph: what is replayed, what is skipped, how turns are paced. */
+    hint: string;
+    sessionLabel: string;
+    pickSession: string;
+    keyLabel: string;
+    keyEmpty: string;
+    modelLabel: string;
+    protocolLabel: string;
+    /** No snapshot transcript exists for the session (plane off / predates it). */
+    noTranscript: string;
+    noPrompts: string;
+    /** `noTranscript`'s sibling: the snapshot is missing later turns. */
+    incomplete: string;
+    /** `{n}` = number of extracted user prompts. */
+    promptCount: string;
+    start: string;
+    /** Title of the new conversation the run opens; `{id}` = short source id. */
+    runTitle: string;
+    /** `{done}` / `{total}` completed turns while running. */
+    progress: string;
+    /** `{count}` = turns replayed. */
+    statusDone: string;
+    statusStopped: string;
+    statusFailed: string;
   };
   /** Decision wire tab (`POST /v1/systemone`): one state evaluated against
    *  typed questions, answered with values + probabilities. */
