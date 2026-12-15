@@ -1779,6 +1779,19 @@ export interface KeyUsageRow {
   genMsSum: number;
 }
 
+/** One time-bucket of the usage series (sparkline source); mirrors backend UsageBucketRow. */
+export interface UsageBucketRow {
+  /** Epoch-ms start of the bucket, aligned to `floor(t / bucketMs) * bucketMs`. */
+  bucketStartMs: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  latencyMsSum: number;
+  /** Requests that needed resilience: fallback or failover fired. */
+  degraded: number;
+}
+
 export interface UsageStatsResponse {
   status: string;
   totals: {
@@ -1795,8 +1808,12 @@ export interface UsageStatsResponse {
     /** Same streamed-turns-only pairing as KeyUsageRow, window-wide. */
     genOutputTokens: number;
     genMsSum: number;
+    /** Windowed requests that needed resilience (fallback or failover fired). */
+    degradedRequests: number;
   };
   keys: KeyUsageRow[];
+  /** Time series, oldest first, when the request passed `bucketMs`; zero-filled. */
+  buckets?: UsageBucketRow[];
 }
 
 export interface TierPoolModel {
@@ -5038,8 +5055,11 @@ export const api = {
    * `sinceMs` (inclusive lower bound on `trace.timestamp`, epoch ms) narrows
    * the window; `undefined` covers the whole in-memory trace ring.
    */
-  async getUsageStats(sinceMs?: number): Promise<UsageStatsResponse> {
-    const qs = sinceMs !== undefined ? `?since=${Math.floor(sinceMs)}` : '';
+  async getUsageStats(sinceMs?: number, bucketMs?: number): Promise<UsageStatsResponse> {
+    const params: string[] = [];
+    if (sinceMs !== undefined) params.push(`since=${Math.floor(sinceMs)}`);
+    if (bucketMs !== undefined && bucketMs > 0) params.push(`bucketMs=${Math.floor(bucketMs)}`);
+    const qs = params.length > 0 ? `?${params.join('&')}` : '';
     const res = await fetch(`/api/admin/usage${qs}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();

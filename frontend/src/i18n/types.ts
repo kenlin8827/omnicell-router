@@ -498,20 +498,26 @@ export interface TranslationDict {
     tokensOut: string;
     tokensOutSub: string;
     rangeLabel: string;
-    range: { '1h': string; '24h': string; '7d': string };
+    range: { '5h': string; '24h': string; '7d': string };
     avgLatency: string;
     latencySub: string;
-    windowScope: string;
-    pipelineTitle: string;
-    pipelineBtn: string;
-    stage1: string;
-    stage1Desc: string;
-    stage2: string;
-    stage2Desc: string;
-    stage3: string;
-    stage3Desc: string;
-    stage4: string;
-    stage4Desc: string;
+    /** Trend-line aria label: interpolates the metric name via {metric}. */
+    trendAria: string;
+    /** Rate cards row (second KPI line): cache hit rate + degraded rate. */
+    cacheRate: string;
+    cacheRateSub: string;
+    degradedRate: string;
+    /** Interpolates {n} (degraded request count) via the plural-safe sub line. */
+    degradedRateSub: string;
+    noData: string;
+    tokenMixTitle: string;
+    tokenMixDesc: string;
+    tokenMixEmpty: string;
+    tokenMixCached: string;
+    tokenMixInput: string;
+    tokenMixOutput: string;
+    /** Interpolates {label} and {pct} for the per-segment native tooltip. */
+    tokenMixSegmentTip: string;
     clientsCardTitle: string;
     manage: string;
     hooked: string;

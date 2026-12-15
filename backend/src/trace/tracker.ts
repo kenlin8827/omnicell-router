@@ -355,6 +355,20 @@ export interface KeyUsageRow {
   genMsSum: number;
 }
 
+/** One time-bucket of the windowed usage series (sparkline source). */
+export interface UsageBucketRow {
+  /** Epoch-ms start of the bucket; aligned to `floor(t / bucketMs) * bucketMs`. */
+  bucketStartMs: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  /** Sum of execution.latencyMs over this bucket's requests. */
+  latencyMsSum: number;
+  /** Requests that needed resilience: fallbackOccurred or failoverOccurred. */
+  degraded: number;
+}
+
 export interface UsageStatsSummary {
   totals: {
     requests: number;
@@ -372,8 +386,22 @@ export interface UsageStatsSummary {
     /** Same streamed-turns-only pairing as KeyUsageRow, window-wide. */
     genOutputTokens: number;
     genMsSum: number;
+    /**
+     * Windowed requests that needed resilience — a fallback inside the tier
+     * chain or a failover across the endpoint chain. The closest honest
+     * "error rate" the trace plane can offer: only served turns are recorded,
+     * so a hard-failed request (no trace) is out of band here.
+     */
+    degradedRequests: number;
   };
   keys: KeyUsageRow[];
+  /**
+   * Time series over the same window, oldest first. Present only when the
+   * caller passed a positive `bucketMs`; empty buckets between the window
+   * start (or the oldest matching trace) and now are filled with zero rows so
+   * a sparkline never shows a gap where traffic was merely absent.
+   */
+  buckets?: UsageBucketRow[];
 }
 
 /**
@@ -570,8 +598,11 @@ export class TraceTracker {
    * `trace.timestamp`) narrows the window; undefined covers the whole ring.
    * Sums of recorded per-request values only — no derived metrics.
    */
-  public getUsageStats(options?: { sinceTs?: number }): UsageStatsSummary {
+  public getUsageStats(options?: { sinceTs?: number; bucketMs?: number }): UsageStatsSummary {
     const sinceTs = typeof options?.sinceTs === 'number' ? options.sinceTs : undefined;
+    const bucketMs = typeof options?.bucketMs === 'number' && options.bucketMs > 0
+      ? Math.floor(options.bucketMs)
+      : undefined;
     const byKey = new Map<string, KeyUsageRow>();
     let requests = 0;
     let inputTokens = 0;
@@ -585,10 +616,23 @@ export class TraceTracker {
     let unpricedRequests = 0;
     let genOutputTokens = 0;
     let genMsSum = 0;
+    let degradedRequests = 0;
+
+    // Bucket state — only allocated when the caller asked for a series.
+    const byBucket = bucketMs !== undefined
+      ? new Map<number, UsageBucketRow>()
+      : undefined;
+    // Oldest matching timestamp, so zero-filled rows can cover idle gaps.
+    let oldestTs: number | undefined;
 
     for (const t of this.traces.values()) {
       if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
+      if (bucketMs !== undefined && (oldestTs === undefined || t.timestamp < oldestTs)) {
+        oldestTs = t.timestamp;
+      }
       const f = t.finops;
+      const degraded = t.execution.fallbackOccurred === true || t.execution.failoverOccurred === true;
+      if (degraded) degradedRequests++;
       requests++;
       inputTokens += f.inputTokens;
       outputTokens += f.outputTokens;
@@ -604,6 +648,29 @@ export class TraceTracker {
       if (typeof t.execution.genMs === 'number') {
         genOutputTokens += f.outputTokens;
         genMsSum += t.execution.genMs;
+      }
+
+      if (byBucket) {
+        const start = Math.floor(t.timestamp / bucketMs!) * bucketMs!;
+        let row = byBucket.get(start);
+        if (!row) {
+          row = {
+            bucketStartMs: start,
+            requests: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            latencyMsSum: 0,
+            degraded: 0,
+          };
+          byBucket.set(start, row);
+        }
+        row.requests++;
+        row.inputTokens += f.inputTokens;
+        row.outputTokens += f.outputTokens;
+        row.cachedTokens += f.cachedTokens;
+        row.latencyMsSum += t.execution.latencyMs;
+        if (degraded) row.degraded++;
       }
 
       const keyId = t.apiKey?.id ?? '';
@@ -637,6 +704,10 @@ export class TraceTracker {
       }
     }
 
+    const buckets: UsageBucketRow[] | undefined = byBucket
+      ? this.fillUsageBuckets(byBucket, bucketMs!, sinceTs, oldestTs)
+      : undefined;
+
     return {
       totals: {
         requests,
@@ -648,9 +719,54 @@ export class TraceTracker {
         unpricedRequests,
         genOutputTokens,
         genMsSum,
+        degradedRequests,
       },
       keys: [...byKey.values()].sort((a, b) => b.inputTokens - a.inputTokens),
+      ...(buckets ? { buckets } : {}),
     };
+  }
+
+  /**
+   * Materialize the bucket series oldest-first with ZERO-FILLED rows between
+   * consecutive occupied buckets, so idle periods stay visible instead of
+   * reading as missing data. The series runs from the window's aligned start
+   * (`sinceTs` floored into its bucket, when given; otherwise the oldest
+   * matching trace's bucket) through the bucket containing "now" — an empty
+   * ring still yields one row for the current bucket, so a chart never gets
+   * a zero-length series. Bounded by the number of buckets the span implies;
+   * a caller that sends an absurdly small `bucketMs` simply gets a long
+   * series, capped by the ring's own retention.
+   */
+  private fillUsageBuckets(
+    byBucket: Map<number, UsageBucketRow>,
+    bucketMs: number,
+    sinceTs: number | undefined,
+    oldestTs: number | undefined,
+  ): UsageBucketRow[] {
+    const nowStart = Math.floor(Date.now() / bucketMs) * bucketMs;
+    // Start anchor: the window edge when windowed (a sparkline must show the
+    // full requested span, not start at first traffic), else first traffic.
+    const anchorRaw = sinceTs !== undefined && oldestTs !== undefined
+      ? Math.min(sinceTs, oldestTs)
+      : (sinceTs ?? oldestTs);
+    const start = anchorRaw !== undefined
+      ? Math.floor(anchorRaw / bucketMs) * bucketMs
+      : nowStart;
+
+    const out: UsageBucketRow[] = [];
+    for (let startMs = start; startMs <= nowStart; startMs += bucketMs) {
+      const row = byBucket.get(startMs);
+      out.push(row ?? {
+        bucketStartMs: startMs,
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        latencyMsSum: 0,
+        degraded: 0,
+      });
+    }
+    return out;
   }
 
   /**

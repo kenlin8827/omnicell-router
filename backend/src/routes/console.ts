@@ -1935,14 +1935,19 @@ export function registerConsoleRoutes(
   // per-API-key rows (raw counts only — no cost accounting). Optional
   // `?since=<epoch-ms>` narrows to traces with `timestamp >= since`;
   // omitted covers the whole in-memory ring (bounded by trace retention).
+  // Optional `?bucketMs=<ms>` adds a zero-filled time-series (`buckets`,
+  // oldest first) over the same window — the console's sparkline source.
   app.get('/api/admin/usage', async (req) => {
-    const query = req.query as { since?: string };
+    const query = req.query as { since?: string; bucketMs?: string };
     const sinceRaw = query.since ? Number(query.since) : NaN;
     const sinceTs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
-    const { totals, keys } = orchestrator.getTraceTracker().getUsageStats(
-      sinceTs !== undefined ? { sinceTs } : undefined
-    );
-    return { status: 'ok', totals, keys };
+    const bucketRaw = query.bucketMs ? Number(query.bucketMs) : NaN;
+    const bucketMs = Number.isFinite(bucketRaw) && bucketRaw > 0 ? bucketRaw : undefined;
+    const { totals, keys, buckets } = orchestrator.getTraceTracker().getUsageStats({
+      ...(sinceTs !== undefined ? { sinceTs } : {}),
+      ...(bucketMs !== undefined ? { bucketMs } : {}),
+    });
+    return { status: 'ok', totals, keys, ...(buckets ? { buckets } : {}) };
   });
 
   // 3C. Quota tracking surface: the coverage plan (which providers

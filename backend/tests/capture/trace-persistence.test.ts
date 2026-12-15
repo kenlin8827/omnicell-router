@@ -301,6 +301,84 @@ describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggreg
     assert.equal(agg.genOutputTokens, 0);
   });
 
+  it('builds a zero-filled oldest-first bucket series and counts degraded requests', () => {
+    const tracker = new TraceTracker(500); // memory-only
+    const now = Date.now();
+    const hour = 3_600_000;
+    const bucketStart = (hoursBeforeNowBucket: number) => (Math.floor(now / hour) - hoursBeforeNowBucket) * hour;
+    // Two degraded turns in the same hour bucket (fallback + failover), one
+    // clean turn now, and the series anchored three hours back.
+    tracker.record(
+      mkTrace({
+        sessionId: 'b1',
+        timestamp: now - 2 * hour,
+        execution: { modelUsed: 'm', provider: 'p', tierUsed: 'lite', latencyMs: 20, fallbackOccurred: true },
+        finops: { inputTokens: 100, outputTokens: 10, cachedTokens: 40, costUsd: 0.002 },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'b1',
+        timestamp: now - 2 * hour + 60_000,
+        execution: { modelUsed: 'm', provider: 'p', tierUsed: 'lite', latencyMs: 30, failoverOccurred: true },
+        finops: { inputTokens: 50, outputTokens: 5, cachedTokens: 0, costUsd: 0.001 },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 'b2',
+        timestamp: now,
+        execution: { modelUsed: 'm', provider: 'p', tierUsed: 'lite', latencyMs: 10, fallbackOccurred: false },
+        finops: { inputTokens: 25, outputTokens: 2, cachedTokens: 0, costUsd: 0.0005 },
+      })
+    );
+
+    const withBuckets = tracker.getUsageStats({ sinceTs: now - 3 * hour, bucketMs: hour });
+
+    assert.equal(withBuckets.totals.requests, 3);
+    assert.equal(withBuckets.totals.degradedRequests, 2, 'fallback + failover, not the clean turn');
+
+    const buckets = withBuckets.buckets;
+    assert.ok(buckets, 'bucketMs must yield a series');
+    // The anchor is the window edge floored to the bucket, so an exactly-3h
+    // window spans 4 hourly buckets (the test clock may add one more).
+    assert.ok(buckets.length >= 4 && buckets.length <= 5, `expected 4-5 hourly buckets, got ${buckets.length}`);
+    assert.equal(buckets[0].bucketStartMs, bucketStart(3), 'series starts at the window anchor bucket');
+    for (let i = 1; i < buckets.length; i++) {
+      assert.equal(buckets[i].bucketStartMs - buckets[i - 1].bucketStartMs, hour, 'oldest-first, evenly spaced');
+    }
+
+    // First hour: pure zero-fill — idle, not missing data.
+    assert.deepEqual(
+      buckets[0],
+      { bucketStartMs: bucketStart(3), requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, latencyMsSum: 0, degraded: 0 },
+    );
+    // The degraded hour aggregates both turns, degraded flag included.
+    const degradedBucket = buckets.find((b) => b.bucketStartMs === bucketStart(2));
+    assert.ok(degradedBucket, 'bucket holding the two degraded turns must exist');
+    assert.equal(degradedBucket.requests, 2);
+    assert.equal(degradedBucket.degraded, 2);
+    assert.equal(degradedBucket.inputTokens, 150);
+    assert.equal(degradedBucket.cachedTokens, 40);
+    assert.equal(degradedBucket.latencyMsSum, 50);
+    // The current-hour bucket holds the clean turn.
+    const currentBucket = buckets.find((b) => b.bucketStartMs === bucketStart(0));
+    assert.ok(currentBucket, 'current-hour bucket must exist');
+    assert.equal(currentBucket.requests, 1);
+    assert.equal(currentBucket.degraded, 0);
+
+    // Bucket sums must reconcile with the window totals.
+    assert.equal(buckets.reduce((s, b) => s + b.requests, 0), withBuckets.totals.requests);
+    assert.equal(buckets.reduce((s, b) => s + b.degraded, 0), withBuckets.totals.degradedRequests);
+
+    // Without bucketMs the series is absent; an empty ring still yields one
+    // zero row for the current bucket so a sparkline never renders empty.
+    assert.equal(tracker.getUsageStats({ sinceTs: now - hour }).buckets, undefined);
+    const empty = new TraceTracker(500).getUsageStats({ bucketMs: hour });
+    assert.ok(empty.buckets && empty.buckets.length === 1);
+    assert.equal(empty.buckets[0].requests, 0);
+  });
+
   it('splits session cost per model only when more than one model served', () => {
     const tracker = new TraceTracker(500);
     const now = Date.now();

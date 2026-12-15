@@ -10,7 +10,7 @@ import { FONT_MONO } from '../lib/fonts';
 const REFRESH_INTERVAL_MS = 30_000;
 
 const TIME_RANGE_OPTIONS: { value: string; labelKey: string; hours: number }[] = [
-  { value: '1', labelKey: 'overview.range.1h', hours: 1 },
+  { value: '5', labelKey: 'overview.range.5h', hours: 5 },
   { value: '24', labelKey: 'overview.range.24h', hours: 24 },
   { value: '168', labelKey: 'overview.range.7d', hours: 168 },
 ];
@@ -56,6 +56,7 @@ const sumRows = (rows: KeyUsageRow[]): UsageStatsResponse['totals'] => {
     unpricedRequests,
     genOutputTokens,
     genMsSum,
+    degradedRequests: 0,
   };
 };
 
@@ -128,6 +129,7 @@ export const UsagePage: React.FC = () => {
       unpricedRequests,
       genOutputTokens,
       genMsSum,
+      degradedRequests: tr.filter(r => r.execution.fallbackOccurred || r.execution.failoverOccurred).length,
     };
   };
 
