@@ -793,7 +793,7 @@ export const jaJP: TranslationDict = {
     phPullPattern: 'zhipu/glm-* または openai/*, anthropic/*',
     fPullPatternTip: '宣言すると定期スイープが一致する id のみ取得します。空 = 自動取得しない。',
     phId: 'my-gateway',
-    idRule: '小文字・数字・ . _ - のみ、英数字で開始。入力は自動的に小文字化されます',
+    idRule: '小文字・数字・ . _ - のみ、英数字で開始（"local" はローカルモデル用に予約）。入力は自動的に小文字化されます',
     phName: '自社ゲートウェイ',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

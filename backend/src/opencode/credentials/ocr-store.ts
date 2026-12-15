@@ -13,6 +13,7 @@ import {
   CredentialStore,
   RawCred,
   RESERVED_PROVIDER_IDS,
+  CREDENTIAL_FORBIDDEN_PROVIDER_IDS,
   ResolvedCredential,
   StoreCapabilities,
   StoreKind,
@@ -222,6 +223,11 @@ export class OcrStore implements CredentialStore {
     // prototype-pollution sink on every store reader.
     if (RESERVED_PROVIDER_IDS.has(providerId)) {
       throw new Error(`Invalid provider id: '${providerId}'`);
+    }
+    // The core-owned `local` provider is credential-less by construction —
+    // a row here would strand a provider the def-file guard refuses to define.
+    if (CREDENTIAL_FORBIDDEN_PROVIDER_IDS.has(providerId)) {
+      throw new Error(`Provider id '${providerId}' is reserved for local models and cannot hold a credential`);
     }
     const rows = this.load(providerId);
     const credential: OcrCredential = {

@@ -791,7 +791,7 @@ export const esES: TranslationDict = {
     phPullPattern: 'zhipu/glm-* o openai/*, anthropic/*',
     fPullPatternTip: 'Una vez declarado, el barrido periódico extrae solo los ids coincidentes; vacío = nunca se extrae automáticamente.',
     phId: 'my-gateway',
-    idRule: 'Solo minúsculas, dígitos, . _ - , empezando por letra o dígito; la entrada se pasa a minúsculas automáticamente',
+    idRule: 'Solo minúsculas, dígitos, . _ - , empezando por letra o dígito ("local" está reservado para modelos locales); la entrada se pasa a minúsculas automáticamente',
     phName: 'Pasarela de Mi Empresa',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

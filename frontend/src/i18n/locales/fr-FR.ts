@@ -795,7 +795,7 @@ export const frFR: TranslationDict = {
     phPullPattern: 'zhipu/glm-* ou openai/*, anthropic/*',
     fPullPatternTip: 'Une fois déclaré, le balayage périodique ne tire que les ids correspondants ; vide = jamais tiré automatiquement.',
     phId: 'my-gateway',
-    idRule: 'Minuscules, chiffres, . _ - uniquement, en commençant par une lettre ou un chiffre ; la saisie est passée en minuscules automatiquement',
+    idRule: 'Minuscules, chiffres, . _ - uniquement, en commençant par une lettre ou un chiffre ("local" est réservé aux modèles locaux) ; la saisie est passée en minuscules automatiquement',
     phName: 'Passerelle de Mon Entreprise',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

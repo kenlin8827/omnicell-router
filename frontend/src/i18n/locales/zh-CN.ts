@@ -781,7 +781,7 @@ export const zhCN: TranslationDict = {
     phPullPattern: 'zhipu/glm-* 或 openai/*, anthropic/*',
     fPullPatternTip: '声明后定时拉取仅匹配的 id；留空 = 不自动拉取。',
     phId: 'my-gateway',
-    idRule: '仅小写字母、数字和 . _ -，以字母或数字开头；输入时自动转小写',
+    idRule: '仅小写字母、数字和 . _ -，以字母或数字开头（"local" 为本地模型保留）；输入时自动转小写',
     phName: '公司内部网关',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

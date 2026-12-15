@@ -793,7 +793,7 @@ export const ptBR: TranslationDict = {
     phPullPattern: 'zhipu/glm-* ou openai/*, anthropic/*',
     fPullPatternTip: 'Uma vez declarado, a varredura periódica extrai só os ids correspondentes; vazio = nunca extraído automaticamente.',
     phId: 'my-gateway',
-    idRule: 'Apenas minúsculas, dígitos, . _ - , começando com letra ou dígito; a entrada é convertida para minúsculas automaticamente',
+    idRule: 'Apenas minúsculas, dígitos, . _ - , começando com letra ou dígito ("local" é reservado para modelos locais); a entrada é convertida para minúsculas automaticamente',
     phName: 'Gateway da minha empresa',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

@@ -793,7 +793,7 @@ export const koKR: TranslationDict = {
     phPullPattern: 'zhipu/glm-* 또는 openai/*, anthropic/*',
     fPullPatternTip: '선언하면 주기적 스윕이 일치하는 id 만 가져옵니다. 비어 있으면 자동 가져오지 않습니다.',
     phId: 'my-gateway',
-    idRule: '소문자, 숫자, . _ - 만 사용, 영숫자로 시작. 입력은 자동으로 소문자화됩니다',
+    idRule: '소문자, 숫자, . _ - 만 사용, 영숫자로 시작 ("local"은 로컬 모델용 예약어). 입력은 자동으로 소문자화됩니다',
     phName: '우리 회사 게이트웨이',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

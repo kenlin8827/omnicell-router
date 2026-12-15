@@ -793,7 +793,7 @@ export const deDE: TranslationDict = {
     phPullPattern: 'zhipu/glm-* oder openai/*, anthropic/*',
     fPullPatternTip: 'Einmal deklariert, zieht der periodische Sweep nur passende IDs; leer = nie automatisch gezogen.',
     phId: 'my-gateway',
-    idRule: 'Nur Kleinbuchstaben, Ziffern, . _ - , beginnend mit Buchstabe oder Ziffer; Eingabe wird automatisch kleingeschrieben',
+    idRule: 'Nur Kleinbuchstaben, Ziffern, . _ - , beginnend mit Buchstabe oder Ziffer ("local" ist für lokale Modelle reserviert); Eingabe wird automatisch kleingeschrieben',
     phName: 'Gateway meiner Firma',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',

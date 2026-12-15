@@ -213,14 +213,27 @@ export interface OpenCodeProviderView {
  * normalizes input live so users never see a silent rewrite.
  */
 export function isValidProviderId(id: string): boolean {
+  if (RESERVED_DEF_PROVIDER_IDS.has(id)) return false;
   return Boolean(id) && /^[a-z0-9][a-z0-9._-]*$/.test(id);
 }
+
+/**
+ * Def-file provider ids CORE owns — a custom def must never take them.
+ * `local` is the synthesized local-model provider (ADR-0044,
+ * `local/local-provider.ts`): boot registers an executor under this name and
+ * its models live in the SAME `provider/model` id namespace (`local/<name>`),
+ * so an operator def here would collide with the routing pool in both maps.
+ * A literal (not the LOCAL_PROVIDER_ID import): importing the local runtime
+ * into this leaf config module would drag runner/model-store/engines into
+ * every credential-store load.
+ */
+export const RESERVED_DEF_PROVIDER_IDS: ReadonlySet<string> = new Set(['local']);
 
 /** Human-readable statement of the id rule, interpolated verbatim by every
  *  rejection site (console route 400, defs-funnel error) so the wording can
  *  never drift apart. */
 export const PROVIDER_ID_RULE =
-  'lowercase letters, digits, ".", "_" or "-" only, starting with a letter or digit';
+  'lowercase letters, digits, ".", "_" or "-" only, starting with a letter or digit ("local" is reserved for local models)';
 
 // ---------------------------------------------------------------------------
 // opencode v2 provider-shape READ normalization 

@@ -793,7 +793,7 @@ export const enUS: TranslationDict = {
     phPullPattern: 'zhipu/glm-* or openai/*, anthropic/*',
     fPullPatternTip: 'Once declared, the periodic sweep pulls only matching ids; blank = never auto-pulled.',
     phId: 'my-gateway',
-    idRule: 'Lowercase letters, digits, . _ - only, starting with a letter or digit; input is lowercased automatically',
+    idRule: 'Lowercase letters, digits, . _ - only, starting with a letter or digit ("local" is reserved for local models); input is lowercased automatically',
     phName: 'My Company Gateway',
     phBaseUrl: 'https://gateway.example.com/v1',
     phKey: 'sk-…',
