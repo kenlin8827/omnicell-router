@@ -44,6 +44,16 @@
       }
     },
     {
+      "id": "tool-result-media",
+      "why": "A tool_result carrying an image part — the 2026-12-15 workbuddy 400s ('Chat tool messages carry text only'). The gate admitted the part (parts.image is true) while the chat/gemini encoders refused: a live ADR-0054 §4 divergence with no census case. Both encoders now degrade the part in band ([image omitted], adapters/tool-error.ts), so every core wire carries the shape.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
       "id": "generation-stop",
       "why": "stop sequences. 51 production requests on the openai-responses wire hit this shape.",
       "expected": {

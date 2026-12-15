@@ -3,8 +3,9 @@ import { chatRequestToIR, chatResponseToIR, irToChatRequest, irToChatResponse } 
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 import type { ChatCompletionRequest } from '../../src/types/openai.js';
 
-const request: ChatCompletionRequest = {
-  model: 'auto',
+const user = (value = 'hello') => ({ type: 'message' as const, role: 'user' as const, content: [{ type: 'text' as const, text: value }] });
+
+const request: ChatCompletionRequest = {  model: 'auto',
   stream: true,
   messages: [
     { role: 'system', content: [{ type: 'text', text: 'sys', cache_control: { type: 'ephemeral' } }] },
@@ -81,6 +82,29 @@ describe('IR: chat adapter', () => {
     const ir = chatRequestToIR(request);
     ir.input[1] = { type: 'message', role: 'user', content: [{ type: 'file', source: { kind: 'file', fileId: 'file_1' } }] };
     expect(() => irToChatRequest(ir, 'm')).toThrow(IrUnsupportedError);
+  });
+
+  test('degrades a non-text tool_result part in band instead of refusing (ADR-0054 §4)', () => {
+    // The 2026-12-15 workbuddy 400s: the gate admits image parts on this wire,
+    // so the old `tool_result_content` refusal was a live gate/encoder divergence.
+    const back = irToChatRequest({
+      model: 'auto',
+      input: [
+        user(),
+        { type: 'tool_call', id: 'c1', callId: 'c1', name: 'shot', arguments: '{}' },
+        {
+          type: 'tool_result',
+          callId: 'c1',
+          content: [
+            { type: 'text', text: 'see attached' },
+            { type: 'image', source: { kind: 'url', url: 'https://x.test/s.png' } },
+          ],
+        },
+      ],
+    } as any, 'm');
+    const tool = back.messages.find((m) => m.role === 'tool');
+    expect(tool?.tool_call_id).toBe('c1');
+    expect(tool?.content).toBe('see attached\n\n[image omitted]');
   });
 
   test('response maps tool calls, reasoning, refusal and cache usage', () => {

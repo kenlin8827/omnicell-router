@@ -5,7 +5,7 @@ import type {
   ChatMessageContentPart,
   Tool as ChatTool,
 } from '../../types/openai.js';
-import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
+import { TOOL_RESULT_ERROR_MARKER, TOOL_RESULT_MEDIA_MARKER } from './tool-error.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { upstreamToolCallId } from '../tool-identity.js';
@@ -480,9 +480,11 @@ export function irToChatRequest(
     }
     assistant = undefined;
     if (item.type === 'tool_result') {
-      if (!item.content.every((p) => p.type === 'text')) {
-        unsupported('tool_result_content', 'Chat tool messages carry text only.');
-      }
+      // Non-text parts degrade in band ('[image omitted]', tool-error.ts) instead
+      // of refusing: the gate admits image parts on this wire (`parts.image`), so
+      // refusing here was the gate/encoder divergence ADR-0054 §4 names — the
+      // workbuddy tool-result-image 400s were exactly that refusal. The canonical
+      // IR is untouched; only this rendered `role:"tool"` text carries the marker.
       const toolCache =
         item.cache ??
         item.content.find((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text' && Boolean(p.cache))
@@ -492,7 +494,7 @@ export function irToChatRequest(
         // A failed tool result has no chat field; the caps tier ('inband')
         // re-encodes the status into the rendered text (tool-error.ts).
         content: (item.isError ? TOOL_RESULT_ERROR_MARKER : '') +
-          item.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n'),
+          item.content.map((p) => (p.type === 'text' ? p.text : TOOL_RESULT_MEDIA_MARKER)).join('\n\n'),
         tool_call_id: item.callId,
         ...(options.carrierExtensions !== false && toolCache ? { cache_control: cacheControlOf(toolCache) } : {}),
       });

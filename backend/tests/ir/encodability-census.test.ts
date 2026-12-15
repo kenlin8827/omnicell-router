@@ -156,6 +156,27 @@ const CASES: Record<string, () => CanonicalRequest> = {
     ],
   }),
 
+  // The 2026-12-15 workbuddy 400s ("Chat tool messages carry text only"): a
+  // client tool result carried a screenshot, the gate admitted the image part
+  // (`parts.image === true`) and the chat/gemini encoders still refused — a live
+  // §4 divergence with no case observing it. Both encoders now degrade the part
+  // in band (`[image omitted]`, adapters/tool-error.ts), so every core wire
+  // carries the shape: Anthropic/Responses pass the part through natively.
+  'tool-result-media': () => request({
+    input: [
+      user('hello'),
+      toolCall('call_1', 'take_screenshot', '{}'),
+      {
+        type: 'tool_result' as const,
+        callId: 'call_1',
+        content: [
+          text('capture failed to attach'),
+          { type: 'image' as const, source: { kind: 'url' as const, url: 'https://example.test/shot.png' } },
+        ],
+      },
+    ],
+  }),
+
   'generation-stop': () => request({
     input: [user('hello')],
     generation: { stop: ['\n\n'] },

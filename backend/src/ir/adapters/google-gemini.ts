@@ -1,6 +1,7 @@
 import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_TO_BUDGET } from '../../types/router.js';
 import { IrUnsupportedError } from '../errors.js';
+import { TOOL_RESULT_MEDIA_MARKER } from './tool-error.js';
 import { upstreamToolCallId } from '../tool-identity.js';
 import { planSystemPlacement } from '../system-placement.js';
 import type {
@@ -277,12 +278,14 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
         ...(item.signature ? { thoughtSignature: item.signature } : {}),
       }]);
     } else if (item.type === 'tool_result') {
-      if (!item.content.every((part) => part.type === 'text')) {
-        fail('tool_result_content', 'Gemini functionResponse carries textual structured results only.');
-      }
+      // Non-text parts degrade in band ('[image omitted]', tool-error.ts) — the
+      // gate admits image parts on this wire, so refusing here was the
+      // gate/encoder divergence ADR-0054 §4 names (same class as the workbuddy
+      // chat-wire 400s of 2026-12-15). functionResponse carries text only, so the
+      // attachment count stays visible and the payload does not travel.
       const name = nameByCall.get(item.callId);
       if (!name) fail('tool_call_pairing', `No Gemini function call found for tool result "${item.callId}".`);
-      const text = item.content.map((part) => part.type === 'text' ? part.text : '').join('\n');
+      const text = item.content.map((part) => part.type === 'text' ? part.text : TOOL_RESULT_MEDIA_MARKER).join('\n');
       append('user', [{
         functionResponse: {
           name,
