@@ -7,6 +7,7 @@ import { mintRequestId } from '../observability/request-identity.js';
 import type { TurnDecision } from '../capture/turn-boundary.js';
 import type { StructuralSkip } from '../providers/dial-wire.js';
 import { openTraceStore, type TraceStore } from './persist.js';
+import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
 
 /**
@@ -401,18 +402,18 @@ export class TraceTracker {
   // Durable layer (optional): write-through SQLite + boot replay + aged sweep.
   private store?: TraceStore;
   private storeWanted = false;
-  private retentionDays = 7;
-  private maxTotalBytes = 100 * 1024 * 1024;
+  private retentionDays = DEFAULT_RETENTION_DAYS;
+  private maxTotalBytes = DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB * 1024 * 1024;
   private pending: ExecutionTrace[] = []; // recorded before the store finished opening
   private sweepTimer?: ReturnType<typeof setInterval>;
   /** Resolves once the persistent store is open and boot-replayed (or skipped). */
   readonly whenReady: Promise<void>;
 
-  constructor(maxTraces = 5000, persist?: TracePersistConfig) {
+  constructor(maxTraces = TRACE_RING_CAPACITY, persist?: TracePersistConfig) {
     this.maxTraces = maxTraces;
     this.storeWanted = Boolean(persist?.enabled);
-    this.retentionDays = persist?.retentionDays ?? 7;
-    this.maxTotalBytes = (persist?.maxTotalMB ?? 100) * 1024 * 1024;
+    this.retentionDays = persist?.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    this.maxTotalBytes = (persist?.maxTotalMB ?? DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB) * 1024 * 1024;
     this.whenReady = this.initPersist(persist).catch(() => {});
   }
 

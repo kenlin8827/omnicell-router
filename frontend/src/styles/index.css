@@ -236,6 +236,307 @@ td, th {
   box-shadow: var(--card-shadow-hover);
 }
 
+/* Sessions filter strip (SessionsPage toolbar): recency chips, then the three
+   entity selectors + the free-text search, then the body-layout toggle pinned
+   right. It is a SIZE CONTAINER because the layout below is decided by the
+   STRIP's width, not the window's — the sidebar takes ~380px of a narrow
+   window, so a viewport query would switch layouts at the wrong moment.
+
+   `.session-filter-group` exists to stop the row from breaking BETWEEN the last
+   selector and the search. As loose siblings the three selectors filled the
+   first row (with ~200px left over) and the search was pushed down alone: the
+   toolbar read as two half-rows and the search box — the control people reach
+   for most — looked like an afterthought. As ONE flex item the group moves down
+   whole, and inside it the search keeps the selectors company.
+
+   Three width bands:
+   - wide (≥1100px): one row — chips | selectors + search | toggle.
+   - narrow (600–1100px): the recency chips take the whole first row, so the
+     group gets a full row of its own and the search is roomy instead of a
+     ~150px stub beside the chips; the toggle rides the group's row, right
+     aligned. Inside the group nothing wraps — the selectors shrink to their
+     110px floor first, so the search keeps its 150px.
+   - very narrow (≤600px): three pickers at their floor plus a usable search no
+     longer fit beside the toggle, so the group wraps internally — reflow beats
+     pushing a control outside the card (or under the toggle). */
+.session-filter-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 0 12px 0;
+  container-type: inline-size;
+}
+.session-filter-head {
+  flex: 0 0 auto;
+}
+.session-filter-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px 12px;
+  /* 320px base keeps the group on the SAME line as the toggle down to a ~400px
+     strip; a larger base pushes the toggle onto a row of its own, which is a
+     whole wasted line for a 67px control. */
+  flex: 1 1 320px;
+  /* The group itself may shrink below its content: the floors that matter are
+     the items' own min-widths (110 / 150), and at ≤600px the group wraps
+     instead. Without this the group's automatic minimum size (the search
+     input's intrinsic width plus three full pickers) pins it wider than the
+     panel and the search box spills outside the card. */
+  min-width: 0;
+}
+/* The selectors give way BEFORE the search does: a truncated picker label is a
+   cosmetic loss, a search box squeezed to a stub is a functional one. 110px is
+   the floor that still shows `全部客户端` + the chevron. */
+.session-filter-group > .input {
+  flex: 0 1 auto;
+  min-width: 110px;
+}
+.session-filter-search {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 420px;
+}
+@container (max-width: 1100px) {
+  .session-filter-head {
+    flex-basis: 100%;
+  }
+}
+@container (max-width: 600px) {
+  .session-filter-group {
+    flex-wrap: wrap;
+  }
+  /* A wrapped row packs better from a 130px base: three pickers still share
+     the first row (and stretch back toward 180px when there is room) instead
+     of two pickers + a stranded third. */
+  .session-filter-group > .input {
+    flex: 1 1 130px;
+    max-width: 180px;
+    min-width: 0;
+  }
+  .session-filter-search {
+    flex: 1 1 150px;
+    min-width: 120px;
+    max-width: none;
+  }
+}
+/* Container queries are Chrome 105 / Safari 16 / Firefox 110. Without them the
+   strip would stay on its wide one-row shape at ANY width and the search would
+   be squeezed to its floor beside the chips. Approximate with viewport cuts
+   (strip ≈ window − ~380px sidebar; the sidebar collapses under ~1000px). */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1480px) {
+    .session-filter-head {
+      flex-basis: 100%;
+    }
+  }
+  @media (max-width: 980px) {
+    .session-filter-group {
+      flex-wrap: wrap;
+    }
+    .session-filter-group > .input {
+      flex: 1 1 130px;
+      max-width: 180px;
+      min-width: 0;
+    }
+    .session-filter-search {
+      flex: 1 1 150px;
+      min-width: 120px;
+      max-width: none;
+    }
+  }
+}
+
+/* The card list mirrors ScrollTable's shape: a framed box that OWNS the
+   scrolling. `.session-card-list` is the frame (border, radius, clipped
+   corners — exactly what ScrollTable's wrapper draws around its body) and
+   `.session-card-scroll` is the body inside it.
+
+   Without this the list simply grew past the panel, so the whole PAGE
+   scrolled: the scrollbar landed on the window (outside the page card) and the
+   filter strip and pager scrolled away with the rows. `overflow-x: hidden` on
+   purpose — every card row wraps (prompt breaks anywhere, meta wraps, tiles are
+   minmax(0,1fr)), so a horizontal bar here would only ever be a layout
+   accident. The body also carries `.scroll-table-viewport`, so its bar is the
+   same resting-thin / hover-fat rail the table view has. */
+.session-card-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.session-card-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 14px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* Session cards (SessionsPage card view): one full-width panel per session.
+   Same token discipline as .card — the panel is the nested-card level
+   (--bg-elev) and lifts to the hover border on hover.
+
+   The card is built around HIERARCHY, not density: identity on top (id, then
+   the prompt), one quiet meta row, then a KPI band of four headline figures.
+   Two earlier shapes failed here — stretched multi-column fact grids (half
+   the card blank, ~330px tall) and a flat strip of twelve equal-weight stats
+   (dense but with nothing for the eye to land on). */
+.session-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 14px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--card-bg);
+  transition: border-color 0.15s ease;
+  /* Size container: the 2-column fallback below answers the CARD's width, not
+     the window's (the sidebar takes a third of a narrow window). */
+  container-type: inline-size;
+}
+.session-card:hover {
+  border-color: var(--card-border-hover);
+}
+.session-card-label {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+/* KPI band: four equal columns carrying ONE headline figure each. Exactly four
+   tracks (not auto-fit) — auto-fit drops to three columns over a wide middle
+   range and strands the fourth figure alone on a second row, which is the one
+   shape this band must never take.
+
+   NO boxes and NO column rules: the figures are the loudest thing in an
+   otherwise text-only card, so a bordered well around each one read as four
+   dashboard widgets, and a hairline BETWEEN them boxed their uneven content
+   lengths (cost is one line, tokens is two) into four half-empty cells.
+   Hierarchy comes from SIZE and the amber cost — not from weight (see
+   `.session-card-tile-value`); a hairline ABOVE the band plus gaps between
+   columns is all the separation it needs.
+
+   The 720px cut is set by the LONGEST figure, not by taste: a four-column band
+   under it gives each column ~140px, and an unpriced cost (`≥ $12,345.6789`)
+   at 16px mono needs ~135px — below that the headline ellipsizes, hiding the
+   one number the tile exists for. */
+.session-card-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px 24px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+@container (max-width: 720px) {
+  .session-card-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 24px;
+  }
+}
+/* Container queries are Chrome 105 / Safari 16 / Firefox 110. Without them the
+   band would stay four columns at ANY width, so a narrow window would squeeze
+   every figure into an ellipsis. Approximate the cut with a viewport query —
+   less precise (it cannot see the sidebar), but it degrades instead of breaking. */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1180px) {
+    .session-card-tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 24px;
+    }
+  }
+  @media (max-width: 1000px) {
+    .session-card-recency-label {
+      display: none;
+    }
+  }
+}
+/* The header's non-shrinkable parts — source badge, internal badge, recency,
+   five action icons — sum to roughly 300px, and the session id is the only
+   thing that can give way (it ellipsizes down to nothing). Below ~420px of
+   CARD width that is no longer enough, and what overflows is the action row:
+   an icon pushed outside the card is unreachable, the one failure this row
+   must never have. So recency sheds its label first, then steps aside
+   entirely — the exact stamp stays in the tooltip. */
+@container (max-width: 420px) {
+  .session-card-recency-label {
+    display: none;
+  }
+}
+@container (max-width: 340px) {
+  .session-card-recency {
+    display: none;
+  }
+}
+.session-card-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.session-card-tile-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-xl);
+  /* MEDIUM, not semibold: four 16px numerals at 600 sat in a row like four
+     headlines and competed with the prompt (the card's actual subject) — the
+     band read as a dashboard widget strip dropped into a text card. 500 keeps
+     the figures a step above the 12px chrome around them without shouting, and
+     the amber cost stays the loudest thing by COLOR alone. */
+  font-weight: var(--font-medium);
+  line-height: var(--leading-title);
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Two lines at most: a sub-line that ellipsizes on a mid-width card hides the
+   very number the reader came for, and the tiles stretch to the tallest in the
+   row anyway, so a second line costs nothing. */
+.session-card-tile-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-dim);
+}
+/* Identity facts on ONE wrapping line: each fact is a dim label plus its
+   content, and the row wraps between facts rather than stretching them into
+   equal columns. */
+.session-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 22px;
+  min-width: 0;
+}
+/* The prompt is the card's CONTENT, not metadata: one step above the 12px
+   chrome around it so the first thing a reader lands on is what was asked.
+
+   NO accent bar, NO indent: a left rule plus 10px of padding made it read as a
+   QUOTE BLOCK dropped into the card rather than as the card's own title — it
+   was the one row that broke the shared left edge (id / meta / KPI labels all
+   start at the same x), and on a short prompt ("ping") the rule plus a lone
+   word looked like a stray element. Flush with everything else it reads as the
+   title it is. */
+.session-card-prompt {
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+  color: var(--text-main);
+  cursor: copy;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 /* Nested card inside a .card panel (provider cards, settings blocks).
    The old inline pattern used a white overlay invisible on the white card
    surface of light themes; --bg-elev carries the theme tint. Pages must use
@@ -2014,8 +2315,8 @@ input[type='number'] {
 .switch {
   appearance: none;
   -webkit-appearance: none;
-  width: 36px;
-  height: 20px;
+  width: 48px;
+  height: 30px;
   border-radius: 999px;
   background: var(--btn-bg);
   border: 1px solid var(--card-border);
@@ -2031,8 +2332,8 @@ input[type='number'] {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--text-dim);
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease;
@@ -2046,7 +2347,7 @@ input[type='number'] {
   box-shadow: 0 0 10px var(--accent-glow);
 }
 .switch:checked::before {
-  transform: translateX(16px);
+  transform: translateX(18px);
   background: #fff;
 }
 .switch:focus-visible {

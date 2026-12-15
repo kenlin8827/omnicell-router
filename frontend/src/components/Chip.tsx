@@ -11,6 +11,11 @@ export type ChipProps = {
   onToggle: () => void;
   /** Native tooltip, e.g. the localized hint behind a wire value. */
   title?: string;
+  /**
+   * Accessible name for an icon-only chip — a chip whose `label` is a glyph
+   * has no text for assistive tech to announce, so the wording lives here.
+   */
+  ariaLabel?: string;
   /** Accent used in the pressed state; `amber` for warning-style filters (locked-only). */
   tone?: 'accent' | 'amber';
   style?: React.CSSProperties;
@@ -23,11 +28,12 @@ export type ChipProps = {
  * `.chip` CSS class (styles/index.css) so all themes apply at once. Never
  * restyle chips inline — that is how they regressed into unclickable text.
  */
-export const Chip: React.FC<ChipProps> = ({ label, pressed, onToggle, title, tone = 'accent', style }) => (
+export const Chip: React.FC<ChipProps> = ({ label, pressed, onToggle, title, ariaLabel, tone = 'accent', style }) => (
   <button
     type="button"
     className={`chip${tone === 'amber' ? ' chip--amber' : ''}`}
     aria-pressed={pressed}
+    aria-label={ariaLabel}
     title={title}
     onClick={onToggle}
     style={style}

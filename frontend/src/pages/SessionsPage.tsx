@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronsUpDown, Download, ListTree, MessagesSquare, Package, Rows3, Scissors, Users, RefreshCw, Archive, BarChart3, Check, ChevronDown, ChevronRight, Copy, Eye, GitBranch, GitFork, Laptop, Maximize2, Minimize2, Server, User, Waypoints, Wrench, Search, Trash2, X } from 'lucide-react';
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronsUpDown, Download, LayoutGrid, ListTree, MessagesSquare, Package, Rows3, Scissors, Users, RefreshCw, Archive, BarChart3, Check, ChevronDown, ChevronRight, Copy, Eye, GitBranch, GitFork, Maximize2, Minimize2, Server, SquareTerminal, User, Waypoints, Wrench, Search, Trash2, X } from 'lucide-react';
 import { api, type ProjectItem, type SessionRecord, type TraceRecord, type SessionMessageTree, type SessionHandoffTarget, type SessionHandoffMode, type SessionHandoffResult } from '../lib/api';
 import { formatReason, type Translate } from '../lib/reason';
 import { formatCost, formatCostCompact, formatSessionId, decodeRate, formatSpeed, fmtDur, fmtLatency, lastActiveParts } from '../lib/format';
@@ -28,6 +28,21 @@ import { BrandIcon } from '../components/BrandIcons';
 import { FONT_MONO } from '../lib/fonts';
 import { credentialDisplayName } from '../lib/credential-name';
 const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
+
+/**
+ * Placeholder for a figure nothing measured: a BLANK line, not `—`.
+ *
+ * A dash is a glyph, so it reads as a VALUE — and, next to real numbers, as
+ * broken data — where the honest answer is "nothing here". An empty line says
+ * exactly that and stops competing with the figures around it. The
+ * non-breaking space keeps the line's height, so a row/card with nothing
+ * measured keeps the same height as one full of numbers (a table row must
+ * never collapse, and a blank cell must not look like a layout accident).
+ *
+ * Both views use it now. Tooltips are untouched: a tooltip is prose, and
+ * `—` inside a title still reads correctly there.
+ */
+const NO_VALUE = '\u00A0';
 /** Remembered row-filter choices. An absent key = that row's own default
  *  (internal hidden, one-shot shown, subagents expanded). A `?q=` deep link
  *  still starts `Hide internal` / `Hide one-shot` OFF so the searched id stays
@@ -35,6 +50,8 @@ const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 const HIDE_INTERNAL_KEY = 'ocr.sessions.hideInternal';
 const HIDE_ONE_SHOT_KEY = 'ocr.sessions.hideOneShot';
 const HIDE_SUBAGENTS_KEY = 'ocr.sessions.hideSubagents';
+/** Remembered body layout: table rows or one full-width card per session. */
+const VIEW_MODE_KEY = 'ocr.sessions.viewMode';
 
 /** Read a remembered filter toggle; `fallback` is the row's default. */
 const readFilterPref = (key: string, fallback: boolean): boolean => {
@@ -52,6 +69,25 @@ const writeFilterPref = (key: string, value: boolean): void => {
     localStorage.setItem(key, value ? '1' : '0');
   } catch {
     /* storage unavailable — the toggle just won't persist */
+  }
+};
+
+export type SessionsViewMode = 'list' | 'cards';
+
+/** Read the remembered body layout; anything unknown falls back to the table. */
+const readViewModePref = (): SessionsViewMode => {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === 'cards' ? 'cards' : 'list';
+  } catch {
+    return 'list';
+  }
+};
+/** Persist an explicit layout choice (best-effort, same contract as above). */
+const writeViewModePref = (value: SessionsViewMode): void => {
+  try {
+    localStorage.setItem(VIEW_MODE_KEY, value);
+  } catch {
+    /* storage unavailable — the choice just won't persist */
   }
 };
 
@@ -235,13 +271,30 @@ const AbsorbedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
  * another day stacks its localized date above the clock so "14:32" on a
  * three-day-old session never reads as today. The extra line costs no height —
  * the tokens cell beside it is a 4-row stack already — and keeps the column
- * narrow (see `lastActiveParts`). `0` / unusable stamps render '—' with no
- * tooltip: the backend's trace-reconstruction fallback (`?? 0`) is "unknown",
- * not a 1970 instant.
+ * narrow (see `lastActiveParts`). `0` / unusable stamps render a BLANK line
+ * with no tooltip: the backend's trace-reconstruction fallback (`?? 0`) is
+ * "unknown", not a 1970 instant.
+ *
+ * `inline` puts date and clock on ONE line. The stacked shape exists only
+ * because the table column is narrow; in the card HEADER it wrapped the pair
+ * onto two lines and knocked the action icons off the row's axis, so the
+ * header is the one host that must never stack.
  */
-const LastActiveCell: React.FC<{ at: number }> = ({ at }) => {
+const LastActiveCell: React.FC<{ at: number; inline?: boolean }> = ({ at, inline }) => {
   const parts = lastActiveParts(at);
-  if (!parts) return <span style={{ color: 'var(--text-dim)' }}>—</span>;
+  if (!parts) return <span>{NO_VALUE}</span>;
+  if (inline) {
+    return (
+      <span title={new Date(at).toLocaleString()} style={{ whiteSpace: 'nowrap' }}>
+        {parts.date !== null && (
+          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', marginRight: 5 }}>
+            {parts.date}
+          </span>
+        )}
+        <span style={{ fontFamily: FONT_MONO }}>{parts.time}</span>
+      </span>
+    );
+  }
   return (
     <span title={new Date(at).toLocaleString()}>
       {parts.date !== null && (
@@ -318,15 +371,66 @@ const tokenDisplay = (v: number): string => (v >= 100_000 ? COMPACT_FMT.format(v
 const STALL_RATIO_WARN = 0.1;
 
 /**
- * Compact percent for the stall-ratio cell: '—' when no gap was measurable,
- * '0%' for a measured smooth stream, '<1%' so a small but real share is never
- * rounded down into "0%", and whole percents above that.
+ * Compact percent for the stall-ratio cell: a BLANK line when no gap was
+ * measurable, '0%' for a measured smooth stream, '<1%' so a small but real
+ * share is never rounded down into "0%", and whole percents above that.
  */
 const fmtStallRatio = (share: number | undefined): string => {
-  if (share === undefined) return '—';
+  if (share === undefined) return NO_VALUE;
   if (share <= 0) return '0%';
   if (share < 0.01) return '<1%';
   return `${Math.round(share * 100)}%`;
+};
+
+/**
+ * Speed sub-line for a card tile: ONLY the parts a trace actually measured.
+ *
+ * `TTFT P50 — · P95 — · 卡顿率 —` is not information — it draws the ABSENCE of
+ * three numbers as if they were there, so an unmeasured session reads as
+ * broken data instead of "nothing was measured". Unmeasured parts are dropped;
+ * when nothing was measured the sub-line is `undefined` and the tile keeps just
+ * its figure (a tile without a sub-line still stretches to the band height).
+ */
+const speedSubLine = (s: SessionRecord, t: Translate): React.ReactNode | undefined => {
+  const parts: React.ReactNode[] = [];
+  const hasP50 = s.ttftP50Ms !== undefined;
+  const hasP95 = s.ttftP95Ms !== undefined && s.ttftSamples >= 2;
+  if (hasP50) {
+    parts.push(
+      <span
+        key="p50"
+        title={`${t('sessions.ttftP50Tip')} · ${t('sessions.samples', { n: String(s.ttftSamples) })}`}
+      >
+        {t('usage.ttft')} P50 {fmtLatency(s.ttftP50Ms!)}
+      </span>,
+    );
+  }
+  if (hasP95) {
+    parts.push(
+      <span key="p95" title={t('sessions.ttftP95Tip')}>
+        {/* `P95` rides the `TTFT` prefix P50 established; alone it carries its own. */}
+        {hasP50 ? '' : `${t('usage.ttft')} `}P95 {fmtLatency(s.ttftP95Ms!)}
+      </span>,
+    );
+  }
+  if (s.stallRatio !== undefined) {
+    parts.push(
+      <span
+        key="stall"
+        style={s.stallRatio >= STALL_RATIO_WARN ? { color: 'var(--accent-amber)' } : undefined}
+        title={t('sessions.speedStallRatioTip')}
+      >
+        {t('sessions.speedStallRatio')} {fmtStallRatio(s.stallRatio)}
+      </span>,
+    );
+  }
+  if (parts.length === 0) return undefined;
+  return parts.map((part, i) => (
+    <React.Fragment key={i}>
+      {i > 0 && ' · '}
+      {part}
+    </React.Fragment>
+  ));
 };
 
 /**
@@ -338,15 +442,30 @@ const fmtStallRatio = (share: number | undefined): string => {
  *              empty decoration; the session simply has no tier lock.
  * - auto / mixed -> the tier badge (the ratchet's locked ceiling).
  */
-const TierBadge: React.FC<{ s: SessionRecord }> = ({ s }) => {
+const TierBadge: React.FC<{ s: SessionRecord; flat?: boolean }> = ({ s, flat }) => {
   const { t } = useI18n();
   const effortTip = lastEffortTip(s, t);
+  // `flat` drops the stacked-line offset for inline hosts (the card's meta row
+  // centers its own items, so a 3px top margin would push the badge off-axis).
+  const box: React.CSSProperties = {
+    display: 'inline-block',
+    marginTop: flat ? 0 : '3px',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    // In an inline-flex host (the card's meta row) the badge must keep its
+    // width and let the long model id take the squeeze — a shrunken tier
+    // badge ellipsizes the one word it exists to say. No effect in the
+    // table's block cell, where there is no flex context.
+    flex: 'none',
+  };
   if (s.entryMode === 'combo') {
     return (
       <span
         className="badge badge-info"
         title={t('sessions.entryModeComboHint') + effortTip}
-        style={{ display: 'inline-block', marginTop: '3px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        style={box}
       >
         {t('sessions.entryModeCombo')}
       </span>
@@ -359,7 +478,7 @@ const TierBadge: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <span
       className={`badge ${TIER_BADGE[s.maxTier]}`}
       title={t(TIER_FULL_LABEL[s.maxTier]) + effortTip}
-      style={{ display: 'inline-block', marginTop: '3px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      style={box}
     >
       {t(TIER_LABEL[s.maxTier])}
     </span>
@@ -440,18 +559,18 @@ ${inbound ?? '—'} → ${outbound ?? '—'}`}
     } : STREAM_TAG_STYLE}
   >
     <span style={wrap ? { minWidth: 0 } : undefined}>
-      {inbound ?? '—'}
+      {inbound ?? NO_VALUE}
       <span style={{ margin: '0 3px', color: 'var(--text-dim)', opacity: 0.7 }}>→</span>
     </span>
-    <span style={wrap ? { minWidth: 0 } : undefined}>{outbound ?? '—'}</span>
+    <span style={wrap ? { minWidth: 0 } : undefined}>{outbound ?? NO_VALUE}</span>
   </span>
 );
 
 const StreamMap: React.FC<{ client?: boolean; upstream?: boolean; tip: string }> = ({ client, upstream, tip }) => (
   <span className="badge" title={tip} style={STREAM_TAG_STYLE}>
-    {client === undefined ? '—' : client ? 'SSE' : 'JSON'}
+    {client === undefined ? NO_VALUE : client ? 'SSE' : 'JSON'}
     <span style={{ margin: '0 3px', color: 'var(--text-dim)', opacity: 0.7 }}>→</span>
-    {upstream === undefined ? '—' : upstream ? 'SSE' : 'JSON'}
+    {upstream === undefined ? NO_VALUE : upstream ? 'SSE' : 'JSON'}
   </span>
 );
 const ModelRefCell: React.FC<{
@@ -464,9 +583,7 @@ const ModelRefCell: React.FC<{
   tier?: React.ReactNode;
 }> = ({ model, provider, tier }) => {
   if (model === null) {
-    return (
-      <span style={{ ...MODEL_LINE_STYLE, color: 'var(--text-dim)' }}>—</span>
-    );
+    return <span style={MODEL_LINE_STYLE}>{NO_VALUE}</span>;
   }
   const slash = model.indexOf('/');
   const inlineNs = slash < 0 ? null : model.slice(0, slash);
@@ -609,7 +726,16 @@ function IdSourceBadge({
   style?: React.CSSProperties;
 }) {
   const client = source === 'client';
-  const Icon = client ? Laptop : Server;
+  // `Server` (two stacked slabs) vs `SquareTerminal` (a framed screen carrying
+  // `>_`). The old pair was `Server` vs `Laptop` — at 10px both collapse into "a
+  // small box with a line in it", so the two were told apart by COLOUR alone
+  // (and the dim gateway one read as disabled).
+  //
+  // NOT `Terminal`: that icon has no frame at all, it is a bare `>_` — inside a
+  // 16px badge it reads as punctuation rather than as a device, which is worse
+  // than the pair it replaced. `SquareTerminal` is the same glyph with the
+  // screen drawn around it, so the silhouette survives at this size.
+  const Icon = client ? SquareTerminal : Server;
   const label = t(client ? 'sessions.idSourceClient' : 'sessions.idSourceGateway');
   return (
     <span
@@ -632,7 +758,7 @@ function IdSourceBadge({
         ...style,
       }}
     >
-      <Icon size={10} strokeWidth={2.4} />
+      <Icon size={12} strokeWidth={2.2} />
     </span>
   );
 }
@@ -671,11 +797,7 @@ const EffortCell: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
   // turns (client-specified / nothing in play) get no tooltip at all.
   const tip = src ? t('sessions.thinkSource', { source: t(effortSourceKey(src)) }) : '';
   if (!req && !act) {
-    return (
-      <span data-tip={tip || undefined} style={{ color: 'var(--text-dim)' }}>
-        —
-      </span>
-    );
+    return <span data-tip={tip || undefined}>{NO_VALUE}</span>;
   }
   const degraded = tr.execution.reasoningDegraded === true;
   const gatewayDecided = src !== undefined && src !== 'client';
@@ -1008,6 +1130,652 @@ const groupByTurn = (traces: TraceRecord[]): TurnGroup[] => {
   );
 };
 
+/** One remembered body-layout choice. `list` = the table, `cards` = one
+ *  full-width panel per session. */
+type SessionCardRow = { session: SessionRecord; depth: number; childCount: number };
+
+/**
+ * One KPI tile on a card: label, ONE big figure, and at most one dim sub-line
+ * of supporting detail. The card's job is hierarchy — a reader must see cost,
+ * volume and speed in one glance, so each tile carries a single headline
+ * number and everything else is demoted to the sub-line (full detail in the
+ * tooltip, which is why the sub-line may ellipsize).
+ *
+ * A tile with no sub-line still stretches to the row height (grid stretch),
+ * so the tiles stay one aligned band instead of a ragged staircase.
+ */
+const CardTile: React.FC<{
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  title?: string;
+  color?: string;
+  subColor?: string;
+}> = ({ label, value, sub, title, color, subColor }) => (
+  <div className="session-card-tile" title={title}>
+    <span className="session-card-label">{label}</span>
+    <span className="session-card-tile-value" style={color ? { color } : undefined}>
+      {value}
+    </span>
+    {sub !== undefined && (
+      <span className="session-card-tile-sub" style={subColor ? { color: subColor } : undefined}>
+        {sub}
+      </span>
+    )}
+  </div>
+);
+
+/** Dim label prefixing one fact on the card's meta row ("应用", "当前模型"). */
+const CardMetaLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <span className="session-card-label">{children}</span>
+);
+
+/**
+ * Single-line model reference for the card's meta row: the served model id at
+ * medium weight (colour carries it, not boldness — see the span below), the
+ * serving provider dim behind it, then the tier badge. {@link ModelRefCell}'s
+ * stacked shape exists only because the narrow LIST column cannot fit one
+ * line — a full-width card can.
+ *
+ * Namespace rule is ModelRefCell's: the serving provider wins, and the id's own
+ * prefix is stripped only when it IS that provider, so an id that merely
+ * contains a slash keeps its full spelling. The tooltip carries the canonical
+ * `namespace/id` reference.
+ */
+const ModelRefInline: React.FC<{
+  model: string | null;
+  provider?: string | null;
+  tier?: React.ReactNode;
+}> = ({ model, provider, tier }) => {
+  if (model === null) {
+    return <span>{NO_VALUE}</span>;
+  }
+  const slash = model.indexOf('/');
+  const inlineNs = slash < 0 ? null : model.slice(0, slash);
+  const ns = provider && provider.length > 0 ? provider : inlineNs;
+  const bare = ns !== null && ns === inlineNs ? model.slice(slash + 1) : model;
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+      <span
+        title={modelFullRef(model, provider)}
+        style={{
+          // MEDIUM, not semibold: this id sits in a meta row whose neighbours
+          // are dim 12px labels, so at 600 it was the heaviest thing on the
+          // card — heavier than the prompt, which is the card's actual subject.
+          // Colour (`--text-main` against the dim labels) already separates it.
+          fontWeight: 'var(--font-medium)',
+          color: 'var(--text-main)',
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {bare}
+      </span>
+      {ns !== null && (
+        <span
+          title={ns}
+          style={{
+            fontSize: 'var(--text-2xs)',
+            color: 'var(--text-dim)',
+            whiteSpace: 'nowrap',
+            flex: 'none',
+          }}
+        >
+          {ns}
+        </span>
+      )}
+      {tier}
+    </span>
+  );
+};
+
+/** One action icon, shared chrome with the table's action cell (dim, hover
+ *  accent; `rose` for the destructive one). */
+const CardAction: React.FC<{ tip: string; rose?: boolean; onClick: () => void; children: React.ReactNode }> = ({
+  tip,
+  rose,
+  onClick,
+  children,
+}) => (
+  <span
+    role="button"
+    aria-label={tip}
+    title={tip}
+    onClick={onClick}
+    style={{
+      color: 'var(--text-dim)',
+      display: 'inline-flex',
+      alignItems: 'center',
+      cursor: 'pointer',
+    }}
+    onMouseEnter={e => (e.currentTarget.style.color = rose ? 'var(--accent-rose)' : 'var(--accent)')}
+    onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
+  >
+    {children}
+  </span>
+);
+
+/**
+ * Card view: one full-width panel per session — the SAME rows the table
+ * renders (`listRows`), the SAME handlers, laid out as sections instead of 13
+ * squeezed columns. Every fact the table shows is here: identity (id pair,
+ * refs, first prompt), apps, model + tier + credential, switch / turn /
+ * request counts, the token and speed stacks, cost and last-active, plus the
+ * five actions. Width is the one thing the table never had, so long values
+ * (ids, model refs, the first prompt) read unclipped here.
+ */
+const SessionCardList: React.FC<{
+  rows: SessionCardRow[];
+  collapsedBranches: Set<string>;
+  onToggleBranch: (id: string) => void;
+  captureOn: boolean;
+  empty: string;
+  onViewDetail: (s: SessionRecord) => void;
+  onViewSwitches: (s: SessionRecord) => void;
+  onViewUsage: (s: SessionRecord) => void;
+  onJumpCapture: (s: SessionRecord) => void;
+  onOpenMessages: (s: SessionRecord) => void;
+  onDelete: (s: SessionRecord) => void;
+}> = ({
+  rows,
+  collapsedBranches,
+  onToggleBranch,
+  captureOn,
+  empty,
+  onViewDetail,
+  onViewSwitches,
+  onViewUsage,
+  onJumpCapture,
+  onOpenMessages,
+  onDelete,
+}) => {
+  const { t } = useI18n();
+  const toast = useToast();
+  if (rows.length === 0) {
+    return (
+      <div className="session-card-list">
+        <div
+          className="session-card-scroll scroll-table-viewport"
+          style={{ padding: '24px 14px', color: 'var(--text-dim)', textAlign: 'center' }}
+        >
+          {empty}
+        </div>
+      </div>
+    );
+  }
+  return (
+    // Same shape as the table view: ScrollTable puts a framed box around its
+    // body and the box owns the scrolling. Here the frame is
+    // `.session-card-list` and `.session-card-scroll` is its body — so the
+    // scrollbar sits INSIDE the page card, and the filter strip above and the
+    // pager below stay put instead of scrolling away with the rows.
+    <div className="session-card-list">
+      <div className="session-card-scroll scroll-table-viewport">
+      {rows.map(({ session: s, depth, childCount }) => (
+        <div
+          key={s.id}
+          className="session-card"
+          // Branch indent mirrors the table's first column: a child session
+          // reads as a child here too, without the chevron carrying it alone.
+          style={{ marginLeft: depth ? depth * 16 : 0 }}
+        >
+          {/* Header: identity left, actions right — the actions stay reachable
+              without a horizontal scan, mirroring the sticky table column. */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            {childCount > 0 ? (
+              <button
+                type="button"
+                aria-expanded={!collapsedBranches.has(s.id)}
+                title={t(
+                  collapsedBranches.has(s.id)
+                    ? 'sessions.branchExpand'
+                    : 'sessions.branchCollapse'
+                )}
+                onClick={() => onToggleBranch(s.id)}
+                style={{
+                  display: 'inline-flex',
+                  flex: 'none',
+                  alignItems: 'center',
+                  padding: 0,
+                  border: 'none',
+                  background: 'none',
+                  color: 'var(--text-dim)',
+                  cursor: 'pointer',
+                }}
+              >
+                {collapsedBranches.has(s.id) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              </button>
+            ) : depth > 0 ? (
+              <GitBranch size={11} style={{ flex: 'none', color: 'var(--text-dim)' }} />
+            ) : null}
+            {s.idSource && <IdSourceBadge source={s.idSource} t={t} />}
+            <span
+              title={s.id}
+              onClick={async () => {
+                const ok = await copyToClipboard(s.id);
+                if (ok) toast.success(t('sessions.copiedSessionId'));
+                else toast.error(t('sessions.copyFailed'));
+              }}
+              style={{
+                fontFamily: FONT_MONO,
+                color: 'var(--text-main)',
+                cursor: 'copy',
+                flex: '1 1 auto',
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {s.id}
+            </span>
+            {s.internal && (
+              <span
+                title={t('sessions.internalBadgeTip')}
+                style={{
+                  display: 'inline-block',
+                  flex: 'none',
+                  fontFamily: 'inherit',
+                  fontSize: 'var(--text-2xs)',
+                  lineHeight: 'var(--leading-14)',
+                  padding: '1px 6px',
+                  borderRadius: '4px',
+                  background: 'var(--chip-bg)',
+                  border: '1px solid var(--divider)',
+                  color: 'var(--text-dim)',
+                }}
+              >
+                {t('sessions.internalBadge')}
+              </span>
+            )}
+            <span style={{ flex: '1 1 auto' }} />
+            {/* Recency belongs to the HEADER (which session, how fresh), not
+                to the metric band — it is context, not a measurement. `inline`
+                keeps date + clock on ONE line: the stacked shape is a narrow
+                COLUMN's compromise, and in this row it wrapped the pair and
+                knocked the action icons off the axis. */}
+            <span
+              className="session-card-recency"
+              title={new Date(s.lastActiveAt).toLocaleString()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'baseline',
+                gap: 6,
+                marginRight: 4,
+                flex: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span className="session-card-label session-card-recency-label">
+                {t('sessions.thActive')}
+              </span>
+              <span
+                style={{
+                  fontFamily: FONT_MONO,
+                  fontSize: 'var(--text-xs)',
+                  fontWeight: 'var(--font-medium)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <LastActiveCell at={s.lastActiveAt} inline />
+              </span>
+            </span>
+            <span style={{ display: 'flex', alignItems: 'center', flex: 'none', gap: '12px', marginLeft: 8 }}>
+              <CardAction tip={t('sessions.viewDetail')} onClick={() => onViewDetail(s)}>
+                <Eye size={13} />
+              </CardAction>
+              <CardAction tip={t('sessions.viewUsage')} onClick={() => onViewUsage(s)}>
+                <BarChart3 size={13} />
+              </CardAction>
+              <CardAction tip={t('sessions.deleteSession')} rose onClick={() => onDelete(s)}>
+                <Trash2 size={13} />
+              </CardAction>
+              {captureOn && (
+                <CardAction tip={t('sessions.jumpToCapture')} onClick={() => onJumpCapture(s)}>
+                  <Archive size={13} />
+                </CardAction>
+              )}
+              <CardAction tip={t('sessions.openMessages')} onClick={() => onOpenMessages(s)}>
+                <MessagesSquare size={13} />
+              </CardAction>
+            </span>
+          </div>
+          {/* First user prompt — full text in the tooltip, click copies. It sits
+              flush on the card's left edge, one step larger than the chrome
+              around it: the title of this card, not a quote block inside it. */}
+          {s.firstUserMessage && (
+            <div
+              className="session-card-prompt"
+              title={s.firstUserMessage}
+              onClick={async () => {
+                const ok = await copyToClipboard(s.firstUserMessage!);
+                if (ok) toast.success(t('sessions.copiedPrompt'));
+                else toast.error(t('sessions.copyFailed'));
+              }}
+            >
+              {s.firstUserMessage}
+            </div>
+          )}
+          {/* The id pair: parent-session chip (subagent branch) + the client-
+              minted ref chips, same chrome and click-copy as the table. */}
+          {(s.parentSessionId || (s.clientRefs && s.clientRefs.length > 0)) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 }}>
+              {s.parentSessionId && (
+                <span
+                  title={t('sessions.subagentChipTip', {
+                    agent: s.agentId ?? '—',
+                    parent: s.parentSessionId,
+                  })}
+                  style={{
+                    display: 'inline-block',
+                    maxWidth: '100%',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    padding: '1px 6px',
+                    borderRadius: '4px',
+                    background: 'var(--chip-bg)',
+                    border: '1px solid var(--divider)',
+                    color: 'var(--text-dim)',
+                    fontFamily: FONT_MONO,
+                    fontSize: 'var(--text-3xs)',
+                    lineHeight: 'var(--leading-14)',
+                    cursor: 'copy',
+                  }}
+                  onClick={async () => {
+                    const ok = await copyToClipboard(s.parentSessionId!);
+                    if (ok) toast.success(t('sessions.copiedSessionId'));
+                    else toast.error(t('sessions.copyFailed'));
+                  }}
+                >
+                  {t('sessions.subagentChip', { id: formatSessionId(s.parentSessionId) })}
+                </span>
+              )}
+              {s.clientRefs?.map(ref => (
+                <span
+                  key={`${ref.kind}:${ref.id}`}
+                  title={t('sessions.clientRefTooltip', { kind: ref.kind, id: ref.id })}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    minWidth: 0,
+                    maxWidth: '100%',
+                    padding: '1px 6px',
+                    borderRadius: '4px',
+                    background: 'var(--chip-bg)',
+                    border: '1px solid var(--divider)',
+                    lineHeight: 'var(--leading-14)',
+                    verticalAlign: 'middle',
+                    cursor: 'copy',
+                  }}
+                  onClick={async () => {
+                    const ok = await copyToClipboard(ref.id);
+                    if (ok) toast.success(t('sessions.copiedClientRef'));
+                    else toast.error(t('sessions.copyFailed'));
+                  }}
+                >
+                  <span
+                    style={{
+                      flex: 'none',
+                      fontSize: 'var(--text-3xs)',
+                      letterSpacing: '0.08em',
+                      textTransform: 'uppercase',
+                      color: 'var(--text-dim)',
+                    }}
+                  >
+                    {ref.kind}
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontSize: 'var(--text-2xs)',
+                      color: 'var(--text-dim)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {ref.id.length > 15 ? `${ref.id.slice(0, 15).replace(/-$/, '')}…` : ref.id}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+          {/* Meta row: identity facts as ONE wrapping line — apps, the model
+              that served the last turn (with its tier and bound credential)
+              and the switch count. Inline instead of stacked columns: three
+              stretched columns left the right half of every card empty. */}
+          <div className="session-card-meta">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <CardMetaLabel>{t('sessions.thApps')}</CardMetaLabel>
+              {(s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0) ? (
+                <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 }}>
+                  {s.apiKeys?.map(k => (
+                    <span
+                      key={k.id}
+                      title={t('captures.apiKeyTooltip', { name: k.name, id: k.id })}
+                      style={{
+                        fontSize: 'var(--text-2xs)',
+                        lineHeight: 'var(--leading-14)',
+                        padding: '1px 4px',
+                        borderRadius: '4px',
+                        background: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
+                        border: '1px solid color-mix(in srgb, var(--accent-emerald) 25%, transparent)',
+                        color: 'var(--accent-emerald)',
+                        maxWidth: '150px',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {k.name}
+                    </span>
+                  ))}
+                  {s.clientFamilies?.map(f => (
+                    <span
+                      key={f.id}
+                      title={t('sessions.clientTip', { id: f.fingerprints.join(' · ') })}
+                      style={{
+                        fontSize: 'var(--text-2xs)',
+                        lineHeight: 'var(--leading-14)',
+                        padding: '1px 4px',
+                        borderRadius: '4px',
+                        background: 'color-mix(in srgb, var(--accent-violet) 10%, transparent)',
+                        border: '1px solid color-mix(in srgb, var(--accent-violet) 25%, transparent)',
+                        color: 'var(--accent-violet)',
+                        maxWidth: '150px',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {f.id === 'unknown' ? t('sessions.clientOther') : f.label}
+                    </span>
+                  ))}
+                </span>
+              ) : (
+                <span>{NO_VALUE}</span>
+              )}
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <CardMetaLabel>{t('sessions.thCurrent')}</CardMetaLabel>
+              <ModelRefInline
+                model={s.currentModel}
+                provider={s.currentProvider}
+                tier={<TierBadge s={s} flat />}
+              />
+              {/* Credential affinity — same display rule as the table cell. */}
+              {s.boundKeyHashPrefix && (
+                <span
+                  title={t('sessions.boundCredentialTip', {
+                    prefix: s.boundKeyHashPrefix,
+                    time: s.boundAt ? new Date(s.boundAt).toLocaleString() : '—',
+                  })}
+                  style={{
+                    fontSize: 'var(--text-2xs)',
+                    fontFamily:
+                      s.boundCredentialLabel || s.boundCredentialMachineLogin ? undefined : FONT_MONO,
+                    lineHeight: 'var(--leading-14)',
+                    padding: '1px 6px',
+                    borderRadius: '4px',
+                    background: 'var(--chip-bg)',
+                    color: 'var(--text-dim)',
+                    fontWeight: 'var(--font-medium)',
+                    maxWidth: '180px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {credentialDisplayName(
+                    {
+                      label: s.boundCredentialLabel,
+                      machineLogin: s.boundCredentialMachineLogin,
+                    },
+                    { unnamed: `#${s.boundKeyHashPrefix}`, machineLogin: t('op.credentialMachineLogin') },
+                  )}
+                </span>
+              )}
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <CardMetaLabel>{t('sessions.thSwitches')}</CardMetaLabel>
+              <span
+                role="button"
+                title={`${t('sessions.switchTitle')} · ${t('sessions.switchHint')}`}
+                onClick={() => onViewSwitches(s)}
+                style={{
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontFamily: FONT_MONO,
+                  fontWeight: 'var(--font-semibold)',
+                  color: s.switchCount > 0 ? 'var(--accent)' : 'var(--text-dim)',
+                }}
+                onMouseEnter={e => (e.currentTarget.style.textDecoration = 'underline')}
+                onMouseLeave={e => (e.currentTarget.style.textDecoration = 'none')}
+              >
+                <GitBranch size={12} />
+                ×{s.switchCount}
+              </span>
+            </span>
+          </div>
+          {/* KPI band: FOUR headline figures, one per column, each with at most
+              one dim sub-line. A flat strip of twelve equal-weight stats has
+              no hierarchy at all — nothing tells the eye where to land — so
+              cost / volume / scale / speed are promoted to the headline and
+              their components are demoted to the sub-line (full detail in the
+              tooltip). Every advisory rides the sub-line of the figure it
+              explains — there is no footnote row below the band, because a row
+              only some cards have (and that one item leaves ~95% blank) reads
+              as a stray element rather than as information. */}
+          <div className="session-card-tiles">
+            <CardTile
+              label={t('sessions.thCost')}
+              value={
+                s.unpricedTurns > 0
+                  ? `≥ ${formatCostCompact(s.costUsd)}`
+                  : formatCostCompact(s.costUsd)
+              }
+              title={
+                s.unpricedTurns > 0
+                  ? `${formatCost(s.costUsd)} — ${t('sessions.costUnknownTip')}`
+                  : formatCost(s.costUsd)
+              }
+              color={s.unpricedTurns > 0 ? 'var(--text-dim)' : 'var(--accent-amber)'}
+              sub={
+                s.unpricedTurns > 0 || fixedPrefixAdvisory(s) ? (
+                  <>
+                    {s.unpricedTurns > 0 && t('sessions.modelUnpriced', { n: s.unpricedTurns })}
+                    {/* The fixed prefix is a SPEND story — the same instructions
+                        and tool definitions re-sent on every turn, billed every
+                        time — so it explains the figure directly above it
+                        instead of sitting on a near-empty row of its own. */}
+                    {fixedPrefixAdvisory(s) && (
+                      <span
+                        style={{ color: 'var(--accent-amber)' }}
+                        title={t('sessions.prefixShareTip', {
+                          pct: fixedPrefixAdvisory(s)!.pct,
+                          kb: fixedPrefixAdvisory(s)!.kb,
+                        })}
+                      >
+                        {s.unpricedTurns > 0 && ' · '}
+                        {t('sessions.prefixShare')} {fixedPrefixAdvisory(s)!.pct}%
+                      </span>
+                    )}
+                  </>
+                ) : undefined
+              }
+              subColor="var(--accent-amber)"
+            />
+            <CardTile
+              label={t('sessions.thTokensTotal')}
+              value={tokenDisplay(s.inputTokens + s.outputTokens)}
+              title={t('sessions.tokensTotalTip')}
+              sub={
+                <>
+                  {t('sessions.tokenIn')} {tokenDisplay(s.inputTokens)} · {t('sessions.tokenOut')}{' '}
+                  {tokenDisplay(s.outputTokens)}
+                  {s.cachedTokens > 0 && (
+                    <>
+                      {' · '}
+                      {t('sessions.tokenCached')} {tokenDisplay(s.cachedTokens)}
+                      {/* Hit rate is a ratio OF these tokens, so it belongs
+                          beside them; the tooltip carries the precise value. */}
+                      {' · '}
+                      <span
+                        title={t('sessions.cacheHitRate', {
+                          pct: ((s.cachedTokens / s.inputTokens) * 100).toFixed(1),
+                        })}
+                      >
+                        {t('sessions.tokenHit')}{' '}
+                        {Math.round((s.cachedTokens / s.inputTokens) * 100)}%
+                      </span>
+                    </>
+                  )}
+                  {/* Absorbed cache markers explain the cache figures above:
+                      the gateway dropped breakpoints this line caches anyway. */}
+                  {s.absorbedCacheTurns > 0 && (
+                    <span
+                      style={{ color: 'var(--accent-amber)' }}
+                      title={t('sessions.cacheAbsorbedTip', { count: s.absorbedCacheTurns })}
+                    >
+                      {' · '}
+                      {t('sessions.cacheAbsorbed')} {s.absorbedCacheMarkers}
+                    </span>
+                  )}
+                </>
+              }
+            />
+            <CardTile
+              label={t('sessions.thTurns')}
+              value={s.turnCount}
+              title={t('sessions.thTurnsTip')}
+              sub={`${t('sessions.thRequests')} ${s.traceCount.toLocaleString()}`}
+            />
+            <CardTile
+              label={`${t('sessions.speedOutput')} ${t('usage.thToks')}`}
+              value={
+                s.genOutputTokens > 0 && s.genMsSum > 0
+                  ? formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum))
+                  : NO_VALUE
+              }
+              title={
+                s.genOutputTokens > 0 && s.genMsSum > 0
+                  ? `${formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum))} ${t('usage.thToks')} · ${t('sessions.speedOutputTip')}`
+                  : t('sessions.speedOutputTip')
+              }
+              sub={speedSubLine(s, t)}
+            />
+          </div>
+        </div>
+      ))}
+      </div>
+    </div>
+  );
+};
+
 export const SessionsPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
@@ -1287,7 +2055,7 @@ export const SessionsPage: React.FC = () => {
   // Server-side filter (?q=), debounced from the search input; resets to page 1.
   // Seeded from the URL so a cross-page jump (the playground's session chip)
   // arrives pre-filtered, on the same convention as `?apiKey=` below.
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const urlQuery = searchParams.get('q') || '';
   const [filterInput, setFilterInput] = useState(urlQuery);
   const [filter, setFilter] = useState('');
@@ -1308,6 +2076,12 @@ export const SessionsPage: React.FC = () => {
   // Exact-value selector (server-side ?tier=), URL seeded so a cross-page jump
   // can arrive pre-filtered.
   const [tierFilter, setTierFilter] = useState(searchParams.get('tier') || '');
+  // Recency-window selector (server-side ?days=): '' = all sessions, otherwise
+  // a quick range in days (1 / 7 / 30) cut on lastActiveAt. A display choice
+  // that expresses a temporary viewing intent, so — unlike the hide* toggles — it
+  // is NOT remembered in localStorage and resets to "all" on every visit;
+  // only the URL seeds it so a shareable deep link lands pre-filtered.
+  const [daysFilter, setDaysFilter] = useState(searchParams.get('days') || '');
   // Gateway-internal rows (console translation/probe loopback calls, reserved
   // `ocr-internal:` session ids) — server-side filter, ON by default; an
   // explicit toggle is remembered across visits. Arriving with a `?q=` deep
@@ -1325,6 +2099,13 @@ export const SessionsPage: React.FC = () => {
   // `total` stays truthful; off by default because branches are the point of
   // the observation page. An explicit toggle is remembered across visits.
   const [hideSubagents, setHideSubagents] = useState(() => readFilterPref(HIDE_SUBAGENTS_KEY, false));
+  // Body layout: the table (`list`) or one full-width card per session
+  // (`cards`). Remembered across visits like the row filters.
+  const [viewMode, setViewMode] = useState<SessionsViewMode>(() => readViewModePref());
+  const switchViewMode = (mode: SessionsViewMode): void => {
+    setViewMode(mode);
+    writeViewModePref(mode);
+  };
   // Branches the operator folded in the current page. Keyed by parent id;
   // a parent that scrolls off the page simply leaves a harmless stale entry.
   const [collapsedBranches, setCollapsedBranches] = useState<Set<string>>(new Set());
@@ -1366,6 +2147,7 @@ export const SessionsPage: React.FC = () => {
         apiKey: apiKeyFilter || undefined,
         client: clientFilter || undefined,
         tier: tierFilter || undefined,
+        activeAfter: daysFilter ? Date.now() - Number(daysFilter) * 86_400_000 : undefined,
         hideInternal,
         hideOneShot,
         hideSubagents,
@@ -1386,7 +2168,7 @@ export const SessionsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, hideInternal, hideOneShot, hideSubagents]);
+  }, [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, daysFilter, hideInternal, hideOneShot, hideSubagents]);
 
   useEffect(() => {
     loadData();
@@ -1836,12 +2618,12 @@ export const SessionsPage: React.FC = () => {
           title={tr.finops.costUsd === undefined ? t('sessions.costUnknownTip') : formatCost(tr.finops.costUsd)}
         >{formatCostCompact(tr.finops.costUsd)}</td>
         <td style={DETAIL_TD_CENTER} title={tr.execution.ttftMs != null ? `${tr.execution.ttftMs} ms` : t('usage.ttftTip')}>
-          {tr.execution.ttftMs != null ? fmtLatency(tr.execution.ttftMs) : '—'}
+          {tr.execution.ttftMs != null ? fmtLatency(tr.execution.ttftMs) : NO_VALUE}
         </td>
         <td style={DETAIL_TD_CENTER} title={t('sessions.speedOutputTip')}>
           {tr.execution.genMs != null
             ? `${formatSpeed(decodeRate(tr.finops.outputTokens, tr.execution.genMs))} ${t('usage.thToks')}`
-            : '—'}
+            : NO_VALUE}
         </td>
         {/* Perceived stall time for THIS turn: total time spent in ≥1 s
             pauses. Amber when this turn's share crosses the same threshold
@@ -1904,14 +2686,75 @@ export const SessionsPage: React.FC = () => {
 
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {/* Filter layout: the header row keeps ONLY the title + the action
+          buttons (clear / refresh); every FILTER lives on its own toolbar row
+          below, in one aligned strip. Cramming six controls beside the title
+          made the header ragged (title squeezed left, controls wrapping
+          unevenly) and gave the labeled chip group nowhere to breathe. */}
       <div className="card-header">
         <div className="card-title">
           <Users size={18} color="var(--accent-violet)" />
           <span>{t('sessions.sessionsTitle')}</span>
         </div>
-        {/* flexWrap: at narrow window widths the toolbar wraps to a second row
-            instead of clipping (same treatment as the captures toolbar). */}
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, flex: 1, justifyContent: 'flex-end' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button className="btn btn-sm" onClick={clearAll} disabled={loading || total === 0}>
+            <Trash2 size={12} />
+            <span>{t('sessions.clearAll')}</span>
+          </button>
+          <button className="btn btn-sm" onClick={loadData} disabled={loading}>
+            <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <span>{t('sessions.refresh')}</span>
+          </button>
+        </div>
+      </div>
+      {/* One filter strip: recency chips FIRST (the broadest axis), then the
+          entity selectors (app / client / tier) WITH the free-text search, then
+          the body-layout toggle pinned right. alignItems: 'center' — the chips
+          are ~24px tall against ~36px inputs, so a common vertical center is
+          the only alignment that reads aligned.
+          The selectors + search are ONE flex item (`.session-filter-group`):
+          when they were loose siblings the row could break BETWEEN the last
+          selector and the search, which stranded the search alone on a second
+          row while the first row still had ~200px spare. Grouped, they either
+          fit beside the chips or move down together — the search never orphans. */}
+      <div className="session-filter-strip">
+        {/* Recency-window chips: All / Today / 7 days / 30 days — no caption
+            label; the chip texts are self-explanatory. Cutoff is computed per
+            load (`loadData`), so the page tracks "today" as it ages. */}
+        <div className="session-filter-head">
+          <div className="chip-row" style={{ flexWrap: 'nowrap', gap: 8 }}>
+            {([
+              { value: '', labelKey: 'sessions.daysAll', tipKey: 'sessions.daysAllTip' },
+              { value: '1', labelKey: 'sessions.daysToday', tipKey: 'sessions.daysTodayTip' },
+              { value: '7', labelKey: 'sessions.days7', tipKey: 'sessions.days7Tip' },
+              { value: '30', labelKey: 'sessions.days30', tipKey: 'sessions.days30Tip' },
+            ] as const).map(({ value, labelKey, tipKey }) => (
+              <Chip
+                key={labelKey}
+                label={t(labelKey)}
+                title={t(tipKey)}
+                pressed={daysFilter === value}
+                onToggle={() => {
+                  setDaysFilter(value);
+                  setPage(1);
+                  // Keep ?days= in the URL (same convention as ?tier=) so a
+                  // shareable deep link lands pre-filtered; an empty value
+                  // drops the key instead of leaving ?days= behind.
+                  setSearchParams(prev => {
+                    const next = new URLSearchParams(prev);
+                    if (value) next.set('days', value);
+                    else next.delete('days');
+                    return next;
+                  }, { replace: true });
+                }}
+              />
+            ))}
+          </div>
+        </div>
+        {/* Selectors + search as ONE unit — see the strip comment above. Under
+            1100px the recency chips take the whole first row, which drops this
+            group onto its own row without spending an empty line on a spacer. */}
+        <div className="session-filter-group">
           <Combobox
             value={apiKeyFilter}
             onChange={v => {
@@ -1954,7 +2797,9 @@ export const SessionsPage: React.FC = () => {
             ]}
             style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 130 }}
           />
-          <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 180, maxWidth: 420 }}>
+          {/* Search takes the remaining width; its own label row would be
+              noise — the magnifier icon and placeholder already name it. */}
+          <div className="session-filter-search">
             <Search
               size={12}
               style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }}
@@ -1978,19 +2823,40 @@ export const SessionsPage: React.FC = () => {
               </button>
             )}
           </div>
-          <button className="btn btn-sm" onClick={clearAll} disabled={loading || total === 0}>
-            <Trash2 size={12} />
-            <span>{t('sessions.clearAll')}</span>
-          </button>
-          <button className="btn btn-sm" onClick={loadData} disabled={loading}>
-            <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-            <span>{t('sessions.refresh')}</span>
-          </button>
+        </div>
+        {/* Body layout toggle: table rows vs one full-width card per session.
+            The choice is remembered like the row filters, so the operator
+            returns to the layout they chose, not to ours.
+            ICON-ONLY: the two layouts are told apart by silhouette, not by
+            words — `Rows3` (stacked table rows) vs `LayoutGrid` (four tiles) —
+            so the pair costs one glyph of width instead of four characters,
+            and the wording lives in the tooltip + aria-label. */}
+        <div
+          className="chip-row"
+          style={{ flexWrap: 'nowrap', gap: 0, marginLeft: 'auto' }}
+          role="group"
+          aria-label={t('sessions.viewModeLabel')}
+        >
+          <Chip
+            label={<Rows3 size={14} strokeWidth={2} />}
+            ariaLabel={t('sessions.viewModeList')}
+            title={t('sessions.viewModeListTip')}
+            pressed={viewMode === 'list'}
+            onToggle={() => switchViewMode('list')}
+            style={{ borderRadius: '999px 0 0 999px', padding: '4px 9px' }}
+          />
+          <Chip
+            label={<LayoutGrid size={14} strokeWidth={2} />}
+            ariaLabel={t('sessions.viewModeCards')}
+            title={t('sessions.viewModeCardsTip')}
+            pressed={viewMode === 'cards'}
+            onToggle={() => switchViewMode('cards')}
+            style={{ borderRadius: '0 999px 999px 0', marginLeft: -1, padding: '4px 9px' }}
+          />
         </div>
       </div>
-      {/* The row filters sit HERE, next to the copy they explain, instead of in
-          the action toolbar — the toolbar keeps the list-wide controls (app
-          filter, search, clear, refresh).
+      {/* The row filters sit HERE, next to the copy they explain — the
+          filter strip above keeps the list-wide controls only.
           `Hide internal` is a server-side filter, ON by default (ADR-0015 D6b);
           `Hide one-shot` hides genuine single-exchange conversations (OFF by
           default); helper calls are never listed (utility admission is
@@ -2065,7 +2931,10 @@ export const SessionsPage: React.FC = () => {
           Columns carry PX widths and a matching horizontal floor — with 13
           columns, a percentage layout squeezes every cell into an ellipsis on
           a narrow window and the whole table turns into unreadable dots.
-          Below the floor the body scrolls sideways (head follows) instead. */}
+          Below the floor the body scrolls sideways (head follows) instead.
+          The `cards` mode swaps the table for one full-width panel per
+          session (same rows, same handlers); Pagination stays shared below. */}
+      {viewMode === 'list' ? (
       <ScrollTable
         fill
         columns={[
@@ -2413,7 +3282,7 @@ export const SessionsPage: React.FC = () => {
                         ))}
                       </div>
                     ) : (
-                      <span style={{ color: 'var(--text-dim)' }}>—</span>
+                      <span>{NO_VALUE}</span>
                     )}
                   </td>
                   <td style={{ padding: '10px 14px', fontWeight: 'var(--font-semibold)', textAlign: 'center' }}>
@@ -2528,7 +3397,7 @@ export const SessionsPage: React.FC = () => {
                             // "100.0%" past it (the row would ellipsize). The
                             // exact rate is in the tooltip.
                             ? `${Math.round((s.cachedTokens / s.inputTokens) * 100)}%`
-                            : '—'
+                            : NO_VALUE
                         }
                         title={
                           s.inputTokens > 0
@@ -2573,14 +3442,14 @@ export const SessionsPage: React.FC = () => {
                                 server-internal measurement this proxy cannot
                                 observe, and inventing input÷TTFT would just
                                 track cache-hit rate.
-                        Each row is one line (TokenStatRow never wraps); '—'
-                        when the session never streamed. */}
+                        Each row is one line (TokenStatRow never wraps); a
+                        BLANK value when the session never streamed. */}
                     {/* Speed cell — same 1×4 shape as the tokens cell (shared
                         CSS, index.css): TTFT P50 → P95 → output tok/s →
                         stall ratio, one metric per line, label carries the
                         qualifier so the bare value never squeezes it out.
                         Row order never changes — each metric keeps its color
-                        and tooltip identity. '—' when never streamed.
+                        and tooltip identity. Blank when never streamed.
                         Layout lives in .tokens-speed-stack, not inline.
                         Each row is one line (TokenStatRow never wraps); the
                         session-id cell sets the row height, four rows do not
@@ -2595,7 +3464,7 @@ export const SessionsPage: React.FC = () => {
                         // the labels out. The full figure + unit + sample
                         // count ride the tooltip.
                         label={`${t('usage.ttft')} P50`}
-                        value={s.ttftP50Ms !== undefined ? fmtLatency(s.ttftP50Ms) : '—'}
+                        value={s.ttftP50Ms !== undefined ? fmtLatency(s.ttftP50Ms) : NO_VALUE}
                         title={
                           s.ttftP50Ms !== undefined
                             ? `${t('sessions.ttftP50Tip')} · ${t('sessions.samples', { n: String(s.ttftSamples) })}`
@@ -2608,12 +3477,12 @@ export const SessionsPage: React.FC = () => {
                         // P50/P95 distinction lives in the LABEL (they sit in
                         // the same 2×2 row, visually paired), the value stays
                         // bare. Below two samples P95 IS P50 — showing the
-                        // same number twice reads as a bug, hence '—'.
+                        // same number twice reads as a bug, hence a blank.
                         label={`${t('usage.ttft')} P95`}
                         value={
                           s.ttftP95Ms !== undefined && s.ttftSamples >= 2
                             ? fmtLatency(s.ttftP95Ms)
-                            : '—'
+                            : NO_VALUE
                         }
                         title={t('sessions.ttftP95Tip')}
                         color="var(--text-dim)"
@@ -2627,7 +3496,7 @@ export const SessionsPage: React.FC = () => {
                         value={
                           s.genOutputTokens > 0 && s.genMsSum > 0
                             ? formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum))
-                            : '—'
+                            : NO_VALUE
                         }
                         title={
                           s.genOutputTokens > 0 && s.genMsSum > 0
@@ -2640,9 +3509,9 @@ export const SessionsPage: React.FC = () => {
                           spent in ≥1 s pauses. A share (not a longest-gap
                           maximum) so repeated stutters and one long freeze
                           land on the same scale; amber past the threshold
-                          announces a choppy session without a tooltip. '—'
-                          means no gap was measurable (never streamed, or a
-                          single output chunk). */}
+                          announces a choppy session without a tooltip. A
+                          BLANK value means no gap was measurable (never
+                          streamed, or a single output chunk). */}
                       <TokenStatRow
                         label={t('sessions.speedStallRatio')}
                         value={fmtStallRatio(s.stallRatio)}
@@ -2782,6 +3651,29 @@ export const SessionsPage: React.FC = () => {
                 </tr>
               ))}
       </ScrollTable>
+      ) : (
+        <SessionCardList
+          rows={listRows}
+          collapsedBranches={collapsedBranches}
+          onToggleBranch={toggleBranch}
+          captureOn={captureOn}
+          empty={
+            filter
+              ? t('sessions.filterEmpty')
+              : hideSubagents
+                ? t('sessions.emptySubagentsHidden')
+                : hideOneShot
+                  ? t('sessions.emptyOneShotHidden')
+                  : t('sessions.emptySessions')
+          }
+          onViewDetail={s => openTimeline(s, true)}
+          onViewSwitches={s => openTimeline(s, false)}
+          onViewUsage={s => navigate(`/usage?session=${encodeURIComponent(s.id)}`)}
+          onJumpCapture={s => navigate(`/captures?session=${encodeURIComponent(s.id)}`)}
+          onOpenMessages={s => void openMessages(s)}
+          onDelete={deleteOne}
+        />
+      )}
       <div style={{ padding: '0 14px' }}>
         <Pagination
           page={page}
@@ -3214,7 +4106,7 @@ export const SessionsPage: React.FC = () => {
                           const hasStream =
                             first?.request?.clientStream !== undefined || first?.execution.upstreamStream !== undefined;
                           if (!first || (!hasWire && !hasStream)) {
-                            return <span style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>—</span>;
+                            return <span style={{ fontSize: 'var(--text-sm)' }}>{NO_VALUE}</span>;
                           }
                           return (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -3299,7 +4191,7 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                                     value={
                                       timeline.session.inputTokens > 0
                                         ? `${Math.round((timeline.session.cachedTokens / timeline.session.inputTokens) * 100)}%`
-                                        : '—'
+                                        : NO_VALUE
                                     }
                                     title={
                                       timeline.session.inputTokens > 0
@@ -3330,7 +4222,7 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                                   <SummaryStat
                                     label={t('usage.ttft')}
                                     value={
-                                      timeline.session.ttftP50Ms !== undefined ? fmtLatency(timeline.session.ttftP50Ms) : '—'
+                                      timeline.session.ttftP50Ms !== undefined ? fmtLatency(timeline.session.ttftP50Ms) : NO_VALUE
                                     }
                                     title={
                                       timeline.session.ttftP50Ms !== undefined
@@ -3349,7 +4241,7 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                                     value={
                                       timeline.session.ttftP95Ms !== undefined && timeline.session.ttftSamples >= 2
                                         ? `${fmtLatency(timeline.session.ttftP95Ms)} ${t('sessions.speedP95')}`
-                                        : '—'
+                                        : NO_VALUE
                                     }
                                     title={t('sessions.ttftP95Tip')}
                                     color="var(--text-dim)"
@@ -3364,7 +4256,7 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                                     value={
                                       timeline.session.genOutputTokens > 0 && timeline.session.genMsSum > 0
                                         ? `${formatSpeed(decodeRate(timeline.session.genOutputTokens, timeline.session.genMsSum))} ${t('usage.thToks')}`
-                                        : '—'
+                                        : NO_VALUE
                                     }
                                     title={t('sessions.speedOutputTip')}
                                     color="var(--text-muted)"

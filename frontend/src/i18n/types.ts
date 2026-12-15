@@ -1637,6 +1637,14 @@ hiddenBadge: string;
     entryModeComboHint: string;
     /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
     tierAll: string;
+    daysAll: string;
+    daysToday: string;
+    days7: string;
+    days30: string;
+    daysAllTip: string;
+    daysTodayTip: string;
+    days7Tip: string;
+    days30Tip: string;
     thSwitches: string;
     thTurns: string;
     /** Tooltip: turns = distinct user prompts; tool-loop requests excluded */
@@ -1656,6 +1664,12 @@ hiddenBadge: string;
     /** Legend beside the shared provider chip: rows below omit that prefix. */
     switchPrefixLegend: string;
     filterPlaceholder: string;
+    /** Body-layout toggle: the sessions table vs one card per session. */
+    viewModeLabel: string;
+    viewModeList: string;
+    viewModeListTip: string;
+    viewModeCards: string;
+    viewModeCardsTip: string;
     apiKeyAll: string;
     /** Client-family selector: the "all clients" entry. */
     clientAll: string;
@@ -3045,6 +3059,16 @@ hiddenBadge: string;
     waPasswordRequired: string;
     waMismatch: string;
     waTooShort: string;
+    /** Outbound client identity (gateway-level, every provider/wire). */
+    ciTitle: string;
+    ciHint: string;
+    ciStrip: string;
+    ciStripHint: string;
+    ciAppend: string;
+    ciAppendHint: string;
+    ciStripPlaceholder: string;
+    ciAppendPlaceholder: string;
+    ciNoFallback: string;
   };
   authLogin: {
     title: string;

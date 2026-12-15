@@ -1425,6 +1425,7 @@ export function createServer(
       hideInternal?: string;
       hideOneShot?: string;
       hideSubagents?: string;
+      activeAfter?: string;
     };
     const limit = query.limit !== undefined ? parseInt(query.limit, 10) : undefined;
     const offset = query.offset ? parseInt(query.offset, 10) : 0;
@@ -1460,6 +1461,11 @@ export function createServer(
     // Root-only view: drop subagent branches, not their parent. Useful when
     // the operator is scanning conversations rather than one agent run.
     const hideSubagents = firstStr(query.hideSubagents) === '1';
+    // Recency window (console date chips): an epoch-ms cutoff so only sessions
+    // active at or after it are listed. Filtered BEFORE pagination so `total`
+    // stays truthful; absent/invalid values mean "every session".
+    const activeAfterMs = Number.parseInt(firstStr(query.activeAfter), 10);
+    const activeAfter = Number.isFinite(activeAfterMs) ? activeAfterMs : 0;
 
     const traceTracker = orchestrator.getTraceTracker();
     // Live sessions (entity + traces) and sessions that exist only in the
@@ -1539,6 +1545,9 @@ export function createServer(
         // entity's `requestCount`, which the whitelist projection drops.
         if (hideOneShot && s.traceCount <= 1 && !s.parentSessionId) return false;
         if (hideSubagents && s.parentSessionId) return false;
+        // Inverted guard: a row that ever lacks `lastActiveAt` stays visible
+        // (undefined >= N is false) rather than being silently filtered out.
+        if (activeAfter && !(s.lastActiveAt >= activeAfter)) return false;
         const keys = s.apiKeys ?? [];
         if (ak && !keys.some(k => k.id === ak || k.name.toLowerCase().includes(ak.toLowerCase()))) return false;
         // Client-family membership, applied BEFORE pagination so `total` stays

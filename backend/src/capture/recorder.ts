@@ -4,7 +4,7 @@ import path from 'node:path';
 import { RequestCaptureConfig } from '../config/types.js';
 import { getEnvPaths } from '../config/env.js';
 import { renameWithRetryAsync } from '../utils/atomic-write.js';
-import { DEFAULT_MAX_BODY_BYTES } from '../config/defaults.js';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_RETENTION_DAYS } from '../config/defaults.js';
 import { setCaptureSecretRedaction } from '../observability/http-exchange.js';
 import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
 import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js';
@@ -586,7 +586,7 @@ export class CaptureRecorder {
 
   constructor(config?: RequestCaptureConfig) {
     this.enabled = config?.enabled ?? false;
-    this.retentionDays = config?.retentionDays ?? 7;
+    this.retentionDays = config?.retentionDays ?? DEFAULT_RETENTION_DAYS;
     // Fallbacks mirror DEFAULT_CONFIG (2048 MB pool / 512 MB per session /
     // 16 MB per body) — a bare `new CaptureRecorder()` must not enforce
     // looser limits than the config.

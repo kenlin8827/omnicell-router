@@ -117,9 +117,13 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(disk.schemaVersion, SCHEMA_VERSION);
     assert.ok(warnings.length > 0);
     // The legacy master key is RENAMED and survives under client.adminKey;
-    // every other unmapped key never re-persists.
-    assert.deepEqual(Object.keys(disk).sort(), ['client', 'schemaVersion']);
+    // every other unmapped key never re-persists. `upstream` is the one
+    // section a migration MATERIALISES (v18→v19 writes the shipped
+    // clientIdentity defaults, because the runtime has no fallback).
+    assert.deepEqual(Object.keys(disk).sort(), ['client', 'schemaVersion', 'upstream']);
     assert.equal((disk as Record<string, Record<string, string>>).client.adminKey, 'x');
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: ['x-anthropic-*'], appendRequestHeaders: [] });
   });
 
   it('toRuntimePath translates disk field paths to runtime comment keys', () => {
@@ -385,5 +389,71 @@ describe('config schema evolution (ADR-0016)', () => {
     // The layout row makes the new key survive BOTH directions.
     const back = toDiskConfig({ routing: { mode: 'smart', effortFallback: 'nearest' } });
     assert.equal(back.routing?.effortFallback, 'nearest');
+  });
+});
+
+describe('v18 → v19: outbound client identity is MATERIALISED, not defaulted at runtime', () => {
+  const v18 = (upstream?: Record<string, unknown>) => ({
+    schemaVersion: 18,
+    client: { port: 4000 },
+    ...(upstream ? { upstream } : {}),
+  });
+
+  it('writes the shipped defaults into a file that has no section', () => {
+    const { disk } = migrateConfig(v18());
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+  });
+
+  it('writes them into an upstream group that exists but lacks the section', () => {
+    const { disk } = migrateConfig(v18({ proxy: { mode: 'manual' } }));
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+    assert.deepEqual(upstream.proxy, { mode: 'manual' }, 'the sibling section is untouched');
+  });
+
+  it('NEVER overwrites an operator section that already exists', () => {
+    const { disk } = migrateConfig(v18({ clientIdentity: { stripRequestHeaders: ['x-mine-*'] } }));
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: ['x-mine-*'] });
+  });
+
+  it('preserves an explicitly empty list — "I turned it off" survives the upgrade', () => {
+    const { disk } = migrateConfig(v18({ clientIdentity: { stripRequestHeaders: [] } }));
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: [] });
+  });
+
+  it('is idempotent — re-running the step changes nothing', () => {
+    const once = migrateConfig(v18()).disk as Record<string, unknown>;
+    const twice = migrateConfig(once).disk as Record<string, unknown>;
+    assert.deepEqual(twice, once);
+  });
+
+  it('leaves a malformed upstream node alone instead of destroying it', () => {
+    for (const bad of ['not-an-object', ['array'], 42]) {
+      const { disk } = migrateConfig({ schemaVersion: 18, client: { port: 4000 }, upstream: bad });
+      assert.equal((disk as Record<string, unknown>).upstream, bad);
+    }
+  });
+
+  it('the materialised section round-trips through the runtime shape', () => {
+    const { disk } = migrateConfig(v18());
+    const flat = toRuntimeConfig(disk as never) as Record<string, unknown>;
+    assert.deepEqual(flat.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+    const redisk = { schemaVersion: SCHEMA_VERSION, ...toDiskConfig(flat as never) };
+    assert.deepEqual((redisk as Record<string, Record<string, unknown>>).upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
   });
 });

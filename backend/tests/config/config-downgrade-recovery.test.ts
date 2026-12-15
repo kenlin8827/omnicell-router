@@ -130,9 +130,10 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(asRecord(projected?.disk.client)?.port).toBe(4001);
     expect(asRecord(projected?.disk.routing)?.strategy).toBe('cost');
-    // v18 only removes a path — every current path stays expressible in v17,
-    // so the shadow drops nothing and keeps the fallback policy.
-    expect(projected?.dropped).toEqual([]);
+    // v19 ADDS a path (upstream.clientIdentity), so unlike the v17→v18 removal
+    // the predecessor cannot express it: the projection must SAY so instead of
+    // silently losing the operator's policy on a downgrade.
+    expect(projected?.dropped).toEqual(['upstream.clientIdentity']);
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 

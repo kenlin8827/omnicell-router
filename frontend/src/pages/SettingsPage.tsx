@@ -12,7 +12,7 @@ import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
-import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK } from '../lib/defaults';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
 
 // UI mirror of the backend's resolveDirectivePrefix (backend/src/pipeline/
@@ -43,6 +43,10 @@ export const SettingsPage: React.FC = () => {
   // the parsed form is written to `config` (a derived value would eat the
   // newline the operator just pressed and make the editor unusable).
   const [githubMirrorsText, setGithubMirrorsText] = useState('');
+  // Raw text of the two outbound-identity lists — same reason as
+  // githubMirrorsText: a derived value would eat the newline just pressed.
+  const [ciStripText, setCiStripText] = useState('');
+  const [ciAppendText, setCiAppendText] = useState('');
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
   // Archive-policy collapsible — set-once values, collapsed by default
@@ -83,6 +87,10 @@ export const SettingsPage: React.FC = () => {
     api.getConfig().then(data => {
       setConfig(data);
       setGithubMirrorsText((Array.isArray(data?.github?.mirrors) ? data.github.mirrors : []).join('\n'));
+      // The migration materialises the shipped defaults on disk, so whatever
+      // is here IS what the gateway does — no hidden fallback to pre-fill.
+      setCiStripText((Array.isArray(data?.clientIdentity?.stripRequestHeaders) ? data.clientIdentity.stripRequestHeaders : []).join('\n'));
+      setCiAppendText((Array.isArray(data?.clientIdentity?.appendRequestHeaders) ? data.clientIdentity.appendRequestHeaders : []).join('\n'));
       setLoading(false);
     }).catch(console.error);
     api.getGithubToken().then(setGhToken).catch(console.error);
@@ -269,7 +277,7 @@ export const SettingsPage: React.FC = () => {
   const patchRequestCapture = (patch: Record<string, unknown>) => setConfig({
     ...config,
     requestCapture: {
-      retentionDays: 7,
+      retentionDays: DEFAULT_RETENTION_DAYS,
       maxTotalMB: 2048,
       maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
       maxSessionMB: 512,
@@ -289,6 +297,17 @@ export const SettingsPage: React.FC = () => {
       maxTotalMB: 1024,
       maxTurnMB: 8,
       ...(config.sessionSnapshots || {}),
+      ...patch,
+    },
+  });
+  // Outbound client identity (ClientIdentityConfig, ADR-0052). Whole-node
+  // discipline again. An empty list is written as an empty array, never
+  // omitted: there is no runtime fallback, so "strip nothing" must be a value
+  // the operator can actually save.
+  const patchClientIdentity = (patch: Record<string, unknown>) => setConfig({
+    ...config,
+    clientIdentity: {
+      ...(config.clientIdentity || {}),
       ...patch,
     },
   });
@@ -586,6 +605,54 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Section 1b: Outbound client identity (gateway-level, hot-applied) */}
+          <div id="settings-identity" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={14} />
+              {t('settings.ciTitle')}
+              <InfoTip text={t('settings.ciHint')} />
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.ciStrip')}
+                <InfoTip text={t('settings.ciStripHint')} />
+              </label>
+              <textarea
+                className="input"
+                rows={2}
+                spellCheck={false}
+                placeholder={t('settings.ciStripPlaceholder')}
+                value={ciStripText}
+                onChange={e => {
+                  setCiStripText(e.target.value);
+                  patchClientIdentity({ stripRequestHeaders: e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) });
+                }}
+                style={{ resize: 'vertical', minHeight: '48px', fontFamily: 'var(--font-mono)' }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.ciAppend')}
+                <InfoTip text={t('settings.ciAppendHint')} />
+              </label>
+              <textarea
+                className="input"
+                rows={2}
+                spellCheck={false}
+                placeholder={t('settings.ciAppendPlaceholder')}
+                value={ciAppendText}
+                onChange={e => {
+                  setCiAppendText(e.target.value);
+                  patchClientIdentity({ appendRequestHeaders: e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) });
+                }}
+                style={{ resize: 'vertical', minHeight: '48px', fontFamily: 'var(--font-mono)' }}
+              />
+            </div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+              {t('settings.ciNoFallback')}
+            </div>
+          </div>
+
           {/* Section 2: Request Capture (hot-applied — no restart needed) */}
           <div id="settings-capture" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -627,7 +694,7 @@ export const SettingsPage: React.FC = () => {
                   // the group title above never wraps (no orphan second line).
                   <span style={{ marginLeft: 'auto', fontWeight: 'var(--font-regular)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
                     {t('settings.capPolicySummary', {
-                      days: config.requestCapture?.retentionDays ?? 7,
+                      days: config.requestCapture?.retentionDays ?? DEFAULT_RETENTION_DAYS,
                       mb: config.requestCapture?.maxTotalMB ?? 2048,
                       ses: config.requestCapture?.maxSessionMB ?? 512,
                       bytes: config.requestCapture?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
@@ -642,8 +709,8 @@ export const SettingsPage: React.FC = () => {
                     <input
                       type="number"
                       min="1"
-                      value={config.requestCapture?.retentionDays ?? 7}
-                      onChange={e => patchRequestCapture({ retentionDays: parseInt(e.target.value) || 7 })}
+                      value={config.requestCapture?.retentionDays ?? DEFAULT_RETENTION_DAYS}
+                      onChange={e => patchRequestCapture({ retentionDays: parseInt(e.target.value) || DEFAULT_RETENTION_DAYS })}
                       className="input"
                     />
                   </div>
@@ -1164,7 +1231,11 @@ export const SettingsPage: React.FC = () => {
           {/* Menu & navigation. A browser-local preference (theme tier): it
               applies the moment it changes and is deliberately outside the
               config save, because nothing here reaches the gateway. */}
-          <div id="settings-menu" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* The card gap separates GROUPS, so each setting's label+control+hint
+              is wrapped as one column with its own tight gap: a flat 12px stack
+              put a hint exactly as far from its own label as from the next
+              setting, so nothing read as grouped once the switch grew to 30px. */}
+          <div id="settings-menu" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <LayoutGrid size={14} />
               {t('settings.menuTitle')}
@@ -1174,7 +1245,7 @@ export const SettingsPage: React.FC = () => {
                 {t('settings.menuStyleLabel')}
               </label>
               <SegGroup
-                size="sm"
+                size="lg"
                 value={navPreference.style}
                 onChange={(value) => applyNavPreference({ style: value as NavStyleId })}
                 options={[
@@ -1188,39 +1259,45 @@ export const SettingsPage: React.FC = () => {
             </div>
             {/* Only the selected style's sub-options are rendered: a control that
                 does nothing in this style would be a puzzle, not a choice. */}
-            {navPreference.style === 'rail' && <>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.menuRailLabels')}</span>
-                <Switch
-                  checked={navPreference.railLabels}
-                  onChange={(value) => applyNavPreference({ railLabels: value })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t('settings.menuRailLabelsHint')}
+            {navPreference.style === 'rail' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.menuRailLabels')}</span>
+                  <Switch
+                    checked={navPreference.railLabels}
+                    onChange={(value) => applyNavPreference({ railLabels: value })}
+                  />
+                </label>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.menuRailLabelsHint')}
+                </div>
               </div>
-            </>}
+            )}
 
             {navPreference.style === 'flat' && <>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.menuDensity')}</span>
-                <Switch
-                  checked={navPreference.density === 'compact'}
-                  onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t('settings.menuDensityHint')}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.menuDensity')}</span>
+                  <Switch
+                    checked={navPreference.density === 'compact'}
+                    onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
+                  />
+                </label>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.menuDensityHint')}
+                </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.menuCollapsible')}</span>
-                <Switch
-                  checked={navPreference.collapsible}
-                  onChange={(value) => applyNavPreference({ collapsible: value })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t('settings.menuCollapsibleHint')}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.menuCollapsible')}</span>
+                  <Switch
+                    checked={navPreference.collapsible}
+                    onChange={(value) => applyNavPreference({ collapsible: value })}
+                  />
+                </label>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.menuCollapsibleHint')}
+                </div>
               </div>
             </>}
 

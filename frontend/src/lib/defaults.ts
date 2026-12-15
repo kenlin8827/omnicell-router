@@ -214,3 +214,12 @@ export const DEFAULT_ROUTING_EFFORT_FALLBACK = 'down';
 /** `judge.timeoutMs` backend default — mirrors
  *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
+
+/** Observation-plane retention (requestCapture / tracePersist / sessionSnapshots)
+ *  backend factory default — mirrors `DEFAULT_RETENTION_DAYS`
+ *  (backend/src/config/defaults.ts). Update both in the same commit. */
+export const DEFAULT_RETENTION_DAYS = 30;
+
+/** `tracePersist.maxTotalMB` backend default — mirrors
+ *  `DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB` (backend/src/config/defaults.ts). */
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;

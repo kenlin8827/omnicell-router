@@ -6,6 +6,8 @@ import type { WireKind } from '../providers/wire.js';
 
 import type { QuotaProbeConfigEntry } from '../quota/types.js';
 
+import type { ClientIdentityConfig } from '../utils/client-identity.js';
+
 /**
  * Chat/decision provider connection record — the INTERNAL construction shape
  * handed to the per-wire provider classes and DispatchingProvider. Never a
@@ -1191,7 +1193,7 @@ export interface CompressionConfig {
 export interface RequestCaptureConfig {
   enabled?: boolean; // master switch; default false
   dir?: string; // default: ~/.omnicell-router/capture
-  retentionDays?: number; // default 7; date dirs older than today-N are swept (at boot + hourly)
+  retentionDays?: number; // default 30 (DEFAULT_RETENTION_DAYS); date dirs older than today-N are swept (at boot + hourly)
   maxTotalMB?: number; // default 2048; oldest date dirs are deleted first when exceeded
   maxBodyBytes?: number; // default 16777216 (16 MB) — sized so one 2M-token context body fits untruncated
   maxSessionMB?: number; // default 512; a single session archive seals (stops appending) at this size — guard against O(n²) agent-loop growth
@@ -1218,8 +1220,8 @@ export interface RequestCaptureConfig {
 export interface TracePersistConfig {
   enabled?: boolean; // default true
   dir?: string; // default: ~/.omnicell-router/traces (traces.db)
-  retentionDays?: number; // default 7; rows older than now-N are deleted (at boot + hourly)
-  maxTotalMB?: number; // default 100; oldest rows deleted first when the db exceeds the budget
+  retentionDays?: number; // default 30 (DEFAULT_RETENTION_DAYS); rows older than now-N are deleted (at boot + hourly)
+  maxTotalMB?: number; // default 300; oldest rows deleted first when the db exceeds the budget
 }
 
 /**
@@ -1518,6 +1520,17 @@ export interface RouterConfig {
   quotaProbes?: Record<string, QuotaProbeConfigEntry[]>;
   /** Quota scheduler knobs (enabled default-on; intervalMs default 30s). */
   quota?: QuotaConfig;
+  /**
+   * Outbound client identity shaping (ADR-0052). Read per request through
+   * `getRuntimeConfigRef()`, so a console save takes effect on the next dial.
+   * The gateway keeps SEEING the client's identity — routing, capture and
+   * client-profile memory all read the inbound request — this section only
+   * decides which HEADERS are forwarded to an upstream. Headers only: the
+   * request body is the operator's prompt and a gateway never edits it.
+   * No runtime default: the v18→v19 migration materialises the shipped values
+   * on disk, so config.yaml is the whole truth.
+   */
+  clientIdentity?: ClientIdentityConfig;
 }
 
 /**

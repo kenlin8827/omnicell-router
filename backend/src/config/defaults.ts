@@ -199,6 +199,22 @@ export const DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES = 1_048_576;
  */
 export const DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES = 262_144;
 export const DEFAULT_TRAFFIC_BODY_PREVIEW_BYTES = 1_048_576;
+
+/** Observation-plane retention (requestCapture, tracePersist, sessionSnapshots;
+ *  the factory default is 30 days — a 7-day window read as "restart lost my
+ *  history", while the config key itself stays operator-tunable).
+ *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_RETENTION_DAYS. */
+export const DEFAULT_RETENTION_DAYS = 30;
+
+/** `tracePersist.maxTotalMB` budget (30 d of per-request trace rows).
+ *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB. */
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+
+/** TraceTracker in-memory ring capacity (backend/src/trace/tracker.ts). The ring
+ *  feeds the console session/traces lists before the SQLite replay; 20 000 rows
+ *  cover the 30-day retention window without evicting a busy day. Boot replay
+ *  loads this many newest persisted traces. */
+export const TRACE_RING_CAPACITY = 20_000;
 /** Day-file retention clamp bounds (config input is clamped into this range). */
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MIN = 1;
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MAX = 365;

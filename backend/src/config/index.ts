@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
@@ -48,6 +48,8 @@ import {
   DEFAULT_MIHOMO_GROUP_TOLERANCE_MS,
   MIHOMO_GROUP_TOLERANCE_MAX_MS,
   DEFAULT_MIHOMO_TEST_URL,
+  DEFAULT_RETENTION_DAYS,
+  DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
   MIHOMO_LAN_DIRECT_RULES,
 } from './defaults.js';
 import { getRateLimiter } from '../ratelimit/rate-limiter.js';
@@ -63,6 +65,7 @@ import {
   type MigrationResult,
 } from './schema.js';
 import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
+import { DEFAULT_APPEND_REQUEST_HEADERS, DEFAULT_STRIP_REQUEST_HEADERS } from '../utils/client-identity.js';
 import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
 
 export { getRuntimeConfigRef, registerRuntimeConfigRef };
@@ -221,7 +224,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   requestCapture: {
     enabled: false, // opt-in: full bodies may contain sensitive data
-    retentionDays: 7,
+    retentionDays: DEFAULT_RETENTION_DAYS,
     // 2048 MB rolling pool; a single session seals at 512 MB (maxSessionMB)
     // so one O(n²) agent loop cannot starve the shared budget; the per-body
     // cap (16 MB) is sized for a fully-loaded 2M-token context (~13 MB worst
@@ -234,8 +237,8 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   tracePersist: {
     enabled: true, // default on: console history survives restarts (pure observability data)
-    retentionDays: 7,
-    maxTotalMB: 100,
+    retentionDays: DEFAULT_RETENTION_DAYS,
+    maxTotalMB: DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
   },
   sessionSnapshots: {
     // ON by default (ADR-0038 amendment): this plane is the PREREQUISITE for the
@@ -499,6 +502,27 @@ function resolveSessionSnapshots(parsed: any): SessionSnapshotConfig {
     maxTotalMB: pickPos('maxTotalMB'),
     maxTurnMB: pickPos('maxTurnMB'),
     dir: (raw.dir ?? base.dir) as string | undefined,
+  };
+}
+
+/**
+ * Resolve the `tracePersist:` tree. Numeric caps use the same trust-boundary
+ * clamp as `requestCapture` / `sessionSnapshots`: finite values floor at 1,
+ * garbage falls back to the default — a negative `maxTotalMB` or
+ * `retentionDays` reaching `persist.ts` would delete every trace row.
+ */
+function resolveTracePersistConfig(parsed: any): TracePersistConfig {
+  const base = DEFAULT_CONFIG.tracePersist as TracePersistConfig;
+  const raw = (parsed?.tracePersist ?? {}) as Record<string, unknown>;
+  const pickPos = (key: 'retentionDays' | 'maxTotalMB'): number => {
+    const v = Number(raw[key] ?? base[key]);
+    return Number.isFinite(v) ? Math.max(1, Math.round(v)) : (base[key] as number);
+  };
+  return {
+    enabled: (raw.enabled ?? base.enabled) as boolean,
+    dir: (raw.dir ?? base.dir) as string | undefined,
+    retentionDays: pickPos('retentionDays'),
+    maxTotalMB: pickPos('maxTotalMB'),
   };
 }
 
@@ -1346,7 +1370,10 @@ export function loadConfig(configPath?: string): RouterConfig {
         },
         streaming: resolveStreamingConfig(flat.streaming),
         requestCapture: resolveRequestCapture(flat),
-        tracePersist: { ...DEFAULT_CONFIG.tracePersist, ...flat.tracePersist },
+        // Same trust boundary as requestCapture/sessionSnapshots: a negative
+        // maxTotalMB (or retentionDays) makes the trace sweep delete the ENTIRE
+        // store, irreversibly. The console's number inputs admit negatives.
+        tracePersist: resolveTracePersistConfig(flat),
         sessionSnapshots: resolveSessionSnapshots(flat),
         circuitBreaker: resolveCircuitBreaker(flat),
         rateLimit: resolveRateLimit(flat),
@@ -1386,6 +1413,17 @@ export function defaultConfigYaml(): string {
   // PORT-fed boot (e.g. `bun run dev`) must still name the product default, or
   // that one boot's env value would silently become the env's permanent port.
   template.port = DEFAULT_GATEWAY_PORT;
+  // Outbound client identity (ADR-0052). The template MATERIALISES the shipped
+  // defaults for exactly the reason the v18→v19 migration does: the runtime has
+  // NO fallback, so a fresh install (or a new environment) must not start with a
+  // silently absent section — that would mean "strip nothing" with nothing on
+  // disk to say so. Only the ON-DISK template is touched: DEFAULT_CONFIG stays
+  // free of it, so an unreadable config still resolves to "strip nothing"
+  // rather than a hidden runtime default.
+  template.clientIdentity = {
+    stripRequestHeaders: [...DEFAULT_STRIP_REQUEST_HEADERS],
+    appendRequestHeaders: [...DEFAULT_APPEND_REQUEST_HEADERS],
+  };
   // ZERO-COMMENT disk contract (ADR-0016): config.yaml carries values only —
   // field comments are console-rendered on demand (see comments-zh/en.ts).
   return stringify({ schemaVersion: SCHEMA_VERSION, ...toDiskConfig(template) });
@@ -1556,6 +1594,49 @@ function restoreSupportedSnapshot(configPath: string, newerVersion: number): Res
  *     downgrade restores the last saved values rather than upgrade-time bytes.
  * Idempotent: a current-version file is untouched.
  */
+/**
+ * Boot-time READ-ONLY check for the outbound identity policy (ADR-0052).
+ *
+ * The runtime has no fallback by design, so an absent section means "forward
+ * every client header" — and until now that state was SILENT. Three ways to
+ * get there: a hand-edited `upstream` node the v18→v19 step refuses to touch,
+ * a file already at the current schema that never carried the section, or a
+ * section that is not a mapping. None of them is repaired here: writing
+ * defaults at boot would resurrect a policy an operator deliberately removed
+ * ("delete the key = strip nothing" is a documented, intentional state). What
+ * this does is make the hole VISIBLE: it warns on every boot while the hole
+ * persists, and never rewrites the file to heal it.
+ *
+ * Keeping the section with EMPTY lists is the explicit "off" spelling and
+ * silences the warning — silence is a choice, absence is an accident.
+ */
+function warnIfClientIdentityMissing(configPath: string, disk: Record<string, unknown>): void {
+  const upstream = disk.upstream;
+  if (upstream !== undefined && (upstream === null || typeof upstream !== 'object' || Array.isArray(upstream))) {
+    console.warn(
+      `[Config] ${configPath}: \`upstream\` is not a mapping, so \`upstream.clientIdentity\` could not be materialised — ` +
+        `the gateway forwards EVERY client request header upstream. Repair the node, or set the policy in the console ` +
+        `(Settings -> Client identity (outbound)).`
+    );
+    return;
+  }
+  const section = (upstream as Record<string, unknown> | undefined)?.clientIdentity;
+  if (section === undefined) {
+    console.warn(
+      `[Config] ${configPath}: \`upstream.clientIdentity\` is absent — the gateway forwards EVERY client request header ` +
+        `upstream (there is no runtime fallback by design). If that is deliberate, keep the section with empty lists to ` +
+        `silence this; otherwise set it in the console (Settings -> Client identity (outbound)).`
+    );
+    return;
+  }
+  if (section === null || typeof section !== 'object' || Array.isArray(section)) {
+    console.warn(
+      `[Config] ${configPath}: \`upstream.clientIdentity\` is not a mapping — no request header is stripped or appended. ` +
+        `Fix it in the console (Settings -> Client identity (outbound)).`
+    );
+  }
+}
+
 export function upgradeConfigFile(): ConfigUpgradeResult {
   const configPath = getConfigPath();
   if (!fs.existsSync(configPath)) return { migrated: false, fromVersion: SCHEMA_VERSION };
@@ -1589,6 +1670,9 @@ export function upgradeConfigFile(): ConfigUpgradeResult {
     );
   }
   const { disk, fromVersion, warnings } = migration;
+  // Covers every branch below (current-version file, migrated file, restored
+  // downgrade snapshot): the section is never written here, only reported.
+  warnIfClientIdentityMissing(configPath, disk as Record<string, unknown>);
   if (fromVersion === SCHEMA_VERSION) {
     // Current file (including a just-restored downgrade snapshot): refresh
     // the previous version's shadow so a later downgrade starts from what
@@ -1764,6 +1848,10 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     // ref does not keep the pre-save endpoint.
     live.proxy = fresh.proxy;
     live.github = fresh.github;
+    // Outbound identity policy too: applyOutboundIdentity reads the live ref on
+    // EVERY upstream dial, so a save that skipped this line would keep shaping
+    // headers with the boot rules until the next restart.
+    live.clientIdentity = fresh.clientIdentity;
   }
   // Anonymous GitHub mirrors are read per call through the module snapshot, so
   // a save (visual or raw) must refresh it with the other hot knobs.

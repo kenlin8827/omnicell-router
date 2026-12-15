@@ -231,4 +231,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'streaming.client.mode': 'allow（默认）= 由客户端自己的 stream 标志决定（仅布尔 true 走流式，其他值走 JSON）；deny = 收到 stream:true 直接 400；always = 即使客户端要 JSON 也用 SSE 回复（无分块编码器的协议面改发其缓冲式 SSE 帧）',
   'streaming.upstream': '上游连接的传输形态',
   'streaming.upstream.mode': 'stream（默认）= 只要线型支持就用上游 SSE，客户端要 JSON 时网关累积（换来网关侧 TTFT/停顿数据与统一传输，但绝不会让 JSON 正文更早到达）；follow = 仅当客户端正在被流式服务、且所服务线型具备流式执行器时才用上游 SSE（2026-11 之前的默认值，保留为保守回滚档）；buffered = 永不使用上游 SSE（回滚开关，客户端 SSE 由网关重建）。无流式执行器的线型（当前 Anthropic/Google/Responses）在任何模式下都保持缓冲；Schema 断言级联的 lite 先行阶段始终缓冲，因为整轮可能作废重问',
+  clientIdentity: '出站客户端标识（网关级，对所有 provider / 所有线型生效，保存即时生效）：只在「最后一跳」——即将拨向上游之前——整形请求头。入站完全不动：客户端画像、路由决策、请求捕获看到的仍是原始请求；请求体也绝不改写（正文是运营者的 prompt，网关不该动它）。内容层的特征行去除留在知道上游规则的 provider 插件里（如 workbuddy-models 自己去掉 Claude Code 的计费行）。无运行时回落：默认值由 v18→v19 迁移写入 config.yaml，磁盘上看到的就是网关实际行为',
+  'clientIdentity.stripRequestHeaders': '出站前去除的请求头名模式列表；`*` 为通配符，匹配大小写不敏感、整名匹配。迁移初始值 `["x-anthropic-*"]`。清空或删除此键 = 真的什么都不去除（没有隐式回落——这是有意的：让「我关掉了它」成为一次显式编辑，而不是一个悄悄把上游 400 / 11128 放回来的空框）。注意：剥离侧没有保护名单——把 `Authorization` / `Host` / `Content-Length` 之类也写进来，会连网关刚选好的上游凭证与分帧头一起删掉，上游会直接 401 或挂起',
+  'clientIdentity.appendRequestHeaders': '出站时追加/覆盖的请求头，每行 `Name: Value`（`#` 开头为注释；畸形行跳过，绝不抛错）。在去除之后应用，故可覆盖被去除规则命中的同名头。`Authorization` / `Proxy-Authorization` / `Host` / `Content-Length` 被硬性拒绝——覆盖它们等于让请求以配置里的值去鉴权，那是凭证注入而非标识调整。迁移初始值为空数组',
 };

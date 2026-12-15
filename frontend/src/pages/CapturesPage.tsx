@@ -36,7 +36,7 @@ import { Prose } from '../components/Prose';
 import { BackToTop } from '../components/BackToTop';
 import { EgressIcon } from '../components/EgressIcon';
 import { findMediaTokens, mergeSseToNonStream, parseAssistantResponse, unwrapHarnessText } from '../lib/transcript';
-import { DEFAULT_MAX_BODY_BYTES } from '../lib/defaults';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 
 import { FONT_MONO } from '../lib/fonts';
@@ -1911,7 +1911,7 @@ export const CapturesPage: React.FC = () => {
       const res: any = await api.saveConfig({
         ...cfg,
         requestCapture: {
-          retentionDays: 7,
+          retentionDays: DEFAULT_RETENTION_DAYS,
           maxTotalMB: 2048,
           maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
           maxSessionMB: 512,

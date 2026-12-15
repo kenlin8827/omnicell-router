@@ -142,13 +142,19 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       await assert.rejects(() => applyPluginConfig('no-such-plugin', {}), /unknown or unloaded/);
       // A package that owns traffic always gets the outbound-egress switch from
       // core (ADR-0022 amendment), whether or not it declares settings of its
-      // own. `workbuddy-models` declares two fields, so this case now covers the
+      // own. `workbuddy-models` declares its own fields, so this case covers the
       // MIXED shape too: the injected `egress` row lands alongside the package's
       // own keys, and a write of any OTHER key is dropped with a warning instead
-      // of rejected.
+      // of rejected. The package's own keys are asserted by prefix + membership
+      // rather than an exact list — the plugin owns that list, and a new field
+      // there must not turn a core contract into a plugin-manifest snapshot.
       const cfg = getPluginConfig('workbuddy-models');
       assert.ok(cfg, 'workbuddy-models must be loaded from the dev tree');
-      assert.deepEqual(cfg!.schema.map((f) => f.key), ['egress', 'autoCheckin', 'checkinNow']);
+      const keys = cfg!.schema.map((f) => f.key);
+      assert.equal(keys[0], 'egress', 'the core switch is injected first');
+      for (const own of ['autoCheckin', 'checkinNow']) {
+        assert.ok(keys.includes(own), `package field '${own}' survives alongside the injected row`);
+      }
       assert.equal(cfg!.values.egress, 'inherit');
       assert.equal(cfg!.values.autoCheckin, false, 'a package default is merged, never invented');
       const applied = await applyPluginConfig('workbuddy-models', { x: 1, egress: 'direct' });

@@ -18,7 +18,7 @@ import {
 import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDirectives, type DirectiveScan } from './directives.js';
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
-import { DEFAULT_JUDGE_EFFORT_FLOOR, DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
+import { DEFAULT_JUDGE_EFFORT_FLOOR, DEFAULT_ROUTING_EFFORT_FALLBACK, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
@@ -498,7 +498,7 @@ export class PipelineOrchestrator {
     this.sessionManager =
       sessionManager ||
       new SessionManager(config.session, path.join(getEnvPaths().dataDir, 'sessions.json'));
-    this.traceTracker = new TraceTracker(5000, config.tracePersist);
+    this.traceTracker = new TraceTracker(TRACE_RING_CAPACITY, config.tracePersist);
     this.captureRecorder = new CaptureRecorder(config.requestCapture);
     // Session-snapshot handoff plane (ADR-0038) — separate from capture: an
     // incremental, semantic transcript written for conversation MOVES, not a
