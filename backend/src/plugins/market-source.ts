@@ -53,19 +53,58 @@ interface CommandResult {
  * orphaned pipes, no interleaved output).
  */
 function run(command: string, args: string[], cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv): CommandResult {
-  const result = spawnSync(command, args, {
-    cwd,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    windowsHide: true,
-    env: env ?? process.env,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  return {
-    ok: result.status === 0 && !result.error,
-    stdout: result.stdout ?? '',
-    stderr: `${result.stderr ?? ''}${result.error ? String(result.error.message) : ''}`,
-  };
+  // A gateway started by a service manager, a desktop sidecar or a container
+  // entrypoint often has a MINIMAL PATH that omits the installer's bin dir
+  // (`~/.bun/bin`, `$BUN_INSTALL/bin`). The toolchain is present and working;
+  // the process just cannot see it by bare name. Try PATH first, then the
+  // well-known install locations, and only report "missing" when none spawn.
+  let lastError: string | undefined;
+  for (const bin of toolCandidates(command)) {
+    const result = spawnSync(bin, args, {
+      cwd,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: env ?? process.env,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (result.error && (result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+      lastError = String(result.error.message);
+      continue;
+    }
+    return {
+      ok: result.status === 0 && !result.error,
+      stdout: result.stdout ?? '',
+      stderr: `${result.stderr ?? ''}${result.error ? String(result.error.message) : ''}`,
+    };
+  }
+  return { ok: false, stdout: '', stderr: lastError ?? `${command}: not found` };
+}
+
+/** The command itself plus fallback binaries for tools whose installer puts them
+ *  outside a service's PATH. Absolute paths are tried only when the bare name
+ *  spawn fails with ENOENT, so a normally-installed tool behaves exactly as before. */
+function toolCandidates(command: string): string[] {
+  const exe = process.platform === 'win32' ? `${command}.exe` : command;
+  const candidates = [command];
+  if (command === 'bun') {
+    const home = process.env.HOME || process.env.USERPROFILE || '';
+    if (process.env.BUN_INSTALL) candidates.push(path.join(process.env.BUN_INSTALL, 'bin', exe));
+    if (home) candidates.push(path.join(home, '.bun', 'bin', exe));
+    if (process.platform === 'win32') {
+      if (process.env.LOCALAPPDATA) candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'bun', 'bin', exe));
+    } else {
+      candidates.push(path.join('/usr/local/bin', exe), path.join('/usr/bin', exe));
+    }
+  } else if (command === 'git') {
+    if (process.platform === 'win32') {
+      if (process.env.ProgramFiles) candidates.push(path.join(process.env.ProgramFiles, 'Git', 'cmd', exe));
+      if (process.env['ProgramFiles(x86)']) candidates.push(path.join(process.env['ProgramFiles(x86)']!, 'Git', 'cmd', exe));
+    } else {
+      candidates.push(path.join('/usr/bin', exe), path.join('/usr/local/bin', exe), path.join('/opt/homebrew/bin', exe));
+    }
+  }
+  return [...new Set(candidates)];
 }
 
 /** A one-line, operator-legible reason from a failed child. Child output is

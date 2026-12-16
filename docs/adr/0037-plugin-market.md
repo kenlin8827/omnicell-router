@@ -119,6 +119,17 @@ applied to both. The files are base64 `content` in the contents endpoint; the
 default branch a read pins to comes from the repository metadata answer, never
 an assumption of `main`.
 
+**An API refusal falls back to raw, and a 403 rate limit is named as one.** The
+API is the primary read, but a gateway whose anonymous 60/hour budget is spent
+(or whose network cannot reach `api.github.com`) must not turn a public plugin
+repository into a "PRIVATE or does not exist" card. `fetchRepoFile` therefore
+tries `raw.githubusercontent.com` for the SAME file after an API refusal (403,
+404, 429, 5xx, or a transport error; `HEAD` stands for the default branch), and
+keeps the API's diagnosis if raw fails too. GitHub uses 403 for both a
+permission refusal and an exhausted budget, so `failureInfo` reads
+`x-ratelimit-remaining` and the JSON `message`: a rate limit gets a
+wait-or-configure-a-token sentence, never the fine-grained-token scope hint.
+
 A failed re-read keeps the LAST GOOD row and reports `stale`, which is the
 difference between "this plugin is gone" and "this gateway could not reach
 GitHub". A row with no previous answer says what failed instead of vanishing.

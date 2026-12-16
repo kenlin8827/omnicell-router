@@ -488,11 +488,59 @@ async function fetchRepoFile(
     marketAuthHeaders(token),
     FETCH_TIMEOUT_MS
   );
-  if (!api.ok) return { ok: false, status: api.status, error: api.error };
+  if (!api.ok) {
+    // API first (ADR-0037): one host, one 60/hour budget. When the API refuses
+    // — most often an ANONYMOUS rate limit (60 requests/hour shared per egress
+    // IP), or a network that cannot reach api.github.com — fall back to the raw
+    // host for THIS file. Raw is not on the API's budget, and it is the same
+    // host the registry itself is pulled from, so a gateway that shows cards at
+    // all can usually read them. The fallback only runs AFTER an API REFUSAL: a
+    // 200 with a malformed body is not a transport problem, and a 401 is an
+    // invalid credential that raw would refuse with the same token.
+    const refused = api.status === undefined
+      || api.status === 403
+      || api.status === 404
+      || api.status === 429
+      || api.status >= 500;
+    if (refused) {
+      const raw = await fetchRawRepoFile(entry, path, transport, ref, limit, token);
+      if (raw.ok) return raw;
+    }
+    // Raw answering 404 must not overwrite the API's own diagnosis: a 403 rate
+    // limit stays a rate limit, a 404 missing-manifest stays the private hint.
+    return { ok: false, status: api.status, error: api.error, ...(api.rateLimited ? { rateLimited: true } : {}) };
+  }
   if (typeof api.value.content !== 'string') return { ok: false, error: 'no content in the GitHub answer' };
   const bytes = Buffer.from(api.value.content, 'base64');
   if (bytes.byteLength > limit) return { ok: false, error: `the file exceeds the ${Math.round(limit / 1024)} KiB cap` };
   return { ok: true, value: bytes };
+}
+
+/** One repository file straight from `raw.githubusercontent.com` — the fallback
+ *  when the GitHub API refuses a read (see `fetchRepoFile`). `HEAD` resolves the
+ *  repository's default branch without spending an API call to learn its name. */
+async function fetchRawRepoFile(
+  entry: NormalizedRegistryEntry,
+  repoPath: string,
+  transport: typeof fetch,
+  ref: string | undefined,
+  limit: number,
+  token?: string | null
+): Promise<FetchResult<Uint8Array>> {
+  const refSegment = encodeURIComponent(ref ?? 'HEAD').replace(/%2F/g, '/');
+  const url = `https://raw.githubusercontent.com/${entry.repo}/${refSegment}/${repoPath}`;
+  try {
+    const res = await transport(url, {
+      headers: { ...marketAuthHeaders(token), 'User-Agent': 'OmniCellRouter/plugin-market' },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return { ok: false, status: res.status, ...(await failureInfo(res)) };
+    const bytes = await readCapped(res, limit);
+    if (!bytes) return { ok: false, error: `the file exceeds the ${Math.round(limit / 1024)} KiB cap` };
+    return { ok: true, value: bytes };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** Where a market read goes out. `direct` is the default: this console action
@@ -1275,7 +1323,37 @@ export function rowAuthToken(key: string, settings?: MarketSettings): string | u
   return resolved ?? envGithubToken();
 }
 
-type FetchResult<T> = { ok: true; value: T } | { ok: false; status?: number; error: string };
+type FetchResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; status?: number; error: string; rateLimited?: boolean };
+
+/** Turn a non-2xx GitHub answer into a one-line reason AND say whether it is a
+ *  RATE LIMIT. GitHub answers 403 for BOTH a permission refusal and an exhausted
+ *  request budget, and the fix differs completely (grant Contents: Read-only vs
+ *  configure a token / wait). Reading the headers and the JSON `message` is the
+ *  only way to tell them apart — the status alone cannot. */
+async function failureInfo(res: Response): Promise<{ error: string; rateLimited?: boolean }> {
+  let message = '';
+  try {
+    const raw = (await res.text()).slice(0, 1000);
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown };
+      if (typeof parsed.message === 'string') message = parsed.message.trim();
+    } catch {
+      // A plain-text 404 ("missing") carries no message worth surfacing.
+    }
+  } catch {
+    // Body unreadable: the status is still the answer.
+  }
+  const limited = res.status === 429
+    || res.headers.get('x-ratelimit-remaining') === '0'
+    || (res.status === 403 && /rate limit|secondary rate|abuse detection/i.test(message));
+  const clean = message.replace(/\s+/g, ' ').slice(0, 200);
+  return {
+    error: clean ? `HTTP ${res.status}: ${clean}` : `HTTP ${res.status}`,
+    ...(limited ? { rateLimited: true } : {}),
+  };
+}
 
 async function readCapped(res: Response, cap: number): Promise<Uint8Array | undefined> {
   const declared = Number(res.headers.get('content-length') ?? '');
@@ -1350,7 +1428,7 @@ async function fetchText(
       headers: marketAuthHeaders(token),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    if (!res.ok) return { ok: false, status: res.status, ...(await failureInfo(res)) };
     return { ok: true, value: await res.text() };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1381,12 +1459,19 @@ async function fetchJsonWithHeaders<T>(
   headers: Record<string, string>,
   timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<FetchResult<T>> {
+  let res: Response;
   try {
-    const res = await transport(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    return { ok: true, value: (await res.json()) as T };
+    res = await transport(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  if (!res.ok) return { ok: false, status: res.status, ...(await failureInfo(res)) };
+  try {
+    return { ok: true, value: (await res.json()) as T };
+  } catch {
+    // A 2xx with a non-JSON body is a CONTENT problem, not a transport one — it
+    // answers 200 so callers do not mistake it for a failed connection.
+    return { ok: false, status: 200, error: 'the answer is not JSON' };
   }
 }
 
@@ -1939,6 +2024,23 @@ function privateRepoHint(key: string): string {
   return 'no such repository, or it is private and the source token cannot read it — a fine-grained token must list this repository explicitly';
 }
 
+/** The tail for a GitHub read refused by a RATE LIMIT, not by visibility or
+ *  permissions. GitHub answers 403 for both, but the fix is different: this one
+ *  is a wait-or-configure-a-token answer, never "grant Contents: Read-only". */
+function rateLimitHint(key: string): string {
+  const token = tokenForRowKey(key);
+  if (token === null) {
+    return 'GitHub API rate limit reached — this source carries no token, so its reads are anonymous (60 requests/hour per IP); add a token to the source or retry later';
+  }
+  if (typeof token === 'string') {
+    return "GitHub API rate limit reached for this source's token — retry later or use a token with a higher limit";
+  }
+  if (envGithubToken()) {
+    return 'GitHub API rate limit reached for the configured GitHub token — retry later';
+  }
+  return 'GitHub API rate limit reached — anonymous reads share 60 requests/hour per IP; configure GITHUB_TOKEN (or the local GitHub token) or retry later';
+}
+
 /** Read one repository into a market row. Never throws. `staleFallback` is true
  *  when an upstream read failed and the LAST GOOD cached row answered instead —
  *  the caller reports it as `stale`, which is a different sentence from "the
@@ -2003,8 +2105,13 @@ async function fetchRow(
     return {
       row: {
         ...base,
-        error:
-          manifestBytes.status === 404 || manifestBytes.status === 403
+        error: manifestBytes.rateLimited
+          ? // A 403 from GitHub may be a permission refusal OR an exhausted
+            // request budget (anonymous: 60/hour shared per IP). Saying
+            // "PRIVATE or does not exist" for a rate limit sends the operator
+            // hunting for a repo that is public and fine.
+            `cannot read ${entry.repo} — ${rateLimitHint(base.key)}`
+          : manifestBytes.status === 404 || manifestBytes.status === 403
             ? // GitHub answers 404 (not 403) for a PRIVATE repository the token
               // cannot see, so the two are one sentence with an actionable tail:
               // without this, a customer's mis-scoped token reads as "this plugin

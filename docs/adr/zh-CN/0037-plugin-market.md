@@ -52,6 +52,8 @@ ADR-0032 让插件可选，并移除了所有自动包来源：全新安装零�
 
 读取走 GitHub **API**，而不是 `raw.githubusercontent`：原始文件主机在部分网络不可达，而 `api.github.com` 可用；这样每个文件都和 star/最后推送那次读取走同一主机，只花一份 60/小时预算而不是两份，可选的 `GITHUB_TOKEN`（`harness/common/github.ts`）对两者同时生效。文件来自 contents 端点的 base64 `content`；读取所钉的分支取自仓库元信息，绝不假定为 `main`。
 
+**API 拒绝读取时回退到 raw，且 403 限流要明确说成限流。** API 是首选读取路径，但网关的匿名 60/小时预算耗尽（或网络到不了 `api.github.com`）时，不能把一个公开的插件仓库变成「PRIVATE 或不存在」的卡片。所以 `fetchRepoFile` 在 API 拒绝（403、404、429、5xx 或传输失败；`HEAD` 代表默认分支）后，会用 `raw.githubusercontent.com` 读取同一个文件；raw 也失败时保留 API 给出的诊断。GitHub 对权限拒绝和预算耗尽都答 403，因此 `failureInfo` 会看 `x-ratelimit-remaining` 和 JSON 的 `message`：限流给的是「等待或配置令牌」的句子，而不是 fine-grained 令牌的权限范围提示。
+
 重新读取失败时保留**上次成功**的行并标记 `stale`——这正是"这个插件没了"与"这个网关连不上 GitHub"的区别。没有上一次答案的行会说明失败原因，而不是消失。
 
 安装状态（`installed`、`installed.updateAvailable`）每次读取都从**实时**插件列表合成、绝不缓存：一分钟前安装的插件，必须在九分钟前的清单答案之上读作"已安装"。**来源标记（`origin`、`originLabel`）出于同样的理由也实时合成。** 它是**条目**的属性（同一次读取从 `market.json` 与 `source-index.json` 重建），而不是缓存那一行时所依据的清单答案的一部分，所以命中缓存（根本不会走到 `fetchRow`）也要取条目当前的 `originLabel`。否则改了一个源的标签后，它的旧名字会一直留在每张卡片上，直到三十分钟 TTL 到期。

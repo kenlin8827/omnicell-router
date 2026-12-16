@@ -330,6 +330,49 @@ describe('market rows', () => {
     expect(row.repo).toBe(REPO);
   });
 
+  it('reads a PUBLIC repository from the raw host when the GitHub API is rate limited', async () => {
+    writeRegistry(`export const plugins = ['${REPO}'];`);
+    const rateLimited = () =>
+      new Response(JSON.stringify({ message: 'API rate limit exceeded for 203.0.113.7.' }), {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0' },
+      });
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.github.com/')) return rateLimited();
+      if (url === `https://raw.githubusercontent.com/${REPO}/HEAD/plugin.json`) {
+        return response(JSON.stringify(MANIFEST), { type: 'application/json' });
+      }
+      if (url === `https://raw.githubusercontent.com/${REPO}/HEAD/logo.svg`) return response(SVG, { type: 'image/svg+xml' });
+      return response('not found', { status: 404 });
+    }) as typeof fetch;
+    const snapshot = await loadMarket({ refresh: true, fetchImpl } as never);
+    const row = snapshot.rows[0]!;
+    // The anonymous 60/hour API budget is exhausted; the card still reads from
+    // raw instead of telling the operator a public repo is private.
+    expect(row.error).toBeUndefined();
+    expect(row.id).toBe('widget-models');
+    expect(row.version).toBe('1.4.2');
+  });
+
+  it('names a GitHub API rate limit as a rate limit when the raw fallback fails too', async () => {
+    writeRegistry(`export const plugins = ['${REPO}'];`);
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.github.com/repos/')) {
+        return new Response(JSON.stringify({ message: 'API rate limit exceeded for 203.0.113.7.' }), {
+          status: 403,
+          headers: { 'x-ratelimit-remaining': '0' },
+        });
+      }
+      return response('not found', { status: 404 });
+    }) as typeof fetch;
+    const snapshot = await loadMarket({ refresh: true, fetchImpl } as never);
+    const row = snapshot.rows[0]!;
+    expect(row.error).toContain('rate limit');
+    expect(row.error).not.toContain('PRIVATE');
+  });
+
   it('is served from the disk cache on a second read, then reports STALE when upstream fails', async () => {
     writeRegistry(`export const plugins = ['${REPO}'];`);
     const first = await loadMarket({ refresh: true, fetchImpl: marketFetch() } as never);
