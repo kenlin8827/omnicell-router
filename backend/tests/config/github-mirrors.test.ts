@@ -32,6 +32,20 @@ beforeEach(() => {
   configureGitHubMirrors([]);
 });
 
+describe('classifyGitHubUrl — repository archives', () => {
+  it('makes a source archive mirror-eligible like a release asset', () => {
+    const archive = 'https://github.com/o/r/archive/refs/tags/v1.zip';
+    expect(classifyGitHubUrl(archive)).toBe('archive');
+    expect(classifyGitHubUrl('https://github.com/o/r/archive/main.tar.gz')).toBe('archive');
+    expect(classifyGitHubUrl('https://github.com/o/r/archive')).toBeUndefined();
+    configureGitHubMirrors(['https://gh-proxy.com/']);
+    expect(githubSourcesFor(archive, 'direct')).toEqual([
+      `https://gh-proxy.com/${archive}`,
+      archive,
+    ]);
+  });
+});
+
 describe('parseGitHubMirrors', () => {
   it('normalizes prefixes, keeps {url} templates and drops the origin itself', () => {
     const parsed = parseGitHubMirrors([

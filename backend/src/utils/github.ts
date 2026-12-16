@@ -17,8 +17,9 @@
  * The safety line is enforced here, not by callers: only GET/HEAD without an
  * `Authorization`/`Cookie`/`Proxy-Authorization` header is mirror-eligible, and
  * only `api.github.com`, `raw.githubusercontent.com`,
- * `github.com/<owner>/<repo>/raw/*`, release assets, release pages and clone
- * URLs are classified. A redirect target is never reclassified.
+ * `github.com/<owner>/<repo>/raw/*`, release assets, repository source
+ * archives, release pages and clone URLs are classified. A redirect target is
+ * never reclassified.
  */
 import {
   GITHUB_CLONE_CAPABILITY_STALE_MS,
@@ -38,7 +39,7 @@ const GITHUB_USER_AGENT = 'omnicellrouter-harness';
 const MIRROR_REQUEST_TIMEOUT_MS = 8_000;
 let mirrorFirstByteTimeoutMs = MIRROR_REQUEST_TIMEOUT_MS;
 
-export type GitHubUrlClass = 'api' | 'raw' | 'asset' | 'git' | 'page';
+export type GitHubUrlClass = 'api' | 'raw' | 'asset' | 'git' | 'page' | 'archive';
 export type GitHubFailureDisposition = 'transport' | 'rate' | 'resource' | 'content';
 
 /** A GitHub read with a content-aware fallback to the origin. */
@@ -165,6 +166,7 @@ export function classifyGitHubUrl(url: string): GitHubUrlClass | undefined {
   const parts = parsed.pathname.split('/').filter(Boolean);
   if (parts.length >= 5 && parts[2] === 'releases' && parts[3] === 'download') return 'asset';
   if (parts.length >= 4 && parts[2] === 'raw') return 'raw';
+  if (parts.length >= 4 && parts[2] === 'archive') return 'archive';
   if (parts.length >= 3 && parts[2] === 'releases') return 'page';
   if (parts.length === 2 && parts[1]!.toLowerCase().endsWith('.git')) return 'git';
   return undefined;

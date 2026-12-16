@@ -2,6 +2,7 @@
 
 - Status: Accepted (implemented)
 - Date: 2026-12-11
+- Amended: 2026-12-13 — repository source archives are mirror-eligible
 - Related: ADR-0007 (config book-sets), ADR-0010 (provider-def truth), ADR-0030 (artifact transport), ADR-0043 (verified downloads)
 
 ## Context
@@ -62,6 +63,7 @@ prefixes`) takes effect without a restart.
 | `api` | `api.github.com/*` |
 | `raw` | `raw.githubusercontent.com/*`, `github.com/*/raw/*` |
 | `asset` | `github.com/*/releases/download/*` |
+| `archive` | `github.com/<owner>/<repo>/archive/*` |
 | `page` | `github.com/<owner>/<repo>/releases[/latest\|/tag/<tag>]` |
 | `git` | `github.com/<owner>/<repo>.git` |
 

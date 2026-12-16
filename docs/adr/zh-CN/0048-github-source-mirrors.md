@@ -2,6 +2,7 @@
 
 - 状态: 已接受（已实现）
 - 日期: 2026-12-11
+- 修订: 2026-12-13——仓库源码归档也可走镜像
 - 关联: ADR-0007（配置书本集）、ADR-0010（provider 定义真值）、ADR-0030（产物传输）、ADR-0043（校验下载）
 
 ## 背景
@@ -36,6 +37,7 @@ GitHub 几乎是本网关所有产物的上游：网关自身、llama.cpp 构建
 | `api` | `api.github.com/*` |
 | `raw` | `raw.githubusercontent.com/*`、`github.com/*/raw/*` |
 | `asset` | `github.com/*/releases/download/*` |
+| `archive` | `github.com/<owner>/<repo>/archive/*` |
 | `page` | `github.com/<owner>/<repo>/releases[/latest\|/tag/<tag>]` |
 | `git` | `github.com/<owner>/<repo>.git` |
 
