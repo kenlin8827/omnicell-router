@@ -167,6 +167,8 @@ export interface ClientActionResult {
   params?: Record<string, string>;
   /** Advise-only findings from a SUCCESSFUL setup (CA trust, listener state). */
   warnings?: ClientActionWarning[];
+  /** True when the client requires the user to paste the API key into its own SecretStorage UI. */
+  secretStoragePending?: boolean;
 }
 
 /**

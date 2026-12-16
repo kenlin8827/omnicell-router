@@ -12,6 +12,7 @@ import { KimiClientAdapter } from './kimi.js';
 import { OpenClawClientAdapter } from './openclaw.js';
 import { WorkBuddyClientAdapter } from './workbuddy.js';
 import { ClineClientAdapter } from './cline.js';
+import { VSCodeClientAdapter } from './vscode.js';
 
 /**
  * The hooks this BUILD ships — one instance per client id.
@@ -47,4 +48,5 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   openclaw: new OpenClawClientAdapter(),
   workbuddy: new WorkBuddyClientAdapter(),
   cline: new ClineClientAdapter(),
+  vscode: new VSCodeClientAdapter(),
 };

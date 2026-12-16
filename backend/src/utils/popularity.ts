@@ -41,6 +41,7 @@ const POPULARITY_ROWS: readonly (readonly string[])[] = [
   ['gemini-cli'],
   ['windsurf'],
   ['cline'],
+  ['vscode'],
   ['amp'],
   ['omp'],
   ['kimi'],

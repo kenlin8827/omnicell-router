@@ -5,19 +5,15 @@ import { comboEnvelope, tierAliasEnvelope } from '../../providers/virtual-meta.j
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 
 /**
- * Client-hook model metadata — the per-entry enrichment written into client
- * config files that declare rich model records (pi's `models.json`). The
- * entry vocabulary is pi's: its `/thinking` picker reads `reasoning` +
- * `thinkingLevelMap` (absent → the model reads as non-thinking and no
- * thinking level can be set), the `/model` picker reads `name`, compaction
- * reads `contextWindow` / `maxTokens`, and the session cost footer reads
- * `cost` (USD per million tokens — the same unit the gateway catalog and
- * registry pricing already use).
+ * Shared catalog facts for client adapters that write model entries. Each
+ * adapter projects only the fields its target format supports.
  */
 
 export interface ClientModelMeta {
   /** Catalog display name for the client's model picker. */
   name?: string;
+  /** Whether the model declares tool-calling support. */
+  toolCall?: boolean;
   /** Whether the client should expose a thinking-level picker at all. */
   reasoning: boolean;
   /** pi `thinkingLevelMap` — pi level → wire value; null marks an unsupported level. */
@@ -79,6 +75,7 @@ function envToDisplayMeta(env: {
   contextWindow?: number;
   maxTokens?: number;
   imageInput?: boolean;
+  toolCall?: boolean;
   pricing?: { input: number; output: number; cacheRead: number; cacheWrite?: number };
   leaderName?: string;
 }): Omit<ClientModelMeta, 'reasoning'> {
@@ -87,6 +84,7 @@ function envToDisplayMeta(env: {
     ...(env.contextWindow ? { contextWindow: env.contextWindow } : {}),
     ...(env.maxTokens ? { maxTokens: env.maxTokens } : {}),
     ...(env.imageInput ? { input: ['text', 'image'] } : {}),
+    ...(env.toolCall !== undefined ? { toolCall: env.toolCall } : {}),
     ...(env.pricing ? { cost: piCost(env.pricing) } : {}),
   };
 }
@@ -108,6 +106,7 @@ function piCost(pricing: { input?: number; output?: number; cacheRead?: number; 
 function displayMeta(cat: CatalogModel): Omit<ClientModelMeta, 'reasoning'> {
   return {
     ...(cat.name ? { name: cat.name } : {}),
+    ...(cat.tool_call !== undefined ? { toolCall: cat.tool_call } : {}),
     ...(cat.limit?.context ? { contextWindow: cat.limit.context } : {}),
     ...(cat.limit?.output ? { maxTokens: cat.limit.output } : {}),
     ...(Array.isArray(cat.modalities?.input) && cat.modalities!.input!.includes('image') ? { input: ['text', 'image'] } : {}),

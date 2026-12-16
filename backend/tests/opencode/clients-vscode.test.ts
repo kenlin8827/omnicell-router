@@ -1,0 +1,214 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { VSCodeClientAdapter, vscodeConfigPath } from '../../src/cli/clients/vscode.js';
+import { CORE_ADAPTERS } from '../../src/cli/clients/core-adapters.js';
+import { setGatewayMetaDeps, type GatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
+import type { ProviderRegistry } from '../../src/providers/registry.js';
+import type { CatalogProviderRecord } from '../../src/opencode/catalog/types.js';
+
+describe('VS Code client adapter', () => {
+  let tempDir: string;
+  let configPath: string;
+  let adapter: VSCodeClientAdapter;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-vscode-'));
+    configPath = path.join(tempDir, 'chatLanguageModels.json');
+    adapter = new VSCodeClientAdapter();
+    adapter.getConfigPath = () => configPath;
+  });
+
+  afterEach(() => {
+    setGatewayMetaDeps(undefined);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const readConfig = (): Record<string, unknown>[] =>
+    JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>[];
+
+  it('is registered and resolves the platform-specific default profile path', () => {
+    expect(CORE_ADAPTERS.vscode).toBeInstanceOf(VSCodeClientAdapter);
+    expect(vscodeConfigPath('win32', 'C:\\Users\\test', { APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }))
+      .toBe(path.join('C:\\Users\\test\\AppData\\Roaming', 'Code', 'User', 'chatLanguageModels.json'));
+  });
+
+  it('adds a Chat Completions endpoint and preserves unrelated providers through re-setup and teardown', async () => {
+    const userProvider = {
+      name: 'Local Ollama',
+      vendor: 'ollama',
+      models: [{ id: 'local-model' }],
+    };
+    fs.writeFileSync(configPath, JSON.stringify([userProvider]), 'utf8');
+
+    const setup = await adapter.setup({
+      port: 4321,
+      apiKey: 'ocr-key',
+      models: { main: 'auto' },
+      extraModels: ['openai/gpt-4.1'],
+      virtualModels: ['auto', 'pro'],
+    });
+    expect(setup.success).toBe(true);
+    expect(setup.secretStoragePending).toBe(true);
+
+    const providers = readConfig();
+    expect(providers[0]).toEqual(userProvider);
+    expect(providers).toHaveLength(2);
+    const ocr = providers[1];
+    expect(ocr).toMatchObject({
+      name: 'OmniCellRouter',
+      vendor: 'customendpoint',
+      apiKey: 'ocr-key',
+      apiType: 'chat-completions',
+    });
+    expect(ocr.models).toEqual([
+      expect.objectContaining({ id: 'auto', url: 'http://127.0.0.1:4321/v1/chat/completions' }),
+      expect.objectContaining({ id: 'pro' }),
+      expect.objectContaining({ id: 'openai/gpt-4.1' }),
+    ]);
+    expect((ocr.models as Record<string, unknown>[])[0]).not.toHaveProperty('toolCalling');
+    expect(fs.existsSync(`${configPath}.bak.ocr`)).toBe(true);
+    expect((await adapter.getStatus()).hooked).toBe(true);
+
+    await adapter.setup({ port: 5000, apiKey: 'new-key', models: { main: 'pro' }, virtualModels: ['pro'] });
+    const reconfigured = readConfig();
+    expect(reconfigured).toHaveLength(2);
+    expect(reconfigured[0]).toEqual(userProvider);
+    expect(reconfigured[1].apiKey).toBe('new-key');
+    expect(reconfigured[1].models).toEqual([
+      expect.objectContaining({ id: 'pro', url: 'http://127.0.0.1:5000/v1/chat/completions' }),
+    ]);
+
+    const teardown = await adapter.teardown();
+    expect(teardown.success).toBe(true);
+    expect(readConfig()).toEqual([userProvider]);
+    expect(fs.existsSync(`${configPath}.bak.ocr`)).toBe(false);
+  });
+
+  it('reserves most of the context window for input and tools', async () => {
+    const registry = {
+      getModel: (id: string) => ({ id, pricing: {} }),
+      getCombos: () => [],
+      getVariantExposures: () => [],
+    } as unknown as ProviderRegistry;
+    const catalog: CatalogProviderRecord[] = [{
+      id: 'openai',
+      custom: false,
+      connected: true,
+      sources: [],
+      models: [
+        { id: 'full-output', limit: { context: 128_000, output: 128_000 } },
+        { id: 'bounded-output', limit: { context: 128_000, output: 16_000 } },
+        { id: 'small-output', limit: { context: 128_000, output: 8_000 } },
+        { id: 'unknown-context', limit: { output: 12_000 } },
+        { id: 'plus-context', limit: { context: 200_000, output: 128_000 } },
+      ],
+    }];
+    const deps: GatewayMetaDeps = { registry, catalogList: async () => catalog };
+    setGatewayMetaDeps(() => deps);
+
+    await adapter.setup({
+      apiKey: 'ocr-key',
+      models: { main: 'openai/full-output' },
+      extraModels: [
+        'openai/bounded-output',
+        'openai/small-output',
+        'openai/unknown-context',
+        'openai/plus-context',
+      ],
+      virtualModels: [],
+    });
+
+    const models = readConfig()[0].models as Record<string, unknown>[];
+    expect(models[0]).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 12_800 });
+    expect(models[1]).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 12_800 });
+    expect(models[2]).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 8_000 });
+    expect(models[3]).toMatchObject({ maxOutputTokens: 12_000 });
+    expect(models[4]).toMatchObject({ contextWindow: 200_000, maxOutputTokens: 20_000 });
+  });
+
+  it('keeps the virtual alias name instead of showing the current tier leader', async () => {
+    const registry = {
+      getCombos: () => [],
+      getVariantExposures: () => [],
+      getCandidateModelsForTier: (tier: string) =>
+        tier === 'pro' ? [{ id: 'deepseek/deepseek-v4.1-flash', pricing: {} }] : [],
+    } as unknown as ProviderRegistry;
+    const catalog: CatalogProviderRecord[] = [{
+      id: 'deepseek',
+      custom: false,
+      connected: true,
+      sources: [],
+      models: [{
+        id: 'deepseek-v4.1-flash',
+        name: 'Deepseek-V4.1-Flash',
+        tool_call: true,
+        limit: { context: 128_000, output: 16_000 },
+      }],
+    }];
+    const deps: GatewayMetaDeps = { registry, catalogList: async () => catalog };
+    setGatewayMetaDeps(() => deps);
+
+    await adapter.setup({
+      apiKey: 'ocr-key',
+      models: { main: 'auto' },
+      virtualModels: ['auto'],
+    });
+
+    expect(readConfig()[0].models).toEqual([
+      expect.objectContaining({
+        id: 'auto',
+        name: 'Auto',
+        contextWindow: 128_000,
+        maxOutputTokens: 12_800,
+      }),
+    ]);
+  });
+
+  it('refuses malformed files, provider-name collisions, and missing gateway keys without writing', async () => {
+    fs.writeFileSync(configPath, '{invalid', 'utf8');
+    const malformed = await adapter.setup({ apiKey: 'ocr-key' });
+    expect(malformed.success).toBe(false);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('{invalid');
+
+    fs.writeFileSync(configPath, JSON.stringify([
+      { name: 'OmniCellRouter', vendor: 'openai', models: [] },
+    ]), 'utf8');
+    const collision = await adapter.setup({ apiKey: 'ocr-key' });
+    expect(collision.success).toBe(false);
+    expect(readConfig()[0].vendor).toBe('openai');
+
+    const missingKey = await adapter.setup();
+    expect(missingKey.success).toBe(false);
+    expect(readConfig()[0].vendor).toBe('openai');
+  });
+
+  it('preserves an existing VS Code SecretStorage input reference on re-setup', async () => {
+    fs.writeFileSync(configPath, JSON.stringify([
+      {
+        name: 'OmniCellRouter',
+        vendor: 'customendpoint',
+        apiKey: '${input:chat.lm.secret.-d0c9595}',
+        apiType: 'chat-completions',
+        models: [{ id: 'auto', url: 'http://127.0.0.1:4700/v1/chat/completions' }],
+      },
+    ]), 'utf8');
+
+    const setup = await adapter.setup({
+      port: 5000,
+      apiKey: 'plaintext-key',
+      models: { main: 'pro' },
+      virtualModels: ['pro'],
+    });
+    expect(setup.success).toBe(true);
+    expect(setup.secretStoragePending).toBe(false);
+
+    const updated = readConfig();
+    expect(updated).toHaveLength(1);
+    expect(updated[0].apiKey).toBe('${input:chat.lm.secret.-d0c9595}');
+    expect(updated[0].models).toEqual([
+      expect.objectContaining({ id: 'pro', url: 'http://127.0.0.1:5000/v1/chat/completions' }),
+    ]);
+  });
+});
