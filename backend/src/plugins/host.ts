@@ -42,7 +42,7 @@ import type {
 import type { ClientAdapter } from '../cli/clients/base.js';
 import { ENGINES, engineById, registerEngine, unregisterEngine, installedEnginesFor } from '../local/engines.js';
 import type { EngineDef } from '../local/engines.js';
-import { readGgufMeta } from '../local/gguf.js';
+import { readGgufMetaCached } from '../local/gguf.js';
 import { readLocalModelSettings, resolveHfEndpoint, resolveHfToken, resolveModelsDir } from '../local/settings.js';
 import { installArchiveToDest } from '../local/install.js';
 import { localProxyEnv } from '../local/transport.js';
@@ -260,7 +260,7 @@ export function buildEngineHostSdk(): EngineHostSdk {
   return (engineHostSdk ??= {
     ocrHome: () => getOcrHomeDir(),
     defaultCtx: () => LOCAL_DEFAULT_CTX,
-    readGgufMeta: (path) => readGgufMeta(path),
+    readGgufMeta: (path) => readGgufMetaCached(path, { fileType: true }),
     readLocalModelSettings: () => readLocalModelSettings(),
     hfCredentials: () => ({ endpoint: resolveHfEndpoint().url, ...(resolveHfToken().token ? { token: resolveHfToken().token } : {}) }),
     modelsDir: () => resolveModelsDir().dir,
@@ -797,7 +797,8 @@ async function importPlugin(
     if (existing && existing.source !== 'plugin') {
       throw new Error(`engine id '${declared.id}' is already owned by a built-in engine`);
     }
-    registerEngine({ ...declared, source: 'plugin' });
+    const logoUrl = manifest.logo ? `/api/admin/plugins/${encodeURIComponent(manifest.id)}/logo` : declared.logo;
+    registerEngine({ ...declared, source: 'plugin', ...(logoUrl ? { logo: logoUrl } : {}) });
   }
   // The claim's outbound-egress tiers (ADR-0018 Revision 5) travel with the registration,
   // not with the module object: `plugin.json` is the manifest truth, the stored

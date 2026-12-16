@@ -27,8 +27,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
+import { migrateEngineStorage } from './engine-storage.js';
 import { githubHeaders } from '../harness/common/github.js';
-import { resolveEngineEnabled } from './settings.js';
+import { readLocalModelSettings, resolveEngineEnabled } from './settings.js';
+import { effectiveCatalog } from './engine-catalog-store.js';
 import type {
   EngineAsset,
   EngineCatalog,
@@ -104,6 +106,14 @@ export interface EngineDef {
    * module itself, which cannot know how it was loaded.
    */
   source?: EngineSource;
+  /**
+   * Optional logo URL or bundled asset path for console display.
+   * For `local-engine` plugins, the plugin host populates this from the
+   * package manifest's `logo` (`/api/admin/plugins/<pluginId>/logo`).
+   * Core engines may declare a bundled asset path relative to the console's
+   * base URL (e.g. `engine-logos/llamacpp.svg`).
+   */
+  logo?: string;
   repo: string;
   /** One-line description the console shows on the engine card. */
   description: string;
@@ -156,6 +166,8 @@ export interface EngineDef {
    * keeps no engine-id list — the operator's stored row always wins.
    */
   enabledByDefault?: boolean;
+  /** Former directory basename under <ocrHome>; migrate into engines/<id> on registration. */
+  legacyHomeDirectory?: string;
   /**
    * The engine's position in the CONSOLE's engine list, lower = earlier
    * (ADR-0049 §2: a package engine registers at plugin load, AFTER the tree
@@ -193,6 +205,8 @@ export interface MatchedAssets {
 }
 
 export interface ResolvedRelease {
+  /** Source pins retain their full identity but are not published releases. */
+  kind?: 'release' | 'source';
   /** Release tag the console shows (`b12722`, `v0.2.27`). */
   tag: string;
   assets: string[];
@@ -248,6 +262,7 @@ const LLAMACPP_ASSET_BYTES: Record<string, number> = {
 const LLAMACPP: EngineDef = {
   id: 'llamacpp',
   name: 'llama.cpp',
+  logo: 'engine-logos/llamacpp.svg',
   repo: 'ggml-org/llama.cpp',
   description: 'llama-server speaks the OpenAI-compatible API; CPU/Vulkan/CUDA/ROCm/SYCL/Metal backends',
   descriptionKey: 'localModels.descLlamacpp',
@@ -452,6 +467,7 @@ export const ENGINES: EngineDef[] = new Proxy(ENGINE_REGISTRY, {
  * `'core'` (a tree module registering itself).
  */
 export function registerEngine(engine: EngineDef): void {
+  if (engine.legacyHomeDirectory) migrateEngineStorage(getOcrHomeDir(), engine.id, engine.legacyHomeDirectory);
   const row: EngineDef = engine.source === undefined ? { ...engine, source: 'core' } : engine;
   const at = ENGINE_REGISTRY.findIndex((existing) => existing.id === engine.id);
   if (at >= 0) {
@@ -482,12 +498,39 @@ export function unregisterEngine(id: string): boolean {
 
 /** Console display order (ADR-0049 §2): each engine declares `consoleRank` on
  *  its own EngineDef (a package engine cannot rely on registration order — it
- *  registers after boot), lower first, absent last. DISPLAY order only: the
- *  registry order stays the RANKING that decides which engine a model defaults
- *  to (a specialized engine must stay ahead of the permissive llama.cpp
+ *  registers after boot), lower first, absent last. This is the DEFAULT list
+ *  order; `sortEnginesByOperatorOrder` re-ranks it when the operator saved an
+ *  `engineOrder`. Registry order stays the fallback RANKING for default picks
+ *  (a specialized engine must stay ahead of the permissive llama.cpp
  *  fallback), and must never be used to paint lists. */
 export function sortEnginesForConsole<T extends { id: string; consoleRank?: number }>(rows: T[]): T[] {
   return [...rows].sort((a, b) => (a.consoleRank ?? Number.MAX_SAFE_INTEGER) - (b.consoleRank ?? Number.MAX_SAFE_INTEGER));
+}
+
+/**
+ * Operator preference order (`engineOrder` in local-settings, ADR-0045
+ * amendment 2026-12-13): the engines the operator listed first, in that
+ * order; every other row keeps the INPUT order after them. The catalog paints
+ * this and the default picks (`/plan`, `POST /runs`) resolve through it, so
+ * "the order in the engine card" and "what the gateway picks by default"
+ * cannot drift. It never filters and never changes a verdict — capability
+ * scans keep their own order.
+ */
+export function sortEnginesByOperatorOrder<T extends { id: string }>(rows: T[]): T[] {
+  const order = readLocalModelSettings().engineOrder;
+  if (!order || order.length === 0) return rows;
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const out: T[] = [];
+  for (const id of order) {
+    const row = byId.get(id);
+    if (!row) continue;
+    out.push(row);
+    byId.delete(id);
+  }
+  for (const row of rows) {
+    if (byId.has(row.id)) out.push(row);
+  }
+  return out;
 }
 
 export function engineById(id: string): EngineDef | null {
@@ -524,7 +567,7 @@ export function launchableEngines(): EngineDef[] {
  */
 export function engineServedArches(engine: EngineDef): string[] {
   const arches = new Set(engine.runtime?.familyArches ?? []);
-  for (const family of engine.runtime?.catalog?.()?.families ?? []) {
+  for (const family of effectiveCatalog(engine)?.families ?? []) {
     for (const arch of family.architectures ?? []) arches.add(arch);
   }
   return [...arches];
@@ -544,7 +587,7 @@ export function engineDeclaresHubCompat(engine: EngineDef): boolean {
   if (!runtime) return false;
   if (runtime.archForModelType || runtime.hubNativePackMarker) return true;
   if (engineServedArches(engine).length > 0) return true;
-  return (runtime.catalog?.()?.families ?? []).some(
+  return (effectiveCatalog(engine)?.families ?? []).some(
     (family) => family.layout.kind === 'shape-pack' || family.layout.kind === 'gguf-inplace',
   );
 }
@@ -559,7 +602,7 @@ export function engineDeclaresHubCompat(engine: EngineDef): boolean {
  *  never a finished shape pack either. */
 export function enginePackSuffixesFor(engine: EngineDef): string[] {
   const suffixes = new Set<string>();
-  for (const family of engine.runtime?.catalog?.()?.families ?? []) {
+  for (const family of effectiveCatalog(engine)?.families ?? []) {
     if (family.layout.kind !== 'shape-pack') continue;
     for (const model of family.models) {
       const rolesDeclared = model.files.some((file) => file.role !== undefined);
@@ -626,7 +669,7 @@ const componentIndexes = new WeakMap<EngineCatalog, Map<string, LayoutComponentO
 const NO_COMPONENTS: Map<string, LayoutComponentOwner> = new Map();
 
 function componentIndexFor(engine: EngineDef): Map<string, LayoutComponentOwner> {
-  const catalog = engine.runtime?.catalog?.() ?? null;
+  const catalog = effectiveCatalog(engine);
   if (!catalog) return NO_COMPONENTS;
   const cached = componentIndexes.get(catalog);
   if (cached) return cached;
@@ -700,7 +743,29 @@ export function engineSupportFor(
   const verdicts: Record<string, EngineServeVerdict> = {};
   const runnable: string[] = [];
   const component = layoutComponentFor(filePath);
+  // A `.gguf` can be an ADAPTER or a STEERING file rather than a checkpoint:
+  // both are loaded BESIDE weights (`--lora` / `--control-vector`) and neither
+  // can serve on its own. Answering from the header fact beats letting an engine
+  // fail later with an architecture complaint the operator cannot act on.
+  const notAModel: 'adapter-file' | 'control-vector-file' | null = meta?.adapter
+    ? 'adapter-file'
+    : meta?.control
+      ? 'control-vector-file'
+      : null;
   for (const engine of launchableEngines()) {
+    // The role of the FILE outranks every engine's opinion: an adapter or a
+    // vector is never a launchable checkpoint, whatever the arch says.
+    if (notAModel) {
+      verdicts[engine.id] = {
+        serves: false,
+        family: false,
+        code: notAModel,
+        reason: notAModel === 'adapter-file'
+          ? 'this file is a LoRA adapter, not weights: it is applied with --lora beside a model and cannot run on its own'
+          : 'this file is a control vector, not weights: it is applied with --control-vector beside a model and cannot run on its own',
+      };
+      continue;
+    }
     // The per-engine console switch (ADR-0045 §10) is asked BEFORE the engine's
     // own answer: a disabled engine answers like any other cannot-serve, so it
     // never lands in `runnable` and the console's verdict list still shows WHY
@@ -926,6 +991,7 @@ export interface EngineTargetAvailability {
 
 /** The release probe the console renders per engine card. */
 export interface EngineAvailability {
+  kind?: 'release' | 'source';
   id: EngineId;
   /** Resolved release tag (`b12728`, `v0.2.22`); absent when the lookup failed. */
   tag?: string;
@@ -964,7 +1030,7 @@ export async function probeEngineAvailability(engine: EngineDef, fetchImpl?: typ
       ? { available: true, ...(matched.version !== release.tag ? { version: matched.version } : {}) }
       : { available: false };
   }
-  return { id: engine.id, tag: release.tag, targets };
+  return { id: engine.id, tag: release.tag, targets, ...(release.kind ? { kind: release.kind } : {}) };
 }
 
 /** Install root: `<ocrHome>/engines/<engineId>/<version>/`. */

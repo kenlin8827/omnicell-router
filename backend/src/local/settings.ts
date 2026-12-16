@@ -69,6 +69,12 @@ export interface LocalModelSettings {
    *  are stored — the flag mirrors `InstalledModel.enabled`, and absence is
    *  the one spelling of "enabled". */
   engines?: Record<string, { enabled?: boolean }>;
+  /** Operator engine preference order (`/local-settings` engine card): engine
+   *  ids, highest priority first. Listed engines lead the console catalog (the
+   *  run picker included) and are the default pick ahead of unlisted engines,
+   *  which keep the catalog order after them (ADR-0045 amendment 2026-12-13).
+   *  Absent = catalog order alone. */
+  engineOrder?: string[];
   /** Opt-in automatic import from known model libraries (ADR-0043). A source
    *  is watched only while its row is `true`; sync registers NEW GGUF files
    *  in place and never removes a row whose file disappeared. */
@@ -199,6 +205,19 @@ export function readLocalModelSettings(): LocalModelSettings {
         if (typeof enabled === 'boolean') clean[engineId] = { enabled };
       }
       if (Object.keys(clean).length > 0) out.engines = clean;
+    }
+    // Operator engine preference order: strings only, trimmed and deduped.
+    // Unknown ids are KEPT — a package engine can be unregistered for a while,
+    // and its position must survive to the reinstall; the sorter skips ids no
+    // registry row carries.
+    if (Array.isArray(parsed.engineOrder)) {
+      const order: string[] = [];
+      for (const raw of parsed.engineOrder) {
+        if (typeof raw !== 'string') continue;
+        const id = raw.trim();
+        if (id && !order.includes(id)) order.push(id);
+      }
+      if (order.length > 0) out.engineOrder = order;
     }
     // Library auto-sync opt-ins: only an explicit `true` turns a source on.
     // `false`/junk read as off and are dropped on the next write, so a

@@ -45,8 +45,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_LOCAL_RUN_PORT,
+  LOCAL_HOST_RAM_FLOOR_MB,
+  LOCAL_HOST_RAM_GUARD_SAMPLES,
+  LOCAL_HOST_RAM_GUARD_TICK_MS,
+  LOCAL_HOST_RAM_HEADROOM_MB,
   LOCAL_RUN_LOG_KEEP_RUNS,
   LOCAL_RUN_MAX_RESTARTS,
+  LOCAL_RUN_AFTER_READY_TIMEOUT_MS,
   LOCAL_RUN_READOPT_INTERVAL_MS,
   LOCAL_RUN_READY_TIMEOUT_MS,
   LOCAL_RUN_RESTART_WINDOW_MS,
@@ -64,12 +69,13 @@ import {
   type EngineDef,
   type InstalledEngine,
 } from './engines.js';
-import type { EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
-import { readGgufMeta } from './gguf.js';
+import type { EngineAfterReadyInput, EngineLaunchTarget, EngineSpawnSpec } from './engine-runtime.js';
+import { readGgufMeta, readGgufMetaCached, type GgufMeta } from './gguf.js';
 import { autoCtx, engineOwnedCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0 } from './plan.js';
-import { modelsRoot, profileFor, profilesOf, readInstalledModels, recordLaunchHistory, refreshDraftMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
+import { controlCompanionPaths, isAttachmentOnly, loraCompanionPaths, modelsRoot, profileFor, profilesOf, readInstalledModels, recordLaunchHistory, refreshCompanionMatchFor, setLaunchDefaults, type InstalledModel } from './model-store.js';
 import { detectDependencies, type DetectReport } from './detect.js';
 import { findBinaries } from './install.js';
+import { detectStorageForPath } from './storage.js';
 
 export { llamaServerArgs } from './llamacpp.js';
 
@@ -135,6 +141,8 @@ export const DEFAULT_RUN_OPTIONS: LocalRunOptions = {
 };
 
 export interface LocalRun {
+  /** Snapshot of defaults on the spawned process; absent on older/adopted runs. */
+  requestDefaults?: { temperature?: number };
   id: string;
   modelId: string;
   /** Engine + build target actually launched (`llamacpp` / `vulkan`). */
@@ -199,11 +207,20 @@ export interface LocalRunnerDeps {
    *  a pid this process did not spawn (a recycled pid belongs to someone else). */
   processCommandLineImpl?: (pid: number) => string | null;
   readyTimeoutMs?: number;
+  /** Deadline of the engine's post-start configuration step (`afterReady`);
+   *  absent = `LOCAL_RUN_AFTER_READY_TIMEOUT_MS`. */
+  afterReadyTimeoutMs?: number;
   pollIntervalMs?: number;
   /** Minimum gap between two re-adoption probes of closed rows. */
   readoptIntervalMs?: number;
   /** Skip the actual health HTTP probe (unit tests drive status directly). */
   healthProbe?: (port: number) => Promise<boolean>;
+  /** Total system RAM in MiB — the launch gate's fact (ADR-0055). Absent =
+   *  `os.totalmem()`. */
+  totalMemMb?: () => number;
+  /** Free system RAM in MiB — the running-model guard's fact. Absent =
+   *  `os.freemem()`. */
+  freeMemMb?: () => number;
 }
 
 let testDeps: LocalRunnerDeps | null = null;
@@ -280,6 +297,20 @@ const LINE_MAX_CHARS = 2000;
 /** One re-adoption probe per id per interval; cleared when the row is
  *  re-adopted, re-closed or deleted. */
 const lastReadoptProbe = new Map<string, number>();
+
+/* ------------------------------------------------------------------------- *
+ * Engine post-start configuration (`afterReady`)
+ * ------------------------------------------------------------------------- */
+
+/** Launch state each spawned PROCESS still owes its engine: set at spawn with
+ *  the exact facts the spawn plan received (profile overrides included) and
+ *  consumed once by the readiness flip. In memory on purpose — an adopted run
+ *  has no entry, because the previous process applied its configuration. */
+const afterReadyPending = new Map<string, EngineAfterReadyInput>();
+/** Runs whose `afterReady` step is executing right now. While an id is here
+ *  its status stays `starting`: flipping early would route clients to a run
+ *  whose state is still being applied. */
+const afterReadyInFlight = new Set<string>();
 
 /**
  * One raw child-process line as a log ring stores it; null = nothing to log.
@@ -507,6 +538,8 @@ function persist(run: LocalRun): void {
 function releaseRun(run: LocalRun): void {
   if (run.status === 'failed' || run.status === 'stopped') {
     lastReadoptProbe.delete(run.id);
+    afterReadyPending.delete(run.id);
+    afterReadyInFlight.delete(run.id);
     live.delete(run.id);
     // The transcript of a run that just ended may push an older ended run out
     // of the retention window (ADR-0043 §5) — its ring and snapshot go now,
@@ -720,6 +753,11 @@ function backendOf(engine: EngineDef, target: string): string {
 }
 
 let runSeq = 0;
+/** A launch is being planned/spawned in this process. Two near-simultaneous
+ *  starts both pass `servingRuns()` before either registers in `live`; this
+ *  flag — held across resolve + spawn — is what makes the one-model rule hold
+ *  under a double submit. */
+let launchInFlight = false;
 
 /** Inputs shared by a real launch and the console's command preview. */
 export interface ResolveLocalLaunchInput {
@@ -750,6 +788,8 @@ interface ResolvedLocalLaunch {
   backend: string;
   ctx: number;
   ngl: number;
+  /** Parsed header (null when unreadable) — the launch gate's fact, read once. */
+  meta: GgufMeta | null;
 }
 
 /**
@@ -767,10 +807,13 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
 > {
   const existing: InstalledModel | undefined = readInstalledModels()[input.modelId];
   if (!existing) return { ok: false, code: 'model-missing', error: `model '${input.modelId}' is not in the registry` };
+  if (isAttachmentOnly(existing.filePath, existing.filename)) {
+    return { ok: false, code: 'invalid-model', error: 'this file is a model attachment and cannot run on its own' };
+  }
   // A drafter that arrived after the last import/download is still pairable:
   // this launch re-reads the same candidates the scan reads, so Auto drafts
   // instead of silently doing nothing until someone presses Rescan.
-  const model: InstalledModel = refreshDraftMatchFor(existing.id) ?? existing;
+  const model: InstalledModel = refreshCompanionMatchFor(existing.id) ?? existing;
   if (model.enabled === false) {
     return { ok: false, code: 'model-disabled', error: `model '${input.modelId}' is disabled — enable it on the installed-models page first` };
   }
@@ -790,7 +833,7 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
   const runtime = engine.runtime;
   if (!runtime) return { ok: false, code: 'engine-not-launchable', error: `${engine.name} is install-only; the gateway cannot launch it` };
 
-  const meta = readGgufMeta(model.filePath);
+  const meta = readGgufMeta(model.filePath, { fileType: true });
   const support = engineSupportFor(model.filePath, meta.ok ? meta : null, profilesOf(model));
   const verdict = support.engines[engine.id];
   if (!verdict?.serves) {
@@ -850,7 +893,23 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
     // The engine owns placement: the layer planner is BYPASSED rather than
     // faked (ADR-0044 §5). `ngl -1` = not applicable, which is how the
     // console knows not to draw layer bars.
-    ctx = engineOwnedCtx(runtime, { requested: options.ctx, profile, meta: meta.ok ? meta : null });
+    //
+    // The ctx resolver is handed the machine facts a hybrid-placement advice
+    // prices (ADR-0055): a launch whose weights do not fit VRAM keeps its KV
+    // there anyway, so an AUTO window may be biased down. The probe runs only
+    // for an engine that declares a resolver AND an auto request — an explicit
+    // pick is the operator's answer, no advice needed — and the /plan preview
+    // passes the report it already holds, so preview and launch resolve the
+    // SAME ctx.
+    const wantsCtxAdvice = !(Number.isFinite(options.ctx) && options.ctx >= 256);
+    const detect = runtime.resolveCtx && wantsCtxAdvice ? (input.detect ?? await detectDependencies()) : undefined;
+    ctx = engineOwnedCtx(runtime, {
+      requested: options.ctx,
+      profile,
+      meta: meta.ok ? meta : null,
+      sizeBytes: model.size,
+      ...(detect?.vramMb != null ? { vramMb: detect.vramMb } : {}),
+    });
     ngl = -1;
   } else {
     // The launch parameters ARE the plan: the same estimator the console's
@@ -887,7 +946,7 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
     ngl = options.ngl >= 0 ? options.ngl : nglForPlan(plan);
   }
 
-  return { ok: true, launch: { model, engine, row, binary, options, backend, ctx, ngl } };
+  return { ok: true, launch: { model, engine, row, binary, options, backend, ctx, ngl, meta: meta.ok ? meta : null } };
 }
 
 /**
@@ -898,7 +957,29 @@ async function resolveLocalLaunch(input: ResolveLocalLaunchInput): Promise<
  * Every engine-shaped question is answered by the engine's runtime
  * (ADR-0045): `serves()` gates the launch, `placement` says who resolves
  * ctx/ngl, `spawnPlan()` produces the argv. This function names no engine.
+ *
+ * ONE resident model per machine, refused by name: a second launch does not
+ * queue behind the first, it LOADS beside it — two pinned expert sets against
+ * one VRAM budget, which is how a host near the edge pages itself into a
+ * freeze (2026-12: two Strata 0.1.69 instances, 18.66 GiB pinned each, 909 s
+ * stall). Only a real spawn is refused; previews still answer.
  */
+
+/** ADR-0055's gate: the engine-declared resident plan against this machine's
+ *  total RAM plus headroom. Answers the refusal text (the numbers ARE the
+ *  message) or null when the launch may proceed — no plan declared, or it fits.
+ *  `freemem()` is deliberately not the gate's fact: on Windows it excludes
+ *  reclaimable standby, so a configuration the machine demonstrably runs would
+ *  be refused; the free-RAM floor in the guard below watches the live window. */
+function hostRamShortfall(engine: EngineDef, modelPath: string, meta: GgufMeta | null, sizeBytes: number): string | null {
+  const planMb = engine.runtime?.hostRamPlanMb?.({ modelPath, meta, sizeBytes });
+  if (planMb == null) return null;
+  const totalMb = dep('totalMemMb')?.() ?? os.totalmem() / (1024 * 1024);
+  const needMb = Math.ceil(planMb) + LOCAL_HOST_RAM_HEADROOM_MB;
+  if (totalMb >= needMb) return null;
+  const gib = (mb: number): string => (mb / 1024).toFixed(1);
+  return `${engine.name} plans ${gib(planMb)} GiB of system RAM for this model, plus ${gib(LOCAL_HOST_RAM_HEADROOM_MB)} GiB the launch keeps for the OS — this machine has ${gib(totalMb)} GiB total. Loading it can page the machine into a freeze. Close other apps or shrink the load, or start anyway to override.`;
+}
 export async function startLocalRun(opts: ResolveLocalLaunchInput & {
   /**
    * When true (the default), a successful spawn writes the submitted form
@@ -908,61 +989,99 @@ export async function startLocalRun(opts: ResolveLocalLaunchInput & {
    * from the prior blob so only the measured ctx/headroom change.
    */
   rememberDefaults?: boolean;
+  /**
+   * Start despite the host-RAM gate (ADR-0055). The gate refuses a launch whose
+   * engine-declared resident plan does not fit this machine's total RAM plus
+   * headroom; the override exists because the declaration is the vendor's
+   * estimate for its own default configuration, and an operator who knows what
+   * they are doing must not be locked out by it. Never persisted.
+   */
+  forceHostRam?: boolean;
 }): Promise<StartRunResult> {
-  const resolved = await resolveLocalLaunch(opts);
-  if (!resolved.ok) return resolved;
-  const { model, engine, row, binary, options, ctx, ngl } = resolved.launch;
+  const resident = servingRuns()[0];
+  if (resident) {
+    const name = readInstalledModels()[resident.modelId]?.name?.trim() || resident.modelId;
+    return {
+      ok: false,
+      code: 'run-busy',
+      error: resident.status === 'ready'
+        ? `'${name}' is serving on port ${resident.port} — one local model at a time on this machine; stop it before starting another`
+        : `'${name}' is still loading (${resident.id}) — one local model at a time on this machine; wait for it or stop it first`,
+    };
+  }
+  if (launchInFlight) {
+    return { ok: false, code: 'run-busy', error: 'another launch is already in flight — one local model at a time on this machine' };
+  }
+  launchInFlight = true;
+  try {
+    const resolved = await resolveLocalLaunch(opts);
+    if (!resolved.ok) return resolved;
+    const { model, engine, row, binary, options, ctx, ngl, meta } = resolved.launch;
 
-  const port = await allocatePort();
-  // Loopback always, with no override (ADR-0044 §4). The engine is an upstream
-  // of the gateway, never a second public face: a LAN listener would be a second
-  // API surface with no routing, no quota, no breaker and no capture. Everything
-  // a client needs from a local model is served by the gateway port.
-  const host = '127.0.0.1';
+    // The host-RAM gate (ADR-0055): the engine's own resident plan vs the
+    // machine's TOTAL RAM. A launch that cannot fit does not run slowly, it
+    // pages the host into a freeze (2026-12: a hybrid expert arena filled RAM
+    // twice over and the machine stopped answering for 909 s). Refused with
+    // the numbers; `forceHostRam` is the operator's explicit override.
+    const shortfall = hostRamShortfall(engine, model.filePath, meta, model.size);
+    if (shortfall && opts.forceHostRam !== true) {
+      return { ok: false, code: 'host-ram-short', error: shortfall };
+    }
 
-  const run: LocalRun = {
-    id: `run-${Date.now().toString(36)}-${(runSeq++).toString(36)}`,
-    modelId: model.id,
-    engine: engine.id,
-    target: row.target,
-    binary,
-    host,
-    port,
-    pid: null,
-    status: 'starting',
-    ctx,
-    ngl,
-    options,
-    startedAt: Date.now(),
-    restarts: 0,
-    apiPath: '/v1',
-  };
-  live.set(run.id, run);
-  persist(run);
-  appendRunLog(
-    run.id,
-    'gateway',
-    `launching ${engine.name} (${row.target}) — ${path.basename(model.filePath)}, ctx ${ctx}, ngl ${ngl >= 0 ? ngl : 'n/a'}`
-  );
-  const spawned = await spawnFor(run, model.filePath, opts.profileOverride);
-  if (!spawned.ok) {
-    run.status = 'failed';
-    run.lastErrorCode = 'spawn-failed';
-    run.lastError = spawned.error;
-    run.stoppedAt = Date.now();
+    const port = await allocatePort();
+    // Loopback always, with no override (ADR-0044 §4). The engine is an upstream
+    // of the gateway, never a second public face: a LAN listener would be a second
+    // API surface with no routing, no quota, no breaker and no capture. Everything
+    // a client needs from a local model is served by the gateway port.
+    const host = '127.0.0.1';
+
+    const run: LocalRun = {
+      id: `run-${Date.now().toString(36)}-${(runSeq++).toString(36)}`,
+      modelId: model.id,
+      engine: engine.id,
+      target: row.target,
+      binary,
+      host,
+      port,
+      pid: null,
+      status: 'starting',
+      ctx,
+      ngl,
+      options,
+      startedAt: Date.now(),
+      restarts: 0,
+      apiPath: '/v1',
+    };
+    live.set(run.id, run);
     persist(run);
-    releaseRun(run);
-    return { ok: false, code: 'spawn-failed', error: spawned.error };
+    appendRunLog(
+      run.id,
+      'gateway',
+      `launching ${engine.name} (${row.target}) — ${path.basename(model.filePath)}, ctx ${ctx}, ngl ${ngl >= 0 ? ngl : 'n/a'}`
+    );
+    const spawned = await spawnFor(run, model.filePath, opts.profileOverride);
+    if (!spawned.ok) {
+      run.status = 'failed';
+      run.lastErrorCode = 'spawn-failed';
+      run.lastError = spawned.error;
+      run.stoppedAt = Date.now();
+      persist(run);
+      releaseRun(run);
+      return { ok: false, code: 'spawn-failed', error: spawned.error };
+    }
+    // Remember the SUBMITTED form (auto ctx stays 0), not the resolved ctx/ngl —
+    // the next Start should re-plan when the operator left the chips on auto.
+    if (opts.rememberDefaults !== false) {
+      setLaunchDefaults(opts.modelId, engine.id, options);
+    }
+    // Every successful launch — including tune candidates (rememberDefaults:
+    // false) — lands in the LRU history; it is display data, never form-seeding.
+    recordLaunchHistory(opts.modelId, engine.id, row.target, options);
+    ensureHostRamGuard();
+    return { ok: true, run };
+  } finally {
+    launchInFlight = false;
   }
-  // Remember the SUBMITTED form (auto ctx stays 0), not the resolved ctx/ngl —
-  // the next Start should re-plan when the operator left the chips on auto.
-  if (opts.rememberDefaults !== false) {
-    setLaunchDefaults(opts.modelId, engine.id, options);
-  }
-  // Every successful launch — including tune candidates (rememberDefaults:
-  // false) — lands in the LRU history; it is display data, never form-seeding.
-  recordLaunchHistory(opts.modelId, engine.id, row.target, options);
-  return { ok: true, run };
 }
 
 /**
@@ -982,13 +1101,23 @@ export async function buildSpawnPlan(
 ): Promise<EngineSpawnSpec[] | { error: string }> {
   const engine = engineById(run.engine);
   if (!engine?.runtime) return { error: `unknown engine '${run.engine}'` };
-  const vramMb = await machineVramMb();
+  const [vramMb, storage] = await Promise.all([
+    machineVramMb(),
+    detectStorageForPath(modelPath),
+  ]);
+  // LoRA adapters the operator chose with this download; empty for a row that
+  // ships none. The engine decides whether it can load them.
+  const loras = model ? loraCompanionPaths(model) : [];
+  const controls = model ? controlCompanionPaths(model) : [];
   return engine.runtime.spawnPlan(
     {
       runId: run.id,
       modelPath,
       profile: profileOverride ?? (model ? profileFor(model, run.engine) : undefined),
       ...(vramMb != null ? { vramMb } : {}),
+      ramBytes: Math.round((dep('totalMemMb')?.() ?? os.totalmem() / (1024 * 1024)) * 1024 * 1024),
+      ramAvailableBytes: os.freemem(),
+      ...(storage.media !== 'unknown' || storage.device || storage.mount ? { storage } : {}),
       // Engines that scan their own store need the gateway's tree; engines
       // that do not ignore it.
       modelsRoot: modelsRoot(),
@@ -996,6 +1125,10 @@ export async function buildSpawnPlan(
       ...(model?.name?.trim() ? { servedName: model.name.trim() } : {}),
       // llama.cpp auto draft reads this; engines with their own drafting ignore it.
       ...(model?.draftMatch ? { draftMatch: model.draftMatch } : {}),
+      ...(model?.projectorMatch ? { projectorMatch: model.projectorMatch } : {}),
+      ...(loras.length > 0 ? { loras } : {}),
+      ...(controls.length > 0 ? { controls } : {}),
+      engineId: engine.id,
       port: run.port,
       host: run.host,
       ctx: run.ctx,
@@ -1111,6 +1244,65 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
   const plan = await buildSpawnPlan(run, modelPath, model, profileOverride);
   if (!Array.isArray(plan)) return { ok: false, error: plan.error };
   const main = plan[0];
+  // An adapter the row shipped with is a launch input only SOME engines read
+  // (declared as `accepts.loras`, never probed). A launch under an engine that
+  // declares none would silently run the unpatched weights, so it says which
+  // files it is leaving behind — in the run log, where the operator looks when
+  // the answer differs from what they expected.
+  const adapters = model ? loraCompanionPaths(model) : [];
+  const engine = engineById(run.engine);
+  if (adapters.length > 0 && engine?.runtime?.accepts.loras !== true) {
+    appendRunLog(
+      run.id,
+      'gateway',
+      `[loras] ${engine?.name ?? run.engine} declares no LoRA input — ${adapters.length} adapter(s) will be ignored: ${adapters.map((file) => path.basename(file)).join(', ')}`,
+    );
+  }
+  // A control vector under an engine that declares no such input, and — worse
+  // because the engine LOOKS healthy — a vector whose `direction.N` index runs
+  // past the model's last layer: llama-server logs that and then serves
+  // unsteered. Both are named here so a "why does it answer the same" question
+  // has an answer in the run log.
+  const controls = model ? controlCompanionPaths(model) : [];
+  if (controls.length > 0) {
+    if (engine?.runtime?.accepts.controls !== true) {
+      appendRunLog(
+        run.id,
+        'gateway',
+        `[controls] ${engine?.name ?? run.engine} declares no control-vector input — ${controls.length} file(s) will be ignored: ${controls.map((file) => path.basename(file)).join(', ')}`,
+      );
+    } else {
+      const modelLayers = model?.meta?.layers;
+      const skipped = controls.flatMap((file) => {
+        const meta = readGgufMetaCached(file);
+        // A multi-dimensional direction tensor is skipped too (same silent
+        // UNSTEERED outcome, verified against a real llama-server binary).
+        if ((meta.control?.dims ?? 1) !== 1) return [`${path.basename(file)} carries ${meta.control?.dims}-D direction tensors`];
+        const layers = meta.control?.layers;
+        if (layers == null || modelLayers == null) return [];
+        if (layers <= modelLayers) return [];
+        return [`${path.basename(file)} has ${layers} layers, ${path.basename(modelPath)} has ${modelLayers}`];
+      });
+      if (skipped.length > 0) {
+        appendRunLog(
+          run.id,
+          'gateway',
+          `[controls] ${engine?.name ?? run.engine} will skip ${skipped.length} control vector(s) it cannot apply — ${skipped.join('; ')}`,
+        );
+      }
+    }
+  }
+  // No chat template inside the GGUF: the server falls back to guessing the
+  // format from its built-in list, so the model "works" while every turn is
+  // formatted by guesswork. The header fact is the evidence (meta.chatTemplate),
+  // and the fix is one extra arg — named here, once per launch.
+  if (model?.meta?.chatTemplate === false) {
+    appendRunLog(
+      run.id,
+      'gateway',
+      `[template] ${path.basename(modelPath)} carries no tokenizer.chat_template — ${engine?.name ?? run.engine} will guess the chat format; add --chat-template <name> or --chat-template-file <path> to the profile's extra args if the replies look mis-prompted`,
+    );
+  }
   // The argv actually executed, in the run log — the console's command panel
   // previews it, this line proves what the launch did.
   appendRunLog(run.id, 'gateway', `spawn ${main.name ?? 'engine'}: ${main.cmd} ${main.args.join(' ')}`);
@@ -1126,15 +1318,40 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false,
+      // The spec's env MERGES over the inherited one (EngineSpawnSpec.env):
+      // an owned loader path (the vendor's CRT directory) rides along with
+      // everything the gateway itself runs under. Passing only the spec's
+      // keys would erase PATH/SystemRoot and break the child.
+      ...(main.env ? { env: { ...process.env, ...main.env } } : {}),
     });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'spawn failed' };
   }
   run.pid = child.pid ?? null;
+  const temperature = main.requestDefaults?.temperature;
+  run.requestDefaults = typeof temperature === 'number' && Number.isFinite(temperature) ? { temperature } : undefined;
   persist(run);
   if (run.pid) appendRunLog(run.id, 'gateway', `process started (pid ${run.pid}, port ${run.port})`);
 
   attachPipes(run, child);
+
+  // The engine's post-start step, owed per spawned PROCESS: the facts are the
+  // ones the spawn plan got, profile override included, so a tune candidate's
+  // drafting axis is what the hook applies. A restart re-registers through
+  // this same path; adopted runs never do (no spawn happened here).
+  afterReadyPending.delete(run.id);
+  afterReadyInFlight.delete(run.id);
+  if (engine?.runtime?.afterReady) {
+    afterReadyPending.set(run.id, {
+      runId: run.id,
+      engineId: run.engine,
+      modelPath,
+      profile: profileOverride ?? (model ? profileFor(model, run.engine) : undefined),
+      host: run.host,
+      port: run.port,
+      modelsRoot: modelsRoot(),
+    });
+  }
 
   const record = run;
   child.on?.('error', (err: Error) => {
@@ -1233,6 +1450,7 @@ function spawnAuxSidecar(run: LocalRun, spec: EngineSpawnSpec, spawnImpl: LocalR
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false,
+      ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
     });
   } catch (err) {
     appendRunLog(run.id, 'gateway', `${label} sidecar failed to start: ${err instanceof Error ? err.message : 'spawn failed'}`);
@@ -1375,7 +1593,53 @@ async function maybeReadoptClosedRun(record: LocalRun): Promise<LocalRun | null>
   live.set(fresh.id, fresh);
   persist(fresh);
   appendRunLog(fresh.id, 'gateway', 're-adopted an engine process the previous boot sweep closed too early; serving again');
+  ensureHostRamGuard();
   return fresh;
+}
+
+/** Flip a run to `ready` — the ONE spelling of that transition, shared by the
+ *  plain path and the `afterReady` completion. */
+function markReady(run: LocalRun): void {
+  run.status = 'ready';
+  run.readyAt = Date.now();
+  persist(run);
+  appendRunLog(run.id, 'gateway', `ready — http://${run.host}:${run.port}${run.apiPath} (loopback only; clients call the gateway)`);
+}
+
+/**
+ * Run one engine's `afterReady` step: the launch state its HTTP API accepts
+ * (an attachment keyed by an id only the running engine computes). Fired from
+ * the readiness probe WITHOUT blocking the poll — the run simply stays
+ * `starting` until the step settles, so `ready` keeps meaning "configured and
+ * serving". Every outcome is non-fatal: the engine's own defaults are a
+ * working configuration, so a failure is one log line, never a dead run.
+ */
+async function runAfterReady(run: LocalRun): Promise<void> {
+  const facts = afterReadyPending.get(run.id);
+  if (!facts) return;
+  const spawnPid = run.pid;
+  afterReadyPending.delete(run.id);
+  afterReadyInFlight.add(run.id);
+  const engine = engineById(run.engine);
+  const controller = new AbortController();
+  const deadline = dep('afterReadyTimeoutMs') ?? LOCAL_RUN_AFTER_READY_TIMEOUT_MS;
+  try {
+    const timer = setTimeout(() => controller.abort(), deadline);
+    try {
+      const result = await engine?.runtime?.afterReady?.({ ...facts, signal: controller.signal });
+      if (result && result.warning) appendRunLog(run.id, 'gateway', result.warning);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    const reason = controller.signal.aborted
+      ? `gave up after ${Math.round(deadline / 1000)} s`
+      : err instanceof Error ? err.message : String(err);
+    appendRunLog(run.id, 'gateway', `post-start configuration failed: ${reason} — serving with the engine's own defaults for it`);
+  } finally {
+    if (run.pid === spawnPid) afterReadyInFlight.delete(run.id);
+  }
+  if (run.pid === spawnPid && run.status === 'starting') markReady(run);
 }
 
 /** List every run the gateway knows: live rows refreshed, dead ones from the
@@ -1392,10 +1656,17 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
       const alive = run.pid != null && pidAlive(run.pid);
       const healthy = alive && (await healthProbe(run.port));
       if (healthy && run.status === 'starting') {
-        run.status = 'ready';
-        run.readyAt = Date.now();
-        persist(run);
-        appendRunLog(run.id, 'gateway', `ready — http://${run.host}:${run.port}${run.apiPath} (loopback only; clients call the gateway)`);
+        // An engine whose launch state its HTTP API must still receive gets
+        // that step between "healthy" and "ready": the run routes clients the
+        // moment it is ready, and the engine loads models lazily on the first
+        // chat request. Waiting keeps `ready` meaning "configured and
+        // serving" without blocking this poll on the engine's dial — the
+        // hook's completion flips the row; polls meanwhile report `starting`.
+        if (afterReadyPending.has(run.id)) {
+          void runAfterReady(run);
+        } else if (!afterReadyInFlight.has(run.id)) {
+          markReady(run);
+        }
       } else if (!alive && !children.has(run.id) && run.lastErrorCode !== 'crashed-restarting') {
         // Adopted rows have no exit handler. A spawned child still in
         // `children` is owned by that handler, and `crashed-restarting` is the
@@ -1642,6 +1913,7 @@ export async function restoreLocalRuns(): Promise<void> {
       // healthy survivor is adopted as starting, the readiness poll resumes,
       // and the ready-timeout hang guard watches the window.
       live.set(record.id, record);
+      ensureHostRamGuard();
       const wasReady = record.status === 'ready';
       record.status = 'starting';
       record.startedAt = Date.now();
@@ -1724,6 +1996,78 @@ export function servingRuns(): LocalRun[] {
     .sort((a, b) => b.startedAt - a.startedAt);
 }
 
+/* ------------------------------------------------------------------------- *
+ * Host-RAM guard (ADR-0055)
+ * ------------------------------------------------------------------------- */
+
+/** Consecutive below-floor samples; any healthy reading (or the absence of
+ *  active runs) resets it, so one transient cache flush never trips the guard. */
+let hostRamLowStreak = 0;
+/** The guard's beat — alive only while some run is starting/ready. Owned HERE,
+ *  not by the monitor's reader-driven sampler (ADR-0046): the machine must be
+ *  protected while a multi-GB arena is being allocated even when no console
+ *  page is open. `unref` keeps the beat from holding the process open. */
+let hostRamGuardTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopHostRamGuardTimer(): void {
+  if (!hostRamGuardTimer) return;
+  clearInterval(hostRamGuardTimer);
+  hostRamGuardTimer = null;
+}
+
+/** Start the guard's beat if it is not already running. Called from every path
+ *  that makes a run live (launch, boot adoption, readoption); a test process
+ *  drives `hostRamGuardTick()` directly instead, so no wall-clock timer fires
+ *  between assertions. */
+function ensureHostRamGuard(): void {
+  if (testDeps) return;
+  if (hostRamGuardTimer) return;
+  hostRamGuardTimer = setInterval(hostRamGuardTick, LOCAL_HOST_RAM_GUARD_TICK_MS);
+  (hostRamGuardTimer as { unref?: () => void }).unref?.();
+}
+
+/**
+ * One supervision beat of the free-RAM floor (ADR-0055). While any run is
+ * starting/ready, a machine that stays below the floor for consecutive samples
+ * is paging itself into a freeze; the NEWEST active run — the load most likely
+ * holding the arena — is stopped through the normal stop path (pid identity is
+ * still checked there), and the row is then marked `failed` / `memory-guard`
+ * so the console names the reason instead of showing an operator stop nobody
+ * issued. The vendor binary has no knob for this (the arena size is its design,
+ * not an option), which is exactly why the launcher guards it.
+ */
+export function hostRamGuardTick(): void {
+  const active = [...live.values()].filter((run) => run.status === 'starting' || run.status === 'ready');
+  if (active.length === 0) {
+    hostRamLowStreak = 0;
+    stopHostRamGuardTimer();
+    return;
+  }
+  const freeMb = dep('freeMemMb')?.() ?? os.freemem() / (1024 * 1024);
+  if (freeMb >= LOCAL_HOST_RAM_FLOOR_MB) {
+    hostRamLowStreak = 0;
+    return;
+  }
+  hostRamLowStreak += 1;
+  if (hostRamLowStreak < LOCAL_HOST_RAM_GUARD_SAMPLES) return;
+  hostRamLowStreak = 0;
+  const [victim] = active.sort((a, b) => b.startedAt - a.startedAt);
+  appendRunLog(
+    victim.id,
+    'gateway',
+    `host RAM stayed below the ${LOCAL_HOST_RAM_FLOOR_MB} MiB floor (${Math.round(freeMb)} MiB free); stopping the engine before the machine pages itself into a freeze`,
+  );
+  const stopped = stopLocalRun(victim.id);
+  if (!stopped.ok) return; // the kill was refused; the row stays for the operator
+  // stopLocalRun closed the row as `stopped` — this stop was NOT the
+  // operator's, and the reason is what the console must show.
+  victim.status = 'failed';
+  victim.stoppedAt = Date.now();
+  victim.lastErrorCode = 'memory-guard';
+  victim.lastError = `host RAM fell below ${LOCAL_HOST_RAM_FLOOR_MB} MiB free while loading; the gateway stopped the engine to keep the machine responsive`;
+  persist(victim);
+}
+
 /** The name the local server answers as `model`, given the registry record.
  *  The record's name wins (ADR-0044 §7 — every record has one); then an engine
  *  whose profile owns the served name (`model_name`); otherwise the
@@ -1803,6 +2147,9 @@ export function deleteLocalRun(id: string): { ok: true } | { ok: false; code: st
     return { ok: false, code: 'run-live', error: 'the run is still live; stop it before deleting the record' };
   }
   if (resident) live.delete(id);
+  lastReadoptProbe.delete(id);
+  afterReadyPending.delete(id);
+  afterReadyInFlight.delete(id);
   const records = readRunRecords();
   const record = records[id];
   if (!record) return { ok: false, code: 'not-found', error: `no run record "${id}"` };

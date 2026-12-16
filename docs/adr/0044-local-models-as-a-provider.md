@@ -237,6 +237,14 @@ client could not address. That split is the reason this rule is automatic:
 - **The pool refresh rides §6**: a rename rebuilds registrations through the
   same `buildDirectPool` path, so `/v1/models` shows the new id immediately.
 
+**2026-12-14 amendment — a checkpoint anchor names nothing.** A Hugging Face
+checkpoint install (ADR-0045 §5, the `checkpoint` layout) anchors on
+`config.json`, a container file whose stem would name the record "config". The
+base selection gained one rule and nothing else changed: when the anchor
+basename is `config.json`, the REPO tail is the name base (`Qwen/Qwen3-8B` →
+`Qwen3-8B`); sanitize, dedupe, persistence, backfill and rename behave exactly
+as above.
+
 ## Consequences
 
 - A client configures `local/<model>` once and keeps it across restarts, port

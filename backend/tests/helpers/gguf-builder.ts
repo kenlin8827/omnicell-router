@@ -33,12 +33,16 @@ function str(v: string): Buffer {
   return Buffer.concat([u64(bytes.length), bytes]);
 }
 
+export type GgufTensor = { name: string; dims: number[] };
+
 /**
  * Serialize a GGUF v2/v3 header from kv pairs, in the order given (the early
- * stop tests rely on emission order, so the builder never sorts).
+ * stop tests rely on emission order, so the builder never sorts). Tensors, when
+ * given, are written as a full directory (name, dims, type f32, offset 0) after
+ * the kv section — enough for a tensor-directory walk.
  */
-export function buildGguf(kvs: GgufKv[], version = 3): Buffer {
-  const parts: Buffer[] = [u32(0x46554747), u32(version), u64(0), u64(kvs.length)];
+export function buildGguf(kvs: GgufKv[], version = 3, tensors: GgufTensor[] = []): Buffer {
+  const parts: Buffer[] = [u32(0x46554747), u32(version), u64(tensors.length), u64(kvs.length)];
   for (const kv of kvs) {
     parts.push(str(kv.key));
     switch (kv.type) {
@@ -60,6 +64,11 @@ export function buildGguf(kvs: GgufKv[], version = 3): Buffer {
         for (const item of kv.value) parts.push(u32(item));
         break;
     }
+  }
+  for (const t of tensors) {
+    parts.push(str(t.name), u32(t.dims.length));
+    for (const dim of t.dims) parts.push(u64(dim));
+    parts.push(u32(0), u64(0)); // type f32, offset 0
   }
   return Buffer.concat(parts);
 }

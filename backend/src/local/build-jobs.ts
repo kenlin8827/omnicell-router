@@ -1,14 +1,13 @@
 /**
  * Engine build jobs (ADR-0045 §9).
  *
- * A BUILD produces the launch input an engine derives — the pack, written by
- * the engine's own tooling. A build is
+ * A BUILD produces the launch input an engine derives — a tokenizer pack, a
+ * linked shard, a draft layer — with the engine's own tooling. A build is
  * NOT a run: no port, no health probe, no adoption, no restart budget. It
  * spawns the engine's build steps in order, streams their output into a per-job log
- * ring, and finishes. Interruption safety comes from the packer's own
- * contract — the completion marker is published last and `looksLikePack`
- * requires it — so a gateway restart mid-build needs no bookkeeping here: the
- * half-written pack simply never matches, and the next build rewrites it.
+ * ring, and finishes. Interruption safety is the engine's own: every step
+ * carries its completion test (`skipIf`), so a restart mid-build resumes at
+ * the first unfinished step with no bookkeeping here.
  *
  * The module names no engine: the argv comes from the engine's
  * `EngineRuntime.build`, the same registry the runner reads (ADR-0045).
@@ -120,8 +119,8 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
   }
   const build = engine.runtime?.build;
   if (!build) return { ok: false, code: 'engine-cannot-build', error: `${engine.name} has no launch input it can build` };
-  // One active build per (model, engine): two packers writing one pack dir
-  // would interleave their writes into a single weight set.
+  // One active build per (model, engine): two processes writing one output
+  // directory would interleave their writes into a single weight set.
   for (const job of jobs.values()) {
     if (job.modelId === opts.modelId && job.engine === engine.id && job.status === 'building') {
       return { ok: false, code: 'build-active', error: `a build is already running for this model on ${engine.name} (job ${job.id})` };
@@ -137,7 +136,7 @@ export async function startBuildJob(opts: { modelId: string; engine: string }): 
   };
   // Register BEFORE asking the engine for its spawn plan: `build()` is async, so two
   // near-simultaneous requests (two tabs, a double click, a retry) both passed
-  // the active-build guard above and both spawned a packer into the same output
+  // the active-build guard above and both spawned a process into the same output
   // directory — exactly the interleaving the guard exists to prevent. A refusal
   // or a throw must remove the placeholder again, or the model stays locked out
   // of every later build.

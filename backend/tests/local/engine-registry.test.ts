@@ -114,10 +114,10 @@ function registerStub(): void {
             by: 'example',
             about: 'test double',
             // The layout is where a family declares how its weights become a
-            // launch (`EngineCatalogFamily.layout`); a fixture that puts
-            // `packArgs` at the family root would only validate itself, since
+            // launch (`EngineCatalogFamily.layout`); a fixture that put
+            // `arch` at the family root would only validate itself, since
             // test sources are outside the backend tsconfig.
-            layout: { kind: 'gguf-pack', packArgs: ['--compat-bf16'] },
+            layout: { kind: 'gguf-inplace', arch: 'stubarch' },
             models: [
               {
                 id: 'small',
@@ -239,7 +239,7 @@ describe('a runtime-registered engine', () => {
     const info = engineRuntimeInfo(engineById(STUB_ID)!);
     expect(info?.catalog).toBe(true);
     const catalog = engineById(STUB_ID)!.runtime!.catalog?.();
-    expect(catalog?.families[0].layout).toEqual({ kind: 'gguf-pack', packArgs: ['--compat-bf16'] });
+    expect(catalog?.families[0].layout).toEqual({ kind: 'gguf-inplace', arch: 'stubarch' });
     const model = catalog?.families[0].models[0];
     expect(model?.revision).toHaveLength(40);
     expect(model?.files[0].sha256).toHaveLength(64);

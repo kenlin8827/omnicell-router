@@ -23,6 +23,7 @@
 import type { GgufMeta } from './gguf.js';
 import type { EngineDetectSummary } from './engines.js';
 import type { InstallEvent } from './install.js';
+import type { CanonicalRequest } from '../ir/types.js';
 
 // Type vocabulary the contract's own shapes name; re-exported so an engine
 // module in package form (no backend import of gguf/install) types them.
@@ -204,6 +205,8 @@ export interface EngineDerivedInput {
 /** One spawnable process of a run. The engine's own process is first, its
  *  auxiliary sidecars follow. */
 export interface EngineSpawnSpec {
+  /** Effective request defaults installed in this process, for console display. */
+  requestDefaults?: { temperature?: number };
   /** `children` map key: the run id for the engine, `<runId>#<name>` for aux. */
   key: string;
   cmd: string;
@@ -254,6 +257,19 @@ export interface EngineRunOptions {
   extraArgs: string[];
 }
 
+export type EngineStorageMedia = 'ssd' | 'hdd' | 'network' | 'unknown';
+
+/** Storage hardware classification for the drive holding the weights file. */
+export interface EngineStorageInfo {
+  media: EngineStorageMedia;
+  /** Lowercase bus/protocol token when known (`nvme`, `sata`, `usb`, `sas`, `scsi`, `apple`, `network`). */
+  bus?: string;
+  /** Drive letter or mount anchor (`D:`, `/mnt/data`, `\\\\server\\share`). */
+  mount?: string;
+  /** Disk model or friendly name when known (e.g. `ST4000DM004-2U9104`). */
+  device?: string;
+}
+
 /** Facts one launch hands to a runtime — already resolved, never re-derived. */
 export interface EngineRunFacts {
   /** Run id: the engine process's key, and the prefix of every aux key. */
@@ -282,6 +298,12 @@ export interface EngineRunFacts {
   /** Detected total VRAM (MiB) — the machine fact an engine-owned resource
    *  rule (a reserve floor) reads. Absent = no reading. */
   vramMb?: number;
+  /** Total system RAM in bytes — the machine fact resource-aware launches read. */
+  ramBytes?: number;
+  /** Currently free system RAM in bytes — paired with total RAM for resident checks. */
+  ramAvailableBytes?: number;
+  /** Storage hardware holding the model file (`ssd`, `hdd`, `network`, `unknown`). */
+  storage?: EngineStorageInfo;
   /** The gateway's models root (ADR-0044) — where downloads and imports land.
    *  An engine that scans its OWN store needs the gateway's tree pointed at
    *  it, or its inventory is empty and every launch serves no model. Absent =
@@ -291,6 +313,22 @@ export interface EngineRunFacts {
    *  it when the profile's draft choice is auto (absent). Absent = no pairing
    *  yet, so auto drafts nothing. */
   draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> };
+  /** Projector files scanned for this model, keyed by engine id. llama.cpp
+   *  reads its own slice when the profile's `mmproj` is auto (absent). */
+  projectorMatch?: EngineProjectorMatch;
+  /** LoRA adapters installed WITH this model (absolute paths, record order).
+   *  An engine that can patch its weights at load (llama.cpp's `--lora`)
+   *  applies them; one that cannot ignores the field — the download dialog
+   *  already labels adapters as engine-dependent. */
+  loras?: string[];
+  /** Control vectors installed WITH this model (absolute paths, record order).
+   *  Applied with `--control-vector`, repeatable. Unlike a LoRA, llama.cpp does
+   *  NOT fail a launch over one that does not fit: it skips the file and starts
+   *  the server, so the compatibility check has to happen before the spawn. */
+  controls?: string[];
+  /** The engine being launched. A match carries every engine's candidates, so
+   *  the runtime needs its own id to read the right slice. */
+  engineId?: string;
   /**
    * The caller wants the spawn plan as DATA (the console's launch-command
    * panel), not a run. The runtime must not write files or reserve anything:
@@ -305,6 +343,32 @@ export interface EnginePortAllocator {
   allocatePort(): Promise<number>;
 }
 
+/**
+ * Facts one run hands to an engine AFTER its endpoint answers healthy and
+ * BEFORE the run is reported ready: launch state only the RUNNING engine can
+ * accept — an attachment keyed by an id the engine itself computes (a
+ * content-hash model id), applied through its own HTTP API. Called once per
+ * spawned process; adopted runs (launched by a previous gateway) never call
+ * it, because their configuration was applied by the process that spawned
+ * them.
+ */
+export interface EngineAfterReadyInput {
+  runId: string;
+  /** The engine this launch runs (`facts.engineId` at spawn). */
+  engineId: string;
+  /** Registry weights path — the same file the spawn plan was given. */
+  modelPath: string;
+  /** The SAME profile the spawn plan received (overrides included). */
+  profile: unknown;
+  host: string;
+  port: number;
+  /** The gateway's models root, when the launch had one. */
+  modelsRoot?: string;
+  /** Aborted when the gateway's deadline passes or the run stops; pass it to
+   *  fetches so a timeout does not leave a dial running. */
+  signal?: AbortSignal;
+}
+
 /** A build the runtime declines. `code` is `nothing-to-do` when every step the
  *  runtime would run is already satisfied (the caller then reports no work),
  *  and anything else is a failure the operator must see. */
@@ -315,9 +379,9 @@ export interface EngineBuildRefusal {
 
 /**
  * Facts one build job hands to a runtime (ADR-0045 §9) — already resolved,
- * never re-derived. A build produces the launch input the engine DERIVES
- * (the pack, via the workspace's own tooling), so the operator never runs
- * the packer by hand.
+ * never re-derived. A build produces the launch input the engine DERIVES (a
+ * tokenizer pack, a linked shard, a draft layer) with the workspace's own
+ * tooling, so the operator never runs that tooling by hand.
  */
 export interface EngineBuildInput {
   /** Job id: the build step's key and the log ring's. */
@@ -338,18 +402,6 @@ export interface EngineBuildInput {
  * a vendor's own install docs, which is why they are modelled as data.
  */
 export type EngineCatalogLayout =
-  /**
-   * GGUF shards the engine's packer turns into an internal pack: the
-   * Flash-Next families. Install = download the pinned shards, then pack;
-   * the launch flags are the engine's own (`flags` / `packArgs`).
-   */
-  | {
-    kind: 'gguf-pack';
-    /** argv the packer needs for these files (`--compat-bf16`). */
-    packArgs?: string[];
-    /** A per-family expert profile under the workspace's `data/`. */
-    packProfile?: string;
-  }
   /**
    * A GGUF the engine reads AS IT IS (its own engine path, no pack): only the
    * tokenizer is prepared. Install = download the GGUF, then run the bundle's
@@ -395,6 +447,16 @@ export type EngineCatalogLayout =
      *  family publishes one as a catalog file (role `mtp`). The number is the
      *  vendor's own measured K for that build, never a gateway default. */
     mtpSpec?: number;
+  }
+  /**
+   * A Hugging Face checkpoint (config.json + tokenizer.json + safetensors
+   * shards) the engine CONVERTS with its own exporter into its runtime
+   * format — the anchor is the checkpoint's `config.json`, a container file
+   * no launch reads; the build job produces the launch input exactly as a
+   * `gguf-inplace` family's prepare does. Pinned files land as one directory.
+   */
+  | {
+    kind: 'checkpoint';
   };
 
 /**
@@ -442,6 +504,12 @@ export interface ShapeEngineFlags {
   /** The picture-projector argument (`--vision`), when this engine reads
    *  images itself. Never a sibling encoder: a shape build has none. */
   vision?: string;
+  /** The VRAM kept free for the desktop/driver argument, when this engine
+   *  takes one. The spellings differ the way every other flag here does
+   *  (`--vram-reserve` on q4-lite, `--vram-reserve-mib` on Flash-Next), and a
+   *  family that declares none has no such flag — the engines end their start
+   *  on an option they do not know, so nothing may be guessed in. */
+  reserve?: string;
 }
 
 export interface EngineCatalogFile {
@@ -453,6 +521,29 @@ export interface EngineCatalogFile {
    *  A ready-pack family is launched from these roles, so dropping them would
    *  leave the launch guessing which GGUF is the dense half. */
   role?: string;
+  /** Hub repository override for an ATTACHED projector whose file lives in
+   *  another repository than the weights (ignored on `files` entries). */
+  repo?: string;
+  /** Pinned commit of that projector repository; absent = its default branch. */
+  revision?: string;
+}
+
+/**
+ * A tokenizer file a catalog pins in ANOTHER repository than the weights (the
+ * base model's unpacked snapshot). It is installed beside the anchor file —
+ * the weights repo does not carry it, so there is nothing to fetch from the
+ * model's own repo — and every byte is verified against the digest pin the
+ * same way the weights are.
+ */
+export interface EngineCatalogTokenizer {
+  /** Hub repository that ships the tokenizer. */
+  repo: string;
+  /** Pinned commit of THAT repository; absent = its default branch. */
+  revision?: string;
+  /** Repo-relative path of the tokenizer file. */
+  path: string;
+  size: number;
+  sha256: string;
 }
 
 /**
@@ -477,10 +568,22 @@ export interface EngineCatalogModel {
   anchor?: string;
   /** The vision projector the engine pairs with this model, when it has one. */
   mmproj?: EngineCatalogFile;
-  /** Total download of `files` + `mmproj`, bytes. */
+  /**
+   * The tokenizer this layout reads BESIDE the weights, when the weights
+   * repository does not ship it (a GGUF-only repo whose base model lives in
+   * an unpacked sibling repository). Fetched at the pinned digest and placed
+   * next to the anchor file, because the engine's own tokenizer default is
+   * the anchor's sibling `tokenizer.json`.
+   */
+  tokenizer?: EngineCatalogTokenizer;
+  /** Total download of `files` + `mmproj` + `tokenizer`, bytes. */
   downloadBytes: number;
   /** System RAM the ENGINE plans for, GB (its own number, not a gateway guess). */
   ramGb?: number;
+  /** The ENGINE's own rough decode estimate for this catalog entry, tokens/s.
+   *  Absent = the engine publishes no pre-download estimate; the console shows
+   *  an em dash instead of borrowing another engine's model. */
+  estTokPerSec?: number;
   /** The first engine version that reads it. */
   minEngine?: string;
   /**
@@ -582,6 +685,13 @@ export function resolveCatalogModel(
   return { ok: false, reason: picked.length === 0 ? 'unknown-repo' : 'ambiguous-model' };
 }
 
+/** Engine-declared preflight warning or advisory shown in the run plan card. */
+export interface EngineDeclarationWarning {
+  code: string;
+  severity: 'warning' | 'info';
+  message: EngineText;
+}
+
 /** What a launch will declare, for the console's plan panel. */
 export interface EngineDeclaration {
   /** Flags the launch passes, as the operator would read them. */
@@ -608,6 +718,8 @@ export interface EngineDeclaration {
    *  `resolveMmproj` picked) instead of rendering an empty box that
    *  reads as a mandatory choice. */
   resolved?: Record<string, string>;
+  /** Engine-specific advisories for this host + configuration (e.g. direct I/O on an HDD). */
+  warnings?: EngineDeclarationWarning[];
 }
 
 /** Engine-declared UI text: an i18n KEY (core engines — the console's
@@ -673,6 +785,11 @@ export interface EngineFieldSpec {
    *  the copy that looks authoritative is whichever was painted last. Declared
    *  here so the console filters on data, never on a field key or label. */
   runPageOwned?: boolean;
+  /** This select's engine ALSO takes an operator-picked drafter file (llama.cpp's
+   *  `-md`, PolyStrata's `--draft-model`): the console appends a "custom" row
+   *  that opens the file picker, and the picked path is validated through the
+   *  engine's `inspectDraftFile` before it is stored. */
+  draftFile?: boolean;
   /** Blocks saving while empty. */
   required?: boolean;
   /** Number bounds (kind `number`). */
@@ -712,6 +829,11 @@ export interface EngineProfileWhere {
    *  profile says "auto" resolves the pick from it (llama.cpp), so the
    *  preflight, the plan and the spawn all name the SAME file. */
   draftMatch?: EngineDraftMatch;
+  /** Projector files scanned for this model. An engine whose profile says
+   *  "auto" resolves its `mmproj` row from them. */
+  projectorMatch?: EngineProjectorMatch;
+  /** The engine these facts describe; selects the projector slice. */
+  engineId?: string;
   /** The stored profile this form is for. An engine whose ROWS depend on a
    *  stored choice answers `fieldsFor` from it (llama.cpp: the selected draft
    *  type decides which knobs the launch reads), so the drawer never paints a
@@ -723,12 +845,18 @@ export interface EngineProfileWhere {
   headroom?: boolean;
   /** Detected total VRAM (MiB), same call. */
   vramMb?: number;
+  /** The resolved execution target (`cuda`, `hip`, `cpu`, ...). An engine whose
+   *  derived summary depends on whether a GPU launch is possible reads it;
+   *  absent = no target was chosen yet. */
+  target?: string;
   /** Total system RAM in bytes — the machine fact an engine's resident-set
    *  check budgets with. Absent = read the host. */
   ramBytes?: number;
   /** RAM available right now, in bytes. A resident set has to fit in what is
    *  free, not in the machine's total. Absent = read the host. */
   ramAvailableBytes?: number;
+  /** Storage hardware holding the model file (`ssd`, `hdd`, `network`, `unknown`). */
+  storage?: EngineStorageInfo;
 }
 
 /**
@@ -751,6 +879,35 @@ export interface EngineRamResident {
 export interface EngineDraftMatch {
   choices: Record<string, string[]>;
   files: Record<string, string>;
+}
+
+/** Where a projector candidate came from, in the operator's terms. */
+export type EngineProjectorSource = 'model' | 'catalog' | 'scan';
+
+/** Projector files scanned for THIS model, keyed by engine id. The scan
+ *  records what is on disk; it never downloads or pins anything. */
+export interface EngineProjectorMatch {
+  candidates: Record<string, Array<{ filePath: string; available: boolean }>>;
+}
+
+/** One projector file an engine can read for THIS model. */
+export interface EngineProjectorChoice {
+  filePath: string;
+  source: EngineProjectorSource;
+}
+
+/** One drafting choice an engine adds for a model, from ITS disk facts. */
+export interface EngineDraftChoice {
+  /** The stored select value: the profile's drafting word (`mtp`, `auto`). */
+  value: string;
+  /** The external draft artefact this choice launches (the profile's
+   *  `draftModel` path); absent = a file-free mode. */
+  filePath?: string;
+  /** How the console labels the row's origin. Default: `filePath ?
+   *  'artifact' : 'engine'`. */
+  source?: 'builtin' | 'engine' | 'artifact';
+  /** Literal row label when the value is a brand word (`MTP`). */
+  label?: string;
 }
 
 /**
@@ -832,6 +989,15 @@ export interface EngineRunControls {
   spec: boolean;
   /** Vision-sidecar control (auto/off) — same ownership rule as `spec`. */
   vision: boolean;
+  /** LoRA adapters the row shipped with are a LAUNCH INPUT this engine reads
+   *  (`--lora`-style). Declared, never probed: a runtime that cannot patch its
+   *  weights leaves it false, and the launch names the adapters it is about to
+   *  ignore in the run log instead of loading them into a process that never
+   *  reads them. */
+  loras?: boolean;
+  /** Control vectors the row shipped with are a LAUNCH INPUT this engine reads
+   *  (`--control-vector`-style). Declared, never probed, exactly like `loras`. */
+  controls?: boolean;
   /** The console's resource switch reaches this engine's launch input as real
    *  numbers (`resources.ts`). An engine-owned placement normally hides the
    *  switch (it budgets itself); an engine that maps the switch to its own
@@ -894,6 +1060,8 @@ export interface EngineLaunchTarget {
  * the engine's own pinned table.
  */
 export interface EngineAsset {
+  /** Package-owned installation and execution guidance. */
+  description?: EngineText;
   /** Stable id the console sends back on install/remove (`front-end`,
    *  `shape:<component>`). Opaque to the console beyond being echoed. */
   id: string;
@@ -987,6 +1155,28 @@ export interface EngineTuneCandidatesInput {
   profile: unknown;
   /** Parsed GGUF header, or null when unreadable. */
   meta: GgufMeta | null;
+  /** Registry weights path, when known. */
+  modelPath?: string;
+  /** Baseline context length the launch resolves to. */
+  ctx?: number;
+  /** Baseline leave-room resource mode. */
+  headroom?: boolean;
+  /** Selected build target (`cuda13`, ...). */
+  target?: string;
+  /** Installed engine binary path, when known. */
+  binary?: string;
+  /** Detected total VRAM (MiB). */
+  vramMb?: number;
+  /** Total system RAM in bytes. */
+  ramBytes?: number;
+  /** Currently free system RAM in bytes. */
+  ramAvailableBytes?: number;
+  /** Storage hardware holding the model file (`ssd`, `hdd`, `network`, `unknown`). */
+  storage?: EngineStorageInfo;
+  /** Scanned projector files for this model. */
+  projectorMatch?: EngineProjectorMatch;
+  /** Optional search axes requested by the operator. */
+  axes?: { drafting?: boolean };
 }
 
 /** One tune candidate an engine proposes (ADR-0049 §3). A patch the engine's
@@ -998,15 +1188,84 @@ export interface EngineTuneCandidate {
   patch?: Record<string, unknown>;
   /** One-line transcript label ("drafter off", "mtp drafting"). */
   label: string;
+  /** Optional context override for this candidate (absent = baseline auto ctx). */
+  ctx?: number;
+  /** Optional leave-room override for this candidate (absent = baseline headroom). */
+  headroom?: boolean;
 }
 
 /** A registered engine row's origin (ADR-0049 §2). Display-only: the console's
  *  origin chip. Nothing branches on it — it is not a behavior switch. */
 export type EngineSource = 'core' | 'plugin';
 
+/** Strategy preference for smart launch recommendation. */
+export type EngineRecommendMode = 'balanced' | 'performance';
+
+/** Machine + model facts handed to an engine's smart-launch recommender. */
+export interface EngineRecommendInput {
+  modelPath: string;
+  meta: GgufMeta | null;
+  sizeBytes: number;
+  target: string;
+  backend: string;
+  binary?: string;
+  mode: EngineRecommendMode;
+  /** Detected total VRAM in MiB (absent = no discrete GPU). */
+  vramMb?: number;
+  /** Total system RAM in bytes. */
+  ramBytes: number;
+  /** Storage hardware holding the model weights. */
+  storage?: EngineStorageInfo;
+  /** Existing stored profile for this engine, so required user-supplied paths
+   *  (e.g. a PLE GGUF) can be preserved instead of wiped. */
+  profile?: unknown;
+  /** Paired drafters scanned for this model. */
+  draftMatch?: { choices: Record<string, string[]>; files: Record<string, string> };
+  /** Paired projectors scanned for this model. */
+  projectorMatch?: EngineProjectorMatch;
+  /** Gateway models root directory. */
+  modelsRoot?: string;
+}
+
+/** Recommended launch configuration produced by an engine without starting it. */
+export interface EngineLaunchRecommendation {
+  /** Shared run options (omit any key to keep the default / auto value). */
+  options?: {
+    /** Recommended context length (`0` = auto). */
+    ctx?: number;
+    /** Recommended GPU layers (`-1` = auto, gateway placement only). */
+    ngl?: number;
+    /** Recommended KV cache q8_0 quantization. */
+    kvCacheQ8?: boolean;
+    /** Resource headroom mode (`true` = leave room, `false` = full performance). */
+    headroom?: boolean;
+    /** Extra CLI args (usually empty). */
+    extraArgs?: string[];
+  };
+  /** Recommended engine-private profile object; normalized by `profile.normalize`. */
+  profile?: Record<string, unknown>;
+  /** Short human-readable rationale shown in the console. */
+  summary?: EngineText;
+}
+
 /** The whole runtime an engine ships. */
 export interface EngineRuntime {
+  /** Smart launch parameter recommender: returns optimal inference options and
+   *  engine-private profile fields for this model + machine + strategy without
+   *  spawning a process or mutating disk state. Absent = gateway uses defaults. */
+  recommendLaunch?(input: EngineRecommendInput):
+    EngineLaunchRecommendation | null | Promise<EngineLaunchRecommendation | null>;
+  /** Package-owned resource estimate; null means no supported estimate.
+   *  Receives the same `where` facts the declared plan hands `describe`
+   *  (including the detected VRAM and RAM readings) plus the resolved context
+   *  length, so the budget describes the machine that will host the launch. */
+  estimateResources?(input: EngineProfileWhere & { ctx: number }): Promise<{ vramBytes: number; detail: EngineText } | null>;
   placement: EnginePlacementMode;
+  /** The runtime may have a narrower HTTP surface than the generic chat wire.
+   * Refuse unsupported semantics before either streaming or buffered execution.
+   * Return data only; core turns it into the surface's unsupported-parameter error. */
+  validateRequest?(request: CanonicalRequest, context?: EngineServeInput & { base: string; runId: string }):
+    { parameter: string; reason: string } | null | Promise<{ parameter: string; reason: string } | null>;
   /**
    * The engine's served model id for a registered model (ADR-0049 §3).
    * Built-ins alias at spawn (llama.cpp `--alias`, a `model_name` flag), so
@@ -1053,11 +1312,47 @@ export interface EngineRuntime {
   /**
    * EXTRA draft select values this engine offers for one model, from DISK
    * facts (`dflash2` / `mtp` when the artefact sits in the engine's
-   * data dir). `off` and the empty placeholder are the console's own and are
+   * data dir; an external draft file when one lies beside the weights).
+   * `filePath` is the model's own file, so the hook can scan beside it.
+   * A bare string is a file-free mode; an object may name the `filePath` it
+   * launches. `off` and the empty placeholder are the console's own and are
    * never listed here. Absent = the engine adds no drafting choices beyond
    * llama.cpp's spec-type vocabulary the pairing scan produces.
    */
-  draftChoices?(input: { filePath: string; meta: GgufMeta | null }): string[];
+  draftChoices?(input: { filePath: string; meta: GgufMeta | null }): Array<string | EngineDraftChoice>;
+  /**
+   * Validate an operator-picked drafter FILE for one model (the run page's
+   * "custom" source) and answer the profile patch that stores it — the vendor
+   * decides how a picked file is named in the profile. Delegated by
+   * `POST …/drafts/inspect` for every engine except the first-party llama.cpp
+   * check. Absent = the engine takes no custom drafter file, and the route
+   * answers `no-custom-drafter` instead of saving a path the launch ignores.
+   */
+  inspectDraftFile?(input: {
+    filePath: string;
+    modelPath: string;
+    meta: GgufMeta | null;
+    binary?: string | null;
+  }): { ok: true; patch: Record<string, string | null>; label?: string; candidate?: Record<string, unknown> } | { ok: false; code: string; error: string; candidate?: Record<string, unknown> };
+  /**
+   * Projector files this engine can read for one model, from DISK facts: the
+   * model's own companions, a catalog pin/role file, and the `mmproj-*.gguf`
+   * scan — whichever THIS layout can actually load. An engine that reads no
+   * operator-picked projector (a shape pack) returns only its pinned role.
+   * The console renders the union with availability; resolution stays the
+   * engine's (`profile.mmproj` / the fixed precedence at launch). Absent = the
+   * engine has no projector capability at all.
+   */
+  projectorChoices?(input: {
+    /** Absolute path of the installed weights. */
+    filePath: string;
+    meta: GgufMeta | null;
+    /** Absolute paths of projector companions the model shipped with. */
+    companions: readonly string[];
+    /** The gateway's models root: an engine that scans for an mmproj beside
+     *  a catalog download needs the tree, not only the model's own folder. */
+    modelsRoot?: string;
+  }): EngineProjectorChoice[];
   /**
    * The engine's OWN drafter fetch (a drafter pack, driven by the
    * control bundle's CLI). The console's engine-agnostic
@@ -1073,11 +1368,39 @@ export interface EngineRuntime {
   };
   /** Can this runtime load the file? Asked for every registered engine. */
   serves(input: EngineServeInput): EngineServeVerdict;
-  /** Context for an engine-owned placement, and for the plan preview. */
-  resolveCtx?(input: { requested: number; profile: unknown; meta: GgufMeta | null }): number;
+  /** Context for an engine-owned placement, and for the plan preview.
+   *  `sizeBytes` / `vramMb` are machine facts a ctx ADVICE may read (an engine
+   *  whose experts spill to host RAM prices a large window in VRAM it does not
+   *  have); absent = the caller holds no reading, and the resolver must answer
+   *  the declared default rather than treat absence as zero. */
+  resolveCtx?(input: { requested: number; profile: unknown; meta: GgufMeta | null; sizeBytes?: number; vramMb?: number }): number;
+  /**
+   * System RAM this launch must keep resident, MB — the engine's own plan
+   * (ADR-0055), same sources a catalog `ramGb` states. The runner refuses a
+   * launch whose plan does not fit the machine's TOTAL RAM plus
+   * LOCAL_HOST_RAM_HEADROOM_MB, with an explicit force override. Absent = the
+   * engine declares no resident plan (mmap-based loaders page on demand), and
+   * the gate never refuses.
+   */
+  hostRamPlanMb?(input: { modelPath: string; meta: GgufMeta | null; sizeBytes: number }): number | undefined;
   /** The spawn plan for one launch: the engine's process first, auxiliary
    *  sidecars after. */
   spawnPlan(facts: EngineRunFacts, services: EnginePortAllocator): Promise<EngineSpawnSpec[] | { error: string }>;
+  /**
+   * Launch state only the RUNNING engine accepts (ADR-0045): served-id-keyed
+   * attachments, inventory configuration — anything the engine resolves
+   * through its own vocabulary after it can answer HTTP. Called once per
+   * spawned process, after the endpoint probes healthy and BEFORE the run
+   * reports ready: clients route to the run the moment it is ready, and the
+   * engine loads models lazily on the first chat request, so this window is
+   * where that first request would otherwise load without the state.
+   *
+   * A failure or deadline is logged in the run log and the run still serves
+   * (the engine's defaults are a working configuration) — return `warning`
+   * for a soft refusal the operator should read. Absent = the engine takes
+   * all its launch state at spawn. Adopted runs never call this hook.
+   */
+  afterReady?(input: EngineAfterReadyInput): Promise<{ warning?: string } | void>;
   /** Build the launch input this engine derives (the pack), as spawn
    *  specs for the build supervisor. Absent = the engine has nothing to build, and
    *  its verdicts never carry `buildable`. A refusal may carry `code`, so the
@@ -1091,15 +1414,27 @@ export interface EngineRuntime {
    * The models this engine officially offers. Absent = the engine ships no
    * catalog and the console shows no catalog tab. A package engine's table is
    * committed inside its own package, so a read is synchronous and never touches the
-   * network; an engine whose table must be computed may cache it internally.
+   * network. This is the SEED: the engine-side half of the stale-while-
+   * revalidate store (ADR-0056) — consumers resolve against the stored
+   * snapshot when one exists, and this table is what a snapshot refines.
    */
   catalog?(): EngineCatalog | null;
   /**
-   * Re-read the table from its live sources and answer with the fresh one,
-   * for the console's refresh button. Absent = the table is committed and the
-   * button just re-reads `catalog()`. A failed refresh RESOLVES with
-   * the previous snapshot — stale beats empty — or answers `null`, which the
-   * route reports as a failed refresh over the still-served table.
+   * Revalidate the table against its live sources and answer with the fresh
+   * one — the engine-side half of the SWR store (ADR-0056). The store calls
+   * this on a background pass when a read finds the served catalog older than
+   * `ENGINE_CATALOG_TTL_MS`, and awaited for the console's explicit refresh.
+   * The answer REPLACES the served table whole: it must carry the rows the
+   * engine intends to keep (a revalidation that only answers "new rows" would
+   * drop the committed seed). Keep every row pinned — repo + revision + file
+   * digests — and gate-verified by the same rules the engine serves by; a row
+   * that could never run or could never be verified must not be answered.
+   * The store bounds ONE pass with `ENGINE_CATALOG_REFRESH_TIMEOUT_MS` and
+   * aborts `signal` on expiry. A failure (throw, abort, malformed table) is
+   * contained by the store: the previous snapshot keeps serving and the
+   * message is reported as `catalogMeta.lastError`. `null`, a throw or an
+   * empty table all mean "no usable table this pass" — stale beats empty.
+   * Absent = the table is committed and there is nothing to revalidate.
    */
   catalogRefresh?(input: { signal?: AbortSignal }): Promise<EngineCatalog | null>;
   /**

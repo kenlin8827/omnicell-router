@@ -24,9 +24,11 @@
 import { OpenAIChatProvider } from '../providers/executors/openai-chat.js';
 import type { CallCredential, LLMProvider, UpstreamEventContext } from '../providers/base.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../ir/types.js';
+import { IrUnsupportedError } from '../ir/errors.js';
 import type { ModelRegistration, ProviderConfig } from '../config/types.js';
 import { activeRunFor, servedNameFor, type LocalRun } from './runner.js';
 import { engineById } from './engines.js';
+import { readGgufMetaCached } from './gguf.js';
 import { beginRequest, completeRequest, failRequest, markGeneratedDelta, skipRequest } from './run-stats.js';
 import { listInstalledModels, profileFor, readInstalledModels, type InstalledModel } from './model-store.js';
 
@@ -292,6 +294,13 @@ export class LocalDialProvider implements LLMProvider {
     if (!installedId) return { request };
     const run = activeRunFor(installedId);
     const engine = run ? engineById(run.engine) : null;
+    const record = readInstalledModels()[installedId];
+    const refusal = await engine?.runtime?.validateRequest?.(request, record && run ? {
+      modelPath: record.filePath,
+      meta: readGgufMetaCached(record.filePath, { fileType: true }),
+      profile: profileFor(record, run.engine), base, runId: run.id,
+    } : undefined);
+    if (refusal) throw new IrUnsupportedError(refusal.parameter, refusal.reason, 'openai-chat');
     const resolve = engine?.runtime?.resolveModelId;
     if (!resolve) return { request };
     // The run id (not the base) keys the cache: a port is reused across

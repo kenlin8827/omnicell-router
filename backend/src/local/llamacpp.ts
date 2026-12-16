@@ -14,10 +14,14 @@
  * `LlamaForCausalLMEagle3` shape the converter writes.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import type { EngineAttachment, EngineFieldOption, EngineFieldSpec, EngineSpawnSpec, EngineProfileGroup, EngineProfileSpec, EngineRuntime } from './engine-runtime.js';
+import type { EngineAttachment, EngineFieldOption, EngineFieldSpec, EngineLaunchRecommendation, EngineProjectorMatch, EngineRecommendInput, EngineSpawnSpec, EngineProfileGroup, EngineProfileSpec, EngineRuntime } from './engine-runtime.js';
 import { readGgufMetaCached, type GgufMeta } from './gguf.js';
-import { KV_ELEM_Q8_0 } from './plan.js';
+import { draftKindOf } from './draft-kind.js';
+import { specTypesForBinary } from './engine-capabilities.js';
+import { autoCtx, KV_ELEM_Q8_0, planPlacement } from './plan.js';
+import { discoverProjectorChoices } from './mmproj.js';
 
 /** The common run-option slice llama.cpp's argv reads. Its engine-private
  *  launch knobs (flash attention, threads, reasoning parsing) live in
@@ -39,6 +43,15 @@ export interface LlamaLaunchFacts {
   options: LlamaRunOptionsLike;
   /** Already validated (`llamaDraftArgs`). Empty when the draft is off. */
   draftArgs?: string[];
+  /** Resolved `--mmproj` (a stored override or the scan's first usable file). */
+  mmproj?: string;
+  /** LoRA adapters to patch the weights with (`--lora`, one flag per adapter,
+   *  applied in list order). Empty = the model runs unpatched. */
+  loras?: string[];
+  /** Control vectors to steer the activations with (`--control-vector`, one
+   *  flag per file). A file that does not fit the model is NOT fatal here —
+   *  llama-server skips it and serves anyway — so the launch reports it first. */
+  controls?: string[];
 }
 
 /** llama-server argument list for one launch — the plan made literal. */
@@ -65,6 +78,13 @@ export function llamaServerArgs(run: LlamaLaunchFacts, modelPath: string): strin
   const threads = run.profile.threads ?? 0;
   if (threads > 0) args.push('-t', String(threads));
   if (run.draftArgs) args.push(...run.draftArgs);
+  if (run.mmproj) args.push('--mmproj', run.mmproj);
+  // A LoRA the operator downloaded WITH this model is applied here, after the
+  // weights: `--lora` is repeatable and llama-server applies them in order.
+  for (const lora of run.loras ?? []) args.push('--lora', lora);
+  // Control vectors steer activations rather than patch weights; the flag is
+  // repeatable and each file is validated against the model by llama-server.
+  for (const control of run.controls ?? []) args.push('--control-vector', control);
   args.push(...run.options.extraArgs);
   return args;
 }
@@ -145,6 +165,9 @@ export interface LlamaProfile {
   threads?: number;
   /** Reasoning parsing (`--jinja --reasoning-format auto`); absent = off. */
   reasoning?: boolean;
+  /** Projector file (`--mmproj`). `off` = vision disabled; absent = auto from
+   *  the model's projector match. */
+  mmproj?: string;
 }
 
 /** The draftMatch slice auto reads — kept local so this file does not import
@@ -152,6 +175,13 @@ export interface LlamaProfile {
 export interface LlamaDraftMatchSlice {
   choices: Record<string, string[]>;
   files: Record<string, string>;
+  /** Rich list from `matchDrafts`; older records carry only choices/files. */
+  candidates?: Record<string, Array<{
+    kind: string;
+    available: boolean;
+    auto: boolean;
+    filePath?: string;
+  }>>;
 }
 
 function llamaStr(value: unknown): string | undefined {
@@ -241,6 +271,8 @@ export function normalizeLlamaProfile(raw: unknown): { ok: true; profile: LlamaP
   if (threads !== undefined) profile.threads = threads;
   const reasoning = llamaBool(src.reasoning);
   if (reasoning !== undefined) profile.reasoning = reasoning;
+  const mmproj = llamaStr(src.mmproj);
+  if (mmproj) profile.mmproj = mmproj;
   return { ok: true, profile };
 }
 
@@ -254,6 +286,19 @@ export function llamaSpecTypes(profile: LlamaProfile): string[] {
     if (type !== 'off' && LLAMA_SPEC_VALUES.has(type) && !out.includes(type)) out.push(type);
   }
   return out;
+}
+
+/** The projector this launch reads: a stored path, `off`, or the scan's first
+ *  usable file. The run page's Auto label resolves the same way. */
+export function resolveLlamaProjector(
+  profile: LlamaProfile,
+  match?: EngineProjectorMatch,
+  engineId?: string,
+): string | undefined {
+  if (profile.mmproj === 'off') return undefined;
+  if (profile.mmproj) return profile.mmproj;
+  const rows = engineId ? match?.candidates?.[engineId] ?? [] : [];
+  return rows.find((row) => row.available)?.filePath;
 }
 
 function llamaTuning(profile: LlamaProfile): Partial<LlamaProfile> {
@@ -299,17 +344,22 @@ function llamaNgramArgs(profile: LlamaProfile, types: string[]): string[] {
 
 /** What llama.cpp auto will launch, or null when drafting stays off. */
 export function pickLlamaAutoDraft(match: LlamaDraftMatchSlice): { specType: string; draftModel?: string } | null {
+  const candidates = match.candidates?.llamacpp;
+  if (candidates) {
+    const picked = candidates.find((candidate) => candidate.available && candidate.auto);
+    if (!picked) return null;
+    return { specType: picked.kind, ...(picked.filePath ? { draftModel: picked.filePath } : {}) };
+  }
   const choices = new Set(match.choices.llamacpp ?? []);
   for (const kind of LLAMA_AUTO_PRIORITY) {
     if (!choices.has(kind)) continue;
     const row = LLAMA_SPEC_TYPES.find((item) => item.value === kind);
     if (!row) continue;
-    if (row.needsModel) {
-      const file = match.files[kind];
-      if (!file) continue;
-      return { specType: kind, draftModel: file };
-    }
-    return { specType: kind };
+    // A separately exported MTP head is a file the launch must receive even
+    // though the type normally needs none; a builtin head has no file entry.
+    const file = match.files[kind];
+    if (row.needsModel && !file) continue;
+    return { specType: kind, ...(file ? { draftModel: file } : {}) };
   }
   return null;
 }
@@ -397,6 +447,16 @@ export function llamaDraftArgs(profile: LlamaProfile): { ok: true; args: string[
   return { ok: true, args };
 }
 
+/** The tokenizer gate the pairing scan and the launch preflight share. Null
+ *  means compatible OR unknown: an unreadable header is never a mismatch. */
+export function draftVocabMismatch(
+  draftVocab: number | null | undefined,
+  targetVocab: number | null | undefined,
+): string | null {
+  if (draftVocab == null || targetVocab == null || draftVocab === targetVocab) return null;
+  return `the draft model's vocabulary does not match this model (${draftVocab} vs ${targetVocab} tokens): a drafter trained for a different tokenizer cannot draft it`;
+}
+
 /** Why the RESOLVED draft would not load, in this engine's own words. Called
  *  with the same resolution the spawn plan uses, so an auto pick is checked
  *  too — not just a path a stored profile spells out. Empty = no known
@@ -418,20 +478,13 @@ export function llamaDraftProblems(
   if (size <= 0) return [`the draft model is empty: ${draftPath}`];
   const draftMeta = readGgufMetaCached(draftPath, { vocab: true });
   const target = targetMeta ?? readGgufMetaCached(targetPath, { vocab: true });
-  if (
-    draftMeta.ok
-    && target.ok
-    && draftMeta.vocab != null
-    && target.vocab != null
-    && draftMeta.vocab !== target.vocab
-  ) {
-    // llama.cpp would refuse this at load with an init error that names neither
-    // file. The number is the crispest test: same tokenizer or no draft.
-    return [
-      `the draft model's vocabulary does not match this model (${draftMeta.vocab} vs ${target.vocab} tokens): a drafter trained for a different tokenizer cannot draft it`,
-    ];
-  }
-  return [];
+  // llama.cpp would refuse this at load with an init error that names neither
+  // file. The number is the crispest test: same tokenizer or no draft.
+  const mismatch = draftVocabMismatch(
+    draftMeta.ok ? draftMeta.vocab : null,
+    target.ok ? target.vocab : null,
+  );
+  return mismatch ? [mismatch] : [];
 }
 
 /** The draft this launch loads, resolved as the spawn plan resolves it. */
@@ -458,6 +511,8 @@ const SPEC_FIELDS: EngineFieldSpec[] = [
     // The run page owns the draft select (it is where the paired draft GGUF
     // is picked alongside it); the drawer must not paint a second copy.
     runPageOwned: true,
+    // `-md` takes any drafter GGUF the operator points at, scanned or not.
+    draftFile: true,
     placeholderKey: 'localModels.runSpecAuto',
     options: [
       ...LLAMA_SPEC_TYPES.map((row): EngineFieldOption => ({
@@ -479,15 +534,6 @@ const SPEC_FIELDS: EngineFieldSpec[] = [
     picker: 'file',
   },
 ];
-
-/** Combining two families (`draft-eagle3` + `ngram-simple`) is the one control
- *  that matters whenever drafting is on, so it is not grouped with either. */
-const EXTRA_SPEC_FIELD: EngineFieldSpec = {
-  key: 'extraSpecTypes',
-  label: 'localModels.runSpecExtra',
-  hint: 'localModels.runSpecExtraHint',
-  kind: 'list',
-};
 
 /** The knobs a `draft-*` type reads — its own context, not the target's. */
 const DRAFT_MODEL_FIELDS: EngineFieldSpec[] = [
@@ -612,6 +658,18 @@ const LAUNCH_FIELDS: EngineFieldSpec[] = [
   },
 ];
 
+/** The run page owns the projector picker (the vision pane); the drawer must
+ *  not paint a second copy of the same stored value. */
+const MMPROJ_FIELD: EngineFieldSpec = {
+  key: 'mmproj',
+  label: 'localModels.runVision',
+  hint: 'localModels.runMmprojHint',
+  kind: 'text',
+  mono: true,
+  picker: 'file',
+  runPageOwned: true,
+};
+
 /**
  * The rows this launch actually READS, decided by the pick it resolved.
  *
@@ -636,15 +694,13 @@ function llamaFields(where: { profile?: unknown; draftMatch?: { choices: Record<
     label: 'localModels.runSpecTuning',
     fields: [
       ...SPEC_FIELDS,
-      // Combining two families is only a live choice when one resolves at all.
-      ...(types.length > 0 ? [EXTRA_SPEC_FIELD] : []),
       ...(readsModel ? DRAFT_MODEL_FIELDS : []),
       ...(readsNgram ? NGRAM_FIELDS : []),
     ],
   }, {
     id: 'launch',
     label: 'localModels.runLaunchParams',
-    fields: LAUNCH_FIELDS,
+    fields: [...LAUNCH_FIELDS, MMPROJ_FIELD],
   }];
 }
 
@@ -655,21 +711,24 @@ const LLAMA_PROFILE: EngineProfileSpec = {
   groups: [{
     id: 'draft',
     label: 'localModels.runSpecTuning',
-    fields: [...SPEC_FIELDS, EXTRA_SPEC_FIELD, ...DRAFT_MODEL_FIELDS, ...NGRAM_FIELDS],
+    fields: [...SPEC_FIELDS, ...DRAFT_MODEL_FIELDS, ...NGRAM_FIELDS],
   }, {
     id: 'launch',
     label: 'localModels.runLaunchParams',
-    fields: LAUNCH_FIELDS,
+    fields: [...LAUNCH_FIELDS, MMPROJ_FIELD],
   }],
   fieldsFor: llamaFields,
   normalize: (raw) => normalizeLlamaProfile(raw),
   paths: (raw, _modelPath, where) => {
     const draft = llamaResolvedDraft(raw, where);
-    if (!draft || !draft.resolved.draftModel) return [];
-    // The file is launched (`-md`) exactly when a draft-model type is selected;
-    // validate the path only then. An empty `specType` is AUTO, so this list
-    // names the paired drafter the launch will load, not only a stored one.
-    return draft.readsFile ? [draft.resolved.draftModel] : [];
+    const out = draft?.readsFile && draft.resolved.draftModel ? [draft.resolved.draftModel] : [];
+    // A STORED projector is preflighted by name; auto resolves from the scan
+    // at spawn, where the match is available.
+    const normalized = normalizeLlamaProfile(raw);
+    if (normalized.ok && normalized.profile.mmproj && normalized.profile.mmproj !== 'off') {
+      out.push(normalized.profile.mmproj);
+    }
+    return out;
   },
   attachment: (raw, modelPath, where): EngineAttachment | null => {
     const draft = llamaResolvedDraft(raw, where);
@@ -696,19 +755,192 @@ const LLAMA_PROFILE: EngineProfileSpec = {
       ...(problems.length > 0 ? { problem: problems[0] } : {}),
     };
   },
-  describe: () => ({ argv: [], features: [] }),
+  describe: (profile, _ctx, _kvq8, where) => {
+    const normalized = normalizeLlamaProfile(profile);
+    const mmproj = normalized.ok
+      ? resolveLlamaProjector(normalized.profile, where?.projectorMatch, where?.engineId)
+      : undefined;
+    return {
+      argv: mmproj ? ['--mmproj', mmproj] : [],
+      features: [{ label: 'Vision', on: mmproj != null }],
+      ...(mmproj ? { resolved: { mmproj } } : {}),
+    };
+  },
 };
 
 export const LLAMACPP_RUNTIME: EngineRuntime = {
   // The layer planner computes the split; `-ngl` is how it is handed over.
   placement: 'gateway',
-  accepts: { ngl: true, kv: true, spec: true, vision: false },
+  accepts: { ngl: true, kv: true, spec: true, vision: true, loras: true, controls: true },
   profile: LLAMA_PROFILE,
   serves: ({ modelPath }) => (
     modelPath.toLowerCase().endsWith('.gguf')
       ? { serves: true, family: true }
       : { serves: false, reason: 'llama.cpp loads GGUF checkpoints; this file is not one, so this engine cannot serve it' }
   ),
+  projectorChoices: ({ filePath, companions }) => discoverProjectorChoices({
+    modelPath: filePath,
+    companions,
+  }),
+  inspectDraftFile: ({ filePath, modelPath, binary }) => {
+    const abs = path.resolve(filePath);
+    const kind = draftKindOf(path.basename(abs)) ?? 'draft-simple';
+    const buildTypes = binary ? specTypesForBinary(binary) : null;
+    const supported = buildTypes === null || buildTypes.includes(kind);
+    let exists = false;
+    let size: number | undefined;
+    try {
+      const st = fs.statSync(abs);
+      exists = st.isFile();
+      if (exists) size = st.size;
+    } catch {
+      exists = false;
+    }
+    const meta = exists ? readGgufMetaCached(abs, { vocab: true }) : null;
+    const isGguf = meta ? meta.ok : false;
+    const available = supported && exists && isGguf;
+    const reasonCode = !supported ? 'unsupported-spec-type' : !exists ? 'missing-file' : !isGguf ? 'not-gguf' : undefined;
+    const reason = !supported
+      ? `${kind} is not supported by the installed llama.cpp build`
+      : !exists
+        ? 'the drafter file is not on disk'
+        : !isGguf
+          ? 'the file is not a GGUF checkpoint'
+          : undefined;
+    const candidate = {
+      id: `artifact:${abs}`,
+      source: 'artifact' as const,
+      kind,
+      filePath: abs,
+      filename: path.basename(abs),
+      ...(size !== undefined ? { size } : {}),
+      ...(meta?.ok && meta.arch ? { arch: meta.arch } : {}),
+      ...(meta?.ok && meta.vocab ? { vocabCount: meta.vocab } : {}),
+      needsFile: true,
+      auto: false,
+      available,
+      ...(reasonCode ? { reasonCode } : {}),
+      ...(reason ? { reason } : {}),
+    };
+    if (!available) {
+      return {
+        ok: false,
+        code: reasonCode ?? 'draft-unusable',
+        error: reason ?? 'this drafter cannot run',
+        candidate,
+      };
+    }
+    const problems = llamaDraftProblems({ specType: kind, draftModel: filePath }, modelPath);
+    if (problems.length > 0) {
+      return {
+        ok: false,
+        code: 'draft-unusable',
+        error: problems[0],
+        candidate,
+      };
+    }
+    return {
+      ok: true,
+      patch: { specType: kind, draftModel: abs, extraSpecTypes: null },
+      candidate,
+    };
+  },
+  recommendLaunch: (input: EngineRecommendInput): EngineLaunchRecommendation => {
+    const headroom = input.mode === 'balanced';
+    const isCpu = input.backend === 'cpu' || !input.vramMb || input.vramMb <= 0;
+    const basePlanInput = {
+      sizeBytes: input.sizeBytes,
+      meta: input.meta,
+      ...(input.vramMb != null ? { vramMb: input.vramMb } : {}),
+      ramBytes: input.ramBytes,
+      backend: input.backend,
+      headroom,
+    };
+    const ctxQ8 = autoCtx({ ...basePlanInput, kvElemBytes: KV_ELEM_Q8_0 });
+    const planQ8 = planPlacement({ ...basePlanInput, ctx: ctxQ8, kvElemBytes: KV_ELEM_Q8_0 });
+
+    let kvCacheQ8 = true;
+    let ctx = ctxQ8;
+    let chosenPlan = planQ8;
+    if (!isCpu && input.mode === 'performance') {
+      const planFp16 = planPlacement({ ...basePlanInput, ctx: ctxQ8, kvElemBytes: 2 });
+      const vramCap = planFp16.vramTotalBytes * 0.9;
+      if (planFp16.fullGpu && !planFp16.diskStreamed && planFp16.vramBytes <= vramCap) {
+        kvCacheQ8 = false;
+        chosenPlan = planFp16;
+      }
+    }
+
+    const existing = normalizeLlamaProfile(input.profile);
+    const prev = existing.ok ? existing.profile : {};
+    const profile: Record<string, unknown> = {
+      flashAttn: true,
+    };
+    if (prev.mmproj && prev.mmproj !== 'off') {
+      profile.mmproj = prev.mmproj;
+    }
+    const baseName = path.basename(input.modelPath);
+    if (/(?:^|[-_.])(r1|qwq|qwen3|thinking|think|gpt-oss|reason)(?:[-_.]|$)/i.test(baseName)) {
+      profile.reasoning = true;
+    }
+    if (isCpu || !chosenPlan.fullGpu) {
+      const logical = os.cpus().length || 4;
+      const optimalThreads = Math.max(1, Math.min(16, Math.floor(logical / 2) || 1));
+      profile.threads = optimalThreads;
+    }
+    // Preserve an explicitly configured drafter or auto-detect tight-VRAM draft KV compression.
+    if (prev.draftModel && prev.specType && prev.specType !== 'off') {
+      profile.specType = prev.specType;
+      profile.draftModel = prev.draftModel;
+      if (!isCpu && chosenPlan.vramTotalBytes > 0 && chosenPlan.vramBytes / chosenPlan.vramTotalBytes > 0.72) {
+        profile.draftCacheQ8 = true;
+      }
+    } else if (input.draftMatch) {
+      const autoDraft = resolveLlamaDraft({}, input.draftMatch);
+      if (autoDraft.draftModel && llamaDraftProblems(autoDraft, input.modelPath).length === 0) {
+        if (!isCpu && chosenPlan.vramTotalBytes > 0 && chosenPlan.vramBytes / chosenPlan.vramTotalBytes > 0.72) {
+          profile.draftCacheQ8 = true;
+        }
+      }
+    }
+
+    const ctxLabel = ctx >= 1024 ? `${Math.round(ctx / 1024)}K` : String(ctx);
+    const placementZh = isCpu
+      ? `CPU 推理`
+      : chosenPlan.fullGpu
+        ? `全 GPU 卸载`
+        : `混合卸载 (${chosenPlan.gpuLayers}/${chosenPlan.layers} 层)`;
+    const placementEn = isCpu
+      ? `CPU inference`
+      : chosenPlan.fullGpu
+        ? `Full GPU offload`
+        : `Hybrid offload (${chosenPlan.gpuLayers}/${chosenPlan.layers} layers)`;
+    const extrasZh: string[] = [placementZh, `${ctxLabel} 上下文`, kvCacheQ8 ? 'Q8 KV 缓存' : 'FP16 KV 缓存', 'Flash Attention'];
+    const extrasEn: string[] = [placementEn, `${ctxLabel} ctx`, kvCacheQ8 ? 'Q8 KV cache' : 'FP16 KV cache', 'Flash Attention'];
+    if (profile.threads) {
+      extrasZh.push(`${profile.threads} 线程`);
+      extrasEn.push(`${profile.threads} threads`);
+    }
+    if (profile.reasoning) {
+      extrasZh.push('推理标签解析');
+      extrasEn.push('Reasoning parser');
+    }
+
+    return {
+      options: {
+        ctx,
+        ngl: -1,
+        kvCacheQ8,
+        headroom,
+        extraArgs: [],
+      },
+      profile,
+      summary: {
+        'zh-CN': extrasZh.join(' · '),
+        'en-US': extrasEn.join(' · '),
+      },
+    };
+  },
   spawnPlan: async (facts) => {
     const normalized = normalizeLlamaProfile(facts.profile);
     if (!normalized.ok) return { error: normalized.error };
@@ -720,6 +952,32 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
     // with both sides named — llama.cpp's own load error names neither file.
     const problems = llamaDraftProblems(resolved, facts.modelPath);
     if (problems.length > 0) return { error: problems[0] };
+    // Auto resolves from the model's projector match; a stored path wins. A
+    // file the operator picked but deleted is named HERE, before llama.cpp
+    // answers with an init error that mentions neither the repository nor why.
+    const mmproj = resolveLlamaProjector(normalized.profile, facts.projectorMatch, facts.engineId);
+    if (mmproj) {
+      let onDisk = false;
+      try {
+        onDisk = fs.statSync(mmproj).isFile();
+      } catch {
+        // fall through to the error
+      }
+      if (!onDisk) return { error: `the vision projector is not on disk: ${mmproj}` };
+    }
+    // Same rule for adapters: a LoRA deleted from the models tree is named
+    // HERE, not by llama-server's "failed to load lora" after the weights spent
+    // a minute loading.
+    for (const lora of facts.loras ?? []) {
+      if (!fs.existsSync(lora)) return { error: `a LoRA adapter is not on disk: ${lora}` };
+    }
+    // A control vector is not fatal when missing (llama-server would just log
+    // "no valid control vector files passed" and serve unsteered), which is
+    // exactly why the launch names it instead of letting the operator believe
+    // the vector is in effect.
+    for (const control of facts.controls ?? []) {
+      if (!fs.existsSync(control)) return { error: `a control vector is not on disk: ${control}` };
+    }
     const spec: EngineSpawnSpec = {
       key: facts.runId,
       cmd: facts.binary,
@@ -733,6 +991,9 @@ export const LLAMACPP_RUNTIME: EngineRuntime = {
           profile: normalized.profile,
           options: facts.options,
           ...(draft.args.length > 0 ? { draftArgs: draft.args } : {}),
+          ...(mmproj ? { mmproj } : {}),
+          ...(facts.loras && facts.loras.length > 0 ? { loras: facts.loras } : {}),
+          ...(facts.controls && facts.controls.length > 0 ? { controls: facts.controls } : {}),
         },
         facts.modelPath,
       ),

@@ -247,7 +247,7 @@ export function autoCtx(input: Omit<PlanInput, 'ctx'>): number {
  */
 export function engineOwnedCtx(
   runtime: Pick<EngineRuntime, 'resolveCtx'>,
-  input: { requested: number; profile: unknown; meta: GgufMeta | null },
+  input: { requested: number; profile: unknown; meta: GgufMeta | null; sizeBytes?: number; vramMb?: number },
 ): number {
   if (runtime.resolveCtx) return runtime.resolveCtx(input);
   return input.meta?.maxCtx ? Math.min(input.meta.maxCtx, LOCAL_DEFAULT_CTX) : LOCAL_DEFAULT_CTX;

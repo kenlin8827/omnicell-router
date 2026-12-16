@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { unzipSync } from 'fflate';
+import { specTypesForBinary } from './engine-capabilities.js';
 import {
   downloadAssetToFile,
   cleanupAssetPart,
@@ -568,4 +569,30 @@ export function uninstallEngine(engineId: string, target: string): { ok: boolean
     // Directory gone; a failed state write only leaves a stale row.
   }
   return { ok: true };
+}
+
+/** The server binary of the newest install of one engine, if any. */
+export function serverBinaryFor(engineId: string): string | null {
+  const engine = engineById(engineId);
+  if (!engine) return null;
+  const rows = Object.values(readInstalledEngines())
+    .filter((row) => row.engine === engineId)
+    .sort((a, b) => b.installedAt - a.installedAt);
+  for (const row of rows) {
+    for (const binary of row.binaries) {
+      if (binary && fs.existsSync(binary)) return binary;
+    }
+    const found = findBinaries(engine, row.installDir).filter((binary) => fs.existsSync(binary));
+    const wanted = engine.binaryNames.map((name) => name.toLowerCase().replace(/\.(exe|bat|cmd)$/i, ''));
+    const named = found.find((binary) => wanted.includes(path.basename(binary).toLowerCase().replace(/\.(exe|bat|cmd)$/i, '')));
+    if (named) return named;
+    if (found[0]) return found[0];
+  }
+  return null;
+}
+
+/** llama.cpp spec types the installed build advertises; null = no build. */
+export function llamacppSpecTypes(): string[] | null {
+  const binary = serverBinaryFor('llamacpp');
+  return binary ? specTypesForBinary(binary) : null;
 }

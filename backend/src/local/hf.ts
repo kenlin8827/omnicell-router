@@ -25,9 +25,11 @@
 import { resolveEngineEnabled, resolveHfEndpoint, resolveHfToken, resolveLocalEgress } from './settings.js';
 
 import path from 'node:path';
-import { readGgufMetaFromBytes } from './gguf.js';
+import { readGgufMetaFromBytes, ggufFileTypeTag } from './gguf.js';
 import { localTransport } from './transport.js';
 import { launchableEngines, engineDeclaresHubCompat, enginePackSuffixesFor, engineServedArches } from './engines.js';
+import { effectiveCatalog } from './engine-catalog-store.js';
+import { draftKindOf, isControlVectorName, isLoraName, isProjectorName } from './draft-kind.js';
 
 const USER_AGENT = 'omnicell-router';
 
@@ -136,6 +138,11 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
  */
 export const HF_SEARCH_TTL_MS = 60_000;
 export const HF_TREE_TTL_MS = 10 * 60_000;
+
+/** Exact per-repo metadata moves on a re-upload's cadence, not a search's:
+ *  ten minutes matches the tree window and keeps pinned picks current. */
+export const HF_MODEL_TTL_MS = 10 * 60_000;
+
 /** Bounded so an operator searching all day cannot grow the map forever. */
 const HF_CACHE_MAX_ENTRIES = 200;
 
@@ -184,6 +191,21 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
   return request;
 }
 
+/** One row of the Hub's model shape → the console's summary. Shared by the
+ *  search list and the exact per-repo read so both carry the same fields. */
+function hfSummaryFromRow(row: Record<string, unknown>): HfModelSummary | null {
+  if (typeof row.id !== 'string' || row.id.length === 0) return null;
+  return {
+    id: row.id,
+    likes: typeof row.likes === 'number' ? row.likes : 0,
+    downloads: typeof row.downloads === 'number' ? row.downloads : 0,
+    tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 8) : [],
+    ...(typeof row.pipeline_tag === 'string' ? { pipelineTag: row.pipeline_tag } : {}),
+    ...(typeof row.lastModified === 'string' ? { lastModified: row.lastModified } : {}),
+    ...(row.gated === true || (typeof row.gated === 'string' && row.gated !== 'false') ? { gated: true } : {}),
+  };
+}
+
 /** Search GGUF-serving model cards, most-downloaded first. */
 export async function searchHfModels(query: string, limit = 24, signal?: AbortSignal): Promise<HfModelSummary[]> {
   const q = query.trim();
@@ -198,20 +220,31 @@ export async function searchHfModels(query: string, limit = 24, signal?: AbortSi
   url.searchParams.set('direction', '-1');
   const raw = await hfJson<Array<Record<string, unknown>>>(url.toString(), HF_SEARCH_TTL_MS, signal);
   if (!Array.isArray(raw)) return [];
-  return raw.map((row) => ({
-    id: typeof row.id === 'string' ? row.id : '',
-    likes: typeof row.likes === 'number' ? row.likes : 0,
-    downloads: typeof row.downloads === 'number' ? row.downloads : 0,
-    tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 8) : [],
-    ...(typeof row.pipeline_tag === 'string' ? { pipelineTag: row.pipeline_tag } : {}),
-    ...(typeof row.lastModified === 'string' ? { lastModified: row.lastModified } : {}),
-    ...(row.gated === true ? { gated: true } : {}),
-  })).filter((model) => model.id);
+  return raw
+    .map(hfSummaryFromRow)
+    .filter((model): model is HfModelSummary => model !== null);
 }
 
 /** Repo id guard: `owner/name`, nothing else reaches the URL path. */
 export function isValidRepoId(repo: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,94}\/[A-Za-z0-9][A-Za-z0-9._-]{0,94}$/.test(repo);
+}
+
+/**
+ * Exact metadata for one repo (`GET /api/models/<repo>`). The Recommended
+ * tab's pinned picks are editorial, so the trending snapshot need not carry
+ * them; this read is what gives those cards their downloads/likes.
+ */
+export async function fetchHfModelSummary(repo: string, signal?: AbortSignal): Promise<HfModelSummary> {
+  if (!isValidRepoId(repo)) throw new Error('invalid model id');
+  const raw = await hfJson<Record<string, unknown>>(
+    `${hfEndpoint()}/api/models/${repo.split('/').map(encodeURIComponent).join('/')}`,
+    HF_MODEL_TTL_MS,
+    signal,
+  );
+  const summary = raw && typeof raw === 'object' ? hfSummaryFromRow(raw) : null;
+  if (!summary) throw new Error('model not found on HuggingFace');
+  return summary;
 }
 
 const QUANT_RE = /\b(I?Q[2-8]_[A-Z0-9_]+|UD-I?Q[2-8]_[A-Z0-9_]+|BF16|F16|FP16|FP32|F32|IQ[1-4]_[A-Z]+)\b/i;
@@ -235,6 +268,8 @@ export interface HfShardGroup {
  * discovers the siblings itself, so a group downloads and registers as ONE
  * model. Incomplete groups are NOT collapsed: the partial files stay
  * individual entries so the operator sees exactly what the Hub serves.
+ *
+ * On top of that, the ladder must name each quant ONCE: see `collapseReruns`.
  */
 export function groupHfShards(files: HfFileEntry[]): HfShardGroup[] {
   const singles: HfFileEntry[] = [];
@@ -271,7 +306,170 @@ export function groupHfShards(files: HfFileEntry[]): HfShardGroup[] {
     if (parts.length === 0) continue;
     out.push({ primary: parts[0], parts, totalSize: parts.reduce((sum, part) => sum + part.size, 0) });
   }
-  return out;
+  return collapseReruns(out);
+}
+
+/** How far a repo path sits below the root (`gguf/x.gguf` → 1). */
+const pathDepth = (path: string): number => path.split('/').length - 1;
+
+/** A row's identity: the file stem without `.gguf` or the `-00001-of-00002`
+ *  tail, so a re-upload under another folder maps onto the row the operator
+ *  already sees instead of drawing a second one. */
+const rowStem = (path: string): string => {
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  return base.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '').toLowerCase();
+};
+
+/**
+ * One quant, ONE row. A maintainer re-uploading weights parks them in a dated
+ * folder (`recompute-20261205/gguf/…`): the copy differs from the root upload
+ * by a few hundred bytes of padding, so a name+size key would still let two
+ * rows through — and the deeper copy is almost never the one being clicked.
+ * The shallowest path wins, then the shorter path, then the larger set.
+ *
+ * Incomplete shard sets are exempt: there the shard index IS the identity, so
+ * a partial upload stays visible file by file, and never shadows (or is
+ * shadowed by) a complete set of the same name.
+ */
+function collapseReruns(groups: HfShardGroup[]): HfShardGroup[] {
+  const baseOf = (group: HfShardGroup): string => group.primary.path.slice(group.primary.path.lastIndexOf('/') + 1);
+  const isPartial = (group: HfShardGroup): boolean => group.parts.length === 1 && SHARD_RE.test(baseOf(group));
+
+  const winners = new Map<string, HfShardGroup>();
+  for (const group of groups) {
+    if (isPartial(group)) continue;
+    const stem = rowStem(group.primary.path);
+    const current = winners.get(stem);
+    if (
+      !current
+      || pathDepth(group.primary.path) < pathDepth(current.primary.path)
+      || (pathDepth(group.primary.path) === pathDepth(current.primary.path)
+        && (group.primary.path.length < current.primary.path.length
+          || (group.primary.path.length === current.primary.path.length && group.parts.length > current.parts.length)))
+    ) {
+      winners.set(stem, group);
+    }
+  }
+
+  const partialSeen = new Set<string>();
+  return groups.filter((group) => {
+    if (!isPartial(group)) return winners.get(rowStem(group.primary.path)) === group;
+    if (winners.has(rowStem(group.primary.path))) return false;
+    const base = baseOf(group).toLowerCase();
+    if (partialSeen.has(base)) return false;
+    partialSeen.add(base);
+    return true;
+  });
+}
+
+export type HfCompanionRole = 'drafter' | 'projector' | 'lora' | 'control';
+
+/** A companion GGUF, grouped like weights when it is split. */
+export interface HfCompanionGroup extends HfShardGroup {
+  role: HfCompanionRole;
+  /** llama.cpp `--spec-type` value, for a drafter. */
+  kind?: string;
+}
+
+/** A repo that exists to SHIP steering data names itself (`…-control-vectors`,
+ *  `cvec-…`). Its files are named for the effect (`character_focus`,
+ *  `beta-long:35b-style__debias`), so the per-file rule can never see them and
+ *  every one would draw as an empty "(other)" quant row. */
+const CONTROL_VECTOR_REPO = /(^|[^a-z0-9])(cvec|cvecs|control[-_ .]?vectors?|steering[-_ .]?vectors?|controlvector)([^a-z0-9]|$)/i;
+
+/** Files that are NOT target weights: a projector, a control vector, a LoRA
+ *  adapter, or a drafter (by name). Order matters only for ambiguous names:
+ *  a projector prefix wins, then a control-vector marker (a steering file may
+ *  also carry `lora` in its name), then the adapter. */
+export function hfCompanionRole(path: string, repo?: string): { role: HfCompanionRole; kind?: string } | null {
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  if (isProjectorName(base)) return { role: 'projector' };
+  // A control vector is steering data (`--control-vector`). It is a `.gguf`
+  // carrying NO weights: left in the ladder it becomes an "(other)" row that
+  // installs as a "model" no engine can serve.
+  if (isControlVectorName(base)) return { role: 'control' };
+  // Some steering repos name their files for the EFFECT (`character_focus`,
+  // `debias`), which no filename rule can read as a control vector — but the
+  // REPOSITORY says what it ships. A file that still carries a quant tag is
+  // weights (a few repos bundle both) and stays in the ladder.
+  if (repo != null && CONTROL_VECTOR_REPO.test(repo) && !QUANT_RE.test(base)) return { role: 'control' };
+  // A LoRA is a patch llama.cpp applies with `--lora`: download it WITH the
+  // weights, never as a size of its own.
+  if (isLoraName(base)) return { role: 'lora' };
+  const kind = draftKindOf(base);
+  return kind ? { role: 'drafter', kind } : null;
+}
+
+/** A quantizer's calibration data (`imatrix`, `calibration …`) is input to a
+ *  quantization job, never weights to run: it has no quant tag and no launch
+ *  profile, so the ladder could only draw it as an unlabeled "other" row. */
+const CALIBRATION_GGUF = /(^|[^a-z0-9])(imatrix|calibrat)/i;
+
+export function isCalibrationGguf(text: string): boolean {
+  return CALIBRATION_GGUF.test(text);
+}
+
+/** Split a repo tree into launchable weights and companion artifacts. The
+ *  download panel used to hide every non-weight GGUF behind the quant picker;
+ *  now the operator sees drafters, projectors and LoRA adapters as separate
+ *  multi-selects. Calibration dumps (`imatrix …`) belong to neither list: they
+ *  are input to a quantization job, and no launcher reads them. */
+export function splitHfArtifacts(groups: HfShardGroup[], repo?: string): {
+  weights: HfShardGroup[];
+  companions: HfCompanionGroup[];
+} {
+  const weights: HfShardGroup[] = [];
+  const companions: HfCompanionGroup[] = [];
+  for (const group of groups) {
+    // Calibration data serves a quantizer, not a run: dropping it here keeps
+    // it out of BOTH lists, so it never becomes a quant-less "other" row.
+    if (isCalibrationGguf(group.primary.path)) continue;
+    const fact = hfCompanionRole(group.primary.path, repo);
+    if (!fact) {
+      weights.push(group);
+      continue;
+    }
+    companions.push({
+      ...group,
+      role: fact.role,
+      ...(fact.kind ? { kind: fact.kind } : {}),
+    });
+  }
+  return { weights, companions };
+}
+
+/** The label fill is best-effort enrichment, not a read the page waits on by
+ *  design: ONE shared deadline bounds the whole pass so expanding a card never
+ *  stacks a network window per unlabeled row. */
+const HF_QUANT_FILL_BUDGET_MS = 8_000;
+const HF_QUANT_FILL_CONCURRENCY = 4;
+
+/**
+ * Label the weight rows the filename could not name. Custom spellings
+ * (`…-AD-IQ2-Quality-v3.gguf`) miss `QUANT_RE`, but the GGUF header still
+ * declares `general.file_type`, and the same cached Range probe the compat
+ * read uses answers it — one request per shard 1, shared with the arch read.
+ * A failed or typeless header leaves the row unlabeled ("other" in the
+ * console), never guessed.
+ */
+export async function withHfQuantTags(repo: string, groups: HfShardGroup[]): Promise<HfShardGroup[]> {
+  const queue = groups.filter((group) => group.primary.quant == null);
+  if (queue.length === 0) return groups;
+  const deadline = AbortSignal.timeout(HF_QUANT_FILL_BUDGET_MS);
+  const tags = new Map<string, string>();
+  const worker = async (): Promise<void> => {
+    for (let group = queue.shift(); group; group = queue.shift()) {
+      const probe = await probeGgufMeta(hfFileUrl(repo, group.primary.path), deadline);
+      const tag = probe ? ggufFileTypeTag(probe.fileType) : null;
+      if (tag) tags.set(group.primary.path, tag);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(HF_QUANT_FILL_CONCURRENCY, queue.length) }, worker));
+  if (tags.size === 0) return groups;
+  return groups.map((group) => {
+    const tag = tags.get(group.primary.path);
+    return tag ? { ...group, primary: { ...group.primary, quant: tag } } : group;
+  });
 }
 
 /** The quant tag in a GGUF filename (`Model-Q4_K_M.gguf` → `Q4_K_M`). */
@@ -370,20 +568,29 @@ const COMPAT_RANK: Record<HfEngineCompatTier, number> = {
 const HF_COMPAT_TTL_MS = HF_TREE_TTL_MS;
 
 /**
- * Remote GGUF arch probe. Many quant repos strip `config.json` (the GSQ/
- * RCO community uploads do), so the only pre-download arch evidence left is
- * the GGUF header itself — `general.architecture` sits in the metadata
- * section of shard 1, and the Hub honors Range reads. The bytes are parsed
- * by `readGgufMetaFromBytes` (gguf.ts — the ONE GGUF format implementation,
- * proven against every local model scan), never a second hand-rolled walk.
+ * Remote GGUF header probe. Many quant repos strip `config.json` (the GSQ/
+ * RCO community uploads do), so the only pre-download evidence left is the
+ * GGUF header itself — `general.architecture` and `general.file_type` sit in
+ * the metadata section of shard 1, and the Hub honors Range reads. The bytes
+ * are parsed by `readGgufMetaFromBytes` (gguf.ts — the ONE GGUF format
+ * implementation, proven against every local model scan), never a second
+ * hand-rolled walk. ONE probe answers both questions (compat tier and market
+ * label), because they read the same bytes.
  */
 const GGUF_PROBE_WINDOWS = [256 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024];
 
-async function probeGgufArch(url: string, signal?: AbortSignal): Promise<string | null> {
-  const key = `${resolveLocalEgress().egress}|arch|${url}`;
+/** What one cached header read proved: the arch a compat tier reads and the
+ *  file type a market row renders. */
+interface HfGgufProbe {
+  arch?: string;
+  fileType?: number;
+}
+
+async function probeGgufMeta(url: string, signal?: AbortSignal): Promise<HfGgufProbe | null> {
+  const key = `${resolveLocalEgress().egress}|gguf|${url}`;
   const now = Date.now();
   const hit = hfCache.get(key);
-  if (hit && now - hit.at < HF_COMPAT_TTL_MS) return (hit.data as string) || null;
+  if (hit && now - hit.at < HF_COMPAT_TTL_MS) return hit.data as HfGgufProbe | null;
   // The arch key sits near the top of the metadata; the tokenizer arrays that
   // follow it are the bulk. One 16 MB read therefore wasted the whole 15 s
   // deadline on a slow mirror and answered "unknown" for EVERY repo — so the
@@ -423,19 +630,26 @@ async function probeGgufArch(url: string, signal?: AbortSignal): Promise<string 
       // only be slower, so this probe reports "unknown" for this read.
       return null;
     }
-    const meta = readGgufMetaFromBytes(window);
+    const meta = readGgufMetaFromBytes(window, { fileType: true });
     if (meta.ok) {
-      const arch = typeof meta.arch === 'string' ? meta.arch : null;
-      hfCache.set(key, { at: now, data: arch ?? '' });
-      return arch;
+      const probe: HfGgufProbe = {
+        ...(typeof meta.arch === 'string' ? { arch: meta.arch } : {}),
+        ...(meta.fileType != null ? { fileType: meta.fileType } : {}),
+      };
+      hfCache.set(key, { at: now, data: probe });
+      return probe;
     }
     // Only a short window is retryable; `not-gguf` / a bad version is final.
     if (meta.reason !== 'truncated') {
-      hfCache.set(key, { at: now, data: '' });
+      hfCache.set(key, { at: now, data: null });
       return null;
     }
   }
   return null;
+}
+
+async function probeGgufArch(url: string, signal?: AbortSignal): Promise<string | null> {
+  return (await probeGgufMeta(url, signal))?.arch ?? null;
 }
 
 export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], signal?: AbortSignal): Promise<HfEngineCompat | null> {
@@ -471,7 +685,7 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
       continue;
     }
     if (!hasGguf) continue;
-    const catalog = engine.runtime?.catalog?.();
+    const catalog = effectiveCatalog(engine);
     const inplace = catalog?.families.some((family) =>
       family.layout.kind === 'gguf-inplace' &&
       family.models.some((model) => model.files.some((pinned) => lowerPaths.includes(path.basename(pinned.path).toLowerCase())))
@@ -522,7 +736,7 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
     // about the model. The `-00001-of-` name is the writer's own shard mark.
     const ggufs = files.filter((file) => lower(file.path).endsWith('.gguf'));
     const shard1 = ggufs.find((file) => /-00001-of-\d+\.gguf$/i.test(file.path))
-      ?? ggufs.find((file) => !/-\d+-of-\d+\.gguf$/i.test(file.path) && !/imatrix|calibrat/i.test(file.path))
+      ?? ggufs.find((file) => !/-\d+-of-\d+\.gguf$/i.test(file.path) && !isCalibrationGguf(file.path))
       ?? ggufs[0];
     const arch = shard1 ? await probeGgufArch(hfFileUrl(repo, shard1.path), signal) : null;
     if (arch) {

@@ -24,19 +24,30 @@ import {
   launchableEngines,
   probeEngineAvailability,
   recommendTargets,
+  sortEnginesByOperatorOrder,
   sortEnginesForConsole,
   type EngineAvailability,
   type EngineDef,
 } from '../local/engines.js';
+import { catalogMetaFor, effectiveCatalog, noteCatalogRead, refreshCatalogNow } from '../local/engine-catalog-store.js';
 import { resolveCatalogModel, type EngineAsset, type EngineCatalogLayout } from '../local/engine-runtime.js';
-import { fetchHfModelFiles, fetchHfEngineCompat, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels } from '../local/hf.js';
+import { fetchHfModelFiles, fetchHfModelSummary, fetchHfEngineCompat, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels, splitHfArtifacts, withHfQuantTags, type HfShardGroup } from '../local/hf.js';
+import { readHfRecommended } from '../local/hf-recommended.js';
+import { DRAFT_SCAN_VERSION } from '../local/draft-match.js';
+import { readGgufMeta, readGgufMetaCached } from '../local/gguf.js';
+import { serverBinaryFor } from '../local/install.js';
 import {
+  attachModelCompanion,
+  companionLocalStates,
+  detachModelCompanion,
   downloadCatalogModel,
+  downloadHfCompanions,
   downloadHfModel,
   downloadHfModelGroup,
   importLocalModels,
-  refreshDraftMatches,
-  refreshDraftMatchFor,
+  invalidateModelsDiskUsage,
+  refreshCompanionMatches,
+  refreshCompanionMatchFor,
   listInstalledModels,
   modelsDiskUsage,
   rescanInstalledModels,
@@ -49,6 +60,7 @@ import {
   setModelEnabled,
   setModelName,
   type ModelDownloadEvent,
+  type HfCompanionInput,
 } from '../local/model-store.js';
 import { importFromLibrary, listFsPlaces, listLibrarySources, type LibrarySourceId } from '../local/library-import.js';
 import { librarySyncState, syncLibraries } from '../local/library-sync.js';
@@ -58,6 +70,7 @@ import { requestPoolRefresh } from '../providers/pool-refresh.js';
 import { installEngine, pruneSupersededInstall, uninstallEngine, type InstallEvent } from '../local/install.js';
 import {
   engineDownloadPartBytes,
+  invalidatePartBytes,
   modelPartBytes,
   startAbandonedPartSweep,
 } from '../local/part-sweep.js';
@@ -80,8 +93,10 @@ import {
 } from '../local/runner.js';
 import { buildLogs, listBuildJobs, prepareAfterDownload, startBuildJob } from '../local/build-jobs.js';
 import { cancelTuneJob, getTuneJob, listTuneJobs, startTuneJob } from '../local/tune.js';
+import { recommendLocalLaunch } from '../local/recommend.js';
 import { countersSince, dropStats, pruneStats, statsFor } from '../local/run-stats.js';
 import { machineSnapshot, touchMachineSampler } from '../local/machine-stats.js';
+import { detectStorageForPath } from '../local/storage.js';
 import {
   HF_MIRROR_PRESETS_MAX,
   HF_MIRROR_PRESET_LABEL_MAX,
@@ -226,6 +241,37 @@ function modelEventToPayload(event: ModelDownloadEvent): Record<string, unknown>
   return event as unknown as Record<string, unknown>;
 }
 
+/** The console's companion payload, validated field by field. Shared by the
+ *  two downloads that accept companions (with weights / extras alone), so the
+ *  wire shape can never drift between them. */
+function parseHfCompanions(raw: unknown): HfCompanionInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    const row = (entry ?? {}) as { repo?: unknown; path?: unknown; size?: unknown; sha256?: unknown; role?: unknown; kind?: unknown; parts?: unknown };
+    if (typeof row.path !== 'string' || !row.path.trim()) return [];
+    const parts = Array.isArray(row.parts)
+      ? row.parts.flatMap((rawPart) => {
+          const part = (rawPart ?? {}) as { path?: unknown; size?: unknown; sha256?: unknown };
+          if (typeof part.path !== 'string' || !part.path.trim()) return [];
+          return [{
+            path: part.path,
+            ...(typeof part.size === 'number' && Number.isFinite(part.size) && part.size > 0 ? { size: part.size } : {}),
+            ...(typeof part.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(part.sha256) ? { sha256: part.sha256.toLowerCase() } : {}),
+          }];
+        })
+      : [];
+    return [{
+      ...(typeof row.repo === 'string' && row.repo.trim() ? { repo: row.repo.trim() } : {}),
+      path: row.path,
+      ...(typeof row.size === 'number' && Number.isFinite(row.size) && row.size > 0 ? { size: row.size } : {}),
+      ...(typeof row.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(row.sha256) ? { sha256: row.sha256.toLowerCase() } : {}),
+      ...(row.role === 'drafter' || row.role === 'projector' || row.role === 'lora' || row.role === 'control' ? { role: row.role } : {}),
+      ...(typeof row.kind === 'string' && row.kind.trim() ? { kind: row.kind.trim() } : {}),
+      ...(parts.length > 0 ? { parts } : {}),
+    }];
+  });
+}
+
 /**
  * The launch form's run options, parsed the same way for the launch and its
  * command preview — one reader, so the preview cannot describe an argv the
@@ -269,9 +315,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // Abandoned archives staged under `engines/downloads`, before the
       // retention sweep reclaims them (ADR-0022).
       partialBytes: engineDownloadPartBytes(),
-      engines: sortEnginesForConsole(ENGINES).map((engine) => ({
+      // The operator's engine order leads this list (engine card on
+      // /local-settings); unlisted engines keep the consoleRank order after
+      // them. The run picker reads THIS sequence.
+      engines: sortEnginesByOperatorOrder(sortEnginesForConsole(ENGINES)).map((engine) => ({
         id: engine.id,
         name: engine.name,
+        ...(engine.logo ? { logo: engine.logo } : {}),
         repo: engine.repo,
         // The per-engine console switch (ADR-0045 §10): a disabled engine keeps
         // its card but refuses install/build/launch, so the console can dim the
@@ -300,24 +350,44 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     };
   });
 
-  // The placement plan needs the machine reading; the probe shells out to
-  // vendor CLIs (seconds), so it is cached briefly — the plan is advisory.
+  // The placement plan and the catalog gates need the machine reading; the
+  // probe shells out to vendor CLIs (seconds), so it is cached briefly and
+  // single-flighted — concurrent readers share ONE probe instead of each
+  // spawning their own. A stale reading answers immediately and refreshes in
+  // the background, so a catalog read (a memory read, ADR-0056) never waits
+  // on a re-probe.
   let detectCache: { at: number; report: DetectReport } | null = null;
+  let detectFlight: Promise<DetectReport> | null = null;
+  const runDetectProbe = (): Promise<DetectReport> => {
+    if (detectFlight) return detectFlight;
+    detectFlight = detectDependencies()
+      .then((report) => {
+        detectCache = { at: Date.now(), report };
+        return report;
+      })
+      .finally(() => {
+        detectFlight = null;
+      });
+    return detectFlight;
+  };
   const cachedDetect = async (): Promise<DetectReport> => {
     if (detectCache && Date.now() - detectCache.at < 60_000) return detectCache.report;
-    const report = await detectDependencies();
-    detectCache = { at: Date.now(), report };
-    return report;
+    if (detectCache) {
+      void runDetectProbe().catch(() => undefined);
+      return detectCache.report;
+    }
+    return runDetectProbe();
   };
 
   // Dependency probe + per-engine default target. Runs vendor CLIs with short
-  // timeouts; a missing tool is a failed check row, never an error. This IS the
-  // explicit probe, so it runs every time — and it FEEDS the cache above: the
-  // console probes, then reads the catalog, whose machine facts came from here.
-  // Without the write-back that read re-ran every vendor CLI a second time.
-  app.post('/api/admin/local-models/detect', async () => {
-    const report = await detectDependencies();
-    detectCache = { at: Date.now(), report };
+  // timeouts; a missing tool is a failed check row, never an error. A plain
+  // call answers from the shared 60 s cache (the market's silent fit-hint
+  // read must not spawn nvidia-smi/vulkaninfo/rocminfo/clinfo on every page
+  // visit); `?refresh=1` — the engines page's explicit Detect button — issues
+  // a fresh pass, joining one already in flight, and FEEDS the cache above.
+  app.post('/api/admin/local-models/detect', async (req) => {
+    const refresh = String((req.query as { refresh?: string } | undefined)?.refresh ?? '') === '1';
+    const report = refresh ? await runDetectProbe() : await cachedDetect();
     // The recommendation is per-engine catalog data: adding an engine with a
     // `recommendTarget` automatically extends this map (ADR-0045).
     return { status: 'ok' as const, report, recommended: recommendTargets(summarizeDetect(report)) };
@@ -339,37 +409,34 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     return { status: 'ok' as const, checkedAt: availabilityCache.at, engines: rows };
   });
 
-  // The engine's OWN model catalog (ADR-0045 §5). A package engine's table is
-  // committed in its package, so this route is a memory
-  // read: no network, no materialization, nothing a request can hang on. The gates travel with it so
-  // the console can annotate a size with what it still needs, BEFORE the click.
+  // The engine's OWN model catalog (ADR-0045 §5, ADR-0056). Served from the
+  // stale-while-revalidate store: the committed seed or the last verified
+  // snapshot, whichever is newer — a memory read, no network, nothing a
+  // request can hang on. A read of a stale table kicks a BACKGROUND
+  // revalidation; `?refresh=1` (the console's refresh button) runs and AWAITS
+  // one pass, answering `catalogMeta` either way so the console can state
+  // whether it is looking at a revalidated snapshot, a stale one, or the seed.
+  // The gates travel with it so the console can annotate a size with what it
+  // still needs, BEFORE the click.
   app.get('/api/admin/local-models/engines/:id/catalog', async (req, reply) => {
     const engine = engineById(String((req.params as { id?: string }).id ?? ''));
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
+    const forceRefresh = String((req.query as { refresh?: string }).refresh ?? '') === '1';
     let catalog = null;
-    let refreshError: string | null = null;
-    try {
-      // `?refresh=1` (the console's refresh button) asks the engine to re-read
-      // its live sources and WAIT: an engine without the hook, or one whose
-      // refresh fails, falls back to the plain read (the still-served table).
-      if (String((req.query as { refresh?: string }).refresh ?? '') === '1' && engine.runtime?.catalogRefresh) {
-        try {
-          const fresh = await engine.runtime.catalogRefresh({});
-          if (fresh) catalog = fresh;
-        } catch (err) {
-          refreshError = err instanceof Error ? err.message : String(err);
-        }
-      }
-      if (!catalog) catalog = engine.runtime?.catalog?.() ?? null;
-    } catch (err) {
-      return { status: 'ok' as const, catalog: null, message: err instanceof Error ? err.message : 'catalog read failed' };
+    if (forceRefresh) {
+      catalog = await refreshCatalogNow(engine);
+    } else {
+      noteCatalogRead(engine);
     }
+    if (!catalog) catalog = effectiveCatalog(engine);
+    const catalogMeta = catalogMetaFor(engine);
     if (!catalog) {
       return {
         status: 'ok' as const,
         catalog: null,
         code: 'no-catalog' as const,
         message: 'this engine ships no model table',
+        ...(catalogMeta ? { catalogMeta } : {}),
       };
     }
     const machine = summarizeDetect(await cachedDetect());
@@ -391,7 +458,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       }
       if (Object.keys(rows).length > 0) gates[family.id] = rows;
     }
-    return { status: 'ok' as const, catalog, gates, ...(refreshError ? { refreshError } : {}) };
+    // A failed forced refresh is reported beside the STILL-SERVED table —
+    // stale beats empty — and `catalogMeta.lastError` carries the same fact.
+    const refreshError = forceRefresh ? (catalogMeta?.lastError ?? null) : null;
+    return { status: 'ok' as const, catalog, gates, ...(catalogMeta ? { catalogMeta } : {}), ...(refreshError ? { refreshError } : {}) };
   });
 
   // Install one catalog model: the engine's pinned files, at the engine's
@@ -404,7 +474,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
       return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
     }
-    const catalog = engine.runtime?.catalog?.() ?? null;
+    // Install exactly the table the console showed: the effective catalog
+    // (snapshot ?? seed), never a bare runtime read that could disagree with
+    // what was on screen a moment ago (ADR-0056).
+    const catalog = effectiveCatalog(engine);
     if (!catalog) {
       return reply.status(404).send({
         status: 'error',
@@ -412,10 +485,16 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         message: 'this engine ships no model table',
       });
     }
-    const body = (req.body ?? {}) as { family?: unknown; model?: unknown; repo?: unknown };
+    const body = (req.body ?? {}) as { family?: unknown; model?: unknown; repo?: unknown; mmproj?: unknown; attachments?: unknown };
     const familyId = typeof body.family === 'string' ? body.family : '';
     const modelId = typeof body.model === 'string' ? body.model : '';
     const repo = typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined;
+    // The optional attachments the console had ticked: a drafter sidecar and a
+    // vision pack are features, not launch preconditions. Absent = everything
+    // pinned (the historical full set); required roles are never filtered.
+    const attachments = Array.isArray(body.attachments)
+      ? body.attachments.filter((value): value is string => typeof value === 'string')
+      : undefined;
     // A size id is NOT unique inside a family (several repos ship an `NVFP4`
     // row). `repo` selects the one the console actually showed; without it an
     // ambiguous request is refused instead of installing the first match.
@@ -434,11 +513,19 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     // Every layout is installable: a family the engine reads in place needs only
     // its GGUF (the tokenizer is prepared by the build), a ready-pack family
     // needs its pinned files in their roles (the download IS the placement), and
-    // `gguf-pack` downloads GGUF shards for the packer. What differs is the
-    // ANCHOR the registry row points at — resolved once by the catalog reader
-    // (`model.anchor`), so this route and the console cannot disagree.
+    // a shape-pack family needs its pack file beside the component the engine
+    // runs. What differs is the ANCHOR the registry row points at — resolved
+    // once by the catalog reader (`model.anchor`), so this route and the
+    // console cannot disagree.
     const anchorPath = model.anchor ?? (model.files.find((file) => file.role === 'dense') ?? model.files[0]).path;
     const anchor = model.files.find((file) => file.path === anchorPath) ?? model.files[0];
+
+    // The projector and the optional-role files (a drafter sidecar, a vision
+    // pack) are the attachments: the weights are engine-agnostic bytes, while
+    // these are feature choices the operator may keep off the disk. Absence of
+    // the flags keeps the historical set (everything pinned); the pack, the
+    // PLE table and the tokenizer are never optional.
+    const includeMmproj = body.mmproj !== false;
     // What the size NEEDS is annotated by the catalog read (`gates`) and the
     // console shows it beside the control; the download itself is NEVER gated
     // (ADR-0045, 2026-12-08 amendment): the engine couples to the platform, the
@@ -466,7 +553,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         ...(model.revision ? { revision: model.revision } : {}),
         files: model.files,
         anchor: anchor.path,
-        ...(model.mmproj ? { mmproj: model.mmproj } : {}),
+        ...(includeMmproj && model.mmproj ? { mmproj: model.mmproj } : {}),
+        ...(model.tokenizer ? { tokenizer: model.tokenizer } : {}),
+        ...(attachments ? { attachments } : {}),
         signal: t.signal,
         onEvent,
       });
@@ -750,6 +839,46 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
 
   // ---- HuggingFace marketplace ------------------------------------------
 
+  // The Recommended tab's data plane: a persisted SWR snapshot of Hub-trending
+  // GGUF repos. Failures never 5xx — the snapshot (or the console's seed) is
+  // the answer, with `meta.stale`/`meta.lastError` saying what happened.
+  app.get('/api/admin/local-models/hf/recommended', async (req) => {
+    const query = req.query as { refresh?: unknown; wait?: unknown; force?: unknown };
+    const flag = (value: unknown) => value === '1' || value === 'true';
+    return {
+      status: 'ok' as const,
+      ...(await readHfRecommended({
+        refresh: flag(query.refresh),
+        wait: flag(query.wait),
+        force: flag(query.force),
+      })),
+    };
+  });
+
+  // Exact Hub metadata for a small set of repos. The Recommended tab's pinned
+  // picks are editorial, not trending, so their cards would otherwise be the
+  // only rows without downloads/likes. One round trip hydrates them; a repo
+  // the Hub no longer serves is reported in `missing`, never as a 5xx (the
+  // curated copy still renders, just without figures).
+  app.get('/api/admin/local-models/hf/summaries', async (req, reply) => {
+    const query: unknown = req.query;
+    const rawParam = query !== null && typeof query === 'object' && 'repos' in query ? query.repos : undefined;
+    const raw = typeof rawParam === 'string' ? rawParam : '';
+    const repos = [...new Set(raw.split(',').map((repo) => repo.trim()).filter(Boolean))];
+    if (repos.length === 0) return reply.status(400).send({ status: 'error', message: 'repos is required' });
+    if (repos.length > 20) return reply.status(400).send({ status: 'error', message: 'at most 20 repos per read' });
+    const invalid = repos.find((repo) => !isValidRepoId(repo));
+    if (invalid) return reply.status(400).send({ status: 'error', message: `invalid model id: ${invalid}` });
+    const settled = await Promise.allSettled(repos.map((repo) => fetchHfModelSummary(repo)));
+    const models = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+    const missing = repos.filter((_, index) => settled[index].status === 'rejected');
+    return {
+      status: 'ok' as const,
+      models,
+      ...(missing.length > 0 ? { missing } : {}),
+    };
+  });
+
   // Model-card search (GGUF-serving repos, most-downloaded first). Failures
   // degrade to an empty list + message instead of a 5xx: a rate-limited Hub
   // must still render the rest of the page.
@@ -779,7 +908,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // Compat rides the tree response: the expand is the decision moment, and
       // the tier needs exactly the files this route already fetched.
       const engineCompat = await fetchHfEngineCompat(repo, files);
-      const grouped = groupHfShards(files).map((group) => {
+      const grouped = groupHfShards(files.filter((file) => file.path.toLowerCase().endsWith('.gguf')));
+      const { weights, companions } = splitHfArtifacts(grouped, repo);
+      // Rows whose filename carries no standard quant tag (`…-IQ2-Quality.gguf`)
+      // still declare their type in the GGUF header; a cached Range read of the
+      // group's shard 1 labels them with the quant the picker renders.
+      const labeled = await withHfQuantTags(repo, weights);
+      const entry = (group: HfShardGroup) => {
         if (group.parts.length === 1) return group.primary;
         const { sha256: _shardSha, ...primary } = group.primary;
         return {
@@ -788,8 +923,18 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           shardCount: group.parts.length,
           parts: group.parts.map((part) => ({ path: part.path, size: part.size, ...(part.sha256 ? { sha256: part.sha256 } : {}) })),
         };
-      });
-      return { status: 'ok' as const, repo, files: grouped, engineCompat };
+      };
+      return {
+        status: 'ok' as const,
+        repo,
+        files: labeled.map(entry),
+        companions: companions.map((group) => ({
+          ...entry(group),
+          role: group.role,
+          ...(group.kind ? { kind: group.kind } : {}),
+        })),
+        engineCompat,
+      };
     } catch (err) {
       return reply.status(502).send({ status: 'error', message: err instanceof Error ? err.message : 'tree lookup failed' });
     }
@@ -800,9 +945,19 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // `partialBytes` is the share an interrupted download staged and the
   // retention sweep will reclaim.
   app.get('/api/admin/local-models/models', async () => {
+    // A pairing produced by an older scan schema is re-derived ONCE on the
+    // read path the console paints from (the `META_SCAN_VERSION` rule applied
+    // to the draft scan): a widened engine answer — e.g. a shape family's
+    // pinned MTP sidecar — must not stay invisible on cached rows until the
+    // operator happens to press Detect.
+    const models = listInstalledModels().map((row) => (
+      row.draftMatch && row.draftMatch.scan !== DRAFT_SCAN_VERSION
+        ? refreshCompanionMatchFor(row.id) ?? row
+        : row
+    ));
     return {
       status: 'ok' as const,
-      models: listInstalledModels(),
+      models,
       diskUsageBytes: modelsDiskUsage(),
       partialBytes: modelPartBytes(),
     };
@@ -816,7 +971,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // A split-weight model arrives as `files` (every shard, shard 1 first) and
   // registers ONE row anchored at shard 1; the transfer id names that anchor.
   app.post('/api/admin/local-models/models/download', async (req, reply) => {
-    const body = (req.body ?? {}) as { repo?: unknown; filename?: unknown; size?: unknown; sha256?: unknown; files?: unknown };
+    const body = (req.body ?? {}) as { repo?: unknown; filename?: unknown; size?: unknown; sha256?: unknown; files?: unknown; companions?: unknown };
     const repo = typeof body.repo === 'string' ? body.repo : '';
     const filename = typeof body.filename === 'string' ? body.filename : '';
     const groupParts = Array.isArray(body.files)
@@ -831,6 +986,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           })
           .filter((part) => part.path)
       : [];
+    const companions: HfCompanionInput[] = parseHfCompanions(body.companions);
     if (!repo || (groupParts.length < 2 && !filename)) {
       return reply.status(400).send({ status: 'error', message: 'repo and filename (or files) are required' });
     }
@@ -854,12 +1010,19 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         t.send(modelEventToPayload(event));
       };
       const result = groupParts.length >= 2
-        ? await downloadHfModelGroup({ repo, parts: groupParts, signal: t.signal, onEvent })
+        ? await downloadHfModelGroup({
+            repo,
+            parts: groupParts,
+            ...(companions.length > 0 ? { companions } : {}),
+            signal: t.signal,
+            onEvent,
+          })
         : await downloadHfModel({
             repo,
             filename,
             ...(size != null ? { size } : {}),
             ...(sha256 ? { sha256 } : {}),
+            ...(companions.length > 0 ? { companions } : {}),
             signal: t.signal,
             onEvent,
           });
@@ -873,6 +1036,48 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       // A new row is a new routable `local/<id>` (ADR-0044 §6) — resync now so
       // /v1/models and the pool see it without a restart.
       if (result.ok) requestPoolRefresh();
+    } catch (err) {
+      const aborted = t.signal.aborted;
+      const message = err instanceof Error ? err.message : String(err);
+      t.send({ type: 'result', status: 'error', code: aborted ? 'download-aborted' : 'install-failed', error: aborted ? 'download cancelled' : message });
+    }
+    t.finish();
+  });
+
+  // Streaming companion-ONLY download: the extra files a repo ships beside its
+  // weights, fetched WITHOUT weights and WITHOUT a registry row (the market
+  // footer button). Bytes land where a later weights install fetches them, so
+  // that install skips them via the verified mark. A companion never becomes
+  // an installed row — it is only reachable through the model that owns it.
+  app.post('/api/admin/local-models/models/companions/download', async (req, reply) => {
+    const body = (req.body ?? {}) as { repo?: unknown; companions?: unknown };
+    const repo = typeof body.repo === 'string' ? body.repo : '';
+    const companions = parseHfCompanions(body.companions);
+    if (!repo || companions.length === 0) {
+      return reply.status(400).send({ status: 'error', message: 'repo and companions are required' });
+    }
+
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+    const transferId = `companions:${repo}`;
+    const t = startEngineTransfer(raw, transferId);
+    let lastProgress = 0;
+    try {
+      const onEvent = (event: ModelDownloadEvent) => {
+        if (event.type === 'progress') {
+          const now = Date.now();
+          if (now - lastProgress < 100 && event.downloaded !== event.total) return;
+          lastProgress = now;
+        }
+        t.send(modelEventToPayload(event));
+      };
+      const result = await downloadHfCompanions({ repo, companions, signal: t.signal, onEvent });
+      t.send({
+        type: 'result',
+        status: result.ok ? 'ok' : 'error',
+        ...(result.ok ? { files: result.files } : { code: result.code, error: result.error }),
+      });
     } catch (err) {
       const aborted = t.signal.aborted;
       const message = err instanceof Error ? err.message : String(err);
@@ -952,12 +1157,125 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     };
   });
 
-  // Re-pair every installed model with the drafters on disk. Import and
-  // download already do this; the button repeats it after a draft file arrives.
-  app.post('/api/admin/local-models/models/drafts/detect', async () => ({
+  // Which chosen companions are already on disk (verified) — the market's
+  // picker badges them and counts only the rest, so a dialog reopened after a
+  // download states what is already there instead of offering the bytes again.
+  app.post('/api/admin/local-models/models/companions/check', async (req, reply) => {
+    const body = (req.body ?? {}) as { repo?: unknown; companions?: unknown };
+    const repo = typeof body.repo === 'string' ? body.repo.trim() : '';
+    if (!isValidRepoId(repo)) {
+      return reply.status(400).send({ status: 'error', message: 'repo is required' });
+    }
+    const companions = parseHfCompanions(body.companions);
+    return { status: 'ok' as const, files: companionLocalStates(repo, companions) };
+  });
+
+  // Re-pair every installed model with the drafters AND projectors on disk.
+  // Import and download already do this; the button repeats it after a file
+  // arrives.
+  app.post('/api/admin/local-models/models/companions/detect', async () => ({
     status: 'ok' as const,
-    models: refreshDraftMatches(),
+    models: refreshCompanionMatches(),
   }));
+
+  // A hand-picked drafter file for the run page's "custom" source. Read-only:
+  // the caller saves the returned kind/path through the profile route.
+  app.post('/api/admin/local-models/models/:id/drafts/inspect', async (req, reply) => {
+    const params = req.params as { id?: unknown };
+    const id = typeof params.id === 'string' ? params.id : '';
+    const model = readInstalledModels()[id];
+    if (!model) return reply.status(404).send({ status: 'error', code: 'not-found', message: 'model is not installed' });
+    const rawBody = req.body;
+    const body = rawBody && typeof rawBody === 'object' ? rawBody as Record<string, unknown> : {};
+    const engine = typeof body.engine === 'string' && body.engine.trim()
+      ? body.engine.trim()
+      : (sortEnginesByOperatorOrder(launchableEngines())[0]?.id ?? '');
+    const runtime = engineById(engine)?.runtime;
+    const inspect = runtime?.inspectDraftFile;
+    if (!inspect) {
+      return reply.status(409).send({ status: 'error', code: 'no-custom-drafter', message: `${engine} does not take a custom drafter file` });
+    }
+    const filePath = typeof body.path === 'string' ? body.path.trim() : '';
+    if (!filePath) return reply.status(400).send({ status: 'error', code: 'path-required', message: 'a drafter file path is required' });
+    const meta = readGgufMeta(model.filePath);
+    const verdict = inspect({ filePath, modelPath: model.filePath, meta: meta.ok ? meta : null, binary: serverBinaryFor(engine) });
+    if (!verdict.ok) {
+      return reply.status(409).send({
+        status: 'error',
+        code: verdict.code,
+        message: verdict.error,
+        ...(verdict.candidate ? { candidate: verdict.candidate } : {}),
+      });
+    }
+    return {
+      status: 'ok' as const,
+      candidate: verdict.candidate ?? {
+        id: `artifact:${path.resolve(filePath)}`,
+        source: 'artifact' as const,
+        kind: Object.entries(verdict.patch).find(([key]) => key !== 'draftModel')?.[1] ?? '',
+        ...(verdict.label ? { label: verdict.label } : {}),
+        filePath: path.resolve(filePath),
+        filename: path.basename(filePath),
+        needsFile: true,
+        auto: false,
+        available: true,
+      },
+      patch: verdict.patch,
+    };
+  });
+
+  // Attach a projector / draft head / LoRA adapter / control vector to an
+  // installed row. This is the ONLY way a steering repo's file reaches a
+  // launch: such a repo ships no weights, so the market ladder has no size to
+  // hang the download on (`POST …/models/install` would install a file no
+  // engine can serve). The header decides what the file IS; a checkpoint is
+  // refused, because hanging weights on a row registers a second model no
+  // verdict ever sees. Warnings are facts about THIS row (layer count, arch),
+  // i.e. the launch that would otherwise silently do nothing.
+  app.post('/api/admin/local-models/models/:id/companions', async (req, reply) => {
+    const id = String((req.params as { id?: string }).id ?? '');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await attachModelCompanion(id, {
+      ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim() } : {}),
+      ...(typeof body.repo === 'string' && body.repo.trim() ? { repo: body.repo.trim() } : {}),
+      ...(typeof body.file === 'string' && body.file.trim() ? { file: body.file.trim() } : {}),
+      ...(typeof body.size === 'number' && Number.isFinite(body.size) ? { size: body.size } : {}),
+      ...(typeof body.sha256 === 'string' && body.sha256.trim() ? { sha256: body.sha256.trim() } : {}),
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'not-found' ? 404
+          : result.code === 'download-failed' ? 502
+            : result.code === 'adapter-as-target' ? 409
+              : 400;
+      return reply.status(status).send({ status: 'error', code: result.code, message: result.error });
+    }
+    return {
+      status: 'ok' as const,
+      model: result.model,
+      role: result.role,
+      path: result.path,
+      already: result.already,
+      warnings: result.warnings,
+    };
+  });
+
+  // Detach one companion and reclaim its bytes (unless another row lists the
+  // same file). The weights are untouched and the row stays installed.
+  app.delete('/api/admin/local-models/models/:id/companions', async (req, reply) => {
+    const id = String((req.params as { id?: string }).id ?? '');
+    // `?path=` first: a proxy may strip a DELETE body, and this route's whole
+    // input is one string. The body stays a fallback for a caller that sends it.
+    const query = req.query as { path?: unknown };
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const raw = (typeof query.path === 'string' && query.path.trim()) || (typeof body.path === 'string' ? body.path.trim() : '');
+    if (!raw) return reply.status(400).send({ status: 'error', code: 'invalid-file', message: 'a companion path is required' });
+    const result = detachModelCompanion(id, raw);
+    if (!result.ok) {
+      return reply.status(404).send({ status: 'error', code: result.code, message: result.error });
+    }
+    return { status: 'ok' as const, model: result.model };
+  });
 
   app.delete('/api/admin/local-models/models/:id', async (req, reply) => {
     const id = String((req.params as { id?: string }).id ?? '');
@@ -975,6 +1293,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       });
     }
     const result = removeHfModel(id);
+    // The files went AFTER the registry write: drop the cached tree totals so
+    // the next poll reports the reclaimed bytes.
+    invalidateModelsDiskUsage();
+    invalidatePartBytes();
     if (!result.ok) {
       return { status: 'error', message: result.error ?? 'remove failed' };
     }
@@ -1146,6 +1468,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       /** The per-engine console switch (ADR-0045 §10). Only disabled rows are
        *  stored — the console reads this map for the switches' current state. */
       engines: stored.engines ?? {},
+      /** The operator's engine preference order (ADR-0045 amendment
+       *  2026-12-13), empty = catalog order alone. The engine card paints it
+       *  and its up arrow writes it back. */
+      engineOrder: stored.engineOrder ?? [],
       /** Library auto-sync opt-ins (ADR-0043): only `true` rows are stored,
        *  and a source is scanned only while its row is on. */
       librarySync: stored.librarySync ?? {},
@@ -1299,6 +1625,33 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       if (Object.keys(next).length > 0) stored.engines = next;
       else delete stored.engines;
     }
+    // Operator engine preference order (ADR-0045 amendment 2026-12-13): the
+    // WHOLE list per call — the engine card sends it after every move. Unknown
+    // ids are refused (a typo must not become an inert row), duplicates
+    // collapse at their first position, order is trimmed. A list whose
+    // EFFECTIVE order equals the catalog order — and an empty list — is stored
+    // by absence: absence is the one spelling of the default.
+    if (body.engineOrder !== undefined) {
+      if (!Array.isArray(body.engineOrder)) {
+        return reply.status(400).send({ status: 'error', message: 'engineOrder must be an array of engine ids' });
+      }
+      const order: string[] = [];
+      for (const raw of body.engineOrder) {
+        if (typeof raw !== 'string') {
+          return reply.status(400).send({ status: 'error', message: 'engineOrder must be an array of engine ids' });
+        }
+        const id = raw.trim();
+        if (!id || order.includes(id)) continue;
+        if (!engineById(id)) {
+          return reply.status(400).send({ status: 'error', message: `unknown engine '${id}'` });
+        }
+        order.push(id);
+      }
+      const catalogOrder = sortEnginesForConsole(ENGINES).map((engine) => engine.id);
+      const effective = [...order, ...catalogOrder.filter((id) => !order.includes(id))];
+      if (order.length === 0 || JSON.stringify(effective) === JSON.stringify(catalogOrder)) delete stored.engineOrder;
+      else stored.engineOrder = order;
+    }
     // Library auto-sync switches (ADR-0043). Per source, explicit boolean —
     // `true` stores, `false` deletes (absence is "off"). Storing a flip never
     // scans: the console's own Sync Now call is the immediate run, and a flip
@@ -1347,8 +1700,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // `drafterFetch` — the route holds no engine name (ADR-0049 §2). A start
   // never downloads the artefact; the engine card on the engines page runs the
   // engine's own fetch into its data directory. An engine that declares none
-  // answers `no-drafter`, and the console hides the row it never offered.
-  const drafterEngine = () => launchableEngines().find((engine) => engine.runtime?.drafterFetch) ?? null;
+  // answers `no-drafter`, and the console hides the row it never offered. The
+  // operator's engine order picks among multiple declarers.
+  const drafterEngine = () => sortEnginesByOperatorOrder(launchableEngines()).find((engine) => engine.runtime?.drafterFetch) ?? null;
 
   app.get('/api/admin/local-models/settings/drafter', async () => {
     const fetch = drafterEngine()?.runtime?.drafterFetch;
@@ -1508,18 +1862,22 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const modelId = String(q.modelId ?? '');
     const stored = readInstalledModels()[modelId];
     if (!stored) return reply.status(404).send({ status: 'error', message: 'unknown model' });
-    // The console asks for a plan on every control change, so the drafter
-    // pairing is refreshed here too: a head file that arrived after the last
-    // import is paired by the time the panel draws it (the write happens only
-    // when the pairing changed, never on an unchanged refresh).
-    const model = refreshDraftMatchFor(stored.id) ?? stored;
-    // No engine named: the first launchable one that can serve this model,
-    // else the registry's first launch target. Never a hardcoded engine id —
-    // that would silently break the day llama.cpp is not installed.
+    // The console asks for a plan on every control change, so the drafter and
+    // projector pairing is refreshed here too: a head or mmproj file that
+    // arrived after the last import is paired by the time the panel draws it
+    // (the write happens only when a pairing changed, never on an unchanged
+    // refresh).
+    const model = refreshCompanionMatchFor(stored.id) ?? stored;
+    // No engine named: the first launchable one that can serve this model in
+    // the operator's engine order (unlisted engines keep the registry ranking
+    // after them), else that list's first launch target. Never a hardcoded
+    // engine id — that would silently break the day llama.cpp is not
+    // installed.
+    const launchOrder = sortEnginesByOperatorOrder(launchableEngines());
     const engineId =
       String(q.engine ?? '') ||
-      launchableEngines().find((candidate) => model.meta?.engines?.[candidate.id]?.serves)?.id ||
-      launchableEngines()[0]?.id ||
+      launchOrder.find((candidate) => model.meta?.engines?.[candidate.id]?.serves)?.id ||
+      launchOrder[0]?.id ||
       '';
     const engine = engineById(engineId);
     if (!engine) return reply.status(404).send({ status: 'error', message: 'unknown engine' });
@@ -1542,11 +1900,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       ramBytes: os.totalmem(),
       ramFreeBytes: os.freemem(),
     };
+    const header = readGgufMetaCached(model.filePath, { fileType: true });
     const input = {
       sizeBytes: model.size,
       meta: meta
         ? {
             ok: true as const,
+            ...(header.fileType != null ? { fileType: header.fileType } : {}),
             ...(meta.arch ? { arch: meta.arch } : {}),
             ...(meta.layers != null ? { layers: meta.layers } : {}),
             ...(meta.maxCtx != null ? { maxCtx: meta.maxCtx } : {}),
@@ -1584,17 +1944,23 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         ? q.extraArgs.trim().split(/\s+/).slice(0, 32)
         : [],
     };
-    const preview = await previewLocalLaunch({
-      modelId,
-      engine: engineId,
-      ...(target ? { target } : {}),
-      options: previewOptions,
-      detect: report,
-    }).catch((err: unknown): { ok: false; code: string; error: string } => ({
-      ok: false,
-      code: 'preview-failed',
-      error: err instanceof Error ? err.message : String(err),
-    }));
+    const [preview, detectedStorage] = await Promise.all([
+      previewLocalLaunch({
+        modelId,
+        engine: engineId,
+        ...(target ? { target } : {}),
+        options: previewOptions,
+        detect: report,
+      }).catch((err: unknown): { ok: false; code: string; error: string } => ({
+        ok: false,
+        code: 'preview-failed',
+        error: err instanceof Error ? err.message : String(err),
+      })),
+      detectStorageForPath(model.filePath),
+    ]);
+    const storageInfo = detectedStorage.media !== 'unknown' || detectedStorage.device || detectedStorage.mount
+      ? detectedStorage
+      : undefined;
     const command = preview.ok
       ? { command: preview.command }
       : { command: null, commandError: preview.error };
@@ -1621,6 +1987,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         requested: previewOptions.ctx ?? 0,
         profile,
         meta: input.meta,
+        sizeBytes: model.size,
+        ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
       });
       // The controls and the form rows for THIS model, not just this engine: one
       // engine may serve several load mechanisms whose launch parameters differ
@@ -1632,24 +2000,34 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         meta: input.meta,
         sizeBytes: model.size,
         headroom,
+        ...(target ? { target } : {}),
         ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
         // The same two host readings the machine card shows: the declared
         // summary's RAM verdict must be about the machine as it is NOW, not
         // about one that has nothing else running.
         ramBytes: machine.ramBytes,
         ramAvailableBytes: machine.ramFreeBytes,
+        ...(storageInfo ? { storage: storageInfo } : {}),
         // The stored record the rows are for — an engine whose row set
         // depends on a stored choice narrows here, not in the console.
         profile,
         ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
+        ...(model.projectorMatch ? { projectorMatch: model.projectorMatch } : {}),
+        engineId: engine.id,
       };
       const modelAccepts = engine.runtime.acceptsFor
         ? engine.runtime.acceptsFor({ modelPath: model.filePath, meta: input.meta, profile })
         : engine.runtime.accepts;
       const modelGroups = spec?.fieldsFor ? spec.fieldsFor(where) : null;
+      let resourceEstimate: { vramBytes: number; detail: import('../local/engine-runtime.js').EngineText } | null = null;
+      try {
+        const estimate = await engine.runtime.estimateResources?.({ ...where, ctx });
+        if (estimate && Number.isFinite(estimate.vramBytes) && estimate.vramBytes > 0) resourceEstimate = estimate;
+      } catch { /* An unavailable estimate never prevents a valid launch. */ }
       return {
         status: 'ok' as const,
         mode: 'declared' as const,
+        resourceEstimate,
         plan: null,
         ngl: -1,
         ctx,
@@ -1657,6 +2035,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         target,
         backend: targetDef?.backend ?? 'cpu',
         ...machine,
+        ...(storageInfo ? { storage: storageInfo } : {}),
         // The context ladder the console renders (backend-owned — the page
         // mirrors nothing). The engine's own ceiling still applies.
         ctxLadder: [...CTX_LADDER],
@@ -1692,6 +2071,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       ...(report.vramMb != null ? { vramMb: report.vramMb } : {}),
       ramBytes: machine.ramBytes,
       ramAvailableBytes: machine.ramFreeBytes,
+      ...(storageInfo ? { storage: storageInfo } : {}),
       profile: storedProfile,
       ...(model.draftMatch ? { draftMatch: model.draftMatch } : {}),
     };
@@ -1726,6 +2106,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       target,
       backend: targetDef?.backend ?? 'cpu',
       ...machine,
+      ...(storageInfo ? { storage: storageInfo } : {}),
       ctxLadder: [...CTX_LADDER],
       ...command,
       ...(measured ? { benchmark: measured } : {}),
@@ -1798,17 +2179,71 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     };
   });
 
+  // Smart launch recommender: asks each eligible engine's `recommendLaunch()`
+  // hook for optimal inference options & profile fields, validates via preview,
+  // and ranks candidates. When `applyProfile: true`, persists the winning
+  // engine's recommended profile atomically and returns the updated model.
+  app.post('/api/admin/local-models/recommend', async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const modelId = String(body.modelId ?? '');
+    if (!modelId) return reply.status(400).send({ status: 'error', message: 'modelId is required' });
+    const mode = body.mode === 'performance' ? 'performance' : 'balanced';
+    const engine = typeof body.engine === 'string' && body.engine.trim() ? body.engine.trim() : undefined;
+    const target = typeof body.target === 'string' && body.target.trim() ? body.target.trim() : undefined;
+    const applyProfile = body.applyProfile === true;
+
+    const report = await cachedDetect();
+    const rec = await recommendLocalLaunch({
+      modelId,
+      mode,
+      ...(engine ? { engine } : {}),
+      ...(target ? { target } : {}),
+      detect: report,
+    });
+    if (!rec.ok) {
+      return reply.status(rec.code === 'unknown-model' ? 404 : 400).send({
+        status: 'error',
+        code: rec.code,
+        message: rec.error,
+      });
+    }
+
+    let model = rec.model;
+    let profileApplied = false;
+    if (applyProfile && rec.result.best && rec.result.best.profile !== null) {
+      const saved = setEngineProfile(model.id, rec.result.best.engine, rec.result.best.profile);
+      if (saved.ok) {
+        model = saved.model;
+        profileApplied = true;
+        requestPoolRefresh();
+      }
+    }
+
+    return {
+      status: 'ok' as const,
+      ...rec.result,
+      profileApplied,
+      model,
+    };
+  });
+
   // Launch a model on an installed engine target. The body carries the run
   // options; ctx 0 / ngl -1 mean the planner resolves them (the same numbers
-  // the /plan preview showed).
+  // the /plan preview showed). `forceHostRam` overrides the ADR-0055 host-RAM
+  // gate — an explicit operator decision, never implied by another field.
   app.post('/api/admin/local-models/runs', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const modelId = typeof body.modelId === 'string' ? body.modelId : '';
-    const engine = typeof body.engine === 'string' && body.engine.trim() ? body.engine.trim() : (launchableEngines()[0]?.id ?? '');
+    // No engine named: the operator's engine order leads the launchable list
+    // (ADR-0045 amendment 2026-12-13), the registry ranking is the fallback.
+    const engine = typeof body.engine === 'string' && body.engine.trim()
+      ? body.engine.trim()
+      : (sortEnginesByOperatorOrder(launchableEngines())[0]?.id ?? '');
     const target = typeof body.target === 'string' && body.target.trim() ? body.target.trim() : undefined;
     if (!modelId) return reply.status(400).send({ status: 'error', message: 'modelId is required' });
     const options = parseRunOptions(body);
-    const result = await startLocalRun({ modelId, engine, ...(target ? { target } : {}), options });
+    const forceHostRam = body.forceHostRam === true;
+    const result = await startLocalRun({ modelId, engine, ...(target ? { target } : {}), options, ...(forceHostRam ? { forceHostRam: true } : {}) });
     if (!result.ok) {
       return reply.status(400).send({ status: 'error', code: result.code, message: result.error });
     }
@@ -1864,9 +2299,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const modelId = typeof body.modelId === 'string' ? body.modelId : '';
     const engine = typeof body.engine === 'string' ? body.engine.trim() : '';
     if (!modelId || !engine) return reply.status(400).send({ status: 'error', message: 'modelId and engine are required' });
+    // The build target the run form has picked: an engine with several installed
+    // builds (a CPU and a GPU one) would otherwise tune whichever build the
+    // runner prefers, not the one the operator is looking at.
+    const target = typeof body.target === 'string' ? body.target.trim() : '';
     const rawAxes = body.axes && typeof body.axes === 'object' ? (body.axes as Record<string, unknown>) : null;
     const axes = rawAxes ? { drafting: rawAxes.drafting === true } : undefined;
-    const result = startTuneJob({ modelId, engine, headroom: body.headroom !== false, ...(axes ? { axes } : {}) });
+    const result = startTuneJob({ modelId, engine, headroom: body.headroom !== false, ...(target ? { target } : {}), ...(axes ? { axes } : {}) });
     if (!result.ok) return reply.status(400).send({ status: 'error', code: result.code, message: result.error });
     return { status: 'ok' as const, job: result.job };
   });
@@ -1903,8 +2342,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   });
 
   // Engine build jobs (ADR-0045 §9): the engine builds the launch input it
-  // derives — by the workspace's own tooling — so the operator never runs the
-  // packer by hand. A build is not a run: no port, no health
+  // derives — with the workspace's own tooling — so the operator never runs
+  // that tooling by hand. A build is not a run: no port, no health
   // probe; the console polls the job list and the per-job log ring.
   app.post('/api/admin/local-models/builds', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;

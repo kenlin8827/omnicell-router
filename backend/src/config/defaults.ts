@@ -362,6 +362,12 @@ export const DEFAULT_LOCAL_RUN_PORT = 4800;
  *  minutes, so this is a hang guard, not a responsiveness budget. */
 export const LOCAL_RUN_READY_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** Wall-clock an engine's post-start configuration step (`afterReady`) may take
+ *  once its endpoint answers. It runs between "healthy" and "ready", inside
+ *  the load window rather than after it: an engine that hangs here costs a log
+ *  line and the run serves with the engine's own defaults. */
+export const LOCAL_RUN_AFTER_READY_TIMEOUT_MS = 30_000;
+
 /** Local run auto-restart budget: at most this many restarts inside the
  *  window before the run is declared failed (a crash-looping engine stops
  *  being restarted rather than being nursed forever). */
@@ -391,6 +397,27 @@ export const LOCAL_RUN_LOG_KEEP_RUNS = 30;
  * picker would climb past a ceiling no launch honours.
  */
 export const LOCAL_DEFAULT_CTX = 32768;
+
+/**
+ * System RAM the launch gate leaves to the OS and everything else running
+ * before it believes an engine's own resident plan fits (ADR-0055). The gate
+ * compares the machine's TOTAL RAM with `plan + headroom` — a Windows
+ * `freemem()` reading excludes reclaimable standby and would refuse a
+ * configuration the same machine demonstrably runs, so the preflight uses the
+ * robust fact and the free-RAM floor below watches the live window.
+ */
+export const LOCAL_HOST_RAM_HEADROOM_MB = 4096;
+
+/** Free-RAM floor of the running-model guard (ADR-0055): a machine that stays
+ *  below this for `LOCAL_HOST_RAM_GUARD_SAMPLES` consecutive beats is paging
+ *  itself into a freeze, and the run that is loading is stopped before the OS
+ *  becomes unusable. 1 GiB is the floor the OS and the gateway itself need. */
+export const LOCAL_HOST_RAM_FLOOR_MB = 1024;
+export const LOCAL_HOST_RAM_GUARD_SAMPLES = 2;
+/** Beat of the guard while any run is starting/ready. Faster than the vendor's
+ *  own multi-second allocation spike but slow enough that a transient cache
+ *  flush never trips it (two consecutive samples ≈ 10 s below the floor). */
+export const LOCAL_HOST_RAM_GUARD_TICK_MS = 5000;
 
 /** Headroom call timeout when `compression.headroom.timeoutMs` is unset. */
 export const DEFAULT_HEADROOM_TIMEOUT_MS = 3000;
@@ -646,6 +673,28 @@ export const PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS = 5_000;
  * and the answer is cheap enough that a short TTL is affordable.
  */
 export const PLUGIN_ENVIRONMENT_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * How long an engine model catalog snapshot is served before the next console
+ * read re-runs the engine's `catalogRefresh()`, stale-while-revalidate
+ * (ADR-0056). Thirty minutes: an engine's upstream sources publish new sizes
+ * over days, so a shorter window would only spend Hub requests re-learning an
+ * unchanged list, while a console refresh forces a pass at any moment.
+ */
+export const ENGINE_CATALOG_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * Wall-clock bound on ONE engine `catalogRefresh()` pass (ADR-0056). A refresh
+ * dials the engine's declared Hub sources — unlike the ADR-0042 environment
+ * probe, which may only read local facts — so it gets a longer, still ONE,
+ * deadline the engine owns. A timed-out pass answers a failure; the previous
+ * snapshot keeps serving.
+ */
+export const ENGINE_CATALOG_REFRESH_TIMEOUT_MS = 45_000;
+
+/** The retry window after a FAILED catalog refresh: an offline box must not
+ *  re-dial on every console read, yet must recover long before the TTL. */
+export const ENGINE_CATALOG_RETRY_MS = 5 * 60 * 1000;
 
 /**
  * How long a completed registry sync's answer is reused before the next read

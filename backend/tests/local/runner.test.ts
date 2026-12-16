@@ -11,12 +11,13 @@ import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { writeInstalledEngines } from '../../src/local/engines.js';
+import { writeInstalledEngines, engineById } from '../../src/local/engines.js';
 import { modelsRoot } from '../../src/local/model-store.js';
 import {
   DEFAULT_RUN_OPTIONS,
   appendRunLog,
   deleteLocalRun,
+  hostRamGuardTick,
   listLocalRuns,
   llamaServerArgs,
   previewLocalLaunch,
@@ -29,10 +30,12 @@ import {
   type LocalRun,
   type LocalRunSpawnLike,
 } from '../../src/local/runner.js';
-import type { LocalRunChildLike } from '../../src/local/engine-runtime.js';
+import type { EngineCatalog, LocalRunChildLike } from '../../src/local/engine-runtime.js';
+import { rescanModelMeta } from '../../src/local/model-store.js';
 import { llamaDraftArgs, normalizeLlamaProfile } from '../../src/local/llamacpp.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
 import { makeStrataWorkspace, type StrataFixture } from '../../../plugins/strata-engine/tests/strata-fixture.js';
+import { setStrataCatalogForTests } from '../../../plugins/strata-engine/src/index.js';
 
 const FAKE_PID = 43210;
 const alivePids = new Set<number>();
@@ -110,9 +113,44 @@ function seedEngines(): void {
   });
 }
 
-/** A curated-family MoE checkpoint, laid out inside a real Strata workspace. */
+/**
+ * A ready-pack family pinning the fixture's anchor: the dedicated-pack layout
+ * a local install of one carries. Without the pin the policy gate refuses the
+ * file before any workspace or config exists (ADR-0045, 2026-12 amendment).
+ */
+function readyCatalogFor(modelPath: string): EngineCatalog {
+  const fileName = path.basename(modelPath);
+  const files = [
+    { path: fileName, size: 1, sha256: 'a'.repeat(64), role: 'dense' },
+    { path: 'ple-fp8.gguf', size: 1, sha256: 'a'.repeat(64), role: 'ple' },
+    { path: 'pack/index.txt', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/dense.bin', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/native_experts.txt', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/tokenizer/tokenizer.json', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+  ];
+  return {
+    families: [{
+      id: 'fixture-ready',
+      title: 'Fixture ready pack',
+      by: 'vendor',
+      about: '',
+      layout: { kind: 'ready-pack', roles: ['pack', 'dense', 'ple'] },
+      models: [{
+        id: 'fixture',
+        about: '',
+        repo: 'vendor/fixture',
+        revision: 'a'.repeat(40),
+        files,
+        downloadBytes: files.length,
+      }],
+    }],
+  };
+}
+
+/** The fixture's ready-made pack, pinned by the family a local install has. */
 function seedStrataModel(): { id: string; ws: StrataFixture } {
-  const ws = makeStrataWorkspace({ slug: 'qwen3next', modelDir: 'qwen3next', fileName: 'moe-qwen3next.gguf' });
+  const ws = makeStrataWorkspace({ modelDir: 'qwen3next', fileName: 'moe-qwen3next.gguf' });
+  setStrataCatalogForTests(readyCatalogFor(ws.modelPath));
   fs.writeFileSync(ws.modelPath, buildGguf([
     { key: 'general.architecture', type: 'string', value: 'qwen3next' },
     { key: 'qwen3next.block_count', type: 'uint32', value: 40 },
@@ -138,7 +176,7 @@ function seedStrataModel(): { id: string; ws: StrataFixture } {
   return { id, ws };
 }
 
-function seedDraftPair(opts: { targetVocab?: number; draftVocab?: number; missingDraft?: boolean; profile?: Record<string, unknown> }): string {
+function seedDraftPair(opts: { targetVocab?: number; draftVocab?: number; missingDraft?: boolean; storedDraft?: boolean; profile?: Record<string, unknown>; extraDraft?: { name: string; vocab?: number } }): string {
   // A model lives in its own folder under the models root, so a folder per
   // fixture is also what makes the sibling-drafter scan hermetic: another
   // test's eagle3 must never be a candidate for this target.
@@ -159,6 +197,9 @@ function seedDraftPair(opts: { targetVocab?: number; draftVocab?: number; missin
   fs.writeFileSync(targetPath, buildGguf(kvs(opts.targetVocab)));
   const draftPath = path.join(dir, `${slug}-eagle3.gguf`);
   if (!opts.missingDraft) fs.writeFileSync(draftPath, buildGguf(kvs(opts.draftVocab)));
+  if (opts.extraDraft) {
+    fs.writeFileSync(path.join(dir, `${slug}-${opts.extraDraft.name}.gguf`), buildGguf(kvs(opts.extraDraft.vocab)));
+  }
   const id = `local-import/${path.basename(targetPath)}`;
   const stateFile = path.join(modelsRoot(), 'installed.json');
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
@@ -169,7 +210,11 @@ function seedDraftPair(opts: { targetVocab?: number; draftVocab?: number; missin
     filePath: targetPath,
     size: fs.statSync(targetPath).size,
     downloadedAt: Date.now(),
-    ...(opts.profile ? { profiles: { llamacpp: opts.profile } } : {}),
+    ...(opts.profile
+      ? { profiles: { llamacpp: opts.profile } }
+      : opts.storedDraft
+        ? { profiles: { llamacpp: { specType: 'draft-eagle3', draftModel: draftPath } } }
+        : {}),
     draftMatch: {
       at: Date.now(),
       choices: { llamacpp: ['draft-eagle3'], strata: [] },
@@ -186,7 +231,9 @@ function runsStateFile(): string {
 
 let modelId = '';
 
-function applyRunnerDeps(spawnImpl?: LocalRunSpawnLike): void {
+function applyRunnerDeps(spawnImpl?: LocalRunSpawnLike, mem?: { totalMemMb?: number; freeMemMb?: number }): void {
+  const totalMemMb = mem?.totalMemMb;
+  const freeMemMb = mem?.freeMemMb;
   setLocalRunnerDepsForTests({
     spawnImpl: spawnImpl ?? ((cmd, args) => {
       spawnCalls.push({ cmd, args });
@@ -205,6 +252,8 @@ function applyRunnerDeps(spawnImpl?: LocalRunSpawnLike): void {
     readyTimeoutMs: 60_000,
     pollIntervalMs: 5,
     readoptIntervalMs: 30_000,
+    ...(totalMemMb != null ? { totalMemMb: () => totalMemMb } : {}),
+    ...(freeMemMb != null ? { freeMemMb: () => freeMemMb } : {}),
   });
 }
 
@@ -224,6 +273,7 @@ beforeAll(() => {
 
 afterAll(() => {
   setLocalRunnerDepsForTests(null);
+  setStrataCatalogForTests(undefined);
   uninstallStrataForTests();
 });
 
@@ -411,6 +461,25 @@ describe('llamaServerArgs', () => {
 });
 
 describe('startLocalRun', () => {
+  test('request defaults are snapshotted from the spawned process and survive list reads', async () => {
+    const runtime=engineById('llamacpp')!.runtime!;
+    const original=runtime.spawnPlan;
+    let id: string | undefined;
+    runtime.spawnPlan=async (...args) => {
+      const plan=await original(...args);
+      if(Array.isArray(plan)) plan[0].requestDefaults={temperature:0.7};
+      return plan;
+    };
+    try {
+      const result=await startLocalRun({modelId,engine:'llamacpp',target:'cpu'});
+      expect(result.ok).toBe(true);
+      if(!result.ok)return;
+      id=result.run.id;
+      expect(result.run.requestDefaults).toEqual({temperature:0.7});
+      runtime.spawnPlan=original;
+      expect((await listLocalRuns()).find(run=>run.id===id)?.requestDefaults).toEqual({temperature:0.7});
+    } finally {runtime.spawnPlan=original;if(id)stopLocalRun(id);}
+  });
   test('an unknown model is refused', async () => {
     const res = await startLocalRun({ modelId: 'nope/missing.gguf', engine: 'llamacpp' });
     expect(res.ok).toBe(false);
@@ -430,20 +499,23 @@ describe('startLocalRun', () => {
     }
   });
 
-  test('strata refuses a dense checkpoint and says it is dense', async () => {
-    // A dense file has nothing to offload, so the refusal is inherent — unlike
-    // an undocumented MoE, which stays offered (ADR-0045 §6).
+  test('strata refuses a file that is not one of its packs, naming the engines that run it', async () => {
+    // A dedicated-pack engine launches nothing else: the refusal states the
+    // policy and points at the two engines that DO run a generic checkpoint
+    // (ADR-0045, 2026-12 amendment — the generic GGUF routes are retired).
     const res = await startLocalRun({ modelId, engine: 'strata' });
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.code).toBe('engine-cannot-serve');
-      expect(res.error).toContain('dense');
+      expect(res.error).toContain('dedicated packs');
+      expect(res.error).toContain('PolyStrata');
+      expect(res.error).toContain('llama.cpp');
     }
   });
 
-  test('strata refuses a curated Family MoE whose workspace is not on disk, naming the artefact', async () => {
-    // No workspace: the engine has nothing to spawn and no config to write, so
-    // the refusal names what is missing on disk instead of demanding a path.
+  test('strata refuses a file no pack family pins, before the workspace is consulted', async () => {
+    // The policy gate answers first: a machine missing the front-end must not
+    // be blamed for a file this engine never runs.
     const loose = path.join(modelsRoot(), 'loose-moe.gguf');
     fs.writeFileSync(loose, buildGguf([
       { key: 'general.architecture', type: 'string', value: 'qwen3next' },
@@ -460,8 +532,8 @@ describe('startLocalRun', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.code).toBe('engine-cannot-serve');
-      expect(res.error).toContain('serve/server.py');
-      expect(res.error).toContain('front-end runtime');
+      expect(res.error).toContain('dedicated packs');
+      expect(res.error).not.toContain('serve/server.py');
     }
   });
 
@@ -543,6 +615,134 @@ describe('startLocalRun', () => {
     expect(res.run.target).toBe('vulkan');
     stopLocalRun(res.run.id);
   });
+
+  test('a second start while a run is still loading is refused, and allowed once stopped', async () => {
+    const first = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    try {
+      const second = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      expect(second.ok).toBe(false);
+      if (!second.ok) {
+        expect(second.code).toBe('run-busy');
+        expect(second.error).toContain('still loading');
+        expect(second.error).toContain(first.run.id);
+      }
+    } finally {
+      stopLocalRun(first.run.id);
+    }
+
+    // The rule is about the RESIDENT run, not the model: once stopped, the next
+    // start proceeds.
+    const again = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(again.ok).toBe(true);
+    if (again.ok) stopLocalRun(again.run.id);
+  });
+
+  test('two overlapping starts spawn exactly one engine', async () => {
+    // A double submit is the accident this guard exists for (2026-12: two
+    // Strata instances loading 3 s apart, one freeze). Both requests pass the
+    // `servingRuns()` check before either registers, so only the in-flight
+    // flag can refuse the second.
+    const before = spawnCalls.length;
+    const results = await Promise.all([
+      startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' }),
+      startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' }),
+    ]);
+    const started = results.filter((res) => res.ok);
+    const refused = results.filter((res) => !res.ok);
+    expect(started).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    if (!refused[0].ok) {
+      expect(refused[0].code).toBe('run-busy');
+      expect(refused[0].error).toContain('in flight');
+    }
+    expect(spawnCalls.length).toBe(before + 1);
+    for (const res of started) {
+      if (res.ok) stopLocalRun(res.run.id);
+    }
+  });
+
+  test('the host-RAM gate refuses a plan that cannot fit; the override starts anyway', async () => {
+    // ADR-0055: a hybrid engine declares its resident plan, and a machine whose
+    // TOTAL RAM cannot hold it is refused BEFORE a multi-GB arena is allocated.
+    // The deps inject a tiny machine so the (tiny) fixture file's MoE plan
+    // still exceeds plan + headroom — the gate arithmetic under test.
+    const moe = seedStrataModel();
+    applyRunnerDeps(undefined, { totalMemMb: 64 });
+    try {
+      const refused = await startLocalRun({ modelId: moe.id, engine: 'strata' });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) {
+        expect(refused.code).toBe('host-ram-short');
+        expect(refused.error).toContain('system RAM');
+        expect(refused.error).toContain('override');
+      }
+      // An engine that declares NO plan is never gated — mmap-based loaders
+      // page on demand, and the gate must not invent a resident plan for them.
+      const llama = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      expect(llama.ok).toBe(true);
+      if (llama.ok) stopLocalRun(llama.run.id);
+      // The operator's explicit override launches the same refused model.
+      const forced = await startLocalRun({ modelId: moe.id, engine: 'strata', forceHostRam: true });
+      expect(forced.ok).toBe(true);
+      if (forced.ok) stopLocalRun(forced.run.id);
+    } finally {
+      resetDeps();
+    }
+  });
+});
+
+describe('host-RAM guard', () => {
+  test('two consecutive below-floor samples stop the loading engine as memory-guard', async () => {
+    // ADR-0055: free RAM under the floor for consecutive beats is a machine
+    // paging itself into a freeze; the load is stopped through the normal path
+    // (identity-checked kill) and the row names the reason.
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    applyRunnerDeps(undefined, { freeMemMb: 128 });
+    try {
+      hostRamGuardTick();
+      // One sample is not a verdict: the run must still be alive after it.
+      const still = (await listLocalRuns()).find((r) => r.id === res.run.id);
+      expect(still?.status === 'failed' || still?.status === 'stopped').toBe(false);
+      killed = [];
+      hostRamGuardTick();
+      const row = (await listLocalRuns()).find((r) => r.id === res.run.id);
+      expect(row?.status).toBe('failed');
+      expect(row?.lastErrorCode).toBe('memory-guard');
+      expect(killed).toContain(FAKE_PID);
+      expect(runLogs(res.run.id).some((line) => line.text.includes('floor'))).toBe(true);
+    } finally {
+      resetDeps();
+      alivePids.add(FAKE_PID);
+    }
+  });
+
+  test('a healthy reading resets the streak, and no active run means no guard', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    applyRunnerDeps(undefined, { freeMemMb: 128 });
+    try {
+      hostRamGuardTick();
+      // A single healthy sample between two low ones breaks the streak: a
+      // transient cache flush must never stop a run.
+      applyRunnerDeps(undefined, { freeMemMb: 8 * 1024 });
+      hostRamGuardTick();
+      applyRunnerDeps(undefined, { freeMemMb: 128 });
+      hostRamGuardTick();
+      const row = (await listLocalRuns()).find((r) => r.id === res.run.id);
+      expect(row?.lastErrorCode).not.toBe('memory-guard');
+    } finally {
+      resetDeps();
+      stopLocalRun(res.run.id);
+      alivePids.add(FAKE_PID);
+    }
+  });
 });
 
 describe('previewLocalLaunch', () => {
@@ -593,7 +793,7 @@ describe('previewLocalLaunch', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.code).toBe('engine-cannot-serve');
-      expect(res.error).toContain('dense');
+      expect(res.error).toContain('dedicated packs');
     }
   });
 
@@ -608,8 +808,41 @@ describe('previewLocalLaunch', () => {
     expect(args[args.indexOf('-md') + 1]).toContain('eagle3');
   });
 
-  test('llama.cpp: a drafter for another tokenizer is refused before spawn', async () => {
+  test('llama.cpp: Auto drops a drafter for another tokenizer instead of failing', async () => {
+    // Auto is a bonus, not an operator instruction: a file llama.cpp cannot
+    // load must not turn the launch into a failure when no draft still works.
     const draftModelId = seedDraftPair({ targetVocab: 32, draftVocab: 24 });
+    const before = spawnCalls.length;
+    const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const args = res.command.processes[0].args;
+    expect(args).not.toContain('--spec-type');
+    expect(args).not.toContain('-md');
+    expect(spawnCalls.length).toBe(before);
+  });
+
+  test('llama.cpp: Auto falls through a mismatched drafter to the next priority', async () => {
+    // DFlash2 outranks EAGLE-3, but a tokenizer mismatch is decisive: the scan
+    // must drop the DFlash2 file and the launch use the matching EAGLE-3 one.
+    const draftModelId = seedDraftPair({
+      targetVocab: 32,
+      draftVocab: 32,
+      extraDraft: { name: 'dflash2', vocab: 24 },
+    });
+    const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const args = res.command.processes[0].args;
+    expect(args[args.indexOf('--spec-type') + 1]).toBe('draft-eagle3');
+    expect(args[args.indexOf('-md') + 1]).toContain('eagle3');
+    expect(args.join(' ')).not.toContain('dflash2');
+  });
+
+  test('llama.cpp: a STORED drafter for another tokenizer is refused before spawn', async () => {
+    // The operator picked this type/file, so silence would claim a drafter the
+    // launch is not loading; name the mismatch instead.
+    const draftModelId = seedDraftPair({ targetVocab: 32, draftVocab: 24, storedDraft: true });
     const before = spawnCalls.length;
     const res = await previewLocalLaunch({ modelId: draftModelId, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
     expect(res.ok).toBe(false);
@@ -645,6 +878,119 @@ describe('previewLocalLaunch', () => {
       expect(res.code).toBe('profile-path-missing');
       expect(res.error).toContain('eagle3');
     }
+  });
+});
+
+/** Write a companion GGUF beside the models root and register it on a row. A
+ *  control vector that does not fit is NOT fatal for llama.cpp, so the only
+ *  place the mismatch can be seen is the run log — these tests hold that line
+ *  and the argv that carries the file. */
+function seedCompanion(opts: {
+  modelId: string;
+  role: 'control' | 'lora';
+  name: string;
+  gguf: ReturnType<typeof buildGguf>;
+}): string {
+  const relative = `companions/${opts.name}`;
+  const absolute = path.join(modelsRoot(), ...relative.split('/'));
+  fs.mkdirSync(path.dirname(absolute), { recursive: true });
+  fs.writeFileSync(absolute, opts.gguf);
+  const stateFile = path.join(modelsRoot(), 'installed.json');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, any>;
+  const row = state[opts.modelId];
+  row.companions = [
+    ...(row.companions ?? []),
+    { repo: 'acme/companions', path: relative, role: opts.role, parts: [{ path: relative, size: fs.statSync(absolute).size }] },
+  ];
+  fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  return absolute;
+}
+
+describe('companion artefacts reach the launch', () => {
+  test('llama.cpp: an installed control vector is in the argv', async () => {
+    const model = seedDraftPair({ targetVocab: 32 });
+    const cvec = seedCompanion({
+      modelId: model,
+      role: 'control',
+      name: 'cvec-style.gguf',
+      gguf: buildGguf([
+        { key: 'general.architecture', type: 'string', value: 'controlvector' },
+        { key: 'controlvector.layer_count', type: 'uint32', value: 8 },
+      ]),
+    });
+    const res = await previewLocalLaunch({ modelId: model, engine: 'llamacpp', target: 'cpu', options: { ctx: 2048 } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const args = res.command.processes[0].args;
+    const flag = args.indexOf('--control-vector');
+    expect(flag).toBeGreaterThan(-1);
+    expect(args[flag + 1]).toBe(cvec);
+  });
+
+  test('llama.cpp: a vector with more layers than the model is named in the run log', async () => {
+    // The engine serves unsteered instead of failing, so silence would look
+    // exactly like a working vector.
+    const model = seedDraftPair({ targetVocab: 32 });
+    seedCompanion({
+      modelId: model,
+      role: 'control',
+      name: 'cvec-too-deep.gguf',
+      gguf: buildGguf([
+        { key: 'general.architecture', type: 'string', value: 'controlvector' },
+        { key: 'controlvector.layer_count', type: 'uint32', value: 99 },
+      ]),
+    });
+    // The registry stores the header facts the launch reads; a freshly hand-
+    // seeded row has none until the scan runs.
+    rescanModelMeta(model);
+    const res = await startLocalRun({ modelId: model, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    const lines = runLogs(res.run.id).map((line) => line.text);
+    expect(lines.some((text) => text.includes('[controls] llama.cpp will skip 1 control vector'))).toBe(true);
+    expect(lines.some((text) => text.includes('99 layers') && text.includes('32'))).toBe(true);
+    expect(stopLocalRun(res.run.id).ok).toBe(true);
+  });
+
+  test('llama.cpp: a GGUF with no chat template says so once per launch', async () => {
+    // The model still serves — on a guessed format — so the run log is the only
+    // place an operator learns why the replies look mis-prompted.
+    rescanModelMeta(modelId);
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    const lines = runLogs(res.run.id).map((line) => line.text);
+    expect(lines.some((text) => text.includes('[template]') && text.includes('no tokenizer.chat_template'))).toBe(true);
+    expect(stopLocalRun(res.run.id).ok).toBe(true);
+  });
+
+  test('llama.cpp: a model that CARRIES a chat template stays quiet', async () => {
+    const slug = `tiny-tpl-${Date.now()}`;
+    const dir = path.join(modelsRoot(), 'local-import', slug);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${slug}.gguf`);
+    fs.writeFileSync(file, buildGguf([
+      { key: 'general.architecture', type: 'string', value: 'llama' },
+      { key: 'llama.block_count', type: 'uint32', value: 32 },
+      { key: 'tokenizer.ggml.model', type: 'string', value: 'gpt2' },
+      { key: 'tokenizer.ggml.tokens', type: 'array-string', value: ['a', 'b'] },
+      { key: 'tokenizer.chat_template', type: 'string', value: '{% for m in messages %}{{ m.content }}{% endfor %}' },
+    ]));
+    const id = `local-import/${path.basename(file)}`;
+    const stateFile = path.join(modelsRoot(), 'installed.json');
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, any>;
+    state[id] = { id, repo: 'local-import', filename: path.basename(file), filePath: file, size: fs.statSync(file).size, downloadedAt: Date.now() };
+    fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+    rescanModelMeta(id);
+    const res = await startLocalRun({ modelId: id, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    alivePids.add(FAKE_PID);
+    const lines = runLogs(res.run.id).map((line) => line.text);
+    expect(lines.some((text) => text.startsWith('[template]'))).toBe(false);
+    expect(stopLocalRun(res.run.id).ok).toBe(true);
   });
 });
 

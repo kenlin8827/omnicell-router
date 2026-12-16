@@ -193,6 +193,64 @@ describe('catalog content index (shared files across models)', () => {
     expect(requests).toBe(0);
   });
 
+  test('a projector pinned in another repository downloads from its own revision and is recorded', async () => {
+    const weights = new TextEncoder().encode('weights payload');
+    const projector = new TextEncoder().encode('projector payload');
+    const sha = (b: Uint8Array) => new Bun.CryptoHasher('sha256').update(b).digest('hex');
+    const weightsRev = 'a'.repeat(40);
+    const projectorRev = 'b'.repeat(40);
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      const bytes = url.includes('mmproj') ? projector : weights;
+      return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.byteLength) } });
+    }) as typeof fetch;
+    try {
+      const result = await downloadCatalogModel({
+        repo: 'owner/unsloth-weights',
+        revision: weightsRev,
+        files: [{ path: 'UD-Q4/model.gguf', size: weights.byteLength, sha256: sha(weights) }],
+        mmproj: {
+          repo: 'base/projector-pack',
+          revision: projectorRev,
+          path: 'mmproj-BF16.gguf',
+          size: projector.byteLength,
+          sha256: sha(projector),
+        },
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(urls).toEqual([
+        expect.stringContaining(`/owner/unsloth-weights/resolve/${weightsRev}/UD-Q4/model.gguf`),
+        expect.stringContaining(`/base/projector-pack/resolve/${projectorRev}/mmproj-BF16.gguf`),
+      ]);
+      expect(result.installed.companions).toEqual([
+        { role: 'projector', repo: 'base/projector-pack', path: 'base/projector-pack/mmproj-BF16.gguf', size: projector.byteLength },
+      ]);
+      expect(new Set(result.installed.files)).toEqual(
+        new Set(['owner/unsloth-weights/UD-Q4/model.gguf', 'base/projector-pack/mmproj-BF16.gguf']),
+      );
+      expect(fs.readFileSync(path.join(modelsRoot(), 'base', 'projector-pack', 'mmproj-BF16.gguf'))).toEqual(Buffer.from(projector));
+    } finally {
+      globalThis.fetch = realFetch;
+      stubFetch(PAYLOAD);
+    }
+  });
+
+  test('an invalid projector repository is refused before any transfer', async () => {
+    requests = 0;
+    const result = await downloadCatalogModel({
+      repo: 'owner/missing-projector',
+      files: [{ path: 'model.gguf', size: PAYLOAD.byteLength, sha256: SHA }],
+      mmproj: { repo: 'not a repo', path: 'mmproj.gguf' },
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('invalid-model');
+    expect(requests).toBe(0);
+  });
+
   test('removing a model reclaims EVERY file the install wrote', async () => {
     // A ready-made pack is not one file: the anchor is its dense GGUF, and the
     // weights it actually runs from live in `pack/` beside a PLE table and an

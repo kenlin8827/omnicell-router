@@ -1,5 +1,28 @@
 # ADR-0049 — 引擎归一，差异以模块交付
 
+## 修正案 — 2026-12-14：引擎目录统一归入 `engines/<id>`
+
+网关管理的引擎文件统一放在 `<ocrHome>/engines/<engineId>/`：版本化的
+二进制、共享前端、数据、缓存和生成配置都属于同一个引擎目录。共享数据
+与版本目录并列，不再占用网关主目录。这修正 ADR-0045 §13 原来的布局；
+运维显式指定的外部路径仍然有效。
+
+旧布局由引擎声明 `EngineDef.legacyHomeDirectory`（原目录名），核心在
+`registerEngine()` 发布注册项前迁移，不维护厂商分支，也不改变 host SDK。
+Strata 声明 `strata`，Magnitude 声明 `magnitude`，PolyStrata 声明
+`poly-strata`，后者迁入其注册 id 对应的 `engines/poly-strata-engine/`。
+llm.asm 声明 `llm-asm`，官方运行时位于 `engines/llm-asm/official/`；
+旧分支的文件一并迁移保留，但不能满足官方运行时的就绪标记。
+
+迁移先检查文件冲突、元数据 JSON 和仍存活的引擎进程，再合并目录；已有
+版本目录保留，同名文件冲突时拒绝覆盖。迁移同时更新本地设置、模型和引擎
+注册表、运行记录及托管生成配置中的绝对路径，只改原目录内的路径，外部路径
+不动。待完成标记支持中断重试，元数据写入后才移除旧目录。失败通过现有
+插件加载错误明确报告，不会静默创建一套空安装；卸载插件仍然保留引擎数据。
+
+回归覆盖：`backend/tests/local/engine-storage.test.ts`、Strata 的运行时、
+草稿器和发布测试，以及 PolyStrata 的前端测试。
+
 - Status: Accepted(2026-12-09;已修正 —— Strata 提取为包,见修正案 A)
 - Date: 2026-12-08
 - 修正: 2026-12-09 —— §5 改为「引擎升到 3，并打开兼容下界」（ADR-0036 修正案 5）

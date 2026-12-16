@@ -14,6 +14,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   cleanupAssetPart,
   downloadAssetToFile,
@@ -21,20 +22,29 @@ import {
 } from '../egress-proxy/asset-download.js';
 import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from './hf.js';
 import { engineById, enginePackSuffixes, engineSupportFor, launchableEngines } from './engines.js';
+import { effectiveCatalog } from './engine-catalog-store.js';
 import { resolveEngineEnabled } from './settings.js';
 import type { EngineServeVerdict } from './engine-runtime.js';
 import { isGgufFileEntry, readGgufMetaCached, type GgufMeta } from './gguf.js';
 import {
   draftCandidateFiles,
+  isAutoDraftKind,
   llamaDraftChoiceUsable,
   matchDraftsOnDisk,
+  matchProjectors,
   type DraftMatch,
+  type ProjectorMatch,
 } from './draft-match.js';
 import { resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
+import { llamacppSpecTypes } from './install.js';
+import { draftKindOf, isControlVectorName, isLoraName, isProjectorName } from './draft-kind.js';
 
 /** Model weights run far past engine archives; 512GB is a sanity ceiling. */
 const MAX_MODEL_BYTES = 512 * 1024 * 1024 * 1024;
+/** Attachments are projectors, adapters and steering data — never another
+ *  model's weights — so they share the 4GB engine-asset ceiling. */
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024 * 1024;
 /** Where an installed row came from (ADR-0043). `download` is the gateway's
  *  own Hub download into the models tree; every other value is an in-place
  *  import — the known on-disk library it was picked from, or the operator's
@@ -71,6 +81,31 @@ export interface InstalledModelMeta {
    *  unchanged file (a new engine, a widened family list, a new verdict field),
    *  so cached rows re-derive once instead of showing a stale "unsupported". */
   scanVersion?: number;
+  /** Whether the file's own tokenizer carries a chat template. Absent on rows
+   *  scanned before the fact was read; `false` is a real finding (the server
+   *  would answer in the wrong format) and is what the launch notice reports. */
+  chatTemplate?: boolean;
+  /** `general.type = adapter`: this row is a patch, not weights. `lora` is the
+   *  kind a llama.cpp launch applies; `other` is an adapter nothing can load. */
+  adapter?: 'lora' | 'other';
+  /** `general.architecture = controlvector`: a steering vector, not weights. */
+  control?: { layers?: number; hint?: string };
+}
+
+export type ModelCompanionRole = 'drafter' | 'projector' | 'lora' | 'control';
+
+/** One extra file an installed model ships with — the drafter or vision
+ *  projector the operator picked at download time. `path` is relative to the
+ *  models root, like `files`; `filePath` stays the launch anchor. */
+export interface InstalledCompanion {
+  role: ModelCompanionRole;
+  /** The repo the file came from (same as the model, or a separate drafter repo). */
+  repo: string;
+  /** Models-root-relative path, `/`-separated. */
+  path: string;
+  /** llama.cpp `--spec-type` value, when role is `drafter`. */
+  kind?: string;
+  size?: number;
 }
 
 export interface InstalledModel {
@@ -121,6 +156,8 @@ export interface InstalledModel {
    * where removal falls back to the anchor alone.
    */
   files?: string[];
+  /** Drafter / projector files the operator chose with the weights. */
+  companions?: InstalledCompanion[];
   size: number;
   quant?: string;
   paramsB?: number;
@@ -130,6 +167,8 @@ export interface InstalledModel {
   meta?: InstalledModelMeta;
   /** Drafters this file can run, filled on import, download, and Detect. */
   draftMatch?: DraftMatch;
+  /** Projector files this model's engines can read, filled by the same scan. */
+  projectorMatch?: ProjectorMatch;
   /**
    * Operator-supplied launch profiles, keyed by engine id (ADR-0045 — the
    * generalised form of ADR-0044 §4). A profile lives on the RECORD, not in a
@@ -209,6 +248,9 @@ export function readInstalledModels(): Record<string, InstalledModel> {
 function writeInstalledModels(state: Record<string, InstalledModel>): void {
   fs.mkdirSync(modelsRoot(), { recursive: true });
   fs.writeFileSync(modelsStateFile(), `${JSON.stringify(state, null, 2)}\n`);
+  // A registry write is a download landing or a removal: the cached tree
+  // total no longer describes the disk.
+  invalidateModelsDiskUsage();
 }
 
 /**
@@ -466,8 +508,16 @@ export function recordLaunchHistory(
  * unknown GGUF arch at the serve gate instead of at engine load time. A
  * generation-13 row still says `serves: true` for a file the engine will
  * reject mid-launch — the run picker keeps offering the engine for it.
+ *
+ * 19: the Strata engine retired both generic GGUF routes (`gguf-inplace` /
+ * `gguf-pack`): it now serves its dedicated packs only, and a generic GGUF is
+ * refused by name (`dedicated-pack-required`) toward PolyStrata / llama.cpp. A
+ * generation-18 row still says `serves: true` (or offers a pack build) for a
+ * file this build will no longer launch — re-derive once so the console shows
+ * the refusal and the market stops advertising the retired cards.
  */
-export const META_SCAN_VERSION = 16;
+// Generation 20 refreshes verdicts for the replacement official engine gates.
+export const META_SCAN_VERSION = 21;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -534,7 +584,7 @@ function metaScannable(filePath: string): boolean {
   // catalog's basenames and only matched root-level files.
   const name = path.basename(filePath).toLowerCase();
   return launchableEngines().some((engine) =>
-    engine.runtime?.catalog?.()?.families.some((family) =>
+    effectiveCatalog(engine)?.families.some((family) =>
       family.models.some((model) => model.files.some((file) => path.basename(file.path).toLowerCase() === name))
     ) ?? false
   );
@@ -549,7 +599,7 @@ function metaFor(row: InstalledModel): InstalledModelMeta {
   // paths below call this for EVERY installed model while the header itself
   // has not changed — without the cache a toggle flip re-walks every tensor
   // directory on the event loop (the /local-settings switch hang).
-  const parsed = readGgufMetaCached(row.filePath, { mergedTensors: true });
+  const parsed = readGgufMetaCached(row.filePath, { mergedTensors: true, chatTemplate: true, fileType: true });
   const support = engineSupportFor(row.filePath, parsed.ok ? parsed : null, profilesOf(row));
   return {
     at: Date.now(),
@@ -564,6 +614,9 @@ function metaFor(row: InstalledModel): InstalledModelMeta {
     ...(parsed.kvHeads != null ? { kvHeads: parsed.kvHeads } : {}),
     ...(parsed.headDim != null ? { headDim: parsed.headDim } : {}),
     ...(parsed.embedding != null ? { embedding: parsed.embedding } : {}),
+    ...(parsed.chatTemplate !== undefined ? { chatTemplate: parsed.chatTemplate } : {}),
+    ...(parsed.adapter ? { adapter: parsed.adapter } : {}),
+    ...(parsed.control ? { control: parsed.control } : {}),
     runnable: support.runnable,
     moe: support.moe,
     engines: support.engines,
@@ -600,6 +653,9 @@ export function listInstalledModels(): InstalledModel[] {
   const state = readInstalledModels();
   let dirty = false;
   const rows = Object.values(state).filter((row) => {
+    // Keep legacy records and their bytes intact, but never advertise an
+    // attachment as a standalone model (including in the local provider).
+    if (isAttachmentOnly(row.filePath, row.filename)) return false;
     try {
       return fs.statSync(row.filePath).isFile();
     } catch {
@@ -644,7 +700,24 @@ export function listInstalledModels(): InstalledModel[] {
 }
 
 /** Storage used by the models directory, best effort (the card footer). */
+/**
+ * The models tree walk stats every file (multi-GB trees of shards and packs),
+ * and the console polls `/models` every few seconds from several pages. The
+ * total is display-only, so a short TTL plus invalidation on every registry
+ * write keeps the readout honest without re-walking the disk per poll.
+ */
+const DISK_USAGE_TTL_MS = 15_000;
+let diskUsageCache: { at: number; root: string; total: number } | null = null;
+
+export function invalidateModelsDiskUsage(): void {
+  diskUsageCache = null;
+}
+
 export function modelsDiskUsage(): number {
+  const root = modelsRoot();
+  if (diskUsageCache && diskUsageCache.root === root && Date.now() - diskUsageCache.at < DISK_USAGE_TTL_MS) {
+    return diskUsageCache.total;
+  }
   let total = 0;
   const walk = (dir: string, depth: number): void => {
     if (depth > 6) return;
@@ -666,7 +739,8 @@ export function modelsDiskUsage(): number {
       }
     }
   };
-  walk(modelsRoot(), 0);
+  walk(root, 0);
+  diskUsageCache = { at: Date.now(), root, total };
   return total;
 }
 
@@ -678,6 +752,26 @@ export type ModelDownloadEvent =
   | { type: 'progress'; asset: string; downloaded: number; total: number }
   | { type: 'stage'; stage: 'finalize' };
 
+
+/** One file of a companion group; split companions list every shard. */
+export interface HfCompanionPart {
+  path: string;
+  size?: number;
+  sha256?: string;
+}
+
+/** A file the operator picked alongside the weights (a drafter or projector).
+ *  `repo` defaults to the model's own repo; a cross-repo drafter names its own.
+ *  `parts` carries every shard of a split companion, primary first. */
+export interface HfCompanionInput {
+  repo?: string;
+  path: string;
+  size?: number;
+  sha256?: string;
+  role?: ModelCompanionRole;
+  kind?: string;
+  parts?: HfCompanionPart[];
+}
 export interface DownloadModelOptions {
   repo: string;
   filename: string;
@@ -688,6 +782,8 @@ export interface DownloadModelOptions {
   sha256?: string;
   signal?: AbortSignal;
   onEvent?: (event: ModelDownloadEvent) => void;
+  /** Extra files to install with the weights; each is verified and recorded. */
+  companions?: HfCompanionInput[];
 }
 
 export type DownloadModelResult =
@@ -701,7 +797,19 @@ function validRepoFile(filename: string): boolean {
 }
 
 type DownloadFileOutcome =
-  | { ok: true; filePath: string; size: number; resumedFrom: number }
+  | {
+      ok: true;
+      filePath: string;
+      size: number;
+      resumedFrom: number;
+      /** No byte was transferred: the file was already on disk (proven), or
+       *  its bytes were hard-linked from another verified copy. */
+      skipped?: boolean;
+      /** This call created a NEW hard link at `filePath` (the bytes already
+       *  lived elsewhere); unlike a proven existing file, the entry is ours to
+       *  unlink if the caller cannot use it. */
+      linked?: boolean;
+    }
   | { ok: false; code: string; error: string };
 
 /**
@@ -776,21 +884,111 @@ function contentHit(sha256: string, size?: number): string | undefined {
   return abs;
 }
 
+/** One models-root-relative path, or null when the file lives outside it. */
+function repoRelativePath(filePath: string): string | null {
+  const root = path.resolve(modelsRoot());
+  const abs = path.resolve(filePath);
+  if (!abs.startsWith(root + path.sep)) return null;
+  const rel = path.relative(root, abs).split(path.sep).join('/');
+  return rel || null;
+}
+
 /** The files one install wrote, as paths relative to the models root, always with
  *  `/` separators (a record is portable text; Windows separators would differ
  *  from the `repo/file` spelling everywhere else). A path outside the root is
  *  dropped: removal only ever deletes inside it, and a record must not carry an
  *  entry the delete path would refuse anyway. */
 function repoRelativeFiles(done: Array<{ filePath: string }>): string[] {
-  const root = path.resolve(modelsRoot());
   const out: string[] = [];
   for (const entry of done) {
-    const abs = path.resolve(entry.filePath);
-    if (!abs.startsWith(root + path.sep)) continue;
-    const rel = path.relative(root, abs).split(path.sep).join('/');
+    const rel = repoRelativePath(entry.filePath);
     if (rel && !out.includes(rel)) out.push(rel);
   }
   return out;
+}
+
+interface NormalizedCompanion {
+  repo: string;
+  /** Primary shard (shard 1); what the installed record and the launcher read. */
+  path: string;
+  role: ModelCompanionRole;
+  kind?: string;
+  /** Every shard in order; a single-file companion has exactly one. */
+  parts: HfCompanionPart[];
+}
+
+type CompanionNormalization =
+  | { ok: true; companions: NormalizedCompanion[] }
+  | { ok: false; code: string; error: string };
+
+/** Validate the operator's companion picks before a byte moves. The role is
+ *  inferred from the filename only when the tree did not label it. */
+function normalizeCompanions(input: HfCompanionInput[] | undefined, repo: string): CompanionNormalization {
+  if (!input || input.length === 0) return { ok: true, companions: [] };
+  if (input.length > 64) return { ok: false, code: 'invalid-file', error: 'at most 64 companion files per model' };
+  const out: NormalizedCompanion[] = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (!item || typeof item !== 'object') return { ok: false, code: 'invalid-file', error: 'invalid companion file' };
+    const companionRepo = typeof item.repo === 'string' && item.repo.trim() ? item.repo.trim() : repo;
+    if (!isValidRepoId(companionRepo)) {
+      return { ok: false, code: 'invalid-model', error: `invalid companion repo '${companionRepo}'` };
+    }
+    if (typeof item.path !== 'string' || !validRepoFile(item.path)) {
+      return { ok: false, code: 'invalid-file', error: `invalid companion file '${String(item.path)}'` };
+    }
+    const file = item.path.replace(/\\/g, '/');
+    const rawParts = Array.isArray(item.parts) && item.parts.length > 0
+      ? item.parts
+      : [{
+          path: file,
+          ...(item.size != null ? { size: item.size } : {}),
+          ...(item.sha256 ? { sha256: item.sha256 } : {}),
+        }];
+    const parts: HfCompanionPart[] = [];
+    for (const [index, rawPart] of rawParts.entries()) {
+      const partPath = rawPart && typeof rawPart.path === 'string' ? rawPart.path.replace(/\\/g, '/') : '';
+      if (!validRepoFile(partPath)) {
+        return { ok: false, code: 'invalid-file', error: `invalid companion file '${String(rawPart?.path)}'` };
+      }
+      if (index === 0 && partPath !== file) {
+        return { ok: false, code: 'invalid-file', error: 'companion parts must start with the companion path' };
+      }
+      const key = `${companionRepo}/${partPath}`;
+      if (seen.has(key)) {
+        return { ok: false, code: 'invalid-file', error: `duplicate companion file '${partPath}'` };
+      }
+      seen.add(key);
+      if (seen.size > 64) return { ok: false, code: 'invalid-file', error: 'at most 64 companion files per model' };
+      parts.push({
+        path: partPath,
+        ...(rawPart?.size != null ? { size: rawPart.size } : {}),
+        ...(rawPart?.sha256 ? { sha256: rawPart.sha256 } : {}),
+      });
+    }
+    // Role order matters for a mixed name: a projector file called
+    // `mmproj-…-LoRA.gguf` is a projector, and a control vector named
+    // `…-lora-cvec.gguf` is a control vector (the header would say so too).
+    const inferred = isProjectorName(file)
+      ? 'projector'
+      : isControlVectorName(file)
+        ? 'control'
+        : isLoraName(file)
+          ? 'lora'
+          : 'drafter';
+    const role = item.role ?? inferred;
+    if (role !== 'drafter' && role !== 'projector' && role !== 'lora' && role !== 'control') {
+      return { ok: false, code: 'invalid-file', error: `invalid companion role '${String(role)}'` };
+    }
+    out.push({
+      repo: companionRepo,
+      path: file,
+      role,
+      ...(role === 'drafter' ? { kind: item.kind ?? draftKindOf(file) ?? 'draft-simple' } : {}),
+      parts,
+    });
+  }
+  return { ok: true, companions: out };
 }
 
 /**
@@ -831,11 +1029,16 @@ function verifiedAs(filePath: string, sha256: string, size?: number): boolean {
 async function downloadRepoFile(
   repo: string,
   filename: string,
-  opts: { revision?: string; size?: number; sha256?: string; signal?: AbortSignal; onEvent?: (event: ModelDownloadEvent) => void },
+  opts: { revision?: string; size?: number; sha256?: string; destDir?: string; signal?: AbortSignal; maxBytes?: number; onEvent?: (event: ModelDownloadEvent) => void },
 ): Promise<DownloadFileOutcome> {
   const emit = (event: ModelDownloadEvent) => opts.onEvent?.(event);
   const [owner, name] = repo.split('/');
-  const finalPath = path.join(modelsRoot(), owner, name, filename);
+  // A companion fetched from ITS OWN repository (a base-model tokenizer) is
+  // PLACED somewhere else — beside the anchor that reads it — so the repo
+  // folder layout applies only when no destination was named.
+  const finalPath = opts.destDir
+    ? path.join(opts.destDir, path.basename(filename))
+    : path.join(modelsRoot(), owner, name, filename);
   const partPath = `${finalPath}.part`;
 
   return withAssetLock(finalPath, async () => {
@@ -851,10 +1054,10 @@ async function downloadRepoFile(
           const proven = opts.sha256 ? verifiedAs(finalPath, opts.sha256, opts.size) : false;
           if (proven) {
             rememberContent(opts.sha256!, finalPath, opts.size);
-            return { ok: true, filePath: finalPath, size: opts.size, resumedFrom: 0 };
+            return { ok: true, filePath: finalPath, size: opts.size, resumedFrom: 0, skipped: true };
           }
           if (!opts.sha256) {
-            return { ok: true, filePath: finalPath, size: opts.size, resumedFrom: 0 };
+            return { ok: true, filePath: finalPath, size: opts.size, resumedFrom: 0, skipped: true };
           }
           // Size matches but the mark does not: re-download over it (the
           // downloader verifies the digest and replaces the file).
@@ -879,7 +1082,7 @@ async function downloadRepoFile(
           // is carried over so this copy is provably verified too.
           writeVerifiedMark(finalPath, opts.sha256);
           rememberContent(opts.sha256, finalPath, size);
-          return { ok: true, filePath: finalPath, size, resumedFrom: 0 };
+          return { ok: true, filePath: finalPath, size, resumedFrom: 0, skipped: true, linked: true };
         } catch {
           // A different volume, or no hard links on this filesystem: fall
           // through and download normally. Correctness never depends on it.
@@ -897,7 +1100,7 @@ async function downloadRepoFile(
         // nicer UI. Resolved per attempt, so a console flip applies to the
         // next file without a restart.
         fetchImpl: localTransport(),
-        maxBytes: MAX_MODEL_BYTES,
+        maxBytes: opts.maxBytes ?? MAX_MODEL_BYTES,
         headers: {
           'User-Agent': 'omnicell-router',
           // The console-configured token (settings chain) is what unlocks a
@@ -975,27 +1178,74 @@ export function draftsDir(): string {
 }
 
 /** Header facts for one candidate file. A registered file answers from the
- *  registry's cached meta (no disk read); anything else goes through the
- *  bounded header memo, so the console's plan refresh never re-parses a
- *  multi-megabyte tokenizer section. */
-function draftMetaOf(filePath: string, byPath: Map<string, GgufMeta>, registryName?: string): GgufMeta {
-  const key = path.resolve(filePath);
+ *  registry's cached meta (no disk read); a vocab read walks the tokenizer
+ *  once per file and is memoised, so the launch/plan scans that need the
+ *  tokenizer gate do not re-parse it per request. */
+function draftMetaOf(
+  filePath: string,
+  byPath: Map<string, GgufMeta>,
+  registryName?: string,
+  vocab = false,
+): GgufMeta {
+  const key = `${path.resolve(filePath)}|${vocab ? 'v' : '-'}`;
   const cached = byPath.get(key);
   if (cached) return cached;
-  const meta = registryName ? { ok: true, name: registryName } : readGgufMetaCached(filePath);
+  // The registry's cached meta carries a name but no tokenizer count: a vocab
+  // read opens the file even when the row is registered.
+  const meta = registryName && !vocab
+    ? { ok: true, name: registryName }
+    : readGgufMetaCached(filePath, vocab ? { vocab: true } : undefined);
   byPath.set(key, meta);
   return meta;
 }
 
+function companionPath(companion: InstalledCompanion): string {
+  return path.join(modelsRoot(), ...companion.path.split('/'));
+}
+
+/** Absolute paths of the LoRA adapters installed WITH this row, in record
+ *  order. llama.cpp applies each one with `--lora` (the flag is repeatable);
+ *  an engine that declares no adapter input ignores the list. */
+export function loraCompanionPaths(row: InstalledModel): string[] {
+  return (row.companions ?? [])
+    .filter((companion) => companion.role === 'lora')
+    .map((companion) => companionPath(companion));
+}
+
+/** Absolute paths of the control vectors installed WITH this row, in record
+ *  order. llama.cpp applies each with `--control-vector` (repeatable) and
+ *  SILENTLY SKIPS one whose `direction.N` index exceeds the model's layer
+ *  count, so the launch checks them against `row.meta` first. */
+export function controlCompanionPaths(row: InstalledModel): string[] {
+  return (row.companions ?? [])
+    .filter((companion) => companion.role === 'control')
+    .map((companion) => companionPath(companion));
+}
+
 /** The pairing for ONE row: the registry, the drafter-looking files beside it,
- *  and the shared `drafts/` folder. */
+ *  the shared `drafts/` folder, and the companions the operator downloaded. */
 function pairDraftMatch(
   row: InstalledModel,
   rows: InstalledModel[],
   byPath: Map<string, GgufMeta>,
   registered: ReadonlySet<string>,
 ): DraftMatch {
-  const others = [
+  const companions = (row.companions ?? [])
+    .filter((companion) => companion.role === 'drafter')
+    .map((companion) => {
+      const filePath = companionPath(companion);
+      return {
+        filePath,
+        filename: path.basename(filePath),
+        meta: draftMetaOf(filePath, byPath),
+        ...(companion.kind ? { kind: companion.kind } : {}),
+        companion: true,
+      };
+    });
+  const candidates = [
+    // Explicit downloads win over a filename scan: the operator chose this
+    // file for THIS model, so `matchDrafts` must not drop it on token count.
+    ...companions,
     ...rows.filter((other) => other.id !== row.id).map((other) => ({
       filePath: other.filePath,
       filename: other.filename,
@@ -1007,14 +1257,52 @@ function pairDraftMatch(
       meta: draftMetaOf(file.filePath, byPath),
     })),
   ];
+  const autoEligible = (file: { filename: string; meta: GgufMeta; kind?: string }): boolean =>
+    isAutoDraftKind(file.kind ?? draftKindOf(`${file.filename} ${file.meta.name ?? ''}`));
+  // The tokenizer gate needs both vocab counts, and the walk is megabytes of
+  // strings. Read it only when a drafter Auto could pick is actually present;
+  // a missing drafter must not make every launch pay for it.
+  const wantsVocab = candidates.some(autoEligible);
+  const others = wantsVocab
+    ? candidates.map((file) => (
+        autoEligible(file)
+          ? { ...file, meta: draftMetaOf(file.filePath, byPath, undefined, true) }
+          : file
+      ))
+    : candidates;
   return matchDraftsOnDisk({
     filename: row.filename,
-    meta: draftMetaOf(row.filePath, byPath),
+    modelPath: row.filePath,
+    meta: draftMetaOf(row.filePath, byPath, row.meta?.name, wantsVocab),
     others,
+    specTypes: llamacppSpecTypes(),
   });
 }
 
+/** Projector candidates for ONE row: the companions it shipped with are the
+ *  model's own; pin/role/scan come from each engine's declared hook. */
+function pairProjectorMatch(row: InstalledModel, byPath: Map<string, GgufMeta>): ProjectorMatch {
+  const companions = (row.companions ?? [])
+    .filter((companion) => companion.role === 'projector')
+    .map((companion) => companionPath(companion));
+  const meta = draftMetaOf(row.filePath, byPath);
+  return matchProjectors({
+    filePath: row.filePath,
+    meta: meta.ok ? meta : null,
+    companions,
+    modelsRoot: modelsRoot(),
+  });
+}
+
+function sameProjectorMatch(a: ProjectorMatch, b: ProjectorMatch): boolean {
+  return JSON.stringify(a.candidates ?? {}) === JSON.stringify(b.candidates ?? {});
+}
+
 function sameDraftMatch(a: DraftMatch, b: DraftMatch): boolean {
+  // A pairing produced by an older scan schema is re-derived even when the
+  // file sets agree: a widened `draftChoices` answer would otherwise stay
+  // invisible on every cached row.
+  if (a.scan !== b.scan) return false;
   const sameList = (x: string[] = [], y: string[] = []): boolean =>
     x.length === y.length && x.every((value, index) => value === y[index]);
   const engines = new Set([...Object.keys(a.choices), ...Object.keys(b.choices)]);
@@ -1025,15 +1313,15 @@ function sameDraftMatch(a: DraftMatch, b: DraftMatch): boolean {
   for (const kind of kinds) {
     if (a.files[kind] !== b.files[kind]) return false;
   }
-  return true;
+  return JSON.stringify(a.candidates ?? {}) === JSON.stringify(b.candidates ?? {});
 }
 
-/** Re-pair every installed model with the drafters currently on disk.
- *  Does not write a draft choice into the profile: absent `specType` is
- *  AUTO and resolves from `draftMatch` at launch (ADR-0045). */
-export function refreshDraftMatches(): InstalledModel[] {
+/** Re-pair every installed model with the drafters AND projectors currently on
+ *  disk. Does not write a choice into any profile: an absent key is AUTO and
+ *  resolves from the record at launch (ADR-0045). */
+export function refreshCompanionMatches(): InstalledModel[] {
   const state = readInstalledModels();
-  const rows = Object.values(state);
+  const rows = Object.values(state).filter((row) => !isAttachmentOnly(row.filePath, row.filename));
   // One header read per FILE, shared by every pairing pass: the same draft next
   // to two models (or the same file listed twice) is parsed once.
   const byPath = new Map<string, GgufMeta>();
@@ -1042,9 +1330,10 @@ export function refreshDraftMatches(): InstalledModel[] {
     const match = pairDraftMatch(row, rows, byPath, registered);
     pruneDraftChoice(row);
     row.draftMatch = match;
+    row.projectorMatch = pairProjectorMatch(row, byPath);
   }
   writeInstalledModels(state);
-  return Object.values(state);
+  return rows;
 }
 
 /**
@@ -1054,25 +1343,35 @@ export function refreshDraftMatches(): InstalledModel[] {
  * refresh only on import/download/Detect: until the operator pressed Rescan, a
  * launch in Auto mode silently drafted nothing. This repeats the same scan for
  * one model on the request path (registry meta is cached, unregistered
- * candidates go through the header memo), and writes the registry ONLY when the
+ * candidates go through the header memo), and writes the registry ONLY when a
  * pairing actually changed — so a plan refresh does not rewrite the file.
  */
-export function refreshDraftMatchFor(modelId: string): InstalledModel | null {
+export function refreshCompanionMatchFor(modelId: string): InstalledModel | null {
   const state = readInstalledModels();
   const row = state[modelId];
   if (!row) return null;
   const rows = Object.values(state);
   const registered = new Set(rows.map((other) => path.resolve(other.filePath)));
-  const match = pairDraftMatch(row, rows, new Map<string, GgufMeta>(), registered);
+  const byPath = new Map<string, GgufMeta>();
+  const match = pairDraftMatch(row, rows, byPath, registered);
+  const projectors = pairProjectorMatch(row, byPath);
   const pruned = pruneDraftChoice(row);
-  if (!pruned && row.draftMatch && sameDraftMatch(row.draftMatch, match)) return row;
+  if (
+    !pruned
+    && row.draftMatch && sameDraftMatch(row.draftMatch, match)
+    && row.projectorMatch && sameProjectorMatch(row.projectorMatch, projectors)
+  ) return row;
   row.draftMatch = match;
+  row.projectorMatch = projectors;
   writeInstalledModels(state);
   return row;
 }
 
 /** Write one registry row; the files on disk are the caller's responsibility. */
 function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): DownloadModelResult {
+  if (isAttachmentOnly(model.filePath, model.filename)) {
+    return { ok: false, code: 'invalid-model', error: 'this file is a model attachment; add it through the model attachments control' };
+  }
   const installed: InstalledModel = { ...model, source: model.source ?? 'download', downloadedAt: Date.now() };
   try {
     const state = readInstalledModels();
@@ -1080,11 +1379,22 @@ function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): Downloa
     // A re-install (resume, upgrade) keeps the name the operator already sees
     // — only a record that never had one is named here.
     if (previous?.name !== undefined) installed.name = previous.name;
+    // A re-download can ADD a companion (the market has no separate
+    // "add drafter" action). Keep the earlier files in the row so removal
+    // still reclaims them and a later pairing pass sees the old choice.
+    if (previous) {
+      installed.files = [...new Set([...(previous.files ?? []), ...(installed.files ?? [])])];
+      const merged = new Map<string, InstalledCompanion>();
+      for (const companion of [...(previous.companions ?? []), ...(installed.companions ?? [])]) {
+        merged.set(`${companion.repo}/${companion.path}`, companion);
+      }
+      if (merged.size > 0) installed.companions = [...merged.values()];
+    }
     state[installed.id] = installed;
     if (installed.name === undefined) deriveModelName(state, installed);
     writeInstalledModels(state);
     try {
-      const refreshed = refreshDraftMatches().find((row) => row.id === installed.id);
+      const refreshed = refreshCompanionMatches().find((row) => row.id === installed.id);
       if (refreshed) Object.assign(installed, refreshed);
     } catch {
       // The row is already stored. A pairing failure leaves it unmatched.
@@ -1096,6 +1406,95 @@ function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): Downloa
   return { ok: true, installed, resumedFrom: installed.resumedFrom ?? 0 };
 }
 
+interface HfDownloadFile {
+  repo: string;
+  path: string;
+  size?: number;
+  sha256?: string;
+  /** Pinned commit for this repo; absent = `resolve/main`. */
+  revision?: string;
+}
+
+type HfDownloadBatch =
+  | { ok: true; done: Array<{ filePath: string; size: number; resumedFrom: number; skipped?: boolean }> }
+  | { ok: false; code: string; error: string };
+
+/** Fetch the weights and every chosen companion sequentially, reporting
+ *  cumulative bytes so the bar reaches ONE total instead of resetting per
+ *  file. A failure keeps every staged `.part` for the next attempt. */
+async function downloadFiles(
+  files: HfDownloadFile[],
+  opts: { signal?: AbortSignal; onEvent?: (event: ModelDownloadEvent) => void },
+): Promise<HfDownloadBatch> {
+  const total = files.reduce((sum, file) => sum + (file.size ?? 0), 0);
+  const emit = opts.onEvent;
+  const done: Array<{ filePath: string; size: number; resumedFrom: number; skipped?: boolean }> = [];
+  for (const file of files) {
+    const completedBefore = done.reduce((sum, entry) => sum + entry.size, 0);
+    const result = await downloadRepoFile(file.repo, file.path, {
+      ...(file.revision ? { revision: file.revision } : {}),
+      ...(file.size != null ? { size: file.size } : {}),
+      ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(emit
+        ? {
+            onEvent: (event: ModelDownloadEvent) => {
+              if (event.type === 'progress') {
+                emit({
+                  type: 'progress',
+                  asset: file.path,
+                  downloaded: completedBefore + event.downloaded,
+                  total: total > 0 ? total : event.total,
+                });
+              } else {
+                emit(event);
+              }
+            },
+          }
+        : {}),
+    });
+    if (!result.ok) return { ok: false, code: result.code, error: `${file.path}: ${result.error}` };
+    done.push(result);
+  }
+  return { ok: true, done };
+}
+
+/** Every shard of every chosen companion, in the group order the records read. */
+function companionDownloadFiles(companions: NormalizedCompanion[]): HfDownloadFile[] {
+  return companions.flatMap((companion) => companion.parts.map((part) => ({
+    repo: companion.repo,
+    path: part.path,
+    ...(part.size != null ? { size: part.size } : {}),
+    ...(part.sha256 ? { sha256: part.sha256 } : {}),
+  })));
+}
+
+
+function companionRecords(
+  companions: NormalizedCompanion[],
+  done: Array<{ filePath: string; size: number }>,
+  offset: number,
+): InstalledCompanion[] {
+  const records: InstalledCompanion[] = [];
+  let cursor = offset;
+  for (const companion of companions) {
+    const written = done.slice(cursor, cursor + companion.parts.length);
+    cursor += companion.parts.length;
+    const primary = written[0];
+    if (!primary) continue;
+    const rel = repoRelativePath(primary.filePath);
+    if (!rel) continue;
+    records.push({
+      role: companion.role,
+      repo: companion.repo,
+      path: rel,
+      ...(companion.kind ? { kind: companion.kind } : {}),
+      size: written.reduce((sum, entry) => sum + entry.size, 0),
+    });
+  }
+  return records;
+}
+
 /**
  * Download one repo file into the models tree and register it. Concurrent
  * calls for the SAME destination serialise on the final path (two tabs must
@@ -1104,28 +1503,38 @@ function registerInstalled(model: Omit<InstalledModel, 'downloadedAt'>): Downloa
 export async function downloadHfModel(opts: DownloadModelOptions): Promise<DownloadModelResult> {
   if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
   if (!validRepoFile(opts.filename)) return { ok: false, code: 'invalid-file', error: `invalid file name '${opts.filename}'` };
+  const normalized = normalizeCompanions(opts.companions, opts.repo);
+  if (!normalized.ok) return normalized;
   const filename = opts.filename.replace(/\\/g, '/');
-  const guarded = diskGuardFor(opts.repo, [{ path: filename, ...(opts.size != null ? { size: opts.size } : {}), ...(opts.sha256 ? { sha256: opts.sha256 } : {}) }]);
-  if (guarded) return guarded;
-  const result = await downloadRepoFile(opts.repo, filename, {
+  const weights: HfDownloadFile[] = [{
+    repo: opts.repo,
+    path: filename,
     ...(opts.revision ? { revision: opts.revision } : {}),
     ...(opts.size != null ? { size: opts.size } : {}),
     ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
-    ...(opts.signal ? { signal: opts.signal } : {}),
-    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
-  });
+  }];
+  const companions = companionDownloadFiles(normalized.companions);
+  const guarded = diskGuardForFiles([...weights, ...companions]);
+  if (guarded) return guarded;
+  const result = await downloadFiles([...weights, ...companions], { signal: opts.signal, onEvent: opts.onEvent });
   if (!result.ok) return result;
+  const primary = result.done[0];
+  if (!primary) return { ok: false, code: 'install-failed', error: 'download produced no file' };
+  const records = companionRecords(normalized.companions, result.done, 1);
+  const resumedFrom = result.done.reduce((sum, entry) => sum + entry.resumedFrom, 0);
   return registerInstalled({
     id: `${opts.repo}/${filename}`,
     repo: opts.repo,
     filename,
-    filePath: result.filePath,
-    size: result.size,
+    filePath: primary.filePath,
+    files: repoRelativeFiles(result.done),
+    ...(records.length > 0 ? { companions: records } : {}),
+    size: primary.size,
     ...(parseGgufQuant(filename) ? { quant: parseGgufQuant(filename) } : {}),
     ...(parseParamsB(filename) ?? parseParamsB(opts.repo)
       ? { paramsB: parseParamsB(filename) ?? parseParamsB(opts.repo) }
       : {}),
-    ...(result.resumedFrom > 0 ? { resumedFrom: result.resumedFrom } : {}),
+    ...(resumedFrom > 0 ? { resumedFrom } : {}),
   });
 }
 
@@ -1137,6 +1546,8 @@ export interface DownloadModelGroupOptions {
   revision?: string;
   signal?: AbortSignal;
   onEvent?: (event: ModelDownloadEvent) => void;
+  /** Extra files to install with the shard group. */
+  companions?: HfCompanionInput[];
 }
 
 /**
@@ -1163,61 +1574,124 @@ export async function downloadHfModelGroup(opts: DownloadModelGroupOptions): Pro
       return { ok: false, code: 'invalid-file', error: `inconsistent shard group ('${part.path}')` };
     }
   }
+  const normalized = normalizeCompanions(opts.companions, opts.repo);
+  if (!normalized.ok) return normalized;
 
-  // Check the WHOLE group, not shard 1: a 3-shard 119.9 GiB install must be
-  // refused up front even when shard 1 alone would fit on the volume.
-  const guarded = diskGuardFor(opts.repo, parts);
+  const weights: HfDownloadFile[] = parts.map((part) => ({
+    repo: opts.repo,
+    path: part.path.replace(/\\/g, '/'),
+    ...(opts.revision ? { revision: opts.revision } : {}),
+    ...(part.size != null ? { size: part.size } : {}),
+    ...(part.sha256 ? { sha256: part.sha256 } : {}),
+  }));
+  const companions = companionDownloadFiles(normalized.companions);
+
+  // Check the WHOLE install, not shard 1: a 3-shard 119.9 GiB model plus a
+  // drafter must be refused up front even when shard 1 alone would fit.
+  const guarded = diskGuardForFiles([...weights, ...companions]);
   if (guarded) return guarded;
 
-  const emit = (event: ModelDownloadEvent) => opts.onEvent?.(event);
-  const groupTotal = parts.reduce((sum, part) => sum + (part.size ?? 0), 0);
-  const doneFiles: Array<{ filePath: string; size: number; resumedFrom: number }> = [];
-  for (let index = 0; index < parts.length; index += 1) {
-    const part = parts[index];
-    const completedBefore = doneFiles.reduce((sum, done) => sum + done.size, 0);
-    const result = await downloadRepoFile(opts.repo, part.path.replace(/\\/g, '/'), {
-      ...(opts.revision ? { revision: opts.revision } : {}),
-      ...(part.size != null ? { size: part.size } : {}),
-      ...(part.sha256 ? { sha256: part.sha256 } : {}),
-      ...(opts.signal ? { signal: opts.signal } : {}),
-      onEvent: (event) => {
-        // Rewrite per-part progress into group-cumulative bytes so the bar
-        // climbs monotonically to the real total instead of resetting per shard.
-        if (event.type === 'progress') {
-          emit({
-            type: 'progress',
-            asset: part.path,
-            downloaded: completedBefore + event.downloaded,
-            total: groupTotal > 0 ? groupTotal : event.total,
-          });
-        } else {
-          emit(event);
-        }
-      },
-    });
-    if (!result.ok) {
-      return { ok: false, code: result.code, error: `${part.path}: ${result.error}` };
-    }
-    doneFiles.push(result);
-  }
-
-  const primary = parts[0].path.replace(/\\/g, '/');
-  const size = doneFiles.reduce((sum, done) => sum + done.size, 0);
-  const resumedFrom = doneFiles.reduce((sum, done) => sum + done.resumedFrom, 0);
+  const result = await downloadFiles([...weights, ...companions], { signal: opts.signal, onEvent: opts.onEvent });
+  if (!result.ok) return result;
+  const primary = result.done[0];
+  if (!primary) return { ok: false, code: 'install-failed', error: 'download produced no file' };
+  const size = result.done.slice(0, parts.length).reduce((sum, entry) => sum + entry.size, 0);
+  const resumedFrom = result.done.reduce((sum, entry) => sum + entry.resumedFrom, 0);
+  const records = companionRecords(normalized.companions, result.done, parts.length);
   return registerInstalled({
-    id: `${opts.repo}/${primary}`,
+    id: `${opts.repo}/${parts[0].path.replace(/\\/g, '/')}`,
     repo: opts.repo,
-    filename: primary,
-    filePath: doneFiles[0].filePath,
-    // Every shard: removing a split model must reclaim all of it, not just the
-    // anchor llama-server is handed.
-    files: repoRelativeFiles(doneFiles),
+    filename: parts[0].path.replace(/\\/g, '/'),
+    filePath: primary.filePath,
+    // Every shard and companion: removing a model must reclaim all of it.
+    files: repoRelativeFiles(result.done),
+    ...(records.length > 0 ? { companions: records } : {}),
     size,
     ...(parseGgufQuant(baseName) ? { quant: parseGgufQuant(baseName) } : {}),
     ...(parseParamsB(baseName) ?? parseParamsB(opts.repo)
       ? { paramsB: parseParamsB(baseName) ?? parseParamsB(opts.repo) }
       : {}),
     ...(resumedFrom > 0 ? { resumedFrom } : {}),
+  });
+}
+
+export interface DownloadCompanionsOptions {
+  /** The repo the picks belong to; an entry may name its own `<owner>/<repo>`. */
+  repo: string;
+  companions: HfCompanionInput[];
+  signal?: AbortSignal;
+  onEvent?: (event: ModelDownloadEvent) => void;
+}
+
+export type DownloadCompanionsResult =
+  | { ok: true; files: Array<{ path: string; size: number; skipped: boolean }> }
+  | { ok: false; code: string; error: string };
+
+/**
+ * Download the chosen extra files (a projector, draft head, LoRA, control
+ * vector) WITHOUT weights and WITHOUT a registry row — the market's footer
+ * button. Bytes land at the SAME models-tree path a later weights install
+ * fetches them to, so that install reuses them: `downloadRepoFile` skips a
+ * file whose size matches and whose `.sha256` mark carries the pinned digest.
+ * Nothing here becomes an installed model — a companion is only reachable
+ * through the row that owns it.
+ */
+export async function downloadHfCompanions(opts: DownloadCompanionsOptions): Promise<DownloadCompanionsResult> {
+  if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
+  const normalized = normalizeCompanions(opts.companions, opts.repo);
+  if (!normalized.ok) return normalized;
+  if (normalized.companions.length === 0) return { ok: false, code: 'invalid-file', error: 'no companion files selected' };
+  const files = companionDownloadFiles(normalized.companions);
+  const guarded = diskGuardForFiles(files);
+  if (guarded && !guarded.ok) return guarded;
+  const result = await downloadFiles(files, { signal: opts.signal, onEvent: opts.onEvent });
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    files: result.done.flatMap((entry) => {
+      const rel = repoRelativePath(entry.filePath);
+      return rel ? [{ path: rel, size: entry.size, skipped: entry.skipped === true }] : [];
+    }),
+  };
+}
+
+/** One companion's on-disk verdict for the market's picker. */
+export interface CompanionLocalState {
+  /** The companion's primary path, spelled as the caller sent it. */
+  path: string;
+  /** Every shard sits on disk at its pinned size with its digest proven —
+   *  the same short-circuit `downloadRepoFile` skips on. */
+  downloaded: boolean;
+}
+
+/**
+ * Which chosen companion files are ALREADY on disk, verified. The market's
+ * picker badges these and leaves their bytes out of the transfer count, so a
+ * dialog reopened after a download never reads like the file was forgotten.
+ * A part without a pinned size can never be proven here: the downloader would
+ * not skip it either (nothing to compare), so it counts as needing a transfer.
+ */
+export function companionLocalStates(repo: string, files: HfCompanionInput[]): CompanionLocalState[] {
+  return files.map((file) => {
+    const companionRepo = typeof file.repo === 'string' && file.repo.trim() ? file.repo.trim() : repo;
+    if (!isValidRepoId(companionRepo) || !validRepoFile(file.path)) {
+      return { path: file.path, downloaded: false };
+    }
+    const [owner, name] = companionRepo.split('/');
+    const parts: HfCompanionPart[] = Array.isArray(file.parts) && file.parts.length > 0
+      ? file.parts
+      : [{ path: file.path, ...(file.size != null ? { size: file.size } : {}), ...(file.sha256 ? { sha256: file.sha256 } : {}) }];
+    const downloaded = parts.every((part) => {
+      if (part.size == null || !validRepoFile(part.path)) return false;
+      const finalPath = path.join(modelsRoot(), owner, name, part.path);
+      try {
+        if (!fs.statSync(finalPath).isFile() || fs.statSync(finalPath).size !== part.size) return false;
+        return part.sha256 ? verifiedAs(finalPath, part.sha256, part.size) : true;
+      } catch {
+        return false;
+      }
+    });
+    return { path: file.path, downloaded };
   });
 }
 
@@ -1246,18 +1720,17 @@ export function freeDiskBytes(dir: string): number | undefined {
 export const INSTALL_DISK_MARGIN_BYTES = 1024 * 1024 * 1024;
 
 /** Bytes that still have to be written for a set of files a download is about
- *  to place under `repo`. A file already on disk at the pinned size counts only
- *  when its digest is proven (or none was pinned); a resumed `.part` contributes
- *  only its remaining tail. The three download entry points share this so an
- *  install refused on one cannot slip through another. */
+ *  to place under their repos. A file already on disk at the pinned size counts
+ *  only when its digest is proven (or none was pinned); a resumed `.part`
+ *  contributes only its remaining tail. The three download entry points share
+ *  this so an install refused on one cannot slip through another. */
 function bytesStillNeeded(
-  repo: string,
-  wanted: Array<{ path: string; size?: number; sha256?: string }>,
+  wanted: Array<{ repo: string; path: string; size?: number; sha256?: string }>,
 ): number {
   return wanted.reduce((sum, file) => {
     if (file.size == null) return sum;
     const rel = file.path.replace(/\\/g, '/');
-    const finalPath = path.join(modelsRoot(), ...repo.split('/'), ...rel.split('/'));
+    const finalPath = path.join(modelsRoot(), ...file.repo.split('/'), ...rel.split('/'));
     try {
       if (fs.statSync(finalPath).size === file.size) {
         // A size match counts only when the file was PROVEN (or when the
@@ -1294,11 +1767,10 @@ const gib = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
  * refuses. The message names the file count so a multi-shard install is not
  * mistaken for the size of the shard-1 file shown on the Hub page.
  */
-export function diskGuardFor(
-  repo: string,
-  wanted: Array<{ path: string; size?: number; sha256?: string }>,
+function diskGuardForFiles(
+  wanted: Array<{ repo: string; path: string; size?: number; sha256?: string }>,
 ): DownloadModelResult | null {
-  const stillNeeded = bytesStillNeeded(repo, wanted);
+  const stillNeeded = bytesStillNeeded(wanted);
   if (stillNeeded <= 0) return null;
   const free = freeDiskBytes(modelsRoot());
   const needed = stillNeeded + INSTALL_DISK_MARGIN_BYTES;
@@ -1308,6 +1780,14 @@ export function diskGuardFor(
     code: 'insufficient-disk',
     error: `not enough space in ${modelsRoot()}: this install needs ${gib(needed)} (${wanted.length} files, ${gib(stillNeeded)} + 1 GiB headroom), only ${gib(free)} free`,
   };
+}
+
+/** One-repo spelling for catalog callers; companion installs use the file list. */
+export function diskGuardFor(
+  repo: string,
+  wanted: Array<{ path: string; size?: number; sha256?: string }>,
+): DownloadModelResult | null {
+  return diskGuardForFiles(wanted.map((file) => ({ repo, ...file })));
 }
 
 /**
@@ -1321,20 +1801,51 @@ export function diskGuardFor(
 export interface CatalogModelDownloadOptions {
   repo: string;
   revision?: string;
-  /** The pinned files, shard 1 first. */
-  files: Array<{ path: string; size?: number; sha256?: string }>;
+  /** The pinned files, shard 1 first. `role` lets `attachments` filter the
+   *  optional ones; a caller that omits it downloads everything pinned. */
+  files: Array<{ path: string; size?: number; sha256?: string; role?: string }>;
   /** The file the registry row is anchored at (a ready-made pack anchors its
    *  dense GGUF; everything else anchors shard 1). Absent = the first file. */
   anchor?: string;
-  /** The vision projector the engine pairs with the model, when it has one. */
-  mmproj?: { path: string; size?: number; sha256?: string };
+  /** The vision projector the engine pairs with the model, when it has one.
+   *  `repo`/`revision` name the projector's own repository when it is not the
+   *  weights repository (a quant repo carrying the base model's projector). */
+  mmproj?: { path: string; size?: number; sha256?: string; repo?: string; revision?: string };
+  /** The tokenizer the layout reads beside the anchor, when the weights repo
+   *  does not ship it; fetched from its own repository and placed next to the
+   *  anchor file. Required roles are never optional — it downloads with the
+   *  model, not behind an attachment flag. */
+  tokenizer?: { repo: string; revision?: string; path: string; size?: number; sha256?: string };
+  /** Optional-role files (a drafter sidecar, a vision pack) to KEEP in the
+   *  fetch, by path. Absent = every pinned file (the historical full set,
+   *  what a caller with no attachment concept sends). */
+  attachments?: string[];
   signal?: AbortSignal;
   onEvent?: (event: ModelDownloadEvent) => void;
 }
 
+/** Roles a catalog download may leave on the Hub: a drafter sidecar and the
+ *  vision pack are FEATURES (draft speed, pictures), while every other role is
+ *  a launch precondition — the pack, the PLE table, the tokenizer — and is
+ *  never skippable. */
+export const OPTIONAL_CATALOG_ROLES: ReadonlySet<string> = new Set(['mtp', 'vision']);
+
+/** One catalog entry's pinned files, filtered to what THIS download fetches.
+ *  `attachments` absent = the historical set (everything pinned). */
+export function selectCatalogFiles<T extends { path: string; role?: string }>(
+  files: readonly T[],
+  attachments?: readonly string[],
+): T[] {
+  if (!attachments) return [...files];
+  const picked = new Set(attachments.map((value) => value.replace(/\\/g, '/')));
+  return files.filter((file) => (
+    !file.role || !OPTIONAL_CATALOG_ROLES.has(file.role) || picked.has(file.path.replace(/\\/g, '/'))
+  ));
+}
+
 export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): Promise<DownloadModelResult> {
   if (!isValidRepoId(opts.repo)) return { ok: false, code: 'invalid-model', error: `invalid model id '${opts.repo}'` };
-  const files = opts.files.filter((file) => validRepoFile(file.path));
+  const files = selectCatalogFiles(opts.files, opts.attachments).filter((file) => validRepoFile(file.path));
   if (files.length === 0) return { ok: false, code: 'invalid-file', error: 'the catalog entry names no downloadable file' };
   // The declared anchor IS the launch argument (`--native` / `--pack`), so a
   // value that is not one of the pinned files is refused — falling back to
@@ -1343,20 +1854,44 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
   if (declaredAnchor && !files.some((file) => file.path.replace(/\\/g, '/') === declaredAnchor)) {
     return { ok: false, code: 'invalid-file', error: `the declared anchor '${opts.anchor}' is not one of the pinned files` };
   }
-  const wanted = opts.mmproj && validRepoFile(opts.mmproj.path) ? [...files, opts.mmproj] : files;
-  const total = wanted.reduce((sum, file) => sum + (file.size ?? 0), 0);
+  const mmproj = opts.mmproj && validRepoFile(opts.mmproj.path) ? opts.mmproj : undefined;
+  const mmprojRepo = mmproj?.repo ?? opts.repo;
+  if (mmproj?.repo != null && !isValidRepoId(mmproj.repo)) {
+    return { ok: false, code: 'invalid-model', error: `invalid projector repository '${mmproj.repo}'` };
+  }
+  const mmprojRevision = mmproj?.repo
+    ? (mmproj.revision ?? (mmprojRepo === opts.repo ? opts.revision : undefined))
+    : opts.revision;
+  const wanted = mmproj ? [...files, mmproj] : files;
+  const tokenizer = opts.tokenizer && validRepoFile(opts.tokenizer.path) ? opts.tokenizer : undefined;
+  if (tokenizer && !isValidRepoId(tokenizer.repo)) {
+    return { ok: false, code: 'invalid-model', error: `invalid tokenizer repository '${tokenizer.repo}'` };
+  }
+  // One bar covers the whole install, the tokenizer included — a separate
+  // transfer the bar never saw would make the finish line jump backwards.
+  const total = wanted.reduce((sum, file) => sum + (file.size ?? 0), 0) + (tokenizer?.size ?? 0);
   // A 129 GB install on a fuller disk fails at 90% and leaves the operator with
   // nothing but a `.part` and a full volume. Refuse up front — same guard the
   // HF single-file and shard-group paths use.
-  const guarded = diskGuardFor(opts.repo, wanted);
+  const guarded = diskGuardForFiles([
+    ...files.map((file) => ({ repo: opts.repo, ...file })),
+    ...(mmproj ? [{ repo: mmprojRepo, ...mmproj }] : []),
+    ...(tokenizer
+      ? [{ repo: tokenizer.repo, path: tokenizer.path, size: tokenizer.size, sha256: tokenizer.sha256 }]
+      : []),
+  ]);
   if (guarded) return guarded;
 
+  const sources = [
+    ...files.map((file) => ({ file, repo: opts.repo, revision: opts.revision })),
+    ...(mmproj ? [{ file: mmproj, repo: mmprojRepo, revision: mmprojRevision }] : []),
+  ];
   const doneFiles: Array<{ filePath: string; size: number; resumedFrom: number }> = [];
-  for (let index = 0; index < wanted.length; index += 1) {
-    const file = wanted[index];
+  for (let index = 0; index < sources.length; index += 1) {
+    const { file, repo, revision } = sources[index];
     const completedBefore = doneFiles.reduce((sum, done) => sum + done.size, 0);
-    const result = await downloadRepoFile(opts.repo, file.path.replace(/\\/g, '/'), {
-      ...(opts.revision ? { revision: opts.revision } : {}),
+    const result = await downloadRepoFile(repo, file.path.replace(/\\/g, '/'), {
+      ...(revision ? { revision } : {}),
       ...(file.size != null ? { size: file.size } : {}),
       ...(file.sha256 ? { sha256: file.sha256 } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -1381,11 +1916,50 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
 
   const primary = declaredAnchor ?? files[0].path.replace(/\\/g, '/');
   const anchorIndex = Math.max(0, files.findIndex((file) => file.path.replace(/\\/g, '/') === primary));
+  // The tokenizer is read from the ANCHOR's directory (an in-place layout's
+  // tokenizer default is the weights file's sibling), so it is fetched from
+  // its own repository — usually a different one, at a different commit —
+  // and placed next to the anchor instead of under its repo's folder.
+  if (tokenizer) {
+    const [anchorOwner, anchorName] = opts.repo.split('/');
+    const anchorDir = path.join(modelsRoot(), anchorOwner, anchorName, path.posix.dirname(primary));
+    const doneBefore = doneFiles.reduce((sum, done) => sum + done.size, 0);
+    const sameRepo = tokenizer.repo === opts.repo;
+    const done = await downloadRepoFile(tokenizer.repo, tokenizer.path.replace(/\\/g, '/'), {
+      ...(sameRepo ? (opts.revision ? { revision: opts.revision } : {}) : (tokenizer.revision ? { revision: tokenizer.revision } : {})),
+      ...(tokenizer.size != null ? { size: tokenizer.size } : {}),
+      ...(tokenizer.sha256 ? { sha256: tokenizer.sha256 } : {}),
+      destDir: anchorDir,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      onEvent: (event) => {
+        if (event.type === 'progress') {
+          opts.onEvent?.({
+            type: 'progress',
+            asset: path.basename(tokenizer.path),
+            downloaded: doneBefore + event.downloaded,
+            total: total > 0 ? total : event.total,
+          });
+        } else {
+          opts.onEvent?.(event);
+        }
+      },
+    });
+    if (!done.ok) return { ok: false, code: done.code, error: `${tokenizer.path}: ${done.error}` };
+    doneFiles.push(done);
+  }
   const size = doneFiles.slice(0, files.length).reduce((sum, done) => sum + done.size, 0);
   const resumedFrom = doneFiles.reduce((sum, done) => sum + done.resumedFrom, 0);
   const baseName = path.basename(primary);
   const quant = parseGgufQuant(baseName);
   const paramsB = parseParamsB(baseName) ?? parseParamsB(opts.repo);
+  // The catalog's mmproj is a companion of THIS model, not a file the run page
+  // rediscovers by scanning the models root: record it so the pairing names it
+  // even when the download put it in another catalog folder.
+  const mmprojDone = mmproj ? doneFiles[files.length] : undefined;
+  const mmprojPath = mmprojDone ? repoRelativePath(mmprojDone.filePath) : undefined;
+  const companions: InstalledCompanion[] = mmprojDone && mmprojPath
+    ? [{ role: 'projector', repo: mmprojRepo, path: mmprojPath, size: mmprojDone.size }]
+    : [];
   return registerInstalled({
     id: `${opts.repo}/${primary}`,
     repo: opts.repo,
@@ -1394,6 +1968,7 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
     // The whole install, so removing the row reclaims every byte it wrote
     // (shards, a ready pack's pack/, PLE table, embedding, projector).
     files: repoRelativeFiles(doneFiles),
+    ...(companions.length > 0 ? { companions } : {}),
     size,
     ...(quant ? { quant } : {}),
     ...(paramsB ? { paramsB } : {}),
@@ -1457,14 +2032,23 @@ export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
  * row anchors on a native pack file whose name is the family variant
  * (`Qwen4-35B-A3B-Compact`), not the extension.
  */
-function nameBaseFor(filename: string): string {
+function nameBaseFor(filename: string, repo?: string): string {
+  const base = path.basename(filename);
+  // A Hugging Face checkpoint anchors on its `config.json` (the `checkpoint`
+  // layout): a container file whose stem names no model. The repository tail
+  // is the token the operator recognizes there (`Qwen3-8B`), so it becomes
+  // the name base — ADR-0044 §7 amendment 2026-12-14.
+  if (base.toLowerCase() === 'config.json' && repo) {
+    const tail = repo.split('/').filter(Boolean).pop();
+    if (tail) return tail;
+  }
   // The strip set is the registry's own: `.gguf` (the ordinary checkpoint)
   // plus every pack extension an engine's catalog anchors a family on — never
   // a vendor extension literal in core.
   const extensions = ['.gguf', ...enginePackSuffixes()]
     .map((suffix) => suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|');
-  return path.basename(filename).replace(SHARD_RE, '$1').replace(new RegExp(`(${extensions})$`, 'i'), '');
+  return base.replace(SHARD_RE, '$1').replace(new RegExp(`(${extensions})$`, 'i'), '');
 }
 
 /**
@@ -1491,7 +2075,7 @@ export function sanitizeModelNameBase(raw: string): string {
  * deleting the model that caused the clash leaves this one's name alone.
  */
 export function deriveModelName(state: Record<string, InstalledModel>, record: InstalledModel): string {
-  const base = sanitizeModelNameBase(nameBaseFor(record.filename));
+  const base = sanitizeModelNameBase(nameBaseFor(record.filename, record.repo));
   let candidate = base;
   for (let n = 2; ; n += 1) {
     const taken = Object.values(state).some(
@@ -1757,7 +2341,18 @@ export function removeHfModel(id: string): { ok: boolean; error?: string } {
   if (inside.length === 0) {
     return { ok: false, error: 'model record points outside the models root; remove it manually' };
   }
-  for (const file of inside) {
+  // A companion can be shared by several installed rows (two quants of one
+  // repo choosing the same EAGLE head). Deleting the row must not delete bytes
+  // another row still lists.
+  const referenced = new Set<string>();
+  for (const other of Object.values(state)) {
+    if (other.id === id) continue;
+    referenced.add(path.resolve(other.filePath));
+    for (const rel of other.files ?? []) referenced.add(path.resolve(root, rel));
+    for (const companion of other.companions ?? []) referenced.add(path.resolve(companionPath(companion)));
+  }
+  const deletable = inside.filter((file) => !referenced.has(file));
+  for (const file of deletable) {
     try {
       fs.rmSync(file, { force: true, maxRetries: 2 });
       // Its verification mark and any staged residue belong to it: left behind,
@@ -1773,7 +2368,7 @@ export function removeHfModel(id: string): { ok: boolean; error?: string } {
   // A ready pack leaves `pack/` and the repo folder behind as empty shells.
   // Prune upward, but never past the models root and never a folder that still
   // holds another model's files.
-  for (const file of inside) {
+  for (const file of deletable) {
     let dir = path.dirname(file);
     while (dir.startsWith(root + path.sep)) {
       try {
@@ -1800,6 +2395,472 @@ export function removeHfModel(id: string): { ok: boolean; error?: string } {
  * only drops the registry entry.
  */
 export const IMPORT_REPO = 'local-import';
+
+// ---- Attaching an artefact to an INSTALLED row -------------------------
+//
+// A projector/LoRA/control vector usually arrives from a DIFFERENT repo than
+// the weights (`Code0000/qwen4-…-control-vectors`, a draft head published on
+// its own), and a steering repo ships nothing servable — the market ladder has
+// no size to hang the file on, so "download it with the model" cannot exist
+// for those. Attachment is the other half: the operator picks a file that is
+// already on this machine (hand-copied next to the weights) or names one in a
+// repo, and the file joins the ROW, which is exactly what the launcher reads
+// (`companions` → `--mmproj` / `--lora` / `--control-vector` / `--model-draft`).
+//
+// What a file IS comes from its header first (LoRA / control vector), from its
+// name only for the two kinds GGUF cannot spell (projector / draft head). A
+// file that reads as a checkpoint is refused: hanging weights on a row would
+// register a second model that no engine verdict ever sees.
+
+export type AttachCompanionCode =
+  | 'not-found'
+  | 'invalid-model'
+  | 'invalid-file'
+  | 'adapter-as-target'
+  | 'not-an-attachment'
+  | 'looks-like-weights'
+  | 'download-failed';
+
+export interface AttachCompanionInput {
+  /** A file already on this machine (absolute path). */
+  path?: string;
+  /** Or a Hub file: its repo id (`owner/name`) … */
+  repo?: string;
+  /** … and the repo-relative path inside it. */
+  file?: string;
+  /** Pinned by the tree response when the caller has it (verification). */
+  size?: number;
+  sha256?: string;
+  signal?: AbortSignal;
+}
+
+export type AttachCompanionResult =
+  | {
+      ok: true;
+      model: InstalledModel;
+      role: ModelCompanionRole;
+      /** Models-root-relative path of the recorded file. */
+      path: string;
+      /** The row already listed this exact file; nothing was written. */
+      already: boolean;
+      /** Facts that will change the launch (arch/layer mismatch, …). */
+      warnings: string[];
+    }
+  | { ok: false; code: AttachCompanionCode; error: string };
+
+/** Where a hand-picked file outside the models tree is copied to. */
+function attachmentsDir(): string {
+  return path.join(modelsRoot(), '_attachments');
+}
+
+/** Serialises attachment adoptions + registry commits (the copy itself is
+ *  async, so two same-name adoptions or two row updates could otherwise
+ *  interleave between the old snapshot and the write). */
+function attachLockKey(): string {
+  return `${modelsStateFile()}#attachments`;
+}
+
+/** Hash without blocking the event loop: an attachment adoption may have to
+ *  compare two multi-hundred-MB copies. */
+function digestFile(file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(file);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/** Same bytes on disk (size first, then sha256) — lets a same-name adoption
+ *  reuse the copy already in `_attachments` instead of overwriting it. */
+async function sameFileBytes(a: string, b: string): Promise<boolean> {
+  try {
+    if (fs.statSync(a).size !== fs.statSync(b).size) return false;
+    const [left, right] = await Promise.all([digestFile(a), digestFile(b)]);
+    return left === right;
+  } catch {
+    return false;
+  }
+}
+
+/** Copy a file from anywhere on disk into the models tree, keeping its name.
+ *  A multi-GB copy is never the intent here — attachments are projectors,
+ *  adapters and steering data — so the size is bounded like an engine asset. */
+async function adoptFile(abs: string): Promise<{ ok: true; filePath: string; created: boolean } | { ok: false; error: string }> {
+  const dir = attachmentsDir();
+  const base = path.basename(abs);
+  try {
+    if (fs.statSync(abs).size > MAX_ATTACHMENT_BYTES) {
+      return { ok: false, error: `attachments are capped at ${MAX_ATTACHMENT_BYTES / (1024 * 1024 * 1024)} GB` };
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    let target = path.join(dir, base);
+    if (path.resolve(target) === path.resolve(abs)) return { ok: true, filePath: target, created: false };
+    if (fs.existsSync(target)) {
+      // Same name + same bytes: one copy serves every row. Same name + other
+      // bytes: NEVER overwrite — another row may already point at that path
+      // (its projector/LoRA would silently become this file). Keep both under
+      // a digest-suffixed name instead.
+      if (await sameFileBytes(abs, target)) return { ok: true, filePath: target, created: false };
+      const digest = (await digestFile(abs)).slice(0, 12);
+      const ext = path.extname(base);
+      const stem = base.slice(0, base.length - ext.length);
+      for (let n = 0; ; n += 1) {
+        target = path.join(dir, n === 0 ? `${stem}-${digest}${ext}` : `${stem}-${digest}-${n}${ext}`);
+        if (!fs.existsSync(target)) break;
+        if (await sameFileBytes(abs, target)) return { ok: true, filePath: target, created: false };
+      }
+    }
+    await fs.promises.copyFile(abs, target);
+    return { ok: true, filePath: target, created: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'copy failed' };
+  }
+}
+
+/** True when any installed row already claims `target` as its anchor, one of
+ *  its `files`, or a companion. Used before reclaiming bytes this call placed
+ *  on disk and then failed to register. */
+function modelFileReferenced(target: string, state: Record<string, InstalledModel>): boolean {
+  const root = path.resolve(modelsRoot());
+  const resolved = path.resolve(target);
+  for (const other of Object.values(state)) {
+    if (path.resolve(other.filePath) === resolved) return true;
+    if ((other.files ?? []).some((entry) => path.resolve(root, ...entry.split('/')) === resolved)) return true;
+    if ((other.companions ?? []).some((companion) => path.resolve(root, ...companion.path.split('/')) === resolved)) return true;
+  }
+  return false;
+}
+
+/** Remove bytes this call placed inside the models tree (and their sidecars,
+ *  then any directory the removal left empty). Never touches paths outside
+ *  the tree. */
+function removeAttachmentFile(target: string): void {
+  const root = path.resolve(modelsRoot());
+  const resolved = path.resolve(target);
+  if (!resolved.startsWith(root + path.sep)) return;
+  try {
+    fs.rmSync(resolved, { force: true, maxRetries: 2 });
+    for (const sidecar of [`${resolved}.sha256`, `${resolved}.part`, `${resolved}.part.json`]) {
+      fs.rmSync(sidecar, { force: true });
+    }
+  } catch {
+    return;
+  }
+  let dir = path.dirname(resolved);
+  while (dir.startsWith(root + path.sep)) {
+    try {
+      if (fs.readdirSync(dir).length > 0) break;
+      fs.rmdirSync(dir);
+    } catch {
+      break;
+    }
+    dir = path.dirname(dir);
+  }
+}
+
+/** Header first, name second. Null means "this is not an attachment". */
+function classifyAttachment(
+  filePath: string,
+): { role: ModelCompanionRole; kind?: string; meta: GgufMeta } | { refuse: 'not-an-attachment' | 'looks-like-weights'; why: string } {
+  const base = path.basename(filePath);
+  const meta = readGgufMetaCached(filePath);
+  if (meta.ok && meta.control) return { role: 'control', meta };
+  if (meta.ok && meta.adapter === 'lora') return { role: 'lora', meta };
+  if (meta.ok && meta.adapter === 'other') {
+    return { refuse: 'not-an-attachment', why: `${base} is an adapter llama.cpp has no flag to apply (only LoRA adapters can be attached)` };
+  }
+  if (isProjectorName(base)) return { role: 'projector', meta };
+  if (isControlVectorName(base)) return { role: 'control', meta };
+  if (isLoraName(base)) return { role: 'lora', meta };
+  const kind = draftKindOf(base);
+  if (kind) return { role: 'drafter', kind, meta };
+  if (meta.ok && (meta.layers ?? 0) > 0) {
+    return {
+      refuse: 'looks-like-weights',
+      why: `${base} is a model checkpoint (${meta.arch ?? 'unknown arch'}, ${meta.layers} layers), not an attachment for another model`,
+    };
+  }
+  return { refuse: 'not-an-attachment', why: `${base} is not a projector, draft head, LoRA adapter or control vector` };
+}
+
+/** Unlike a small draft checkpoint, these artefacts cannot serve on their own.
+ * Use the same header/name precedence as the explicit attachment entry point.
+ * A library's display filename matters for content-addressed blobs. */
+export function isAttachmentOnly(filePath: string, filename = path.basename(filePath)): boolean {
+  const meta = readGgufMetaCached(filePath);
+  if (meta.ok && (meta.control || meta.adapter)) return true;
+  return [path.basename(filePath), filename].some((name) =>
+    isProjectorName(name) || isControlVectorName(name) || isLoraName(name));
+}
+
+/** Facts worth saying out loud at ATTACH time — each one is a launch that
+ *  would otherwise fail or silently do nothing (ADR-0045 amendment). */
+function attachmentWarnings(role: ModelCompanionRole, meta: GgufMeta, row: InstalledModel): string[] {
+  const out: string[] = [];
+  const layers = row.meta?.layers;
+  const arch = row.meta?.arch;
+  if (role === 'control') {
+    const vectorLayers = meta.control?.layers;
+    if (vectorLayers != null && layers != null && vectorLayers > layers) {
+      out.push(`this control vector carries ${vectorLayers} layers and ${path.basename(row.filePath)} has ${layers}: llama.cpp skips it and the server runs UNSTEERED`);
+    }
+    const hint = meta.control?.hint;
+    if (hint && arch && hint !== arch) {
+      out.push(`its model hint is "${hint}" while this model is ${arch}`);
+    }
+    // Verified against a real llama-server: a 2-D direction tensor is rejected
+    // with "invalid (non-1D) direction tensor shape" and the launch goes on
+    // unsteered — the worst kind of no-op, so it is named before the launch.
+    if ((meta.control?.dims ?? 1) !== 1) {
+      const streams = meta.control?.streams;
+      out.push(`its direction tensors are ${meta.control?.dims}-D${streams != null ? ` (shape [n_embd, ${streams}])` : ''}: llama.cpp loads only 1-D directions and will skip this file — the server runs UNSTEERED`);
+    }
+  }
+  if (role === 'lora' && meta.arch && arch && meta.arch !== arch) {
+    out.push(`this adapter was trained for ${meta.arch} and this model is ${arch}: llama.cpp refuses the launch with an arch mismatch`);
+  }
+  return out;
+}
+
+/** Record an already-prepared attachment against the CURRENT registry snapshot.
+ *  Runs synchronously under `attachLockKey()`: the caller's async copy/download
+ *  must not keep a stale `installed.json` snapshot across the write. */
+function commitAdoptedCompanion(
+  id: string,
+  abs: string,
+  companionRepo: string,
+  size: number | undefined,
+  created: boolean,
+  classified: { role: ModelCompanionRole; kind?: string; meta: GgufMeta },
+): AttachCompanionResult {
+  const state = readInstalledModels();
+  const reclaim = (): void => {
+    if (created && !modelFileReferenced(abs, readInstalledModels())) removeAttachmentFile(abs);
+  };
+  const row = state[id];
+  if (!row) {
+    reclaim();
+    return { ok: false, code: 'not-found', error: 'model is not installed' };
+  }
+  // A row written by an older build carries no meta until a list scans it.
+  // Scan before the target check: otherwise an unscanned adapter/control row
+  // would accept an attachment, and warnings would compare against nothing.
+  if (!row.meta && metaScannable(row.filePath)) row.meta = metaFor(row);
+  if (row.meta?.adapter || row.meta?.control) {
+    reclaim();
+    return { ok: false, code: 'adapter-as-target', error: 'this row is itself an adapter or control vector; attach to the model it patches' };
+  }
+
+  const rel = repoRelativePath(abs);
+  if (!rel) {
+    reclaim();
+    return { ok: false, code: 'invalid-file', error: 'the attachment is not inside the models directory' };
+  }
+
+  const companions = row.companions ?? [];
+  const existing = companions.find((companion) => companion.path === rel);
+  if (existing) {
+    // The same file attached again (a retry, a second tab): the record is
+    // already right, so report what it is instead of writing a duplicate.
+    return {
+      ok: true,
+      model: row,
+      role: existing.role,
+      path: rel,
+      already: true,
+      warnings: attachmentWarnings(existing.role, classified.meta, row),
+    };
+  }
+
+  const record: InstalledCompanion = {
+    role: classified.role,
+    repo: companionRepo,
+    path: rel,
+    ...(classified.kind ? { kind: classified.kind } : {}),
+    ...(size != null ? { size } : {}),
+  };
+  row.companions = [...companions, record];
+  // `files` is what removal reclaims: the adopted/downloaded bytes are the
+  // row's now, so an attachment is deleted WITH the model.
+  row.files = [...new Set([...(row.files ?? []), rel])];
+  const warnings = attachmentWarnings(classified.role, classified.meta, row);
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    reclaim();
+    return { ok: false, code: 'invalid-file', error: err instanceof Error ? err.message : 'could not write the registry' };
+  }
+  // A projector/draft head also re-pairs the row (the launcher reads the
+  // pairing, not this list): the same commit as a download would make.
+  const refreshed = refreshCompanionMatchFor(id) ?? row;
+  return {
+    ok: true,
+    model: refreshed,
+    role: classified.role,
+    path: rel,
+    already: false,
+    warnings,
+  };
+}
+
+/**
+ * Attach one projector / draft head / LoRA adapter / control vector to an
+ * installed row. A file from OUTSIDE the models tree is copied in (the
+ * operator's original stays where it is); a Hub file is downloaded through
+ * the same verified pipeline a model install uses.
+ */
+export async function attachModelCompanion(id: string, input: AttachCompanionInput): Promise<AttachCompanionResult> {
+  const initial = readInstalledModels()[id];
+  if (!initial) return { ok: false, code: 'not-found', error: 'model is not installed' };
+  if (initial.meta?.adapter || initial.meta?.control) {
+    return { ok: false, code: 'adapter-as-target', error: 'this row is itself an adapter or control vector; attach to the model it patches' };
+  }
+
+  const localPath = typeof input.path === 'string' ? input.path.trim() : '';
+  const repo = typeof input.repo === 'string' ? input.repo.trim() : '';
+  const file = typeof input.file === 'string' ? input.file.trim() : '';
+  if (!localPath && !(repo && file)) {
+    return { ok: false, code: 'invalid-file', error: 'a local path, or a repo and file, is required' };
+  }
+  const tooLarge = (): { ok: false; code: 'invalid-file'; error: string } => ({
+    ok: false,
+    code: 'invalid-file',
+    error: `attachments are capped at ${MAX_ATTACHMENT_BYTES / (1024 * 1024 * 1024)} GB`,
+  });
+
+  if (localPath) {
+    const abs = path.resolve(localPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      return { ok: false, code: 'invalid-file', error: `no such file: ${localPath}` };
+    }
+    if (!stat.isFile()) return { ok: false, code: 'invalid-file', error: `${localPath} is not a file` };
+    if (!abs.toLowerCase().endsWith('.gguf')) {
+      return { ok: false, code: 'invalid-file', error: 'an attachment must be a .gguf file' };
+    }
+    if (stat.size > MAX_ATTACHMENT_BYTES) return tooLarge();
+    // Classify BEFORE adopting: a checkpoint or a non-attachment is refused
+    // without leaving a copy behind in `_attachments`.
+    const classified = classifyAttachment(abs);
+    if ('refuse' in classified) return { ok: false, code: classified.refuse, error: classified.why };
+    return withAssetLock(attachLockKey(), async () => {
+      let target = abs;
+      let created = false;
+      // Already inside the models tree: records point at it in place, like an
+      // imported model (nothing is copied, nothing is duplicated on disk).
+      if (repoRelativePath(target) == null) {
+        const adopted = await adoptFile(target);
+        if (!adopted.ok) return { ok: false as const, code: 'invalid-file' as const, error: `could not copy the file into the models directory (${adopted.error})` };
+        target = adopted.filePath;
+        created = adopted.created;
+      }
+      return commitAdoptedCompanion(id, target, IMPORT_REPO, stat.size, created, classified);
+    });
+  }
+
+  if (!isValidRepoId(repo)) return { ok: false, code: 'invalid-model', error: `invalid repo '${repo}'` };
+  if (!validRepoFile(file)) return { ok: false, code: 'invalid-file', error: `invalid file '${file}'` };
+  if (input.size != null && input.size > MAX_ATTACHMENT_BYTES) return tooLarge();
+  const outcome = await downloadRepoFile(repo, file.replace(/\\/g, '/'), {
+    ...(input.size != null ? { size: input.size } : {}),
+    ...(input.sha256 ? { sha256: input.sha256 } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+    maxBytes: MAX_ATTACHMENT_BYTES,
+  });
+  if (!outcome.ok) {
+    if (outcome.code === 'download-too-large') return tooLarge();
+    return { ok: false, code: 'download-failed', error: outcome.error };
+  }
+  const abs = outcome.filePath;
+  const size = outcome.size;
+  // Only bytes this call placed are ours to reclaim; an existing verified
+  // file stays on disk, while a fresh hard link is a new directory entry.
+  const created = outcome.skipped !== true || outcome.linked === true;
+  return withAssetLock(attachLockKey(), async () => {
+    const reclaim = (): void => {
+      if (created && !modelFileReferenced(abs, readInstalledModels())) removeAttachmentFile(abs);
+    };
+    // A hard-link hit skipped the downloader's maxBytes check: cap by the
+    // actual size that was linked/reused, with or without an input.size hint.
+    if (size > MAX_ATTACHMENT_BYTES) {
+      reclaim();
+      return tooLarge();
+    }
+    const classified = classifyAttachment(abs);
+    if ('refuse' in classified) {
+      reclaim();
+      return { ok: false as const, code: classified.refuse, error: classified.why };
+    }
+    return commitAdoptedCompanion(id, abs, repo, size, created, classified);
+  });
+}
+
+/**
+ * Detach one companion from a row and delete its bytes when nothing else
+ * claims them. The weights are never touched; the row stays installed.
+ */
+export function detachModelCompanion(
+  id: string,
+  companionRel: string,
+): { ok: true; model: InstalledModel } | { ok: false; code: 'not-found' | 'write-failed'; error: string } {
+  const state = readInstalledModels();
+  const row = state[id];
+  if (!row) return { ok: false, code: 'not-found', error: 'model is not installed' };
+  const rel = companionRel.replace(/\\/g, '/');
+  const companions = row.companions ?? [];
+  const index = companions.findIndex((companion) => companion.path === rel);
+  if (index < 0) return { ok: false, code: 'not-found', error: 'this model has no such companion' };
+  row.companions = companions.filter((_, i) => i !== index);
+  const stillUsed = row.companions.some((companion) => companion.path === rel);
+  if (!stillUsed) row.files = (row.files ?? []).filter((entry) => entry !== rel);
+
+  try {
+    writeInstalledModels(state);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: err instanceof Error ? err.message : 'could not write the registry' };
+  }
+
+  const root = path.resolve(modelsRoot());
+  const target = path.resolve(root, ...rel.split('/'));
+  if (target.startsWith(root + path.sep) && !stillUsed) {
+    // Another row (or another companion of this row) may list the same bytes —
+    // a shared draft head, the same projector for two quants.
+    let referenced = false;
+    for (const other of Object.values(state)) {
+      if (other.id === id) continue;
+      if (path.resolve(other.filePath) === target) referenced = true;
+      if (!referenced && (other.files ?? []).some((entry) => path.resolve(root, ...entry.split('/')) === target)) referenced = true;
+      if (!referenced && (other.companions ?? []).some((companion) => path.resolve(root, ...companion.path.split('/')) === target)) referenced = true;
+      if (referenced) break;
+    }
+    if (!referenced) {
+      try {
+        fs.rmSync(target, { force: true, maxRetries: 2 });
+        for (const sidecar of [`${target}.sha256`, `${target}.part`, `${target}.part.json`]) {
+          fs.rmSync(sidecar, { force: true });
+        }
+      } catch {
+        // A busy file (a live engine holds it) stays on disk; the record is
+        // gone either way, and removal of the row reclaims it later.
+      }
+      let dir = path.dirname(target);
+      while (dir.startsWith(root + path.sep)) {
+        try {
+          if (fs.readdirSync(dir).length > 0) break;
+          fs.rmdirSync(dir);
+        } catch {
+          break;
+        }
+        dir = path.dirname(dir);
+      }
+    }
+  }
+  return { ok: true, model: refreshCompanionMatchFor(id) ?? row };
+}
 
 export interface ImportLocalResult {
   imported: InstalledModel[];
@@ -1874,6 +2935,9 @@ function importLocalFile(
     }
     const filename = (filenameOverride?.trim() || path.basename(absPath));
     if (!filename.toLowerCase().endsWith('.gguf')) return { kind: 'error', error: `${absPath}: not a .gguf file` };
+    if (isAttachmentOnly(absPath, filename)) {
+      return { kind: 'error', error: `${filename}: this is a model attachment; add it through the model's attachments control` };
+    }
     // Quant/params live in the base name; the shard suffix is noise for both.
     const baseName = filename.replace(SHARD_RE, '$1');
     // Unique key even when two folders hold the same filename.
@@ -1987,7 +3051,7 @@ export function importLocalModels(target: string, source: ImportModelSource = 'p
     try {
       writeInstalledModels(state);
       try {
-        const refreshed = new Map(refreshDraftMatches().map((row) => [row.id, row]));
+        const refreshed = new Map(refreshCompanionMatches().map((row) => [row.id, row]));
         for (let i = 0; i < imported.length; i += 1) {
           const again = refreshed.get(imported[i].id);
           if (again) imported[i] = again;
@@ -2026,7 +3090,7 @@ export function importLocalModelEntries(
     try {
       writeInstalledModels(state);
       try {
-        const refreshed = new Map(refreshDraftMatches().map((row) => [row.id, row]));
+        const refreshed = new Map(refreshCompanionMatches().map((row) => [row.id, row]));
         for (let i = 0; i < imported.length; i += 1) {
           const again = refreshed.get(imported[i].id);
           if (again) imported[i] = again;

@@ -399,10 +399,10 @@ checkout. A machine that only installed the engine has `strata.exe` and
 nothing else. The exe is still not an HTTP server (§7), so the install also
 takes the release's control bundle.
 
-- **Two directories, both under the gateway home.** `<ocrHome>/strata/runtime`
+- **Two directories, both under the gateway home.** `<ocrHome>/engines/strata/runtime`
   is the control bundle (`serve/server.py` and the Python it ships).
-  `<ocrHome>/strata/data` holds `packs/`, `models/` and `mtp/`, and is created
-  when a launch needs it. Generated configs stay in `<ocrHome>/strata/configs`.
+  `<ocrHome>/engines/strata/data` holds `packs/`, `models/` and `mtp/`, and is created
+  when a launch needs it. Generated configs stay in `<ocrHome>/engines/strata/configs`.
   The model file stays wherever the registry put it. Pack matching is by the
   model's folder name, under our data directory.
 - **The exe is the one this gateway installed.** A binary sitting inside the
@@ -417,14 +417,14 @@ takes the release's control bundle.
   native IQ pack (`native_experts.txt`) still gets `--spec 4` in the
   generated args, because the engine exits 2 with no window at all. A pack
   that is not native does not. `--mtp` is added only when the choice is
-  not `dflash2` or `off` and `<ocrHome>/strata/data/mtp/rt` exists. An
+  not `dflash2` or `off` and `<ocrHome>/engines/strata/data/mtp/rt` exists. An
   own-path (`gguf-inplace`) family has no such folder: its depth comes from the
   catalog's `--mtp N` (drafted from the block inside the file), and `off`
   withholds it there too — the spec switch answers the same question. "Drafting: MTP (the DFlash2 drafter
   isn't downloaded yet)" is that choice, not the refusal.
 - **The DFlash2 drafter is fetched from the engines page, never at start.**
   The Strata card runs the control bundle's `strata drafting fetch` into
-  `<ocrHome>/strata/data`. `HF_ENDPOINT` is the mirror saved on local
+  `<ocrHome>/engines/strata/data`. `HF_ENDPOINT` is the mirror saved on local
   settings. The same card can stop the fetch; the partial file stays and the
   next fetch resumes it. The MTP draft layer is a different file and is not
   this fetch.
@@ -450,7 +450,7 @@ takes the release's control bundle.
   field returns it to these directories.
 - **The control bundle is a companion asset**, not part of the engine
   archive: `strata-control-<engineVer>-<os>-<arch>.zip` (Windows) or `.tar.gz`,
-  unpacked into `strata/runtime`. The engine archive still installs on its
+  unpacked into `engines/strata/runtime`. The engine archive still installs on its
   own; a release without the bundle leaves launch naming the missing
   front-end.
 
@@ -634,6 +634,21 @@ work is a tab the operator never sees appear.
   console shows on every family header (packer argv, or arch + MTP depth, or the
   ready roles), so the badge names what the engine will do with these weights
   rather than whether they may be installed.
+
+**2026-12-14 amendment — the fourth mechanism: `checkpoint`.** An engine that
+converts a Hugging Face checkpoint with its own exporter declares
+`layout: { kind: 'checkpoint' }`: the pinned files are `config.json`,
+`tokenizer.json` and the safetensors shards (the index included when the repo
+publishes one), the ANCHOR is `config.json` — which no launch reads; the
+engine's build job (llm.asm: `export_weights.py`) derives the launch file
+exactly as a `gguf-inplace` prepare derives one from its GGUF, and the
+prepared-completion marker keeps the same identity discipline (every shard,
+the config and the tokenizer bound the identity). The kind joins the same
+vocabulary, so the install route, the transfer bar and the console header need
+no engine branch; the pre-download Hub-compat evidence ignores it on purpose —
+a checkpoint repo carries no GGUF, and its pinned file names prove nothing
+about an arbitrary repository.
+
 The pack args are the finding that made this an ADR amendment rather than a UI
 change. §9's build passed only `--gguf` and `--out`, so packing an Unsloth or
 Gyro set through the gateway produced a pack the vendor never validated:
@@ -725,7 +740,7 @@ the gateway silently depended on state this machine already had:
 - **The front-end may be wrapped in one folder.** `strata-terminal-` archives
   are rooted in a single directory (the vendor's own installer hoists exactly
   that case); the runtime checks `serve/server.py` at the ROOT of
-  `<ocrHome>/strata/runtime`. `hoistSingleRoot()` unwraps a sole directory only
+  `<ocrHome>/engines/strata/runtime`. `hoistSingleRoot()` unwraps a sole directory only
   when it carries a bundle marker (`serve/`, `BUNDLE.json`, `VERSION`), so an
   archive that is already rooted is untouched.
 - **Relative symlinks are relative to the LINK.** The shipped Python runtime is
@@ -763,7 +778,7 @@ the gateway silently depended on state this machine already had:
   plays, which revision to pin — because no API publishes that mapping and a
   runtime guess would install the wrong weights. A missing file, an unreadable
   small file or an anchor outside the row is an error, and nothing is written.
-  Launch still uses `<ocrHome>/strata/runtime`, landed by the ENGINE INSTALL's
+  Launch still uses `<ocrHome>/engines/strata/runtime`, landed by the ENGINE INSTALL's
   control companion (there is no separate control-browse download any more).
   `/catalog/download` answers `409 engine-not-installed`
 when the general engine is absent; a shape family's download first installs the
@@ -784,7 +799,7 @@ target whose `requires`
 
 `backend/tests/local/fresh-install.test.ts` proves the whole path against a
 stubbed release: asset names in, engine installed, front-end hoisted into
-`<ocrHome>/strata/runtime`, and a launch resolving its workspace + interpreter
+`<ocrHome>/engines/strata/runtime`, and a launch resolving its workspace + interpreter
 with only the PACK named as missing.
 
 
@@ -2808,3 +2823,430 @@ Regression surface: `backend/tests/local/plan.test.ts` (`engineOwnedCtx`
 ignores the request without a hook and honours it with one),
 `backend/tests/local/engine-registry.test.ts` (`ctxInput` derived from the
 runtime), and the Magnitude package's own profile/prune behaviour.
+
+## Amendment — 2026-12-13: a LoRA adapter is a COMPANION role; llama.cpp applies it
+
+The Hub ladder dropped every GGUF whose name carried `lora` / `lycoris` /
+`adapter`, on the reasoning that no engine profile declared a `--lora` input —
+so a repo that ships a repair adapter beside its weights showed a permanent
+"this file is not downloadable" hole, and an operator who wanted the patched
+weights had no path at all. The premise was wrong: `llama-server --help` on the
+installed builds carries `--lora FNAME`, `--lora-scaled FNAME:SCALE` and
+`--lora-init-without-apply`, so the adapter IS a launch input llama.cpp reads.
+
+- **A third companion role.** `HfCompanionRole` / `ModelCompanionRole` gain
+  `'lora'`; `hfCompanionRole` classifies projector → LoRA → drafter, and the
+  store's inference (`normalizeCompanions`) matches by the SAME name rule
+  (`isLoraName` in `local/draft-kind.ts`, word-bounded so `Delora-8B` stays a
+  model). Adapters reach the download dialog as their own section, never as a
+  size of the ladder.
+- **Never preselected.** A projector rides along by default because a vision
+  model without one cannot read an image; an adapter CHANGES what the model
+  answers, so it is downloaded only when the operator ticks it. Deselecting
+  every box still downloads the weights alone.
+- **The launch reads the row, not the profile.** `buildSpawnPlan` passes
+  `EngineRunFacts.loras` (absolute paths of the row's `role: 'lora'`
+  companions); llama.cpp appends one `--lora <file>` per adapter after
+  `--mmproj` and before the operator's `extraArgs` (so `--lora-scaled` can
+  still override a scale), and refuses with its own sentence when a named
+  adapter is not on disk — the same preflight rule the projector already
+  follows. Support is DECLARED, never probed: `EngineRunControls.loras` is
+  true on llama.cpp and absent everywhere else, and a launch under an engine
+  that declares none writes `[loras] … N adapter(s) will be ignored: …` into
+  the run log instead of pretending the patched weights are running. Nothing
+  scans the models tree for adapters: only the ones the operator picked in the
+  download dialog are attached, so a hand-copied LoRA never rides along by
+  surprise.
+- **Ranked once, like a quant.** `collapseReruns` folds a re-uploaded adapter
+  into the shallower row, so `recompute-<date>/…-LoRA.gguf` does not appear as
+  a second checkbox beside the root copy.
+
+Regression surface: `backend/tests/local/hf-artifacts.test.ts` (an adapter
+splits into companions, not weights; a name that merely contains the letters
+stays a model) and `backend/tests/local/llamacpp-lora.test.ts` (one `--lora`
+per adapter, order, and `extraArgs` last).
+
+## Amendment — 2026-12-13: Auto drops a known tokenizer mismatch; an explicit pick still fails
+
+Auto is a bonus, not an instruction. The pairing scan matched a drafter by
+filename tokens and size, then `llamaDraftProblems` discovered a different
+tokenizer count at launch and refused the target — so one stray EAGLE-3 / DFlash
+file turned a launch that needed no drafter into a hard failure, while the run
+page still showed "Auto using <file>".
+
+- **The pairing gate and the launch preflight share one comparison**
+  (`draftVocabMismatch`). A known mismatch sets `available = false`,
+  `auto = false` and `reasonCode = 'vocabulary-mismatch'` on that candidate;
+  `choices` and `files` omit it, so `pickLlamaAutoDraft`, the plan attachment,
+  Tune and the console all resolve from the same facts. Auto falls through to
+  the next priority candidate and drafts nothing when none is usable.
+- **Unknown is not a mismatch.** A header the gateway cannot read carries no
+  count and stays eligible; the engine remains the final authority.
+- **An explicit `specType` / `draftModel` is unchanged.** The operator asked for
+  that pair, so `llamaDraftProblems` still refuses with both tokenizer counts
+  instead of silently launching without it.
+- **Cost is bounded.** Tokenizer arrays are read only when an Auto-priority
+  candidate exists, once per file per pairing pass; a model with no drafter
+  still scans headers only. The count is memoised in the same `byPath` cache as
+  the rest of the pairing.
+
+Regression surface: `backend/tests/local/draft-match.test.ts` (the rejected
+file is absent from `choices` and `resolveLlamaDraft`), and
+`backend/tests/local/runner.test.ts` (a mismatched higher-priority file falls
+through to a matching one; a stored mismatched pair is still refused before
+spawn).
+
+## Amendment — 2026-12-13: a control vector is its OWN companion role, and the GGUF header names what a file IS
+
+Steering data ships as `.gguf` and the ladder could not tell it from weights:
+`Code0000/qwen4-35b-a3b-control-vectors` and
+`jukofyork/creative-writing-control-vectors-v3.0` (924 files) drew a full quant
+table of files that install as "models" no engine can serve. llama.cpp DOES read
+them — `--control-vector FNAME`, `--control-vector-scaled FNAME:SCALE`,
+`--control-vector-layer-range` — but its mismatch behaviour is the opposite of a
+LoRA's, which is why the two are separate roles and not one `adapter` role with
+a `kind`:
+
+| | LoRA adapter | control vector |
+|---|---|---|
+| GGUF identity | `general.type: adapter` + `adapter.type: lora` | `general.architecture: controlvector` |
+| flag | `--lora` | `--control-vector` |
+| incompatible file | refuses to start (`model arch and LoRA arch mismatch`, exit 1) | logs `skipping … due to invalid direction tensors` and SERVES UNSTEERED |
+
+- **A fourth companion role.** `HfCompanionRole` / `ModelCompanionRole` gain
+  `'control'`; inference order is projector → control → lora → drafter, in both
+  `hfCompanionRole` and the store's `normalizeCompanions` (`isControlVectorName`
+  in `local/draft-kind.ts`). Never preselected: a vector changes what the model
+  answers.
+- **The repository is evidence when the filename is not.** Steering repos name
+  files for the effect (`beta-long:35b-character_focus__debias.gguf`), which no
+  per-file rule can read. `splitHfArtifacts(groups, repo)` treats a repo whose id
+  says `control-vector(s)` / `cvec` / `steering-vector(s)` as steering EXCEPT for
+  files that carry a quant tag (some repos bundle both), so a cvec-only repo
+  shows zero ladder rows and a note instead of 924 unservable "quants".
+- **The header still decides at install.** `GgufMeta` gains three facts read from
+  the header (`META_SCAN_VERSION` 17): `control: { layers?, hint? }` from
+  `controlvector.layer_count` / `model_hint`, `adapter: 'lora' | 'other'` from
+  `general.type: adapter`, and `chatTemplate: boolean` — the last one only when
+  `GgufReadOptions.chatTemplate` asks, because finding it means walking past the
+  token arrays (248k strings, skipped by LENGTH via `skipStr`, never decoded:
+  ~17 ms one-off, 0.4-1.2 ms without).
+- **The launch is checked, not trusted.** `buildSpawnPlan` passes
+  `EngineRunFacts.controls`; llama.cpp appends one `--control-vector <file>` per
+  vector after `--mmproj`/`--lora` and before `extraArgs`, and preflights that the
+  file exists. Because a vector that does not fit is NOT fatal, the launch
+  compares `control.layers` with `model.meta.layers` and writes
+  `[controls] llama.cpp will skip N control vector(s) it cannot apply — <file> has
+  X layers, <model> has Y` into the run log; an engine that declares no control
+  input (`EngineRunControls.controls`) writes the ignore line instead. Nothing
+  scans the models tree: only picked companions ride along.
+- **A missing chat template is named too.** A GGUF without
+  `tokenizer.chat_template` still serves, on a guessed format, so the launch
+  writes `[template] <file> carries no tokenizer.chat_template — llama.cpp will
+  guess the chat format; add --chat-template <name> or --chat-template-file
+  <path> …` once per run. The tokenizer itself never needs downloading: tokens,
+  merges and the template live in the GGUF, and this build has no
+  `--vocab-file`/`--merges-file`.
+
+Regression surface: `backend/tests/local/gguf-facts.test.ts` (template found after
+the token arrays, blank template counts as absent, unasked stays undefined,
+adapter/control facts), `backend/tests/local/hf-artifacts.test.ts` (a control
+vector is a companion; a steering repo's effect-named files are companions while
+a quant tag stays weights), `backend/tests/local/llamacpp-control.test.ts` (one
+`--control-vector` per file, ordering, `extraArgs` last) and
+`backend/tests/local/companion-paths.test.ts` (each role reaches its own list, in
+record order).
+
+
+## Amendment — 2026-12-13: an artefact is ATTACHED to a row, not discovered
+
+Classifying a steering repo correctly (previous amendment) is only half the
+path: it leaves the file downloadable but unreachable, because the market ladder
+hangs a download on a WEIGHTS row and such a repo has none. Attachment is the
+missing half — the operator names a file, and it joins the row the launcher
+reads (`companions` → `--mmproj` / `--lora` / `--control-vector` / draft head).
+
+- **Two sources, one entry point.** `attachModelCompanion(id, input)` takes a
+  local `path` — copied into `<modelsRoot>/_attachments/` when it lives outside
+  the tree (the original is never moved; a file already inside is recorded in
+  place) — or a `repo` + `file`, downloaded through the same verified pipeline a
+  model install uses. `POST /models/:id/companions` is the transport; the reply
+  carries `role`, the models-root-relative `path`, `already` and `warnings`.
+- **The header decides; the name only fills the gap.** LoRA (`general.type:
+  adapter` + `adapter.type: lora`) and control vector (`general.architecture:
+  controlvector`) are read from the file. Only the two kinds GGUF cannot spell —
+  projector and draft head — fall back to the filename (`isProjectorName`,
+  `draftKindOf`). A checkpoint is REFUSED (`looks-like-weights`): hanging weights
+  on a row would register a second model that no engine verdict ever sees. An
+  adapter this build has no flag for (`adapter.type: other`) is refused too.
+- **Warnings are the launch, said early.** At attach time the vector's
+  `layer_count` is compared with `row.meta.layers` and its `model_hint` with
+  `row.meta.arch`; a LoRA's `general.architecture` is compared with the model's.
+  Each mismatch is returned as text (`… llama.cpp skips it and the server runs
+  UNSTEERED`, `… refuses the launch with an arch mismatch`), so the operator
+  learns it while another file can still be chosen. The direction-tensor rank
+  (`control.dims`) is read too: llama.cpp loads only 1-D directions (verified
+  against llama-server b12751 — a 2-D vector is skipped and the launch runs
+  UNSTEERED), so a multi-dimensional vector is warned about at attach time and
+  named in the launch log. A row with no meta is
+  scanned first: "no warnings" must mean nothing to warn about, never "the model
+  was never read".
+- **The row owns the bytes.** An attachment is appended to `companions` AND to
+  `files`, so removing the model reclaims it. `DELETE
+  /models/:id/companions?path=…` detaches one record and deletes the file ONLY
+  when no other row (or no other companion of this row) lists it — a shared draft
+  head survives. The weights are never touched, and the row stays installed.
+- **Detaching re-pairs.** Both directions end in `refreshCompanionMatchFor(id)`,
+  so the derived `projectorMatch` / `draftMatch` follow the record instead of a
+  file that just left. Nothing scans the models tree: a hand-copied file becomes
+  an attachment because the operator named it, never because a walk found it.
+- **The market note is now true.** A weights-less repo still shows
+  `companionsOnlyHint`, and the installed row offers "Attach file"
+  (local file, or repo + file) plus a chip per attachment naming its ROLE — the
+  label the market's download dialog uses. The four role labels are shared
+  (`COMPANION_ROLE_KEYS`), so a projector is called a projector in both places.
+
+Regression surface: `backend/tests/local/companion-attach.test.ts` (copy-in vs
+in-place, role from the header, warnings, duplicate attach, checkpoint refusal,
+adapter-as-target, detach reclaims and leaves shared bytes, detach re-pairs) and
+`backend/tests/server/model-companion-route.test.ts` (status codes, reply shape,
+`?path=` detach, registry untouched on refusal).
+
+## Amendment — 2026-12-13: the operator's engine order leads the pick order and the default picks
+
+The 2026-12-07 amendment rejected an explicitly ranked list for the DEFAULT
+pick because the registry was "the only lever". The operator now gets that
+lever, scoped: `local-settings.json` gains `engineOrder` (engine ids, highest
+priority first), written by the up arrow on `/local-settings`' engine card —
+one direction reaches any order, since moving a row DOWN is moving the next
+row up.
+
+- **One resolver, two consumers.** `sortEnginesByOperatorOrder` (engines.ts)
+  puts the listed engines first in stored order and leaves every other row in
+  the INPUT order after them. The catalog endpoint applies it on top of
+  `consoleRank`, so every console list — the run picker included — paints the
+  operator's order; `/plan`, `POST /runs` and the drafter-engine pick apply it
+  to `launchableEngines()`, so the automatic choice follows the same order.
+  Absent list = the previous behavior exactly (consoleRank for lists, registry
+  order for picks).
+- **What it is not.** It never filters, never changes `serves()`, and never
+  rewrites the registry: capability scans keep their own order, and the cached
+  `runnable` badge order is untouched. A listed engine that is not installed
+  simply fails its own verdicts.
+- **The default is stored by absence.** The write refuses unknown ids (a typo
+  must not become an inert row), collapses duplicates, and stores nothing when
+  the EFFECTIVE order equals the catalog order; the read trims/dedupes and
+  KEEPS ids whose engine is currently unregistered — a package engine must
+  regain its position on reinstall, and the sorter skips ids no row carries.
+- The registry-order invariants (§A, the 2026-12-07 amendment, the llm-asm
+  amendment) still hold as the FALLBACK ranking; they are no longer the last
+  word once the operator saved an order.
+
+Regression surface: `backend/tests/local/settings-route.test.ts` (a saved
+order leads the catalog, partial lists keep the tail in catalog order, the
+catalog order is stored by absence, unknown ids refused, hand-edited files
+cleaned on read with unregistered ids kept).
+
+## Amendment — 2026-12-13: the extra-files dialog has TWO modes — download-alone and carry-along
+
+The market's extra-files dialog kept one title ("download together with the
+weights") for two different entry points, and the footer entry downloaded
+nothing: confirming after opening it from the "Extra files" button was a no-op that
+promised a weights install the operator never asked for. The entry point now
+decides the mode.
+
+- **Footer button → download the companions THEMSELVES.** The dialog re-titles
+  to "Download extra files", and its confirm starts a
+  companion-ONLY fetch: no weights, no registry row. `downloadHfCompanions`
+  (model-store.ts) reuses the install pipeline's pieces — `normalizeCompanions`
+  → `companionDownloadFiles` → `diskGuardForFiles` → `downloadFiles` — and
+  deliberately skips `registerInstalled`, because a companion is never an
+  anchor: it is only reachable through the model that owns it. The route is
+  `POST /api/admin/local-models/models/companions/download` (NDJSON, same
+  event/result shapes as a model download); its transfer id is
+  `companions:<repo>`, so the generic cancel endpoint and the footer's live
+  progress block work unchanged.
+- **Download-model click → carry-along, as before.** The auto-opened dialog
+  keeps "Download with the weights" and its confirm starts the
+  weights install with the ticked companions riding along. Both modes share
+  the same checkbox state via `companionInputs`, so what the operator ticked is
+  what the next confirm acts on.
+- **Bytes land where the install will look.** A standalone download writes
+  `<modelsRoot>/<owner>/<repo>/<path>` and its `.sha256` verified mark exactly
+  like an install; a later weights download of the same repo + tick skips the
+  file through the verified-mark short-circuit, so nothing is fetched twice.
+  The standalone pick is remembered per model (`setCompanionPaths`), so the
+  follow-up weights dialog opens with the same boxes ticked.
+- **Both market tabs, one split.** The Hub ladder (`RepoVersions`) and the
+  engine catalog entries (`CatalogTab`) implement the same split; neither can
+  drift back into a silent no-op because the footer slot renders the transfer
+  progress (with Cancel) where the button was.
+
+Regression surface: `backend/tests/local/companion-download.test.ts` (an empty
+selection is refused before any byte moves; traversal paths and bad repo ids
+are refused; the disk guard refuses and leaves nothing behind; a file already
+proven on disk is reused and NO registry row is written) plus the existing
+`backend/tests/local/fresh-install.test.ts`,
+`backend/tests/local/hf-artifacts.test.ts` and
+`backend/tests/server/model-companion-route.test.ts`.
+
+## Amendment — 2026-12-13: the Strata engine serves DEDICATED packs only; the generic GGUF routes are RETIRED
+
+An Ornith-1.5-35B-Q4_K_M launch through `gguf-inplace` was stopped by
+ADR-0055's host-RAM guard (355 MiB free against the 1024 MiB floor): that
+route keeps ALL expert weights resident in host RAM — 18.66 GiB for this file —
+and `--vram-reserve-mib` is a dead flag on the Qwen build, so the one lever the
+console offered could not move the number. The route also duplicated the
+PolyStrata engine's mission (its serve gate covers `qwen35moe` / `qwen4exp`),
+and `gguf-pack` duplicated it a second time through a repack nobody wants to
+babysit. A Strata card must mean "the engine's own pack".
+
+- **Two kinds, two adapters.** `StrataLayoutKind` is `ready-pack | shape-pack`;
+  `STRATA_ADAPTERS` has exactly those rows; `adapters/inplace.ts` and
+  `adapters/packed.ts` are deleted along with `family-arches.ts` (the
+  architecture hint existed only to match a loose GGUF). `layoutKindFor` maps
+  any other kind — or no family — to `undefined`.
+- **The refusal is BY NAME, and FIRST.** `resolveStrataLayout` answers
+  `code: 'dedicated-pack-required'` with one sentence naming the PolyStrata
+  engine / llama.cpp BEFORE the workspace check, so the console translates the
+  code (`engineVerdictDedicatedPack`) instead of sending the operator to repair
+  an install that is not the problem. `serves()` and `build()` answer the same
+  prose; the refusal carries no `buildable` and no `part` — no pack is offered,
+  and no install row is blamed, for a file this engine will not launch.
+- **Matching is the PINNED FILE NAME only.** `catalogFamilyFor` compares the
+  lowercased basename with the catalog's own file list. There is deliberately
+  no architecture fallback: one would silently re-create the retired route for
+  any GGUF whose header looks familiar.
+- **The market is dedicated packs only.** `strata-index.ts` drops every generic
+  row; the five families left are NVFP4 (ready-pack) and the four shape packs
+  (Qwen4-35B-A3B, Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air). A hub tree that
+  ships a FINISHED ready pack is still recognised by its completion marker
+  (`hubNativePackMarker` = `pack/native_experts.txt`), and `looksLikePack` still
+  requires that marker, so a half-built pack never matches.
+- **No packer.** `build()` no longer packs weights: the only builds left are
+  the two derived inputs the dedicated layouts read — a shape family's
+  tokenizer (`strata_tokenizer.py`; its files carry no vocabulary) and the
+  ready-made layout's MTP draft layer chain. `buildable` / `preparable` still
+  flow through `local/build-jobs.ts` (no port, no adoption, one active build
+  per model+engine), and a finished build still calls `rescanModelMeta`, so an
+  engine flips to usable with no restart.
+- **The console loses the pack vocabulary too.** With no engine declaring
+  `gguf-pack` any more (PolyStrata and Magnitude read GGUFs in place), that
+  variant and its `packArgs` / `packProfile` fields are deleted from
+  `EngineCatalogLayout` and the console's mirror, together with the catalog's
+  pack-args layout label (`catalogLayoutPack`). `gguf-inplace` stays — it is
+  the kind those engines still declare. `META_SCAN_VERSION` 19 re-derives
+  cached rows once, so a stored `serves: true` or an offered pack build for a
+  generic GGUF disappears at boot.
+
+Regression surface: `plugins/strata-engine/tests/strata-runtime.test.ts` (a
+generic GGUF is refused by name whatever its header says; the build path
+refuses it too), `strata-index.test.ts` (only the dedicated families; a family
+whose copy promises pictures ships the projector) and `strata-adapters.test.ts`
+(no retired kind row; a file no family pins answers the static default, never a
+kind).
+
+## Amendment — 2026-12-14: engine HTTP limits are checked before the local dial
+
+The official llm.asm native server exposes a narrower text HTTP surface than
+the generic `openai-chat` wire. It may parse a request successfully while
+ignoring tools or unsupported sampling controls. ADR-0033 requires a visible
+refusal rather than an apparently successful lossy call.
+
+An optional `EngineRuntime.validateRequest(CanonicalRequest)` returns a refusal
+as data (`parameter`, `reason`) or `null`. The shared local-provider translation
+step invokes it on both buffered and streaming requests, even when the served-ID
+cache is populated or there is no `resolveModelId` hook. Core wraps a refusal in
+`IrUnsupportedError`; each surface renders its own `400 unsupported_parameter`
+envelope. No engine name enters the dialer, and packages import no core
+implementation. Engines without the hook are unchanged.
+
+The existing `tune.candidates` seam is now consumed by the scheduler: candidate
+patches must survive the engine's normalizer, are launched and measured as
+transient settings, and only the winning patch is persisted. `unsupportedReason`
+is refused before a job starts; engines without a custom declaration retain
+the default context/resource grid. Official llm.asm proposes FP16 and FP32 KV
+launches rather than assigning an unmeasured speed to either precision.
+
+### Amendment 2026-12-14 — source identity and build hosts
+
+`ResolvedRelease.kind: source` propagates through availability without changing
+the full pinned tag; the console labels it as a source version and abbreviates
+its display only. Package assets may declare translated `description` guidance.
+As of 2026-12-15 the official llm.asm integration is scoped to native Linux
+installation/serving and a separate UEFI ISO CLI. The Windows/WSL compilation
+entry was withdrawn; SSH deployment is deferred. Core has no vendor-specific
+execution branches.
+
+### Amendment 2026-12-15 — package-owned function-tool endpoint
+
+`validateRequest` may await endpoint capability checks and receives the live
+run id/base and model facts. Core awaits it on both execution paths, including
+cached served-id resolution. The llm.asm Qwen3 package owns a tool-template HTTP
+adapter over its official raw completion endpoint; core performs no markup
+recovery or vendor branching. Its primary process owns the native server and
+queries its readiness. Existing native-only runs never gain tool support merely
+because a package was upgraded: the adapter endpoint must attest capability.
+Function definitions/history and tool results cross the normal canonical wire.
+Strict constrained schemas and other unsupported semantics are refused.
+
+### Amendment 2026-12-15 — engine-owned resource estimate
+
+An optional estimateResources hook returns a package-owned VRAM byte budget
+and translated qualification. The plan route validates finite positive bytes
+and fails soft when estimation is unavailable. Engine-placed plans pass through
+the physical file_type fact as the launch does. The console renders this budget
+separately from measured speed; it never borrows a gateway placement formula.
+llm.asm uses its pinned vram-plan CLI for Qwen3 and Qwen3.5 dense/MoE weight,
+KV and recurrent-state bytes, checking that the reported weight layout matches
+the selected backend instead of accepting a packed-tensor approximation,
+with a bounded process timeout and bounded cache keyed by file stamp/context/KV.
+Scratch allocations and driver overhead remain explicitly excluded. Unspecified
+GPU selection resolves accessible device nodes in host PCI order in the package.
+The hook receives the plan's resolved machine facts (`EngineProfileWhere`:
+detected VRAM, total and available RAM) plus the resolved context length.
+PolyStrata computes the vendor `setup.py` model from catalog fields generated
+from the vendor family tables: VRAM is `vram_beside_gb` plus the context rows
+past 32K, the GPU image encoder and the decimal GB of routed experts the card
+holds; RAM is only the experts the card cannot hold (OS file cache). That
+residual is also declared as `ramResident` (fit checked against the free budget
+with the vendor's 2 GiB slack), so a shortfall warns before launch that experts
+stream off the drive. A served GGUF outside the catalog (a local fine-tune or
+another maker's quant) is measured from its own header by the package —
+routed-expert tensor bytes summed across every split shard, unknown expert
+geometry refusing the estimate — and borrows `vram_beside_gb` plus the family
+context-row/vision fields from the nearest catalog size of the same
+architecture; the budget formula and slack are unchanged, and the header
+measurement never changes launch/profile resolution.
+Strata projects its four dedicated shape-pack families (`qwen4-35b-a3b`,
+`hy4-flash`, `inkling-2-mini`, `ling-3.2-air`) in pure TypeScript from the
+vendor's CUDA fit formulas (the Ling-3.2-Air per-rank expert table is embedded
+in the plugin; the runtime never reads the vendor tree): VRAM is the vendor's
+occupancy (weights / PLE / Engram, KV and recurrent state, working set and the
+routed experts the card holds) capped by the card, and RAM is the host-side
+resident need (PLE / Engram tables, experts the card cannot hold, vision / host
+cache), excluding OS and driver reserves and runtime scratch. The shape fit's
+host residual is also declared as `ramResident` (fit checked against the free
+budget after the resource switch's RAM keep), so a shortfall warns before
+launch. The figures are a pre-start estimate, never a live reading. Ready-made
+packs have no shape fit and keep their pack-header declaration.
+
+The package selects tool dialects from architecture metadata, independent of
+filename and parameter count: Qwen3 JSON blocks versus Qwen3.5 native XML
+function/parameter blocks. The running endpoint must attest the matching dialect.
+XML parameters use their declared schema types; ambiguous top-level string
+unions and unrepresentable history delimiters are refused, never guessed.
+
+The llm.asm package explicitly declares default temperature 0 (greedy), applied
+only when absent/null in its HTTP adapter on all backend families. Explicit
+client values are preserved. Core and Playground do not inject this vendor
+default. Benchmark guidance states temperature 0 so its measurements are not
+presented as predictions for other sampling settings.
+
+The package may expose defaultTemperature as a per-model engine profile field.
+Changes apply on restart; explicit per-request values win. A primary spawn spec
+can declare requestDefaults.temperature, which the supervisor validates as a
+finite number and snapshots on the run when it spawns. The runs API returns this
+snapshot unchanged, including after adoption; absence means unknown. Playground
+displays the live snapshot as inheritance guidance and never injects it into the
+request. It must not infer a live default from a newly edited profile.

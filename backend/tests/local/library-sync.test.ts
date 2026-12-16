@@ -6,12 +6,20 @@
  * zero-result scan, and never removes anything.
  */
 import '../helpers/sandbox-home.js';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { librarySyncState, syncLibraries } from '../../src/local/library-sync.js';
-import { readInstalledModels } from '../../src/local/model-store.js';
+import { modelsRoot, readInstalledModels } from '../../src/local/model-store.js';
+
+beforeEach(() => {
+  // The sandbox registry is shared across test FILES in one process; these
+  // cases assert absolute row counts, so they start from an empty registry.
+  const file = path.join(modelsRoot(), 'installed.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{}\n');
+});
 
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;

@@ -140,7 +140,7 @@ describe('llama.cpp draft form rows', () => {
   test("this launch's private knobs are profile rows with their defaults", () => {
     const launch = profile.fieldsFor?.({ modelPath: '/m/a.gguf', profile: {} })
       .find((group) => group.id === 'launch');
-    expect(launch?.fields.map((field) => field.key)).toEqual(['reasoning', 'flashAttn', 'threads']);
+    expect(launch?.fields.map((field) => field.key)).toEqual(['reasoning', 'flashAttn', 'threads', 'mmproj']);
     expect(launch?.fields.find((field) => field.key === 'flashAttn')?.defaultValue).toBe(true);
   });
 
@@ -152,19 +152,18 @@ describe('llama.cpp draft form rows', () => {
     const rows = keys({ modelPath: '/m/a.gguf', profile: { specType: 'draft-eagle3', draftModel: '/d/x.gguf' } });
     expect(rows).toContain('draftNgl');
     expect(rows).toContain('draftCacheQ8');
-    expect(rows).toContain('extraSpecTypes');
     expect(rows).not.toContain('ngramSizeN');
     expect(rows).not.toContain('ngramMinHits');
   });
 
   test('an n-gram family offers geometry, never a draft context', () => {
     const rows = keys({ modelPath: '/m/a.gguf', profile: { specType: 'ngram-simple' } });
-    expect(rows).toEqual(expect.arrayContaining(['ngramSizeN', 'ngramSizeM', 'ngramMinHits', 'extraSpecTypes']));
+    expect(rows).toEqual(expect.arrayContaining(['ngramSizeN', 'ngramSizeM', 'ngramMinHits']));
     expect(rows).not.toContain('draftNgl');
     expect(rows).not.toContain('draftCacheQ8');
     // `ngram-cache` reads none of the three, so even its own family shows none.
     const cache = keys({ modelPath: '/m/a.gguf', profile: { specType: 'ngram-cache' } });
-    expect(cache).toEqual(['specType', 'draftModel', 'extraSpecTypes']);
+    expect(cache).toEqual(['specType', 'draftModel']);
   });
 
   test('a combined pick offers both groups', () => {

@@ -24,6 +24,23 @@
  */
 import { execFile } from 'node:child_process';
 import os from 'node:os';
+import fs from 'node:fs';
+
+function readProcesses(): Array<{ pid: number; parentPid: number; rssBytes: number }> {
+  const result: Array<{ pid: number; parentPid: number; rssBytes: number }> = [];
+  try {
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const status = fs.readFileSync(`/proc/${entry}/status`, 'utf8');
+        const parent = status.match(/^PPid:\s*(\d+)/m);
+        const rss = status.match(/^VmRSS:\s*(\d+)\s+kB/m);
+        if (parent && rss) result.push({ pid: Number(entry), parentPid: Number(parent[1]), rssBytes: Number(rss[1]) * 1024 });
+      } catch { /* Exited or inaccessible process: no invented zero reading. */ }
+    }
+  } catch { /* Non-procfs host: no process attribution. */ }
+  return result;
+}
 
 /** One GPU process's VRAM footprint, as the driver reports it. */
 export interface MachineVramProcess {
@@ -51,6 +68,8 @@ export interface MachineVram {
 }
 
 export interface MachineSnapshot {
+  /** Process residency/ancestry where the OS exposes it; absent is unreadable. */
+  processes?: Array<{ pid: number; parentPid: number; rssBytes: number }>;
   /** When the RAM/CPU figures were taken. */
   sampledAt: number;
   platform: string;
@@ -286,10 +305,19 @@ function takeTick(): void {
   const totalmem = deps?.totalmem ?? os.totalmem;
   const freemem = deps?.freemem ?? os.freemem;
   const ramTotalBytes = totalmem();
-  const ramUsedBytes = Math.max(0, ramTotalBytes - freemem());
+  let available = freemem();
+  // Linux cache is reclaimable: MemFree alone wrongly counts it as pressure.
+  if (process.platform === 'linux' && !testDeps) {
+    try {
+      const match = fs.readFileSync('/proc/meminfo', 'utf8').match(/^MemAvailable:\s*(\d+)\s+kB/m);
+      if (match) available = Math.min(ramTotalBytes, Number(match[1]) * 1024);
+    } catch { /* Use the OS fallback when MemAvailable cannot be read. */ }
+  }
+  const ramUsedBytes = Math.max(0, ramTotalBytes - available);
 
   const previousVram = snapshot?.vram ?? null;
   snapshot = {
+    ...(process.platform === 'linux' && !testDeps ? { processes: readProcesses() } : {}),
     sampledAt: at,
     platform: process.platform,
     arch: process.arch,

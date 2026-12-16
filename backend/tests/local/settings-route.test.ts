@@ -286,6 +286,66 @@ describe('engine console switches', () => {
   });
 });
 
+describe('engine preference order', () => {
+  const catalogIds = async (): Promise<string[]> => {
+    const body = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/local-models/engines' })).body);
+    return body.engines.map((e: { id: string }) => e.id);
+  };
+
+  test('a saved order leads the catalog and round-trips through settings', async () => {
+    const res = await save({ engineOrder: ['strata', 'llamacpp'] });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(['strata', 'llamacpp']);
+    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+    const view = JSON.parse((await getSettings()).body);
+    expect(view.engineOrder).toEqual(['strata', 'llamacpp']);
+  });
+
+  test('a partial list trims, puts the named engines first and keeps the rest in catalog order', async () => {
+    const res = await save({ engineOrder: [' strata '] });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(['strata']);
+    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+  });
+
+  test('the catalog order (and an empty list) is stored by absence', async () => {
+    let res = await save({ engineOrder: ['llamacpp', 'strata'] });
+    expect(res.statusCode).toBe(200);
+    expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
+    expect(await catalogIds()).toEqual(['llamacpp', 'strata']);
+
+    res = await save({ engineOrder: [] });
+    expect(res.statusCode).toBe(200);
+    expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
+    expect(JSON.parse((await getSettings()).body).engineOrder).toEqual([]);
+  });
+
+  test('unknown ids, a bare string and a non-string entry are refused and write nothing', async () => {
+    for (const payload of [
+      { engineOrder: ['nope'] },
+      { engineOrder: ['strata', 7] },
+      { engineOrder: 'strata' },
+    ]) {
+      const res = await save(payload);
+      expect(res.statusCode).toBe(400);
+    }
+    expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
+  });
+
+  test('a hand-edited file is cleaned on read: junk dropped, duplicates collapsed, unknown ids kept', () => {
+    fs.writeFileSync(localSettingsFile(), `${JSON.stringify({
+      engineOrder: ['strata', '', 'strata', 7, 'ghost-engine', 'llamacpp'],
+    })}\n`);
+    // An id whose engine is currently unregistered is KEPT — a package engine
+    // must regain its position on reinstall — while the sorter skips it.
+    expect(readLocalModelSettings().engineOrder).toEqual(['strata', 'ghost-engine', 'llamacpp']);
+  });
+
+  test('an unregistered id in the stored order never hides the real rows', async () => {
+    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+  });
+});
+
 describe('library sync switches', () => {
   test('a sync with no source enabled is refused before any scan', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/admin/local-models/libraries/sync' });

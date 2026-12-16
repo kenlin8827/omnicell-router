@@ -152,7 +152,7 @@ describe('engine registry — hub compat declaration', () => {
           by: 'example',
           about: 'test double',
           architectures: ['qwen3'],
-          layout: { kind: 'gguf-pack' },
+          layout: { kind: 'gguf-inplace' },
           models: [],
         }],
       }),

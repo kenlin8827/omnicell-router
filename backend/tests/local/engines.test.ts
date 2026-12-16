@@ -32,6 +32,11 @@ const shapePart = (component: string, installed: boolean): CatalogPartFacts => (
 
 
 describe('probeEngineAvailability', () => {
+  test('source pins retain their kind and full identity without release assets', async () => {
+    const tag = 'a'.repeat(40);
+    const engine = { ...LLAMACPP, targets: () => [], resolveRelease: async () => ({ kind: 'source' as const, tag, assets: [] }) };
+    expect(await probeEngineAvailability(engine)).toEqual({ id: engine.id, kind: 'source', tag, targets: {} });
+  });
   const covered = process.platform === 'win32'
     || process.platform === 'darwin'
     || (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64'));
@@ -231,9 +236,10 @@ describe('catalog install gate', () => {
   });
 
   test('every layout an engine that declares a front-end can install needs that front-end', () => {
-    // A general Strata family launches through the same Python tree as a shape
-    // pack, so a gate that asked only the shape branch let a gguf-pack row
-    // download weights into a machine that could not start them.
+    // A general family (a GGUF the engine reads in place) launches through the
+    // same Python tree as a shape pack, so a gate that asked only the shape
+    // branch let such a row download weights into a machine that could not
+    // start them.
     const gate = catalogModelGate({}, {
       machine: cudaBox,
       engineInstalled: true,

@@ -6,6 +6,34 @@
 - Amends: ADR-0045 (§4 registration is the extension point), ADR-0032 (plugins are optional), ADR-0036 (one contract integer; Amendment 5 opens its compatibility floor)
 - Related: ADR-0043/0044/0046 (local runtime, provider, monitoring), ADR-0042 (environment preflight), ADR-0035 (one catalog-def contract)
 
+## Amendment — 2026-12-14: one engine home under `engines/<id>`
+
+All gateway-managed engine files live under `<ocrHome>/engines/<engineId>/`:
+version/target builds, shared front-ends, data, caches and generated configs.
+Shared state is a sibling of versioned builds, not a top-level directory in
+the gateway home. Explicit operator paths outside the managed home stay valid.
+This amends ADR-0045 §13's original top-level Strata layout.
+
+An engine with an older layout declares `EngineDef.legacyHomeDirectory` (the
+former directory basename). `registerEngine()` migrates it before publishing
+the engine. Core owns the move and knows no vendor names. Strata declares
+`strata`, Magnitude `magnitude`, and PolyStrata `poly-strata` (its registry id
+is `poly-strata-engine`). llm.asm declares `llm-asm`; its official runtime is
+`engines/llm-asm/official/`, and legacy fork artifacts move with the directory
+without satisfying the official runtime marker. No host SDK change is needed.
+
+The migration merges with existing versioned builds, rebases absolute paths
+in local settings, model/engine registries, run records and managed generated
+configs, and preserves external operator paths. It preflights conflicts and
+JSON before moving anything, never overwrites colliding files, and refuses
+while a recorded engine pid is alive. A pending marker makes an interrupted
+move retryable; the old directory disappears only after metadata is written.
+Failure surfaces through the existing plugin-load error instead of silently
+starting a second empty installation. Package removal still retains engine data.
+
+Regression surface: `backend/tests/local/engine-storage.test.ts`, Strata's
+runtime/drafting/release suites and PolyStrata's front-end suite.
+
 ## Context
 
 ADR-0045 unified the ENGINE FACE: six seams (catalog, version tags, download

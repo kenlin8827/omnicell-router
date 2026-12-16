@@ -208,6 +208,7 @@ describe('LocalDialProvider', () => {
           },
         ],
         resolveModelId: async () => SERVED,
+        validateRequest: (request: { tools?: unknown[] }) => request.tools?.length ? { parameter: 'tools', reason: 'This test runtime cannot execute tools' } : null,
       },
     } as unknown as EngineDef);
     // The runner's probe deps: the spawned "engine" is alive and healthy, so
@@ -261,6 +262,10 @@ describe('LocalDialProvider', () => {
         await new Promise<void>((r) => setImmediate(r)); // poll loop, not a fixed wait
       }
       const provider = new LocalDialProvider();
+      const withTools = { model: REGISTRY_ID, stream: false, input: [], tools: [{ type: 'function', name: 'f', parameters: {} }] };
+      await expect(provider.createCompletion(withTools as never, model)).rejects.toMatchObject({ statusCode: 400, code: 'tools' });
+      await expect(provider.createStream(withTools as never, model)).rejects.toMatchObject({ statusCode: 400, code: 'tools' });
+      expect(bodies).toHaveLength(0);
       await provider.createCompletion(
         {
           model: REGISTRY_ID,

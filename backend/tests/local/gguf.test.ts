@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { engineSupportFor } from '../../src/local/engines.js';
-import { readGgufMeta, type GgufMeta } from '../../src/local/gguf.js';
+import type { EngineCatalog } from '../../src/local/engine-runtime.js';
+import { readGgufMeta, readGgufMetaCached, type GgufMeta } from '../../src/local/gguf.js';
 import { listInstalledModels, META_SCAN_VERSION, modelsRoot } from '../../src/local/model-store.js';
 import { setStrataCatalogForTests } from '../../../plugins/strata-engine/src/index.js';
 import { buildGguf, type GgufKv } from '../helpers/gguf-builder.js';
@@ -29,6 +30,41 @@ function writeGguf(name: string, kvs: GgufKv[]): string {
   const file = path.join(tmp, name);
   fs.writeFileSync(file, buildGguf(kvs));
   return file;
+}
+
+/**
+ * A ready-pack family pinning the fixture's own anchor: the roles a local
+ * install of a dedicated-pack family carries. Without the pin the policy gate
+ * refuses the fixture file before any layout resolves (ADR-0045, 2026-12
+ * amendment — the generic GGUF routes are retired).
+ */
+function readyCatalogFor(modelPath: string): EngineCatalog {
+  const fileName = path.basename(modelPath);
+  const files = [
+    { path: fileName, size: 1, sha256: 'a'.repeat(64), role: 'dense' },
+    { path: 'ple-fp8.gguf', size: 1, sha256: 'a'.repeat(64), role: 'ple' },
+    { path: 'pack/index.txt', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/dense.bin', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/native_experts.txt', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/tokenizer/tokenizer.json', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+  ];
+  return {
+    families: [{
+      id: 'fixture-ready',
+      title: 'Fixture ready pack',
+      by: 'vendor',
+      about: '',
+      layout: { kind: 'ready-pack', roles: ['pack', 'dense', 'ple'] },
+      models: [{
+        id: 'fixture',
+        about: '',
+        repo: 'vendor/fixture',
+        revision: 'a'.repeat(40),
+        files,
+        downloadBytes: files.length,
+      }],
+    }],
+  };
 }
 
 const QWEN3MOE_KVS: GgufKv[] = [
@@ -102,6 +138,37 @@ describe('readGgufMeta', () => {
     ]);
     expect(readGgufMeta(file).vocab).toBeUndefined();
     expect(readGgufMeta(file, { vocab: true }).vocab).toBe(4);
+  });
+
+  test('quantization appended after tokenizer and chat template is read on demand and cached separately', () => {
+    const file = writeGguf('trailing-filetype.gguf', [
+      { key: 'general.architecture', type: 'string', value: 'qwen3' },
+      { key: 'qwen3.block_count', type: 'uint32', value: 28 },
+      { key: 'tokenizer.ggml.model', type: 'string', value: 'gpt2' },
+      { key: 'tokenizer.ggml.tokens', type: 'array-string', value: ['a', 'b'] },
+      { key: 'tokenizer.chat_template', type: 'string', value: '{{ messages }}' },
+      { key: 'general.quantization_version', type: 'uint32', value: 2 },
+      { key: 'general.file_type', type: 'uint32', value: 7 },
+    ]);
+    expect(readGgufMetaCached(file).fileType).toBeUndefined();
+    expect(readGgufMetaCached(file, { chatTemplate: true }).fileType).toBeUndefined();
+    const meta = readGgufMetaCached(file, { chatTemplate: true, fileType: true });
+    expect(meta.ok).toBe(true);
+    expect(meta.fileType).toBe(7);
+    expect(meta.chatTemplate).toBe(true);
+    expect(meta.vocab).toBeUndefined();
+    expect(readGgufMetaCached(file, { fileType: true }).fileType).toBe(7);
+    expect(readGgufMetaCached(file).fileType).toBeUndefined();
+  });
+
+  test('a requested but undeclared file type remains unknown', () => {
+    const file = writeGguf('no-filetype.gguf', [
+      { key: 'general.architecture', type: 'string', value: 'qwen3' },
+      { key: 'tokenizer.ggml.tokens', type: 'array-string', value: ['a'] },
+    ]);
+    const meta = readGgufMeta(file, { fileType: true });
+    expect(meta.ok).toBe(true);
+    expect(meta.fileType).toBeUndefined();
   });
 
   test('a file with no tokenizer section reports no vocab, not zero', () => {
@@ -182,61 +249,119 @@ describe('engineSupportFor', () => {
     expect(support.engines.strata?.family).toBe(false);
   });
 
-  test('a Strata-family MoE without a profile carries the badge only', () => {
+  test('a generic MoE GGUF is refused by name toward the two engines that run it', () => {
     const support = engineSupportFor('moe.gguf', moeMeta);
     expect(support.runnable).toEqual(['llamacpp']);
     expect(support.moe).toBe(true);
-    expect(support.engines.strata?.family).toBe(true);
-    // A badge is never a launch path: family alone buys nothing (ADR-0044 §4).
+    // No catalog family pins the file, so Strata refuses it with the policy
+    // code — and names the engines the operator can use instead (ADR-0045,
+    // 2026-12 amendment: the generic GGUF routes are retired).
+    expect(support.engines.strata?.serves).toBe(false);
+    expect(support.engines.strata?.family).toBe(false);
+    expect(support.engines.strata?.code).toBe('dedicated-pack-required');
+    expect(support.engines.strata?.reason).toContain('PolyStrata');
     expect(support.runnable).not.toContain('strata');
   });
 
-  test('a Qwen3.8-Flash-Next MoE (arch qwen4exp) is offered, not hidden', () => {
-    // The field case: `Swift-Qwen3.8-Flash-Next-...-00001-of-00002.gguf` reports
-    // arch `qwen4exp` with 512 experts and Strata runs it. An arch list that
-    // misses it must not make the engine disappear from the console.
+  test('an adapter is not a checkpoint: every engine refuses it by name', () => {
+    // A LoRA dump carries `general.type: adapter` and a real arch, so an arch
+    // list alone says "llama.cpp can serve this" — then llama-server exits with
+    // an arch mismatch on launch. The header fact decides, and the refusal is
+    // coded, so the console can say it in the operator's language.
+    const support = engineSupportFor('repair-lora.gguf', { ok: true, arch: 'qwen4exp', adapter: 'lora' });
+    expect(support.runnable).toEqual([]);
+    expect(support.engines.llamacpp?.serves).toBe(false);
+    expect(support.engines.llamacpp?.code).toBe('adapter-file');
+    expect(support.engines.llamacpp?.reason).toContain('--lora');
+  });
+
+  test('a control vector reports the rank of its direction tensors', () => {
+    // Verified against llama-server b12751: a 2-D direction tensor is rejected
+    // ("invalid (non-1D) direction tensor shape") and the server comes up
+    // UNSTEERED — so the rank is a header fact the console must carry.
+    const kvs: GgufKv[] = [
+      { key: 'general.architecture', type: 'string', value: 'controlvector' },
+      { key: 'controlvector.layer_count', type: 'uint32', value: 29 },
+      { key: 'controlvector.model_hint', type: 'string', value: 'qwen4exp' },
+    ];
+    const flat = path.join(tmp, 'cvec-1d.gguf');
+    fs.writeFileSync(flat, buildGguf(kvs, 3, [{ name: 'direction.0', dims: [2048] }]));
+    expect(readGgufMeta(flat).control?.dims).toBe(1);
+    expect(flat.control?.streams).toBeUndefined();
+
+    const twoD = path.join(tmp, 'cvec-2d.gguf');
+    fs.writeFileSync(twoD, buildGguf(kvs, 3, [{ name: 'direction.0', dims: [2048, 32] }]));
+    const meta = readGgufMeta(twoD);
+    expect(meta.control?.dims).toBe(2);
+    expect(meta.control?.streams).toBe(32);
+  });
+
+  test('a control vector is not a checkpoint either', () => {
+    const support = engineSupportFor('cvec-style.gguf', { ok: true, arch: 'controlvector', control: { layers: 29, hint: 'qwen4exp' } });
+    expect(support.runnable).toEqual([]);
+    expect(support.engines.llamacpp?.code).toBe('control-vector-file');
+    expect(support.engines.llamacpp?.reason).toContain('--control-vector');
+  });
+
+  test('a non-LoRA adapter is refused the same way', () => {
+    const support = engineSupportFor('loha.gguf', { ok: true, arch: 'qwen4exp', adapter: 'other' });
+    expect(support.runnable).toEqual([]);
+    expect(support.engines.llamacpp?.code).toBe('adapter-file');
+  });
+
+  test('a Qwen3.8-Flash-Next MoE (arch qwen4exp) stays offered, and a pinned pack is runnable', () => {
+    // The field case: `Swift-Qwen3.8-Flash-Next-...-00001-of-00002.gguf`
+    // reports arch `qwen4exp`. A generic copy is refused by the policy, never
+    // hidden — the engine still answers for the file.
     const next: GgufMeta = { ok: true, arch: 'qwen4exp', layers: 48, experts: 512, expertsUsed: 8 };
     const support = engineSupportFor('qwen38.gguf', next);
-    expect(support.engines.strata?.family).toBe(true);
+    expect(support.engines.strata?.serves).toBe(false);
+    expect(support.engines.strata?.code).toBe('dedicated-pack-required');
     expect(support.runnable).not.toContain('strata');
-    // No profile is asked for any more: the verdict names the artefact the disk
-    // is missing, because the gateway derives the rest (ADR-0045 §8).
-    expect(support.engines.strata?.needsSetup).toBeUndefined();
-    expect(support.engines.strata?.reason).toContain('serve/server.py');
 
-    // The same model INSIDE its workspace is a launch target with nothing typed.
-    const ws = makeStrataWorkspace({ slug: 'abl-iq2_xs', modelDir: 'abl-IQ2_XS' });
+    // The same file inside a pinned ready-pack layout is a launch target: the
+    // catalog row (not the arch) is what makes it Strata's.
+    const ws = makeStrataWorkspace({ modelDir: 'abl-IQ2_XS' });
     strataRoots.push(ws.root);
+    setStrataCatalogForTests(readyCatalogFor(ws.modelPath));
     const ready = engineSupportFor(ws.modelPath, next);
     expect(ready.engines.strata?.serves).toBe(true);
     expect(ready.runnable).toContain('strata');
   });
 
-  test('an undocumented MoE stays OFFERED (never vanishes) and says why it cannot launch yet', () => {
+  test('an undocumented MoE stays OFFERED (never vanishes) and says why it cannot launch', () => {
     const exotic: GgufMeta = { ok: true, arch: 'some-new-moe', layers: 40, experts: 64 };
     const support = engineSupportFor('exotic.gguf', exotic);
-    // Not in the curated list, so the badge is plain — but the engine is still
-    // reported, and the reason is about the missing workspace, not the arch.
+    // The engine answers for every GGUF — the refusal is the pack policy, not
+    // a header verdict the console cannot explain.
+    expect(support.engines.strata?.serves).toBe(false);
     expect(support.engines.strata?.family).toBe(false);
-    expect(support.engines.strata?.reason).toContain('serve/server.py');
+    expect(support.engines.strata?.reason).toContain('dedicated packs');
     expect(support.engines.strata?.reason).not.toContain('some-new-moe');
   });
 
-  test('a dense checkpoint is refused by name, not left unexplained', () => {
+  test('a dense checkpoint is refused by the same policy, not left unexplained', () => {
     const support = engineSupportFor('dense.gguf', denseMeta);
     expect(support.engines.strata?.family).toBe(false);
     expect(support.engines.strata?.needsSetup).toBeUndefined();
-    expect(support.engines.strata?.reason).toContain('dense');
+    expect(support.engines.strata?.code).toBe('dedicated-pack-required');
+    expect(support.engines.strata?.reason).toContain('dedicated packs');
   });
 
-  test('workspace and MoE together make strata runnable; a workspace alone does not', () => {
-    const ws = makeStrataWorkspace({ slug: 'abl-iq2_xs', modelDir: 'abl-IQ2_XS' });
+  test('a catalog pin makes the ready-pack anchor runnable; without one nothing claims it', () => {
+    const ws = makeStrataWorkspace({ modelDir: 'abl-IQ2_XS' });
     strataRoots.push(ws.root);
-    const moe = engineSupportFor(ws.modelPath, moeMeta);
-    expect(moe.runnable).toEqual(['strata', 'llamacpp']);
-    const dense = engineSupportFor(ws.modelPath, denseMeta);
-    expect(dense.runnable).toEqual(['llamacpp']);
-    expect(dense.engines.strata?.family).toBe(false);
+    // Unpinned: a plain GGUF to llama.cpp, refused by Strata.
+    const unpinned = engineSupportFor(ws.modelPath, moeMeta);
+    expect(unpinned.runnable).toEqual(['llamacpp']);
+    expect(unpinned.engines.strata?.code).toBe('dedicated-pack-required');
+
+    // Pinned: Strata owns the file, and llama.cpp steps off the dense half (a
+    // layout component of the ready pack — not a standalone checkpoint).
+    setStrataCatalogForTests(readyCatalogFor(ws.modelPath));
+    const pinned = engineSupportFor(ws.modelPath, moeMeta);
+    expect(pinned.runnable).toEqual(['strata']);
+    expect(pinned.engines.llamacpp?.serves).toBe(false);
   });
 
   test('a non-GGUF file has no runnable engine', () => {
@@ -312,46 +437,63 @@ describe('engineSupportFor', () => {
     expect(engineSupportFor('other.gguf', moeMeta).runnable).toContain('llamacpp');
   });
 
-  test('a family refusal cached before the runtime existed is re-derived once the files are there', () => {
-    const ws = makeStrataWorkspace({ withPack: false, slug: 'stale-pack', modelDir: 'StalePack' });
+  test('a role file landing behind the gateway\'s back re-derives a refusing row', () => {
+    // A ready pack's roles can arrive WITHOUT the gateway finishing (an
+    // interrupted download resumed, a copied folder). The refusal is not an
+    // installation fact, so the list must re-resolve the layout — otherwise
+    // the row keeps saying "serves: false" for a model complete on disk.
+    const ws = makeStrataWorkspace({ withPack: false, modelDir: 'StalePack' });
     strataRoots.push(ws.root);
-    const filePath = writeGguf('stale-moe.gguf', QWEN3MOE_KVS);
-    const id = 'local-import/stale-moe.gguf';
+    setStrataCatalogForTests(readyCatalogFor(ws.modelPath));
+    const filePath = ws.modelPath;
+    const id = `local-import/${path.basename(filePath)}`;
     const dir = modelsRoot();
     fs.mkdirSync(dir, { recursive: true });
     const state = {
       [id]: {
         id,
         repo: 'local-import',
-        filename: 'stale-moe.gguf',
+        filename: path.basename(filePath),
         filePath,
         size: 1,
         downloadedAt: 1,
         meta: {
           at: 1,
           // The CURRENT generation on purpose: the only thing that can make this
-          // row stale is the disk check (`strataDiskStale`), so the test fails if
-          // that check is ever dropped.
+          // row stale is the disk check, so the test fails if it is ever dropped.
           scanVersion: META_SCAN_VERSION,
           arch: 'qwen3moe',
-          runnable: ['llamacpp'],
+          runnable: [],
           moe: true,
           engines: {
             llamacpp: { serves: true, family: true },
             strata: {
               serves: false,
               family: true,
-              reason: "Strata's front-end runtime is missing or incomplete: serve/server.py under somewhere. Install or repair it from the Strata card on the Inference Engines page.",
+              reason: 'the role files are incomplete',
             },
           },
         },
       },
     };
     fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
+    // The first list re-resolves the layout: still refused, but with the real
+    // artefact list — never a stale "the workspace is missing" sentence.
+    const refused = listInstalledModels().find((item) => item.id === id);
+    expect(refused?.meta?.engines?.strata?.serves).toBe(false);
+    expect(refused?.meta?.engines?.strata?.reason).toContain('role files are incomplete');
+    expect(refused?.meta?.engines?.strata?.reason).not.toContain('serve/server.py');
+
+    // The role files land; the next list re-derives the row to serving.
+    fs.writeFileSync(path.join(path.dirname(filePath), 'ple-fp8.gguf'), '');
+    for (const file of ['index.txt', 'dense.bin', 'native_experts.txt']) {
+      fs.mkdirSync(ws.pack, { recursive: true });
+      fs.writeFileSync(path.join(ws.pack, file), '');
+    }
+    fs.mkdirSync(path.join(ws.pack, 'tokenizer'), { recursive: true });
+    fs.writeFileSync(path.join(ws.pack, 'tokenizer', 'tokenizer.json'), '');
     const row = listInstalledModels().find((item) => item.id === id);
-    expect(row?.meta?.engines?.strata?.buildable).toBe(true);
-    expect(row?.meta?.engines?.strata?.reason).toContain('built pack');
-    expect(row?.meta?.engines?.strata?.reason).not.toContain('serve/server.py');
+    expect(row?.meta?.engines?.strata?.serves).toBe(true);
   });
   test('a row cached before an engine was registered is re-derived for the current key set', () => {
     // The registry, not the cache, is the key-set truth: an engine installed

@@ -100,6 +100,7 @@ export function sweepAbandonedParts(opts: {
   const now = opts.now ?? Date.now();
   const maxAgeMs = opts.maxAgeMs ?? ABANDONED_PART_AGE_MS;
   const stats: PartSweepStats = { removed: 0, bytes: 0 };
+  partBytesCache.clear();
   for (const dir of opts.dirs ?? downloadStageDirs()) {
     const parts: string[] = [];
     const sidecars: string[] = [];
@@ -141,14 +142,34 @@ export function partBytesIn(dirs: string[]): number {
   return total;
 }
 
+/**
+ * The console polls `/models` and `/engines` every few seconds; each read used
+ * to re-walk the whole models tree just for this display-only figure. A short
+ * TTL keeps it cheap; the sweep and a finished transfer reset it.
+ */
+const PART_BYTES_TTL_MS = 15_000;
+const partBytesCache = new Map<string, { at: number; total: number }>();
+
+function cachedPartBytes(dir: string): number {
+  const hit = partBytesCache.get(dir);
+  if (hit && Date.now() - hit.at < PART_BYTES_TTL_MS) return hit.total;
+  const total = partBytesIn([dir]);
+  partBytesCache.set(dir, { at: Date.now(), total });
+  return total;
+}
+
+export function invalidatePartBytes(): void {
+  partBytesCache.clear();
+}
+
 /** Unfinished downloads staged inside the models tree (the market's card). */
 export function modelPartBytes(): number {
-  return partBytesIn([modelsRoot()]);
+  return cachedPartBytes(modelsRoot());
 }
 
 /** Engine archives staged under `engines/downloads` (the engines card). */
 export function engineDownloadPartBytes(): number {
-  return partBytesIn([path.join(engineInstallRoot(), 'downloads')]);
+  return cachedPartBytes(path.join(engineInstallRoot(), 'downloads'));
 }
 
 let timer: ReturnType<typeof setInterval> | undefined;

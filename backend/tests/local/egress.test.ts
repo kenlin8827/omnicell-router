@@ -38,6 +38,9 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   initProxyConfig(undefined);
   delete process.env.HF_ENDPOINT;
+  // The sandbox settings file is shared across test FILES in one run; a
+  // trailing `egress: 'proxy'` would make every later transport read refuse.
+  fs.rmSync(localSettingsFile(), { force: true });
 });
 
 describe('the model market egress setting', () => {

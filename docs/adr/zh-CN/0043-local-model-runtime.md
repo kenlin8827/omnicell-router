@@ -168,3 +168,11 @@ HuggingFace 读穿窗口以 `(transferId, url)` 为键，且设置 PUT 在出口
 自定义行与内置行拥有同样的能力——延迟探测端点本来就接受任意 URL，并且走模型市场的 `egress` 出口，因此保存的行是在其下载实际会走的线路上被探测的。
 
 由 `backend/tests/local/settings-route.test.ts` 钉住（增删往返、非法 URL、缺失/空/超长标签、数量上限、读取侧清理（含 URL 字符串过渡形态），以及「预设永不改变生效镜像」）。
+
+### 2026-12-15 修订：GGUF 尾部量化元数据
+
+官方 Qwen3-0.6B Q8_0 GGUF 将 `general.file_type` 放在分词器数组和聊天模板之后。
+保留轻量读取的提前停止规则；显式请求 `GgufReadOptions.fileType` 时，在既有字节
+上限内按长度跳过数组并继续读取。引擎判定扫描、启动解析和引擎 Host SDK 请求此
+字段，缓存键包含该选项，`META_SCAN_VERSION` 升至 21。缺失声明保持未知，不从
+文件名猜测。回归夹具复现 RTX 4090 远端部署时遇到的真实字段顺序。

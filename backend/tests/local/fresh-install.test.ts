@@ -6,7 +6,7 @@
  * 1. The vendor's front-end archive may be wrapped in ONE top-level folder
  *    (`strata-terminal-0.1.69/…` — their own installer hoists exactly that
  *    case), and nothing downstream looks one level down: the runtime checks
- *    `serve/server.py` at the root of `<ocrHome>/strata/runtime`.
+ *    `serve/server.py` at the root of `<ocrHome>/engines/strata/runtime`.
  * 2. A catalog install can be larger than the volume. Refusing after 90% of a
  *    129 GB transfer wastes the operator's evening and fills the disk.
  */
@@ -203,7 +203,7 @@ describe('a fresh machine installs an engine and its front-end from one release'
       [`${wrapper}/BUNDLE.json`]: new TextEncoder().encode('{"component":"strata-control"}'),
       [`${wrapper}/setup.py`]: new Uint8Array(),
       [`${wrapper}/serve/server.py`]: new Uint8Array(),
-      [`${wrapper}/tools/iq_pack.py`]: new Uint8Array(),
+      [`${wrapper}/tools/mtp_fetch.py`]: new Uint8Array(),
       [`${wrapper}/${isWin ? 'python/python.exe' : 'python/bin/python3'}`]: new Uint8Array(),
     };
     // Windows ships the front-end as a ZIP (the vendor's own installer unpacks

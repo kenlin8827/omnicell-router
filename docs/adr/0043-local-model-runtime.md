@@ -594,3 +594,14 @@ waiting for the beat.
 Pinned by `backend/tests/local/library-sync.test.ts`,
 `backend/tests/local/library-import.test.ts` (symlink targets) and
 `backend/tests/local/settings-route.test.ts` (`librarySync` validation).
+
+### Amendment 2026-12-15 — trailing GGUF quantization metadata
+
+The official Qwen3-0.6B Q8_0 GGUF appends `general.file_type` after its token
+arrays and chat template. The lightweight tokenizer stop is retained, but an
+explicit `GgufReadOptions.fileType` read continues through those arrays by length
+within the existing byte cap. Engine verdict scans, launch resolution and the
+engine Host SDK request this fact; the cache key includes the option and
+`META_SCAN_VERSION` advances to 21. A missing declaration stays unknown and is
+never inferred from a filename. Regression fixtures preserve the actual field
+ordering encountered during the RTX 4090 remote deployment test.
