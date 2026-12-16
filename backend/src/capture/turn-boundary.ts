@@ -61,6 +61,28 @@ export function classifyTurnBoundary(
   return { isPromptStart: true, turnDecision: 'new_prompt', messageCount };
 }
 
+/**
+ * True when the message list contains a user message and no `tool_result` trails
+ * after the last user message (i.e. not a tool-loop continuation and not prompt-less).
+ */
+export function hasUserPromptWithoutTrailingToolResult(
+  input: readonly InputItem[] | undefined,
+): boolean {
+  const list = Array.isArray(input) ? input : [];
+  let lastUserIndex = -1;
+  for (let index = list.length - 1; index >= 0; index--) {
+    if (list[index]?.type === 'message' && list[index].role === 'user') {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex < 0) return false;
+  for (let index = list.length - 1; index > lastUserIndex; index--) {
+    if (list[index]?.type === 'tool_result') return false;
+  }
+  return true;
+}
+
 /** Cursor key for a stream that opened without declared instructions. */
 export const NO_INSTRUCTIONS_FAMILY = 'none';
 

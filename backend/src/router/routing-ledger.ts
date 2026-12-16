@@ -26,7 +26,8 @@ export type RoutingLedgerKind =
   | 'directive_applied'
   | 'directive_ignored'
   | 'directive_unknown'
-  | 'effort_change';
+  | 'effort_change'
+  | 'ratchet_reset';
 
 export interface RoutingLedgerEvent {
   kind: RoutingLedgerKind;

@@ -2,7 +2,7 @@
 
 ## 状态
 
-已实现 — 2026-10-15。由代码事实推导（`backend/src/session/session-manager.ts`、`backend/src/pipeline/orchestrator.ts` 4B 接缝、`backend/src/pipeline/credential-selection.ts`）。语料重置中按现行代码重新推导（历史编号已退役；现行图谱：0001 路由、0003 寻址/成员制、0004 容错、0005 执行、0006 凭证、0007 环境、0008 接入面）。层级：跨切面（请求侧会话状态）。本篇一引用的健康词汇定义于 ADR-0004；亲和身份锚定定义于 ADR-0006。2026-10-29 增补 §1 第 8 层：厂商 header 兜底。2026-11-16 移除 §1 裸 `request.user` 身份层（用户粒度的取值不得命名会话；Junie 的常量 `user: "primary"` 会塌掉全部会话）；`request_user` 仅作为历史轨迹的只读值保留。2026-11-17 修正 §1 登记快照：回合结束的指纹是压缩前请求的深拷贝——按 role+content 重塑会丢掉 `tool_call_id` / `tool_calls`，工具循环一旦滑出探针窗口，每一轮都会重新 mint 一个会话。
+已实现 — 2026-10-15。由代码事实推导（`backend/src/session/session-manager.ts`、`backend/src/pipeline/orchestrator.ts` 4B 接缝、`backend/src/pipeline/credential-selection.ts`）。语料重置中按现行代码重新推导（历史编号已退役；现行图谱：0001 路由、0003 寻址/成员制、0004 容错、0005 执行、0006 凭证、0007 环境、0008 接入面）。层级：跨切面（请求侧会话状态）。本篇一引用的健康词汇定义于 ADR-0004；亲和身份锚定定义于 ADR-0006。2026-10-29 增补 §1 第 8 层：厂商 header 兜底。2026-11-16 移除 §1 裸 `request.user` 身份层（用户粒度的取值不得命名会话；Junie 的常量 `user: "primary"` 会塌掉全部会话）；`request_user` 仅作为历史轨迹的只读值保留。2026-11-17 修正 §1 登记快照：回合结束的指纹是压缩前请求的深拷贝——按 role+content 重塑会丢掉 `tool_call_id` / `tool_calls`，工具循环一旦滑出探针窗口，每一轮都会重新 mint 一个会话。2026-12-16 修订 §2 `monotonic` 棘轮：将其峰值作用域限定在内容前缀纪元内，借助内存态最近 10 个规范前缀摘要 FIFO 缓存感知新纪元并重置（`session.ratchet_reset`）。
 
 ## 背景
 
@@ -37,7 +37,8 @@ Claude Code 的 stage-1 阻断守卫是线级信号尚未覆盖的提示词模�
 
 ### 2. 梯队策略——三种可配置策略
 
-- `monotonic`（默认）：会话记住峰值梯队。升档放行（reasonCode `session.escalated`）；降档请求被拦截、会话保持峰值（`session.ratchet` / `session.preserved`）。理由：短追问（"谢谢""改这一行"）不得换掉大脑、不得作废缓存。
+- `monotonic`（默认）：会话在同一个内容前缀纪元内记住峰值梯队。升档放行（reasonCode `session.escalated`）；降档请求被拦截、会话保持峰值（`session.ratchet` / `session.preserved`）。理由：短追问（"谢谢""改这一行"）不得换掉大脑、不得作废缓存。
+  - **内容前缀纪元重置**：每个会话在内存中维护最近 10 个规范内容前缀摘要的严格 FIFO 缓存（命中不刷新旧位次，不持久化进 `sessions.json` 且不进 `SessionRow` 白名单）。`serializeEpochInput` + `epochPrefixDigest` 严格基于客户端自身的规范化请求前缀计算摘要（前置存在历史项时裁剪尾部 `user` 项，绝不拼接 `response.output`），从而消除跨协议及多块流式输出与重发合并之间的非对称性，并排除 `system`/`developer`/`reasoning`、剥离 `cache` 断点、`tool_call` 归一化为 `(callId, name)`、`tool_result` 归一化为 `callId`、`compaction` 项保留指纹哈希。当带有用户提示且非尾部 `tool_result` 续写的 `monotonic` auto 请求与全部缓存前缀均未命中时，上游 KV 缓存必然已失效，编排器按主请求重新定档（`isPrimary: true` 并忽略旧峰值）并释放/重新钉扎棘轮（`session.ratchet_reset`、`sessionRatchetApplied: false`、写入 `ratchet_reset` 审计账本），同时保留会话实体、分支树、`turnIndex` 与凭证亲和。豁免范围：`sticky`、显式/强制/combo/辅助请求，以及带 `responsesCompactionOrigin` 的 Responses 加密压缩续写；已知压缩交接模板（`isCompactionHandover`）跳过 `route-entries` 查表与回写。
 - `sticky`：每轮锁在会话天花板（`session.sticky`）。
 - `stateless` / `enabled: false`：逐轮独立路由，零会话写入。
 
@@ -79,4 +80,4 @@ switch     = evict ∧ 健康着陆点存在 ∧ landing.id ≠ pin
 - 客户端身份是**指纹**，绝非身份：每个请求的 `x-ocr-client` 提示头（若发送）与其 User-Agent 一同随轨迹记录（`request.clientHeaders.clientHint` / `.userAgent`），并在控制台会话表上只读展示。两者均可被客户端伪造、均为纯展示——绝不作为身份或路由输入，与上文排除传输 IP 的理由相同。分类（`clientFamiliesOf`）按请求进行，且**优先采用提示头而非 UA**：浏览器 webview 在 `fetch` 时会静默丢弃脚本设置的 `User-Agent`（已由实测验证——服务端看到的是浏览器自带的 `Mozilla/5.0 …`），仅凭 UA 会让浏览器客户端留作匿名。自定义头可存活；无法识别的提示退回 UA；无法识别的提示且无 UA 仍得到具名（截断 token）家族而非空。控制台 playground 因此同时以 `User-Agent` 和 `x-ocr-client` 发送 `OmniCellRouter-Playground/<version>`，家族表将其命名为 `playground`。
 - 旁路（combo）回合从不创建会话实体，因此按会话的回合编号使用独立的持久化计数器（`SessionManager.recordBypassTurn`，快照字段 `bypassTurns`）——纯展示用途的记账，绝不参与路由；缺少它时每个 combo 请求都会读到 `undefined + 1`，控制台请求明细表的每一行都被标成 #1。
 - 操作员编辑（梯队成员表、denylist）下一轮即触达活会话；每个被驱逐会话恰好支付一次缓存重建——强制、可归因、只在有处可去时重试。
-- 测试：`pin-eviction.test.ts`（两力、非触发、试飞豁免含双视图分歧、着陆守卫、范围回归）、`credential-affinity-orchestrator.test.ts`、`credential-selection.test.ts`、`session.test.ts`、`session-tool-anchor.test.ts`（60 个工具往返的循环靠字节精确锚点始终归入同一会话）、`resilience*.test.ts`。
+- 测试：`pin-eviction.test.ts`（两力、非触发、试飞豁免含双视图分歧、着陆守卫、范围回归）、`credential-affinity-orchestrator.test.ts`、`credential-selection.test.ts`、`session.test.ts`、`ratchet-prefix-reset.test.ts`、`session-tool-anchor.test.ts`（60 个工具往返的循环靠字节精确锚点始终归入同一会话）、`resilience*.test.ts`。

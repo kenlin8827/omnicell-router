@@ -906,7 +906,7 @@ const PromptCell: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
-type SwitchKind = 'first' | 'ratchet' | 'fallback' | 'switch';
+type SwitchKind = 'first' | 'ratchet' | 'reset' | 'fallback' | 'switch';
 interface SwitchEvent {
   at: number;
   from: string | null;
@@ -924,6 +924,7 @@ interface SwitchEvent {
 const SWITCH_BADGE: Record<SwitchKind, string> = {
   first: 'badge-info',
   ratchet: 'badge-warning',
+  reset: 'badge-success',
   fallback: 'badge-danger',
   switch: '',
 };
@@ -931,6 +932,7 @@ const SWITCH_BADGE: Record<SwitchKind, string> = {
 const SWITCH_LABEL: Record<SwitchKind, string> = {
   first: 'sessions.switchFirst',
   ratchet: 'sessions.switchRatchet',
+  reset: 'sessions.switchReset',
   fallback: 'sessions.switchFallback',
   switch: 'sessions.switchPlain',
 };
@@ -939,6 +941,7 @@ const SWITCH_LABEL: Record<SwitchKind, string> = {
 const SWITCH_DOT: Record<SwitchKind, string> = {
   first: 'var(--accent)',
   ratchet: 'var(--accent-amber)',
+  reset: 'var(--accent-emerald)',
   fallback: 'var(--accent-rose)',
   switch: 'var(--text-dim)',
 };
@@ -1044,14 +1047,17 @@ const buildSwitchTimeline = (traces: TraceRecord[], t: Translate): SwitchEvent[]
     } else if (model !== prev) {
       const code = tr.routing?.reasonCode;
       // Structured code is authoritative; sessionRatchetApplied covers rows written before codes existed.
+      const reset = code === 'session.ratchet_reset';
       const ratcheted =
         code === 'session.escalated' || code === 'session.ratchet' || tr.routing?.sessionRatchetApplied === true;
       const kind: SwitchKind =
         tr.execution.fallbackOccurred || tr.execution.failoverOccurred
           ? 'fallback'
-          : ratcheted
-            ? 'ratchet'
-            : 'switch';
+          : reset
+            ? 'reset'
+            : ratcheted
+              ? 'ratchet'
+              : 'switch';
       // Failover narrative only when it tells a story: the pool pushes its
       // first candidate into failoverPath unconditionally (orchestrator
       // failoverAttempts), so a clean turn still carries a single-entry path —

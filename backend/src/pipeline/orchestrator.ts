@@ -69,7 +69,8 @@ interface ForcedPassRecord {
   noteCode: RateLimitNoteCode;
 }
 import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event-log.js';
-import { NO_TURN, turnFamilyOf, type TurnIdentity } from '../capture/turn-boundary.js';
+import { NO_TURN, turnFamilyOf, hasUserPromptWithoutTrailingToolResult, type TurnIdentity } from '../capture/turn-boundary.js';
+import { isCompactionHandover } from '../capture/compaction-handover.js';
 import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
 
 /**
@@ -1051,6 +1052,28 @@ export class PipelineOrchestrator {
     // anchors must describe the bytes the client sent, not a compressed or
     // repaired upstream projection. Serialization avoids a deep content clone.
     const fingerprintItems = SessionManager.serializeInput(normalizedRequest.input);
+    const epochItems = SessionManager.serializeEpochInput(normalizedRequest.input);
+    const epochRequestDigest = SessionManager.epochPrefixDigest(epochItems);
+    const canTriggerEpochReset = hasUserPromptWithoutTrailingToolResult(normalizedRequest.input);
+
+    // Resolve session-interaction mode before routing so a monotonic session
+    // seeing a brand-new content epoch (client compaction or fresh topic on a
+    // reused session id) re-evaluates tier from scratch instead of short-
+    // circuiting as a continuation or staying locked at the old peak.
+    const sessionMode: 'ratchet' | 'explicit' | 'bypass' | 'stateless' = !purpose.stateful
+      ? 'stateless'
+      : comboId
+        ? 'bypass'
+        : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
+          ? 'explicit'
+          : 'ratchet';
+    const shouldResetRatchet =
+      sessionMode === 'ratchet' &&
+      canTriggerEpochReset &&
+      this.sessionManager.isContentEpochNew(sessionId, epochItems, sessionKeyId);
+    const compactionHandoverPrompt =
+      requestTurn.turnDecision === 'compaction_handover' ||
+      (shouldResetRatchet && isCompactionHandover(normalizedRequest.input));
 
     // Repair unmatched/duplicate tool results after fingerprinting and before
     // any carrier renders the request. Unchanged histories keep their array.
@@ -1095,8 +1118,10 @@ export class PipelineOrchestrator {
     // A directive-only ("just continue") turn carries no prompt of its own:
     // hashing the previous user message would attribute this turn's outcome to
     // the OLD prompt and let it rewrite that prompt's experience row.
+    // Compaction hand-over resumes open with client summary boilerplate, so
+    // skip global route-entries lookup and write-back for them as well.
     const promptHash =
-      routeEntriesOn && normalizedPrompt && !directiveScan.lastUserDropped
+      routeEntriesOn && normalizedPrompt && !directiveScan.lastUserDropped && !compactionHandoverPrompt
         ? promptHashOf(normalizedPrompt)
         : undefined;
 
@@ -1127,9 +1152,11 @@ export class PipelineOrchestrator {
     // served against; `effortSource` says whose ask it was.
     const clientEffort = effortOf(normalizedRequest);
     const turnIndex = requestTurn.turnIndex;
-    const isPrimaryTurn = requestTurn.isPromptStart && turnIndex !== null;
+    const isPrimaryTurn = (requestTurn.isPromptStart || shouldResetRatchet) && turnIndex !== null;
     const turnId = turnIndex !== null ? `${sessionId}:${turnIndex}` : undefined;
-    const sessionTier = this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
+    const sessionTier = shouldResetRatchet
+      ? undefined
+      : this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
     const initialDecision: RoutingDecision = comboId
       ? {
         targetTier: 'plus',
@@ -1217,10 +1244,10 @@ export class PipelineOrchestrator {
             : 'judge'
           : undefined;
 
-    // 4. Apply Monotonic Session Ratchet — three session-interaction modes,
-    // resolved once here (the unified policy seam for all entry modes):
+    // 4. Apply Monotonic Session Ratchet — sessionMode was resolved before
+    // routing (step 2B):
     // - 'ratchet'  : auto routing — full monotonic ratchet (upgrade allowed,
-    //                downgrade intercepted, pin honored)
+    //                downgrade intercepted, pin honored; released on new content epoch)
     // - 'explicit' : a client-authored choice — a named model, a forced tier
     //                (tier aliases / `router_options.forceTier`), or the global
     //                mode's tier pin (`modeTier`). Turn recorded, a higher
@@ -1233,13 +1260,6 @@ export class PipelineOrchestrator {
     // - 'stateless': a helper call (title / compaction / classification) —
     //                never a conversation turn: no ratchet, no pin, no
     //                credential binding, no experience-table write.
-    const sessionMode: 'ratchet' | 'explicit' | 'bypass' | 'stateless' = !purpose.stateful
-      ? 'stateless'
-      : comboId
-        ? 'bypass'
-        : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
-          ? 'explicit'
-          : 'ratchet';
     let decision: RoutingDecision;
     let ratchetApplied = false;
     let ratchetRewroteTier = false;
@@ -1291,6 +1311,8 @@ export class PipelineOrchestrator {
         },
         {
           allowIntercept: sessionMode === 'ratchet',
+          resetRatchet: shouldResetRatchet,
+          epochRequestDigest,
           keyId: sessionKeyId,
           parentSessionId: preResolvedSession.parentSessionId,
           rootSessionId: preResolvedSession.rootSessionId,
@@ -1312,6 +1334,23 @@ export class PipelineOrchestrator {
         ratchetResult.ratchetApplied &&
         ratchetResult.finalDecision.targetTier !== initialDecision.targetTier;
       sessionRequestCount = ratchetResult.session.requestCount;
+      if (ratchetResult.ratchetReset) {
+        appendRoutingLedger({
+          kind: 'ratchet_reset',
+          sessionId,
+          promptHash,
+          detail: {
+            from: ratchetResult.finalDecision.reasonParams?.from,
+            to: ratchetResult.finalDecision.reasonParams?.to,
+            ...(ratchetResult.finalDecision.reasonParams?.fromModel
+              ? { fromModel: ratchetResult.finalDecision.reasonParams.fromModel }
+              : {}),
+            ...(ratchetResult.finalDecision.reasonParams?.toModel
+              ? { toModel: ratchetResult.finalDecision.reasonParams.toModel }
+              : {}),
+          },
+        });
+      }
     }
 
     // Traces already recorded for this session (this turn's trace is written
@@ -2405,6 +2444,7 @@ export class PipelineOrchestrator {
         fingerprintItems,
         finalResponse.output,
         sessionKeyId,
+        epochRequestDigest,
       );
     }
     // 7. Post-turn observability

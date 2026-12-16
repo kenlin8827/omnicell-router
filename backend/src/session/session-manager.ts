@@ -81,6 +81,8 @@ export interface ConversationSession {
   boundKeyHashPrefix?: string;
   /** Epoch ms of the bind/rebind (observability; expiry reads lastActiveAt). */
   boundAt?: number;
+  /** Recent canonical content-epoch prefix hashes (FIFO cap RECENT_PREFIX_CAP, in-memory only). */
+  recentPrefixes?: string[];
 }
 
 export interface SessionResolveResult {
@@ -161,6 +163,7 @@ const MAX_TURN_COUNTER_ENTRIES = 10_000; // (sessionId) -> write-time turn high-
 /** Message-count cursors retained per session: one per conversation stream. */
 const MAX_TURN_FAMILY_CURSORS = 32;
 const CANDIDATE_CAP = 3;           // sessions a single conversation key may claim
+const RECENT_PREFIX_CAP = 10;      // recent content-epoch prefixes retained per session
 const ANCHOR_HEX = 20;             // anchor digest length
 const CONVERSATION_KEY_HEX = 24;   // conversation-key digest length
 const PERSIST_SAVE_DEBOUNCE_MS = 2_000;
@@ -421,6 +424,83 @@ export class SessionManager {
     return input
       .filter((item) => item.type !== 'reasoning')
       .map((item) => SessionManager.serializeMessage(item));
+  }
+
+  /**
+   * Canonical content-epoch representation for prefix-change detection.
+   * Deliberately coarser than anchor serialization so benign per-turn drifts
+   * (dynamic system/developer prompts, sliding cache breakpoints, omitted
+   * reasoning, re-serialized tool args, and in-place tool_result micro-
+   * compaction) stay on the same epoch while full compaction / topic resets
+   * miss and release the monotonic ratchet.
+   */
+  private static serializeEpochItem(item: InputItem | OutputItem): string | null {
+    if (item.type === 'reasoning') return null;
+    if (item.type === 'message') {
+      if (item.role === 'system' || item.role === 'developer') return null;
+      if (
+        item.role === 'assistant' &&
+        item.content.every((part) => (part.type === 'text' || part.type === 'refusal') && part.text.length === 0)
+      ) {
+        return null;
+      }
+      return SessionManager.serializeMessage(item);
+    }
+    if (item.type === 'tool_call') {
+      return `tool_call:${item.callId ?? item.id}\u0000${item.name}`;
+    }
+    if (item.type === 'tool_result') {
+      return `tool_result:${item.callId}`;
+    }
+    if (item.type === 'compaction') {
+      const blob = item.encrypted_content ?? JSON.stringify(item.payload ?? {});
+      const blobHash = crypto.createHash('sha256').update(blob).digest('hex').slice(0, 16);
+      return `compaction:${item.id ?? ''}:${blobHash}`;
+    }
+    return SessionManager.serializeMessage(item);
+  }
+
+  /** Sequence of non-empty epoch tokens for a request input or response output. */
+  public static serializeEpochInput(items: readonly (InputItem | OutputItem)[]): string[] {
+    const out: string[] = [];
+    for (const item of items) {
+      const serialized = SessionManager.serializeEpochItem(item);
+      if (serialized !== null) out.push(serialized);
+    }
+    return out;
+  }
+
+  /** Compute the full content-epoch digest for an epoch item list. */
+  public static hashEpochPrefix(epochItems: readonly string[]): string | null {
+    if (epochItems.length === 0) return null;
+    return SessionManager.hashSerializedWindow(epochItems, 'E');
+  }
+
+  /**
+   * Compute the canonical completed-turn epoch prefix digest for a request's
+   * serialized epoch items.
+   *
+   * Uses the client's own canonicalized request items (never `response.output`)
+   * so cross-protocol / multi-block response-vs-resend differences (e.g.
+   * Anthropic multi-text-block outputs merged by `itemsFromMessage` on resend)
+   * can never trigger false resets once Turn 1 ages out of the 10-slot FIFO.
+   *
+   * When the request ends with trailing `user` message(s) preceded by earlier
+   * conversation items (assistant/tool/compaction), hashes the finalized prefix
+   * ending right before that trailing `user` run — so transient per-turn
+   * metadata stripped from the previous turn's user message on the next turn
+   * also stays on the same epoch. When the request contains only user messages
+   * (Turn 1, Codex `[env_ctx, task]`, fresh compaction summary), hashes the
+   * full request so a leading wrapper alone is never recorded as a hit.
+   */
+  public static epochPrefixDigest(epochItems: readonly string[]): string | null {
+    if (epochItems.length === 0) return null;
+    let end = epochItems.length;
+    while (end > 0 && epochItems[end - 1]!.startsWith('message:user:')) {
+      end -= 1;
+    }
+    const target = end > 0 ? epochItems.slice(0, end) : epochItems;
+    return SessionManager.hashEpochPrefix(target);
   }
 
   private static hashSerializedWindow(input: readonly string[], salt: string): string {
@@ -1286,10 +1366,54 @@ export class SessionManager {
   }
 
   /**
+   * Append an epoch prefix digest using strict FIFO (up to RECENT_PREFIX_CAP).
+   * Deliberately does NOT refresh existing entries on hit so opening-turn
+   * prefixes age out after 10 completed turns even when a harness preserves
+   * an initial wrapper/task message across compaction.
+   */
+  private recordEpochPrefix(session: ConversationSession, digest: string | null | undefined): void {
+    if (!digest) return;
+    if (!session.recentPrefixes) session.recentPrefixes = [];
+    if (session.recentPrefixes.includes(digest)) return;
+    session.recentPrefixes.push(digest);
+    while (session.recentPrefixes.length > RECENT_PREFIX_CAP) {
+      session.recentPrefixes.shift();
+    }
+  }
+
+  /**
+   * True when an active `monotonic` session sees a request whose content-epoch
+   * prefixes miss EVERY digest in `session.recentPrefixes` (indicating a client
+   * compaction or fresh conversation topic where prior KV cache is invalid).
+   */
+  public isContentEpochNew(
+    sessionId: string,
+    epochItems: readonly string[],
+    keyId?: string,
+  ): boolean {
+    if (!this.config.enabled || this.config.strategy !== 'monotonic') return false;
+    if (epochItems.length === 0) return false;
+    const session = this.sessions.get(SessionManager.scopedSessionKey(keyId, sessionId));
+    if (!session || session.placeholder || !session.recentPrefixes?.length) return false;
+
+    const known = new Set(session.recentPrefixes);
+    const hasher = crypto.createHash('sha256');
+    hasher.update('E');
+    for (const item of epochItems) {
+      hasher.update(item);
+      hasher.update('\n---\n');
+      const digest = hasher.copy().digest('hex').slice(0, ANCHOR_HEX);
+      if (known.has(digest)) return false;
+    }
+    return true;
+  }
+
+  /**
    * Applies the Monotonic Session Ratchet policy.
    *
    * - Upgrade (T_proposed > T_session): Allowed. Upgrades tier and pins new model instance.
    * - Downgrade (T_proposed <= T_session): Blocked. Enforces historical peak tier and reuses pinned model.
+   * - New content epoch (`resetRatchet` in monotonic mode): Releases the ceiling and re-pins to the proposed tier.
    */
   public applyRatchet(
     sessionId: string,
@@ -1297,6 +1421,8 @@ export class SessionManager {
     resolveModelForTier: (tier: TierLevel) => TierModelConfig,
     opts?: {
       allowIntercept?: boolean;
+      resetRatchet?: boolean;
+      epochRequestDigest?: string | null;
       keyId?: string;
       parentSessionId?: string;
       rootSessionId?: string;
@@ -1308,6 +1434,7 @@ export class SessionManager {
     finalDecision: RoutingDecision;
     session: ConversationSession;
     ratchetApplied: boolean;
+    ratchetReset?: boolean;
   } {
     this.cleanupExpiredSessions();
     const scope = opts?.keyId;
@@ -1365,6 +1492,7 @@ export class SessionManager {
         requestCount: 1,
         historyTiers: [proposedDecision.targetTier],
       };
+      this.recordEpochPrefix(session, opts?.epochRequestDigest);
       this.sessions.set(scopedKey, session);
       this.markDirty();
 
@@ -1410,12 +1538,63 @@ export class SessionManager {
       };
     }
 
-    // 3. Monotonic Ratchet strategy
+    // 3. Monotonic Ratchet strategy — release ceiling on new content epoch
+    if (intercept && opts?.resetRatchet === true) {
+      const oldTier = session.maxTier;
+      const oldModel = session.pinnedModel;
+      const freshModel = resolveModelForTier(proposedDecision.targetTier);
+      session.maxTier = proposedDecision.targetTier;
+      session.pinnedModel = freshModel.id;
+      session.pinnedProvider = freshModel.provider;
+      session.requestCount++;
+      session.lastActiveAt = now;
+      session.historyTiers.push(session.maxTier);
+      this.recordEpochPrefix(session, opts.epochRequestDigest);
+
+      if (proposedRank > currentMaxRank) {
+        return {
+          finalDecision: {
+            ...proposedDecision,
+            reason: `[Session Escalated: ${oldTier} -> ${session.maxTier}] ${proposedDecision.reason}`,
+            reasonCode: 'session.escalated',
+            reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: session.maxTier },
+          },
+          session,
+          ratchetApplied: true,
+          ratchetReset: false,
+        };
+      }
+      if (proposedRank < currentMaxRank || freshModel.id !== oldModel) {
+        return {
+          finalDecision: {
+            ...proposedDecision,
+            reason: `[Session Ratchet Reset: ${oldTier} -> ${session.maxTier}] ${proposedDecision.reason}`,
+            reasonCode: 'session.ratchet_reset',
+            reasonParams: {
+              ...(proposedDecision.reasonParams ?? {}),
+              from: oldTier,
+              to: session.maxTier,
+              ...(freshModel.id !== oldModel ? { fromModel: oldModel, toModel: freshModel.id } : {}),
+            },
+          },
+          session,
+          ratchetApplied: false,
+          ratchetReset: true,
+        };
+      }
+      return {
+        finalDecision: proposedDecision,
+        session,
+        ratchetApplied: false,
+        ratchetReset: false,
+      };
+    }
+
     if (proposedRank > currentMaxRank) {
       // 3A. Escalation triggered (e.g. lite -> plus or plus -> pro)
       const oldTier = session.maxTier;
+      const upgradedModel = resolveModelForTier(proposedDecision.targetTier);
       session.maxTier = proposedDecision.targetTier;
-      const upgradedModel = resolveModelForTier(session.maxTier);
       session.pinnedModel = upgradedModel.id;
       session.pinnedProvider = upgradedModel.provider;
       session.requestCount++;
@@ -1473,6 +1652,7 @@ export class SessionManager {
     requestItems: readonly string[],
     assistant: readonly OutputItem[],
     keyId?: string,
+    epochDigest?: string | null,
   ): void {
     if (!this.config.enabled || this.config.strategy === 'stateless') return;
     const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
@@ -1513,7 +1693,12 @@ export class SessionManager {
 
       this.markDirty();
       const session = this.sessions.get(scopedKey);
-      if (session) session.lastActiveAt = Date.now();
+      if (session) {
+        session.lastActiveAt = Date.now();
+        if (!session.placeholder && epochDigest) {
+          this.recordEpochPrefix(session, epochDigest);
+        }
+      }
     } catch {
       // Session tracking must never break routing.
     }

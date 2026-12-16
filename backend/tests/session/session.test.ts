@@ -6,7 +6,8 @@ import path from 'node:path';
 import { SessionManager } from '../../src/session/session-manager.js';
 import { ChatCompletionRequest } from '../../src/types/openai.js';
 import { RoutingDecision, TierLevel, TierModelConfig } from '../../src/types/router.js';
-import { registerTurn, resolveIR, inputOf, toIR } from '../helpers/ir.js';
+import { registerTurn, resolveIR, inputOf, outputOf, toIR } from '../helpers/ir.js';
+import type { InputItem, OutputItem } from '../../src/ir/types.js';
 import { classifyRequestPurpose } from '../../src/session/session-purpose.js';
 
 describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
@@ -1276,6 +1277,489 @@ describe('pinsModels — whether a ratchet pin is actually served', () => {
   it('is false for the defaults only when sessions are disabled', () => {
     assert.strictEqual(new SessionManager().pinsModels(), true);
     assert.strictEqual(new SessionManager({ enabled: false }).pinsModels(), false);
+  });
+});
+
+describe('Content-epoch prefix tracking & monotonic ratchet reset', () => {
+  const mkModel = (tier: TierLevel, suffix = 'default'): TierModelConfig => ({
+    id: `mock-${tier}-${suffix}`,
+    provider: `provider-${tier}`,
+    realModel: `real-${tier}-${suffix}`,
+    pricing: { input: 1, cacheRead: 0.1, output: 2 },
+    supportsStreaming: true,
+    supportsTools: true,
+    supportsJsonSchema: true,
+  });
+
+  const decisionFor = (tier: TierLevel, reasonCode = 'auto.default'): RoutingDecision => ({
+    targetTier: tier,
+    confidence: 0.9,
+    reason: `Proposed ${tier}`,
+    reasonCode,
+    needsSchemaValidation: false,
+  });
+
+  const startAndComplete = (
+    mgr: SessionManager,
+    sid: string,
+    tier: TierLevel,
+    items: InputItem[],
+    assistantReply: string | Parameters<typeof outputOf>[0] | OutputItem[],
+    modelFinder: (t: TierLevel) => TierModelConfig = (t) => mkModel(t),
+    opts: { allowIntercept?: boolean; resetRatchet?: boolean } = {},
+  ) => {
+    const epochItems = SessionManager.serializeEpochInput(items);
+    const epochDigest = SessionManager.epochPrefixDigest(epochItems);
+    const res = mgr.applyRatchet(sid, decisionFor(tier), modelFinder, {
+      ...opts,
+      epochRequestDigest: epochDigest,
+    });
+    const out = Array.isArray(assistantReply) ? assistantReply : outputOf(assistantReply);
+    mgr.registerCompletedTurn(
+      sid,
+      SessionManager.serializeInput(items),
+      out,
+      undefined,
+      epochDigest,
+    );
+    return res;
+  };
+
+  it('normal multi-turn growth, tool loops, and <=10-turn rollbacks stay on the same epoch without reset', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-normal';
+
+    // Turn 1: escalates to pro
+    const turn1Items = inputOf([{ role: 'user', content: 'Design a Raft store' }]);
+    const r1 = startAndComplete(mgr, sid, 'pro', turn1Items, 'Here is the design');
+    assert.strictEqual(r1.session.maxTier, 'pro');
+
+    // Turn 2: prefix grows normally
+    const turn2Items = inputOf([
+      { role: 'user', content: 'Design a Raft store' },
+      { role: 'assistant', content: 'Here is the design' },
+      { role: 'user', content: 'Add snapshotting' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(turn2Items)),
+      false,
+      'growing history matches recorded prefix',
+    );
+    const r2 = startAndComplete(mgr, sid, 'plus', turn2Items, {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'read_file', arguments: '{"p":"raft.ts"}' } }],
+    });
+    assert.strictEqual(r2.finalDecision.targetTier, 'pro');
+
+    // Turn 3: tool loop with re-serialized arguments (dropped type, formatted JSON)
+    const turn3Items = inputOf([
+      { role: 'user', content: 'Design a Raft store' },
+      { role: 'assistant', content: 'Here is the design' },
+      { role: 'user', content: 'Add snapshotting' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'tc_1', function: { name: 'read_file', arguments: '{ "p": "raft.ts" }' } }] },
+      { role: 'tool', tool_call_id: 'tc_1', content: 'export const raft = 1;' },
+      { role: 'user', content: 'continue' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(turn3Items)), false);
+
+    // Turn 4: rollback / branch within 10 completed turns (drops turn 3)
+    const rollbackItems = inputOf([
+      { role: 'user', content: 'Design a Raft store' },
+      { role: 'assistant', content: 'Here is the design' },
+      { role: 'user', content: 'Actually try Paxos instead' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(rollbackItems)), false);
+  });
+
+  it('Turn-1 retry, Turn-1 assistant regeneration, and Turn-2+ assistant regeneration do not reset', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-regen';
+
+    const t1 = inputOf([{ role: 'user', content: 'Explain CRDTs' }]);
+    startAndComplete(mgr, sid, 'pro', t1, 'Initial answer v1');
+
+    // Turn 1 retry (same request)
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t1)), false);
+
+    // Turn 1 assistant regenerated (different assistant text after t1)
+    const t1Regen = inputOf([
+      { role: 'user', content: 'Explain CRDTs' },
+      { role: 'assistant', content: 'Completely regenerated v2 answer' },
+      { role: 'user', content: 'Give an example' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t1Regen)),
+      false,
+      'Turn-1 prefix [u1] hits before regenerated assistant',
+    );
+    startAndComplete(mgr, sid, 'plus', t1Regen, 'Example answer');
+
+    // Turn 2+ assistant regenerated
+    const t2Regen = inputOf([
+      { role: 'user', content: 'Explain CRDTs' },
+      { role: 'assistant', content: 'Completely regenerated v2 answer' },
+      { role: 'user', content: 'Give an example' },
+      { role: 'assistant', content: 'Rewritten example answer' },
+      { role: 'user', content: 'Thanks' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t2Regen)), false);
+  });
+
+  it('ignores system/developer prompt drift, sliding cache breakpoints, reasoning items, and in-place tool_result micro-compaction', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-benign-drift';
+
+    const t1: InputItem[] = [
+      { type: 'message', role: 'system', content: [{ type: 'text', text: 'Date: 2026-12-16 10:00' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Inspect logs', cache: { type: 'ephemeral' } }] },
+    ];
+    startAndComplete(mgr, sid, 'pro', t1, {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call_micro', type: 'function', function: { name: 'grep', arguments: '{"q":"err"}' } }],
+    });
+
+    // Next request: updated system clock, developer reminder, reasoning omitted,
+    // cache breakpoint slid to later turn, AND old tool_result cleared in-place (micro-compaction)
+    const t2: InputItem[] = [
+      { type: 'message', role: 'system', content: [{ type: 'text', text: 'Date: 2026-12-16 10:05' }] },
+      { type: 'message', role: 'developer', content: [{ type: 'text', text: 'Reminder: be concise' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Inspect logs' }] },
+      { type: 'tool_call', id: 'call_micro', callId: 'call_micro', name: 'grep', arguments: '{"q":"err"}' },
+      { type: 'tool_result', callId: 'call_micro', content: [{ type: 'text', text: '[Cleared old tool output]' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Summarize', cache: { type: 'ephemeral' } }] },
+    ];
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t2)),
+      false,
+      'benign harness/micro-compaction drift must not reset the ratchet',
+    );
+  });
+
+  it('detects full compaction (Claude Code summary rewrite) and resets pro/ultra down to plus', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-compact';
+
+    const t1 = inputOf([{ role: 'user', content: 'Architect multi-region failover' }]);
+    const r1 = startAndComplete(mgr, sid, 'ultra', t1, 'Detailed architecture...');
+    assert.strictEqual(r1.session.maxTier, 'ultra');
+    assert.strictEqual(r1.session.pinnedModel, 'mock-ultra-default');
+
+    // Client compacts entire transcript into a handover summary
+    const compacted = inputOf([
+      { role: 'user', content: 'This session is being continued from a previous conversation. Summary: ...' },
+    ]);
+    const epochItems = SessionManager.serializeEpochInput(compacted);
+    const compactedDigest = SessionManager.epochPrefixDigest(epochItems);
+    assert.strictEqual(mgr.isContentEpochNew(sid, epochItems), true);
+
+    const reset = mgr.applyRatchet(sid, decisionFor('plus'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: compactedDigest,
+    });
+    assert.strictEqual(reset.ratchetReset, true);
+    assert.strictEqual(reset.ratchetApplied, false, 'reset must not set ratchetApplied (prevents mislabeling as Ratchet up)');
+    assert.strictEqual(reset.session.maxTier, 'plus');
+    assert.strictEqual(reset.session.pinnedModel, 'mock-plus-default');
+    assert.strictEqual(reset.finalDecision.targetTier, 'plus');
+    assert.strictEqual(reset.finalDecision.reasonCode, 'session.ratchet_reset');
+    assert.deepStrictEqual(reset.finalDecision.reasonParams, {
+      from: 'ultra',
+      to: 'plus',
+      fromModel: 'mock-ultra-default',
+      toModel: 'mock-plus-default',
+    });
+
+    // Follow-up on the new epoch locks onto the reset tier (plus), and an out-of-order
+    // retry of Turn 1 still matches the rolling 10-slot FIFO without double-resetting.
+    mgr.registerCompletedTurn(sid, SessionManager.serializeInput(compacted), outputOf('Ready'), undefined, compactedDigest);
+    const followUp = inputOf([
+      { role: 'user', content: 'This session is being continued from a previous conversation. Summary: ...' },
+      { role: 'assistant', content: 'Ready' },
+      { role: 'user', content: 'Rename variable foo' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(followUp)), false);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t1)), false);
+    const locked = mgr.applyRatchet(sid, decisionFor('lite'), (t) => mkModel(t));
+    assert.strictEqual(locked.finalDecision.targetTier, 'plus');
+    assert.strictEqual(locked.finalDecision.reasonCode, 'session.ratchet');
+  });
+
+  it('detects Codex compaction preserving <environment_context> and Cline compaction keeping <task> after >10 turns (strict FIFO without refresh)', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+
+    // Codex: Turn 1 carries <environment_context> + user task -> digest hashes BOTH, not <environment_context> alone
+    const codexSid = 'sess-codex-compact';
+    const codexTurn1 = inputOf([
+      { role: 'user', content: '<environment_context>cwd=/repo</environment_context>' },
+      { role: 'user', content: 'Fix race condition in queue' },
+    ]);
+    startAndComplete(mgr, codexSid, 'pro', codexTurn1, 'Fixed.');
+    const codexCompacted = inputOf([
+      { role: 'user', content: '<environment_context>cwd=/repo</environment_context>' },
+      { role: 'user', content: 'Compacted checkpoint summary of previous work' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(codexSid, SessionManager.serializeEpochInput(codexCompacted)),
+      true,
+      'Codex compaction retaining leading environment_context must still miss',
+    );
+
+    // Cline: Turn 1 is ONLY <task>...</task> (1st FIFO slot), which survives 10 more
+    // completed turns (Turns 2..11 evict Turn 1's standalone [taskMsg]) and then compacts keeping <task> + summary
+    const clineSid = 'sess-cline-compact';
+    const taskMsg = { role: 'user' as const, content: '<task>Implement billing pipeline</task>' };
+    const history: Parameters<typeof inputOf>[0] = [taskMsg];
+    for (let i = 1; i <= 11; i++) {
+      startAndComplete(mgr, clineSid, 'pro', inputOf(history), `Step ${i} reply`);
+      history.push({ role: 'assistant', content: `Step ${i} reply` });
+      history.push({ role: 'user', content: `Step ${i + 1}` });
+    }
+    // Now 11 prefixes were recorded (1 per turn) without refreshing Turn-1's hash:
+    // Turn 1's standalone [taskMsg] digest has aged out of the 10-slot FIFO.
+    const clineCompacted = inputOf([
+      taskMsg,
+      { role: 'user', content: 'Conversation summary after truncation...' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(clineSid, SessionManager.serializeEpochInput(clineCompacted)),
+      true,
+      'Cline compaction after >10 completions must miss even when initial <task> is kept',
+    );
+  });
+
+  it('handles equal-tier resets (same vs rotated model), upward resets, sticky mode, and explicit mode', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-equal-and-up';
+
+    // Equal tier + same model -> preserves original reasonCode cleanly without spurious reset noise
+    const t1 = inputOf([{ role: 'user', content: 'Topic 1' }]);
+    startAndComplete(mgr, sid, 'plus', t1, 'Answer 1');
+    const t2 = inputOf([{ role: 'user', content: 'Topic 2' }]);
+    const t2Epoch = SessionManager.serializeEpochInput(t2);
+    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), true);
+    const sameModelReset = mgr.applyRatchet(sid, decisionFor('plus', 'judge.system_one'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t2Epoch),
+    });
+    assert.strictEqual(sameModelReset.ratchetReset, false);
+    assert.strictEqual(sameModelReset.finalDecision.reasonCode, 'judge.system_one');
+    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), false, 'new epoch prefix was recorded');
+
+    // Equal tier + rotated model (e.g. round_robin picks a new model) -> emits session.ratchet_reset with model change
+    const t3 = inputOf([{ role: 'user', content: 'Topic 3' }]);
+    const t3Epoch = SessionManager.serializeEpochInput(t3);
+    const rotatedReset = mgr.applyRatchet(sid, decisionFor('plus'), (t) => mkModel(t, 'rotated'), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t3Epoch),
+    });
+    assert.strictEqual(rotatedReset.ratchetReset, true);
+    assert.strictEqual(rotatedReset.ratchetApplied, false);
+    assert.strictEqual(rotatedReset.finalDecision.reasonCode, 'session.ratchet_reset');
+    assert.deepStrictEqual(rotatedReset.finalDecision.reasonParams, {
+      from: 'plus',
+      to: 'plus',
+      fromModel: 'mock-plus-default',
+      toModel: 'mock-plus-rotated',
+    });
+
+    // Upward proposal on reset -> emits session.escalated (not session.ratchet_reset)
+    const t4 = inputOf([{ role: 'user', content: 'Topic 4 hard math' }]);
+    const t4Epoch = SessionManager.serializeEpochInput(t4);
+    const upReset = mgr.applyRatchet(sid, decisionFor('pro'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t4Epoch),
+    });
+    assert.strictEqual(upReset.ratchetReset, false);
+    assert.strictEqual(upReset.ratchetApplied, true);
+    assert.strictEqual(upReset.finalDecision.reasonCode, 'session.escalated');
+
+    // Explicit mode (allowIntercept: false) never resets
+    const explicitIgnored = mgr.applyRatchet(sid, decisionFor('lite'), (t) => mkModel(t), {
+      allowIntercept: false,
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(SessionManager.serializeEpochInput(inputOf([{ role: 'user', content: 'Topic 5' }]))),
+    });
+    assert.strictEqual(explicitIgnored.ratchetReset, undefined);
+    assert.strictEqual(mgr.getSession(sid)?.maxTier, 'pro', 'explicit mode never drops session ceiling');
+
+    // Sticky strategy never resets
+    const stickyMgr = new SessionManager({ enabled: true, strategy: 'sticky' });
+    const stickySid = 'sess-sticky-no-reset';
+    startAndComplete(stickyMgr, stickySid, 'pro', t1, 'Sticky answer');
+    assert.strictEqual(stickyMgr.isContentEpochNew(stickySid, t2Epoch), false);
+    const stickyRes = stickyMgr.applyRatchet(stickySid, decisionFor('plus'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t2Epoch),
+    });
+    assert.strictEqual(stickyRes.finalDecision.targetTier, 'pro');
+    assert.strictEqual(stickyRes.finalDecision.reasonCode, 'session.sticky');
+  });
+
+  it('ignores empty assistant messages beside tool_calls on client resend and handles failed Turn-1 retry vs rephrase', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-empty-asst-and-fail';
+
+    // Failed Turn 1 (applyRatchet ran, registerCompletedTurn never did)
+    const t1 = inputOf([{ role: 'user', content: 'Initial attempt' }]);
+    const t1Epoch = SessionManager.serializeEpochInput(t1);
+    mgr.applyRatchet(sid, decisionFor('pro'), (t) => mkModel(t), {
+      epochRequestDigest: SessionManager.epochPrefixDigest(t1Epoch),
+    });
+
+    // Exact retry of failed Turn 1 hits without resetting
+    assert.strictEqual(mgr.isContentEpochNew(sid, t1Epoch), false);
+
+    // Rephrasing failed Turn 1 misses and can reset cleanly
+    const t1Rephrased = inputOf([{ role: 'user', content: 'Completely different prompt after failed turn 1' }]);
+    const t1RephrasedEpoch = SessionManager.serializeEpochInput(t1Rephrased);
+    assert.strictEqual(mgr.isContentEpochNew(sid, t1RephrasedEpoch), true);
+
+    // Complete a tool_call turn where assistant output has only tool_call (no assistant text item)
+    const turn2 = startAndComplete(mgr, sid, 'plus', t1Rephrased, {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'tc_empty', type: 'function', function: { name: 'ls', arguments: '{}' } }],
+    }, (t) => mkModel(t), { resetRatchet: true });
+    assert.strictEqual(turn2.session.maxTier, 'plus');
+
+    // Client resends with an explicit empty assistant MessageItem ([]) and empty text ([{type:'text',text:''}]) before tool_call
+    const resendEmptyArray: InputItem[] = [
+      ...t1Rephrased,
+      { type: 'message', role: 'assistant', content: [] },
+      { type: 'tool_call', id: 'tc_empty', callId: 'tc_empty', name: 'ls', arguments: '{}' },
+      { type: 'tool_result', callId: 'tc_empty', content: [{ type: 'text', text: 'ok' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'next' }] },
+    ];
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(resendEmptyArray)),
+      false,
+      'empty assistant message item beside tool_call must not cause false prefix miss',
+    );
+
+    const resendEmptyText: InputItem[] = [
+      ...t1Rephrased,
+      { type: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+      { type: 'tool_call', id: 'tc_empty', callId: 'tc_empty', name: 'ls', arguments: '{}' },
+      { type: 'tool_result', callId: 'tc_empty', content: [{ type: 'text', text: 'ok' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'next' }] },
+    ];
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(resendEmptyText)),
+      false,
+      'empty assistant text part beside tool_call must not cause false prefix miss',
+    );
+  });
+
+  it('survives >10 turns with Anthropic multi-text-block response-vs-resend asymmetry and stripped trailing user metadata', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-multiblock-15-turns';
+
+    const history: InputItem[] = [
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Build multi-region router' }] },
+    ];
+
+    for (let turn = 1; turn <= 15; turn++) {
+      const reqItems: InputItem[] =
+        turn === 1
+          ? [...history]
+          : [
+              ...history,
+              {
+                type: 'message',
+                role: 'user',
+                content: [{ type: 'text', text: `Step ${turn}\n<environment_details>ephemeral-${turn}</environment_details>` }],
+              },
+            ];
+
+      const epochItems = SessionManager.serializeEpochInput(reqItems);
+      if (turn > 1) {
+        assert.strictEqual(
+          mgr.isContentEpochNew(sid, epochItems),
+          false,
+          `Turn ${turn} must stay on same epoch even after Turn 1 ages out of 10-slot FIFO`,
+        );
+      }
+
+      // Simulate AnthropicMessagesStreamDecoder / anthropicResponseToIR emitting
+      // TWO separate MessageItems for one assistant turn (e.g. split around thinking).
+      const upstreamMultiBlockOutput: OutputItem[] = [
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: `Part A ${turn}` }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: `Part B ${turn}` }] },
+      ];
+      startAndComplete(mgr, sid, turn === 1 ? 'pro' : 'plus', reqItems, upstreamMultiBlockOutput);
+
+      if (turn > 1) {
+        // Harness strips transient <environment_details> from Turn k's user message before Turn k+1
+        history.push({ type: 'message', role: 'user', content: [{ type: 'text', text: `Step ${turn}` }] });
+      }
+      // Client's anthropicRequestToIR (`itemsFromMessage`) merges consecutive text blocks into ONE MessageItem on resend!
+      history.push({
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'text', text: `Part A ${turn}` },
+          { type: 'text', text: `Part B ${turn}` },
+        ],
+      });
+    }
+
+    // Turn 16: client compacts conversation -> must miss and trigger reset
+    const compacted = inputOf([
+      { role: 'user', content: 'Compacted summary of the 15 turns' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(compacted)), true);
+  });
+
+  it('leaves session state intact if resolveModelForTier throws during reset or escalation in applyRatchet', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-exception-safety';
+
+    const t1 = inputOf([{ role: 'user', content: 'Initial work' }]);
+    const r1 = startAndComplete(mgr, sid, 'plus', t1, 'ok');
+    const initialPrefixes = [...(r1.session.recentPrefixes ?? [])];
+
+    // Escalation failure must not leave session.maxTier bumped past pinnedModel
+    assert.throws(() => {
+      mgr.applyRatchet(
+        sid,
+        decisionFor('pro'),
+        () => {
+          throw new Error('empty pro pool');
+        },
+      );
+    }, /empty pro pool/);
+    const afterEscFail = mgr.getSession(sid)!;
+    assert.strictEqual(afterEscFail.maxTier, 'plus');
+    assert.strictEqual(afterEscFail.pinnedModel, 'mock-plus-default');
+    assert.strictEqual(afterEscFail.pinnedProvider, 'provider-plus');
+    assert.strictEqual(afterEscFail.requestCount, 1);
+    assert.deepStrictEqual(afterEscFail.historyTiers, ['plus']);
+
+    // Reset failure must not mutate maxTier, requestCount, or recentPrefixes
+    const compacted = inputOf([{ role: 'user', content: 'Compacted topic' }]);
+    const compactedEpoch = SessionManager.serializeEpochInput(compacted);
+    assert.throws(() => {
+      mgr.applyRatchet(
+        sid,
+        decisionFor('lite'),
+        () => {
+          throw new Error('empty lite pool');
+        },
+        {
+          resetRatchet: true,
+          epochRequestDigest: SessionManager.epochPrefixDigest(compactedEpoch),
+        },
+      );
+    }, /empty lite pool/);
+    const afterResetFail = mgr.getSession(sid)!;
+    assert.strictEqual(afterResetFail.maxTier, 'plus');
+    assert.strictEqual(afterResetFail.pinnedModel, 'mock-plus-default');
+    assert.strictEqual(afterResetFail.pinnedProvider, 'provider-plus');
+    assert.strictEqual(afterResetFail.requestCount, 1);
+    assert.deepStrictEqual(afterResetFail.historyTiers, ['plus']);
+    assert.deepStrictEqual(afterResetFail.recentPrefixes, initialPrefixes);
   });
 });
 

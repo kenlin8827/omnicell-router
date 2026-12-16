@@ -30,6 +30,7 @@ const REASON_KEY: Record<string, string> = {
   'explicit.model': 'routing.reason.explicitModel',
   'session.escalated': 'routing.reason.sessionEscalated',
   'session.ratchet': 'routing.reason.sessionRatchet',
+  'session.ratchet_reset': 'routing.reason.sessionRatchetReset',
   'session.preserved': 'routing.reason.sessionPreserved',
   'session.continuation': 'routing.reason.sessionContinuation',
   'session.sticky': 'routing.reason.sessionSticky',
