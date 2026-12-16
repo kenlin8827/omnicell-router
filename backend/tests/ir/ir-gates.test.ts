@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { ModelRegistration } from '../../src/config/types.js';
 import { anthropicRequestToIR, canonicalToAnthropicPayload, canonicalToAnthropicResponse } from '../../src/ir/adapters/anthropic-messages.js';
 import { irToChatRequest, irToChatResponse } from '../../src/ir/adapters/openai-chat.js';
-import { TOOL_RESULT_ERROR_MARKER } from '../../src/ir/adapters/tool-error.js';
+import { degradedToolResultParts, TOOL_RESULT_ERROR_MARKER } from '../../src/ir/adapters/tool-error.js';
 import { canonicalToGooglePayload } from '../../src/ir/adapters/google-gemini.js';
 import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
 import { canonicalToResponsesObject } from '../../src/ir/adapters/openai-responses-output.js';
@@ -164,6 +164,161 @@ describe('IR fail-visible request gates', () => {
       type: 'message', role: 'user', content: [{ type: 'text', text: 'x', cache: { raw: { mode: 'explicit' } } }],
     }];
     expect(() => canonicalToAnthropicPayload(request({ input: cached }), model)).toThrow(/Foreign raw cache breakpoints/);
+  });
+
+  test('tool-result media degrades per part kind on text-only slots and passes natively elsewhere (ADR-0054 §4)', () => {
+    const chatInput: CanonicalRequest['input'] = [
+      { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'shot', arguments: '{}' },
+      {
+        type: 'tool_result', callId: 'call_1',
+        content: [
+          { type: 'text', text: 'see attached' },
+          { type: 'image', source: { kind: 'url', url: 'https://x.test/s.png' } },
+        ],
+      },
+    ];
+    const chat = irToChatRequest(request({ input: chatInput }), 'upstream');
+    expect(chat.messages.at(-1)).toMatchObject({
+      role: 'tool',
+      tool_call_id: 'call_1',
+      content: 'see attached\n\n[image omitted]',
+    });
+
+    // Gemini admits image AND file parts on the wire; its functionResponse slot is
+    // text/JSON only, so each non-text part degrades to a kind-named placeholder.
+    const geminiInput: CanonicalRequest['input'] = [
+      { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'shot', arguments: '{}' },
+      {
+        type: 'tool_result', callId: 'call_1',
+        content: [
+          { type: 'text', text: 'see attached' },
+          { type: 'image', source: { kind: 'url', url: 'https://x.test/s.png' } },
+          { type: 'file', source: { kind: 'base64', mediaType: 'application/pdf', data: 'AA==' } },
+        ],
+      },
+    ];
+    const gemini = canonicalToGooglePayload(request({ input: geminiInput }), model);
+    const parts = gemini.contents.at(-1)!.parts as Array<{ functionResponse?: { name: string; response: Record<string, unknown> } }>;
+    expect(parts[0]!.functionResponse).toEqual({
+      name: 'shot',
+      response: { result: 'see attached\n[image omitted]\n[file omitted]' },
+    });
+    const geminiFailed = canonicalToGooglePayload(request({
+      input: [
+        geminiInput[0]!,
+        {
+          type: 'tool_result', callId: 'call_1', isError: true,
+          content: [
+            { type: 'text', text: 'see attached' },
+            { type: 'image', source: { kind: 'url', url: 'https://x.test/s.png' } },
+          ],
+        },
+      ],
+    }), model);
+    const failedParts = geminiFailed.contents.at(-1)!.parts as Array<{ functionResponse?: { response: Record<string, unknown> } }>;
+    expect(failedParts[0]!.functionResponse!.response).toEqual({ error: 'see attached\n[image omitted]' });
+
+    // Native slots carry the non-text parts unchanged.
+    const nativeInput: CanonicalRequest['input'] = [
+      { type: 'tool_call', id: 'fc_1', callId: 'call_1', name: 'shot', arguments: '{}' },
+      {
+        type: 'tool_result', callId: 'call_1',
+        content: [
+          { type: 'text', text: 'see attached' },
+          { type: 'image', source: { kind: 'url', url: 'https://x.test/s.png' } },
+          { type: 'file', source: { kind: 'base64', mediaType: 'application/pdf', data: 'AA==' } },
+        ],
+      },
+    ];
+    const anthropic = canonicalToAnthropicPayload(request({ input: nativeInput }), model);
+    const anthropicContent = JSON.stringify(anthropic.messages.at(-1)!.content);
+    expect(anthropicContent).toContain('"type":"image"');
+    expect(anthropicContent).toContain('"type":"document"');
+    const responses = canonicalToResponsesPayload(request({ input: nativeInput }), model) as unknown as {
+      input: Array<{ type?: string; output?: unknown }>;
+    };
+    const output = JSON.stringify(responses.input.find((item) => item.type === 'function_call_output')?.output);
+    expect(output).toContain('input_image');
+    expect(output).toContain('input_file');
+
+    // The trace counter mirrors the encoder: text-only slots count, native slots stay zero.
+    expect(degradedToolResultParts(request({ input: chatInput }), 'openai-chat')).toBe(1);
+    expect(degradedToolResultParts(request({ input: geminiInput }), 'google-gemini')).toBe(2);
+    expect(degradedToolResultParts(request({ input: nativeInput }), 'anthropic-messages')).toBe(0);
+    expect(degradedToolResultParts(request({ input: nativeInput }), 'openai-responses')).toBe(0);
+  });
+
+  test('Anthropic-protocol tool_result media degrades on text-only egress and passes natively on native egress (ADR-0054 §4)', () => {
+    // The 2026-12-15 production 400s arrived on the ANTHROPIC protocol: a `/v1/messages`
+    // tool_result carrying an image (and, for a PDF read, a document block) routed to a
+    // text-only outbound wire. The inbound adapter turns those into IR image/file parts.
+    const ir = anthropicRequestToIR({
+      model: 'auto', max_tokens: 64,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'inspect the attachment' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'read_files', input: {} }] },
+        {
+          role: 'user',
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'toolu_1',
+            content: [
+              { type: 'text', text: 'see attached' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+              { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } },
+            ],
+          }],
+        },
+      ],
+    });
+    const result = ir.input.find((item) => item.type === 'tool_result');
+    expect(result?.type === 'tool_result' && result.content.map((p) => p.type)).toEqual(['text', 'image', 'file']);
+
+    // Slot-scoped gate: a text-only tool-result slot admits EVERY non-text part, even a kind
+    // the wire's `parts` table lacks (`file` on chat) — the encoder replaces it wholesale.
+    expect(() => assertCanonicalRequestSupported(ir, 'openai-chat')).not.toThrow();
+    expect(() => assertCanonicalRequestSupported(ir, 'google-gemini')).not.toThrow();
+    const chat = irToChatRequest(ir, 'upstream');
+    expect(chat.messages.at(-1)).toMatchObject({
+      role: 'tool',
+      tool_call_id: 'toolu_1',
+      content: 'see attached\n\n[image omitted]\n\n[file omitted]',
+    });
+    const gemini = canonicalToGooglePayload(ir, model);
+    const geminiParts = gemini.contents.at(-1)!.parts as Array<{ functionResponse?: { name: string; response: Record<string, unknown> } }>;
+    expect(geminiParts[0]!.functionResponse).toEqual({
+      name: 'read_files',
+      response: { result: 'see attached\n[image omitted]\n[file omitted]' },
+    });
+
+    // The NATIVE tier is about the outbound tool-result slot (Anthropic/Responses), not
+    // an exemption for Anthropic-protocol clients: those wires carry image/document blocks.
+    const anthropic = canonicalToAnthropicPayload(ir, model);
+    const anthropicContent = JSON.stringify(anthropic.messages.at(-1)!.content);
+    expect(anthropicContent).toContain('"type":"image"');
+    expect(anthropicContent).toContain('"type":"document"');
+    const responses = canonicalToResponsesPayload(ir, model) as unknown as {
+      input: Array<{ type?: string; output?: unknown }>;
+    };
+    const output = JSON.stringify(responses.input.find((item) => item.type === 'function_call_output')?.output);
+    expect(output).toContain('input_image');
+    expect(output).toContain('input_file');
+
+    expect(degradedToolResultParts(ir, 'openai-chat')).toBe(2);
+    expect(degradedToolResultParts(ir, 'google-gemini')).toBe(2);
+    expect(degradedToolResultParts(ir, 'anthropic-messages')).toBe(0);
+    expect(degradedToolResultParts(ir, 'openai-responses')).toBe(0);
+
+    // The carve-out is scoped to the tool_result slot: a plain message carrying a file part
+    // on a chat wire still refuses `file_part` — the wire-level `parts` table is unchanged.
+    const plainFile = request({
+      input: [{
+        type: 'message', role: 'user',
+        content: [{ type: 'file', source: { kind: 'base64', mediaType: 'application/pdf', data: 'JVBERi0=' } }],
+      }],
+    });
+    expect(() => assertCanonicalRequestSupported(plainFile, 'openai-chat')).toThrow(IrUnsupportedError);
+    expect(() => assertCanonicalRequestSupported(plainFile, 'openai-chat')).toThrow(/file/);
   });
 
   test('Responses request gate rejects foreign signatures but still accepts encrypted reasoning', () => {

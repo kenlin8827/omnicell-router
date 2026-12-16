@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { serve } from 'bun';
 import type { RouterConfig, ProviderConfig } from '../../src/config/types.js';
+import { anthropicRequestToIR } from '../../src/ir/adapters/anthropic-messages.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
@@ -111,13 +112,19 @@ afterEach(() => {
   server = null;
 });
 
-async function startChatUpstream(): Promise<{ base: string; hits: () => number }> {
+async function startChatUpstream(): Promise<{
+  base: string;
+  hits: () => number;
+  bodies: () => Array<Record<string, any>>;
+}> {
   let hits = 0;
+  const bodies: Array<Record<string, any>> = [];
   const started = serve({
     port: 0,
     hostname: '127.0.0.1',
-    fetch(req) {
+    async fetch(req) {
       hits++;
+      bodies.push(await req.json().catch(() => ({})) as Record<string, any>);
       return Response.json({
         id: 'chatcmpl-skip',
         object: 'chat.completion',
@@ -129,7 +136,7 @@ async function startChatUpstream(): Promise<{ base: string; hits: () => number }
     },
   });
   server = started;
-  return { base: `http://127.0.0.1:${started.port}/v1`, hits: () => hits };
+  return { base: `http://127.0.0.1:${started.port}/v1`, hits: () => hits, bodies: () => bodies };
 }
 
 async function startGemUpstream(): Promise<{ base: string; hits: () => number }> {
@@ -202,6 +209,76 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     expect(upstream.hits()).toBe(1);
     const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
     expect(trace.request.absorbedCacheMarkers).toBe(1);
+  });
+
+  it('counts degraded tool-result media on the trace when a text-only tool slot serves the request', async () => {
+    // ADR-0054 §4, end to end: the screenshot tool result is admitted by the gate
+    // and the Gemini encoder replaces the image part with [image omitted] in band.
+    // The count mirrors the encoder so the loss is measurable on the trace plane.
+    const upstream = await startGemUpstream();
+    const orchestrator = boot(upstream.base);
+    const mediaResult: InputItem[] = [
+      plainUser,
+      { type: 'tool_call', id: 'call_1', name: 'take_screenshot', arguments: '{}' },
+      {
+        type: 'tool_result',
+        callId: 'call_1',
+        content: [
+          { type: 'text', text: 'see attached' },
+          { type: 'image', source: { kind: 'url', url: 'https://example.test/shot.png' } },
+        ],
+      },
+    ];
+
+    const result = await orchestrator.process(request('combo-mixed', mediaResult));
+
+    expect(result.structuralSkips).toBeUndefined();
+    expect(result.modelUsed).toBe('gem');
+    expect(upstream.hits()).toBe(1);
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace.request.degradedToolResultParts).toBe(1);
+  });
+
+  it('degrades Anthropic-protocol tool_result media on a Chat egress and counts it on the trace (ADR-0054 §4)', async () => {
+    // The 2026-12-15 production path: a Claude-protocol client posts /v1/messages
+    // with a tool_result carrying an image and a PDF; routing lands on a text-only
+    // outbound wire (the chat member). Before the fix the chat encoder threw
+    // `tool_result_content` (image) and the gate refused `file_part` (document),
+    // surfacing as an Anthropic-shaped 400. Now the slot degrades in band and serves.
+    const upstream = await startChatUpstream();
+    const orchestrator = boot(upstream.base);
+    const ir = anthropicRequestToIR({
+      model: 'auto', max_tokens: 64,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'inspect the attachment' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'read_files', input: {} }] },
+        {
+          role: 'user',
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'toolu_1',
+            content: [
+              { type: 'text', text: 'see attached' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+              { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } },
+            ],
+          }],
+        },
+      ],
+    });
+
+    const result = await orchestrator.process({ ...ir, model: 'chat' }, { wire: 'anthropic-messages' });
+
+    expect(result.structuralSkips).toBeUndefined();
+    expect(result.modelUsed).toBe('chat');
+    expect(upstream.hits()).toBe(1);
+    const toolMessage = upstream.bodies()[0]!.messages.find((m: { role: string }) => m.role === 'tool');
+    expect(toolMessage).toMatchObject({
+      tool_call_id: 'toolu_1',
+      content: 'see attached\n\n[image omitted]\n\n[file omitted]',
+    });
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace.request.degradedToolResultParts).toBe(2);
   });
 
   it('reports NO structural skip when the request is encodable on the dialed wire', async () => {

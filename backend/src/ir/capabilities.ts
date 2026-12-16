@@ -39,6 +39,22 @@ export interface ProtocolCapabilities {
    */
   toolResultError: 'field' | 'inband' | 'none';
   /**
+   * What a `tool_result`'s CONTENT slot can carry.
+   * 'native'    — the wire's tool-result carrier accepts non-text content parts
+   *               (Anthropic `tool_result` blocks, Responses `function_call_output`
+   *               parts).
+   * 'text-only' — the slot carries text only (chat `role:"tool"` message text,
+   *               Gemini `functionResponse.response`), so non-text parts degrade
+   *               in band to a `[<kind> omitted]` placeholder
+   *               (ir/adapters/tool-error.ts) instead of failing the request
+   *               (ADR-0054 §4 amendment). The gate ADMITS every non-text part
+   *               inside a `tool_result` on this slot, regardless of the
+   *               wire-level `parts`/`sources` table, because the encoder
+   *               replaces the part wholesale; a plain message part keeps the
+   *               wire-level checks.
+   */
+  toolResultContent: 'native' | 'text-only';
+  /**
    * Whether this wire can carry an instruction AFTER the first user turn at the position
    * the client sent it — the vendor name for the feature is a MID-CONVERSATION SYSTEM
    * TURN (Anthropic beta `mid-conversation-system-2026-04-07`; the fallback is folding it
@@ -129,6 +145,8 @@ const OPENAI_CHAT: ProtocolCapabilities = {
   user: true,
   streamOptions: true,
   toolResultError: 'inband',
+  // `role:"tool"` message content is text only; non-text parts degrade in band.
+  toolResultContent: 'text-only',
   midConversationSystem: true,
   nativeStreaming: true,
 };
@@ -144,6 +162,8 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
   // output as the shared `[tool error] ` marker (adapters/tool-error.ts) — the
   // same in-band tier the chat wires use, not a refusal (ADR-0054 §1).
   toolResultError: 'inband',
+  // `function_call_output.output` carries input_text/input_image/input_file parts.
+  toolResultContent: 'native',
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: true,
   toolStrict: true,
@@ -186,6 +206,8 @@ const ANTHROPIC: ProtocolCapabilities = {
   reasoningBudget: true,
   reasoningSummary: false,
   toolResultError: 'field',
+  // `tool_result` content blocks carry text/image/document natively.
+  toolResultContent: 'native',
   midConversationSystem: true,
   responseFormat: { json_schema: true },
   textVerbosity: false,
@@ -220,6 +242,8 @@ const GOOGLE: ProtocolCapabilities = {
   reasoningBudget: true,
   reasoningSummary: false,
   toolResultError: 'inband',
+  // `functionResponse.response` is a text/JSON Struct; non-text parts degrade in band.
+  toolResultContent: 'text-only',
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: false,
   toolStrict: false,

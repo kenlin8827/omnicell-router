@@ -374,7 +374,24 @@ function validateItem(
       'cache_item_breakpoint', 'Item-level cache breakpoints', stripCarrierExtensions,
     );
   }
-  for (const part of item.content) validatePart(part, protocol, caps, stripCarrierExtensions);
+  for (const part of item.content) {
+    // ADR-0054 §4: on a text-only tool-result slot every non-text part has a
+    // decided in-band representation (`[<kind> omitted]`, adapters/tool-error.ts),
+    // so the wire-level part table (`parts` / `sources` / `extension`) must not
+    // refuse it — the encoder replaces the whole part before rendering. The
+    // carve-out is scoped to the tool_result slot: a plain message carrying a
+    // file part on chat still refuses `file_part`.
+    if (item.type === 'tool_result' && part.type !== 'text' && caps.toolResultContent === 'text-only') {
+      if ('cache' in part && part.cache) {
+        validateCache(
+          part.cache, protocol, cacheTierFor(caps, 'part_breakpoint'),
+          'cache_part_breakpoint', 'Content cache breakpoints', stripCarrierExtensions,
+        );
+      }
+      continue;
+    }
+    validatePart(part, protocol, caps, stripCarrierExtensions);
+  }
 }
 
 function validateOutputPart(part: ContentPart, protocol: ProtocolId, caps: ProtocolCapabilities): void {

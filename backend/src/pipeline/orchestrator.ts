@@ -34,6 +34,7 @@ import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
 import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
+import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
 
 /**
  * Gate codes a LATER step of the candidate loop can still cure for the same
@@ -2639,6 +2640,10 @@ export class PipelineOrchestrator {
         // encoder received, so the reported number describes this response and not a
         // candidate that was planned and skipped.
         absorbedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).absorbed,
+        // ADR-0054 §4: non-text tool_result parts the served wire's text-only tool
+        // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
+        // encoder received, so a lossy degradation is countable and never silent.
+        degradedToolResultParts: degradedToolResultParts(normalizedRequest, servedWire),
         // Response shape actually written to the client (surface-owned: the
         // C-3-normalized ask, or `client.mode: always` forcing SSE).
         clientStream: context?.clientStream === true,

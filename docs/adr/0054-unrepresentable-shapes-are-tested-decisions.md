@@ -80,7 +80,7 @@ rather than for a current row.
 
 ## §3 What the census asserts
 
-`backend/tests/ir/encodability-census.test.ts` runs seventeen shapes against the
+`backend/tests/ir/encodability-census.test.ts` runs nineteen shapes against the
 four core wires (the Chat dial carries the executor's own strip policy,
 `stripCarrierExtensions`), and asserts:
 
@@ -143,6 +143,48 @@ projection point that closes it for every caller, present and future. Pinned by
 `backend/tests/ir/ir-conformance.test.ts` ("derives an absent tool-call item id
 from the correlation id instead of crashing").
 
+**§4 amendment — tool-result media degrades in band (2026-12-15).** The
+2026-12-15 production 400s arrived on the ANTHROPIC protocol: a Claude-protocol
+client (`/v1/messages`) sent a `tool_result` carrying an image (a `document`/PDF
+block in the same slot becomes an IR `file` part) and the request was routed to
+a text-only outbound wire (a chat-shape member or Gemini). The wire-level,
+slot-blind gate admitted the image part (`parts.image === true` is a wire-level
+fact) while both the chat and Gemini encoders threw `tool_result_content` ("Chat
+tool messages carry text only"), and a document part was stopped even earlier by
+the same slot-blind gate with `file_part` — a live divergence of this exact
+class, delivered to the client as an Anthropic-shaped 400. The fix is an in-band
+degradation driven by a new SLOT fact, `toolResultContent: 'native' |
+'text-only'` in `capabilities.ts`: the OUTBOUND Anthropic `tool_result` content
+blocks and Responses `function_call_output.output` parts are native; the chat
+`role:"tool"` message text and Gemini's text/JSON `functionResponse.response`
+are text-only. "Native" is a fact about the outbound slot, never about the
+ingress protocol — an Anthropic-protocol client routed to a text-only wire is
+degraded exactly like any other client. A text-only slot replaces every
+non-text part with `[<kind> omitted]` (`toolResultOmittedMarker` in
+`ir/adapters/tool-error.ts` — `[image omitted]`, `[file omitted]`,
+`[audio omitted]`, `[refusal omitted]`, `[extension omitted]`), never a
+catch-all `[image omitted]` for every kind; the `[tool error] ` prefix composes
+with it. Gate admission is SLOT-SCOPED to match: on a text-only tool-result slot
+the gate admits EVERY non-text part — any kind, regardless of the wire-level
+`parts` / `sources` / extension table — because the encoder replaces the part
+wholesale before rendering. The wire-level `parts` table and `refusals[]` stay
+unchanged; a plain (non-`tool_result`) message part keeps the wire-level checks
+(a `file` part in a plain message on chat still refuses `file_part`). The
+canonical IR and reverse adapters are untouched — the placeholder exists only on
+the southbound rendered wire, and call/result pairing still correlates. The
+degradation is COUNTED instead of silent:
+`degradedToolResultParts(normalizedRequest, servedWire)` stamps
+`trace.request.degradedToolResultParts`, which `TraceTracker.getSessionAggregates`
+sums into `degradedToolResultParts` / `degradedToolResultTurns` for the session
+console. Pinned by the `tool-result-media` and `tool-result-document` census
+cases (all four wires `null`), `tests/ir/ir-chat` and `tests/ir/ir-gates`
+(per-kind markers, error composition, native pass-through, counter values, an
+Anthropic-protocol `tool_result` carrying image + document admitted through the
+slot-scoped gate while a plain-message `file_part` still refuses) and
+`tests/pipeline/structural-skip` (Gemini serves the request, and an
+Anthropic-protocol ingress routed to a Chat member serves with `[image omitted]`
+/ `[file omitted]` on the upstream body and the trace records the count).
+
 ## §5 Why this is not a golden-byte snapshot
 
 `ir-golden-fixtures.test.ts` pins BYTES for a small sanitized corpus, so a render
@@ -154,8 +196,9 @@ promises, and it must be argued in a record rather than noticed in a diff.
 ## §6 What this does NOT decide
 
 - Which refused shapes become portable. ADR-0051 §7 (Responses mid system) and
-  ADR-0053 (absorbed breakpoints) have landed, and `tool_result_error` was retired by
-  the §1 amendment above. `audio_part` stays REFUSED (status `permanent`, model scope), and
+  ADR-0053 (absorbed breakpoints) have landed, `tool_result_error` was retired by
+  the §1 amendment above, and non-text `tool_result` parts degrade in band for
+  every ingress protocol by the §4 amendment. `audio_part` stays REFUSED (status `permanent`, model scope), and
   that is the decided answer rather than a waiting room: Chat Completions carries
   `input_audio` only on an audio-capable endpoint, which is a fact about a MODEL, while the
   encodability gate adjudicates a PROTOCOL. A per-model audio tier would turn a model fact
@@ -192,4 +235,8 @@ had to be deleted: the tier never had one, because the generic declaration-order
 already skipped a refusing wire — for this shape it is now the whole rule. `audio_part`
 is the one shape refused on MODEL scope rather than protocol scope, which is why closing it
 would need a new capability AXIS (per-model audio) and not an ADR edit; its census row owns
-the refusal, permanently, until such an axis exists.
+the refusal, permanently, until such an axis exists. The §4 amendment followed in the same
+window: a `tool_result` carrying media admits on every core wire (the gate carve-out is
+slot-scoped to a text-only tool-result slot, whatever ingress protocol produced it), the
+text-only tool slots render `[<kind> omitted]` in band, the native slots pass the part
+through, and the count rides `trace.request.degradedToolResultParts`.

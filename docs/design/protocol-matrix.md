@@ -31,6 +31,7 @@ The common fixtures contain semantics every target can express: instructions, or
 | Structured output | JSON object/schema | JSON object/schema | JSON schema mapping | JSON object/schema |
 | Reasoning controls | effort mapping | effort, budget, summary, signatures | budget, signatures | budget, thought signatures |
 | Tool-result error status | in-band text prefix (`[tool error] `) | in-band text prefix (`[tool error] `) | `is_error` field | `error` key in `functionResponse` |
+| Tool-result content parts | text-only slot: non-text parts degrade in band to `[<kind> omitted]` | native (`input_text` / `input_image` / `input_file`) | native (content blocks) | text-only slot: non-text parts degrade in band to `[<kind> omitted]` |
 | Multiple candidates | Yes | No | No | Yes |
 | Response annotations | No | Yes | Yes | opaque carrier extension only |
 | Request cache controls | key plus carrier-owned breakpoints; generic upstream strips foreign markers | key, retention, options, part/item breakpoint | system/part/tool/item `cache_control`; per-marker `ttl`; request-level retention refused | none advertised |
@@ -65,6 +66,31 @@ without it. No core wire answers `'none'` any more, so the tier changes no dial
 today; a wire at that tier is skipped by the declaration-order scan exactly like
 any other structural refusal, and the `field` tier buys no rescue privilege
 beyond it.
+
+**Tool-result content parts.** `toolResultContent: 'native' | 'text-only'` is
+the SLOT fact. The OUTBOUND Anthropic `tool_result` content blocks and Responses
+`function_call_output.output` parts are native; Chat (`role:"tool"` message
+text) and Gemini (`functionResponse.response`, a text/JSON Struct) are
+text-only. The distinction is about the outbound slot only, never about the
+ingress protocol: the 2026-12-15 production 400s arrived on the ANTHROPIC
+protocol (a `/v1/messages` `tool_result` carrying an image, and a `document`
+block becoming an IR `file` part, routed to a text-only outbound wire), where
+the slot-blind wire-level gate admitted the image while the chat/Gemini
+encoders refused ("Chat tool messages carry text only"), and the document was
+stopped at the gate as `file_part` (ADR-0054 §4 amendment). On a text-only slot
+every non-text part degrades in band to a `[<kind> omitted]` placeholder
+(`toolResultOmittedMarker` in `ir/adapters/tool-error.ts`, e.g. `[image omitted]`,
+`[file omitted]`, `[audio omitted]`), composing with the `[tool error] ` prefix
+on a failed result, instead of failing the request; gate admission is
+slot-scoped to match — on a text-only tool-result slot the gate admits EVERY
+non-text part (any kind, regardless of the wire-level `parts` / `sources` /
+extension table) because the encoder replaces the part wholesale, while a plain
+(non-`tool_result`) message part keeps the wire-level checks (`file` on chat
+still refuses `file_part`). The canonical IR and reverse adapters never see the
+placeholder, and the count of replaced parts is stamped on
+`trace.request.degradedToolResultParts` (summed per session as
+`degradedToolResultParts` / `degradedToolResultTurns`) so a lossy degradation is
+measurable.
 
 **Mid-conversation system instructions.** A `system` / `developer` item sent AFTER the first user turn is turn-scoped, not prompt-level, and keeps its index (ADR-0051). The boundary is computed in exactly one place, `ir/system-placement.ts:planSystemPlacement` → `{ leading, midConversation, expired }`, where the cut is the first `user` message or `tool_result`; `prompt-optimizer.ts:normalizeMessages` and `compression/index.ts:restoreSystemItems` may only front-load items from the `leading` bucket. `capabilities.ts:midConversationSystem` is the per-protocol fact — `openai-chat` renders a real in-place `system` message and `anthropic-messages` a standalone mid-conversation `{role:'system'}` turn (relaying the vendor `clear_at`, and deriving the `mid-conversation-system-2026-04-07` / `mid-conversation-system-clear-at-2026-08-21` beta tokens from the ENCODED payload, never a config table), `openai-responses` renders an `input` message item whose `role` is `system`/`developer` at the client's own index (the carrier already emits one whenever an item-level cache breakpoint must ride it), while `google-gemini` (`systemInstruction`) has ONE prompt slot and therefore keeps a documented fold that only merges plain-text items, so a client breakpoint is never re-anchored onto rewritten text. `compatibility.foldMidConversationSystem` (provider and model scope, default off, read only by `systemPlacementFor`) is the operator opt-out for a chat-compat host that 400s on `system` at index > 0; an unplaceable instruction is folded rather than refused, because Claude Code sticky-rejects the whole beta family on a refusal and a 400 would also disable `mid-conversation-tool-changes-2026-07-01`, `inline-tools` and `tool_reference`. An item whose scope has already passed (`clearAt: 'next_user_message'` with a later user OR tool turn) is withheld on every wire, folded ones included — folding an expired rule is precisely the permanence the client asked to remove. `clear_at_least` belongs to `context-management-2025-06-27` and is out of scope here.
 
@@ -121,7 +147,7 @@ Capture stays on the two physical HTTP exchanges, not on the IR: client events r
 - `bun run test` — hermetic isolated suite; no live provider calls.
 - `bun run test -- ir-matrix ir-golden-fixtures provider-native-streams compression-integrity system-placement prod-replay-system-placement stream-resource-boundaries` — focused conversion/resource suite.
 - `bun run bench:ir` — deterministic local baseline for four request renderers, four native decoders, long context, 10k deltas, the 48 streaming combinations, slow-client backpressure and concurrent heap use. Results are machine measurements, not portable CI timing thresholds.
-- `bun --no-env-file scripts/test-isolated.ts ir/encodability-census` — the refusal ledger (ADR-0054): seventeen shapes × four core wires, asserting the admission verdict AND the refusal code match `tests/fixtures/ir/prod-encodability-census.json`, that every code owns an annotated row, and that no admitted pair fails in the encoder except a recorded divergence. Regenerate with `OCR_CENSUS_UPDATE=1`, then review and annotate the diff.
+- `bun --no-env-file scripts/test-isolated.ts ir/encodability-census` — the refusal ledger (ADR-0054): nineteen shapes × four core wires, asserting the admission verdict AND the refusal code match `tests/fixtures/ir/prod-encodability-census.json`, that every code owns an annotated row, and that no admitted pair fails in the encoder except a recorded divergence. Regenerate with `OCR_CENSUS_UPDATE=1`, then review and annotate the diff.
 - `bun run test:live` — inert unless `OCR_LIVE_TEST=1` and `OCR_LIVE_PROVIDERS` are explicit. Each selected provider needs its own `OCR_LIVE_<PROTOCOL>_API_KEY` and `_MODEL`; optional `_BASE_URL`, `_TIMEOUT_MS` and Chat `_ORGANIZATION` are supported. It runs buffered/native-stream text and tool-call contracts, reports cached usage when returned, never prints credentials, and labels missing configuration `skipped`, not `pass`.
 
 Live checks are not part of ordinary CI evidence until they have actually run against the relevant provider accounts and models.

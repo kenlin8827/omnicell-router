@@ -156,12 +156,14 @@ const CASES: Record<string, () => CanonicalRequest> = {
     ],
   }),
 
-  // The 2026-12-15 workbuddy 400s ("Chat tool messages carry text only"): a
-  // client tool result carried a screenshot, the gate admitted the image part
-  // (`parts.image === true`) and the chat/gemini encoders still refused — a live
-  // §4 divergence with no case observing it. Both encoders now degrade the part
-  // in band (`[image omitted]`, adapters/tool-error.ts), so every core wire
-  // carries the shape: Anthropic/Responses pass the part through natively.
+  // The 2026-12-15 production 400s arrived on the ANTHROPIC protocol (`/v1/messages`
+  // tool_result carrying an image, routed to a text-only outbound wire): the gate
+  // admitted the image part wire-level (`parts.image === true`) while the
+  // chat/gemini encoders refused ("Chat tool messages carry text only") — a live §4
+  // divergence with no case observing it. Both text-only tool slots now degrade every
+  // non-text part in band (`[<kind> omitted]`, e.g. `[image omitted]`, and count
+  // them on `degradedToolResultParts`), so every core wire carries the shape:
+  // Anthropic/Responses pass the part through natively.
   'tool-result-media': () => request({
     input: [
       user('hello'),
@@ -172,6 +174,27 @@ const CASES: Record<string, () => CanonicalRequest> = {
         content: [
           text('capture failed to attach'),
           { type: 'image' as const, source: { kind: 'url' as const, url: 'https://example.test/shot.png' } },
+        ],
+      },
+    ],
+  }),
+
+  // An Anthropic-protocol `document` block inside `tool_result` (a PDF read by a
+  // Claude-protocol client) becomes an IR `file` part; the wire-level chat parts
+  // table has no file kind, so this used to refuse `file_part` before any encoder
+  // ran. On a text-only tool-result slot the gate now admits every non-text part
+  // and the encoder replaces it with `[file omitted]`; Anthropic/Responses carry
+  // the document/file natively.
+  'tool-result-document': () => request({
+    input: [
+      user('hello'),
+      toolCall('call_1', 'read_pdf', '{}'),
+      {
+        type: 'tool_result' as const,
+        callId: 'call_1',
+        content: [
+          text('report attached'),
+          { type: 'file' as const, source: { kind: 'base64' as const, mediaType: 'application/pdf', data: 'JVBERi0=' } },
         ],
       },
     ],

@@ -2,10 +2,16 @@ import { describe, expect, test } from 'bun:test';
 import { chatRequestToIR, chatResponseToIR, irToChatRequest, irToChatResponse } from '../../src/ir/adapters/openai-chat.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 import type { ChatCompletionRequest } from '../../src/types/openai.js';
+import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 
-const user = (value = 'hello') => ({ type: 'message' as const, role: 'user' as const, content: [{ type: 'text' as const, text: value }] });
+const user = (value = 'hello'): InputItem => ({
+  type: 'message',
+  role: 'user',
+  content: [{ type: 'text', text: value }],
+});
 
-const request: ChatCompletionRequest = {  model: 'auto',
+const request: ChatCompletionRequest = {
+  model: 'auto',
   stream: true,
   messages: [
     { role: 'system', content: [{ type: 'text', text: 'sys', cache_control: { type: 'ephemeral' } }] },
@@ -87,7 +93,7 @@ describe('IR: chat adapter', () => {
   test('degrades a non-text tool_result part in band instead of refusing (ADR-0054 §4)', () => {
     // The 2026-12-15 workbuddy 400s: the gate admits image parts on this wire,
     // so the old `tool_result_content` refusal was a live gate/encoder divergence.
-    const back = irToChatRequest({
+    const ir: CanonicalRequest = {
       model: 'auto',
       input: [
         user(),
@@ -101,10 +107,19 @@ describe('IR: chat adapter', () => {
           ],
         },
       ],
-    } as any, 'm');
+    };
+    const back = irToChatRequest(ir, 'm');
     const tool = back.messages.find((m) => m.role === 'tool');
     expect(tool?.tool_call_id).toBe('c1');
     expect(tool?.content).toBe('see attached\n\n[image omitted]');
+
+    // The error marker and the media placeholder compose on one failed result.
+    const failed = irToChatRequest({
+      ...ir,
+      input: ir.input.map((item) => item.type === 'tool_result' ? { ...item, isError: true } : item),
+    }, 'm');
+    expect(failed.messages.find((m) => m.role === 'tool')?.content)
+      .toBe('[tool error] see attached\n\n[image omitted]');
   });
 
   test('response maps tool calls, reasoning, refusal and cache usage', () => {

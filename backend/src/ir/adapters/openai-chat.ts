@@ -5,7 +5,7 @@ import type {
   ChatMessageContentPart,
   Tool as ChatTool,
 } from '../../types/openai.js';
-import { TOOL_RESULT_ERROR_MARKER, TOOL_RESULT_MEDIA_MARKER } from './tool-error.js';
+import { TOOL_RESULT_ERROR_MARKER, toolResultOmittedMarker } from './tool-error.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { upstreamToolCallId } from '../tool-identity.js';
@@ -480,21 +480,26 @@ export function irToChatRequest(
     }
     assistant = undefined;
     if (item.type === 'tool_result') {
-      // Non-text parts degrade in band ('[image omitted]', tool-error.ts) instead
-      // of refusing: the gate admits image parts on this wire (`parts.image`), so
-      // refusing here was the gate/encoder divergence ADR-0054 §4 names — the
-      // workbuddy tool-result-image 400s were exactly that refusal. The canonical
-      // IR is untouched; only this rendered `role:"tool"` text carries the marker.
+      // Non-text parts degrade in band ('[<kind> omitted]', tool-error.ts)
+      // instead of refusing: the `role:"tool"` slot carries text only
+      // (`toolResultContent: 'text-only'`), while the wire-level `parts` table
+      // admitted the part, so refusing here was the gate/encoder divergence
+      // ADR-0054 §4 names — the 2026-12-15 Anthropic-protocol (tool_result image)
+      // 400s were exactly that refusal. The gate now admits non-text parts on a
+      // text-only tool-result slot. The canonical IR is untouched; only this
+      // rendered text carries the placeholder.
       const toolCache =
         item.cache ??
         item.content.find((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text' && Boolean(p.cache))
+          ?.cache ??
+        item.content.find((p): p is ContentPart & { cache: NonNullable<typeof item.cache> } => 'cache' in p && Boolean(p.cache))
           ?.cache;
       messages.push({
         role: 'tool',
         // A failed tool result has no chat field; the caps tier ('inband')
         // re-encodes the status into the rendered text (tool-error.ts).
         content: (item.isError ? TOOL_RESULT_ERROR_MARKER : '') +
-          item.content.map((p) => (p.type === 'text' ? p.text : TOOL_RESULT_MEDIA_MARKER)).join('\n\n'),
+          item.content.map((p) => (p.type === 'text' ? p.text : toolResultOmittedMarker(p))).join('\n\n'),
         tool_call_id: item.callId,
         ...(options.carrierExtensions !== false && toolCache ? { cache_control: cacheControlOf(toolCache) } : {}),
       });

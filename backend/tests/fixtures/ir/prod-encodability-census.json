@@ -45,7 +45,17 @@
     },
     {
       "id": "tool-result-media",
-      "why": "A tool_result carrying an image part — the 2026-12-15 workbuddy 400s ('Chat tool messages carry text only'). The gate admitted the part (parts.image is true) while the chat/gemini encoders refused: a live ADR-0054 §4 divergence with no census case. Both encoders now degrade the part in band ([image omitted], adapters/tool-error.ts), so every core wire carries the shape.",
+      "why": "A tool_result carrying an image part — the 2026-12-15 production 400s arrived on the ANTHROPIC protocol (/v1/messages tool_result with an image, routed to a text-only outbound wire): the gate admitted the part wire-level while the chat/gemini encoders refused ('Chat tool messages carry text only'), a live ADR-0054 §4 divergence with no census case. Both text-only tool slots now degrade every non-text part in band to a kind-named placeholder ([<kind> omitted], e.g. [image omitted], adapters/tool-error.ts) and count them on trace.request.degradedToolResultParts; the gate admits any non-text part on a text-only tool-result slot, so every core wire carries the shape while the Anthropic/Responses slots pass it through natively.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "tool-result-document",
+      "why": "An Anthropic-protocol document block inside tool_result (a PDF read by a Claude-protocol client), carried into the IR as a file part and routed to a chat wire: the wire-level chat parts table has no file kind, so this used to refuse file_part before any encoder ran. On a text-only tool-result slot the gate now admits every non-text part and the encoder replaces it with [file omitted]; Anthropic/Responses carry the document/file natively.",
       "expected": {
         "openai-chat": null,
         "openai-responses": null,

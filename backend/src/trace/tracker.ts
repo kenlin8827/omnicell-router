@@ -112,6 +112,16 @@ export interface ExecutionTrace {
      */
     absorbedCacheMarkers?: number;
     /**
+     * Non-text tool_result parts the served wire degraded in band to a
+     * `[<kind> omitted]` placeholder because its tool-result slot carries text
+     * only (ADR-0054 §4 amendment: chat-family wires and Google Gemini).
+     * Counted on the normalized IR against the wire that actually served, like
+     * `absorbedCacheMarkers`, so the attachment loss is visible to the operator
+     * instead of vanishing inside an adapter. `0` when the wire carries
+     * tool-result parts natively (Anthropic, Responses).
+     */
+    degradedToolResultParts?: number;
+    /**
      * INBOUND stream tag: the response shape actually written to the client
      * (client `stream === true` after the C-3 normalization, or
      * `streaming.client.mode: always`). Forgiving forward-compat: traces
@@ -906,6 +916,16 @@ export class TraceTracker {
      */
     absorbedCacheMarkers: number;
     absorbedCacheTurns: number;
+    /**
+     * Degraded tool-result media: non-text `tool_result` parts the served wire
+     * replaced with a `[<kind> omitted]` placeholder (ADR-0054 §4 amendment).
+     * Sum + count of the traces that degraded at least one, mirroring the
+     * absorbed-marker pair: `0` / `0` means no degradation happened, and the
+     * console renders nothing rather than "0 omitted" on a session whose tool
+     * results were plain text.
+     */
+    degradedToolResultParts: number;
+    degradedToolResultTurns: number;
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -924,6 +944,8 @@ export class TraceTracker {
     let fixedPrefixInputTokens = 0;
     let absorbedCacheMarkers = 0;
     let absorbedCacheTurns = 0;
+    let degradedToolResultParts = 0;
+    let degradedToolResultTurns = 0;
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
@@ -973,6 +995,10 @@ export class TraceTracker {
         absorbedCacheMarkers += t.request.absorbedCacheMarkers;
         absorbedCacheTurns++;
       }
+      if (typeof t.request.degradedToolResultParts === 'number' && t.request.degradedToolResultParts > 0) {
+        degradedToolResultParts += t.request.degradedToolResultParts;
+        degradedToolResultTurns++;
+      }
     }
     const last = traces[traces.length - 1];
     const byModel =
@@ -1009,6 +1035,8 @@ export class TraceTracker {
       fixedPrefixInputTokens,
       absorbedCacheMarkers,
       absorbedCacheTurns,
+      degradedToolResultParts,
+      degradedToolResultTurns,
     };
   }
 
