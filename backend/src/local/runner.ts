@@ -1059,7 +1059,12 @@ export async function startLocalRun(opts: ResolveLocalLaunchInput & {
       'gateway',
       `launching ${engine.name} (${row.target}) — ${path.basename(model.filePath)}, ctx ${ctx}, ngl ${ngl >= 0 ? ngl : 'n/a'}`
     );
-    const spawned = await spawnFor(run, model.filePath, opts.profileOverride);
+    let spawned: { ok: true } | { ok: false; error: string };
+    try {
+      spawned = await spawnFor(run, model.filePath, opts.profileOverride);
+    } catch (err) {
+      spawned = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
     if (!spawned.ok) {
       run.status = 'failed';
       run.lastErrorCode = 'spawn-failed';
@@ -1493,6 +1498,7 @@ export function stopLocalRun(id: string): { ok: boolean; error?: string } {
   const run = live.get(id) ?? readRunRecords()[id];
   if (!run) return { ok: false, error: 'unknown run' };
   if (run.status !== 'starting' && run.status !== 'ready') return { ok: true };
+  const previousStatus = run.status;
   run.status = 'stopping';
   persist(run);
   appendRunLog(run.id, 'gateway', 'stop requested');
@@ -1533,7 +1539,7 @@ export function stopLocalRun(id: string): { ok: boolean; error?: string } {
         'could not read the process command line to confirm pid identity; leaving the process alone',
       );
     } else if (!killTree(pid)) {
-      run.status = 'ready';
+      run.status = previousStatus;
       persist(run);
       return { ok: false, error: `could not terminate pid ${pid}` };
     }

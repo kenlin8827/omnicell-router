@@ -274,7 +274,7 @@ function catalogEntryFor(
     const hit = model.files.find((file) => {
       const rel = file.path.replace(/\\/g, '/');
       return normalized.toLowerCase().endsWith(`/${rel.toLowerCase()}`)
-        || normalized.toLowerCase().endsWith(rel.toLowerCase());
+        || normalized.toLowerCase() === rel.toLowerCase();
     });
     if (!hit) continue;
     const anchorPath = hit.path.replace(/\\/g, '/');

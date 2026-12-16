@@ -400,4 +400,54 @@ describe('detachModelCompanion', () => {
     expect(attached.role).toBe('projector');
     expect(detachModelCompanion(model.id, attached.path).ok).toBe(true);
   });
+
+  test('removing an imported model cleans up its copied companions under modelsRoot without touching external weights', async () => {
+    const externalModel = path.join(scratch(), 'external-weights.gguf');
+    fs.writeFileSync(externalModel, buildGguf([{ key: 'general.architecture', type: 'string', value: 'llama' }]));
+    const { importLocalModels, removeHfModel } = await import('../../src/local/model-store.js');
+    const res = importLocalModels(externalModel);
+    expect(res.imported).toHaveLength(1);
+    const row = res.imported[0];
+
+    const lora = path.join(scratch(), 'external-lora.gguf');
+    fs.writeFileSync(lora, buildGguf([
+      { key: 'general.architecture', type: 'string', value: 'llama' },
+      { key: 'general.type', type: 'string', value: 'adapter' },
+      { key: 'adapter.type', type: 'string', value: 'lora' },
+    ]));
+    const attached = await attachModelCompanion(row.id, { path: lora });
+    expect(attached.ok).toBe(true);
+    if (!attached.ok) return;
+    const copiedBytes = path.join(modelsRoot(), ...attached.path.split('/'));
+    expect(fs.existsSync(copiedBytes)).toBe(true);
+
+    expect(removeHfModel(row.id).ok).toBe(true);
+    expect(fs.existsSync(externalModel)).toBe(true);
+    expect(fs.existsSync(copiedBytes)).toBe(false);
+  });
+
+  test('detaching a split companion removes all shards from disk and row.files', () => {
+    const model = seedModel('split-host.gguf');
+    const rel1 = 'org/repo/draft-00001-of-00002.gguf';
+    const rel2 = 'org/repo/draft-00002-of-00002.gguf';
+    const abs1 = path.join(modelsRoot(), ...rel1.split('/'));
+    const abs2 = path.join(modelsRoot(), ...rel2.split('/'));
+    fs.mkdirSync(path.dirname(abs1), { recursive: true });
+    fs.writeFileSync(abs1, 'shard1');
+    fs.writeFileSync(abs2, 'shard2');
+    const state = readInstalledModels();
+    state[model.id].files = [...(state[model.id].files ?? []), rel1, rel2];
+    state[model.id].companions = [
+      { role: 'drafter', repo: 'org/repo', path: rel1, parts: [rel1, rel2], size: 12 },
+    ];
+    fs.writeFileSync(path.join(modelsRoot(), 'installed.json'), JSON.stringify(state, null, 2));
+
+    const res = detachModelCompanion(model.id, rel1);
+    expect(res.ok).toBe(true);
+    expect(fs.existsSync(abs1)).toBe(false);
+    expect(fs.existsSync(abs2)).toBe(false);
+    const after = readInstalledModels()[model.id];
+    expect(after.files ?? []).not.toContain(rel1);
+    expect(after.files ?? []).not.toContain(rel2);
+  });
 });

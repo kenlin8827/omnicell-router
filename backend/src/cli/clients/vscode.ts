@@ -1,16 +1,28 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import {
   ClientAdapter,
   ClientActionResult,
   createBackup,
   defaultGatewayPort,
-  safeReadJson,
   safeWriteJson,
 } from './base.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+
+function readVscodeJsonc(filePath: string): unknown {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const errors: ParseError[] = [];
+    const parsed = parseJsonc(raw, errors, { allowTrailingComma: true });
+    return errors.length === 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 const PROVIDER_NAME = 'OmniCellRouter';
 const PROVIDER_VENDOR = 'customendpoint';
@@ -71,7 +83,7 @@ export class VSCodeClientAdapter implements ClientAdapter {
   async getStatus(): Promise<Omit<ClientHookStatus, 'hookKind'>> {
     const configPath = this.getConfigPath();
     const exists = fs.existsSync(configPath);
-    const parsed = exists ? safeReadJson(configPath) : [];
+    const parsed = exists ? readVscodeJsonc(configPath) : [];
     const providers = Array.isArray(parsed) ? parsed.filter(isRecord) : [];
     const provider = providers.find(isOcrProvider);
     const models = provider && Array.isArray(provider.models)
@@ -108,14 +120,14 @@ export class VSCodeClientAdapter implements ClientAdapter {
   }): Promise<ClientActionResult> {
     const configPath = this.getConfigPath();
     const exists = fs.existsSync(configPath);
-    const parsed = exists ? safeReadJson(configPath) : [];
+    const parsed = exists ? readVscodeJsonc(configPath) : [];
     if (exists && (!Array.isArray(parsed) || parsed.some((entry) => !isRecord(entry)))) {
       return {
         success: false,
         message: `Could not parse VS Code chatLanguageModels.json at ${configPath}; refusing to overwrite`,
       };
     }
-    const providers: ProviderRecord[] = exists ? parsed : [];
+    const providers: ProviderRecord[] = exists ? (parsed as ProviderRecord[]) : [];
     const collides = providers.some(
       (provider) => provider.name === PROVIDER_NAME && !isOcrProvider(provider),
     );
@@ -185,7 +197,7 @@ export class VSCodeClientAdapter implements ClientAdapter {
     if (!fs.existsSync(configPath)) {
       return { success: false, message: `VS Code chatLanguageModels.json not found at ${configPath}` };
     }
-    const parsed = safeReadJson(configPath);
+    const parsed = readVscodeJsonc(configPath);
     if (!Array.isArray(parsed) || parsed.some((entry) => !isRecord(entry))) {
       return {
         success: false,

@@ -228,19 +228,21 @@ function startRefresh(engine: EngineDef, state: CatalogState): Promise<EngineCat
   const timer = setTimeout(() => controller.abort(), ENGINE_CATALOG_REFRESH_TIMEOUT_MS);
   state.lastAttemptAt = Date.now();
   const initialSeed = seedOf(engine);
+  const initialSeedFp = initialSeed ? seedFingerprint(initialSeed) : '';
   const run = (async (): Promise<EngineCatalog | null> => {
     try {
       const fresh = await runtime.catalogRefresh!({ signal: controller.signal });
       const catalog = fresh ? sanitizeCatalog(fresh) : null;
       if (!catalog) throw new Error('catalog refresh answered no usable table');
       const currentSeed = seedOf(engine);
-      if (currentSeed !== initialSeed) {
+      const currentSeedFp = currentSeed ? seedFingerprint(currentSeed) : '';
+      if (currentSeedFp !== initialSeedFp) {
         // Plugin reloaded with a new committed seed while this refresh was in flight;
         // do not stamp the superseded refresh onto the new seed.
         return null;
       }
       const snapshot: CatalogSnapshot = {
-        seed: currentSeed ? seedFingerprint(currentSeed) : '',
+        seed: currentSeedFp,
         generatedAt: Date.now(),
         catalog,
       };

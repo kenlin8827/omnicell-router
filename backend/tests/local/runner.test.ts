@@ -1412,4 +1412,23 @@ describe('exit teardown', () => {
     expect(killed).toContain(FAKE_PID);
     stopLocalRun(res.run.id);
   });
+
+  test('stopLocalRun restores starting status (never promotes to ready) if killTree fails', async () => {
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.run.status).toBe('starting');
+    alivePids.add(FAKE_PID);
+    setLocalRunnerDepsForTests({
+      killTreeImpl: () => false,
+      pidAliveImpl: (pid) => alivePids.has(pid),
+      processCommandLineImpl: () => 'llama-server --port 55501 --model fixture.gguf',
+    });
+    const stopped = stopLocalRun(res.run.id);
+    expect(stopped.ok).toBe(false);
+    expect(res.run.status).toBe('starting');
+    // Restore default deps and clean up
+    applyRunnerDeps();
+    stopLocalRun(res.run.id);
+  });
 });

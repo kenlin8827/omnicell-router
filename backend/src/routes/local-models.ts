@@ -148,7 +148,7 @@ function startEngineTransfer(raw: ServerResponse, transferId: string): {
       }
     },
     finish: () => {
-      liveTransfers.delete(transferId);
+      if (liveTransfers.get(transferId) === abort) liveTransfers.delete(transferId);
       if (!raw.writableEnded) raw.end();
     },
   };
@@ -1272,7 +1272,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (!raw) return reply.status(400).send({ status: 'error', code: 'invalid-file', message: 'a companion path is required' });
     const result = detachModelCompanion(id, raw);
     if (!result.ok) {
-      return reply.status(404).send({ status: 'error', code: result.code, message: result.error });
+      const status = result.code === 'not-found' ? 404 : 500;
+      return reply.status(status).send({ status: 'error', code: result.code, message: result.error });
     }
     return { status: 'ok' as const, model: result.model };
   });

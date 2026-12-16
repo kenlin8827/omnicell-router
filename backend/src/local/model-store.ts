@@ -103,6 +103,8 @@ export interface InstalledCompanion {
   repo: string;
   /** Models-root-relative path, `/`-separated. */
   path: string;
+  /** All shard paths relative to models root when the companion is split across multiple files. */
+  parts?: string[];
   /** llama.cpp `--spec-type` value, when role is `drafter`. */
   kind?: string;
   size?: number;
@@ -1484,10 +1486,14 @@ function companionRecords(
     if (!primary) continue;
     const rel = repoRelativePath(primary.filePath);
     if (!rel) continue;
+    const partRels = written
+      .map((entry) => repoRelativePath(entry.filePath))
+      .filter((p): p is string => Boolean(p));
     records.push({
       role: companion.role,
       repo: companion.repo,
       path: rel,
+      ...(partRels.length > 1 ? { parts: partRels } : {}),
       ...(companion.kind ? { kind: companion.kind } : {}),
       size: written.reduce((sum, entry) => sum + entry.size, 0),
     });
@@ -2314,9 +2320,51 @@ export function removeHfModel(id: string): { ok: boolean; error?: string } {
   const state = readInstalledModels();
   const record = state[id];
   if (!record) return { ok: false, error: 'model is not installed' };
+  const root = path.resolve(modelsRoot());
   if (record.repo === IMPORT_REPO) {
-    // Imported rows point at the user's own files: unregister only — the
-    // file on disk is the user's and is never touched.
+    // Imported rows point at the user's own weight files: never touch
+    // `record.filePath`, but still reclaim any companions OCR copied/downloaded
+    // into `modelsRoot()` when no other row references them.
+    const companionTargets = new Set<string>();
+    for (const rel of record.files ?? []) companionTargets.add(path.resolve(root, rel));
+    for (const companion of record.companions ?? []) {
+      for (const rel of companion.parts ?? [companion.path]) {
+        companionTargets.add(path.resolve(root, ...rel.split('/')));
+      }
+    }
+    const insideCompanions = [...companionTargets].filter((target) => target.startsWith(root + path.sep));
+    const referenced = new Set<string>();
+    for (const other of Object.values(state)) {
+      if (other.id === id) continue;
+      referenced.add(path.resolve(other.filePath));
+      for (const rel of other.files ?? []) referenced.add(path.resolve(root, rel));
+      for (const companion of other.companions ?? []) {
+        for (const rel of companion.parts ?? [companion.path]) {
+          referenced.add(path.resolve(root, ...rel.split('/')));
+        }
+      }
+    }
+    for (const file of insideCompanions) {
+      if (referenced.has(file)) continue;
+      try {
+        fs.rmSync(file, { force: true, maxRetries: 2 });
+        for (const sidecar of [`${file}.sha256`, `${file}.part`, `${file}.part.json`]) {
+          fs.rmSync(sidecar, { force: true });
+        }
+      } catch {
+        // Best-effort cleanup of copied attachments; row removal still succeeds.
+      }
+      let dir = path.dirname(file);
+      while (dir.startsWith(root + path.sep)) {
+        try {
+          if (fs.readdirSync(dir).length > 0) break;
+          fs.rmdirSync(dir);
+        } catch {
+          break;
+        }
+        dir = path.dirname(dir);
+      }
+    }
     delete state[id];
     try {
       writeInstalledModels(state);
@@ -2327,7 +2375,6 @@ export function removeHfModel(id: string): { ok: boolean; error?: string } {
   }
   // Only ever delete inside the models root — same containment rule the
   // engine uninstall applies to a corrupt record.
-  const root = path.resolve(modelsRoot());
   // Every file the install wrote, not just the launch anchor: a split-weight
   // model keeps its shards beside the anchor, and a ready-made pack keeps its
   // `pack/*.bin`, PLE table and embedding under the repo's own layout. A file
@@ -2814,9 +2861,18 @@ export function detachModelCompanion(
   const companions = row.companions ?? [];
   const index = companions.findIndex((companion) => companion.path === rel);
   if (index < 0) return { ok: false, code: 'not-found', error: 'this model has no such companion' };
+  const removed = companions[index];
+  const removedParts = removed.parts && removed.parts.length > 0 ? removed.parts : [rel];
   row.companions = companions.filter((_, i) => i !== index);
-  const stillUsed = row.companions.some((companion) => companion.path === rel);
-  if (!stillUsed) row.files = (row.files ?? []).filter((entry) => entry !== rel);
+  const stillClaimedRels = new Set<string>();
+  for (const companion of row.companions) {
+    for (const part of companion.parts ?? [companion.path]) stillClaimedRels.add(part);
+  }
+  const dropRels = removedParts.filter((part) => !stillClaimedRels.has(part));
+  if (dropRels.length > 0) {
+    const dropSet = new Set(dropRels);
+    row.files = (row.files ?? []).filter((entry) => !dropSet.has(entry));
+  }
 
   try {
     writeInstalledModels(state);
@@ -2825,8 +2881,9 @@ export function detachModelCompanion(
   }
 
   const root = path.resolve(modelsRoot());
-  const target = path.resolve(root, ...rel.split('/'));
-  if (target.startsWith(root + path.sep) && !stillUsed) {
+  for (const partRel of dropRels) {
+    const target = path.resolve(root, ...partRel.split('/'));
+    if (!target.startsWith(root + path.sep)) continue;
     // Another row (or another companion of this row) may list the same bytes —
     // a shared draft head, the same projector for two quants.
     let referenced = false;
@@ -2834,7 +2891,9 @@ export function detachModelCompanion(
       if (other.id === id) continue;
       if (path.resolve(other.filePath) === target) referenced = true;
       if (!referenced && (other.files ?? []).some((entry) => path.resolve(root, ...entry.split('/')) === target)) referenced = true;
-      if (!referenced && (other.companions ?? []).some((companion) => path.resolve(root, ...companion.path.split('/')) === target)) referenced = true;
+      if (!referenced && (other.companions ?? []).some((companion) =>
+        (companion.parts ?? [companion.path]).some((p) => path.resolve(root, ...p.split('/')) === target)
+      )) referenced = true;
       if (referenced) break;
     }
     if (!referenced) {

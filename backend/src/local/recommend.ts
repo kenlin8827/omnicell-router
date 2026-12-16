@@ -375,8 +375,14 @@ export async function recommendLocalLaunch(
     if (!serves) continue;
 
     const installs = installedEnginesFor(engine.id);
+    const launchRows = engine.runtime.launchTargets?.({
+      modelPath: model.filePath,
+      ...(meta?.arch ? { arch: meta.arch } : {}),
+    }) ?? [];
+    const seenTargets = new Set<string>();
     const targetDefs = engine.targets(process.platform, process.arch);
     for (const install of installs) {
+      seenTargets.add(install.target);
       if (input.target && install.target !== input.target) continue;
       const def = targetDefs.find((t) => t.id === install.target);
       seeds.push({
@@ -385,6 +391,20 @@ export async function recommendLocalLaunch(
         targetLabel: def?.label ?? install.target,
         backend: def?.backend ?? 'cpu',
         binary: install.binaries?.[0],
+        orderIndex: orderIndex++,
+      });
+    }
+    for (const row of launchRows) {
+      if (seenTargets.has(row.target)) continue;
+      seenTargets.add(row.target);
+      if (input.target && row.target !== input.target) continue;
+      const def = targetDefs.find((t) => t.id === row.target);
+      seeds.push({
+        engine,
+        target: row.target,
+        targetLabel: def?.label ?? row.target,
+        backend: def?.backend ?? 'cpu',
+        binary: row.binaries?.[0],
         orderIndex: orderIndex++,
       });
     }

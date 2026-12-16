@@ -207,4 +207,20 @@ describe('engine catalog store (ADR-0056)', () => {
     expect(effectiveCatalog(reloaded)).toBe(reseeded);
     expect(catalogMetaFor(reloaded)!.source).toBe('seed');
   });
+
+  test('refresh succeeds when runtime.catalog() returns a fresh equal object on every call', async () => {
+    resetEngineCatalogStore();
+    const fresh = table('live', 'author/live-repo', '2'.repeat(64));
+    const base = fakeEngine('swr-fresh-obj', { seed: SEED, refresh: async () => fresh });
+    const engine: EngineDef = {
+      ...base,
+      runtime: {
+        ...base.runtime!,
+        catalog: () => table('seed', 'author/seed-repo', '1'.repeat(64)),
+      },
+    };
+    expect(await refreshCatalogNow(engine)).toBe(fresh);
+    expect(effectiveCatalog(engine)).toBe(fresh);
+    expect(catalogMetaFor(engine)!.source).toBe('snapshot');
+  });
 });

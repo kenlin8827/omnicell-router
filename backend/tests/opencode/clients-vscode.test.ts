@@ -211,4 +211,27 @@ describe('VS Code client adapter', () => {
       expect.objectContaining({ id: 'pro', url: 'http://127.0.0.1:5000/v1/chat/completions' }),
     ]);
   });
+
+  it('parses VS Code JSONC chatLanguageModels.json with comments and trailing commas', async () => {
+    fs.writeFileSync(configPath, `[
+      // Existing user provider
+      {
+        "name": "ExistingProvider",
+        "vendor": "customendpoint",
+        "models": [
+          { "id": "m1", "url": "https://example.com/v1/chat/completions", },
+        ],
+      },
+    ]\n`, 'utf8');
+
+    const status = await adapter.getStatus();
+    expect(status.exists).toBe(true);
+    expect(status.details).not.toContain('Could not parse');
+
+    const setup = await adapter.setup({ port: 4700, apiKey: 'k', models: { main: 'auto' } });
+    expect(setup.success).toBe(true);
+    const updated = readConfig();
+    expect(updated).toHaveLength(2);
+    expect(updated[0].name).toBe('ExistingProvider');
+  });
 });
