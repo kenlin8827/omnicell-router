@@ -311,7 +311,7 @@ export const LocalRunPage: React.FC = () => {
   const [modelId, setModelId] = useState(() => params.get('model') ?? peekLocalModels()?.models[0]?.id ?? '');
   const [enginePick, setEnginePick] = useState(''); // `engine:target`
   const autoSelection = useRef(true);
-  const skipNextFormHydrate = useRef(false);
+  const skipHydrateForRef = useRef<string | null>(null);
   const [recommendations, setRecommendations] = useState<LocalSmartLaunchCandidate[]>([]);
   const [smartSummary, setSmartSummary] = useState<LocalSmartLaunchCandidate | null>(null);
   const [showRecommendations, setShowRecommendations] = useState(false);
@@ -658,7 +658,7 @@ export const LocalRunPage: React.FC = () => {
   const rememberedChoice = selectedModel ? rememberedEngineChoice(launchableChoices, selectedModel, runs) : null;
 
   const applySmartCandidate = useCallback((candidate: LocalSmartLaunchCandidate, updatedModel?: LocalInstalledModel) => {
-    skipNextFormHydrate.current = true;
+    skipHydrateForRef.current = `${shownModelId.current}:${candidate.engine}:${candidate.target}`;
     setEnginePick(`${candidate.engine}:${candidate.target}`);
     setCtxPick(candidate.options.ctx);
     setNglPick(candidate.options.ngl);
@@ -767,7 +767,7 @@ export const LocalRunPage: React.FC = () => {
     });
     return () => { cancelled = true; controller.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedModel?.id, recommendationChoicesKey, recommendMode, rememberedChoice?.engine, rememberedChoice?.target]);
+  }, [selectedModel?.id, recommendationChoicesKey, rememberedChoice?.engine, rememberedChoice?.target]);
   useEffect(() => {
     if (launchableChoices.length === 0) return;
     if (launchableChoices.some((c) => `${c.engine}:${c.target}` === enginePick)) return;
@@ -1310,10 +1310,12 @@ export const LocalRunPage: React.FC = () => {
   // An active run's fillFromRun owns the form and must not be overridden.
   useEffect(() => {
     if (!choice || !selectedModel) return;
-    if (skipNextFormHydrate.current) {
-      skipNextFormHydrate.current = false;
+    const hydrateKey = `${selectedModel.id}:${choice.engine}:${choice.target}`;
+    if (skipHydrateForRef.current === hydrateKey) {
+      skipHydrateForRef.current = null;
       return;
     }
+    skipHydrateForRef.current = null;
     fillFromDefaults(launchFormFor(selectedModel, choice, runs));
     // Re-seed on model/engine change and when defaults/mode arrive after a
     // models refresh — never on every keystroke of an unrelated form field.

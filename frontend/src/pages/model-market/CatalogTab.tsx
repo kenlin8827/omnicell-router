@@ -109,7 +109,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     checkCompanions,
     renderTransferProgress,
   } = core;
-  const [attachmentSelection, setAttachmentSelection] = useState<Record<string, string[]>>({});
+  const [attachmentSelection, setAttachmentSelection] = useState<Record<string, Record<string, boolean>>>({});
   const [picker, setPicker] = useState<AttachmentPicker | null>(null);
   const pickerTokenRef = useRef(0);
   const engineKey = catalogEngine?.id ?? '';
@@ -120,10 +120,13 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     setPicker(null);
   }, [engineKey]);
 
-  /** The attachment set a repo's downloads carry. Absent state = every
-   *  declared attachment, matching the historical always-included download. */
-  const selectedAttachments = (repo: string, files: LocalEngineCatalogFile[]): string[] =>
-    attachmentSelection[selectionKey(repo)] ?? files.map((file) => file.path);
+  /** The attachment set a repo's downloads carry. Per-path boolean map so one
+   *  model's subset never leaks stale paths into or silently unchecks another
+   *  model's attachments; unseen paths default to checked. */
+  const selectedAttachments = (repo: string, files: LocalEngineCatalogFile[]): string[] => {
+    const saved = attachmentSelection[selectionKey(repo)];
+    return files.filter((file) => saved?.[file.path] !== false).map((file) => file.path);
+  };
 
   const openAttachmentPicker = (
     repo: string,
@@ -159,12 +162,19 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   const confirmAttachments = () => {
     if (picker == null) return;
     const { repo, family, model, files, pending } = picker;
-    setAttachmentSelection((prev) => ({ ...prev, [selectionKey(repo)]: pending }));
+    const allowed = new Set(files.map((file) => file.path));
+    const filteredPending = pending.filter((p) => allowed.has(p));
+    setAttachmentSelection((prev) => {
+      const key = selectionKey(repo);
+      const nextMap: Record<string, boolean> = { ...(prev[key] ?? {}) };
+      for (const file of files) nextMap[file.path] = filteredPending.includes(file.path);
+      return { ...prev, [key]: nextMap };
+    });
     setPicker(null);
     if (model) {
       downloadCatalogModel(family, model, {
-        includeMmproj: model.mmproj ? pending.includes(model.mmproj.path) : false,
-        attachments: pending,
+        includeMmproj: model.mmproj ? filteredPending.includes(model.mmproj.path) : false,
+        attachments: filteredPending,
       });
       return;
     }
@@ -173,7 +183,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     // The backend's companion roles: a vision pack is a projector, a drafter
     // sidecar is a drafter.
     downloadCompanions(repo, files
-      .filter((file) => pending.includes(file.path))
+      .filter((file) => filteredPending.includes(file.path))
       .map((file) => ({
         path: file.path,
         size: file.size,
