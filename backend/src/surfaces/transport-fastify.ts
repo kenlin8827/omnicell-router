@@ -60,6 +60,19 @@ export function createFastifyTransport(
   // close would otherwise park the exchange — and its terminal capture event —
   // behind an awaited write that nothing can cancel.
   let sseWatchdog: ClientStreamWatchdog | undefined;
+  /**
+   * Transport-owned abort for the in-flight turn. Everything that proves the
+   * client left before a complete response (close listener, SSE stall watchdog,
+   * failed write) aborts this controller; the pipeline threads its signal into
+   * the provider dials so the UPSTREAM connection is torn down — the API-level
+   * cancel that stops provider-side generation and its spend. Aborted ONLY on
+   * client-departure evidence, never on a transport timer of its own: the
+   * orchestrator treats `signal.aborted` as a client fact.
+   */
+  const clientAbortController = new AbortController();
+  const abortForClientDeparture = () => {
+    if (!clientAbortController.signal.aborted) clientAbortController.abort();
+  };
 
   // Client-abort capture — server.ts's onRequest hook, migrated verbatim:
   // when the socket closes before the response finishes, no terminal send
@@ -80,6 +93,7 @@ export function createFastifyTransport(
     // the Node-runtime path; on Bun the event does not fire, so the terminal
     // sends also consult `isClientGone()` below — the only cross-runtime probe.
     clientLeftMidStream = true;
+    abortForClientDeparture();
     const ctx = getClientExchangeContext(req);
     if (ctx && !ctx.pending.responded && ctx.recorder.isEnabled()) {
       emitClientResponse(ctx, {
@@ -206,6 +220,8 @@ export function createFastifyTransport(
             'Fastify SSE client transport stalled'
           );
           closed = true;
+          clientLeftMidStream = true;
+          abortForClientDeparture();
           try {
             reply.raw.destroy();
           } catch {
@@ -227,10 +243,12 @@ export function createFastifyTransport(
       sseWatchdog?.progress();
       if (isClientGone()) {
         clientLeftMidStream = true;
+        abortForClientDeparture();
         return;
       }
       return writeWithBackpressure(reply.raw, chunk, (err) => {
         clientLeftMidStream = true;
+        abortForClientDeparture();
         logError(err, 'Fastify writeSseChunk failed');
       });
     },
@@ -292,6 +310,7 @@ export function createFastifyTransport(
      * one — a documented runtime limitation, not a silent hole.
      */
     didClientLeave: () => clientLeftMidStream,
+    clientAbortSignal: () => clientAbortController.signal,
     logError,
   };
 

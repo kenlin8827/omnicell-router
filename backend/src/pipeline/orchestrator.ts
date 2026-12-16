@@ -100,7 +100,13 @@ import { recordFailureEvent } from '../observability/failure-events.js';
 import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
 import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js';
 import { harnessProfileOf, type HarnessProfile } from '../utils/harness-profiles.js';
-import { ActiveHealthProber, CircuitBreakerManager, ErrorClassifier } from '../resilience/index.js';
+import {
+  ActiveHealthProber,
+  CircuitBreakerManager,
+  ClientAbortedError,
+  ErrorClassifier,
+  UpstreamError,
+} from '../resilience/index.js';
 import { ModelAccessConfig, isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import {
   DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS,
@@ -181,6 +187,20 @@ export interface ProcessContext {
    * outcome; otherwise `isClientGone` is used.
    */
   didClientLeave?: () => boolean;
+  /**
+   * Client abort signal (client disconnect → cancel upstream). When the client
+   * leaves, the turn's upstream dial is ABORTED instead of drained: providers
+   * stop generating when the connection closes, so tearing it down is the
+   * API-level cancel that keeps long-reasoning spend bounded. An aborted turn
+   * never retries, never fails over, never records breaker failures — the
+   * provider did not fail, and re-dialing would re-spend on an answer nobody
+   * reads. Zero accounting: an aborted turn records usage {0,0} by design
+   * (ADR-0057 §5 — the snapshot plane records the conversation fact, not a
+   * billing fact), and the usage block on the success path is unreachable.
+   * Absent = the transport
+   * offers no signal and the legacy drain-for-usage behavior applies.
+   */
+  signal?: AbortSignal;
 }
 
 /** Key attribution: the in-process binding wins, else the request's authInfo. */
@@ -891,6 +911,10 @@ export class PipelineOrchestrator {
   private isClientAborted(context?: ProcessContext): boolean {
     try {
       if (context?.isClientGone?.() === true) return true;
+      // The abort signal IS the disconnect fact when the transport owns a
+      // controller for it (it aborts only on a client leave, never on its own
+      // timeouts — those have their own error paths).
+      if (context?.signal?.aborted === true) return true;
       const raw = context?.fastifyRequest?.raw;
       return raw !== undefined && raw.destroyed === true && raw.readableEnded === false;
     } catch {
@@ -2034,6 +2058,7 @@ export class PipelineOrchestrator {
           sessionKeyId,
           bindAffinity: sessionMode !== 'stateless',
           inboundWire: context?.wire,
+          signal: context?.signal,
         },
         upstreamEventContext
       );
@@ -2072,6 +2097,11 @@ export class PipelineOrchestrator {
         } else {
           assertionError = validation.error || 'Schema validation assertion failed';
         }
+      } else if (liteResult.clientAborted) {
+        // CLIENT ABORT on the lite lead: not assertion evidence — escalating
+        // would treat a dead client's turn as a lead failure (fallbackReason
+        // pollution, a second pool walk). Rethrow the exempt typed error.
+        throw new ClientAbortedError(liteResult.lastError);
       } else {
         assertionError = `Lite Tier Execution Error: ${liteResult.lastError?.message}`;
       }
@@ -2120,11 +2150,18 @@ export class PipelineOrchestrator {
               variantUsed,
             },
             inboundWire: context?.wire,
+            signal: context?.signal,
           },
           upstreamEventContext
         );
 
         if (!plusResult.success || !plusResult.response) {
+          // CLIENT ABORT on the escalation pool: exhaustion framing would
+          // misattribute the turn; the typed error keeps the abort seam and
+          // the breaker paths blind to it.
+          if (plusResult.clientAborted) {
+            throw new ClientAbortedError(plusResult.lastError);
+          }
           if (plusResult.policyDenied) {
             throw Object.assign(
               new Error(`API key model policy denies every '${escalateTier}' candidate model for fallback`),
@@ -2321,11 +2358,20 @@ export class PipelineOrchestrator {
             variantUsed,
           },
           inboundWire: context?.wire,
+          signal: context?.signal,
         },
         upstreamEventContext
       );
 
       if (!execResult.success || !execResult.response) {
+        // CLIENT ABORT: the pool stopped on the abort signal, not on upstream
+        // evidence. Route-exhaustion framing here would misattribute the turn
+        // (and the cascade would treat it as a lead failure to escalate);
+        // ClientAbortedError carries breakerExempt, so the abort seam records
+        // `client-abort` and no breaker/ledger path sees a model failure.
+        if (execResult.clientAborted) {
+          throw new ClientAbortedError(execResult.lastError);
+        }
         if (execResult.policyDenied) {
           throw Object.assign(
             new Error(
@@ -3037,6 +3083,12 @@ export class PipelineOrchestrator {
       streamRouting?: StreamRoutingFacts;
       /** Inbound client surface protocol for prefer-native dial. */
       inboundWire?: string;
+      /**
+       * Client abort signal. Aborted = the pool stops immediately: no breaker
+       * record, no in-place retry, no failover (a re-dial would re-spend on a
+       * dead client's turn — the cost reason the upstream is cancelled at all).
+       */
+      signal?: AbortSignal;
     },
     upstreamEventContext?: UpstreamEventContext
   ): Promise<{
@@ -3060,6 +3112,15 @@ export class PipelineOrchestrator {
      * them from the "still available" set.
      */
     structuralSkips?: StructuralSkip[];
+    /**
+     * The turn ended because the CLIENT aborted: the upstream was cancelled for
+     * cost safety, no breaker record was made and no retry/failover ran. The
+     * caller (snapshot plane) uses this to attribute the turn instead of
+     * reading it as an upstream failure. No `response` is carried even though
+     * the accumulator may hold partial events — the abort seam (ADR-0040)
+     * already decided what the transport surfaces.
+     */
+    clientAborted?: boolean;
     /** Display-safe keyHash prefix of the credential that served (undefined = baked-key path). */
     servedCredentialPrefix?: string;
     /**
@@ -3174,6 +3235,30 @@ export class PipelineOrchestrator {
 
       if (failoverAttempts >= attemptCap) {
         break;
+      }
+
+      // CLIENT ABORT between candidates: the signal may fire while the pool is
+      // between attempts (previous candidate failed for a real upstream reason,
+      // loop is about to dial the next one). Dialing now would re-spend on a
+      // dead client's turn — for a local model that is a GPU slot held and
+      // burned for output nobody reads. Exit silently: no error synthesis (the
+      // abort is not a failure), the caller attributes via the pool result's
+      // `clientAborted` (set from `opts.signal` below) or the abort seam.
+      // Read through a helper: a direct `opts.signal?.aborted` comparison in
+      // the catch block below gets control-flow-narrowed by this early return,
+      // hiding the sleep-window re-check after the in-place backoff.
+      const clientSignalAborted = () => opts.signal?.aborted === true;
+      if (clientSignalAborted()) {
+        return {
+          success: false,
+          failoverOccurred: failoverAttempts > 1,
+          failoverAttempts,
+          failoverPath,
+          inplaceRetries: totalInplaceRetries,
+          structuralSkips,
+          lastError,
+          clientAborted: true,
+        };
       }
 
       // Reject impossible pairs before selecting credentials or consuming a
@@ -3585,6 +3670,7 @@ export class PipelineOrchestrator {
             timingRelay,
             opts.sessionId,
             opts.inboundWire,
+            opts.signal,
           );
           if (firstChunkAt !== undefined) streamEndAt = Date.now();
           // Scope-aware success: undefined prefix degenerates to the exact
@@ -3594,6 +3680,17 @@ export class PipelineOrchestrator {
           break; // successfully executed on this candidate!
         } catch (err: any) {
           lastError = err;
+          // CLIENT ABORT short-circuit (cost safety): the client left and the
+          // upstream was cancelled. The provider never failed — recording the
+          // error would cool a healthy model — and neither an in-place retry
+          // nor a failover is legal: both re-dial a generation nobody will
+          // read. The commit-point return below stops the pool; when nothing
+          // was committed yet (abort before the first byte) the plain
+          // non-retriable return serves. The pool result carries
+          // `clientAborted` so the snapshot plane can attribute the turn.
+          const clientAborted =
+            err instanceof ClientAbortedError ||
+            (clientSignalAborted() && !(err instanceof UpstreamError && err.status !== undefined));
           const diagnosis = ErrorClassifier.classify(
             err,
             candidate.id,
@@ -3627,8 +3724,12 @@ export class PipelineOrchestrator {
           // Operator-state errors are not upstream evidence (ADR-0038 §3): a
           // local run that is stopped on purpose answers `local_run_inactive`,
           // and recording it would turn a deliberate action into a breaker
-          // cooldown for a model that never failed.
-          const breakerExempt = (err as { breakerExempt?: unknown })?.breakerExempt === true;
+          // cooldown for a model that never failed. A client abort is the same
+          // class of non-evidence (and ClientAbortedError carries its own
+          // breakerExempt flag — the `clientAborted` disjunct covers the case
+          // where the signal aborted but the thrown error is not the typed one).
+          const breakerExempt =
+            (err as { breakerExempt?: unknown })?.breakerExempt === true || clientAborted;
           if (!willRetryInPlace && !breakerExempt) {
             cbManager.recordFailureScoped(
               candidate.id,
@@ -3639,41 +3740,54 @@ export class PipelineOrchestrator {
             );
           }
 
-          // Upstream-429 feedback into the local shaping window: the provider
-          // just TOLD us this credential is at-cap — feed the declared wait
-          // (or a 60s default when the 429 carries no Retry-After) into the
-          // rate limiter so NEW-session steering avoids this credential
-          // immediately instead of re-discovering the wall. The breaker keeps
-          // its own independent cooldown below; this only sharpens the peek()
-          // shaping input. No ledger entry: the failure event above already
-          // records the 429 fact.
-          if (diagnosis.category === 'RATE_LIMITED' && limitSubject) {
-            getRateLimiter().penalize(
-              limitSubject,
-              diagnosis.retryAfterSeconds ? diagnosis.retryAfterSeconds * 1000 : UPSTREAM_429_DEFAULT_COOLDOWN_MS
-            );
+          // Rate-limit penalize stays upstream-evidence-only (a client abort is
+          // not a credential fault). Failure-ledger emission is skipped for the
+          // same reason: the attempt is a client fact, not a serving failure.
+          if (!clientAborted) {
+            if (diagnosis.category === 'RATE_LIMITED' && limitSubject) {
+              getRateLimiter().penalize(
+                limitSubject,
+                diagnosis.retryAfterSeconds ? diagnosis.retryAfterSeconds * 1000 : UPSTREAM_429_DEFAULT_COOLDOWN_MS
+              );
+            }
+
+            // Failure-ledger emission (serving role): the attempt's error-classifier
+            // verdict is in hand — record the failed call regardless of whether
+            // a later candidate rescues the turn (failover outcome is routing;
+            // a failed call is fact). Repeats coalesce in the ledger, so a 429
+            // storm lands as one growing row instead of hundreds.
+            recordFailureEvent({
+              model: candidate.id,
+              provider: candidate.provider,
+              // Pair attribution: the credential this call actually ran on — the
+              // selector's prefix, else the registry stamp on the error (a
+              // selection that degenerated to the default credential still attributes).
+              keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
+              errorClass: diagnosis.category,
+              status: diagnosis.statusCode,
+              // Belt-and-suspenders: UpstreamError paths already redact, but
+              // non-Upstream errors can still carry echoed secrets in message.
+              message: redactUpstreamBody(err?.message ?? String(err)),
+              role: 'serving',
+              sessionId: opts.sessionId,
+            });
           }
 
-          // Failure-ledger emission (serving role): the attempt's error-classifier
-          // verdict is in hand — record the failed call regardless of whether
-          // a later candidate rescues the turn (failover outcome is routing;
-          // a failed call is fact). Repeats coalesce in the ledger, so a 429
-          // storm lands as one growing row instead of hundreds.
-          recordFailureEvent({
-            model: candidate.id,
-            provider: candidate.provider,
-            // Pair attribution: the credential this call actually ran on — the
-            // selector's prefix, else the registry stamp on the error (a
-            // selection that degenerated to the default credential still attributes).
-            keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
-            errorClass: diagnosis.category,
-            status: diagnosis.statusCode,
-            // Belt-and-suspenders: UpstreamError paths already redact, but
-            // non-Upstream errors can still carry echoed secrets in message.
-            message: redactUpstreamBody(err?.message ?? String(err)),
-            role: 'serving',
-            sessionId: opts.sessionId,
-          });
+          // CLIENT ABORT — stop the pool immediately, before the commit-point
+          // check: no retry, no failover, no further candidate. Bytes may or
+          // may not have been committed; either way re-dialing is wasted spend.
+          if (clientAborted) {
+            return {
+              success: false,
+              failoverOccurred: failoverAttempts > 1,
+              failoverAttempts,
+              failoverPath,
+              inplaceRetries: totalInplaceRetries,
+              structuralSkips,
+              lastError: err,
+              clientAborted: true,
+            };
+          }
 
           // COMMIT POINT: bytes already reached the client on this attempt.
           // Neither an in-place retry nor a failover is legal any more — either
@@ -3712,6 +3826,20 @@ export class PipelineOrchestrator {
               sleepMs = Math.max(sleepMs, diagnosis.retryAfterSeconds * 1000);
             }
             await new Promise(resolve => setTimeout(resolve, sleepMs));
+            // The backoff can run seconds (an upstream Retry-After): aborting
+            // inside the sleep must not sleep its way into a re-dial.
+            if (clientSignalAborted()) {
+              return {
+                success: false,
+                failoverOccurred: failoverAttempts > 1,
+                failoverAttempts,
+                failoverPath,
+                inplaceRetries: totalInplaceRetries,
+                structuralSkips,
+                lastError: err,
+                clientAborted: true,
+              };
+            }
             totalInplaceRetries++;
             continue; // retry in-place on this model!
           }

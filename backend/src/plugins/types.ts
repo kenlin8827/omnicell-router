@@ -419,6 +419,15 @@ export interface ChatPluginProvider {
      * execution. The capture handle has no session field.
      */
     sessionId?: string,
+    /**
+     * Client abort signal (client disconnect → cancel upstream). Same contract
+     * as `createStream`'s: OPTIONAL in both directions — a host that has no
+     * signal passes undefined, a provider that cannot honour it ignores it.
+     * The buffered path carries it so a cancelled turn stops generating
+     * instead of billing for output nobody reads; the registry drain loop
+     * remains the transport-independent cancel either way.
+     */
+    signal?: AbortSignal,
   ): Promise<ChatCompletionResponse>;
   createStream?(
     request: ChatCompletionRequest,
@@ -427,6 +436,13 @@ export interface ChatPluginProvider {
     credential?: CallCredential,
     /** Same conversation id as `createCompletion`. */
     sessionId?: string,
+    /**
+     * Client abort signal (client disconnect → cancel upstream). OPTIONAL in
+     * both directions: a host that has no signal passes undefined, a provider
+     * that cannot honour it ignores it — the registry drain loop is the
+     * transport-independent cancel either way.
+     */
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<ChatCompletionChunk>>;
 }
 

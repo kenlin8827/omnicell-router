@@ -82,6 +82,7 @@ export function createPluginProvider(
       upstreamEventContext?: UpstreamEventContext,
       credential?: CallCredential,
       sessionId?: string,
+      signal?: AbortSignal,
     ): Promise<CanonicalResponse> {
       const response = await provider.createCompletion(
         irToChatRequest(toPluginChatRequest(request), model.upstreamModel, {
@@ -92,6 +93,7 @@ export function createPluginProvider(
         upstreamEventContext,
         credential,
         sessionId,
+        signal,
       );
       return chatResponseToIR(response);
     },
@@ -101,6 +103,7 @@ export function createPluginProvider(
       upstreamEventContext?: UpstreamEventContext,
       credential?: CallCredential,
       sessionId?: string,
+      signal?: AbortSignal,
     ): Promise<AsyncIterable<StreamEvent>> {
       if (!provider.createStream) throw new Error(`Plugin provider '${provider.name}' has no stream executor`);
       const stream = await provider.createStream(
@@ -112,6 +115,7 @@ export function createPluginProvider(
         upstreamEventContext,
         credential,
         sessionId,
+        signal,
       );
       return {
         async *[Symbol.asyncIterator]() {

@@ -168,6 +168,8 @@ export async function postProviderStream(options: {
   idleTimeoutMs: number;
   ttftTimeoutMs?: number;
   upstreamEventContext?: UpstreamEventContext;
+  /** Client abort signal (client disconnect → cancel upstream). Merged into the internal timeout controller. */
+  signal?: AbortSignal;
   createDecoder: () => ProviderStreamDecoder;
   parseBuffered: (body: unknown) => CanonicalResponse;
 }): Promise<AsyncIterable<StreamEvent>> {
@@ -184,6 +186,13 @@ export async function postProviderStream(options: {
     proxy: resolveProxyUrl(url, { provider, model: model.id }),
   });
   const controller = new AbortController();
+  // The client's abort cancels the stream the same way a timeout does: closing
+  // the upstream connection is the API-level cancel that stops provider-side
+  // token generation (the whole point of threading this signal down).
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
   let totalTripped = false;
   let idleTripped = false;
   let ttftTripped = false;

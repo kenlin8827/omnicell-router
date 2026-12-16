@@ -11,7 +11,7 @@ import { buildDecisionRequest, validateSystemoneRequest } from '../protocols/sys
 import type { ProviderRegistry } from '../providers/registry.js';
 import { computeRequestCost } from '../metrics/request-cost.js';
 import { getRateLimiter, credentialSubject, apiKeySubject } from '../ratelimit/rate-limiter.js';
-import { UpstreamError } from '../resilience/error-classifier.js';
+import { UpstreamError, ClientAbortedError } from '../resilience/error-classifier.js';
 import { buildSystemoneOcrHeaders } from './ocr-headers.js';
 import { systemoneSurface } from './systemone.js';
 import type { TransportContext } from './types.js';
@@ -254,6 +254,11 @@ export async function runDecisionSurface(
   try {
     const decision = await runSystemoneDecision(registry, sysBody, model, {
       upstreamEventContext,
+      // Client abort (transport-owned controller): the NATIVE path forwards it
+      // into the upstream dial (real connection teardown), the CONVERTED path
+      // uses it to suppress the post-abort repair retry — a second full chat
+      // call for a client that is already gone is pure wasted spend.
+      ...(t.clientAbortSignal?.() ? { signal: t.clientAbortSignal!() } : {}),
     });
 
     // Terminal usage facts on BOTH subjects (mirrors the chat wire's block).
@@ -295,8 +300,13 @@ export async function runDecisionSurface(
   } catch (err) {
     // Error policy verbatim: integer statusCode in [400,600) passes through,
     // else UpstreamError.status likewise, else 502; the code prefers the
-    // executor's own systemoneCode tag.
-    t.logError(err, 'System One request failed');
+    // executor's own systemoneCode tag. A client abort is the client's own
+    // departure, not a failed decision — no operator-visible ERROR for a
+    // routine hang-up (the JSON send below is usually unreachable noise on a
+    // dead socket, kept for transports whose socket outlives the signal).
+    if (!(err instanceof ClientAbortedError)) {
+      t.logError(err, 'System One request failed');
+    }
     const status = errorStatus(err);
     const e = err as { message?: string; systemoneCode?: string } | null | undefined;
     t.sendJson(

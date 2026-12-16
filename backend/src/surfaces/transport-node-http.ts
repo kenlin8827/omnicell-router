@@ -181,9 +181,42 @@ export function createNodeHttpTransport(
   // transport): a peer that never drains and never reports abort parks the relay, so
   // the exchange — including its terminal 499 — is closed from a timer instead.
   let sseWatchdog: ClientStreamWatchdog | undefined;
+  // Transport-owned abort for the in-flight turn (same contract as the Fastify
+  // transport): aborts ONLY on client-departure evidence — req 'aborted', res
+  // 'close' before a complete response (the SSE-path listener above), the
+  // SSE stall watchdog, a failed write — so the pipeline may treat
+  // `signal.aborted` as a client fact and tear down the upstream dial. On Bun,
+  // res 'finish'/'close' never fire on premature disconnects (verified), but
+  // req 'aborted' does — that listener covers the Bun side of the body
+  // window; on Node the res 'close' listener above covers the post-body
+  // (SSE) window.
+  const clientAbortController = new AbortController();
+  const abortForClientDeparture = () => {
+    if (!clientAbortController.signal.aborted) clientAbortController.abort();
+  };
   req.on('aborted', () => {
     clientGone = true;
+    abortForClientDeparture();
     sseWatchdog?.stop();
+  });
+  // Node-side SSE departure (the SSE path never calls relayUpstream, whose
+  // own res 'close' listener covers only the verbatim-relay wire): a mid-SSE
+  // disconnect closes the response socket with writableEnded still false, and
+  // req 'aborted' cannot fire — the body was fully read BEFORE the transport
+  // existed, so that listener is long past. Without this listener the abort
+  // would wait for the next writeSseChunk to notice res.destroyed (or the
+  // stall watchdog), leaving the upstream dial spending for a dead client.
+  // writableEnded = response fully written — a keep-alive teardown AFTER a
+  // complete response must not synthesize a 499 or mark the client gone
+  // (same guard as the Fastify transport and relayUpstream below).
+  // emitClientResponse is first-wins internally, so this 499 can never
+  // double-emit against endSse's own finalize of the same exchange.
+  res.on('close', () => {
+    if (res.writableEnded) return;
+    clientGone = true;
+    abortForClientDeparture();
+    sseWatchdog?.stop();
+    finalizeCapture();
   });
   const isClientGone = () => clientGone || res.destroyed || res.socket?.destroyed === true;
   const finalizeCapture = (gone = isClientGone()) => {
@@ -251,6 +284,7 @@ export function createNodeHttpTransport(
       res.once('close', () => {
         if (!res.writableEnded) {
           clientGone = true;
+          abortForClientDeparture();
           try { up.stream.destroy(); } catch { }
           finalizeCapture();
         }
@@ -317,6 +351,7 @@ export function createNodeHttpTransport(
             'node-http SSE client transport stalled'
           );
           clientGone = true;
+          abortForClientDeparture();
           try {
             res.destroy();
           } catch {
@@ -335,8 +370,14 @@ export function createNodeHttpTransport(
         appendClientResponseChunk(clientCtx, chunk);
       }
       sseWatchdog?.progress();
-      if (clientGone || res.destroyed || res.writableEnded) return;
-      return writeWithBackpressure(res, chunk, (err) => logWriteError(err, 'node-http writeSseChunk failed'));
+      if (clientGone || res.destroyed || res.writableEnded) {
+        if (res.destroyed || clientGone) abortForClientDeparture();
+        return;
+      }
+      return writeWithBackpressure(res, chunk, (err) => {
+        abortForClientDeparture();
+        logWriteError(err, 'node-http writeSseChunk failed');
+      });
     },
 
     endSse: () => {
@@ -351,6 +392,8 @@ export function createNodeHttpTransport(
     },
 
     isClientGone,
+
+    clientAbortSignal: () => clientAbortController.signal,
 
     logError: (err, message) => {
       logWriteError(err, message);

@@ -175,7 +175,7 @@ async function executeDecision(
   let rejections = 0;
   for (;;) {
     try {
-      return await registry.execute(attemptRequest, model, upstreamEventContext, undefined, undefined, undefined, 'systemone');
+      return await registry.execute(attemptRequest, model, upstreamEventContext, undefined, undefined, undefined, 'systemone', signal);
     } catch (err: any) {
       const attemptedEffort = attemptRequest.reasoning?.effort as ReasoningEffort | undefined;
       const attemptedMaxTokens = attemptRequest.generation?.maxOutputTokens;
@@ -261,12 +261,12 @@ async function convertViaChatModel(
 
 export interface SystemoneDecisionOptions {
   /**
-   * Caller-side cancellation. Honored where the transport allows it: the
-   * an upstream client aborts its fetch for real. The CONVERTED path cannot be
-   * cancelled mid-flight (every provider owns its own AbortController, and
-   * `registry.execute` takes no signal), so the signal is used to suppress
-   * work we knowingly shouldn't START — above all the repair retry, which
-   * would otherwise fire a second full chat call after the caller gave up.
+   * Caller-side cancellation. The NATIVE path forwards it into the fetch
+   * (real connection teardown). The CONVERTED path threads it into
+   * `registry.execute`'s signal parameter (mid-flight upstream cancel) AND
+   * uses it to suppress work we knowingly shouldn't START — above all the
+   * repair retry, which would otherwise fire a second full chat call after
+   * the caller gave up.
    */
   signal?: AbortSignal;
   /**

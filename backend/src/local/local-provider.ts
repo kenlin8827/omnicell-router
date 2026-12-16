@@ -195,7 +195,9 @@ export class LocalDialProvider implements LLMProvider {
     request: CanonicalRequest,
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
-    credential?: CallCredential
+    credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal
   ): Promise<CanonicalResponse> {
     // Accounting seam (ADR-0046 §2): this decorator is the one place that knows
     // WHICH run answers and what the request cost. The gauges are released in
@@ -218,7 +220,9 @@ export class LocalDialProvider implements LLMProvider {
         dialRequest,
         upstreamModel ? { ...model, upstreamModel } : model,
         upstreamEventContext,
-        credential
+        credential,
+        sessionId,
+        signal
       );
       completeRequest(
         runId,
@@ -232,7 +236,12 @@ export class LocalDialProvider implements LLMProvider {
       );
       return response;
     } catch (err) {
-      failRequest(runId, mark, err);
+      // A client abort is client state, not an engine failure (the same
+      // principle as `local_run_inactive` above): release the gauge and count
+      // NOTHING, so the Local Models monitor never reads a routine hang-up as
+      // an engine error.
+      if (signal?.aborted === true) skipRequest(runId, mark);
+      else failRequest(runId, mark, err);
       throw err;
     }
   }
@@ -241,7 +250,9 @@ export class LocalDialProvider implements LLMProvider {
     request: CanonicalRequest,
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
-    credential?: CallCredential
+    credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal
   ): Promise<AsyncIterable<StreamEvent>> {
     // Both paths feed ONE accounting plane (ADR-0046 §2): the stream path
     // observes the same usage carrier the buffered path reads, as it passes
@@ -270,10 +281,13 @@ export class LocalDialProvider implements LLMProvider {
       throw err;
     }
     return this.innerAt(base)
-      .createStream(dialRequest, upstreamModel ? { ...model, upstreamModel } : model, upstreamEventContext, credential)
-      .then((inner) => wrapStream(inner, runId, mark))
+      .createStream(dialRequest, upstreamModel ? { ...model, upstreamModel } : model, upstreamEventContext, credential, sessionId, signal)
+      .then((inner) => wrapStream(inner, runId, mark, signal))
       .catch((err: unknown) => {
-        failRequest(runId, mark, err);
+        // Client abort = client state, never an engine failure (see the
+        // createCompletion catch above): gauge released, error NOT counted.
+        if (signal?.aborted === true) skipRequest(runId, mark);
+        else failRequest(runId, mark, err);
         throw err;
       });
   }
@@ -370,7 +384,8 @@ export class LocalDialProvider implements LLMProvider {
 async function* wrapStream(
   inner: AsyncIterable<StreamEvent>,
   runId: string,
-  mark: ReturnType<typeof beginRequest>
+  mark: ReturnType<typeof beginRequest>,
+  signal?: AbortSignal
 ): AsyncIterable<StreamEvent> {
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } = {};
   let settled = false;
@@ -378,6 +393,11 @@ async function* wrapStream(
     if (settled) return;
     settled = true;
     if (error === undefined) completeRequest(runId, mark, usage, { streamed: true });
+    // A client abort is client state, not an engine failure — count NOTHING
+    // (same principle as `local_run_inactive`): the gauge still settles, so an
+    // aborted local turn can never leak the in-flight slot while ALSO never
+    // incrementing the run's error count.
+    else if (signal?.aborted === true) skipRequest(runId, mark);
     else failRequest(runId, mark, error);
   };
   try {

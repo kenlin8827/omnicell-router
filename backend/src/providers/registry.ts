@@ -21,7 +21,7 @@ import type { StreamRelay } from '../utils/stream-relay.js';
 import { createPluginProvider } from './executors/plugin-adapter.js';
 import { isPluginWire } from './plugin-wires.js';
 import { canonicalProtocol } from './protocol.js';
-import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
+import { CircuitBreakerManager, ClientAbortedError, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
 import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
@@ -1328,6 +1328,8 @@ export class ProviderRegistry {
     sessionId?: string,
     /** Inbound client surface protocol — prefer-native dial (ADR-0033). */
     inboundWire?: string,
+    /** Client abort signal (client disconnect → cancel upstream). */
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     if (this.mockMode) {
       relay?.onTransport?.('buffered');
@@ -1376,9 +1378,19 @@ export class ProviderRegistry {
           const scanner = recovery ? null : createToolMarkupScanner();
           const rewrite = recovery ? createToolMarkupStreamRecovery(request) : null;
           relay.onTransport?.('sse');
-          const stream = await provider.createStream!(request, dialModel, upstreamEventContext, credential, sessionId);
-          // Drain for terminal usage even if the client disconnected. Relay and
-          // accounting consume the same event objects without history copies.
+          const stream = await provider.createStream!(request, dialModel, upstreamEventContext, credential, sessionId, signal);
+          // The executor's own dial merges `signal` into its fetch controller, so a
+          // mid-stream client abort tears down the upstream connection (the
+          // API-level cancel that stops provider-side generation). The loop below
+          // is the transport-independent second line of defense for providers that
+          // ignore the signal: it throws ClientAbortedError the moment an event
+          // surfaces after the abort, instead of draining a dead client's turn to
+          // completion. The throw deliberately precedes the accounting path — an
+          // interrupted upstream produces NO usage (ADR-0057 §5's zero-accounting
+          // invariant), so accumulated-but-unsettled usage is discarded, never
+          // partially reported. A stream whose iterator ends NORMALLY completed
+          // upstream and settles its usage — no post-loop abort re-check exists to
+          // take a finished stream away from that accounting.
           for await (const event of stream) {
             const outgoing = rewrite ? rewrite.push(event) : [event];
             if (scanner && event.type === 'response.output_text.delta') scanner.push(event.text);
@@ -1386,6 +1398,7 @@ export class ProviderRegistry {
               accumulate.push(item);
               await relay.onChunk(item);
             }
+            if (signal?.aborted) throw new ClientAbortedError();
           }
           for (const item of rewrite?.finish() ?? []) {
             accumulate.push(item);
@@ -1398,7 +1411,7 @@ export class ProviderRegistry {
         }
         relay.onTransport?.('buffered');
       }
-      const buffered = await provider.createCompletion(request, dialModel, upstreamEventContext, credential, sessionId);
+      const buffered = await provider.createCompletion(request, dialModel, upstreamEventContext, credential, sessionId, signal);
       const finished = recovery ? recoverToolMarkupInResponse(buffered, request) : buffered;
       const leak = recovery ? finished.toolMarkupLeak ?? null : detectToolMarkupLeak(finished);
       if (leak) reportToolMarkupLeak(leak, dialModel);

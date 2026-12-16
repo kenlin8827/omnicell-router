@@ -5,6 +5,22 @@ import type { CallCredential } from '../opencode/credentials/types.js';
 
 export type { CallCredential, UpstreamEventContext };
 
+/**
+ * The optional trailing `signal` parameter on `createCompletion` / `createStream`
+ * is the CLIENT's abort signal (client disconnect → cancel upstream, cost
+ * safety). Executors that dial HTTP merge it into their internal timeout
+ * controller; a plugin or local provider that cannot honour it simply ignores
+ * it — the registry drain loop is the second, transport-independent cancel.
+ */
+export interface SignalParam {
+  /**
+   * Abort when the client leaves (connection closed / abort signal fired).
+   * Absent = the transport offers no signal (in-process callers, tests) and the
+   * legacy drain-for-usage behavior applies unchanged.
+   */
+  signal?: AbortSignal;
+}
+
 /** The sole southbound execution contract: Canonical IR in, Canonical IR out. */
 export interface LLMProvider {
   name: string;
@@ -15,6 +31,8 @@ export interface LLMProvider {
     credential?: CallCredential,
     /** Resolved OCR conversation id. Independent of request capture. */
     sessionId?: string,
+    /** Client abort signal — see {@link SignalParam}. */
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse>;
 
   /** Probe before fetch; absent createStream means buffered-only. */
@@ -37,5 +55,7 @@ export interface LLMProvider {
     credential?: CallCredential,
     /** Resolved OCR conversation id. Independent of request capture. */
     sessionId?: string,
+    /** Client abort signal — see {@link SignalParam}. */
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>>;
 }

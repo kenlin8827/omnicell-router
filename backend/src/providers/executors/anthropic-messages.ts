@@ -49,6 +49,8 @@ export class AnthropicMessagesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const payload = canonicalToAnthropicPayload(request, model, model.compatibility ?? this.config.compatibility);
     const data = await postProviderJson({
@@ -60,6 +62,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
       label: 'anthropic',
       timeoutMs: this.config.timeoutMs || DEFAULT_PROVIDER_TIMEOUT_MS,
       upstreamEventContext,
+      signal,
     });
     return anthropicResponseToIR(data);
   }
@@ -69,6 +72,8 @@ export class AnthropicMessagesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     const payload = canonicalToAnthropicPayload(request, model, model.compatibility ?? this.config.compatibility);
     return postProviderStream({
@@ -82,6 +87,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
       idleTimeoutMs: this.config.streamIdleTimeoutMs || DEFAULT_STREAM_IDLE_TIMEOUT_MS,
       ttftTimeoutMs: this.config.ttftTimeoutMs,
       upstreamEventContext,
+      signal,
       createDecoder: () => new AnthropicMessagesStreamDecoder(),
       parseBuffered: (body) => anthropicResponseToIR(body),
     });

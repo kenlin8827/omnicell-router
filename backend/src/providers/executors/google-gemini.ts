@@ -40,6 +40,8 @@ export class GoogleGeminiProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const data = await postProviderJson({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model.upstreamModel)}:generateContent`,
@@ -50,6 +52,7 @@ export class GoogleGeminiProvider implements LLMProvider {
       label: 'google',
       timeoutMs: this.config.timeoutMs || DEFAULT_PROVIDER_TIMEOUT_MS,
       upstreamEventContext,
+      signal,
     });
     return googleResponseToIR(data);
   }
@@ -59,6 +62,8 @@ export class GoogleGeminiProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     return postProviderStream({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model.upstreamModel)}:streamGenerateContent?alt=sse`,
@@ -71,6 +76,7 @@ export class GoogleGeminiProvider implements LLMProvider {
       idleTimeoutMs: this.config.streamIdleTimeoutMs || DEFAULT_STREAM_IDLE_TIMEOUT_MS,
       ttftTimeoutMs: this.config.ttftTimeoutMs,
       upstreamEventContext,
+      signal,
       createDecoder: () => new GoogleGeminiStreamDecoder(),
       parseBuffered: (body) => googleResponseToIR(body),
     });

@@ -95,8 +95,9 @@ export class DispatchingProvider implements LLMProvider {
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
     sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
-    return this.exec(model).createCompletion(request, model, upstreamEventContext, credential, sessionId);
+    return this.exec(model).createCompletion(request, model, upstreamEventContext, credential, sessionId, signal);
   }
 
   public supportsStreaming(model: ModelRegistration): boolean {
@@ -116,9 +117,10 @@ export class DispatchingProvider implements LLMProvider {
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
     sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     const executor = this.exec(model);
     if (!executor.createStream) throw new Error(`Wire '${model.wire ?? 'openai-chat'}' has no native streaming executor`);
-    return executor.createStream(request, model, upstreamEventContext, credential, sessionId);
+    return executor.createStream(request, model, upstreamEventContext, credential, sessionId, signal);
   }
 }

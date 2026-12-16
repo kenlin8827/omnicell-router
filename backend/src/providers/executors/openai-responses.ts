@@ -66,6 +66,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const headers = this.headers(credential);
     const compat = model.compatibility ?? this.config.compatibility;
@@ -80,6 +82,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
       label: 'responses',
       timeoutMs: this.config.timeoutMs || DEFAULT_PROVIDER_TIMEOUT_MS,
       upstreamEventContext,
+      signal,
     }) as { status?: string; error?: { message?: string } };
     if (compact) {
       const response = data as Record<string, unknown>;
@@ -113,6 +116,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     const headers = this.headers(credential);
     const compat = model.compatibility ?? this.config.compatibility;
@@ -127,6 +132,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
       idleTimeoutMs: this.config.streamIdleTimeoutMs || DEFAULT_STREAM_IDLE_TIMEOUT_MS,
       ttftTimeoutMs: this.config.ttftTimeoutMs,
       upstreamEventContext,
+      signal,
       createDecoder: () => new OpenAIResponsesStreamDecoder(),
       parseBuffered: (body) =>
         parseCompletion(body as { status?: string; error?: { message?: string } }, this.name, model.id, headers),
