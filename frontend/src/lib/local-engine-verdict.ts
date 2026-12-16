@@ -24,6 +24,9 @@ const VERDICT_KEYS: Record<string, string> = {
   'front-end-required': 'localModels.engineVerdictFrontEnd',
   'shape-engine-required': 'localModels.engineVerdictShape',
   'merged-tensors': 'localModels.engineVerdictMergedTensors',
+  'adapter-file': 'localModels.engineVerdictAdapter',
+  'control-vector-file': 'localModels.engineVerdictControlVector',
+  'dedicated-pack-required': 'localModels.engineVerdictDedicatedPack',
 };
 
 export interface EngineRefusalPart {

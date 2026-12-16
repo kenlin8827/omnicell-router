@@ -1,22 +1,22 @@
+import { progressPercent } from '../lib/progress';
 /**
- * Model Marketplace — LocModel-shaped: tabbed front page (curated picks /
- * HuggingFace search), one card per model with a quant dropdown, a
- * hardware-fit speed estimate and a one-click download. Every row cross-checks
- * the downloaded-file registry, so a file that is already installed offers a
+ * Model Marketplace — one card layout for every view (curated picks, the
+ * HuggingFace search, each engine's own table): the `ModelCard` anatomy of
+ * chevron · logo · model · tags · badges · byline · count, expanding in place
+ * into that view's body. The Hub views open a `RepoVersions` quant ladder
+ * (speed estimate, one download per size, the drafter / projector dialog);
+ * the engine catalog opens its own size rows. Every row cross-checks the
+ * downloaded-file registry, so a file that is already installed offers a
  * re-download (same button width, no extra status tag) on every tab; the
  * registry itself — rename, disable, delete, import — stays on the separate
  * Installed Models page.
  *
- * Row anatomy — recommended tab (4 columns, mirroring the reference product):
- *   [ name + tags + one-liner ] [ quant Combobox + size ] [ speed badge + bar ] [ download ]
- * Search tab rows stay lean like the reference: [ repo ] [ downloads/likes ] [ versions ];
- * expanding a row lazy-loads its GGUF tree and lists versions with speed +
- * download (no eager per-repo probing for search results).
- *
- * The speed column is an estimate, not a benchmark: bytes-touched-per-token
+ * The speed readout is an estimate, not a benchmark: bytes-touched-per-token
  * (full file, or the MoE active fraction when the repo name carries `NxB-AyB`)
  * over an assumed memory bandwidth (VRAM 250 GB/s, split 110, RAM 50) — enough
  * to rank "smooth / runnable / struggling", labelled as an estimate.
+ * Engine catalogs do not reuse that footprint: they use the engine's declared
+ * `estTokPerSec` or its own `ramGb` plan, and show "—" when it declares neither.
  *
  * Downloads stream with live NDJSON progress (transfer key `model:<repo>/<filename>`);
  * a cancelled transfer keeps its staged bytes and the next click resumes.
@@ -30,19 +30,25 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, ChevronDown, ChevronRight, HardDriveDownload, Loader2, RefreshCw, RotateCw, Sparkles } from 'lucide-react';
 import { type LocalEgress } from '../lib/api';
 import { cancelTransfer } from '../lib/transferStore';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { SegGroup } from '../components/SegGroup';
+import { EngineLogo } from '../components/EngineLogo';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 import { SPIN, TAB_FROM_SEGMENT, TAB_SEGMENT, catalogMemory, fmtBytes, fmtSize, type TabId } from './model-market/shared';
 import { useMarketCore } from './model-market/useMarketCore';
 import { CatalogTab } from './model-market/CatalogTab';
 import { RecommendedTab } from './model-market/RecommendedTab';
 import { SearchTab } from './model-market/SearchTab';
+
+/** Repo id guard for the `?repo=` deep link, mirroring the backend's: the id is
+ *  only ever rendered as a card and sent to the tree read, never spliced into a
+ *  URL path — an id outside `owner/name` is not a model, so it is ignored. */
+const REPO_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,94}\/[A-Za-z0-9][A-Za-z0-9._-]{0,94}$/;
 
 export const ModelMarketPage: React.FC = () => {
   const { t } = useI18n();
@@ -52,13 +58,19 @@ export const ModelMarketPage: React.FC = () => {
   // huggingface` each keep their own bookmark, Back entry and deep link. The
   // whole page (egress switch, transfer strip, caches) stays mounted across a
   // tab change because it is the same element — there is no second layout to
-  // lose state to. `place.detailRepo` is the only browsing context still held
-  // at module scope (see above).
+  // lose state to. The HF results expand in place, so no browsing context
+  // needs to outlive the tab either.
   // The per-engine route (`catalog/<engine>`) carries NO `tab` segment — the
   // engine id IS the tab. Its presence decides the view before the segment
   // map is consulted.
 
   const { tab: tabParam, engine: engineParam } = useParams();
+  /** `?repo=` is the installed page's "locate this model" link: it names ONE
+   *  repo so the HuggingFace tab opens that repo's version ladder instead of
+   *  the Hub's landing results. The mount read below searches it. */
+  const [searchParams] = useSearchParams();
+  const repoParam = searchParams.get('repo');
+  const focusRepo = repoParam && REPO_ID_RE.test(repoParam) ? repoParam : null;
   const tab: TabId = engineParam
     ? 'catalog'
     : (tabParam && TAB_FROM_SEGMENT.get(tabParam)) || 'recommended';
@@ -69,7 +81,7 @@ export const ModelMarketPage: React.FC = () => {
    *  owns the setting; this copy is painted from `/settings` on mount and from
    *  the PUT's answer. */
   const egressState = useLocalModelEgress();
-  const core = useMarketCore(egressState, tab, engineParam);
+  const core = useMarketCore(egressState, tab, engineParam, focusRepo);
   const {
     market,
     detect,
@@ -77,16 +89,15 @@ export const ModelMarketPage: React.FC = () => {
     egressAtRead,
     setEgressAtRead,
     catalogEngines,
+    catalogError,
+    enginesAnswered,
     catalogEngine,
-    setCatalog,
-    setCatalogGates,
-    setCatalogError,
-    setCatalogLoading,
+    restoreCatalog,
     resolveCatalogEngines,
     runDetect,
     runSearch,
+    setMarketQuery,
     loadCatalog,
-    loadCurated,
     refreshTab,
     refreshing,
   } = core;
@@ -133,26 +144,41 @@ export const ModelMarketPage: React.FC = () => {
   };
 
   useEffect(() => {
-    // The engine registry answers in-process, the host probe runs vendor CLIs:
-    // they are independent reads, so they fly together. Waiting for the probe
-    // first kept the catalog TAB out of the tab bar for seconds. With a
-    // remembered answer the render is already complete, so this pass is pure
-    // revalidation — it replaces what the server no longer says (a reinstalled
-    // bundle, a different engine) and nothing else. The ACTIVE engine's table
-    // is loaded by the route-named effect below, keyed on the engine id.
+    // The engine registry answers in-process; the host probe shells out to
+    // vendor CLIs, so reuse the session-cached reading when already present.
+    // Tab-specific Hub reads (`recommended` / `search` / `catalog`) fire lazily
+    // when their own tab is active, never all at once on mount.
     void (async () => {
-      // The registry read (`/engines`) decides the tab bar and every catalog
-      // tab, so its request is DISPATCHED first; the curated HF burst starts
-      // after it and can never queue in front of it (see loadCurated's
-      // comment). Only the dispatch is ordered — the reads then run together.
-      const enginesRead = resolveCatalogEngines();
-      void loadCurated();
-      void runDetect();
-      void runSearch('');
-      await enginesRead;
+      await resolveCatalogEngines();
+      if (!catalogMemory?.detect) void runDetect();
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** Lazy-load the HuggingFace search listing only when the Search tab is
+   *  actually opened (or a `?repo=` deep link targets it), avoiding a 24-repo
+   *  probe storm while browsing Recommended or an engine Catalog. */
+  const searchBootedRef = useRef(Boolean(market));
+  useEffect(() => {
+    if (!enginesAnswered) return;
+    if (tab !== 'search' && !focusRepo) return;
+    if (searchBootedRef.current) return;
+    searchBootedRef.current = true;
+    void runSearch(focusRepo ?? '');
+  }, [tab, enginesAnswered, focusRepo, runSearch]);
+
+  /** A `?repo=` that changes while this page stays mounted (history Back /
+   *  Forward between two deep links): the mount read above captured the first
+   *  id, so re-run the search for the new one. SearchTab opens and loads the
+   *  card itself; the list query must follow or the card has no row to pin. */
+  const appliedFocusRef = useRef(focusRepo);
+  useEffect(() => {
+    if (appliedFocusRef.current === focusRepo) return;
+    appliedFocusRef.current = focusRepo;
+    if (!focusRepo) return;
+    setMarketQuery(focusRepo);
+    void runSearch(focusRepo);
+  }, [focusRepo, setMarketQuery, runSearch]);
 
   // A bare path or an unknown segment lands on a real tab URL, so a bookmark
   // and a reload always name one view. The per-engine route names the tab by
@@ -167,10 +193,10 @@ export const ModelMarketPage: React.FC = () => {
   // A `catalog` URL on a build whose engines publish no table must not strand
   // the operator on a tab this build does not offer.
   useEffect(() => {
-    if (tab === 'catalog' && catalogMemory?.answered && catalogEngines.length === 0) {
+    if (tab === 'catalog' && enginesAnswered && catalogEngines.length === 0 && !catalogError) {
       navigate(`/model-market/${TAB_SEGMENT.recommended}`, { replace: true });
     }
-  }, [tab, catalogEngines.length, navigate]);
+  }, [tab, enginesAnswered, catalogEngines.length, catalogError, navigate]);
 
   // The catalog tab is PER ENGINE: the segment names the engine
   // (`catalog/<engine>`). A bare `catalog` or an id the registry no longer
@@ -185,19 +211,12 @@ export const ModelMarketPage: React.FC = () => {
       return;
     }
     const table = catalogMemory?.tables[catalogEngine.id];
-    if (table && !table.pending) {
-      if (table.catalog !== null || table.error !== null) {
-        setCatalog(table.catalog);
-        setCatalogGates(table.gates);
-        setCatalogError(table.error);
-        setCatalogLoading(false);
-        return;
-      }
-      void loadCatalog(catalogEngine.id);
+    if (table && !table.pending && (table.catalog !== null || table.error !== null)) {
+      restoreCatalog(catalogEngine.id);
       return;
     }
-    // `pending` (or no memory yet): a read is already in flight or owed.
-    if (!table) void loadCatalog(catalogEngine.id);
+    // No cached answer (or a previous visit died mid-read): fetch it again.
+    void loadCatalog(catalogEngine.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, engineParam, catalogEngine?.id, catalogEngines, navigate]);
 
@@ -208,20 +227,40 @@ export const ModelMarketPage: React.FC = () => {
    *  market's own "official registry" badge. The segment names the engine
    *  (`catalog/<engine>`), so each table keeps its own bookmark, Back entry and
    *  deep link. */
-  const tabs: { id: TabId; label: string; segment: string }[] = [
-    { id: 'recommended', label: t('localModels.tabRecommended'), segment: TAB_SEGMENT.recommended },
-    { id: 'search', label: t('localModels.tabSearch'), segment: TAB_SEGMENT.search },
+  const tabs: { id: TabId; label: string; segment: string; icon: React.ReactNode }[] = [
+    {
+      id: 'recommended',
+      label: t('localModels.tabRecommended'),
+      segment: TAB_SEGMENT.recommended,
+      icon: <Sparkles size={15} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--accent-amber)' }} />,
+    },
+    {
+      id: 'search',
+      label: t('localModels.tabSearch'),
+      segment: TAB_SEGMENT.search,
+      icon: (
+        <img
+          src={`${import.meta.env.BASE_URL}provider-logos/huggingface.svg`}
+          width={17}
+          height={17}
+          alt=""
+          aria-hidden="true"
+          style={{ flexShrink: 0, display: 'block' }}
+        />
+      ),
+    },
     ...catalogEngines.map((e) => ({
       id: 'catalog' as const,
       label: t('localModels.tabEngine', { engine: e.name }),
       segment: `catalog/${e.id}`,
+      icon: <EngineLogo logo={e.logo} size={16} />,
     })),
   ];
 
   /** Aggregated downloads-in-flight strip: every in-flight marketplace download pinned in
-   *  one place, visible from both tabs AND the repo detail view — a download
-   *  started in one repo's rows should not vanish when the operator drills
-   *  into another. Entries self-clear shortly after they settle. */
+   *  one place, visible from every tab — a download started in one repo's
+   *  rows should not vanish when the operator opens another. Entries
+   *  self-clear shortly after they settle. */
   const renderTransferStrip = () => {
     const rows = Object.entries(transfers).filter(([transferId]) => transferId.startsWith('model:'));
     if (rows.length === 0) return null;
@@ -242,7 +281,7 @@ export const ModelMarketPage: React.FC = () => {
         </button>
         {stripOpen && rows.map(([transferId, entry]) => {
           const run = entry.phase === 'active' ? entry.run : undefined;
-          const pct = run && run.total > 0 ? Math.min(100, Math.floor((run.downloaded / run.total) * 100)) : 0;
+          const pct = run && run.total > 0 ? (progressPercent(Math.floor((run.downloaded / run.total) * 100)) ?? 0) : 0;
           const name = transferId.slice('model:'.length).split('/').pop() || transferId;
           const stateText = entry.phase === 'ok' ? t('localModels.modelDownloadDone')
             : entry.phase === 'cancelled' ? t('localModels.installCancelled')
@@ -368,6 +407,7 @@ export const ModelMarketPage: React.FC = () => {
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
+                    gap: 6,
                     background: 'transparent',
                     border: 'none',
                     borderBottom: `2px solid ${activeSegment === item.segment ? 'var(--accent)' : 'transparent'}`,
@@ -381,10 +421,21 @@ export const ModelMarketPage: React.FC = () => {
                     whiteSpace: 'nowrap',
                   }}
                 >
+                  {item.icon}
                   {item.label}
                 </Link>
               ));
             })()}
+            {/* The catalog view is active but the registry has not answered yet
+                (no remembered list to paint): show the engine tab's slot as a
+                placeholder now — the tab must not pop into the strip later. */}
+            {tab === 'catalog' && !enginesAnswered && catalogEngines.length === 0 && (
+              <span
+                aria-hidden="true"
+                className="ocr-skeleton-row"
+                style={{ alignSelf: 'center', width: 96, height: 18, margin: 0, borderRadius: 4 }}
+              />
+            )}
 </div>
 
           {/* One control for all three tabs: its action is the ACTIVE tab's read

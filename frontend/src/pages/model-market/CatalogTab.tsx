@@ -3,53 +3,94 @@
  * accordion with kind/cat/query filters). Presentation only — state and
  * callbacks come from `useMarketCore` via the shell.
  */
-import React, { useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Download, Eye, Loader2, MemoryStick } from 'lucide-react';
-import { type LocalEngineCatalogFamily, type LocalEngineCatalogModel } from '../../lib/api';
-import { refusalPartName } from '../../lib/local-engine-verdict';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Paperclip } from 'lucide-react';
+import {
+  type LocalEngineCatalogFamily,
+  type LocalEngineCatalogFile,
+  type LocalEngineCatalogModel,
+} from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { SearchInput } from '../../components/SearchInput';
 import { Chip } from '../../components/Chip';
-import { ModelFamilyLogo } from '../../components/ModelFamilyLogo';
+import { Dialog } from '../../components/Dialog';
 import { ModelFamilyFilter } from '../../components/ModelFamilyFilter';
+import { ModelCard } from './ModelCard';
+import { EngineCatalogRow, catalogBytes, catalogSpeed } from './EngineCatalogRow';
 import { modelFamilyLabelById, UNKNOWN_FAMILY_FILTER } from '../../lib/model-families';
 import {
   CAT_KEY,
   CAT_PILLS,
-  CAT_TAG,
+  CatChip,
+  CatKindChip,
   CatTag,
   LIST_SCROLL,
-  MetricBadge,
-  SPIN,
+  SpeedRangeLabel,
   TAB_COLUMN,
-  catalogAnchor,
+  catalogAttachmentsOf,
   catalogFamilyTags,
-  catalogKindOf,
-  catalogModelReadsPictures,
   filterCatalogFamilies,
   fmtSize,
-  groupCatalogByRepo,
+  groupCatalogByFamily,
+  repoOwner,
 } from './shared';
 import type { MarketCore } from './useMarketCore';
 
-/**
- * `owner/Qwen3.5-4B-MTP-GGUF` → `Qwen3.5-4B-MTP`. A repository is the
- * only identity a catalog row carries; a family can hold several of them, and
- * two `Q4` rows under one header are otherwise indistinguishable. The listing
- * is anchored to one official HF account, so there is no owner to disambiguate.
- */
-const catalogModelBase = (repo: string): string =>
-  (repo.split('/').at(-1) ?? repo).replace(/-gguf$/i, '');
+const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
+/** Every attachment a repo's sizes offer, one per path: the projector pins and
+ *  the optional-role files (drafter sidecars, vision packs). */
+const catalogAttachments = (pairs: { model: LocalEngineCatalogModel }[]): LocalEngineCatalogFile[] => {
+  const files = new Map<string, LocalEngineCatalogFile>();
+  for (const { model } of pairs) {
+    for (const file of catalogAttachmentsOf(model)) {
+      if (!files.has(file.path)) files.set(file.path, file);
+    }
+  }
+  return [...files.values()];
+};
+
+/** The card-header estimate range across a repo's sizes, excluding sizes the
+ *  probe calls too big and using the SAME per-size formula as the rows. */
+const catalogSpeedRange = (
+  pairs: { model: LocalEngineCatalogModel }[],
+  attachments: readonly string[],
+  fitFor: MarketCore['fitFor'],
+): { min: number; max: number } | null => {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const { model } of pairs) {
+    const footprint = model.ramGb != null ? model.ramGb * 1e9 : catalogBytes(model, attachments);
+    if (fitFor(footprint) === 'toobig') continue;
+    const speed = catalogSpeed(model);
+    if (speed == null) continue;
+    if (speed.tps < min) min = speed.tps;
+    if (speed.tps > max) max = speed.tps;
+  }
+  return min === Infinity ? null : { min, max };
+};
+
+interface AttachmentPicker {
+  repo: string;
+  family: LocalEngineCatalogFamily;
+  /** The size whose download opened the picker; null = the footer button. */
+  model: LocalEngineCatalogModel | null;
+  files: LocalEngineCatalogFile[];
+  pending: string[];
+  /** path → already on disk (verified); empty until the check answers, and a
+   *  failed check stays empty (every file then reads as needing a download). */
+  local: Record<string, boolean>;
+}
 
 export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const {
     catalog,
+    catalogMeta,
     catalogLoading,
     catalogError,
     catalogEngine,
-    catalogGates,
+    fitFor,
     catalogQuery,
     changeCatalogQuery,
     catalogKindFilterable,
@@ -63,158 +104,90 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     toggleModel,
     showCatalogDetails,
     setShowCatalogDetails,
-    rowStates,
     downloadCatalogModel,
+    downloadCompanions,
+    checkCompanions,
     renderTransferProgress,
-    renderTransferCell,
-    renderInstalledCell,
-    renderPreparingCell,
   } = core;
+  const [attachmentSelection, setAttachmentSelection] = useState<Record<string, string[]>>({});
+  const [picker, setPicker] = useState<AttachmentPicker | null>(null);
+  const pickerTokenRef = useRef(0);
+  const engineKey = catalogEngine?.id ?? '';
+  const selectionKey = (repo: string) => `${engineKey}:${repo}`;
+
+  useEffect(() => {
+    pickerTokenRef.current += 1;
+    setPicker(null);
+  }, [engineKey]);
+
+  /** The attachment set a repo's downloads carry. Absent state = every
+   *  declared attachment, matching the historical always-included download. */
+  const selectedAttachments = (repo: string, files: LocalEngineCatalogFile[]): string[] =>
+    attachmentSelection[selectionKey(repo)] ?? files.map((file) => file.path);
+
+  const openAttachmentPicker = (
+    repo: string,
+    family: LocalEngineCatalogFamily,
+    files: LocalEngineCatalogFile[],
+    model: LocalEngineCatalogModel | null,
+  ) => {
+    const token = ++pickerTokenRef.current;
+    setPicker({ repo, family, model, files, pending: selectedAttachments(repo, files), local: {} });
+    // Which files are already on disk: the dialog badges them and counts only
+    // the rest, so a reopened picker states what is already there.
+    void checkCompanions(repo, files).then((local) => {
+      if (pickerTokenRef.current !== token) return;
+      setPicker((current) => (current != null && current.repo === repo ? { ...current, local } : current));
+    });
+  };
+
+  const closeAttachmentPicker = () => {
+    pickerTokenRef.current += 1;
+    setPicker(null);
+  };
+
+  const toggleAttachment = (path: string) => {
+    setPicker((current) => {
+      if (current == null) return current;
+      const pending = current.pending.includes(path)
+        ? current.pending.filter((item) => item !== path)
+        : [...current.pending, path];
+      return { ...current, pending };
+    });
+  };
+
+  const confirmAttachments = () => {
+    if (picker == null) return;
+    const { repo, family, model, files, pending } = picker;
+    setAttachmentSelection((prev) => ({ ...prev, [selectionKey(repo)]: pending }));
+    setPicker(null);
+    if (model) {
+      downloadCatalogModel(family, model, {
+        includeMmproj: model.mmproj ? pending.includes(model.mmproj.path) : false,
+        attachments: pending,
+      });
+      return;
+    }
+    // Footer-button open: download the ticked attachments THEMSELVES (no
+    // weights, no registry row); the pick is remembered for the next size.
+    // The backend's companion roles: a vision pack is a projector, a drafter
+    // sidecar is a drafter.
+    downloadCompanions(repo, files
+      .filter((file) => pending.includes(file.path))
+      .map((file) => ({
+        path: file.path,
+        size: file.size,
+        sha256: file.sha256,
+        role: file.role === 'mtp' ? ('drafter' as const) : ('projector' as const),
+      })));
+  };
+
   /** Catalog rows as matcher facts, memoized so the filter's option counts do
    *  not re-walk every size on each render. */
   const familyFacts = useMemo(
     () => catalog?.families.flatMap((family) => family.models.map((model) => ({ repo: model.repo, name: model.id }))) ?? [],
     [catalog],
   );
-
-  /**
-   * One size of one catalog family, as a row inside the family's accordion
-   * body. The two numbers an operator compares sit on the name line as
-   * MICRO-BADGES — download and the engine's RAM plan — each with its own icon
-   * so the column reads without labels.
-   *
-   * The size's copy and its provenance are NOT shown by default: an expanded
-   * family is a comparison table (pick a size by its numbers), and two extra
-   * prose lines under every row turned twelve sizes into a wall of 10px text
-   * whose own ellipsis hid the end of each sentence. They stay reachable two
-   * ways — the row's tooltip, and the "details" toggle in the toolbar, which
-   * renders them inline for an operator who is reading rather than comparing.
-   */
-
-  const renderCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel, first: boolean) => {
-    const anchor = catalogAnchor(model);
-    const transferId: `model:${string}` = `model:${model.repo}/${anchor.path}`;
-    // The gateway's answer, not this page's guess: a size the catalog declares
-    // for another machine (`requires`) or another engine version stays visible
-    // — the catalog is the engine's table of contents — and every gate renders
-    // as a NOTE beside a download that stays offered (ADR-0045, 2026-12-08
-    // amendment): the engine couples to the PLATFORM, the weights are
-    // engine-agnostic bytes worth having (another engine, another machine), and
-    // only the runtime launch verdict keeps a size unlaunchable.
-    const gate = catalogGates[family.id]?.[model.id];
-    // The CODE picks the words and the PART picks the jump, so a code this build
-    // has no copy for (an engine's own) still renders a sentence and a working
-    // install link. A machine fact (`needs-nvidia`, an unverifiable
-    // `requires` token) names a host property no click changes — same note, no
-    // jump.
-    const dependencyNote = gate == null
-      ? null
-      : gate.code === 'shape-engine-required'
-        ? t('localModels.catalogGateShapeEngine', { component: gate.part?.name ?? '—' })
-        : gate.code === 'front-end-required'
-          ? t('localModels.catalogGateFrontEnd', { part: refusalPartName(gate.part, { t, lang }) })
-          : gate.code === 'engine-not-installed'
-            ? t('localModels.catalogGateEngineMissing', { engine: catalogEngine?.name ?? '' })
-            : gate.code === 'engine-too-old'
-              ? t('localModels.catalogGateEngineOld', { version: gate.param ?? '—' })
-              : gate.code === 'needs-nvidia'
-                ? t('localModels.catalogGateNeedsNvidia')
-                : gate.code === 'unknown-requirement'
-                  ? t('localModels.catalogGateRequirement', { requirement: gate.param ?? '—' })
-                  : gate.part
-                    ? t('localModels.catalogGatePart', { part: gate.part.name })
-                    : null;
-    /** The engines page, at the card's asset list — and, when the gate named
-     *  one part, at that part's row: the operator lands on the button that
-     *  installs exactly what the row said was missing. A gate about the ENGINE
-     *  itself (absent, or older than the size needs) lands on its setup block,
-     *  where the target chips and the install/update button live. */
-    const dependencyAsset = gate?.part?.asset ?? null;
-    const dependencyBlock = gate?.code === 'engine-not-installed' || gate?.code === 'engine-too-old'
-      ? 'setup'
-      : 'assets';
-    const enginesHref = catalogEngine
-      ? `/local-engines${dependencyAsset ? `?asset=${encodeURIComponent(dependencyAsset)}` : ''}#engine-${dependencyBlock}-${encodeURIComponent(catalogEngine.id)}`
-      : '/local-engines';
-    const provenance = `${model.repo}${model.revision ? `@${model.revision.slice(0, 8)}` : ''}`;
-    const detailLine = [
-      model.about,
-      provenance,
-      ...(dependencyNote ? [dependencyNote] : []),
-      ...(model.minEngine ? [t('localModels.catalogMinEngine', { version: model.minEngine })] : []),
-      ...(model.files.length > 1 ? [t('localModels.shardBadge', { n: model.files.length })] : []),
-    ].filter(Boolean).join(' · ');
-    return (
-      <div
-        key={`${family.id}:${model.id}`}
-        className="catalog-row"
-        style={{ borderTop: first ? 'none' : '1px solid var(--divider)' }}
-      >
-        <div className="catalog-ident" title={detailLine}>
-          <div className="catalog-name">
-            <span className="catalog-size-name">{model.id}</span>
-            <span className="catalog-metrics">
-              <MetricBadge icon={<Download size={11} />} label={fmtSize(model.downloadBytes)} title={t('localModels.catalogSizeHint')} />
-              {model.ramGb != null && (
-                <MetricBadge icon={<MemoryStick size={11} />} label={t('localModels.catalogRam', { gb: model.ramGb })} title={t('localModels.catalogRamHint')} />
-              )}
-              {/* The family's vision badge is a claim about SOME size; this is
-                  the one that says THIS size's download carries the reader. */}
-              {catalogModelReadsPictures(model) && (
-                <MetricBadge icon={<Eye size={11} />} label={t('localModels.catVision')} title={t('localModels.catalogVisionHint')} />
-              )}
-            </span>
-          </div>
-          {showCatalogDetails && model.about && <div className="catalog-copy">{model.about}</div>}
-          {showCatalogDetails && (
-            <div className="catalog-prov">
-              <span className="mono">{provenance}</span>
-              {model.minEngine && <span> · {t('localModels.catalogMinEngine', { version: model.minEngine })}</span>}
-              {model.files.length > 1 && <span> · {t('localModels.shardBadge', { n: model.files.length })}</span>}
-              {dependencyNote && <span> · {dependencyNote}</span>}
-            </div>
-          )}
-        </div>
-        <div className="catalog-action">
-          <div className="catalog-action-line">
-            {dependencyNote && (
-              <span className="catalog-dependency">
-                {/* The glyph opens the WARNING group ("something is missing"),
-                    then the note names it; when the gate named an installable
-                    PART a quiet LINK jumps to its install button — not a
-                    second button; two bordered buttons in one cell read as two
-                    equal steps. A machine fact (`needs-nvidia`, an
-                    unverifiable `requires` token) gets no link: nothing on any
-                    page installs a GPU. The download control stays rightmost so
-                    the column's primary action never moves, and every note is
-                    about the LAUNCH, never the bytes, so the download beside it
-                    always runs. */}
-                <AlertTriangle size={12} className="catalog-warn-icon" />
-                <span className="catalog-dependency-note" title={dependencyNote}>{dependencyNote}</span>
-                {gate?.part?.asset && (
-                  <Link
-                    to={enginesHref}
-                    className="link-quiet"
-                    title={t('localModels.catalogInstallDependencyHint')}
-                  >
-                    <span>{t('localModels.catalogInstallDependency')}</span>
-                    <ArrowRight size={12} />
-                  </Link>
-                )}
-              </span>
-            )}
-            {renderTransferProgress(transferId) ?? (
-              rowStates[`${model.repo}/${anchor.path}`] === 'preparing'
-                ? renderPreparingCell()
-                : rowStates[`${model.repo}/${anchor.path}`] === 'installed'
-                  ? renderInstalledCell(() => downloadCatalogModel(family, model))
-                  : renderTransferCell(transferId, () => downloadCatalogModel(family, model))
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
 
   /**
    * The engine's own catalog (`localModels.tabEngine`) as a SINGLE-OPEN
@@ -233,10 +206,19 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
 
   const renderCatalog = () => {
     if (catalogLoading && !catalog) {
+      // The table is a gateway memory read, but the first read of an engine
+      // still has a round-trip; paint the card list's shape NOW so the engine
+      // catalog reads as already open and fills in, instead of an empty panel
+      // that only grows cards once the answer lands.
       return (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          <Loader2 size={12} style={SPIN} />
-          <span>{t('localModels.catalogLoading')}</span>
+        <div style={TAB_COLUMN}>
+          <div style={LIST_SCROLL} role="status" aria-busy="true" aria-label={t('localModels.catalogLoading')}>
+            <div className="catalog-families">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div key={i} className="ocr-skeleton-row" style={{ height: 62, margin: 0 }} />
+              ))}
+            </div>
+          </div>
         </div>
       );
     }
@@ -251,7 +233,17 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     }
     const filtering = catalogQuery.trim().length > 0 || catalogKindFilter !== 'all' || catalogCat !== 'all' || catalogFamily !== '';
     const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, catalogCat, catalogFamily);
-    const modelGroups = groupCatalogByRepo(rows);
+    const familyGroups = groupCatalogByFamily(rows);
+    // The confirm fetches only what is NOT on disk: a downloaded attachment is
+    // reused, so it leaves both the byte figure and the button's file count.
+    const missingPending = picker == null ? [] : picker.pending.filter((path) => picker.local[path] !== true);
+    const pickerTotal = picker == null
+      ? 0
+      : picker.model
+        ? catalogBytes(picker.model, missingPending)
+        : picker.files
+          .filter((file) => missingPending.includes(file.path))
+          .reduce((sum, file) => sum + file.size, 0);
     return (
       <div style={TAB_COLUMN}>
         {/* Compatibility chips own the row ABOVE the query — but ONLY on a
@@ -261,14 +253,21 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             empty chip. */}
         {catalogKindFilterable && (
           <div className="chip-row" role="group" aria-label={t('localModels.catalogKindLabel')}>
-            <Chip label={t('localModels.catalogKindAll')} pressed={catalogKindFilter === 'all'} onToggle={() => changeCatalogKind('all')} />
-            <Chip
+            <CatKindChip
+              kind="all"
+              label={t('localModels.catalogKindAll')}
+              pressed={catalogKindFilter === 'all'}
+              onToggle={() => changeCatalogKind('all')}
+            />
+            <CatKindChip
+              kind="general"
               label={t('localModels.catalogKindGeneral')}
               pressed={catalogKindFilter === 'general'}
               onToggle={() => changeCatalogKind('general')}
               title={t('localModels.catalogKindGeneralHint')}
             />
-            <Chip
+            <CatKindChip
+              kind="dedicated"
               label={t('localModels.catalogKindDedicated')}
               pressed={catalogKindFilter === 'dedicated'}
               onToggle={() => changeCatalogKind('dedicated')}
@@ -280,12 +279,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             tag a row wears has to be filterable here too, or it is decoration. */}
         <div className="chip-row" role="group" aria-label={t('localModels.catalogCatLabel')}>
           {CAT_PILLS.map((key) => (
-            <Chip
-              key={key}
-              label={key === 'all' ? t('localModels.catAll') : t(`localModels.${CAT_KEY[key]}`)}
-              pressed={catalogCat === key}
-              onToggle={() => changeCatalogCat(key)}
-            />
+            <CatChip key={key} cat={key} pressed={catalogCat === key} onToggle={() => changeCatalogCat(key)} />
           ))}
         </div>
         {/* The query owns its own row above the toolbar: a long hint and two
@@ -312,6 +306,29 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         <div className="catalog-toolbar">
           <span className="catalog-toolbar-hint">{t('localModels.catalogHint')}</span>
           {catalog.version && <span className="badge catalog-toolbar-version">v{catalog.version}</span>}
+          {/* Provenance of the served table (ADR-0056): the committed seed, a
+              revalidated snapshot, a pass in flight, or the newest failure over
+              a still-served table. Revalidation runs in the gateway's
+              background; this line is how the operator sees it happened. */}
+          {catalogMeta && (() => {
+            const when = catalogMeta.generatedAt ? new Date(catalogMeta.generatedAt).toLocaleString() : '';
+            const state = catalogMeta.refreshing
+              ? t('localModels.catalogSwrRefreshing')
+              : catalogMeta.lastError
+                ? t('localModels.catalogSwrError', { message: catalogMeta.lastError })
+                : catalogMeta.source === 'snapshot'
+                  ? t(catalogMeta.stale ? 'localModels.catalogSwrStale' : 'localModels.catalogSwrFresh', { when })
+                  : t('localModels.catalogSwrSeed');
+            return (
+              <span
+                className="catalog-toolbar-hint catalog-toolbar-swr"
+                title={t('localModels.catalogSwrHint')}
+                data-state={catalogMeta.lastError ? 'error' : catalogMeta.source}
+              >
+                {state}
+              </span>
+            );
+          })()}
           {/* Per-size copy and provenance are hidden by default; this is the
               only way to bring them back, so it is a labelled control with its
               pressed state visible — never an unmarked icon. */}
@@ -324,7 +341,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         </div>
         <div style={LIST_SCROLL}>
           <div className="catalog-families">
-            {filtering && modelGroups.length === 0 && (
+            {filtering && familyGroups.length === 0 && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 {catalogQuery.trim()
                   ? t('localModels.catalogNoMatch', { query: catalogQuery.trim() })
@@ -341,74 +358,63 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                       })}
               </div>
             )}
-            {modelGroups.map(({ repo, rows: pairs }) => {
-              // Single-open: the model the operator picked (or the query's
+            {familyGroups.map(({ key, family, rows: pairs, repos }) => {
+              // Single-open: the family the operator picked (or the query's
               // first survivor) is the only body rendered below a header.
-              const open = openModel === repo;
-              // A repo can be declared by a curated family AND appear in the
-              // Hub supplement. The first row's family supplies the header's
-              // facts; each size keeps its own family for gates + downloads.
-              const family = pairs[0].family;
+              const open = openModel === key;
+              const singleRepo = repos.length === 1 ? repos[0] : null;
               const layout = family.layout;
-              const familyKind = catalogKindOf(family);
-              const layoutLabel = layout.kind === 'gguf-pack'
-                ? `${t('localModels.catalogLayoutPack')}${(layout.packArgs ?? []).length > 0 ? ` ${(layout.packArgs ?? []).join(' ')}` : ''}`
-                : layout.kind === 'gguf-inplace'
-                  ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
-                  : layout.kind === 'shape-pack'
-                    ? t('localModels.catalogLayoutShape', { component: layout.component, roles: layout.roles.join(' / ') })
+              const layoutLabel = layout.kind === 'gguf-inplace'
+                ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
+                : layout.kind === 'shape-pack'
+                  ? t('localModels.catalogLayoutShape', { component: layout.component, roles: layout.roles.join(' / ') })
+                  : layout.kind === 'checkpoint'
+                    ? t('localModels.catalogLayoutCheckpoint')
                     : t('localModels.catalogLayoutReady', { roles: layout.roles.join(' / ') });
-              const sizes = pairs.map(({ model }) => model.downloadBytes);
+              const attachments = singleRepo ? catalogAttachments(pairs) : [];
+              const chosenAttachments = singleRepo ? selectedAttachments(singleRepo, attachments) : [];
+              const sizes = pairs.map(({ model }) =>
+                catalogBytes(model, selectedAttachments(model.repo, catalogAttachmentsOf(model))),
+              );
+              const chosenAttachmentBytes = attachments
+                .filter((file) => chosenAttachments.includes(file.path))
+                .reduce((sum, file) => sum + file.size, 0);
               const smallest = sizes.length > 0 ? fmtSize(Math.min(...sizes)) : '';
               const largest = sizes.length > 0 ? fmtSize(Math.max(...sizes)) : '';
               // Compare FORMATTED values so 119.2 GB – 119.2 GB folds to one.
               const sizeText = sizes.length === 0 ? '' : smallest === largest ? smallest : `${smallest} – ${largest}`;
+              const speedRange = catalogSpeedRange(pairs, chosenAttachments, fitFor);
               return (
-                <div key={repo} data-catalog-model={repo} className={`form-section form-section-card${open ? '' : ' form-section-card-closed'}`}>
-                  {/* One grid for every header: fixed indicator column, the
-                      title truncating first, the count never wrapping. */}
-                  <button
-                    type="button"
-                    className="form-section-toggle catalog-family-head"
-                    aria-expanded={open}
-                    onClick={() => toggleModel(repo)}
-                    title={[repo, family.title, family.about, family.license].filter(Boolean).join('\n') || undefined}
-                  >
-                    <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
-                      {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-                    </span>
-                    <ModelFamilyLogo name={catalogModelBase(repo)} repo={repo} size={36} />
-                    {/* The model — not the family — is the headline. The repo
-                        basename is what an operator searches for and installs. */}
-                    <span className="catalog-family-title">{catalogModelBase(repo)}</span>
-                    <span className="catalog-use-tags">
-                      {catalogFamilyTags(family).map((tag) => (
-                        <CatTag key={tag} fg={CAT_TAG[tag]} label={t(`localModels.${CAT_KEY[tag]}`)} />
-                      ))}
-                    </span>
-                    <span
-                      className="badge badge-tone catalog-kind-badge"
-                      style={{ '--badge-tone': familyKind === 'general' ? 'var(--accent-emerald)' : 'var(--accent-violet)' } as React.CSSProperties}
-                      title={t(familyKind === 'general' ? 'localModels.catalogKindGeneralHint' : 'localModels.catalogKindDedicatedHint')}
-                    >
-                      {t(familyKind === 'general' ? 'localModels.catalogKindGeneralTag' : 'localModels.catalogKindDedicatedTag')}
-                    </span>
-                    {/* The family keeps a quiet by-line: it is provenance, not
-                        a navigable level — the tooltip carries its full copy. */}
-                    <span className="catalog-family-by">{family.title}</span>
-                    <span className="badge catalog-layout-badge">{layoutLabel}</span>
-                    <span className="catalog-family-count">
-                      {pairs.length === 1
-                        ? t('localModels.catalogVariantsOne')
-                        : t('localModels.catalogVariants', { n: pairs.length })}
-                      {sizeText && <span> · {sizeText}</span>}
-                    </span>
-                  </button>
-                  {open && (
-                    <div className="form-section-card-body catalog-family-body">
+                <ModelCard
+                  key={key}
+                  repo={repos[0] ?? family.id}
+                  title={family.title}
+                  titleAttr={[family.title, family.by, family.about, family.license, ...repos].filter(Boolean).join('\n') || undefined}
+                  open={open}
+                  onToggle={() => toggleModel(key)}
+                  tags={catalogFamilyTags(family).map((tag) => (
+                    <CatTag key={tag} cat={tag} />
+                  ))}
+                  infoTip={layoutLabel}
+                  byline={family.by || (singleRepo ? repoOwner(singleRepo) : undefined)}
+                  meta={sizeText || speedRange ? (
+                    <>
+                      {sizeText && <span title={t('localModels.catalogSizeHint')}>{sizeText}</span>}
+                      {sizeText && speedRange && ' · '}
+                      {speedRange && (
+                        <SpeedRangeLabel
+                          min={speedRange.min}
+                          max={speedRange.max}
+                          hint={t('localModels.estSpeedHintCatalog')}
+                        />
+                      )}
+                    </>
+                  ) : null}
+                  hubUrl={singleRepo ? `https://huggingface.co/${singleRepo}` : undefined}
+                >
                       {showCatalogDetails && (
                         <div className="catalog-family-about">
-                          {repo}
+                          {singleRepo ?? `${repos.length} repositories`}
                           {family.about && <div style={{ opacity: 0.8 }}>{family.about}</div>}
                           {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
                         </div>
@@ -431,7 +437,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                           { key: 'curated', label: t('localModels.catalogSourceCurated'), hint: t('localModels.catalogSourceCuratedHint'), rows: curated },
                           { key: 'hub', label: t('localModels.catalogSourceHub'), hint: t('localModels.catalogSourceHubHint'), rows: scanned },
                         ].filter((group) => group.rows.length > 0);
-                        return groups.map((group, groupIndex) => (
+                        return groups.map((group) => (
                           <div className="catalog-size-group" key={group.key}>
                             {groups.length > 1 && (
                               <div className="catalog-size-group-head" title={group.hint}>
@@ -441,18 +447,134 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                                 </span>
                               </div>
                             )}
-                            {group.rows.map(({ family: rowFamily, model }, index) =>
-                              renderCatalogModel(rowFamily, model, groupIndex === 0 && index === 0))}
+                            {group.rows.map(({ family: rowFamily, model }) => {
+                              const rowAttachments = singleRepo ? attachments : catalogAttachmentsOf(model);
+                              return (
+                                <EngineCatalogRow
+                                  key={`${rowFamily.id}:${model.repo}:${model.id}`}
+                                  core={core}
+                                  family={rowFamily}
+                                  model={model}
+                                  attachments={rowAttachments}
+                                  selected={selectedAttachments(model.repo, rowAttachments)}
+                                  onOpenPicker={(picked) => openAttachmentPicker(model.repo, rowFamily, catalogAttachmentsOf(picked), picked)}
+                                />
+                              );
+                            })}
                           </div>
                         ));
                       })()}
-                    </div>
-                  )}
-                </div>
+                      {singleRepo && attachments.length > 0 && (
+                        <div className="hf-quant-footer">
+                          <div className="hf-quant-companions">
+                            {renderTransferProgress(`companions:${singleRepo}`, { showAsset: true }) ?? (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => openAttachmentPicker(singleRepo, family, attachments, null)}
+                                title={t('localModels.companionsStandaloneHint')}
+                              >
+                                <Paperclip size={13} />
+                                <span>{t('localModels.companionsButton', { n: attachments.length })}</span>
+                              </button>
+                            )}
+                            {chosenAttachments.length > 0 && (
+                              <span className="hf-quant-total">
+                                {t('localModels.companionsSelected', { n: chosenAttachments.length })} · {fmtSize(chosenAttachmentBytes)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                </ModelCard>
               );
             })}
           </div>
         </div>
+        {picker && (() => {
+          // Two kinds of attachment share one picker: a drafter sidecar and a
+          // vision pack/projector. Grouping states which is which, so a
+          // `-MTP.strata` row is never mistaken for a second projector.
+          const groups = [
+            { key: 'drafter', label: t('localModels.companionDrafter'), files: picker.files.filter((file) => file.role === 'mtp') },
+            { key: 'projector', label: t('localModels.companionProjector'), files: picker.files.filter((file) => file.role !== 'mtp') },
+          ].filter((group) => group.files.length > 0);
+          return (
+          <Dialog
+            title={t(picker.model ? 'localModels.companionsTitle' : 'localModels.companionsDownloadTitle')}
+            subtitle={picker.model ? `${picker.model.id} · ${fmtSize(pickerTotal)}` : undefined}
+            onClose={closeAttachmentPicker}
+            closeLabel={t('common.close')}
+            width={560}
+            footerLeft={(
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setPicker((current) => current == null ? current : { ...current, pending: [] })}
+                disabled={picker.pending.length === 0}
+              >
+                {t('localModels.companionsClear')}
+              </button>
+            )}
+            footerRight={(
+              <>
+                {pickerTotal > 0 && <span className="hf-quant-total">{fmtSize(pickerTotal)}</span>}
+                <button type="button" className="btn" onClick={closeAttachmentPicker}>{t('common.cancel')}</button>
+                {picker.model ? (
+                  <button type="button" className="btn btn-primary" onClick={confirmAttachments}>
+                    {t('localModels.modelDownload')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={confirmAttachments}
+                    disabled={missingPending.length === 0}
+                  >
+                    {picker.pending.length > 0 && missingPending.length === 0
+                      ? t('localModels.companionsAllDownloaded')
+                      : t('localModels.companionsDownload', { n: missingPending.length })}
+                  </button>
+                )}
+              </>
+            )}
+          >
+            <div className="hf-companion-dialog">
+              <p className="hf-companion-hint">
+                {t(picker.model ? 'localModels.companionsHint' : 'localModels.companionsStandaloneHint')}
+              </p>
+              {groups.map((group) => (
+                <div className="hf-companion-section" key={group.key}>
+                  <div className="hf-companion-head">
+                    <span>{group.label}</span>
+                    <span>
+                      {group.files.filter((file) => picker.pending.includes(file.path)).length} / {group.files.length}
+                    </span>
+                  </div>
+                  <div className="hf-companion-list">
+                    {group.files.map((file) => (
+                      <label key={file.path} className="hf-companion-row" title={file.path}>
+                        <input
+                          type="checkbox"
+                          checked={picker.pending.includes(file.path)}
+                          onChange={() => toggleAttachment(file.path)}
+                        />
+                        <span className="hf-companion-name">{baseName(file.path)}</span>
+                        <span className="hf-companion-tail">
+                          {picker.local[file.path] === true && (
+                            <span className="badge badge-success">{t('localModels.companionsOnDisk')}</span>
+                          )}
+                          <span className="hf-companion-size">{fmtSize(file.size)}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Dialog>
+          );
+        })()}
       </div>
     );
   };

@@ -754,7 +754,7 @@ kbd {
 .usage-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .usage-metric { min-width: 0; padding: 16px 18px; }
 .usage-metric-label { overflow: hidden; color: var(--text-muted); font-size: var(--text-sm); white-space: nowrap; text-overflow: ellipsis; }
-.usage-metric-value { margin-top: 7px; overflow: hidden; font-size: var(--text-4xl); font-weight: var(--font-bold); font-variant-numeric: tabular-nums; letter-spacing: var(--tracking-tight); text-overflow: ellipsis; }
+.usage-metric-value { margin-top: 7px; overflow: hidden; font-size: var(--text-4xl); font-weight: var(--font-regular); font-variant-numeric: tabular-nums; letter-spacing: var(--tracking-tight); text-overflow: ellipsis; }
 .usage-metric-sub { margin-top: 4px; color: var(--text-dim); font-size: var(--text-sm); }
 .is-spinning { animation: ocr-spin 0.8s linear infinite; }
 

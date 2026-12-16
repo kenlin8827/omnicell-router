@@ -8,153 +8,43 @@ import { InfoTip } from '../components/InfoTip';
 import { AgentRowsTable } from '../components/AgentRowsTable';
 import { SmartAssignDialog, type SmartAssignTarget } from '../components/SmartAssignDialog';
 import { PluginConfigDrawer } from '../components/PluginConfigDrawer';
+import { VscodeSecretModal } from '../components/clients/VscodeSecretModal';
+import {
+  ClientArtifactRow,
+  ClientLaunchCommands,
+  ClientHookBadge,
+  ClientVersionBadge,
+  ClientUpdateBadge,
+  ClientProductCountBadge,
+  ClientLastActive,
+  ClientFollowSyncBadge,
+  ClientModelChips,
+} from '../components/clients/ClientBadges';
+import { GatewayCatalogSection } from '../components/clients/GatewayCatalogSection';
+import {
+  clientSlots,
+  SLOT_TH,
+  SLOT_TD,
+  supportsExtraModels,
+  familyProductLine,
+  clientActionErrorText,
+  isRoleTableClient,
+  VIRTUAL_MODEL_IDS,
+  virtualDefaultFor,
+  sameModelSelection,
+  type GatewayPluginState,
+} from '../components/clients/helpers';
 import { api, opencodeApi, type ClientStatus, type ClientArtifact, type ApiKeyItem, type OpenCodeAgentView, type ClientProfileMemoryEntry, type PluginViewInfo, type PluginClientText, type CaTrustResponse, type PluginConfigFieldInfo, type PluginConfigSectionInfo } from '../lib/api';
 import { modelRefBadge } from '../lib/modelRefBadge';
-import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
 import { gatewayBaseUrl } from '../lib/gateway-url';
-import { formatMappingSpec, gatewayCardShape, gatewayModeValue, gatewayVocabulary, matchMappingPattern, parseMappingRows, parseGatewayCfg, pickLocaleText, SHARED_GATEWAY_CARD_KEYS, type MappingRow, type GatewayCfgDraft } from '../lib/plugin-config';
+import { formatMappingSpec, gatewayModeValue, gatewayVocabulary, parseGatewayCfg, type MappingRow, type GatewayCfgDraft } from '../lib/plugin-config';
 import { pluginClientText, pluginWarningText } from '../lib/warnings';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FONT_MONO } from '../lib/fonts';
-import { lastActiveParts } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
-/**
- * Slots to render for a client. An explicit `[]` means the client is
- * slot-less by design (proxy hooks route traffic transparently and keep the
- * client's native models — no model picker).
- */
-const clientSlots = (c: ClientStatus | undefined): { key: string; value?: string; default?: string; description?: string; label?: string }[] => c?.modelSlots ?? [];
-
-/** House small-table styles (mirrors the RateLimitPage TH/TD pair). */
-const SLOT_TH: React.CSSProperties = {
-  padding: '6px 10px',
-  textAlign: 'left',
-  fontSize: 'var(--text-xs)',
-  color: 'var(--text-dim)',
-  textTransform: 'uppercase',
-  letterSpacing: 'var(--tracking-label)',
-  borderBottom: '1px solid var(--divider)',
-  whiteSpace: 'nowrap',
-};
-const SLOT_TD: React.CSSProperties = {
-  padding: '6px 10px',
-  borderBottom: '1px solid var(--divider)',
-  verticalAlign: 'middle',
-};
-
-/**
- * Clients whose adapter honors `extraModels` (setup writes main + extras as a
- * multi-entry models list into the hook config; getStatus echoes it back).
- * These get the shared model-list editor (none / custom / follow).
- */
-const supportsExtraModels = (name: string): boolean =>
-  name === 'opencode' || name === 'dsh' || name === 'pi' || name === 'omp' || name === 'grok' || name === 'kimi' || name === 'openclaw' || name === 'workbuddy' || name === 'codex' || name === 'cline' || name === 'hermes';
-
-/**
- * Secondary line of a FAMILY card: the products this machine actually has.
- * A family (JetBrains IDEs, Qoder) has no single config file to name, but it
- * must still carry the roster's shared three-line skeleton — naming the
- * covered products keeps that middle line meaningful instead of leaving a
- * reserved blank gap between the identity and the machine facts.
- */
-const familyProductLine = (c: ClientStatus): string =>
-  (c.products ?? [])
-    .filter(p => p.available !== false)
-    .map(p => p.displayName)
-    .join(' · ');
-
-/** Core reasonCodes whose copy stays console-owned (shared by every adapter).
- *  Package adapters' codes resolve through the owning plugin's
- *  `clientText.errors[reasonCode]` — the console never string-references a
- *  package client id. */
-const CLIENT_REASON_KEY: Record<string, string> = {
-  not_active: 'clients.clientErrNotActive',
-  takeover_lost: 'clients.clientErrTakeoverLost',
-};
-
-type TFn = (key: string, params?: Record<string, string | number>) => string;
-
-/** Localize a client setup/teardown failure: the owning package's declared
- *  error text (`clientText.errors[reasonCode]`) wins — vendor-distinct copy
- *  (e.g. which proxy env var to point at) beats the generic line. A mapped
- *  CORE reasonCode is the fallback for adapters that declare nothing
- *  (workbuddy, future core hooks); anything else falls back to the raw server
- *  message — loud, never swallowed. */
-const clientActionErrorText = (
-  err: unknown,
-  t: TFn,
-  errors: Record<string, string | Record<string, string>> | undefined,
-  lang: string
-): string => {
-  const e = err as { reasonCode?: string; params?: Record<string, string>; message?: string };
-  const declared = e?.reasonCode
-    ? pluginClientText(errors?.[e.reasonCode], lang, e.params)
-    : undefined;
-  if (declared) return declared;
-  const key = e?.reasonCode ? CLIENT_REASON_KEY[e.reasonCode] : undefined;
-  if (key) return t(key, e.params ?? {});
-  return t('common.failed') + (e?.message ?? String(err));
-};
-
-/**
- * Clients whose non-main slots are ROLE rows (pi's subagent roles, omp's
- * modelRoles): main lives in modelSel, roles in the link-table draft
- * (bindSel) — see piLinkPayload/applySmartAssignments.
- */
-const isRoleTableClient = (name: string): boolean => name === 'pi' || name === 'omp';
-
-/** Model-chip lists longer than this render truncated behind a "+N more" chip toggle. */
-const MODEL_CHIP_LIMIT = 12;
-
-/** The gateway's virtual tier namespace (bare alias + tier aliases), canonical order —
- *  mirrors backend VIRTUAL_AUTO_IDS (cli/types.ts). */
-const VIRTUAL_MODEL_IDS = ['auto', 'lite', 'plus', 'pro', 'ultra'];
-
-/** Adapter default virtual block when a custom-mode setup omits `virtualModels`:
- *  opencode/dsh/pi/omp/kimi/workbuddy/openclaw/codex/cline/hermes inject the full
- *  block, grok injects none (its own historical default). Keep in sync with
- *  the adapters. */
-const virtualDefaultFor = (clientName: string): string[] =>
-  clientName === 'grok' ? [] : [...VIRTUAL_MODEL_IDS];
-
-/** A gateway plugin's model surface lives in its plugin config but is edited
- *  HERE (client card), not on the Plugins page: the model list is part of "how
- *  this client connects", while the plugin page keeps protocol/runtime
- *  settings. The draft shape and its schema-derived vocabulary live in
- *  `lib/plugin-config`: the card speaks each gateway's DECLARED spelling, never
- *  one gateway's. */
-
-/** Same model ids, order-insensitive: the chip wall is an unordered set. */
-function sameModelSelection(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((id) => b.includes(id));
-}
-
-/**
- * The `ocr <verb>` launch commands a hook publishes (`ClientHookStatus.launch`).
- * The FIRST verb is the primary start command, the rest are alternates. No
- * table here: a packaged hook's verbs (`cursor`, `qoder-cli`, …) arrive with
- * its status row, exactly like a built-in hook's. Retired spellings are
- * dropped — the chip copies a command that must still run, and a retired word
- * is refused at the CLI.
- */
-const launchCommandsOf = (c: ClientStatus): { primary: string; alt?: string } | null => {
-  const verbs = (c.launch ?? []).filter((v) => !(c.launchAliases ?? []).includes(v));
-  return verbs.length
-    ? { primary: `ocr ${verbs[0]}`, ...(verbs[1] ? { alt: `ocr ${verbs[1]}` } : {}) }
-    : null;
-};
-
-interface GatewayPluginState {
-  installed: boolean;
-  loaded: boolean;
-  disabled: boolean;
-  /** Full plugin view for the in-place settings drawer (name/version). */
-  view: PluginViewInfo | null;
-}
-
 export const ClientsPage: React.FC = () => {
   const { t, lang } = useI18n();
   const toast = useToast();
@@ -216,6 +106,7 @@ export const ClientsPage: React.FC = () => {
   const keyPickerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   /** Per-client context window in tokens (claude compaction envs; default 256K) */
   const [ctxSel, setCtxSel] = useState<Record<string, string>>({});
+  const [vscodeSecretModal, setVscodeSecretModal] = useState<{ apiKey: string } | null>(null);
   /** Gateway-backed clients are plugin-driven, not config-writing adapters:
    *  each model surface lives in its plugin config but is edited on THIS client
    *  card. Keyed by PLUGIN id (the config owner). */
@@ -1147,6 +1038,9 @@ export const ClientsPage: React.FC = () => {
         // Write-through: the memory mirrors the drafts this setup just
         // applied — the same selections the payload was built from.
         rememberDraft(clientName, Number(ctxSel[clientName]) || undefined);
+        if (clientName === 'vscode' && res.secretStoragePending && resolvedApiKey) {
+          setVscodeSecretModal({ apiKey: resolvedApiKey });
+        }
       }
       // Refresh the agent inventory cache and drop the link draft so the
       // table re-seeds from the committed config (the lazy-load effect
@@ -1511,791 +1405,80 @@ export const ClientsPage: React.FC = () => {
   /** Chip wall for the model-list editor (follow snapshot / custom picks).
    *  Long lists truncate to the first MODEL_CHIP_LIMIT chips with a "+N more"
    *  toggle — 85 flat chips bury the rest of the card (user escalation). */
-  const renderModelChips = (clientName: string, ids: string[], onRemove?: (id: string) => void, trailing?: React.ReactNode, cell?: React.CSSProperties) => {
-    const open = !!extrasOpen[clientName];
-    const truncated = !open && ids.length > MODEL_CHIP_LIMIT;
-    const shown = truncated ? ids.slice(0, MODEL_CHIP_LIMIT) : ids;
-    const chipStyle: React.CSSProperties = {
-      padding: '3px 10px',
-      borderRadius: '999px',
-      border: '1px solid var(--card-border)',
-      fontSize: 'var(--text-xs)',
-      fontFamily: FONT_MONO,
-    };
-    return (
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '6px', ...cell }}>
-        {shown.map(id => (
-          <span key={id} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', ...chipStyle }}>
-            {id}
-            {onRemove && (
-              <button onClick={() => onRemove(id)} style={{ display: 'inline-flex', cursor: 'pointer', color: 'var(--text-dim)', background: 'none', border: 'none', padding: 0 }}>
-                <X size={10} />
-              </button>
-            )}
-          </span>
-        ))}
-        {truncated && (
-          <button
-            type="button"
-            title={t('clients.modelsShowAll', { n: ids.length })}
-            onClick={() => setExtrasOpen(prev => ({ ...prev, [clientName]: true }))}
-            style={{ ...chipStyle, display: 'inline-flex', alignItems: 'center', cursor: 'pointer', background: 'var(--chip-bg)', color: 'var(--accent)' }}
-          >
-            +{ids.length - MODEL_CHIP_LIMIT} {t('clients.modelsMore')}
-          </button>
-        )}
-        {!truncated && ids.length > MODEL_CHIP_LIMIT && (
-          <button
-            type="button"
-            onClick={() => setExtrasOpen(prev => ({ ...prev, [clientName]: false }))}
-            style={{ ...chipStyle, display: 'inline-flex', alignItems: 'center', cursor: 'pointer', background: 'transparent', color: 'var(--text-dim)' }}
-          >
-            {t('clients.modelsCollapse')}
-          </button>
-        )}
-        {trailing}
-      </div>
-    );
-  };
+  const renderModelChips = (clientName: string, ids: string[], onRemove?: (id: string) => void, trailing?: React.ReactNode, cell?: React.CSSProperties) => (
+    <ClientModelChips
+      ids={ids}
+      expanded={!!extrasOpen[clientName]}
+      onToggleExpanded={(next) => setExtrasOpen(prev => ({ ...prev, [clientName]: next }))}
+      onRemove={onRemove}
+      trailing={trailing}
+      cell={cell}
+    />
+  );
 
-  /** Inline model-catalog editor for a gateway-backed client. The plugin owns
-   *  the catalog; this card edits the model-catalog subset of its config
-   *  (mode / snapshot / replace / default / force), while the Plugins drawer
-   *  holds the protocol/runtime keys. Same contract for every gateway client. */
+  /** Inline model-catalog editor for a gateway-backed client. */
   const renderGatewayCatalog = (c: ClientStatus) => {
     const pluginId = c.catalogPlugin;
     if (!pluginId) return null;
-    const plugin = gatewayPlugins[pluginId];
-    const draft = gatewayCfg[pluginId];
-    const busy = !!gatewayCfgBusy[pluginId];
+    const selectedKeyId = apiKeySel[c.name] || '';
+    const followKey = apiKeys.find((key) => key.id === selectedKeyId);
     return (
-      <div className="client-panel" style={{ fontSize: 'var(--text-xs)' }}>
-        <div className="client-panel__title">
-          {t('clients.gatewayModels', { client: c.displayName })}
-          <InfoTip text={t('clients.gatewayModelsInfo', { client: c.displayName })} />
-        </div>
-        {plugin && !plugin.loaded ? (
-          <div style={{ color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
-            {plugin.installed
-              ? t(plugin.disabled ? 'clients.gatewayPluginDisabled' : 'clients.gatewayPluginNotLoaded', { client: c.displayName })
-              : t('clients.gatewayPluginMissing', { client: c.displayName })}
-          </div>
-        ) : busy && !draft ? (
-          <div style={{ color: 'var(--text-dim)' }}>{t('common.loading')}</div>
-        ) : draft ? (
-          (() => {
-            const mode = draft.modelListMode;
-            const followKey = apiKeys.find((key) => key.id === (apiKeySel[c.name] || ''));
-            const followView = followKey ? keyModels[followKey.id] : undefined;
-            // Default = no list set: every shipped gateway then advertises its
-            // built-in virtual entries only. The unset spelling is the
-            // manifest's own (never inferred here — ADR-0017: it is not
-            // contract), so the preview is the built-in block, not the registry.
-            const listed = mode === 'default'
-              ? VIRTUAL_MODEL_IDS
-              : mode === 'custom'
-                ? draft.models
-                : followView
-                  ? followView.models.filter((model) => model.allowed).map((model) => model.id)
-                  : draft.models;
-            const visible = [...new Set(listed)];
-            // Manifest declarations for this plugin: the card renders its own
-            // `placement` choices instead of branching on the plugin id.
-            const schema = gatewaySchema[pluginId] ?? [];
-            const sections = gatewaySections[pluginId] ?? [];
-            // The shared blocks are DECLARED vocabulary: a gateway that keeps
-            // its model surface elsewhere (a mapping table) declares none of
-            // these keys and gets neither the list editor nor the routing row.
-            const shape = gatewayCardShape(schema);
-            const hideDefaultModel = schema.find((field) => field.key === 'model')?.placement === 'none';
-            const defaultOptions = [...new Set([
-              draft.model,
-              ...visible,
-            ].filter(Boolean))];
-            const update = (patch: Partial<GatewayCfgDraft>): void => {
-              // The notice describes the last COMMITTED save — a new draft edit
-              // makes it stale (the next save re-raises it when needed).
-              setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-              setGatewayCfg((prev) => (prev[pluginId] ? { ...prev, [pluginId]: { ...prev[pluginId], ...patch } } : prev));
-            };
-            return (
-              /* Form layout: one label column (sized by the widest label, so
-                 every label starts on the same rail) and one value column.
-                 Everything that is not a label is a VALUE of its row: the mode
-                 toggles, the chip wall and the replace toggle belong to the
-                 model-list row; the force toggle belongs to the default-model
-                 row; the actions close the value column. Baselines align so a
-                 label sits on the text line of the control it names. */
-              <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: '8px', rowGap: '12px', alignItems: 'baseline' }}>
-                <span style={{ gridColumn: 1, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
-                  {t('clients.gatewayApiKey')}{' '}
-                  <InfoTip text={t('clients.gatewayApiKeyHint')} />
-                </span>
-                <Combobox
-                  style={{ gridColumn: 2, minWidth: 0 }}
-                  value={apiKeySel[c.name] || ''}
-                  onChange={(v) => {
-                    setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-                    setApiKeySel((prev) => ({ ...prev, [c.name]: v }));
-                    clearKeyError(c.name);
-                  }}
-                  options={apiKeys.map((key) => ({
-                    value: key.id,
-                    label: key.name,
-                    meta: key.key.length > 12 ? `${key.key.slice(0, 8)}…${key.key.slice(-4)}` : undefined,
-                  }))}
-                  placeholder={t('clients.apiKeySelect')}
-                  panelMinWidth={320}
-                  invalid={!!keyError[c.name]}
-                  triggerRef={el => { keyPickerRefs.current[c.name] = el; }}
-                />
-                {!apiKeySel[c.name] ? (
-                  <span style={{ gridColumn: '1 / -1', color: 'var(--accent-amber)', fontSize: 'var(--text-xs)' }}>
-                    {t('clients.gatewayKeyRequired')}
-                  </span>
-                ) : null}
-
-                {shape.modelList && (
-                <>
-                <span style={{ gridColumn: 1, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{t('clients.gatewayModelList')}</span>
-                <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <SegGroup
-                      size="sm"
-                      value={mode}
-                      onChange={v => update({ modelListMode: v as 'default' | 'custom' | 'follow' })}
-                      options={([
-                        ['default', 'clients.modelModeDefault'],
-                        ['custom', 'clients.modelModeCustom'],
-                        ['follow', 'clients.modelModeFollow'],
-                      ] as const).map(([value, key]) => ({ value, label: t(key), disabled: busy }))}
-                    />
-                  </div>
-
-                  {mode === 'follow' && (
-                    !followKey ? (
-                      <div style={{ color: 'var(--accent-amber)' }}>{t('clients.followNoKey')}</div>
-                    ) : !followView ? (
-                      <div style={{ color: 'var(--text-dim)' }}>{t('clients.followLoading')}</div>
-                    ) : (
-                      <>
-                        {renderModelChips(c.name, visible, undefined, undefined, { marginBottom: 0 })}
-                        <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                          {t('clients.followCount', { n: visible.length })} · {t('clients.gatewayFollowSnapshot')}
-                        </div>
-                      </>
-                    )
-                  )}
-
-                  {mode === 'custom' && (
-                    <>
-                      <Combobox
-                        value=""
-                        onChange={(id) => {
-                          if (id && !draft.models.includes(id)) {
-                            update({ models: [...draft.models, id] });
-                          }
-                        }}
-                        options={models
-                          .filter((model) => !draft.models.includes(model.id))
-                          .map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                        placeholder={t('clients.addModel')}
-                        panelMinWidth={320}
-                      />
-                      {renderModelChips(
-                        c.name,
-                        draft.models,
-                        (id) => update({ models: draft.models.filter((model) => model !== id) }),
-                        undefined,
-                        { marginBottom: 0 },
-                      )}
-                    </>
-                  )}
-
-                  {mode === 'default' && (
-                    <>
-                      {renderModelChips(
-                        c.name,
-                        visible,
-                        undefined,
-                        <span style={{ color: 'var(--text-dim)' }}>
-                          {t(draft.catalogReplace ? 'clients.gatewayReplaceSummary' : 'clients.gatewayAppendSummary', { n: visible.length })}
-                        </span>,
-                        { marginBottom: 0 },
-                      )}
-                      <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                        {t('clients.modelModeUnsetHint')}
-                      </div>
-                    </>
-                  )}
-
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-dim)' }}>
-                    <input
-                      type="checkbox"
-                      checked={draft.catalogReplace}
-                      disabled={busy}
-                      onChange={(e) => update({ catalogReplace: e.target.checked })}
-                    />
-                    {t('clients.gatewayReplace', { client: c.displayName })}
-                  </label>
-                  {/* Replace mode publishes its own unprefixed list, so the
-                      prefix only governs the appended entries (same rule the
-                      manifest's visibleWhen encodes). */}
-                  {!draft.catalogReplace && (
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-dim)' }}>
-                      <input
-                        type="checkbox"
-                        checked={draft.catalogPrefix}
-                        disabled={busy}
-                        onChange={(e) => update({ catalogPrefix: e.target.checked })}
-                      />
-                      {t('clients.gatewayCatalogPrefix')}
-                    </label>
-                  )}
-                </div>
-                </>
-                )}
-
-                {/* The gateway routing default (`model` / `forceModel`) is a
-                    RELAY concept. A hook whose client always names its model
-                    declares that field `placement: 'none'` — the card then
-                    skips the row instead of offering dead config. */}
-                {shape.routingDefault && !hideDefaultModel && (
-                  <>
-                    <span style={{ gridColumn: 1, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{t('clients.gatewayDefaultModel')}</span>
-                    <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-                      <Combobox
-                        style={{ minWidth: 0 }}
-                        value={draft.model}
-                        onChange={(model) => update({ model })}
-                        options={defaultOptions.map((id) => ({ value: id, label: id }))}
-                        placeholder={t('clients.gatewayDefaultModel')}
-                        panelMinWidth={320}
-                      />
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-dim)' }}>
-                        <input
-                          type="checkbox"
-                          checked={draft.forceModel}
-                          disabled={busy}
-                          onChange={(e) => update({ forceModel: e.target.checked })}
-                        />
-                        {t('clients.gatewayForceModel')}
-                      </label>
-                    </div>
-                  </>
-                )}
-
-                {(() => {
-                  // Card-owned fields come from the plugin's OWN declaration:
-                  // `placement: 'card'` minus the keys the shared catalog
-                  // editor above already renders (core gateway vocabulary).
-                  // Titles, hints and defaults are the manifest's locale maps,
-                  // so a plugin adds a card row without touching the console.
-                  const fields = schema.filter(
-                    (field) => field.placement === 'card' && SHARED_GATEWAY_CARD_KEYS[field.key] !== true
-                  );
-                  if (!fields.length) return null;
-                  const edits = cardEdits[pluginId] ?? {};
-                  const committed = draft.values ?? {};
-                  const valueOf = (field: PluginConfigFieldInfo): string => {
-                    if (field.key in edits) return String(edits[field.key]);
-                    const raw = committed[field.key];
-                    if (typeof raw === 'string') return raw;
-                    return typeof field.default === 'string' ? field.default : '';
-                  };
-                  const setCard = (key: string, value: string): void => {
-                    setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-                    setCardEdits((prev) => ({ ...prev, [pluginId]: { ...(prev[pluginId] ?? {}), [key]: value } }));
-                  };
-                  const listed = [...new Set(visible.map((id) => id.replace(/^ocr\//, '')))];
-                  const groups = new Map<string, PluginConfigFieldInfo[]>();
-                  for (const field of fields) {
-                    const id = field.section ?? '';
-                    groups.set(id, [...(groups.get(id) ?? []), field]);
-                  }
-                  return [...groups].map(([sectionId, sectionFields]) => {
-                    const section = sections.find((entry) => entry.id === sectionId);
-                    const heading = pickLocaleText(section?.title, lang);
-                    const hint = pickLocaleText(section?.desc, lang);
-                    return (
-                      <React.Fragment key={sectionId || 'card'}>
-                        {heading && (
-                          <div style={{ gridColumn: '1 / -1', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-dim)' }}>
-                            {heading} {hint ? <InfoTip text={hint} /> : null}
-                          </div>
-                        )}
-                        {sectionFields.map((field) => {
-                          const label = pickLocaleText(field.title, lang) ?? field.key;
-                          const value = valueOf(field);
-                          return (
-                            <React.Fragment key={field.key}>
-                              <span style={{ gridColumn: 1, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{label}</span>
-                          {field.control === 'model' ? (
-                            <Combobox
-                              style={{ gridColumn: 2, minWidth: 0 }}
-                              value={value}
-                              clearable
-                              disabled={busy}
-                              onChange={(v) => setCard(field.key, v ?? '')}
-                              options={[...new Set([value, ...listed])].filter(Boolean).map((id) => ({ value: id, label: id }))}
-                              placeholder={label}
-                            />
-                          ) : field.control === 'mappings' ? (
-                            <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-                              {(() => {
-                                // The mapping table: the client's own model id
-                                // on the left, the OCR model it should serve on
-                                // the right, plus the thinking level that id
-                                // means. Rows are DRAFTS (row objects), so a
-                                // half-typed row survives the next keystroke.
-                                const committedSpecs = Array.isArray(committed[field.key])
-                                  ? (committed[field.key] as unknown[]).map(String)
-                                  : [];
-                                const rows = mappingEdits[pluginId]?.rows ?? parseMappingRows(committedSpecs);
-                                // Client ids the hook observed in its own catalog
-                                // reads — the picker options AND the pattern source.
-                                const catalogIds = [...new Set(c.catalogIds ?? [])];
-                                const batch = mappingBatch[pluginId] ?? { pattern: '', target: '' };
-                                const setBatch = (next: { pattern: string; target: string }): void =>
-                                  setMappingBatch((prev) => ({ ...prev, [pluginId]: next }));
-                                const setRows = (next: MappingRow[]): void => {
-                                  setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-                                  setMappingEdits((prev) => ({ ...prev, [pluginId]: { key: field.key, rows: next } }));
-                                };
-                                const patchRow = (index: number, patch: Partial<MappingRow>): void =>
-                                  setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-                                // Declared thinking levels of a row's target: a
-                                // registered model offers only the ladder it declares
-                                // (the pipeline clamps anything else back), narrowed to
-                                // the shared six the console can label; a
-                                // virtual/combo/variant address declares none, so the
-                                // full ladder applies.
-                                const levelOptionsFor = (target: string): readonly string[] => {
-                                  const declared = models.find((model) => model.id === target)?.efforts ?? [];
-                                  const levels = declared.filter((level) => (EFFORT_LADDER as readonly string[]).includes(level));
-                                  return levels.length > 0 ? levels : EFFORT_LADDER;
-                                };
-                                const rowGrid: React.CSSProperties = {
-                                  display: 'grid',
-                                  gridTemplateColumns: 'minmax(120px, 1fr) minmax(150px, 1.2fr) minmax(96px, 0.7fr) minmax(80px, 1fr) 24px',
-                                  gap: '6px',
-                                  alignItems: 'center',
-                                };
-                                return (
-                                  <>
-                                    <div style={{ ...rowGrid, color: 'var(--text-dim)' }}>
-                                      <span>{t('clients.mappingRowClientId')}</span>
-                                      <span>{t('clients.mappingRowTarget')}</span>
-                                      <span>{t('clients.mappingRowLevel')}</span>
-                                      <span>{t('clients.mappingRowLabel')}</span>
-                                      <span />
-                                    </div>
-                                    {rows.map((row, index) => (
-                                      <div key={index} style={rowGrid}>
-                                        {catalogIds.length > 0 ? (
-                                          <Combobox
-                                            value={row.clientId}
-                                            disabled={busy}
-                                            allowCustom
-                                            onChange={(v) => patchRow(index, { clientId: v ?? '' })}
-                                            // The row's own value stays listed: an id
-                                            // the client has not reported (yet) must
-                                            // still render, never look cleared.
-                                            options={[...new Set([row.clientId, ...catalogIds])].filter(Boolean).map((id) => ({ value: id, label: id }))}
-                                            placeholder="gemini-4-argon-high"
-                                            panelMinWidth={320}
-                                          />
-                                        ) : (
-                                          <input
-                                            className="input"
-                                            value={row.clientId}
-                                            disabled={busy}
-                                            onChange={(e) => patchRow(index, { clientId: e.target.value })}
-                                            placeholder="gemini-4-argon-high"
-                                            style={{ fontFamily: FONT_MONO }}
-                                          />
-                                        )}
-                                        <Combobox
-                                          value={row.target}
-                                          disabled={busy}
-                                          onChange={(v) => {
-                                            const target = v ?? '';
-                                            // A level the new target cannot serve would
-                                            // be clamped away downstream — clear it rather
-                                            // than store a pin that never applies.
-                                            patchRow(index, levelOptionsFor(target).includes(row.effort) ? { target } : { target, effort: '' });
-                                          }}
-                                          options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                                          placeholder={t('clients.mappingRowTarget')}
-                                          panelMinWidth={320}
-                                        />
-                                        <Combobox
-                                          value={row.effort}
-                                          disabled={busy}
-                                          clearable
-                                          onChange={(v) => patchRow(index, { effort: v ?? '' })}
-                                          options={effortOptionList(t, levelOptionsFor(row.target)).filter((option) => option.value !== '')}
-                                          placeholder={t('clients.mappingRowLevel')}
-                                          panelMinWidth={200}
-                                        />
-                                        <input
-                                          className="input"
-                                          value={row.label}
-                                          disabled={busy}
-                                          onChange={(e) => patchRow(index, { label: e.target.value })}
-                                          placeholder={row.target ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '') : t('clients.mappingRowLabel')}
-                                        />
-                                        <button
-                                          type="button"
-                                          disabled={busy}
-                                          onClick={() => setRows(rows.filter((_, i) => i !== index))}
-                                          title={t('clients.mappingRowRemove')}
-                                          style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)' }}
-                                        >
-                                          <X size={12} />
-                                        </button>
-                                      </div>
-                                    ))}
-                                    {rows.length === 0 && (
-                                      <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('clients.mappingEmpty')}</span>
-                                    )}
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                      <button
-                                        type="button"
-                                        className="btn btn-sm"
-                                        disabled={busy}
-                                        onClick={() => setRows([...rows, { clientId: '', target: '', effort: '', label: '' }])}
-                                      >
-                                        {t('clients.mappingAdd')}
-                                      </button>
-                                      <span style={{ width: 12 }} />
-                                      {catalogIds.length > 0 ? (
-                                        // Same control as a row's client-id cell:
-                                        // the catalog ids are suggestions, and a
-                                        // wildcard pattern is typed straight in.
-                                        <Combobox
-                                          style={{ width: 150, fontFamily: FONT_MONO }}
-                                          value={batch.pattern}
-                                          disabled={busy}
-                                          allowCustom
-                                          onChange={(v) => setBatch({ ...batch, pattern: v ?? '' })}
-                                          options={catalogIds.map((id) => ({ value: id, label: id }))}
-                                          placeholder={t('clients.mappingPatternPlaceholder')}
-                                          panelMinWidth={240}
-                                        />
-                                      ) : (
-                                        <input
-                                          className="input"
-                                          style={{ width: 150, fontFamily: FONT_MONO }}
-                                          value={batch.pattern}
-                                          disabled={busy}
-                                          onChange={(e) => setBatch({ ...batch, pattern: e.target.value })}
-                                          placeholder={t('clients.mappingPatternPlaceholder')}
-                                          title={t('clients.mappingPatternHint')}
-                                        />
-                                      )}
-                                      <InfoTip text={t('clients.mappingPatternHint')} />
-                                      {catalogIds.length > 0 ? (
-                                        <Combobox
-                                          style={{ width: 220 }}
-                                          value={batch.target}
-                                          disabled={busy}
-                                          onChange={(v) => setBatch({ ...batch, target: v })}
-                                          options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                                          placeholder={t('clients.mappingRowTarget')}
-                                          panelMinWidth={320}
-                                        />
-                                      ) : null}
-                                      <button
-                                        type="button"
-                                        className="btn btn-sm"
-                                        disabled={busy || catalogIds.length === 0 || !batch.pattern.trim()}
-                                        onClick={() => {
-                                          if (!batch.target) {
-                                            toast.error(t('clients.mappingPatternNeedsTarget'));
-                                            return;
-                                          }
-                                          const matches = matchMappingPattern(batch.pattern, catalogIds).filter(
-                                            (id) => !rows.some((row) => row.clientId === id),
-                                          );
-                                          if (matches.length === 0) {
-                                            toast.error(t('clients.mappingPatternNoMatch'));
-                                            return;
-                                          }
-                                          setRows([
-                                            ...rows,
-                                            ...matches.map((id) => ({ clientId: id, target: batch.target, effort: '', label: '' })),
-                                          ]);
-                                          setBatch({ pattern: '', target: batch.target });
-                                        }}
-                                      >
-                                        {t('clients.mappingAddByPattern')}
-                                      </button>
-                                    </div>
-                                    {catalogIds.length === 0 ? (
-                                      <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                                        {t('clients.mappingCatalogEmpty')}
-                                      </span>
-                                    ) : null}
-                                  </>
-                                );
-                              })()}
-                            </div>
-                          ) : (
-                            <input
-                              className="input"
-                              style={{ gridColumn: 2, minWidth: 0 }}
-                              value={value}
-                              disabled={busy}
-                              onChange={(e) => setCard(field.key, e.target.value)}
-                              placeholder={label}
-                            />
-                          )}
-                            </React.Fragment>
-                          );
-                        })}
-                      </React.Fragment>
-                    );
-                  });
-                })()}
-
-                <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {/* The clickable actions own one row; the auto-save note is a
-                      caption beneath it, not a peer control. Before the launcher
-                      exists the card's only primary action is "Generate launcher"
-                      at the bottom — setup already commits a dirty catalog draft
-                      (see handleToggle), so no second Save button is shown. */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {c.hooked && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={busy}
-                        onClick={() => void saveGatewayCfg(pluginId)}
-                      >
-                        {t('pluginPage.configSave')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={!plugin?.view}
-                      onClick={() => setAdvancedPlugin(plugin?.view ?? null)}
-                    >
-                      {t('clients.gatewayAdvancedSettings')}
-                    </button>
-                  </div>
-                  {!c.hooked && (
-                    <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                      {t('clients.gatewayAutoSaveHint')}
-                    </span>
-                  )}
-                </div>
-                {gatewaySavedNotice[pluginId] && (
-                  <div style={{ gridColumn: '1 / -1', padding: '8px 10px', borderRadius: '6px', background: 'color-mix(in srgb, var(--accent) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 25%, transparent)', color: 'var(--text-muted)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)' }}>
-                    {t('clients.gatewayCatalogRestartNotice', { client: c.displayName })}
-                  </div>
-                )}
-              </div>
-            );
-          })()
-        ) : (
-          <Link className="btn btn-sm" to={plugin?.installed ? `/plugins/installed?plugin=${pluginId}` : '/plugins/installed'}>
-            {plugin?.installed ? t('clients.gatewayConfigureModels') : t('clients.gatewayInstallPlugin')}
-          </Link>
-        )}
-      </div>
+      <GatewayCatalogSection
+        client={c}
+        plugin={gatewayPlugins[pluginId]}
+        draft={gatewayCfg[pluginId]}
+        busy={!!gatewayCfgBusy[pluginId]}
+        schema={gatewaySchema[pluginId] ?? []}
+        sections={gatewaySections[pluginId] ?? []}
+        apiKeys={apiKeys}
+        selectedKeyId={selectedKeyId}
+        keyError={!!keyError[c.name]}
+        keyPickerRef={(el) => { keyPickerRefs.current[c.name] = el; }}
+        onSelectKey={(v) => {
+          setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
+          setApiKeySel((prev) => ({ ...prev, [c.name]: v }));
+          clearKeyError(c.name);
+        }}
+        followView={followKey ? keyModels[followKey.id] : undefined}
+        models={models}
+        chipsExpanded={!!extrasOpen[c.name]}
+        onToggleChipsExpanded={(next) => setExtrasOpen((prev) => ({ ...prev, [c.name]: next }))}
+        cardEdits={cardEdits[pluginId] ?? {}}
+        onSetCardEdit={(key, value) => {
+          setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
+          setCardEdits((prev) => ({ ...prev, [pluginId]: { ...(prev[pluginId] ?? {}), [key]: value } }));
+        }}
+        mappingEdits={mappingEdits[pluginId]}
+        onSetMappingEdits={(key, rows) => {
+          setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
+          setMappingEdits((prev) => ({ ...prev, [pluginId]: { key, rows } }));
+        }}
+        mappingBatch={mappingBatch[pluginId] ?? { pattern: '', target: '' }}
+        onSetMappingBatch={(next) => setMappingBatch((prev) => ({ ...prev, [pluginId]: next }))}
+        savedNotice={!!gatewaySavedNotice[pluginId]}
+        onUpdateDraft={(patch) => {
+          setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
+          setGatewayCfg((prev) => (prev[pluginId] ? { ...prev, [pluginId]: { ...prev[pluginId], ...patch } } : prev));
+        }}
+        onSave={() => void saveGatewayCfg(pluginId)}
+        onOpenAdvanced={(view) => setAdvancedPlugin(view)}
+      />
     );
   };
 
   // Owned files are listed the same way on every card (Cursor's launcher-only
   // card and the config-path card alike): one renderer keeps the icon, spacing
   // and wrap behavior in a single place.
-  const renderArtifact = (a: ClientArtifact) => (
-    <div key={a.path} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', wordBreak: 'break-all', marginTop: '3px' }}>
-      {a.exists ? <Check size={12} color="var(--accent-emerald)" style={{ flexShrink: 0 }} /> : <X size={12} color="var(--text-dim)" style={{ flexShrink: 0 }} />}
-      <span>{a.path}</span>
-    </div>
+  const renderArtifact = (a: ClientArtifact) => <ClientArtifactRow key={a.path} artifact={a} />;
+  const renderLaunchCommands = (c: ClientStatus) => <ClientLaunchCommands client={c} />;
+  const renderHookBadge = (c: ClientStatus) => <ClientHookBadge client={c} />;
+  const renderVersionBadge = (c: ClientStatus) => <ClientVersionBadge client={c} />;
+  const renderUpdateBadge = (c: ClientStatus) => <ClientUpdateBadge client={c} />;
+  const renderProductCountBadge = (c: ClientStatus) => (
+    <ClientProductCountBadge client={c} clientText={clientTextOf(c)} />
   );
-
-  /**
-   * The launch-command block for a READY launcher client: the `ocr` verb is
-   * the actionable next step, so it gets a copyable command row (not buried
-   * in hint prose). Hidden until hooked — before that the card's single
-   * primary action is generating the launcher, and the command would only
-   * invite a run that silently passes through un-proxied.
-   */
-  const renderLaunchCommands = (c: ClientStatus) => {
-    if (!c.hooked || c.hookKind !== 'launcher') return null;
-    const cmds = launchCommandsOf(c);
-    if (!cmds) return null;
-    const copy = (text: string) =>
-      copyToClipboard(text).then((ok) =>
-        ok ? toast.success(t('clients.manualCopied')) : toast.error(t('common.failed')),
-      );
-    // One grid for BOTH rows; the pill column is `minmax(0, max-content)` —
-    // sized by the widest command, both pills stretch to the same width, and
-    // each pill carries its copy icon at its right edge. A command is a short
-    // token, not a form field: hugging the content keeps the button beside
-    // the text it copies instead of stranded at the card's far end.
-    const row = (label: string, cmd: string) => (
-      <div key={cmd} style={{ display: 'contents' }}>
-        <span style={{ color: 'var(--text-dim)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>{label}</span>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', minWidth: 0, background: 'var(--well-bg)', border: '1px solid var(--card-border)', borderRadius: '6px', padding: '4px 6px 4px 10px' }}>
-          <code style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: FONT_MONO, fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>
-            {cmd}
-          </code>
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={{ flexShrink: 0 }}
-            title={t('clients.manualCopied')}
-            onClick={() => void copy(cmd)}
-          >
-            <Copy size={11} />
-          </button>
-        </div>
-      </div>
-    );
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)' }}>
-          {t('clients.launchCmdLabel')}
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'max-content minmax(0, max-content)', columnGap: '10px', rowGap: '8px', alignItems: 'center' }}>
-          {row(t('clients.launchCmdDesktop'), cmds.primary)}
-          {cmds.alt ? row(t('clients.launchCmdAlt'), cmds.alt) : null}
-        </div>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-          {t('clients.launchCmdQuit', { client: c.displayName })}
-        </div>
-      </div>
-    );
-  };
-
-  /** Roster badges, rendered identically on the tile, the list row and the
-   *  detail bar — ONE vocabulary for "what state is this client in". */
-  const renderHookBadge = (c: ClientStatus) =>
-    c.hooked ? (
-      <span className="badge badge-success">
-        {t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}
-      </span>
-    ) : (
-      <span className="badge client-idle">
-        {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
-      </span>
-    );
-
-  /** Installed CLI version — a fact chip with THREE honest outcomes: the
-   *  version, "not installed" (the probe found no such command), or "version
-   *  unknown" (the command is there but told us nothing). Only the middle one
-   *  may tell an operator to install something. */
-  const renderVersionBadge = (c: ClientStatus) => {
-    const v = c.version;
-    if (!v) return null;
-    if (v.state === 'missing') {
-      return (
-        <span className="badge client-version" data-tone="missing" title={t('clients.versionMissingTip')}>
-          {t('clients.versionMissing')}
-        </span>
-      );
-    }
-    if (v.state === 'unknown' || !v.current) {
-      return (
-        <span className="badge client-version" data-tone="unknown" title={t('clients.versionUnknownTip')}>
-          {t('clients.versionUnknown')}
-        </span>
-      );
-    }
-    return (
-      <span
-        className="badge client-version"
-        data-warn={v.meetsMin ? 'false' : 'true'}
-        title={v.meetsMin ? t('clients.versionOk') : t('clients.versionBelow', { min: v.min || '?' })}
-      >
-        v{v.current}
-      </span>
-    );
-  };
-
-  /** Newest published version, when the hook declares a release channel and the
-   *  check found something newer than this machine. Display-only: the link
-   *  opens the vendor's own page, OCR never installs or upgrades anything.
-   *  The chip carries the VERSION only — it always sits right after the
-   *  installed one, so "v2.1.325 ↗ 2.1.337" already says everything a
-   *  "new version available" label would repeat. */
-  const renderUpdateBadge = (c: ClientStatus) => {
-    const u = c.update;
-    if (!u?.available || !u.latest) return null;
-    return (
-      <a
-        className="badge client-update"
-        href={u.url}
-        target="_blank"
-        rel="noreferrer noopener"
-        title={t('clients.updateAvailableTip', { latest: u.latest, current: c.version?.current ?? '?' })}
-        onClick={e => e.stopPropagation()}
-      >
-        <ArrowUpRight size={11} />
-        {u.latest}
-      </a>
-    );
-  };
-
-  /** Family cards: how many SUPPORTED products this machine actually has — the
-   *  tab strip also lists the absent ones, disabled, so counting the whole
-   *  roster would overstate it. */
-  const renderProductCountBadge = (c: ClientStatus) => {
-    if (!c.products) return null;
-    const installed = c.products.filter(p => p.available !== false).length;
-    if (installed <= 1) return null;
-    const label = pluginClientText(clientTextOf(c)?.family?.product_count, lang, { n: installed });
-    return label ? <span className="badge client-idle">{label}</span> : null;
-  };
-
-  /** Last inference traffic fingerprinted to this client (backend activity
-   *  ledger). The roster is ORDERED by it, so the stamp is what explains the
-   *  order; a client with no traffic this boot shows none. */
-  const renderLastActive = (c: ClientStatus) => {
-    const at = c.lastActiveAt;
-    const parts = at ? lastActiveParts(at) : null;
-    if (!at || !parts) return null;
-    return (
-      <span className="client-stamp" title={`${t('sessions.thActive')} · ${new Date(at).toLocaleString()}`}>
-        <Activity size={11} />
-        {parts.date ? `${parts.date} ${parts.time}` : parts.time}
-      </span>
-    );
-  };
-
-  /** Follow-mode model-list sync state as a ROSTER pill + an InfoTip carrying
-   *  the full cause. The advisory STRIP that used to sit under the card was
-   *  the roster's only failure signal AND it made that card taller than its
-   *  neighbours, which the card grid stretches into a whole row — so the state
-   *  moves into the fact line (visible, aligned) and only the long reason is
-   *  progressive-disclosure. `pending` is informational, `failed` is not: it
-   *  needs the operator to rebind, so it keeps a coloured pill of its own. */
-  const renderFollowSyncBadge = (c: ClientStatus) => {
-    const issue = c.followCatalogIssue;
-    const failed = issue?.status === 'failed';
-    const pending = !failed && (c.followCatalogPending || issue?.status === 'pending');
-    if (!failed && !pending) return null;
-    const reason = issue?.reason;
-    const detail = failed
-      ? reason === 'api_key_unusable'
-        ? t('clients.followSyncCardKeyUnusable')
-        : t('clients.followSyncCardFailed', { reason: reason || '' })
-      : t('clients.followSyncCardPending');
-    return (
-      <>
-        <span className="badge client-sync" data-tone={failed ? 'failed' : 'pending'}>
-          <AlertTriangle size={10} />
-          {t(failed ? 'clients.followSyncChipFailed' : 'clients.followSyncChipPending')}
-        </span>
-        <InfoTip variant={failed ? 'danger' : 'warning'} text={detail} />
-      </>
-    );
-  };
+  const renderLastActive = (c: ClientStatus) => <ClientLastActive client={c} />;
+  const renderFollowSyncBadge = (c: ClientStatus) => <ClientFollowSyncBadge client={c} />;
 
   /** Is THIS button the one running? Matched on client + action + product,
    *  with `resync` separating the plain setup from its row's re-hook. */
@@ -3472,6 +2655,12 @@ export const ClientsPage: React.FC = () => {
           cardClientName={clients.find((c) => c.catalogPlugin === advancedPlugin.id)?.displayName}
           onClose={() => setAdvancedPlugin(null)}
           showClientsGuide={false}
+        />
+      ) : null}
+      {vscodeSecretModal ? (
+        <VscodeSecretModal
+          apiKey={vscodeSecretModal.apiKey}
+          onClose={() => setVscodeSecretModal(null)}
         />
       ) : null}
     </div>

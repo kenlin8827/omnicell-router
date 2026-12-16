@@ -10,11 +10,12 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Eye, FolderOpen, FolderPlus, Hammer, HardDrive, Loader2, Pencil, Play, Power, PowerOff, Trash2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Copy, Eye, FolderOpen, FolderPlus, Hammer, HardDrive, LayoutGrid, List, Loader2, Pencil, Play, Plus, Power, PowerOff, Trash2, X } from 'lucide-react';
 import {
   api,
   type LocalBuildJob,
   type LocalImportSource,
+  type LocalInstalledCompanion,
   type LocalInstalledModel,
   type LocalModelSource,
   type LocalLibrarySource,
@@ -30,13 +31,17 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { SearchInput } from '../components/SearchInput';
 import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
+import { EngineLogo } from '../components/EngineLogo';
 import { ModelFamilyFilter } from '../components/ModelFamilyFilter';
 import { Combobox } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
 import { FilePickerModal } from '../components/FilePickerModal';
 import { Pagination } from '../components/Pagination';
 import { SegGroup } from '../components/SegGroup';
+import { ScrollTable } from '../components/ScrollTable';
 import { formatTimestamp, fmtGiB } from '../lib/format';
+import { copyToClipboard } from '../lib/clipboard';
+import { peekLocalEngines, peekLocalModels, readLocalEngines, readLocalModels } from '../lib/local-cache';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -46,7 +51,13 @@ const IMPORT_REPO = 'local-import';
 /** Every provenance a row can carry, in the filter's display order. */
 const SOURCE_ORDER: LocalModelSource[] = ['download', 'huggingface', 'lmstudio', 'ollama', 'path'];
 
-/** Installed rows are tall cards: page in dozens, like the combo list. */
+/** Shared paging for the card and table views. */
+const COMPANION_PREVIEW_LIMIT = 2;
+// v2: v1 auto-wrote the old 'card' default on first mount, so every stored
+// value pins cards; the bump lets the new list default apply once.
+const VIEW_STORAGE_KEY = 'installed-models.view.v2';
+type InstalledModelsView = 'card' | 'list';
+
 const INSTALLED_PAGE_SIZE = 12;
 const INSTALLED_PAGE_SIZES = [12, 24, 48];
 
@@ -60,6 +71,15 @@ const SOURCE_LABEL_KEYS: Record<LocalModelSource, string> = {
   path: 'localModels.sourcePath',
 };
 
+/** i18n keys for the companion roles — the same four groups the market's
+ *  download dialog offers, so a file is called one thing in both places. */
+const COMPANION_ROLE_KEYS: Record<LocalInstalledCompanion['role'], string> = {
+  drafter: 'localModels.companionDrafter',
+  projector: 'localModels.companionProjector',
+  lora: 'localModels.companionLora',
+  control: 'localModels.companionControl',
+};
+
 /** A legacy row (written before provenance was stamped) falls back to the one
  *  fact it carries: an HF repo id means a gateway download, else an import.
  *  The backend backfills the real source at boot, so this is a write-failure
@@ -67,13 +87,12 @@ const SOURCE_LABEL_KEYS: Record<LocalModelSource, string> = {
 const modelSource = (model: LocalInstalledModel): LocalModelSource =>
   model.source ?? (model.repo === IMPORT_REPO ? 'path' : 'download');
 
-/** One chip label per drafter. n-gram variants collapse to a single chip. */
+/** One chip per usable drafter. n-gram variants collapse to a single chip. */
 function draftChipLabels(model: LocalInstalledModel, t: (key: string) => string): string[] {
-  const choices = model.draftMatch?.choices;
-  if (!choices) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  const label = (value: string): string => {
+  const label = (value: string, named?: string): string => {
+    if (named) return named;
     if (value === 'draft-simple') return t('localModels.runSpecDraftSimple');
     if (value === 'draft-eagle3') return 'EAGLE-3';
     if (value === 'draft-mtp' || value === 'mtp') return 'MTP';
@@ -84,13 +103,24 @@ function draftChipLabels(model: LocalInstalledModel, t: (key: string) => string)
     if (value.startsWith('ngram-')) return 'n-gram';
     return value;
   };
-  for (const list of Object.values(choices)) {
-    for (const value of list) {
-      const text = label(value);
-      if (seen.has(text)) continue;
-      seen.add(text);
-      out.push(text);
+  const add = (value: string, named?: string): void => {
+    const text = value.startsWith('ngram-') ? 'n-gram' : label(value, named);
+    if (seen.has(text)) return;
+    seen.add(text);
+    out.push(text);
+  };
+  const candidates = model.draftMatch?.candidates;
+  if (candidates) {
+    for (const list of Object.values(candidates)) {
+      for (const candidate of list) {
+        if (candidate.available === false) continue;
+        add(candidate.kind, candidate.labelKey ? t(candidate.labelKey) : candidate.label);
+      }
     }
+    return out;
+  }
+  for (const list of Object.values(model.draftMatch?.choices ?? {})) {
+    for (const value of list) add(value);
   }
   return out;
 }
@@ -108,47 +138,11 @@ const CAPABILITY_CHIPS: Record<string, { label: string; hint: string }> = {
   vision: { label: 'localModels.capVision', hint: 'localModels.capVisionHint' },
 };
 
-/** Hard cap on row action buttons per line on a WIDE layout. Enforced by
- *  rendering explicit lines rather than relying on flex wrapping: the same tray
- *  width fits four short CJK labels but only three long German ones, so a
- *  width-based wrap would silently stop capping in some locales. Under the
- *  stacked (narrow) breakpoint the buttons share ONE line instead.
- *
- *  THREE is not arbitrary — it is the tray's fixed trio (Run · Enable/Disable ·
- *  Remove). Because the first line is then identical on every row, the tray's
- *  content width is identical too, so the provenance column never shifts; a
- *  fourth slot on line one makes the one row that has it wider and drags the
- *  whole column left. */
-const ACTIONS_PER_LINE = 3;
-
-const chunk = <T,>(items: T[], size: number): T[][] => {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-};
-
-/** Matches the `.installed-row` stacking breakpoint in index.css. */
-const STACKED_QUERY = '(max-width: 1080px)';
-
-const useStackedRow = (): boolean => {
-  const [stacked, setStacked] = useState(() => window.matchMedia(STACKED_QUERY).matches);
-  useEffect(() => {
-    const media = window.matchMedia(STACKED_QUERY);
-    const sync = (): void => setStacked(media.matches);
-    sync();
-    media.addEventListener('change', sync);
-    return () => media.removeEventListener('change', sync);
-  }, []);
-  return stacked;
-};
-
 /**
  * One engine's Pack build as a row button (ADR-0045 §9 — import → Pack → Run).
  * A not-runnable model's build is its primary action (rendered first, in the
- * primary style); a runnable model's build is an extra step that wraps onto the
- * tray's second line. Every label is the CURRENT wording at its natural width —
- * the tray is content-sized and right-aligned, so a wider label only grows the
- * tray leftwards instead of padding its buttons.
+ * primary style); a runnable model's build follows the management actions.
+ * Labels retain their natural width and the footer wraps when needed.
  */
 const PackActionButton: React.FC<{
   /** Engine name — only when several engines need their own build. */
@@ -173,19 +167,137 @@ const PackActionButton: React.FC<{
   );
 };
 
+interface PackActionOption {
+  engineId: string;
+  engineName: string;
+  engineLogo?: string;
+  building: boolean;
+  hint?: string;
+  onStart: () => void;
+}
+
+/** Collapse multiple buildable engines into ONE dropdown button so a row never
+ *  crowds its action tray with N parallel build buttons. */
+const PackActionControl: React.FC<{
+  options: PackActionOption[];
+  primary?: boolean;
+}> = ({ options, primary }) => {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [open]);
+
+  if (options.length === 0) return null;
+  if (options.length === 1) {
+    const only = options[0];
+    return (
+      <PackActionButton
+        label={null}
+        building={only.building}
+        primary={primary}
+        onStart={only.onStart}
+      />
+    );
+  }
+
+  const anyBuilding = options.some((opt) => opt.building);
+  return (
+    <div ref={wrapRef} style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+      <button
+        type="button"
+        className={primary ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title={t('localModels.modelPackAction')}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        {anyBuilding ? <Loader2 size={12} style={SPIN} /> : <Hammer size={12} />}
+        <span>{anyBuilding ? t('localModels.runBuilding') : t('localModels.packAction')}</span>
+        <ChevronDown size={11} aria-hidden />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 4px)',
+            right: 0,
+            zIndex: 30,
+            minWidth: 220,
+            maxWidth: 320,
+            padding: 4,
+            borderRadius: 'var(--radius-md, 8px)',
+            border: '1px solid var(--border)',
+            background: 'var(--bg-elevated, var(--bg-panel))',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.25)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          {options.map((opt) => (
+            <button
+              key={opt.engineId}
+              type="button"
+              role="menuitem"
+              disabled={opt.building}
+              title={opt.hint}
+              onClick={() => {
+                setOpen(false);
+                opt.onStart();
+              }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: 2,
+                width: '100%',
+                padding: '6px 8px',
+                border: 'none',
+                borderRadius: 'var(--radius-sm, 6px)',
+                background: 'transparent',
+                color: 'var(--text)',
+                textAlign: 'left',
+                cursor: opt.building ? 'not-allowed' : 'pointer',
+                opacity: opt.building ? 0.6 : 1,
+                fontSize: 'var(--text-xs)',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
+                {opt.building ? <Loader2 size={11} style={SPIN} /> : <Hammer size={11} />}
+                <EngineLogo logo={opt.engineLogo} size={14} />
+                <span>{opt.engineName}</span>
+              </span>
+              {opt.hint && (
+                <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.3 }}>
+                  {opt.hint}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const InstalledModelsPage: React.FC = () => {
   const { t, lang } = useI18n();
   const toast = useToast();
   const confirmDialog = useConfirm();
-  /** Stacked layout (the CSS breakpoint): actions share one line there instead
-   *  of being capped per line. */
-  const stacked = useStackedRow();
-  const actionsPerLine = stacked ? Number.MAX_SAFE_INTEGER : ACTIONS_PER_LINE;
-  const [installed, setInstalled] = useState<LocalModelsListResponse | null>(null);
+  const [installed, setInstalled] = useState<LocalModelsListResponse | null>(() => peekLocalModels() ?? null);
   /** Engine catalog, for display names + which engines take a launch profile
    *  (ADR-0045: this page names no engine). */
-  const [engines, setEngines] = useState<LocalEngineCatalogRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [engines, setEngines] = useState<LocalEngineCatalogRow[]>(() => peekLocalEngines()?.engines ?? []);
+  const [loading, setLoading] = useState(() => !peekLocalModels());
   /** Import dialog (Path escape hatch, or a known library). */
   const [importOpen, setImportOpen] = useState(false);
   const [importSource, setImportSource] = useState<LocalImportSource>('path');
@@ -203,6 +315,15 @@ export const InstalledModelsPage: React.FC = () => {
   const [liveRuns, setLiveRuns] = useState<Map<string, LiveLocalRunState>>(() => new Map());
   /** Client-side filter for the model list (filename / repo / quant). */
   const [query, setQuery] = useState('');
+  // The list is the first-visit default (denser, scannable); unavailable storage never blocks the page.
+  const [viewMode, setViewMode] = useState<InstalledModelsView>(() => {
+    try { return localStorage.getItem(VIEW_STORAGE_KEY) === 'card' ? 'card' : 'list'; }
+    catch { return 'list'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(VIEW_STORAGE_KEY, viewMode); }
+    catch { /* The view still works when browser storage is unavailable. */ }
+  }, [viewMode]);
   /** Status filter: all / enabled / disabled (the enable-disable switch). */
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   /** Source filter: '' = every provenance; otherwise the row's origin. */
@@ -223,10 +344,23 @@ export const InstalledModelsPage: React.FC = () => {
   const [renaming, setRenaming] = useState(false);
   /** Ids of jobs SEEN mid-build; their exit is what triggers the verdict refresh. */
   const buildingRef = useRef<Set<string>>(new Set());
+  /** Attach dialog (ADR-0045 amendment): the row it targets, and which source
+   *  the operator is filling in. A steering/LoRA repo ships no weights, so the
+   *  market ladder has no size to hang its file on — this is that path. */
+  const [attachFor, setAttachFor] = useState<LocalInstalledModel | null>(null);
+  const [attachSource, setAttachSource] = useState<'path' | 'repo'>('path');
+  const [attachPath, setAttachPath] = useState('');
+  const [attachRepo, setAttachRepo] = useState('');
+  const [attachFile, setAttachFile] = useState('');
+  const [attaching, setAttaching] = useState(false);
+  const [attachPickerOpen, setAttachPickerOpen] = useState(false);
+  /** Models-root-relative path of the companion being detached (spins its ×). */
+  const [detaching, setDetaching] = useState<string | null>(null);
+  const [extrasModelId, setExtrasModelId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setInstalled(await api.getLocalModels());
+      setInstalled(await readLocalModels());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -258,7 +392,7 @@ export const InstalledModelsPage: React.FC = () => {
 
   useEffect(() => {
     void refresh();
-    void api.getLocalEngines().then((res) => setEngines(res.engines)).catch(() => undefined);
+    void readLocalEngines().then((res) => setEngines(res.engines)).catch(() => undefined);
     void refreshBuilds();
     void refreshRuns();
   }, [refresh, refreshBuilds, refreshRuns]);
@@ -313,6 +447,11 @@ export const InstalledModelsPage: React.FC = () => {
     [engines]
   );
 
+  const engineLogo = useCallback(
+    (id: string): string | undefined => engines.find((engine) => engine.id === id)?.logo,
+    [engines]
+  );
+
 
   const removeModel = async (model: LocalInstalledModel) => {
     // Downloaded rows delete the weights from disk (shards, packs and
@@ -340,6 +479,84 @@ export const InstalledModelsPage: React.FC = () => {
   };
 
   const models = installed?.models ?? [];
+  const extrasModel = models.find((model) => model.id === extrasModelId);
+
+  /** Open the attach dialog for one row. A row from a real repo prefills that
+   *  repo (a projector/drafter usually lives beside the weights), an imported
+   *  row cannot — there is no upstream to name. */
+  const openAttach = (model: LocalInstalledModel): void => {
+    setAttachFor(model);
+    setAttachSource('path');
+    setAttachPath('');
+    setAttachRepo(model.repo === IMPORT_REPO ? '' : model.repo);
+    setAttachFile('');
+  };
+
+  const closeAttach = (): void => {
+    if (attaching || attachPickerOpen) return;
+    setAttachFor(null);
+  };
+
+  const runAttach = async (): Promise<void> => {
+    if (!attachFor) return;
+    const pathInput = attachPath.trim();
+    const repoInput = attachRepo.trim();
+    const fileInput = attachFile.trim();
+    if (attachSource === 'path' ? !pathInput : !repoInput || !fileInput) return;
+    const input = attachSource === 'path' ? { path: pathInput } : { repo: repoInput, file: fileInput };
+    setAttaching(true);
+    try {
+      const result = await api.attachModelCompanion(attachFor.id, input);
+      const name = result.path.split(/[\\/]/).pop() ?? result.path;
+      if (result.already) {
+        toast.info(t('localModels.companionsAlready'));
+      } else {
+        toast.success(t('localModels.companionsAttached', {
+          role: t(COMPANION_ROLE_KEYS[result.role]),
+          name,
+        }));
+      }
+      // Every warning is a launch that would fail or do nothing (layer count,
+      // arch mismatch): said NOW, while the operator can still pick another
+      // file, instead of at the first failed start.
+      for (const warning of result.warnings) toast.warning(warning);
+      setAttachFor(null);
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const copyModelPath = (model: LocalInstalledModel): void => {
+    void copyToClipboard(model.filePath).then((ok) => {
+      if (ok) toast.success(t('common.copied'));
+      else toast.error(t('common.copyFailed'));
+    });
+  };
+
+  const detachCompanion = async (model: LocalInstalledModel, companion: LocalInstalledCompanion): Promise<void> => {
+    const name = companion.path.split(/[\\/]/).pop() ?? companion.path;
+    const ok = await confirmDialog({
+      title: t('localModels.companionsDetachConfirmTitle'),
+      description: t('localModels.companionsDetachConfirmBody', { name }),
+      confirmLabel: t('localModels.companionsDetach'),
+      danger: true,
+    });
+    if (!ok) return;
+    setDetaching(companion.path);
+    try {
+      await api.detachModelCompanion(model.id, companion.path);
+      toast.success(t('localModels.companionsDetached'));
+      await refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetaching(null);
+    }
+  };
+
   /** AND-axis shared by the list and its counts: '' accepts every provenance. */
   const matchesSource = (m: LocalInstalledModel): boolean =>
     sourceFilter === '' || modelSource(m) === sourceFilter;
@@ -378,7 +595,7 @@ export const InstalledModelsPage: React.FC = () => {
    *  rows behind the toolbar. */
   const listScrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    listScrollRef.current?.scrollTo({ top: 0 });
+    listScrollRef.current?.querySelector('.scroll-table-viewport, .installed-models-list')?.scrollTo({ top: 0 });
   }, [safePage, pageSize, query, statusFilter, sourceFilter, familyFilter]);
   const sourceCounts = useMemo(() => {
     const counts = new Map<LocalModelSource, number>();
@@ -534,7 +751,7 @@ export const InstalledModelsPage: React.FC = () => {
     if (detectingDrafts) return;
     setDetectingDrafts(true);
     try {
-      await api.detectModelDrafts();
+      await api.detectModelCompanions();
       await refresh();
       toast.success(t('localModels.installedDraftsDone'));
     } catch (err) {
@@ -544,13 +761,442 @@ export const InstalledModelsPage: React.FC = () => {
     }
   };
 
+  const emptyModels = familyFilter
+    ? t('localModels.familyEmpty', {
+        family: familyFilter === UNKNOWN_FAMILY_FILTER ? t('localModels.familyOther') : modelFamilyLabelById(familyFilter),
+      })
+    : t('localModels.installedSearchEmpty');
+
+  const modelRows = pagedModels.map((model) => {
+    /* Family-locked engines that CANNOT serve yet: the family match
+       is what makes them worth offering, the `?` names the gap
+       (ADR-0045 §8). A serving engine is already named by the
+       runnable badges — rendering it here too would duplicate it.
+       A disabled engine is skipped outright: the cached verdicts
+       were derived under whatever switch state held at scan time
+       (a flip never rescans — the backend refuses the work anyway),
+       so the catalog's `enabled` flag is the live half of the
+       verdict. */
+    const gapEngines = engines.filter((engine) => {
+      if (engine.enabled === false) return false;
+      const verdict = model.meta?.engines?.[engine.id];
+      return verdict?.family === true && verdict.serves !== true;
+    });
+    /* Capability tags are the ENGINE's declaration (ADR-0045): the row
+       chips the union over the engines that CAN serve the file, and
+       the tooltip names the declaring engines. Nothing is inferred
+       from the filename — a projector the engine does not pair with
+       these weights declares nothing, so no badge is earned. */
+    const capabilities = new Map<string, string[]>();
+    for (const engine of engines) {
+      if (engine.enabled === false) continue;
+      const verdict = model.meta?.engines?.[engine.id];
+      if (verdict?.serves !== true) continue;
+      for (const tag of verdict.capabilities ?? []) {
+        capabilities.set(tag, [...(capabilities.get(tag) ?? []), engine.name]);
+      }
+    }
+    /* Action tray inputs: what the row can do, and what it still has
+       to build first (ADR-0045 §9 — import → Pack → Run). A model
+       that already RUNS can still be `preparable` (a draft
+       layer, ~2× decode): that build stays visible in the footer, so the
+       difference in speed is visible and finable instead of silent.
+       `runnable`/`packable` read the cached verdicts through the
+       catalog's enabled filter (a flip never rescans). */
+    const runnableEngines = (model.meta?.runnable ?? []).filter(
+      (id) => engines.find((engine) => engine.id === id)?.enabled !== false,
+    );
+    const runnable = runnableEngines.length > 0;
+    const liveState = liveRuns.get(model.id);
+    const liveChip = localRunBadge(liveState, t);
+    const hasEngineBadges = runnableEngines.length > 0 || gapEngines.length > 0;
+    const hasCapabilityBadges =
+      !!liveChip.badge ||
+      !!model.quant ||
+      !!model.meta?.moe ||
+      capabilities.size > 0;
+    const packable = engines.filter((engine) => {
+      if (engine.enabled === false) return false;
+      const verdict = model.meta?.engines?.[engine.id];
+      return verdict?.buildable === true || verdict?.preparable === true;
+    });
+    const packOptions: PackActionOption[] = packable.map((engine) => {
+      const verdict = model.meta?.engines?.[engine.id];
+      return {
+        engineId: engine.id,
+        engineName: engineName(engine.id),
+        ...(engine.logo ? { engineLogo: engine.logo } : {}),
+        building: builds.some(
+          (b) => b.modelId === model.id && b.engine === engine.id && b.status === 'building'
+        ),
+        hint: verdict?.reason,
+        onStart: () => void startPack(model, engine.id),
+      };
+    });
+    const showPrimaryPack = !runnable && packOptions.length > 0;
+    const showTrailingPack = runnable && packOptions.length > 0;
+    // Primary actions lead; model management follows on the right.
+    const rowActions: React.ReactNode[] = [
+      /* Navigation only: the row lands on the run page with the
+         model preselected, and the LAUNCH stays an explicit click
+         there (the planner's automatic parameter set is already the
+         default, so nothing is lost by the extra step). The button
+         is FIXED on every row and states WHY it cannot be clicked:
+         a DISABLED model points at the enable switch (the run page's
+         picker omits it), and a NOT-RUNNABLE model has no engine to
+         serve it yet — its Pack build (or an engine install) is the
+         forward path, so the tip names that instead of vanishing.
+         Both render as non-links: a keyboard user must not be able
+         to activate a path the mouse cannot. */
+      model.enabled === false ? (
+        <span
+          key="run"
+          className="btn btn-sm btn-primary"
+          aria-disabled="true"
+          style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
+          title={t('localModels.modelDisabledHint')}
+        >
+          <Play size={12} />
+          <span>{t('localModels.runAction')}</span>
+        </span>
+      ) : runnable ? (
+        <Link
+          key="run"
+          to={`/local-run?model=${encodeURIComponent(model.id)}`}
+          className="btn btn-sm btn-primary"
+          style={{ textDecoration: 'none' }}
+        >
+          <Play size={12} />
+          <span>{t('localModels.runAction')}</span>
+        </Link>
+      ) : (
+        <span
+          key="run"
+          className="btn btn-sm btn-primary"
+          aria-disabled="true"
+          style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
+          title={t('localModels.runNotRunnableHint')}
+        >
+          <Play size={12} />
+          <span>{t('localModels.runAction')}</span>
+        </span>
+      ),
+      showPrimaryPack ? (
+        <PackActionControl key="pack-primary" options={packOptions} primary />
+      ) : null,
+      <button
+        key="toggle"
+        type="button"
+        className="btn btn-sm installed-row-toggle"
+        style={{ flexShrink: 0 }}
+        title={
+          model.enabled === false
+            ? t('localModels.modelEnableAction')
+            : t('localModels.modelDisableAction')
+        }
+        disabled={toggling === model.id}
+        onClick={() => void toggleEnabled(model)}
+      >
+        {toggling === model.id ? <Loader2 size={12} style={SPIN} /> : model.enabled === false ? <Power size={12} /> : <PowerOff size={12} />}
+        <span>{model.enabled === false ? t('localModels.modelEnable') : t('localModels.modelDisable')}</span>
+      </button>,
+      <button
+        key="remove"
+        type="button"
+        className="btn btn-sm installed-row-remove"
+        style={{ flexShrink: 0 }}
+        title={t('localModels.modelRemoveConfirmTitle')}
+        aria-label={t('localModels.modelRemove')}
+        onClick={() => void removeModel(model)}
+      >
+        <Trash2 size={12} />
+      </button>,
+      showTrailingPack ? (
+        <PackActionControl key="pack-trailing" options={packOptions} />
+      ) : null,
+    ].filter(Boolean) as React.ReactNode[];
+    const engineBadges = hasEngineBadges ? (
+      <div className="installed-row-chips">
+        {/* Runnable-engine badges: which engines can serve this
+            file, from the verdict block of the header scan —
+            minus engines the operator has switched off. */}
+        {runnableEngines.map((engine) => (
+          <span key={engine} className="badge badge-engine" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' }}>
+            <EngineLogo logo={engineLogo(engine)} size={13} />
+            {engineName(engine)}
+          </span>
+        ))}
+        {gapEngines.map((engine) => {
+          const verdict = model.meta?.engines?.[engine.id];
+          const refusal = engineRefusal(verdict, engine.id, t, lang);
+          return (
+            <span
+              key={engine.id}
+              className="badge badge-engine-gap"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' }}
+              title={refusal?.message}
+            >
+              {/* A refusal is a STATE, not a fact: the bare " ?"
+                  suffix read as a typo, so the amber triangle
+                  carries it (same mark the engines page uses). */}
+              {!verdict?.buildable && (
+                <AlertTriangle size={10} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+              )}
+              <EngineLogo logo={engine.logo} size={13} />
+              {engine.name}
+            </span>
+          );
+        })}
+      </div>
+    ) : null;
+    const capabilityBadges = hasCapabilityBadges ? (
+      <div className="installed-row-chips">
+        {/* Live state FIRST: the ONE semantic accent on the row, using a
+            small status dot so static spec chips stay calm and monochrome. */}
+        {liveChip.badge && (
+          <span
+            className="badge"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 'var(--text-2xs)',
+              color: 'var(--text-main)',
+            }}
+          >
+            <span
+              aria-hidden
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: liveChip.badgeColor,
+                flexShrink: 0,
+              }}
+            />
+            {liveChip.badge}
+          </span>
+        )}
+        {model.quant && <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{model.quant}</span>}
+        {model.meta?.moe && (
+          <span
+            className="badge"
+            style={{ fontSize: 'var(--text-2xs)' }}
+            title={t('localModels.moeHint')}
+          >
+            MoE{model.meta.experts ? ` · ${model.meta.expertsUsed ?? '?'}⁄${model.meta.experts}` : ''}
+          </span>
+        )}
+        {[...capabilities.entries()].map(([tag, owners]) => {
+          const copy = CAPABILITY_CHIPS[tag];
+          if (!copy) return null;
+          return (
+            <span
+              key={tag}
+              className="badge"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' }}
+              title={t(copy.hint, { engines: owners.join(' · ') })}
+            >
+              <Eye size={10} style={{ flexShrink: 0 }} />
+              {t(copy.label)}
+            </span>
+          );
+        })}
+      </div>
+    ) : null;
+    const identity = (
+      <div className="installed-row-main">
+        <div className="installed-row-logo">
+        <ModelFamilyLogo
+          name={localModelDisplayName(model)}
+          repo={model.repo}
+          filename={model.filename}
+          metaName={model.meta?.name}
+          metaArch={model.meta?.arch}
+          size={32}
+        />
+        </div>
+        <div className="installed-row-body">
+        {renameId === model.id ? (
+          /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels.
+             The draft starts at the current name (never blank); an
+             empty value resets to the automatically derived name. */
+          <div
+            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void saveRename(model);
+              if (e.key === 'Escape') setRenameId(null);
+            }}
+          >
+            <input
+              className="input"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              placeholder={t('localModels.modelNamePlaceholder')}
+              spellCheck={false}
+              style={{ flex: '1 1 180px', minWidth: 0, height: 28, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+            />
+            <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => void saveRename(model)}>
+              {renaming ? <Loader2 size={12} style={SPIN} /> : <span>{t('localModels.modelNameSave')}</span>}
+            </button>
+            <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => setRenameId(null)}>
+              <span>{t('common.cancel')}</span>
+            </button>
+          </div>
+        ) : (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+          {/* The title IS the model name (ADR-0044 §7), and that name
+              is also the registered gateway id tail (`local/<name>`,
+              shown on hover): the two planes can never disagree
+              because there is only one token. The file moves to the
+              tertiary line below at all times.
+              Never ellipsized: GGUF names carry their identity in the
+              tail (quant, shard, size), so the full token wraps
+              instead of hiding the part that tells two files apart. */}
+          <span
+            className="installed-row-name"
+            title={localModelGatewayId(model)}
+          >
+            {localModelDisplayName(model)}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ flexShrink: 0, minHeight: 0, padding: '1px 6px' }}
+            title={t('localModels.modelNameAction')}
+            onClick={() => {
+              setRenameId(model.id);
+              // Prefill the current name — the display identity is
+              // exactly the token a client addresses.
+              setRenameDraft(localModelDisplayName(model));
+            }}
+          >
+            <Pencil size={11} />
+          </button>
+        </div>
+        )}
+        {/* The file is its own tertiary line (ADR-0044 §7): the name
+            owns the title spot, and folding the file into the
+            source/size/date line would make it run long. Wraps rather
+            than truncates — the quant suffix lives at the end of the
+            filename. Hover still shows the full path; the button
+            copies it (launch configs elsewhere need it pasted). */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }} title={model.filePath}>
+          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere', minWidth: 0 }}>
+            {model.filename}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ flexShrink: 0, minHeight: 0, padding: '1px 5px' }}
+            title={t('localModels.modelPathCopy')}
+            aria-label={t('localModels.modelPathCopy')}
+            onClick={() => copyModelPath(model)}
+          >
+            <Copy size={11} />
+          </button>
+        </div>
+        {capabilityBadges}
+        </div>
+      </div>
+    );
+    const companions = model.companions ?? [];
+    const drafts = draftChipLabels(model, t);
+    const draftsText = model.draftMatch
+      ? drafts.length > 0 ? drafts.join(' · ') : t('localModels.installedDraftsEmpty')
+      : t('localModels.installedDraftsNone');
+    // The overview has a bounded preview; the dialog owns the complete collection.
+    const details = (
+      <div className="installed-row-details installed-model-extras">
+        <div className="installed-model-extras-main">
+          <div className="installed-model-extras-rows">
+            <div className="installed-model-extras-summary">
+              <span>{t('localModels.installedDrafts')}</span>
+              {drafts.length > 0 ? (
+                <button type="button" className="installed-model-extras-value installed-model-extras-draft" title={draftsText} onClick={() => setExtrasModelId(model.id)}>{draftsText}</button>
+              ) : (
+                <span className="installed-model-extras-value">{draftsText}</span>
+              )}
+            </div>
+            <div className="installed-model-extras-summary">
+              <span>{t('localModels.companionsInstalled')}</span>
+              {companions.length === 0 ? (
+                <span className="installed-model-extras-value">{t('localModels.companionsInstalledNone')}</span>
+              ) : (
+                <button type="button" className="btn btn-sm installed-model-extras-open" onClick={() => setExtrasModelId(model.id)}>
+                  {t('localModels.modelExtrasOpen')} · {companions.length}
+                </button>
+              )}
+            </div>
+          </div>
+          <button type="button" className="btn btn-sm installed-model-extras-add" title={t('localModels.companionsAttachHint')} onClick={() => openAttach(model)}>
+            <Plus size={11} />{t('localModels.companionsAttach')}
+          </button>
+        </div>
+        <div className="installed-model-extras-preview">
+          {companions.slice(0, COMPANION_PREVIEW_LIMIT).map((companion) => (
+            <span key={companion.path} className="installed-model-extras-file" title={companion.path}>
+              <span>{t(COMPANION_ROLE_KEYS[companion.role])}</span>
+              <span>{companion.path.split(/[\\/]/).pop()}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+    // Storage and provenance stay visible in both views.
+    const facts = (
+      <div className="installed-row-facts">
+        <span className="installed-row-size"><HardDrive size={14} />{fmtSize(model.size)}</span>
+        {model.repo === IMPORT_REPO ? (
+          <span>{t(SOURCE_LABEL_KEYS[modelSource(model)])}</span>
+        ) : (
+          <Link
+            to={`/model-market/huggingface?repo=${encodeURIComponent(model.repo)}`}
+            style={{ color: 'var(--accent)', overflowWrap: 'anywhere' }}
+            title={t('localModels.openInMarket')}
+          >
+            {model.repo}
+          </Link>
+        )}
+        <span>{formatTimestamp(model.downloadedAt)}</span>
+      </div>
+    );
+    const actions = (
+      <div className="installed-row-actions">
+        {rowActions}
+      </div>
+    );
+    return viewMode === 'card' ? (
+      <div key={model.id} className="sub-card installed-row" data-disabled={model.enabled === false} data-live={liveState != null}>
+        {identity}
+        {details}
+        {facts}
+        {engineBadges && <div className="installed-row-engines">{engineBadges}</div>}
+        {actions}
+      </div>
+    ) : (
+      <tr key={model.id} className="installed-table-row" data-disabled={model.enabled === false}>
+        <td>{identity}</td>
+        <td>{engineBadges ?? <span style={{ color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}>—</span>}</td>
+        <td>{facts}</td>
+        <td>{details}</td>
+        <td>{actions}</td>
+      </tr>
+    );
+  });
+
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.installedTitle')}</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div className="card installed-models-card">
+        <div className="installed-models-header">
+          <div className="installed-models-heading">
+          <div className="installed-models-title">
+            <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.installedTitle')}</span>
+            {!loading && <span className="installed-models-count">{allCount}</span>}
+          </div>
+          <div className="installed-models-storage">
             {installed && installed.diskUsageBytes > 0 && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 <HardDrive size={12} />
@@ -563,6 +1209,9 @@ export const InstalledModelsPage: React.FC = () => {
                 {t('localModels.partialBytes', { size: fmtSize(installed.partialBytes) })}
               </span>
             )}
+          </div>
+          </div>
+          <div className="installed-models-header-actions">
             <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={detectingDrafts} onClick={() => void detectDrafts()}>
               {detectingDrafts && <Loader2 size={12} style={SPIN} />}
               <span>{t('localModels.runSpecDetect')}</span>
@@ -586,13 +1235,8 @@ export const InstalledModelsPage: React.FC = () => {
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.installedNone')}</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0 }}>
-            {/* Source filter leads the row: on this page provenance is the
-                first question ("where did this come from"), and it only
-                appears once the registry spans more than one origin. The
-                family axis follows (also only when it has something to
-                separate), then search (it grows) and the enable/disable
-                chips. */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="installed-models-toolbar">
+              <SearchInput value={query} onChange={setQuery} placeholder={t('localModels.installedSearchPlaceholder')} style={{ flex: '1 1 260px', minWidth: 0 }} />
               {sourceOptions.length > 1 && (
                 <Combobox
                   style={{ fontSize: 'var(--text-sm)', width: 190, cursor: 'pointer' }}
@@ -617,8 +1261,7 @@ export const InstalledModelsPage: React.FC = () => {
                 otherLabel={t('localModels.familyOther')}
                 style={{ width: 170 }}
               />
-              <SearchInput value={query} onChange={setQuery} placeholder={t('localModels.installedSearchPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 360 }} />
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <div className="installed-models-status">
                 {(['all', 'enabled', 'disabled'] as const).map((status) => (
                   <button
                     key={status}
@@ -638,410 +1281,41 @@ export const InstalledModelsPage: React.FC = () => {
                   </button>
                 ))}
               </div>
+              <div className="installed-models-view" role="group" aria-label={t('localModels.viewLabel')}>
+                <SegGroup
+                  size="sm"
+                  optionMinWidth={36}
+                  value={viewMode}
+                  onChange={(value) => setViewMode(value as InstalledModelsView)}
+                  options={[
+                    { value: 'list', icon: <List size={15} aria-hidden />, title: t('localModels.viewList') },
+                    { value: 'card', icon: <LayoutGrid size={15} aria-hidden />, title: t('localModels.viewCards') },
+                  ]}
+                />
+              </div>
             </div>
             {/* Rows own the scroll: the header, the filter toolbar above and
                 the pager below stay put while the list itself scrolls. The
                 pane never scrolls, so the pager cannot be scrolled away. */}
-            <div ref={listScrollRef} style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, overflowY: 'auto' }}>
-            {visibleModels.length === 0 ? (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                {familyFilter
-                  ? t('localModels.familyEmpty', {
-                    family: familyFilter === UNKNOWN_FAMILY_FILTER
-                      ? t('localModels.familyOther')
-                      : modelFamilyLabelById(familyFilter),
-                  })
-                  : t('localModels.installedSearchEmpty')}
-              </div>
-            ) : null}
-            {pagedModels.map((model) => {
-              /* Family-locked engines that CANNOT serve yet: the family match
-                 is what makes them worth offering, the `?` names the gap
-                 (ADR-0045 §8). A serving engine is already named by the
-                 runnable badges — rendering it here too would duplicate it.
-                 A disabled engine is skipped outright: the cached verdicts
-                 were derived under whatever switch state held at scan time
-                 (a flip never rescans — the backend refuses the work anyway),
-                 so the catalog's `enabled` flag is the live half of the
-                 verdict. */
-              const gapEngines = engines.filter((engine) => {
-                if (engine.enabled === false) return false;
-                const verdict = model.meta?.engines?.[engine.id];
-                return verdict?.family === true && verdict.serves !== true;
-              });
-              /* Capability tags are the ENGINE's declaration (ADR-0045): the row
-                 chips the union over the engines that CAN serve the file, and
-                 the tooltip names the declaring engines. Nothing is inferred
-                 from the filename — a projector the engine does not pair with
-                 these weights declares nothing, so no badge is earned. */
-              const capabilities = new Map<string, string[]>();
-              for (const engine of engines) {
-                if (engine.enabled === false) continue;
-                const verdict = model.meta?.engines?.[engine.id];
-                if (verdict?.serves !== true) continue;
-                for (const tag of verdict.capabilities ?? []) {
-                  capabilities.set(tag, [...(capabilities.get(tag) ?? []), engine.name]);
-                }
-              }
-              /* Action tray inputs: what the row can do, and what it still has
-                 to build first (ADR-0045 §9 — import → Pack → Run). A model
-                 that already RUNS can still be `preparable` (a draft
-                 layer, ~2× decode): that build rides the second line, so the
-                 difference in speed is visible and finable instead of silent.
-                 `runnable`/`packable` read the cached verdicts through the
-                 catalog's enabled filter (a flip never rescans). */
-              const runnableEngines = (model.meta?.runnable ?? []).filter(
-                (id) => engines.find((engine) => engine.id === id)?.enabled !== false,
-              );
-              const runnable = runnableEngines.length > 0;
-              const liveState = liveRuns.get(model.id);
-              const liveChip = localRunBadge(liveState, t);
-              const hasBadges =
-                !!liveChip.badge ||
-                !!model.quant ||
-                runnableEngines.length > 0 ||
-                !!model.meta?.moe ||
-                gapEngines.length > 0 ||
-                capabilities.size > 0;
-              const packable = engines.filter((engine) => {
-                if (engine.enabled === false) return false;
-                const verdict = model.meta?.engines?.[engine.id];
-                return verdict?.buildable === true || verdict?.preparable === true;
-              });
-              /* A not-runnable model's Pack build IS its primary action, so it
-                 leads the tray; a runnable model's Pack build is an extra step
-                 and rides the second line. */
-              const primaryPack = runnable ? null : packable[0] ?? null;
-              const trailingPacks = runnable ? packable : packable.slice(1);
-              /* The tray's buttons in visual order; `chunk` below enforces the
-                 three-per-line cap, so this is the whole action list. */
-              const rowActions: React.ReactNode[] = [
-                /* Navigation only: the row lands on the run page with the
-                   model preselected, and the LAUNCH stays an explicit click
-                   there (the planner's automatic parameter set is already the
-                   default, so nothing is lost by the extra step). The button
-                   is FIXED on every row and states WHY it cannot be clicked:
-                   a DISABLED model points at the enable switch (the run page's
-                   picker omits it), and a NOT-RUNNABLE model has no engine to
-                   serve it yet — its Pack build (or an engine install) is the
-                   forward path, so the tip names that instead of vanishing.
-                   Both render as non-links: a keyboard user must not be able
-                   to activate a path the mouse cannot. */
-                model.enabled === false ? (
-                  <span
-                    key="run"
-                    className="btn btn-sm btn-primary"
-                    aria-disabled="true"
-                    style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
-                    title={t('localModels.modelDisabledHint')}
-                  >
-                    <Play size={12} />
-                    <span>{t('localModels.runAction')}</span>
-                  </span>
-                ) : runnable ? (
-                  <Link
-                    key="run"
-                    to={`/local-run?model=${encodeURIComponent(model.id)}`}
-                    className="btn btn-sm btn-primary"
-                    style={{ textDecoration: 'none' }}
-                  >
-                    <Play size={12} />
-                    <span>{t('localModels.runAction')}</span>
-                  </Link>
-                ) : (
-                  <span
-                    key="run"
-                    className="btn btn-sm btn-primary"
-                    aria-disabled="true"
-                    style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
-                    title={t('localModels.runNotRunnableHint')}
-                  >
-                    <Play size={12} />
-                    <span>{t('localModels.runAction')}</span>
-                  </span>
-                ),
-                primaryPack ? (
-                  <PackActionButton
-                    key="pack-primary"
-                    label={packable.length > 1 ? engineName(primaryPack.id) : null}
-                    building={builds.some(
-                      (b) => b.modelId === model.id && b.engine === primaryPack.id && b.status === 'building'
-                    )}
-                    primary
-                    onStart={() => void startPack(model, primaryPack.id)}
-                  />
-                ) : null,
-                <button
-                  key="toggle"
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ flexShrink: 0 }}
-                  title={
-                    model.enabled === false
-                      ? t('localModels.modelEnableAction')
-                      : t('localModels.modelDisableAction')
-                  }
-                  disabled={toggling === model.id}
-                  onClick={() => void toggleEnabled(model)}
-                >
-                  {toggling === model.id ? <Loader2 size={12} style={SPIN} /> : model.enabled === false ? <Power size={12} /> : <PowerOff size={12} />}
-                  <span>{model.enabled === false ? t('localModels.modelEnable') : t('localModels.modelDisable')}</span>
-                </button>,
-                <button
-                  key="remove"
-                  type="button"
-                  className="btn btn-sm installed-row-remove"
-                  style={{ flexShrink: 0 }}
-                  title={t('localModels.modelRemoveConfirmTitle')}
-                  onClick={() => void removeModel(model)}
-                >
-                  <Trash2 size={12} />
-                  <span>{t('localModels.modelRemove')}</span>
-                </button>,
-                ...trailingPacks.map((engine) => (
-                  <PackActionButton
-                    key={`pack-${engine.id}`}
-                    label={packable.length > 1 ? engineName(engine.id) : null}
-                    building={builds.some(
-                      (b) => b.modelId === model.id && b.engine === engine.id && b.status === 'building'
-                    )}
-                    onStart={() => void startPack(model, engine.id)}
-                  />
-                )),
-              ].filter(Boolean) as React.ReactNode[];
-              return (
-              <div key={model.id} className="sub-card installed-row">
-                <div className="installed-row-main">
-                  <ModelFamilyLogo
-                    name={localModelDisplayName(model)}
-                    repo={model.repo}
-                    filename={model.filename}
-                    metaName={model.meta?.name}
-                    metaArch={model.meta?.arch}
-                    size={36}
-                  />
-                  <div className="installed-row-body">
-                  {renameId === model.id ? (
-                    /* Inline rename (ADR-0044 §7): Enter saves, Escape cancels.
-                       The draft starts at the current name (never blank); an
-                       empty value resets to the automatically derived name. */
-                    <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void saveRename(model);
-                        if (e.key === 'Escape') setRenameId(null);
-                      }}
-                    >
-                      <input
-                        className="input"
-                        autoFocus
-                        value={renameDraft}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        placeholder={t('localModels.modelNamePlaceholder')}
-                        spellCheck={false}
-                        style={{ flex: '1 1 180px', minWidth: 0, height: 28, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
-                      />
-                      <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => void saveRename(model)}>
-                        {renaming ? <Loader2 size={12} style={SPIN} /> : <span>{t('localModels.modelNameSave')}</span>}
-                      </button>
-                      <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => setRenameId(null)}>
-                        <span>{t('common.cancel')}</span>
-                      </button>
-                    </div>
-                  ) : (
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                    {/* The title IS the model name (ADR-0044 §7), and that name
-                        is also the registered gateway id tail (`local/<name>`,
-                        shown on hover): the two planes can never disagree
-                        because there is only one token. The file moves to the
-                        tertiary line below at all times.
-                        Never ellipsized: GGUF names carry their identity in the
-                        tail (quant, shard, size), so the full token wraps
-                        instead of hiding the part that tells two files apart. */}
-                    <span
-                      style={{ fontSize: 'var(--text-sm)', fontWeight: 600, fontFamily: 'var(--font-mono)', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}
-                      title={localModelGatewayId(model)}
-                    >
-                      {localModelDisplayName(model)}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ flexShrink: 0, minHeight: 0, padding: '1px 6px' }}
-                      title={t('localModels.modelNameAction')}
-                      onClick={() => {
-                        setRenameId(model.id);
-                        // Prefill the current name — the display identity is
-                        // exactly the token a client addresses.
-                        setRenameDraft(localModelDisplayName(model));
-                      }}
-                    >
-                      <Pencil size={11} />
-                    </button>
-                  </div>
-                  )}
-                  {/* The file is its own tertiary line (ADR-0044 §7): the name
-                      owns the title spot, and folding the file into the
-                      source/size/date line would make it run long. Wraps rather
-                      than truncates — the quant suffix lives at the end of the
-                      filename. Hover still shows the full path. */}
-                  <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }} title={model.filePath}>
-                    {model.filename}
-                  </div>
-                  {/* Capability chips, inline in the info block (quant / which
-                      engines can serve it / MoE). They used to sit in their own
-                      status column, but the only true STATE it carried — the
-                      "disabled" badge — duplicated the action button, so the
-                      column went away and the capability facts moved here. */}
-                  {hasBadges && (
-                    <div className="installed-row-chips">
-                      {/* Live state FIRST: it is the one chip that changes, and
-                          it says whether the Run action has already happened. */}
-                      {liveChip.badge && (
-                        <span
-                          className="badge"
-                          style={{
-                            fontSize: 'var(--text-2xs)',
-                            color: liveChip.badgeColor,
-                            borderColor: liveChip.badgeColor,
-                          }}
-                        >
-                          {liveChip.badge}
-                        </span>
-                      )}
-                      {model.quant && <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{model.quant}</span>}
-                      {/* Runnable-engine badges: which engines can serve this
-                          file, from the verdict block of the header scan —
-                          minus engines the operator has switched off. */}
-                      {runnableEngines.map((engine) => (
-                        <span key={engine} className="badge badge-success" style={{ fontSize: 'var(--text-2xs)' }}>
-                          {engineName(engine)}
-                        </span>
-                      ))}
-                      {model.meta?.moe && (
-                        <span
-                          className="badge"
-                          style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-violet)', borderColor: 'var(--accent-violet)' }}
-                          title={t('localModels.moeHint')}
-                        >
-                          MoE{model.meta.experts ? ` · ${model.meta.expertsUsed ?? '?'}⁄${model.meta.experts}` : ''}
-                        </span>
-                      )}
-                      {[...capabilities.entries()].map(([tag, owners]) => {
-                        const copy = CAPABILITY_CHIPS[tag];
-                        if (!copy) return null;
-                        return (
-                          <span
-                            key={tag}
-                            className="badge"
-                            style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', borderColor: 'var(--accent)' }}
-                            title={t(copy.hint, { engines: owners.join(' · ') })}
-                          >
-                            <Eye size={10} style={{ flexShrink: 0 }} />
-                            {t(copy.label)}
-                          </span>
-                        );
-                      })}
-                      {gapEngines.map((engine) => {
-                        const verdict = model.meta?.engines?.[engine.id];
-                        const refusal = engineRefusal(verdict, engine.id, t, lang);
-                        return (
-                          <span
-                            key={engine.id}
-                            className="badge"
-                            style={{ fontSize: 'var(--text-2xs)' }}
-                            title={refusal?.message}
-                          >
-                            {/* A refusal is a STATE, not a fact: the bare " ?"
-                                suffix read as a typo, so the amber triangle
-                                carries it (same mark the engines page uses). */}
-                            {!verdict?.buildable && (
-                              <AlertTriangle size={10} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
-                            )}
-                            {engine.name}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDrafts')}</span>
-                    {model.draftMatch ? (
-                      draftChipLabels(model, t).length > 0 ? (
-                        draftChipLabels(model, t).map((label) => (
-                          <span key={label} className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{label}</span>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsEmpty')}</span>
-                      )
-                    ) : (
-                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.installedDraftsNone')}</span>
-                    )}
-                  </div>
-                  </div>
+            <div ref={listScrollRef} className="installed-models-results">
+              {viewMode === 'card' ? (
+                <div className="installed-models-list">
+                  {modelRows.length > 0 ? modelRows : <div className="installed-models-empty">{emptyModels}</div>}
                 </div>
-                {/* Provenance facts — size / origin / date — in their OWN
-                    column instead of a fourth line under the title. Stacked so
-                    the column's height matches the facts block beside it, and
-                    every row scans the same way: what it is, how big/fresh,
-                    what can be done with it. A downloaded row shows its HF
-                    repo id as a direct link to the model page; an imported row
-                    has no upstream to jump to. */}
-                <div className="installed-row-facts">
-                  <span className="installed-row-size">{fmtSize(model.size)}</span>
-                  {model.repo === IMPORT_REPO ? (
-                    <span>{t(SOURCE_LABEL_KEYS[modelSource(model)])}</span>
-                  ) : (
-                    <a
-                      href={`https://huggingface.co/${model.repo}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: 'var(--accent)', overflowWrap: 'anywhere' }}
-                      title={model.repo}
-                    >
-                      {model.repo}
-                    </a>
-                  )}
-                  <span>{formatTimestamp(model.downloadedAt)}</span>
-                </div>
-                {/* Action tray — its OWN column (grid area `actions`), rendered
-                    as explicit LINES: at most THREE buttons per line on a WIDE
-                    layout, all of them on one line once the row stacks (narrow).
-
-                    The tray is sized by its CONTENT and right-aligned to the
-                    row's edge: a fixed width left a wide empty band inside the
-                    column (Chinese labels are ~70px, German ~110px) and padded
-                    every button to the width of its longest alternative wording.
-                    Buttons therefore keep their natural width, and a label that
-                    grows (Building pack…) grows the tray leftwards. Splitting at
-                    three also keeps the tray's width IDENTICAL across rows,
-                    because line one is always the fixed trio below — so the
-                    provenance column never shifts. The first line is right-aligned
-                    to the row's edge; a wrapped line is CENTERED under it, so it
-                    reads as an extension of the line above rather than a separate
-                    column. Chunking in JS (not `flex-wrap`) is what enforces the
-                    cap: a width-based wrap fits four short CJK labels where it
-                    only holds three long German ones. Order is primary (Run, or
-                    the Pack build when the model cannot run yet) · Enable/Disable
-                    · Remove, with any FURTHER Pack build appended last so it lands
-                    on the wrapped line. */}
-                <div className="installed-row-actions">
-                  {chunk(rowActions, actionsPerLine).map((line, lineIndex) => (
-                    <div
-                      key={lineIndex}
-                      className={
-                        lineIndex === 0
-                          ? 'installed-row-action-line'
-                          : 'installed-row-action-line installed-row-action-line-wrapped'
-                      }
-                    >
-                      {line}
-                    </div>
-                  ))}
-                </div>
-              </div>
-              );
-            })}
+              ) : (
+                <ScrollTable
+                  fill
+                  minWidth={1120}
+                  columns={[
+                    { key: 'model', label: t('localModels.columnModel'), width: '32%' },
+                    { key: 'engines', label: t('localModels.columnEngines'), width: '18%' },
+                    { key: 'storage', label: t('localModels.columnStorage'), width: '17%' },
+                    { key: 'attachments', label: t('localModels.companionsInstalled'), width: '16%' },
+                    { key: 'actions', label: t('localModels.columnActions'), width: 196 },
+                  ]}
+                  empty={emptyModels}
+                >{modelRows}</ScrollTable>
+              )}
             </div>
             {visibleModels.length > 0 && (
               <Pagination
@@ -1058,6 +1332,129 @@ export const InstalledModelsPage: React.FC = () => {
         )}
         </div>
       </div>
+      {extrasModel && (
+        <Dialog
+          title={t('localModels.modelExtrasTitle')}
+          subtitle={localModelDisplayName(extrasModel)}
+          width={720}
+          onClose={() => setExtrasModelId(null)}
+          closeLabel={t('common.close')}
+          closeDisabled={detaching !== null}
+          footerRight={
+            <button className="btn btn-primary" disabled={detaching !== null} onClick={() => { setExtrasModelId(null); openAttach(extrasModel); }}>
+              <Plus size={12} />{t('localModels.companionsAttach')}
+            </button>
+          }
+        >
+          <div className="installed-model-extras-dialog">
+            <div>
+              <h4>{t('localModels.installedDrafts')}</h4>
+              <div className="installed-model-extras-drafts">
+                {draftChipLabels(extrasModel, t).length > 0
+                  ? draftChipLabels(extrasModel, t).map((label) => <span className="badge" key={label}>{label}</span>)
+                  : <span>{t(extrasModel.draftMatch ? 'localModels.installedDraftsEmpty' : 'localModels.installedDraftsNone')}</span>}
+              </div>
+            </div>
+            <div>
+              <h4>{t('localModels.companionsInstalled')} · {extrasModel.companions?.length ?? 0}</h4>
+              {(extrasModel.companions ?? []).length === 0 && <span>{t('localModels.companionsInstalledNone')}</span>}
+              {(extrasModel.companions ?? []).map((companion) => (
+                <div key={companion.path} className="installed-model-extras-item">
+                  <div>
+                    <span className="badge">{t(COMPANION_ROLE_KEYS[companion.role])}</span>
+                    <span className="installed-model-extras-item-name">{companion.path.split(/[\\/]/).pop()}</span>
+                    <span className="installed-model-extras-item-path">{companion.path}{companion.size != null ? ' · ' + fmtSize(companion.size) : ''}</span>
+                  </div>
+                  <button type="button" className="btn btn-sm" title={t('localModels.companionsDetach')} aria-label={t('localModels.companionsDetach')} disabled={detaching !== null} onClick={() => void detachCompanion(extrasModel, companion)}>
+                    {detaching === companion.path ? <Loader2 size={12} style={SPIN} /> : <X size={12} />}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {attachFor && (
+        <Dialog
+          title={t('localModels.companionsAttach')}
+          onClose={closeAttach}
+          closeLabel={t('common.cancel')}
+          closeDisabled={attaching}
+          width={620}
+          footerRight={
+            <>
+              <button className="btn" onClick={closeAttach} disabled={attaching}>
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => void runAttach()}
+                disabled={
+                  attaching ||
+                  (attachSource === 'path' ? !attachPath.trim() : !attachRepo.trim() || !attachFile.trim())
+                }
+              >
+                {attaching ? <Loader2 size={12} style={SPIN} /> : <Plus size={12} />}
+                <span>{t('localModels.companionsAttach')}</span>
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {/* Which model this lands on: a wrong row is the one mistake this
+                dialog cannot detect for the operator. */}
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>
+              {attachFor.filename}
+            </div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.companionsAttachHint')}</div>
+            <SegGroup
+              size="sm"
+              wrap
+              value={attachSource}
+              onChange={(v) => setAttachSource(v as 'path' | 'repo')}
+              options={[
+                { value: 'path', label: t('localModels.companionsAttachSourcePath') },
+                { value: 'repo', label: t('localModels.companionsAttachSourceRepo') },
+              ]}
+            />
+            <div
+              style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !attaching && !e.nativeEvent.isComposing && e.target instanceof HTMLInputElement) void runAttach();
+              }}
+            >
+              {attachSource === 'path' ? (
+                <>
+                  <SearchInput value={attachPath} onChange={setAttachPath} placeholder={t('localModels.companionsAttachPath')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
+                  <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setAttachPickerOpen(true)}>
+                    <FolderOpen size={14} />
+                    <span>{t('localModels.browse')}</span>
+                  </button>
+                </>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: '1 1 320px' }}>
+                  <input
+                    className="input"
+                    value={attachRepo}
+                    onChange={(e) => setAttachRepo(e.target.value)}
+                    placeholder={t('localModels.companionsAttachRepo')}
+                    spellCheck={false}
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+                  />
+                  <input
+                    className="input"
+                    value={attachFile}
+                    onChange={(e) => setAttachFile(e.target.value)}
+                    placeholder={t('localModels.companionsAttachFile')}
+                    spellCheck={false}
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </Dialog>
+      )}
       {importOpen && (
         <Dialog
           title={t('localModels.importAction')}
@@ -1104,7 +1501,7 @@ export const InstalledModelsPage: React.FC = () => {
             <div
               style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !importing) void runImport();
+                if (e.key === 'Enter' && !importing && !e.nativeEvent.isComposing && e.target instanceof HTMLInputElement) void runImport();
               }}
             >
               {importSource === 'path' ? (
@@ -1141,6 +1538,20 @@ export const InstalledModelsPage: React.FC = () => {
           </div>
         </Dialog>
       )}
+      {/* A hand-picked file for the attach dialog: the operator copies a .gguf
+          next to the weights (or anywhere) and names it here. */}
+      <FilePickerModal
+        open={attachPickerOpen}
+        mode="file"
+        accept={['gguf']}
+        allowPickDir
+        initialPath={attachPath}
+        onPick={(p) => {
+          setAttachPath(p);
+          setAttachPickerOpen(false);
+        }}
+        onClose={() => setAttachPickerOpen(false)}
+      />
       <FilePickerModal
         open={pickerOpen}
         mode="file"

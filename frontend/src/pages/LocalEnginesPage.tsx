@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 /**
  * Local Engines — engine management for locally-hosted inference.
  *
@@ -15,7 +16,8 @@
  */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, HardDrive, Loader2, Package, Puzzle, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
+import { peekLocalEngines, readLocalEngines } from '../lib/local-cache';
+import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, Loader2, Package, Puzzle, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   type DrafterStatus,
@@ -44,6 +46,7 @@ import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
+import { EngineLogo } from '../components/EngineLogo';
 import { fmtGiB, formatTimestamp } from '../lib/format';
 import { isNewerVersion } from '../lib/version';
 
@@ -212,7 +215,7 @@ export const LocalEnginesPage: React.FC = () => {
   const toast = useToast();
   const confirmDialog = useConfirm();
 
-  const [catalog, setCatalog] = useState<LocalEnginesResponse | null>(null);
+  const [catalog, setCatalog] = useState<LocalEnginesResponse | null>(() => peekLocalEngines() ?? null);
   /** The switch row at the top carries EVERY registered engine — including
    *  switched-off ones, or a disabled engine would have no way back — while
    *  the cards below render only the enabled ones: an engine the operator
@@ -220,7 +223,7 @@ export const LocalEnginesPage: React.FC = () => {
    *  would only advertise buttons that all fail. */
   const allEngines = catalog?.engines ?? null;
   const visibleEngines = catalog ? catalog.engines.filter((row) => row.enabled) : null;
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !peekLocalEngines());
   const [detect, setDetect] = useState<LocalDetectResponse | null>(null);
   const [detecting, setDetecting] = useState(false);
   /** Release availability per engine id; absent = not probed yet / probe failed. */
@@ -304,7 +307,7 @@ export const LocalEnginesPage: React.FC = () => {
 
   const refresh = useCallback(async () => {
     try {
-      const data = await api.getLocalEngines();
+      const data = await readLocalEngines();
       setCatalog(data);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -486,7 +489,7 @@ export const LocalEnginesPage: React.FC = () => {
   const runDetect = useCallback(async () => {
     setDetecting(true);
     try {
-      setDetect(await api.detectLocalDependencies());
+      setDetect(await api.detectLocalDependencies({ refresh: true }));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -703,6 +706,20 @@ export const LocalEnginesPage: React.FC = () => {
     const pickedMissingDeps = unmetDeps(engine.targets.find((target) => target.id === picked)?.requires ?? []);
     const installs = engine.installs;
     const pickedInstall = installs.find((item) => item.target === picked) ?? null;
+    /** An engine installed ONLY through its own assets (ADR-0045 §7): the
+     *  release probe completed and found no release asset for ANY catalog
+     *  target, nothing was ever release-installed, and the engine offers
+     *  installable assets. Its real install path is the assets block below —
+     *  the release picker and the install row would render as dead chrome. */
+    const assetDriven = availability !== null
+      && installs.length === 0
+      && (engine.targets.length > 0 || availability.kind === 'source')
+      && engine.targets.every((target) => availabilityOf(target.id)?.available === false)
+      && engine.assets.some((asset) => asset.offered && !asset.derived);
+    /** "Installed" state for the card summary: a release install exists, or —
+     *  for an asset-driven engine — its offered assets are on disk. */
+    const engineInstalled = installs.length > 0
+      || (assetDriven && engine.assets.some((asset) => asset.installed));
     /** A chip the operator can actually act on: the release ships its asset
      *  (an absent probe row is unknown, not a refusal — same rule as
      *  `targetFor`) and the machine reports its runtime. Mirrors the chip's own
@@ -729,7 +746,7 @@ export const LocalEnginesPage: React.FC = () => {
       ...engine.targets.filter((target) => !installedTargetIds.has(target.id) && target.id !== recommended && usableTarget(target)),
       ...engine.targets.filter((target) => !installedTargetIds.has(target.id) && target.id !== recommended && !usableTarget(target)),
     ];
-    const pct = run && run.total > 0 ? Math.min(100, Math.floor((run.downloaded / run.total) * 100)) : 0;
+    const pct = run && run.total > 0 ? (progressPercent(Math.floor((run.downloaded / run.total) * 100)) ?? 0) : 0;
     const stageLabel = run
       ? run.stage === 'resolve' ? t('localModels.stageResolve')
         : run.stage === 'extract' ? (run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset }))
@@ -780,13 +797,15 @@ export const LocalEnginesPage: React.FC = () => {
               size={14}
               style={{ flexShrink: 0, color: 'var(--text-dim)', transition: 'transform 0.15s ease', transform: engineOpen ? undefined : 'rotate(-90deg)' }}
             />
-            <HardDrive size={16} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+            <EngineLogo logo={engine.logo} size={22} />
             <strong style={{ fontSize: 'var(--text-sm)' }}>{engine.name}</strong>
             {/* The repo link lives in the body, not here: a click inside a
                 <summary> would toggle the card as well as open the browser. */}
             {availability?.tag && (
               <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-                {t('localModels.latestRelease', { tag: availability.tag })}
+                <span title={availability.tag}>{availability.kind === 'source'
+                  ? t('localModels.sourceVersion', { tag: availability.tag.slice(0, 7) })
+                  : t('localModels.latestRelease', { tag: availability.tag })}</span>
               </span>
             )}
           </div>
@@ -795,7 +814,7 @@ export const LocalEnginesPage: React.FC = () => {
                 switches at the top of the page, not on the card: a disabled
                 engine's card is hidden entirely, so a card-mounted switch
                 could never be reached to re-enable it. */}
-            {installs.length > 0 ? (
+            {engineInstalled ? (
               <>
                 <span className="badge badge-success">
                   <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />
@@ -852,6 +871,11 @@ export const LocalEnginesPage: React.FC = () => {
               className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
               {engine.repo}<ExternalLink size={10} />
             </a>
+            {availability?.kind === 'source' && /^[a-f0-9]{40}$/i.test(availability.tag ?? '') && (
+              <a href={`https://github.com/${engine.repo}/commit/${availability.tag}`} target="_blank" rel="noreferrer" className="badge" title={availability.tag}>
+                {t('localModels.sourceVersion', { tag: availability.tag!.slice(0, 7) })}<ExternalLink size={10} />
+              </a>
+            )}
           </div>
 
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
@@ -919,7 +943,7 @@ export const LocalEnginesPage: React.FC = () => {
           {/* Target picker: pills for every target this platform can run, with a
               spark on the detected recommendation and a dot on installed ones.
               One target = no choice to make, the section is folded away. */}
-          {engine.targets.length > 1 && (
+          {engine.targets.length > 1 && !assetDriven && (
             <div>
             <div style={{ ...sectionTitle, marginBottom: '6px' }}>
               <Cpu size={13} />
@@ -981,7 +1005,11 @@ export const LocalEnginesPage: React.FC = () => {
               bytes are moving — the extract step reports archive-read progress
               (downloaded/total become archive bytes), while finalize stays
               pinned at 100% and must say so instead of reading as a stuck
-              "downloading 100%". */}
+              "downloading 100%". An asset-driven engine never installs from
+              releases, so the row would hold a disabled button and a stale
+              "unavailable" note beside its real assets block — keep it only
+              while a transfer it owns is still visible. */}
+          {(!assetDriven || busyHere) && (
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             {busyHere ? (
               <>
@@ -1060,6 +1088,7 @@ export const LocalEnginesPage: React.FC = () => {
               </>
             )}
           </div>
+          )}
 
           {busyHere && run && run.total > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -1097,9 +1126,9 @@ export const LocalEnginesPage: React.FC = () => {
                 // gateway's installer; an offered build only reads as newer
                 // when there is a version to compare it with.
                 const outdated = !!(installed && offered
-                  && (!installed.version || isNewerVersion(offered.version, installed.version)));
+                  && (!installed.version || (availability?.kind === 'source' ? offered.version !== installed.version : isNewerVersion(offered.version, installed.version))));
                 const assetPct = assetRun && assetRun.total > 0
-                  ? Math.min(100, Math.floor((assetRun.downloaded / assetRun.total) * 100))
+                  ? (progressPercent(Math.floor((assetRun.downloaded / assetRun.total) * 100)) ?? 0)
                   : 0;
                 return (
                   <div
@@ -1110,10 +1139,11 @@ export const LocalEnginesPage: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'var(--text-xs)' }}>
                       <span style={{ fontWeight: 'var(--font-semibold)' }}>{engineText(asset.label, i18n)}</span>
                       <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>{asset.name}</span>
+                      {asset.description && <span style={{ flexBasis: '100%', color: 'var(--text-dim)' }}>{engineText(asset.description, i18n)}</span>}
                       {installed ? (
                         <span className="badge badge-success">
                           <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />
-                          {installed.version ?? t('localModels.assetVersionUnknown')}
+                          <span title={installed.version}>{availability?.kind === 'source' ? installed.version?.slice(0, 7) ?? t('localModels.assetVersionUnknown') : installed.version ?? t('localModels.assetVersionUnknown')}</span>
                           {installed.target && (
                             <>
                               <span aria-hidden style={{ opacity: 0.45 }}>·</span>
@@ -1129,7 +1159,7 @@ export const LocalEnginesPage: React.FC = () => {
                       )}
                       {installed && outdated && offered && (
                         <span className="badge badge-info" title={t('localModels.updateAvailableHint', { from: installed.version ?? asset.name, to: offered.version })}>
-                          → {offered.version}
+                          → {availability?.kind === 'source' ? offered.version.slice(0, 7) : offered.version}
                         </span>
                       )}
                       {installed && !installed.managed && (
@@ -1163,7 +1193,10 @@ export const LocalEnginesPage: React.FC = () => {
                         </button>
                       ) : (
                         <>
-                          {offered && (!installed || outdated || installed.managed) && (
+                          {/* `installed.managed: false` is the operator's own tree (a setup pin or a discovered vendor
+                              install): the engine runtime refuses to reinstall or delete it, so no action is offered.
+                              `outdated` therefore only labels a managed row (Update vs Reinstall). */}
+                          {offered && (!installed || installed.managed) && (
                             <button
                               className={installed && !outdated ? 'btn btn-sm' : 'btn btn-sm btn-primary'}
                               disabled={!engine.enabled}
@@ -1388,6 +1421,7 @@ export const LocalEnginesPage: React.FC = () => {
                     background: engine.enabled ? 'var(--accent-emerald)' : 'var(--divider)',
                   }}
                 />
+                <EngineLogo logo={engine.logo} size={16} />
                 <span>{engine.name}</span>
               </button>
             ))}

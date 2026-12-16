@@ -63,11 +63,19 @@ export const FilePickerModal: React.FC<{
   open: boolean;
   mode: 'dir' | 'file';
   accept?: string[];
+  /**
+   * Extra file-name gate beside `accept` — a file must match to be listed
+   * (directories always pass). For pickers whose target is defined by NAME as
+   * well as extension: the projector is an `mmproj*.gguf`, while the weights
+   * beside it are GGUFs too. Must not carry the `g` flag (`.test()` is
+   * stateful); applied client-side after the server's extension filter.
+   */
+  namePattern?: RegExp;
   allowPickDir?: boolean;
   initialPath?: string;
   onPick: (path: string) => void;
   onClose: () => void;
-}> = ({ open, mode, accept, allowPickDir = false, initialPath, onPick, onClose }) => {
+}> = ({ open, mode, accept, namePattern, allowPickDir = false, initialPath, onPick, onClose }) => {
   const { t } = useI18n();
   /** Miller column trail — each entry is one loaded directory listing. */
   const [columns, setColumns] = useState<FsListingResponse[]>([]);
@@ -92,6 +100,9 @@ export const FilePickerModal: React.FC<{
   const fetchListing = async (target: string, signal: AbortSignal): Promise<FsListingResponse> => {
     const next = await api.listFsDirectory(target, { files: wantFiles, ext });
     if (signal.aborted) throw new DOMException('aborted', 'AbortError');
+    if (wantFiles && namePattern) {
+      return { ...next, entries: next.entries.filter((entry) => entry.type === 'dir' || namePattern.test(entry.name)) };
+    }
     return next;
   };
 

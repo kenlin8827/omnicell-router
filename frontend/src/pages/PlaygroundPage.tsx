@@ -1794,6 +1794,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
    *  so this is the only fact that separates "callable now" from "start it
    *  first". */
   const [liveLocalModels, setLiveLocalModels] = useState<Map<string, LiveLocalRunState>>(() => new Map());
+  const [liveDefaultTemperatures, setLiveDefaultTemperatures] = useState<Map<string, number>>(() => new Map());
   const [modelsFailed, setModelsFailed] = useState(false);
   /** id → resolved upstream wire (console catalog). The CHAT surface can only
    *  address non-`systemone` models, so the picker warns before a doomed call. */
@@ -2518,6 +2519,13 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         if (!alive) return;
         const byInstalled = liveLocalRunStates(runs.runs);
         const live = new Map<string, LiveLocalRunState>();
+        const defaults = new Map<string, number>();
+        for (const run of runs.runs) {
+          const gatewayId = gatewayIdByInstalled.get(run.modelId);
+          const temperature = run.requestDefaults?.temperature;
+          if (gatewayId && ['starting', 'ready', 'stopping'].includes(run.status) && typeof temperature === 'number' && Number.isFinite(temperature)) defaults.set(gatewayId, temperature);
+        }
+        setLiveDefaultTemperatures(prev => prev.size === defaults.size && [...prev].every(([id,value]) => defaults.get(id) === value) ? prev : defaults);
         for (const [installedId, state] of byInstalled) {
           const gatewayId = gatewayIdByInstalled.get(installedId);
           if (gatewayId) live.set(gatewayId, state);
@@ -4056,9 +4064,14 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                         className="input"
                         value={temperature}
                         onChange={(e) => setTemperature(e.target.value)}
-                        placeholder="0.7"
+                        placeholder={liveDefaultTemperatures.has(model) ? `${t('chat.temperatureInherit')} (${liveDefaultTemperatures.get(model)})` : t('chat.temperatureInherit')}
                         style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }}
                       />
+                      {liveDefaultTemperatures.has(model) && (
+                        <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                          {t('chat.temperatureDefaultHint', { value: String(liveDefaultTemperatures.get(model)) })}
+                        </span>
+                      )}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                       {/* The field name IS the label: it is the SELECTED wire's

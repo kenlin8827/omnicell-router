@@ -49,6 +49,8 @@ import React from 'react';
  * google.color.svg is Google's official multicolor "G" mark (Wikimedia Commons,
  *   file `Google_"G"_logo.svg`), vendored because the provider glyph for Google
  *   AI is the Gemini sparkle, not the Google brand mark.
+ * vscode.color.svg is the unmodified Visual Studio Code stable SVG from
+ * code.visualstudio.com/assets/branding/visual-studio-code-icons.zip.
  *
  * Client marks with official COLOR are `.color.svg`, so the roster draws the
  * vendor's own artwork instead of a theme-tinted silhouette:

@@ -169,7 +169,7 @@ const TokenStatRow: React.FC<{ label: string; value: string; color?: string; tit
         // live in narrow fixed columns, and text-sm mono pushes the widest
         // honest value (a compacted 4.3M, or "123 tok/s") past its share.
         fontSize: 'var(--text-xs)',
-        fontWeight: 'var(--font-semibold)',
+        fontWeight: 'var(--font-regular)',
         color: color ?? 'var(--text-main)',
         flexShrink: 0,
       }}
@@ -267,6 +267,28 @@ const AbsorbedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
 };
 
 /**
+ * Degraded tool-result attachment row.
+ *
+ * ADR-0054 §4 lets a text-only tool-result slot (chat-family wires, Gemini)
+ * replace a non-text part with a `[<kind> omitted]` placeholder instead of
+ * refusing the request. The pair survives but the attachment never reaches the
+ * model, so the count is shown here — otherwise a dropped screenshot would look
+ * like the model simply ignored it. Rendered only when a trace degraded one.
+ */
+const DegradedToolResultRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  if (!s.degradedToolResultTurns) return null;
+  return (
+    <TokenStatRow
+      label={t('sessions.toolResultDegraded')}
+      value={String(s.degradedToolResultParts)}
+      title={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
+      color="var(--accent-amber)"
+    />
+  );
+};
+
+/**
  * Last-active cell. The clock line is the row's staleness anchor; a row from
  * another day stacks its localized date above the clock so "14:32" on a
  * three-day-old session never reads as today. The extra line costs no height —
@@ -332,7 +354,7 @@ const SummaryStat: React.FC<{ label: string; value: string; title?: string; colo
       style={{
         fontFamily: FONT_MONO,
         fontSize: 'var(--text-xs)',
-        fontWeight: 'var(--font-semibold)',
+        fontWeight: 'var(--font-regular)',
         color: color ?? 'var(--text-main)',
       }}
     >
@@ -502,6 +524,7 @@ const TierBadge: React.FC<{ s: SessionRecord; flat?: boolean }> = ({ s, flat }) 
  */
 const MODEL_LINE_STYLE: React.CSSProperties = {
   display: 'block',
+  fontWeight: 'var(--font-regular)',
   whiteSpace: 'nowrap',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -1172,7 +1195,7 @@ const CardMetaLabel: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
 /**
  * Single-line model reference for the card's meta row: the served model id at
- * medium weight (colour carries it, not boldness — see the span below), the
+ * regular weight (colour carries it, not boldness — see the span below), the
  * serving provider dim behind it, then the tier badge. {@link ModelRefCell}'s
  * stacked shape exists only because the narrow LIST column cannot fit one
  * line — a full-width card can.
@@ -1199,11 +1222,9 @@ const ModelRefInline: React.FC<{
       <span
         title={modelFullRef(model, provider)}
         style={{
-          // MEDIUM, not semibold: this id sits in a meta row whose neighbours
-          // are dim 12px labels, so at 600 it was the heaviest thing on the
-          // card — heavier than the prompt, which is the card's actual subject.
-          // Colour (`--text-main` against the dim labels) already separates it.
-          fontWeight: 'var(--font-medium)',
+          // Regular weight: this id sits in a meta row and should not compete
+          // with the prompt or other primary card information.
+          fontWeight: 'var(--font-regular)',
           color: 'var(--text-main)',
           minWidth: 0,
           overflow: 'hidden',
@@ -1323,7 +1344,7 @@ const SessionCardList: React.FC<{
         >
           {/* Header: identity left, actions right — the actions stay reachable
               without a horizontal scan, mirroring the sticky table column. */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <div className="session-card-header" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             {childCount > 0 ? (
               <button
                 type="button"
@@ -1442,22 +1463,6 @@ const SessionCardList: React.FC<{
               </CardAction>
             </span>
           </div>
-          {/* First user prompt — full text in the tooltip, click copies. It sits
-              flush on the card's left edge, one step larger than the chrome
-              around it: the title of this card, not a quote block inside it. */}
-          {s.firstUserMessage && (
-            <div
-              className="session-card-prompt"
-              title={s.firstUserMessage}
-              onClick={async () => {
-                const ok = await copyToClipboard(s.firstUserMessage!);
-                if (ok) toast.success(t('sessions.copiedPrompt'));
-                else toast.error(t('sessions.copyFailed'));
-              }}
-            >
-              {s.firstUserMessage}
-            </div>
-          )}
           {/* The id pair: parent-session chip (subagent branch) + the client-
               minted ref chips, same chrome and click-copy as the table. */}
           {(s.parentSessionId || (s.clientRefs && s.clientRefs.length > 0)) && (
@@ -1650,7 +1655,7 @@ const SessionCardList: React.FC<{
                   alignItems: 'center',
                   gap: 4,
                   fontFamily: FONT_MONO,
-                  fontWeight: 'var(--font-semibold)',
+                  fontWeight: 'var(--font-regular)',
                   color: s.switchCount > 0 ? 'var(--accent)' : 'var(--text-dim)',
                 }}
                 onMouseEnter={e => (e.currentTarget.style.textDecoration = 'underline')}
@@ -1661,6 +1666,22 @@ const SessionCardList: React.FC<{
               </span>
             </span>
           </div>
+          {/* First user prompt — full text in the tooltip, click copies. It sits
+              after the identity facts so the model/application context is read
+              before the conversation title. */}
+          {s.firstUserMessage && (
+            <div
+              className="session-card-prompt"
+              title={s.firstUserMessage}
+              onClick={async () => {
+                const ok = await copyToClipboard(s.firstUserMessage!);
+                if (ok) toast.success(t('sessions.copiedPrompt'));
+                else toast.error(t('sessions.copyFailed'));
+              }}
+            >
+              {s.firstUserMessage}
+            </div>
+          )}
           {/* KPI band: FOUR headline figures, one per column, each with at most
               one dim sub-line. A flat strip of twelve equal-weight stats has
               no hierarchy at all — nothing tells the eye where to land — so
@@ -1688,10 +1709,6 @@ const SessionCardList: React.FC<{
                 s.unpricedTurns > 0 || fixedPrefixAdvisory(s) ? (
                   <>
                     {s.unpricedTurns > 0 && t('sessions.modelUnpriced', { n: s.unpricedTurns })}
-                    {/* The fixed prefix is a SPEND story — the same instructions
-                        and tool definitions re-sent on every turn, billed every
-                        time — so it explains the figure directly above it
-                        instead of sitting on a near-empty row of its own. */}
                     {fixedPrefixAdvisory(s) && (
                       <span
                         style={{ color: 'var(--accent-amber)' }}
@@ -1705,9 +1722,9 @@ const SessionCardList: React.FC<{
                       </span>
                     )}
                   </>
-                ) : undefined
+                ) : t('sessions.costPriced')
               }
-              subColor="var(--accent-amber)"
+              subColor={s.unpricedTurns > 0 || fixedPrefixAdvisory(s) ? 'var(--accent-amber)' : undefined}
             />
             <CardTile
               label={t('sessions.thTokensTotal')}
@@ -1743,6 +1760,15 @@ const SessionCardList: React.FC<{
                     >
                       {' · '}
                       {t('sessions.cacheAbsorbed')} {s.absorbedCacheMarkers}
+                    </span>
+                  )}
+                  {s.degradedToolResultTurns > 0 && (
+                    <span
+                      style={{ color: 'var(--accent-amber)' }}
+                      title={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
+                    >
+                      {' · '}
+                      {t('sessions.toolResultDegraded')} {s.degradedToolResultParts}
                     </span>
                   )}
                 </>
@@ -3285,7 +3311,7 @@ export const SessionsPage: React.FC = () => {
                       <span>{NO_VALUE}</span>
                     )}
                   </td>
-                  <td style={{ padding: '10px 14px', fontWeight: 'var(--font-semibold)', textAlign: 'center' }}>
+                  <td style={{ padding: '10px 14px', fontWeight: 'var(--font-regular)', textAlign: 'center' }}>
                     <ModelRefCell
                       model={s.currentModel}
                       provider={s.currentProvider}
@@ -3339,7 +3365,7 @@ export const SessionsPage: React.FC = () => {
                         alignItems: 'center',
                         gap: 4,
                         fontFamily: FONT_MONO,
-                        fontWeight: 'var(--font-semibold)',
+                        fontWeight: 'var(--font-regular)',
                         // Color = signal: blue only when switches actually
                         // happened; a zero row stays quiet gray.
                         color: s.switchCount > 0 ? 'var(--accent)' : 'var(--text-dim)',
@@ -3411,6 +3437,8 @@ export const SessionsPage: React.FC = () => {
                       <FixedPrefixRow s={s} />
                       {/* Cache breakpoints the served wire absorbed (ADR-0053). */}
                       <AbsorbedCacheRow s={s} />
+                      {/* Tool-result attachments degraded to an omitted marker (ADR-0054). */}
+                      <DegradedToolResultRow s={s} />
                     </div>
                   </td>
                   <td
@@ -3944,7 +3972,7 @@ export const SessionsPage: React.FC = () => {
                             style={{
                               fontFamily: FONT_MONO,
                               fontSize: 'var(--text-sm)',
-                              fontWeight: 'var(--font-semibold)',
+                              fontWeight: 'var(--font-regular)',
                               whiteSpace: 'nowrap',
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
@@ -3967,7 +3995,7 @@ export const SessionsPage: React.FC = () => {
                           <span
                             style={{
                               fontFamily: FONT_MONO,
-                              fontWeight: 'var(--font-semibold)',
+                              fontWeight: 'var(--font-regular)',
                               color: 'var(--accent-amber)',
                               fontSize: 'var(--text-sm)',
                             }}
@@ -4040,7 +4068,7 @@ export const SessionsPage: React.FC = () => {
                                           style={{
                                             color:
                                               r.unpricedRequests > 0 ? 'var(--text-dim)' : 'var(--accent-amber)',
-                                            fontWeight: 'var(--font-semibold)',
+                                            fontWeight: 'var(--font-regular)',
                                             whiteSpace: 'nowrap',
                                           }}
                                         >
@@ -4072,7 +4100,7 @@ export const SessionsPage: React.FC = () => {
                         key: 'requests',
                         label: t('sessions.thRequests'),
                         children: (
-                          <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)' }}>
+                          <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-regular)', fontSize: 'var(--text-sm)' }}>
                             {timeline.session.traceCount.toLocaleString()}
                           </span>
                         ),
@@ -4082,7 +4110,7 @@ export const SessionsPage: React.FC = () => {
                         label: t('sessions.thTurns'),
                         title: t('sessions.thTurnsTip'),
                         children: (
-                          <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)' }}>
+                          <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-regular)', fontSize: 'var(--text-sm)' }}>
                             {timeline.session.turnCount.toLocaleString()}
                           </span>
                         ),

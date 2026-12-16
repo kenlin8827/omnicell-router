@@ -1,8 +1,9 @@
+import { progressPercent } from '../../lib/progress';
 /**
  * useMarketCore — the shared data plane behind the model-market page: HF
  * search state, curated/catalog reads, the repo-tree cache, the fit plane,
- * downloads, the transfer subscription, egress-read stamping and the row
- * render helpers the recommended cards and the detail view both consume.
+ * downloads, the transfer subscription, egress-read stamping and the download /
+ * transfer cells the catalog and the version ladder consume.
  * The shell owns routing, the egress switch UI and the transfer strip; the
  * three tab components own nothing but rendering. Bodies moved verbatim from
  * the former single-file page — only their home changed. The per-tab browse
@@ -10,7 +11,7 @@
  * round-trip keeps every filter and effect exactly as the single-file page
  * did.
  */
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 import {
   api,
@@ -18,26 +19,31 @@ import {
   type LocalDetectResponse,
   type LocalEgress,
   type LocalEngineCatalog,
+  type LocalEngineCatalogMeta,
   type LocalEngineCatalogFamily,
   type LocalEngineCatalogModel,
   type LocalHfFileEntry,
+  type LocalHfCompanionEntry,
+  type LocalHfCompanionInput,
   type LocalHfEngineCompatTier,
+  type LocalHfModelSummary,
+  type LocalHfRecommendedMeta,
   type LocalHfModelFilesResponse,
   type LocalHfSearchResponse,
   type LocalModelDownloadResult,
 } from '../../lib/api';
 import { cancelTransfer, getTransferSnapshot, startTransfer, subscribeTransfers } from '../../lib/transferStore';
-import { InfoTip } from '../../components/InfoTip';
-import { ModelFamilyLogo } from '../../components/ModelFamilyLogo';
-import { Combobox, type ComboboxOption } from '../../components/Combobox';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { useLocalModelEgress } from '../../lib/useLocalModelEgress';
+import { primeSwr, useSwr } from '../../lib/swr-store';
+import { readLocalEngines, readLocalModels } from '../../lib/local-cache';
 import {
   ACTION_BTN_STYLE,
-  CURATED,
+  PINNED_REPOS,
+  mergeRecommended,
+  type RecommendedItem,
   SPIN,
-  EngineCompatBadges,
   activeFraction,
   catalogMemory,
   catalogAnchor,
@@ -46,14 +52,26 @@ import {
   catalogKindOf,
   fmtBytes,
   fmtSize,
-  pickDefaultFile,
-  place,
+  quantBits,
+  persistCatalogEngines,
+  readPersistedCatalogEngines,
   rememberCatalog,
+  rememberRepoFiles,
   rememberTable,
+  OPTIONAL_ATTACHMENT_ROLES,
   type CatalogKind,
   type TabId,
 } from './shared';
 import { type CatKey } from '../../lib/hf-model-cats';
+
+const INITIAL_RECOMMENDED_PROBES = 8;
+/** Cap concurrent background repo-tree probes to 2 so HuggingFace metadata
+ *  fetches never saturate the browser's 6-connection per-origin HTTP/1.1 pool
+ *  and starve navigation to other console pages. */
+const MAX_BG_PROBE_CONCURRENCY = 2;
+
+/** Stable SWR key: the pinned set is module data, not view state. */
+const PINNED_REPOS_KEY = `local-models:hf-pinned-summaries:${PINNED_REPOS.join(',')}`;
 
 /** The object `useMarketCore` returns: everything the shell and the three tab
  *  components read. Presentation state rides along so the tabs stay pure
@@ -64,48 +82,69 @@ export interface MarketCore {
   marketQuery: string;
   setMarketQuery: React.Dispatch<React.SetStateAction<string>>;
   marketLoading: boolean;
-  runSearch: (query: string) => Promise<void>;
+  runSearch: (query: string, opts?: { keepStale?: boolean }) => Promise<void>;
+  /** The repo a `?repo=` deep link names, validated by the shell. The search
+   *  tab pins and expands it; its initial query is this id. */
+  focusRepo: string | null;
   // Search-tab filter axes (held here so the refresh button can read them)
   searchCat: 'all' | CatKey;
   setSearchCat: React.Dispatch<React.SetStateAction<'all' | CatKey>>;
   /** Loaded engines that declare Hub-compat vocabulary — the engine filter's
    *  options. Empty = no engine can prove anything before download, so the
    *  control stays hidden. */
-  compatEngines: { id: string; name: string }[];
+  compatEngines: { id: string; name: string; logo?: string }[];
   /** The engine whose compat tier the filter and every row badge read; `''` =
    *  the strongest tier across all loaded engines (no filtering). */
   compatEngine: string;
   setCompatEngine: React.Dispatch<React.SetStateAction<string>>;
   /** One repo's compat tier for the selected engine (or the aggregate). */
   compatTierFor: (repo: string) => LocalHfEngineCompatTier | null;
-  // Repo trees + the detail view
-  repoFiles: Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>;
+  // Repo trees (the search results expand inline)
+  repoFiles: Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; companions?: LocalHfCompanionEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>;
   loadRepoFiles: (repo: string, opts?: { keepStale?: boolean }) => Promise<void>;
+  /** Probe the trees a first screen needs; already-loaded/in-flight repos are
+   *  skipped, so filters and remounts never re-burst the Hub. */
+  ensureRepoFiles: (repos: string[]) => Promise<void>;
   loadCurated: (keepStale?: boolean) => Promise<void>;
-  detailRepo: string | null;
-  setDetailRepo: (next: string | null) => void;
-  fileFilter: string;
-  setFileFilter: React.Dispatch<React.SetStateAction<string>>;
-  activeAnchor: number | null;
-  setActiveAnchor: React.Dispatch<React.SetStateAction<number | null>>;
-  spySuppressUntil: React.MutableRefObject<number>;
-  listScrollRef: React.MutableRefObject<HTMLDivElement | null>;
-  // Fit plane (recommended cards + detail view)
+  /** The Recommended tab's merged rows: pinned curated + live Hub trending. */
+  recommended: RecommendedItem[];
+  recommendedMeta: LocalHfRecommendedMeta | null;
+  recommendedLoading: boolean;
+  recommendedCompatLoading: boolean;
+  // Fit plane (recommended cards + the expanded version tables)
   fitOnly: boolean;
   setFitOnly: React.Dispatch<React.SetStateAction<boolean>>;
   detect: LocalDetectResponse | null;
   vramBudget: number | null;
   visibleFiles: (files: LocalHfFileEntry[]) => LocalHfFileEntry[];
+  /** Fit bucket for one file on this machine, including "cannot fit": the
+   *  version table labels those rows but withholds a speed they cannot reach.
+   *  `null` = no probe. */
+  fitFor: (bytes: number) => 'gpu' | 'split' | 'ram' | 'toobig' | null;
+  /** Estimate for one Hub file's download size on this machine. Engine
+   *  catalogs do not use it: they drive speed from `estTokPerSec` or the
+   *  engine's own RAM plan. */
+  speedForBytes: (repo: string, bytes: number) => { tps: number; badge: 'smooth' | 'run' | 'slow' } | null;
+  /** Header headline for one Hub repo: the 4–8 bit band's estimate range on
+   *  this machine. Null when no probe, a pinned engine, or no such quant. */
+  speedRangeFor: (repo: string, files: LocalHfFileEntry[]) => { min: number; max: number } | null;
   rowStates: Record<string, 'installed' | 'preparing'>;
   // Recommended tab
   cat: 'all' | CatKey;
   setCat: React.Dispatch<React.SetStateAction<'all' | CatKey>>;
   tabLoading: boolean;
   // Catalog tab
-  catalogEngines: { id: string; name: string }[];
-  catalogEngine: { id: string; name: string } | null;
+  catalogEngines: { id: string; name: string; logo?: string }[];
+  /** `/engines` answered at least once this session: the catalog tab strip —
+  *  or its absence — is the registry's fact, not a still-pending read. */
+  enginesAnswered: boolean;
+  catalogEngine: { id: string; name: string; logo?: string } | null;
   catalog: LocalEngineCatalog | null;
   setCatalog: React.Dispatch<React.SetStateAction<LocalEngineCatalog | null>>;
+  /** Provenance/freshness of the served table (ADR-0056): seed vs revalidated
+   *  snapshot, whether a background pass is due, and the newest pass failure.
+   *  Null until the first answer (or when the engine ships no catalog). */
+  catalogMeta: LocalEngineCatalogMeta | null;
   catalogGates: LocalCatalogGates;
   setCatalogGates: React.Dispatch<React.SetStateAction<LocalCatalogGates>>;
   catalogLoading: boolean;
@@ -130,7 +169,10 @@ export interface MarketCore {
   showCatalogDetails: boolean;
   setShowCatalogDetails: React.Dispatch<React.SetStateAction<boolean>>;
   resolveCatalogEngines: () => Promise<{ id: string; name: string }[]>;
-  loadCatalog: (engineId: string) => Promise<void>;
+  loadCatalog: (engineId: string, refresh?: boolean) => Promise<void>;
+  /** Swap in a remembered table for `engineId` and invalidate any in-flight
+   *  catalog response so it can never overwrite this engine. */
+  restoreCatalog: (engineId: string) => void;
   runDetect: () => Promise<LocalDetectResponse | null>;
   // Egress read stamp (the live egress comes from the shell's own hook call)
   egressAtRead: LocalEgress | null;
@@ -138,32 +180,57 @@ export interface MarketCore {
   // Transfers
   transfers: ReturnType<typeof getTransferSnapshot>;
   // Downloads
-  downloadModel: (repo: string, file: LocalHfFileEntry) => void;
-  downloadCatalogModel: (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel) => void;
+  downloadModel: (repo: string, file: LocalHfFileEntry, companionPaths?: string[]) => void;
+  /** Extra files the repo ships beside the weights (drafters, projector). */
+  companionsFor: (repo: string) => LocalHfCompanionEntry[];
+  /** Companion paths a download will carry: projectors by default, no
+   *  drafter until the operator picks one. */
+  selectedCompanionPaths: (repo: string) => string[];
+  /** Replace one repo's companion set (the companion dialog). */
+  setCompanionPaths: (repo: string, paths: string[]) => void;
+  /** The download payloads a Hub repo's companion picks map to. */
+  companionInputs: (repo: string, paths?: string[]) => LocalHfCompanionInput[];
+  /** Download extra files ALONE — the footer button's dialog (no weights,
+   *  no registry row). The bytes sit where a later weights install fetches
+   *  them, so that install reuses them. */
+  downloadCompanions: (repo: string, companions: LocalHfCompanionInput[]) => void;
+  /** Which of these companions already sit on disk, verified (`path` →
+   *  downloaded). The picker badges them and counts only the rest; a failed
+   *  read answers `{}` so the dialog degrades to a plain download list. */
+  checkCompanions: (
+    repo: string,
+    files: Array<{ path: string; size?: number; sha256?: string; parts?: Array<{ path: string; size?: number; sha256?: string }> }>,
+  ) => Promise<Record<string, boolean>>;
+  downloadCatalogModel: (
+    family: LocalEngineCatalogFamily,
+    model: LocalEngineCatalogModel,
+    opts?: { includeMmproj?: boolean; attachments?: string[] },
+  ) => void;
   // Refresh (the header button)
   refreshTab: () => Promise<void>;
   refreshing: boolean;
   // Shared row renderers
-  renderModelRow: (repo: string, name: string, metaLine: React.ReactNode, badges: React.ReactNode, files: LocalHfFileEntry[] | undefined, filesError: string | undefined) => React.ReactNode;
-  renderTransferProgress: (transferId: `model:${string}`) => React.ReactNode | null;
+  /** `showAsset` names the file the bytes belong to — needed where the block
+   *  does not replace a row's own Download button (the companions footer). */
+  renderTransferProgress: (transferId: string, opts?: { showAsset?: boolean }) => React.ReactNode | null;
   renderTransferCell: (transferId: `model:${string}`, onStart: () => void) => React.ReactNode;
   renderInstalledCell: (onReinstall: () => void) => React.ReactNode;
   renderPreparingCell: () => React.ReactNode;
-  renderDownloadCell: (repo: string, file: LocalHfFileEntry) => React.ReactNode;
-  renderSpeedCell: (repo: string, file: LocalHfFileEntry) => React.ReactNode;
+  renderDownloadCell: (repo: string, file: LocalHfFileEntry, onStart?: () => void) => React.ReactNode;
 }
 
 export function useMarketCore(
   egressState: ReturnType<typeof useLocalModelEgress>,
   tab: TabId,
   engineParam: string | undefined,
+  focusRepo: string | null,
 ): MarketCore {
   const { t } = useI18n();
   const toast = useToast();
   const { egress, known: egressKnown } = egressState;
 
-  const [market, setMarket] = useState<LocalHfSearchResponse | null>(null);
-  const [marketQuery, setMarketQuery] = useState('');
+  const [market, setMarket] = useState<LocalHfSearchResponse | null>(() => (focusRepo ? null : (catalogMemory?.market ?? null)));
+  const [marketQuery, setMarketQuery] = useState(() => focusRepo ?? catalogMemory?.marketQuery ?? '');
   const [marketLoading, setMarketLoading] = useState(false);
   /** Fit + category filter pills (recommended tab; fit-only on search). */
   const [fitOnly, setFitOnly] = useState(false);
@@ -174,11 +241,66 @@ export function useMarketCore(
   /** The engine the search tab's compat filter and every row badge read.
    *  `''` = every loaded engine (the aggregate strongest tier). Options arrive
    *  with the same `/engines` read that paints the catalog tabs. */
-  const [compatEngines, setCompatEngines] = useState<{ id: string; name: string }[]>(catalogMemory?.compatEngines ?? []);
+  const [compatEngines, setCompatEngines] = useState<{ id: string; name: string; logo?: string }[]>(catalogMemory?.compatEngines ?? []);
   const [compatSelection, setCompatEngine] = useState('');
-  const [tabLoading, setTabLoading] = useState(true);
-  /** Repo → GGUF tree cache, shared by both tabs. */
-  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>>({});
+  const [tabLoading, setTabLoading] = useState(false);
+  /** Gate the trending read behind the registry read: the tab bar and every
+   *  catalog tab are decided by `/engines`, and a fresh page must dispatch
+   *  that request first (the browser's per-origin queue is shallow). */
+  const [enginesAnswered, setEnginesAnswered] = useState(catalogMemory?.answered === true);
+  const recommendedSwr = useSwr('local-models:hf-recommended', (signal) => api.getHfRecommended({ signal }), {
+    staleTime: 10 * 60_000,
+    revalidateOnFocus: 'throttled',
+    enabled: enginesAnswered,
+  });
+  /** Pinned picks are editorial, not trending, so the snapshot need not carry
+   *  them; their exact Hub figures come from one batch read. A pinned card
+   *  renders from the curated copy immediately and gains its downloads/likes
+   *  when this answers (a repo the Hub no longer serves stays figureless). */
+  const pinnedStatsSwr = useSwr(
+    PINNED_REPOS_KEY,
+    (signal) => api.getHfModelSummaries(PINNED_REPOS, { signal }),
+    {
+      staleTime: 10 * 60_000,
+      revalidateOnFocus: 'throttled',
+      enabled: enginesAnswered && PINNED_REPOS.length > 0,
+    },
+  );
+  const pinnedStats = useMemo(() => {
+    const map: Record<string, LocalHfModelSummary> = {};
+    for (const row of pinnedStatsSwr.data?.models ?? []) map[row.id] = row;
+    return map;
+  }, [pinnedStatsSwr.data]);
+  const recommended = useMemo(() => mergeRecommended(recommendedSwr.data?.items, pinnedStats), [recommendedSwr.data, pinnedStats]);
+  const recommendedMeta = recommendedSwr.data?.meta ?? null;
+  const recommendedLoading = recommendedSwr.loading && recommendedSwr.data === undefined;
+  const recommendedRef = useRef<RecommendedItem[]>(recommended);
+  useEffect(() => {
+    recommendedRef.current = recommended;
+  }, [recommended]);
+  /** Repo → GGUF tree cache, shared by both tabs and remembered across route switches. */
+  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; companions?: LocalHfCompanionEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>>(
+    () => catalogMemory?.repoFiles ?? {},
+  );
+  /** Synchronous window over the tree cache for the probe guard below. */
+  const repoFilesRef = useRef(repoFiles);
+  useEffect(() => {
+    repoFilesRef.current = repoFiles;
+  }, [repoFiles]);
+  /** Cancels in-flight background HF probes on unmount so leaving the market
+   *  immediately frees browser connections for the destination page. */
+  const unmountAbortRef = useRef<AbortController>(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    unmountAbortRef.current = controller;
+    return () => {
+      controller.abort();
+    };
+  }, []);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  /** Repo → companion paths the operator picked. Absent = the default set
+   *  (projectors, no drafter). */
+  const [selectedCompanions, setSelectedCompanions] = useState<Record<string, string[]>>({});
   /** A selection naming an engine the registry no longer lists falls back to
    *  the aggregate instead of pinning a filter nothing can satisfy. */
   const compatEngine = compatEngines.some((engine) => engine.id === compatSelection) ? compatSelection : '';
@@ -187,24 +309,16 @@ export function useMarketCore(
     if (!compat) return null;
     return compatEngine ? compat.engines[compatEngine] ?? null : compat.tier;
   }, [repoFiles, compatEngine]);
-  const inFlight = useRef<Set<string>>(new Set());
-  /** Selected quant (file path) per repo. */
-  const [selectedFile, setSelectedFile] = useState<Record<string, string>>({});
-  /** Repo currently open in the detail view (null = the results list).
-   *  Module-backed so a route switch preserves the browsing place. */
-  const [detailRepo, setDetailRepoState] = useState<string | null>(place.detailRepo);
-  const setDetailRepo = (next: string | null) => { place.detailRepo = next; setDetailRepoState(next); };
-  /** Version-filter text inside the detail view. */
-  const [fileFilter, setFileFilter] = useState('');
-  /** Scrollspy state for the folder-group anchors: the index of the group
-   *  currently in view (null = none observed / not grouped). */
-  const [activeAnchor, setActiveAnchor] = useState<number | null>(null);
-  /** Suppresses spy updates while a click-driven scrollIntoView is in flight,
-   *  so the observer's interim picks as the scroll crosses groups do not
-   *  repaint a chip other than the one clicked. */
-  const spySuppressUntil = useRef(0);
-  /** The scrolling list container, to observe from and to compute visibility. */
-  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const inFlight = useRef<Map<string, Promise<void>>>(new Map());
+  /** Sequence guards: a slow answer for a previous query/engine must never
+   *  overwrite the one now on screen. */
+  const searchSeqRef = useRef(0);
+  /** Per-engine catalog ownership: only the newest read for an engine may
+   *  write its cache; only the engine currently shown may update the UI. */
+  const catalogTokenRef = useRef(0);
+  const catalogLatestRef = useRef<Map<string, number>>(new Map());
+  const catalogInFlight = useRef<Map<string, { promise: Promise<void>; refresh: boolean; token: number }>>(new Map());
+  const catalogShownRef = useRef<string | null>(engineParam ?? null);
   /** Detection runs once on mount, silently: it feeds fit hints + speed estimates. */
   const [detect, setDetect] = useState<LocalDetectResponse | null>(catalogMemory?.detect ?? null);
   /** EVERY engine the registry reports `catalog: true` for — the market
@@ -216,12 +330,22 @@ export function useMarketCore(
    *  so before any remembered answer exists it is seeded optimistically with
    *  that id (label = id until the registry's answer upgrades it to the
    *  engine's own name). Seeding also starts the engine's table read on the
-   *  first frame instead of behind the engines fetch. A registry answer that
-   *  does not include the seeded id redirects exactly as before — the seed
-   *  never overrides what the registry says. */
-  const [catalogEngines, setCatalogEngines] = useState<{ id: string; name: string }[]>(
-    catalogMemory?.engines ?? (engineParam ? [{ id: engineParam, name: engineParam }] : []),
-  );
+   *  first frame instead of behind the engines fetch. A reload wipes the
+   *  module-scope memory, so the last registry answer this browser saw is
+   *  read from the persisted copy — the engine tabs (and the bare `catalog`
+   *  route's normalization to its first tab) paint on the FIRST frame and the
+   *  registry revalidates behind them. A registry answer that does not include
+   *  a seeded id redirects exactly as before — the seed never overrides what
+   *  the registry says. */
+  const [catalogEngines, setCatalogEngines] = useState<{ id: string; name: string; logo?: string }[]>(() => {
+    if (catalogMemory) return catalogMemory.engines;
+    const persisted = readPersistedCatalogEngines();
+    if (engineParam && !persisted.some((engine) => engine.id === engineParam)) {
+      return [{ id: engineParam, name: engineParam }, ...persisted];
+    }
+    if (persisted.length > 0) return persisted;
+    return engineParam ? [{ id: engineParam, name: engineParam }] : [];
+  });
   /** The tab the route names (`catalog/<engineId>`); a bare `catalog` or an
    *  id the registry no longer reports normalizes to the first engine — the
    *  same replace rule the unknown-tab redirect below applies to the tab
@@ -230,6 +354,7 @@ export function useMarketCore(
   const catalogEngine = catalogEngines.find((e) => e.id === engineParam) ?? catalogEngines[0] ?? null;
   const initialTable = engineParam ? catalogMemory?.tables[engineParam] : undefined;
   const [catalog, setCatalog] = useState<LocalEngineCatalog | null>(initialTable?.catalog ?? null);
+  const [catalogMeta, setCatalogMeta] = useState<LocalEngineCatalogMeta | null>(initialTable?.meta ?? null);
   /** Entries the gateway has already resolved as unrunnable on THIS machine
    *  (the catalog's own `minEngine` / `requires` checked against the host), so
    *  a 129 GB download never starts for an engine that will refuse at launch. */
@@ -300,46 +425,102 @@ export function useMarketCore(
    *  `keepStale` re-reads WITHOUT dropping the rows already on screen (a
    *  refresh, unlike a first read): the operator sees the old quants until the
    *  new answer lands, instead of the list collapsing to spinners. */
-  const loadRepoFiles = useCallback(async (repo: string, opts?: { keepStale?: boolean }) => {
-    if (inFlight.current.has(repo)) return;
-    inFlight.current.add(repo);
+  const loadRepoFiles = useCallback((repo: string, opts?: { keepStale?: boolean; signal?: AbortSignal }): Promise<void> => {
+    if (!opts?.keepStale && repoFilesRef.current[repo]?.files) return Promise.resolve();
+    const shared = inFlight.current.get(repo);
+    if (shared) return shared;
     setRepoFiles((prev) => ({
       ...prev,
       [repo]: opts?.keepStale ? { ...prev[repo], loading: true, error: undefined } : { loading: true },
     }));
-    try {
-      const data = await api.getHfModelFiles(repo);
-      setRepoFiles((prev) => ({
-        ...prev,
-        [repo]: { loading: false, files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')), engineCompat: data.engineCompat ?? null },
-      }));
-      markRead();
-    } catch (err) {
-      setRepoFiles((prev) => ({ ...prev, [repo]: { loading: false, error: err instanceof Error ? err.message : String(err) } }));
-    } finally {
-      inFlight.current.delete(repo);
-    }
+    const flight = (async () => {
+      try {
+        const data = await api.getHfModelFiles(repo, { signal: opts?.signal });
+        const entry = {
+          loading: false,
+          files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')),
+          companions: data.companions ?? [],
+          engineCompat: data.engineCompat ?? null,
+        };
+        rememberRepoFiles(repo, entry);
+        setRepoFiles((prev) => ({
+          ...prev,
+          [repo]: entry,
+        }));
+        markRead();
+      } catch (err) {
+        if ((err instanceof DOMException && err.name === 'AbortError') || opts?.signal?.aborted) {
+          setRepoFiles((prev) => {
+            const cur = prev[repo];
+            if (!cur) return prev;
+            if (cur.files) return { ...prev, [repo]: { ...cur, loading: false } };
+            const next = { ...prev };
+            delete next[repo];
+            return next;
+          });
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        setRepoFiles((prev) => ({
+          ...prev,
+          [repo]: opts?.keepStale
+            ? { ...prev[repo], loading: false, error: message }
+            : { loading: false, error: message },
+        }));
+      }
+    })();
+    inFlight.current.set(repo, flight);
+    void flight.finally(() => {
+      if (inFlight.current.get(repo) === flight) inFlight.current.delete(repo);
+    }).catch(() => undefined);
+    return flight;
   }, [markRead]);
 
+  /** Run a batch of background repo-tree probes with a low concurrency cap so
+   *  they never saturate the browser's 6-connection per-origin pool. */
+  const probeReposPool = useCallback(async (repos: string[], opts?: { keepStale?: boolean; signal?: AbortSignal }): Promise<void> => {
+    const queue = repos.filter((repo) => opts?.keepStale || !repoFilesRef.current[repo]?.files);
+    if (queue.length === 0) return;
+    const signal = opts?.signal ?? unmountAbortRef.current.signal;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < queue.length && !signal.aborted) {
+        const repo = queue[cursor++];
+        if (!repo) break;
+        await loadRepoFiles(repo, { keepStale: opts?.keepStale, signal });
+      }
+    };
+    const workers = Array.from({ length: Math.min(MAX_BG_PROBE_CONCURRENCY, queue.length) }, () => worker());
+    await Promise.all(workers);
+  }, [loadRepoFiles]);
 
-  const runSearch = useCallback(async (query: string) => {
+
+  const runSearch = useCallback(async (query: string, opts?: { keepStale?: boolean }) => {
+    const seq = ++searchSeqRef.current;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    const signal = AbortSignal.any([controller.signal, unmountAbortRef.current.signal]);
     setMarketLoading(true);
-    setMarket(null); // drop the previous result list while the new one loads
+    if (!opts?.keepStale) setMarket(null); // drop the previous result list while the new one loads
     try {
-      const results = await api.searchHfModels(query);
+      const results = await api.searchHfModels(query, 24, { signal });
+      if (seq !== searchSeqRef.current || signal.aborted) return;
       setMarket(results);
+      rememberCatalog({ market: results, marketQuery: query });
       markRead();
-      // Compat prefetch: the badge belongs ON the search row (the operator
-      // decides from it before opening), and the tier needs the tree the
-      // detail view loads anyway — one shared read per result. AWAITED: a row
-      // without its engine chip is not a finished answer, so the search stays
-      // busy until this page's repos have answered; failures stay silent (a
-      // repo that cannot be read simply shows no badge).
-      await Promise.allSettled(results.models.map((m) => loadRepoFiles(m.id)));
-    } finally {
+      // Paint results IMMEDIATELY once the search API answers; repo trees
+      // hydrate progressively in the background with a 2-slot pool instead of
+      // holding a blank spinner across 24 HuggingFace round trips.
       setMarketLoading(false);
+      void probeReposPool(results.models.slice(0, INITIAL_RECOMMENDED_PROBES).map((m) => m.id), { keepStale: opts?.keepStale, signal });
+    } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || signal.aborted) return;
+      if (seq === searchSeqRef.current) toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === searchSeqRef.current) setMarketLoading(false);
     }
-  }, [toast, markRead, loadRepoFiles]);
+  }, [toast, markRead, probeReposPool]);
 
   const runDetect = useCallback(async () => {
     try {
@@ -357,21 +538,25 @@ export function useMarketCore(
    *  ONE registry read with no host probing, so the tabs and the search tab's
    *  engine filter render from this answer alone while their tables are still
    *  loading. Returns every catalog engine, empty when this build offers none. */
-  const resolveCatalogEngines = useCallback(async (): Promise<{ id: string; name: string }[]> => {
+  const resolveCatalogEngines = useCallback(async (): Promise<{ id: string; name: string; logo?: string }[]> => {
     try {
-      const engines = await api.getLocalEngines();
+      const engines = await readLocalEngines();
       // The per-engine console switch (ADR-0045 §10): a disabled engine ships
       // no tab and no compat-filter entry — its download route refuses anyway,
       // so a browsable table (or a "runs on X" chip) whose every click fails
       // is the worse lie. Enabling it brings both back on the next read.
-      const registry = engines.engines.map((engine) => ({ id: engine.id, name: engine.name, enabled: engine.enabled !== false, hubCompat: engine.runtime?.hubCompat === true, catalog: engine.runtime?.catalog === true }));
-      const list = registry.filter((engine) => engine.enabled && engine.catalog).map(({ id, name }) => ({ id, name }));
-      const compat = registry.filter((engine) => engine.enabled && engine.hubCompat).map(({ id, name }) => ({ id, name }));
+      const registry = engines.engines.map((engine) => ({ id: engine.id, name: engine.name, ...(engine.logo ? { logo: engine.logo } : {}), enabled: engine.enabled !== false, hubCompat: engine.runtime?.hubCompat === true, catalog: engine.runtime?.catalog === true }));
+      const list = registry.filter((engine) => engine.enabled && engine.catalog).map(({ id, name, logo }) => ({ id, name, ...(logo ? { logo } : {}) }));
+      const compat = registry.filter((engine) => engine.enabled && engine.hubCompat).map(({ id, name, logo }) => ({ id, name, ...(logo ? { logo } : {}) }));
       setCatalogEngines(list);
       setCompatEngines(compat);
       rememberCatalog({ engines: list, compatEngines: compat, answered: true });
+      persistCatalogEngines(list);
+      setEnginesAnswered(true);
       if (list.length === 0) {
+        catalogShownRef.current = null;
         setCatalog(null);
+        setCatalogMeta(null);
         setCatalogGates({});
         setCatalogError(null);
         setCatalogLoading(false);
@@ -379,61 +564,151 @@ export function useMarketCore(
       return list;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      catalogShownRef.current = null;
       setCatalogEngines([]);
       setCompatEngines([]);
       setCatalog(null);
+      setCatalogMeta(null);
       setCatalogGates({});
       setCatalogError(message);
       setCatalogLoading(false);
       rememberCatalog({ engines: [], compatEngines: [], answered: true });
+      setEnginesAnswered(true);
       return [];
     }
   }, []);
 
   /** The engine's own catalog table (a gateway memory read over the committed
-   *  module table, ADR-0045 §5). */
-  const loadCatalog = useCallback(async (engineId: string, refresh?: boolean) => {
+   *  module table, ADR-0045 §5). Concurrent callers for the same engine share
+   *  one flight — an effect rerun must never replace an awaited `refresh=1`
+   *  read with a plain cached read. */
+  const loadCatalog = useCallback((engineId: string, refresh?: boolean): Promise<void> => {
+    const existing = catalogInFlight.current.get(engineId);
+    const reusable = existing && (!refresh || existing.refresh) ? existing : null;
+    const switched = catalogShownRef.current !== engineId;
+    catalogShownRef.current = engineId;
+    if (switched) {
+      // Never paint one engine's table under another engine's tab while the
+      // new read is in flight; a remembered copy is restored by `restoreCatalog`.
+      setCatalog(null);
+      setCatalogMeta(null);
+      setCatalogGates({});
+      setCatalogError(null);
+    }
     setCatalogLoading(true);
     rememberTable(engineId, { pending: true });
-    try {
-      const answer = await api.getLocalEngineCatalog(engineId, refresh);
-      // `code` answers "this engine published no table" — a state the console
-      // phrases in the operator's language (the backend never sends UI prose).
-      // `message` stays for a genuinely unexpected failure (a thrown read).
-      const message = answer.catalog
-        ? null
-        : answer.code === 'no-catalog'
-          ? answer.code
-          : answer.message ?? null;
-      setCatalog(answer.catalog);
-      setCatalogGates(answer.gates ?? {});
-      setCatalogError(message);
-      rememberTable(engineId, { pending: false, catalog: answer.catalog, gates: answer.gates ?? {}, error: message });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setCatalog(null);
-      setCatalogGates({});
-      setCatalogError(message);
-      rememberTable(engineId, { pending: false, catalog: null, gates: {}, error: message });
-    } finally {
-      setCatalogLoading(false);
-    }
+    if (reusable) return reusable.promise;
+
+    const token = ++catalogTokenRef.current;
+    catalogLatestRef.current.set(engineId, token);
+    const flight = (async () => {
+      try {
+        const answer = await api.getLocalEngineCatalog(engineId, refresh);
+        // `code` answers "this engine published no table" — a state the console
+        // phrases in the operator's language (the backend never sends UI prose).
+        // `message` stays for a genuinely unexpected failure (a thrown read).
+        const message = answer.catalog
+          ? null
+          : answer.code === 'no-catalog'
+            ? answer.code
+            : answer.message ?? null;
+        const meta = answer.catalogMeta ?? null;
+        if (catalogLatestRef.current.get(engineId) !== token) return;
+        rememberTable(engineId, { pending: false, catalog: answer.catalog, meta, gates: answer.gates ?? {}, error: message });
+        if (catalogShownRef.current !== engineId) return;
+        setCatalog(answer.catalog);
+        setCatalogMeta(meta);
+        setCatalogGates(answer.gates ?? {});
+        setCatalogError(message);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (catalogLatestRef.current.get(engineId) !== token) return;
+        rememberTable(engineId, { pending: false, catalog: null, meta: null, gates: {}, error: message });
+        if (catalogShownRef.current !== engineId) return;
+        setCatalog(null);
+        setCatalogMeta(null);
+        setCatalogGates({});
+        setCatalogError(message);
+      } finally {
+        if (catalogLatestRef.current.get(engineId) === token && catalogShownRef.current === engineId) {
+          setCatalogLoading(false);
+        }
+      }
+    })();
+    const entry = { promise: flight, refresh: refresh === true, token };
+    catalogInFlight.current.set(engineId, entry);
+    void flight.finally(() => {
+      if (catalogInFlight.current.get(engineId) === entry) catalogInFlight.current.delete(engineId);
+    }).catch(() => undefined);
+    return flight;
   }, []);
 
-  /** The recommended tab's probe: every curated repo up-front so each card
-   *  shows its quant dropdown immediately. NOT a mount effect — the page's
-   *  mount read (`/engines`, which decides the tab bar and every catalog tab)
-   *  must be the FIRST request this page issues, or a browser's per-origin
-   *  connection limit queues it behind this HF burst and the official tabs
-   *  appear only after the slowest Hub read settles. */
+  /** Swap the active catalog state to one engine's remembered table. Any
+   *  in-flight response for another engine can no longer touch the UI because
+   *  `catalogShownRef` now names this one. */
+  const restoreCatalog = useCallback((engineId: string) => {
+    catalogShownRef.current = engineId;
+    const table = catalogMemory?.tables[engineId];
+    setCatalog(table?.catalog ?? null);
+    setCatalogMeta(table?.meta ?? null);
+    setCatalogGates(table?.gates ?? {});
+    setCatalogError(table?.error ?? null);
+    setCatalogLoading(false);
+  }, []);
+
+  /** The recommended tab's initial probe: the first screenful, not every row.
+   *  Remaining cards load on expand (`ensureRepoFiles`), and an explicit
+   *  refresh re-reads the whole current list. Runs through the concurrency-capped
+   *  background pool so cards paint immediately and browser connections stay free. */
   const loadCurated = useCallback(async (keepStale?: boolean) => {
-    setTabLoading(true);
+    if (keepStale) setTabLoading(true);
     try {
-      await Promise.all(CURATED.map((c) => loadRepoFiles(c.repo, keepStale ? { keepStale: true } : undefined)));
+      const repos = recommendedRef.current.map((row) => row.repo);
+      const probe = keepStale ? repos : repos.slice(0, INITIAL_RECOMMENDED_PROBES);
+      await probeReposPool(probe, keepStale ? { keepStale: true } : undefined);
     } finally {
-      setTabLoading(false);
+      if (keepStale) setTabLoading(false);
     }
-  }, [loadRepoFiles]);
+  }, [probeReposPool]);
+
+  const ensureRepoFiles = useCallback(async (repos: string[]) => {
+    await probeReposPool(repos);
+  }, [probeReposPool]);
+
+  // A selected engine judges the whole recommendation list. Track unresolved
+  // trees from the first render, including reads already owned by another
+  // caller: loadRepoFiles shares the in-flight promise instead of starting a
+  // second read.
+  const recommendedCompatLoading = !!compatEngine && recommended.some(({ repo }) => {
+    const state = repoFiles[repo];
+    return !state || state.loading;
+  });
+  useEffect(() => {
+    if (tab === 'recommended' && compatEngine) {
+      void ensureRepoFiles(recommended.map(({ repo }) => repo));
+    }
+  }, [tab, compatEngine, recommended, ensureRepoFiles]);
+
+  /** Re-read the trending list and publish it into the shared SWR key, so the
+   *  refresh button and a later remount agree. The pinned cards' exact figures
+   *  refresh alongside in the background: six Hub reads must not hold the
+   *  trending answer (or the button's spinner) behind them. A gateway-side Hub
+   *  failure comes back as `meta.lastError` (HTTP 200), so it is primed too; a
+   *  summary read that fails leaves the old figures in place. */
+  const refreshRecommended = useCallback(async () => {
+    if (PINNED_REPOS.length > 0) {
+      void api.getHfModelSummaries(PINNED_REPOS)
+        .then((value) => primeSwr(PINNED_REPOS_KEY, value))
+        .catch(() => undefined);
+    }
+    try {
+      const answer = await api.getHfRecommended({ refresh: true, wait: true });
+      primeSwr('local-models:hf-recommended', answer);
+    } catch {
+      // A network failure leaves the old answer in place; the SWR store's own
+      // retry path and the stale badge report it.
+    }
+  }, []);
 
   /**
    * Re-read whatever the ACTIVE tab is showing. The three tabs read from three
@@ -447,7 +722,7 @@ export function useMarketCore(
    */
   const refreshTab = useCallback(async () => {
     if (tab === 'recommended') {
-      await loadCurated(true);
+      await Promise.allSettled([refreshRecommended(), loadCurated(true)]);
       return;
     }
     if (tab === 'catalog') {
@@ -460,54 +735,117 @@ export function useMarketCore(
       if (active) await loadCatalog(active.id, true);
       return;
     }
-    // Search: an open detail view re-reads that repo's tree; the list re-runs
-    // the query it was showing (empty query = the default listing).
-    if (place.detailRepo) {
-      await loadRepoFiles(place.detailRepo, { keepStale: true });
-      return;
-    }
-    await runSearch(marketQuery);
-  }, [tab, marketQuery, loadCurated, resolveCatalogEngines, loadCatalog, runSearch, catalogEngine?.id]);
+    // Search: re-run the query it was showing (empty query = the default listing).
+    await runSearch(marketQuery, { keepStale: true });
+  }, [tab, marketQuery, loadCurated, refreshRecommended, resolveCatalogEngines, loadCatalog, runSearch, catalogEngine?.id]);
 
   /** The active tab's own in-flight flag, so the header shows one spinner. */
   const refreshing = tab === 'recommended'
-    ? tabLoading
+    ? tabLoading || recommendedLoading || recommendedCompatLoading
     : tab === 'catalog'
       ? catalogLoading
-      : detailRepo
-        ? repoFiles[detailRepo]?.loading === true
-        : marketLoading;
+      : marketLoading;
 
   const vramBudget = detect?.report.vramMb != null ? detect.report.vramMb * 1_048_576 * 0.92 : null;
+  const ramBudget = detect?.report.ramMb != null ? detect.report.ramMb * 1_048_576 * 0.9 : null;
 
   /** Hardware-fit bucket for one file; null when the probe is missing. */
-  const fitLevel = (bytes: number): 'gpu' | 'split' | 'ram' | null => {
+  const fitFor = (bytes: number): 'gpu' | 'split' | 'ram' | 'toobig' | null => {
     if (vramBudget == null) return null;
     if (bytes <= vramBudget) return 'gpu';
     if (bytes <= vramBudget * 2.4) return 'split';
-    return 'ram';
+    return ramBudget != null && bytes > ramBudget ? 'toobig' : 'ram';
   };
 
-  /** Rough tokens/s for one file on this machine (see header comment). */
-  const speedFor = (repo: string, file: LocalHfFileEntry): { tps: number; badge: 'smooth' | 'run' | 'slow' } | null => {
-    const fit = fitLevel(file.size);
+  /** Rough tokens/s for one download size on this machine (see header comment). */
+  const speedForBytes = (repo: string, bytes: number): { tps: number; badge: 'smooth' | 'run' | 'slow' } | null => {
+    const fit = fitFor(bytes);
     if (!fit) return null;
     let bandwidth = 50; // GB/s — dual-channel system RAM ballpark
     if (fit === 'gpu') bandwidth = 250; // VRAM ballpark
     else if (fit === 'split') bandwidth = 110;
     const frac = activeFraction(repo);
-    const touchedGB = Math.max(0.3, (file.size * (frac ?? 1)) / 1e9);
+    const touchedGB = Math.max(0.3, (bytes * (frac ?? 1)) / 1e9);
     const tps = Math.max(1, Math.round(bandwidth / touchedGB));
     return { tps, badge: tps >= 12 ? 'smooth' : tps >= 4 ? 'run' : 'slow' };
   };
 
+
   /** Files visible under the current `localModels.fitOnly` filter. */
   const visibleFiles = useCallback(
-    (files: LocalHfFileEntry[]): LocalHfFileEntry[] =>
-      fitOnly && vramBudget != null ? files.filter((f) => (fitLevel(f.size) ?? 'ram') !== 'ram') : files,
+    (files: LocalHfFileEntry[]): LocalHfFileEntry[] => {
+      if (!fitOnly || vramBudget == null) return files;
+      // Only GPU and split placements count as "fits": a file that needs the
+      // whole RAM (or does not fit at all) is what the switch hides.
+      return files.filter((f) => {
+        const fit = fitFor(f.size);
+        return fit === 'gpu' || fit === 'split';
+      });
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fitOnly, vramBudget],
+    [fitOnly, vramBudget, ramBudget],
   );
+
+  /** The card-header headline: the 4–8 bit band's estimate range. The band
+   *  keeps the summary out of the 1–3 bit and BF16 endpoints, which describe
+   *  niche choices rather than the working band. */
+  const speedRangeFor = (repo: string, files: LocalHfFileEntry[]): { min: number; max: number } | null => {
+    if (compatEngine) return null; // rows withhold the generic estimate when an engine is pinned
+    let min = Infinity;
+    let max = -Infinity;
+    for (const file of visibleFiles(files)) {
+      const bits = quantBits(file.quant);
+      if (bits == null || bits < 4 || bits > 8) continue;
+      if (fitFor(file.size) === 'toobig') continue;
+      const speed = speedForBytes(repo, file.size);
+      if (speed == null) continue;
+      if (speed.tps < min) min = speed.tps;
+      if (speed.tps > max) max = speed.tps;
+    }
+    return min === Infinity ? null : { min, max };
+  };
+
+  /** Every extra file the repo ships beside the weights. */
+  const companionsFor = (repo: string): LocalHfCompanionEntry[] => repoFiles[repo]?.companions ?? [];
+
+  /** The default companion set: ONE projector rides along (a vision model
+   *  without it cannot read images; the repo ships alternates at different
+   *  precisions, so the smallest is the cheapest working one), and no
+   *  drafter (speculative decoding is an optional speedup the operator
+   *  picks). */
+  const defaultCompanionPaths = (repo: string): string[] => {
+    const projectors = companionsFor(repo).filter((file) => file.role === 'projector');
+    const smallest = [...projectors].sort((a, b) => (a.size || Number.MAX_SAFE_INTEGER) - (b.size || Number.MAX_SAFE_INTEGER))[0];
+    return smallest ? [smallest.path] : [];
+  };
+
+  /** Companion paths a download will carry. */
+  const selectedCompanionPaths = (repo: string): string[] => {
+    const all = companionsFor(repo).map((file) => file.path);
+    const chosen = selectedCompanions[repo];
+    return (chosen ?? defaultCompanionPaths(repo)).filter((path) => all.includes(path));
+  };
+  /** Replace one repo's companion set (the companion dialog). */
+  const setCompanionPaths = (repo: string, paths: string[]) => {
+    const all = new Set(companionsFor(repo).map((file) => file.path));
+    setSelectedCompanions((prev) => ({ ...prev, [repo]: paths.filter((path) => all.has(path)) }));
+  };
+
+  /** The companions a download will carry: the explicit set when the caller
+   *  just confirmed it, else the operator's remembered pick. */
+  const companionInputs = (repo: string, companionPaths?: string[]): LocalHfCompanionInput[] => {
+    const chosen = new Set(companionPaths ?? selectedCompanionPaths(repo));
+    return companionsFor(repo)
+      .filter((file) => chosen.has(file.path))
+      .map((file) => ({
+        path: file.path,
+        role: file.role,
+        ...(file.kind ? { kind: file.kind } : {}),
+        ...(file.size > 0 ? { size: file.size } : {}),
+        ...(file.sha256 ? { sha256: file.sha256 } : {}),
+        ...(file.parts && file.parts.length > 1 ? { parts: file.parts } : {}),
+      }));
+  };
 
   /**
    * Per-row install state, keyed by the registry id the download registers
@@ -522,7 +860,7 @@ export function useMarketCore(
 
   const syncRowStates = useCallback(async () => {
     try {
-      const [models, builds] = await Promise.all([api.getLocalModels(), api.listLocalBuilds()]);
+      const [models, builds] = await Promise.all([readLocalModels(), api.listLocalBuilds()]);
       const next: Record<string, 'installed' | 'preparing'> = {};
       for (const row of models.models) next[row.id] = 'installed';
       // A LIVE build wins: the model is on disk, but its launch input is not
@@ -530,35 +868,61 @@ export function useMarketCore(
       for (const job of builds.jobs) {
         if (job.status === 'building') next[job.modelId] = 'preparing';
       }
-      setRowStates(next);
+      setRowStates((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) return prev;
+        return next;
+      });
     } catch {
       // The row state is advisory; a failed poll keeps the last known state.
     }
   }, []);
 
-  // Poll while the page is open. The row state must flip BOTH ways by itself —
-  // `installed` the moment a download lands (from ANY tab), `preparing` while a
-  // build runs (which may have been started from the installed page or by the
-  // auto-prepare), and back to `installed` when it finishes or fails. Two local
-  // admin GETs every few seconds is cheaper than a stale action that tells the
-  // operator a finished model is still busy (or that a busy one is ready).
+  // Poll while the page is open: 3s while a download or build is actively moving,
+  // 15s when idle (and skipped while the tab is hidden) so idle browsing never
+  // thrashes the backend or forces unnecessary re-renders.
+  const hasActiveModelWork = useMemo(
+    () =>
+      Object.values(rowStates).some((state) => state === 'preparing') ||
+      Object.entries(transfers).some(([id, entry]) => id.startsWith('model:') && entry.phase === 'active'),
+    [rowStates, transfers],
+  );
   useEffect(() => {
     void syncRowStates();
-    const timer = setInterval(() => void syncRowStates(), 3000);
+    const intervalMs = hasActiveModelWork ? 3_000 : 15_000;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void syncRowStates();
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [syncRowStates]);
+  }, [syncRowStates, hasActiveModelWork]);
 
   /** Stream one GGUF file down (transfer key `model:<repo>/<filename>`). The loop runs
    *  at module scope — route switches never touch it; only the Cancel button
    *  or closing the app stops it (staged bytes persist either way). */
-  const downloadModel = (repo: string, file: LocalHfFileEntry) => {
+  const downloadModel = (repo: string, file: LocalHfFileEntry, companionPaths?: string[]) => {
     const transferId: `model:${string}` = `model:${repo}/${file.path}`;
     const parts = file.parts && file.parts.length > 1 ? file.parts : null;
+    const companions = companionInputs(repo, companionPaths);
+    const companionBytes = companions.reduce(
+      (sum, companion) => sum + (companion.parts?.reduce((partSum, part) => partSum + (part.size ?? 0), 0) ?? companion.size ?? 0),
+      0,
+    );
+    const withCompanions = companions.length > 0 ? { companions } : {};
     void startTransfer(transferId, {
-      initial: { stage: 'download', asset: file.path, downloaded: 0, total: file.size, assetIndex: 1, assetTotal: parts?.length ?? 1 },
+      initial: {
+        stage: 'download',
+        asset: file.path,
+        downloaded: 0,
+        total: file.size + companionBytes,
+        assetIndex: 1,
+        assetTotal: parts?.length ?? 1,
+      },
       request: (signal, onEvent) => parts
-        ? api.downloadHfModelGroup(repo, parts, { signal, onEvent })
+        ? api.downloadHfModelGroup(repo, parts, { ...withCompanions, signal, onEvent })
         : api.downloadHfModel(repo, file.path, {
+          ...withCompanions,
           signal,
           // The tree API's LFS digest: the gateway verifies the finished file
           // before it becomes a registry row.
@@ -580,16 +944,87 @@ export function useMarketCore(
     });
   };
 
+  /** Download extra files ALONE (transfer key `companions:<repo>`) — the
+   *  footer button's dialog. No weights, no registry row: the bytes land in
+   *  the models tree where a later weights install fetches them, so that
+   *  install reuses them. One batch per repo; a second confirm supersedes. */
+  const downloadCompanions = (repo: string, companions: LocalHfCompanionInput[]) => {
+    if (companions.length === 0) return;
+    const transferId = `companions:${repo}`;
+    const total = companions.reduce(
+      (sum, companion) => sum + (companion.parts?.reduce((partSum, part) => partSum + (part.size ?? 0), 0) ?? companion.size ?? 0),
+      0,
+    );
+    const assetTotal = companions.reduce((n, companion) => n + Math.max(1, companion.parts?.length ?? 1), 0);
+    void startTransfer(transferId, {
+      initial: { stage: 'download', asset: companions[0].path, downloaded: 0, total, assetIndex: 1, assetTotal },
+      request: (signal, onEvent) => api.downloadHfCompanions(repo, companions, { signal, onEvent }),
+      onOk: (result: LocalModelDownloadResult) => {
+        if (result.status === 'ok') {
+          // A re-confirm over files already on disk transfers nothing: say
+          // that instead of reporting a download that never happened.
+          const files = result.files ?? [];
+          if (files.length > 0 && files.every((file) => file.skipped)) {
+            toast.info(t('localModels.companionsAlreadyLocal'));
+          } else {
+            toast.success(t('localModels.companionsDownloaded'));
+          }
+        } else if (result.code === 'download-aborted') toast.info(t('localModels.installCancelled'));
+        else toast.error(result.error || result.message || t('localModels.companionsDownloadFailed'));
+      },
+      onCancelled: () => toast.info(t('localModels.installCancelled')),
+      onError: (message) => toast.error(message),
+    });
+  };
+
+  /** Which of the given companions are already on disk, verified — the same
+   *  check `downloadRepoFile` skips on. A failed read answers `{}`: the
+   *  dialog then lists everything as needing a download, which is honest. */
+  const checkCompanions = async (
+    repo: string,
+    files: Array<{ path: string; size?: number; sha256?: string; parts?: Array<{ path: string; size?: number; sha256?: string }> }>,
+  ): Promise<Record<string, boolean>> => {
+    try {
+      const answer = await api.checkHfCompanions(repo, files);
+      return Object.fromEntries(answer.files.map((file) => [file.path, file.downloaded]));
+    } catch {
+      return {};
+    }
+  };
+
   /** Install one model from the engine's own catalog (its pinned files at its
    *  pinned commit). Transfer key `model:<repo>/<shard 1>` — the same strip, the same
    *  cancel path, the same resumable staged bytes as a Hub download. */
-  const downloadCatalogModel = (family: LocalEngineCatalogFamily, model: LocalEngineCatalogModel) => {
+  const downloadCatalogModel = (
+    family: LocalEngineCatalogFamily,
+    model: LocalEngineCatalogModel,
+    opts: { includeMmproj?: boolean; attachments?: string[] } = {},
+  ) => {
     if (!catalogEngine) return;
+    const includeMmproj = opts.includeMmproj ?? true;
     const anchor = catalogAnchor(model);
     const transferId: `model:${string}` = `model:${model.repo}/${anchor.path}`;
+    // The size column quotes the bytes this click will fetch: a deselected
+    // attachment (projector, drafter sidecar, vision pack) is not downloaded,
+    // so it must not inflate the transfer bar. The required files are never
+    // subtracted — the backend does not filter them either.
+    const skippedAttachments = opts.attachments
+      ? model.files
+        .filter((file) => file.role != null && OPTIONAL_ATTACHMENT_ROLES.has(file.role) && !opts.attachments!.includes(file.path))
+        .reduce((sum, file) => sum + file.size, 0)
+      : 0;
+    const total = Math.max(0,
+      model.downloadBytes
+      - (model.mmproj && !includeMmproj ? model.mmproj.size : 0)
+      - skippedAttachments);
     void startTransfer(transferId, {
-      initial: { stage: 'download', asset: anchor.path, downloaded: 0, total: model.downloadBytes, assetIndex: 1, assetTotal: model.files.length },
-      request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, model.repo, { signal, onEvent }),
+      initial: { stage: 'download', asset: anchor.path, downloaded: 0, total, assetIndex: 1, assetTotal: model.files.length },
+      request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, model.repo, {
+        includeMmproj,
+        ...(opts.attachments ? { attachments: opts.attachments } : {}),
+        signal,
+        onEvent,
+      }),
       onOk: (result: LocalModelDownloadResult) => {
         if (result.status === 'ok') {
           toast.success(t('localModels.modelDownloadDone'));
@@ -615,19 +1050,37 @@ export function useMarketCore(
    *  BEFORE its installed/preparing state: a re-download from an installed row
    *  must show its progress, and a state that swallows it makes the click look
    *  like it did nothing. */
-  const renderTransferProgress = (transferId: `model:${string}`): React.ReactNode | null => {
+  const renderTransferProgress = (transferId: string, opts?: { showAsset?: boolean }): React.ReactNode | null => {
     const entry = transfers[transferId];
     const run = entry?.phase === 'active' ? entry.run : undefined;
     if (!run) return null;
     const ratio = run.total > 0 ? (run.downloaded / run.total) * 100 : 0;
-    const pct = Math.min(100, Math.floor(ratio));
+    const pct = (progressPercent(Math.floor(ratio)) ?? 0);
     // A multi-GB file at a few hundred KB/s stays under one percent for
     // minutes, and an integer readout then looks frozen — the click reads as
     // "nothing happened". Show the fraction below 10% and the byte counter
     // below it, so the row always moves.
     const pctLabel = run.total > 0 ? `${ratio < 10 ? ratio.toFixed(1) : String(pct)}%` : '';
+    const assetName = run.asset.split('/').pop() || run.asset;
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 150 }}>
+        {/* A row's cell inherits its identity from the row; the companions
+            footer has no row, so it must name the file being fetched. */}
+        {opts?.showAsset && assetName && (
+          <span
+            title={run.asset}
+            style={{
+              fontSize: 'var(--text-2xs)',
+              color: 'var(--text-dim)',
+              maxWidth: 200,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {assetName}
+          </span>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' }}>
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', minWidth: 34 }}>{pctLabel}</span>
           <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>
@@ -674,117 +1127,19 @@ export function useMarketCore(
     </span>
   );
 
-  const renderDownloadCell = (repo: string, file: LocalHfFileEntry) => {
+  const renderDownloadCell = (repo: string, file: LocalHfFileEntry, onStart?: () => void) => {
     const transferId: `model:${string}` = `model:${repo}/${file.path}`;
     const state = rowStates[`${repo}/${file.path}`];
+    const start = onStart ?? (() => downloadModel(repo, file));
     return renderTransferProgress(transferId) ?? (
       state === 'preparing'
         ? renderPreparingCell()
         : state === 'installed'
-          ? renderInstalledCell(() => downloadModel(repo, file))
-          : renderTransferCell(transferId, () => downloadModel(repo, file))
+          ? renderInstalledCell(start)
+          : renderTransferCell(transferId, start)
     );
   };
 
-  /** Speed column: fit/speed badge + estimate bar + `~N tok/s` readout. */
-  const renderSpeedCell = (repo: string, file: LocalHfFileEntry) => {
-    const speed = speedFor(repo, file);
-    if (!speed) return <div style={{ width: 150, flexShrink: 0 }} />;
-    const badge =
-      speed.badge === 'smooth' ? { cls: 'badge badge-success', key: 'localModels.speedSmooth' }
-      : speed.badge === 'run' ? { cls: 'badge badge-warning', key: 'localModels.speedRunnable' }
-      : { cls: 'badge', key: 'localModels.speedStruggling' };
-    const pct = Math.min(100, Math.round((speed.tps / 50) * 100));
-    return (
-      <div style={{ width: 150, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span className={badge.cls}>{t(badge.key)}</span>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-            {t('localModels.estSpeed', { n: speed.tps })}
-          </span>
-        </div>
-        <div style={{ height: 4, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
-          <div
-            style={{
-              width: `${pct}%`,
-              height: '100%',
-              borderRadius: 999,
-              background: speed.badge === 'smooth' ? 'var(--badge-success-text, var(--accent))' : speed.badge === 'run' ? 'var(--accent-amber)' : 'var(--text-dim)',
-              transition: 'width 0.3s ease',
-            }}
-          />
-        </div>
-      </div>
-    );
-  };
-
-  /** Quant dropdown (selection carries its own size label), the row's second column. */
-  const renderQuantCell = (repo: string, files: LocalHfFileEntry[]) => {
-    const options: ComboboxOption[] = files.map((f) => ({
-      value: f.path,
-      label: f.quant ?? f.path,
-      meta: `${fmtSize(f.size)}${f.shardCount != null && f.shardCount > 1 ? ` · ${t('localModels.shardBadge', { n: f.shardCount })}` : ''}`,
-    }));
-    const chosen = selectedFile[repo] && files.some((f) => f.path === selectedFile[repo])
-      ? selectedFile[repo]
-      : pickDefaultFile(files);
-    return (
-      <div style={{ width: 200, flexShrink: 0 }}>
-        <Combobox
-          options={options}
-          value={chosen}
-          onChange={(value) => setSelectedFile((prev) => ({ ...prev, [repo]: value }))}
-          style={{ fontSize: 'var(--text-sm)', height: 30 }}
-        />
-      </div>
-    );
-  };
-
-  /** The one card layout both tabs render: info | quant | speed | download. */
-  const renderModelRow = (repo: string, name: string, metaLine: React.ReactNode, badges: React.ReactNode, files: LocalHfFileEntry[] | undefined, filesError: string | undefined) => {
-    const shown = files ? visibleFiles(files) : undefined;
-    if (files && shown && shown.length === 0) return null; // filtered out entirely
-    const chosenPath = selectedFile[repo] && shown?.some((f) => f.path === selectedFile[repo])
-      ? selectedFile[repo]
-      : shown && shown.length > 0 ? pickDefaultFile(shown) : undefined;
-    const chosenFile = shown?.find((f) => f.path === chosenPath);
-    return (
-      <div className="sub-card" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-        <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
-          <ModelFamilyLogo name={name} repo={repo} size={36} />
-          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{name}</span>
-              {badges}
-              <EngineCompatBadges compat={repoFiles[repo]?.engineCompat ?? null} engines={compatEngines} selected={compatEngine} />
-            </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
-              {metaLine}
-            </div>
-          </div>
-        </div>
-        {files && shown && shown.length > 0 && (
-          <>
-            {renderQuantCell(repo, shown)}
-            {chosenFile && renderSpeedCell(repo, chosenFile)}
-            {chosenFile && renderDownloadCell(repo, chosenFile)}
-          </>
-        )}
-        {!files && (
-          <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            {filesError ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--accent-amber)' }}>
-                <span>{t('localModels.loadFailed')}</span>
-                <InfoTip text={filesError} variant="warning" />
-              </span>
-            ) : (
-              <><Loader2 size={12} style={SPIN} /><span>{t('localModels.filesLoading')}</span></>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
 
   const toggleModel = (repo: string) =>
     setOpenModel((prev) => (prev === repo ? null : repo));
@@ -798,7 +1153,7 @@ export function useMarketCore(
    */
   const changeCatalogQuery = (value: string) => {
     setCatalogQuery(value);
-    const active = value.trim() !== '' || catalogFamily !== '';
+    const active = value.trim() !== '' || catalogKindFilter !== 'all' || catalogCat !== 'all' || catalogFamily !== '';
     const first = active && catalog
       ? firstCatalogModelRepo(filterCatalogFamilies(catalog.families, value, catalogKindFilter, catalogCat, catalogFamily))
       : undefined;
@@ -837,37 +1192,10 @@ export function useMarketCore(
     setOpenModel(first ?? null);
   };
 
-  /** Scrollspy for the folder-group anchors (detail view, `groups.size > 4`).
-   *  The effect watches every `[data-hf-group]` block inside the scrolling
-   *  list; the group whose block crosses the container's upper half becomes
-   *  the pressed chip. Suppressed while a click-driven scrollIntoView flies
-   *  (the pass-through groups would repaint the wrong chip mid-flight); the
-   *  effect re-runs on `detailRepo` and the filter text because both rebuild
-   *  the observed set. */
-  useEffect(() => {
-    const container = listScrollRef.current;
-    if (!container || detailRepo == null) return;
-    const blocks = Array.from(container.querySelectorAll<HTMLElement>('[data-hf-group]'));
-    if (blocks.length === 0) return;
-    const pick = () => {
-      if (performance.now() < spySuppressUntil.current) return;
-      const box = container.getBoundingClientRect();
-      const mid = box.top + box.height / 2;
-      let current: number | null = null;
-      for (let i = 0; i < blocks.length; i++) {
-        if (blocks[i].getBoundingClientRect().top <= mid) current = i;
-        else break;
-      }
-      setActiveAnchor(current);
-    };
-    pick();
-    container.addEventListener('scroll', pick, { passive: true });
-    return () => container.removeEventListener('scroll', pick);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- repoFiles[detailRepo] is the async tree read; its arrival rebuilds the observed blocks
-  }, [detailRepo, fileFilter, detailRepo ? repoFiles[detailRepo]?.files : null]);
 
   return {
     market,
+    focusRepo,
     marketQuery,
     setMarketQuery,
     marketLoading,
@@ -881,27 +1209,32 @@ export function useMarketCore(
     repoFiles,
     loadRepoFiles,
     loadCurated,
-    detailRepo,
-    setDetailRepo,
-    fileFilter,
-    setFileFilter,
-    activeAnchor,
-    setActiveAnchor,
-    spySuppressUntil,
-    listScrollRef,
+    ensureRepoFiles,
+    recommended,
+    recommendedMeta,
+    recommendedLoading,
+    recommendedCompatLoading,
     fitOnly,
     setFitOnly,
     detect,
     vramBudget,
     visibleFiles,
+    fitFor,
+    speedForBytes,
+    speedRangeFor,
+    companionsFor,
+    selectedCompanionPaths,
+    setCompanionPaths,
     rowStates,
     cat,
     setCat,
     tabLoading,
     catalogEngines,
+    enginesAnswered,
     catalogEngine,
     catalog,
     setCatalog,
+    catalogMeta,
     catalogGates,
     setCatalogGates,
     catalogLoading,
@@ -923,20 +1256,22 @@ export function useMarketCore(
     setShowCatalogDetails,
     resolveCatalogEngines,
     loadCatalog,
+    restoreCatalog,
     runDetect,
     egressAtRead,
     setEgressAtRead,
     transfers,
     downloadModel,
+    companionInputs,
+    downloadCompanions,
+    checkCompanions,
     downloadCatalogModel,
     refreshTab,
     refreshing,
-    renderModelRow,
     renderTransferProgress,
     renderTransferCell,
     renderInstalledCell,
     renderPreparingCell,
     renderDownloadCell,
-    renderSpeedCell,
   };
 }

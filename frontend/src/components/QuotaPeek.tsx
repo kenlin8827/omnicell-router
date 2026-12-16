@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -406,7 +407,7 @@ export const QuotaPeek: React.FC = () => {
                             <div
                               style={{
                                 height: '100%',
-                                width: `${Math.max(2, Math.min(100, pct))}%`,
+                                width: `${progressPercent(pct) ?? 0}%`,
                                 borderRadius: '3px',
                                 background: pctColor(pct),
                                 transition: 'width 0.3s ease',

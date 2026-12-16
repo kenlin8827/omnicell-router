@@ -65,6 +65,7 @@ export interface TranslationDict {
     kindVariant: string;
   };
   common: {
+    edit: string;
     loading: string;
     failed: string;
     saveFailed: string;
@@ -138,6 +139,8 @@ export interface TranslationDict {
     setupCollapse: string;
     setupExpand: string;
     temperatureLabel: string;
+    temperatureInherit: string;
+    temperatureDefaultHint: string;
     effortLabel: string;
     effortPlaceholder: string;
     promptPresetLabel: string;
@@ -1503,9 +1506,17 @@ hiddenBadge: string;
      *  prefix on its own, and that this row is the only place the drop is
      *  visible (ADR-0053). */
     cacheAbsorbedTip: string;
+    /** Session row label: non-text tool-result content parts replaced with
+     *  `[<kind> omitted]` placeholders by a text-only served tool slot. */
+    toolResultDegraded: string;
+    /** Tooltip of that row: that the call/result pair survived while the
+     *  attachment did not reach the model (ADR-0054 §4). */
+    toolResultDegradedTip: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;
+    /** Cost cell/column qualifier when only a subset of turns had a published price. */
+    costPriced: string;
     costUnknownTip: string;
     requestsTitle: string;
     /** Session-detail summary label: the per-model cost split (multi-model only). */
@@ -2803,6 +2814,15 @@ hiddenBadge: string;
     warnIdeTruststoreReadonly: string;
     /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: string;
+    vscodeSecretTitle: string;
+    vscodeSecretDesc: string;
+    vscodeSecretStep1: string;
+    vscodeSecretStep2: string;
+    vscodeSecretStep3: string;
+    vscodeSecretNote: string;
+    vscodeSecretCopy: string;
+    vscodeSecretCopied: string;
+    vscodeSecretDone: string;
     contextWindow: string;
     ctxDefault: string;
     models: string;
@@ -4532,6 +4552,7 @@ hiddenBadge: string;
     installedAt: string;
     stageResolve: string;
     latestRelease: string;
+    sourceVersion: string;
     targetUnavailable: string;
     targetNeeds: string;
     errAssetMissing: string;
@@ -4574,6 +4595,10 @@ hiddenBadge: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: string;
     marketSource: string;
+    /** The Hub search row's source-site icon: opens the repo on the hub host. */
+    openOnHub: string;
+    /** Installed-row repo id: opens the model's version ladder in the market. */
+    openInMarket: string;
     marketSearchPlaceholder: string;
     marketHint: string;
     /** Search tab: the button that opens the hot-keyword / history dialog. */
@@ -4620,13 +4645,26 @@ hiddenBadge: string;
     catalogCatLabel: string;
     /** The use-case filter kept nothing ({cat} is the pill's label). */
     catalogCatEmpty: string;
-    catalogLayoutPack: string;
     catalogPreparing: string;
     catalogPrepareManual: string;
     catalogReinstall: string;
     catalogLayoutInplace: string;
     catalogLayoutReady: string;
     catalogLayoutShape: string;
+    catalogLayoutCheckpoint: string;
+    /** Catalog provenance line (ADR-0056): the committed seed, never revalidated yet. */
+    catalogSwrSeed: string;
+    /** Revalidated snapshot, still fresh ({when} = local date-time). */
+    catalogSwrFresh: string;
+    /** Revalidated snapshot past its TTL; a background pass is due ({when}).
+     *  The stale table keeps serving until a pass succeeds. */
+    catalogSwrStale: string;
+    /** A revalidation pass is in flight. */
+    catalogSwrRefreshing: string;
+    /** The newest pass failed; the previous table keeps serving ({message}). */
+    catalogSwrError: string;
+    /** Tooltip of the provenance line: what revalidation reads and pins. */
+    catalogSwrHint: string;
     catalogGateShapeEngine: string;
     catalogGateFrontEnd: string;
     /** A gate naming a part whose CODE this build has no copy for: the generic
@@ -4640,6 +4678,13 @@ hiddenBadge: string;
     engineVerdictShape: string;
     /** Same, for a file llama.cpp merged its tensors in — not installable, so no part. */
     engineVerdictMergedTensors: string;
+    /** A `.gguf` that is a LoRA adapter, not a checkpoint. */
+    engineVerdictAdapter: string;
+    /** A `.gguf` that is a control (steering) vector, not a checkpoint. */
+    engineVerdictControlVector: string;
+    /** A file no dedicated-pack family pins: the Strata engine serves its own
+     *  packs only and names PolyStrata / llama.cpp for generic GGUF. */
+    engineVerdictDedicatedPack: string;
     /** Same, for a refusal whose code this build has no copy for ({part} is the
      *  part's literal name). */
     engineVerdictPart: string;
@@ -4679,16 +4724,27 @@ hiddenBadge: string;
     fitSplit: string;
     fitRam: string;
     tabRecommended: string;
+    /** Recommended tab: the live Hub-trending source label. */
+    marketTrending: string;
+    /** Recommended tab: when the snapshot was fetched (`{time}`). */
+    marketTrendingUpdated: string;
+    /** Recommended tab: the refresh failed and the cache is still shown. */
+    marketTrendingStale: string;
+    /** Recommended tab: the Hub is unreachable, so the built-in picks show. */
+    marketOfflineSeed: string;
+    /** Badge on a gated repo that needs an HF token. */
+    marketGatedToken: string;
+    /** Badge on a pinned curated pick. */
+    marketPinned: string;
+    /** Recommended tab: local filter field (name / repo / vendor / description). */
+    marketFilterPlaceholder: string;
+    /** Recommended tab: no row survives the local filter (`{query}`). */
+    marketFilterEmpty: string;
     tabSearch: string;
-    /** Search-result row action: open the repo's version detail view. */
-    viewVersions: string;
-    detailBack: string;
     /** Title fallback for a GGUF file with no parseable quant tag. */
     quantOther: string;
     /** Badge on a collapsed split-weight entry (`{n}` = shard count). */
     shardBadge: string;
-    /** Detail-view filter input placeholder. */
-    filterVersions: string;
     filesNoMatch: string;
     fitOnly: string;
     catAll: string;
@@ -4701,10 +4757,69 @@ hiddenBadge: string;
     speedStruggling: string;
     /** Rough decode-speed estimate, e.g. `est. ~{n} tok/s`. */
     estSpeed: string;
+    /** The card header's banded range, e.g. `est. {min}–{max} tok/s`. */
+    estSpeedRange: string;
+    /** Tooltip on a Hub card's range: which quants and whose hardware. */
+    estSpeedHint: string;
+    /** Tooltip on an engine catalog card's range: per-size, engine plan. */
+    estSpeedHintCatalog: string;
+    /** Tooltip when an engine catalog declares neither a speed nor a RAM plan. */
+    catalogNoSpeed: string;
+    /** Badge on the row `pickDefaultFile` recommends. */
+    quantBest: string;
+    /** Replaces the speed estimate on a row this machine cannot hold. */
+    fitTooBig: string;
+    /** Empty option of the inline drafter picker. */
+    companionNone: string;
+    /** Expands the drafter menu past the one closest head per kind; `{n}` is
+     *  how many extra rows the expansion adds. */
+    drafterShowAll: string;
     /** Appended to the market hint when the VRAM probe has a reading. */
     fitHintOn: string;
     modelDownload: string;
     modelDownloadDone: string;
+    companionsButton: string;
+    /** How many extra files are currently selected, e.g. `2 selected`. */
+    companionsSelected: string;
+    /** Dialog action: drop every extra file (weights-only download). */
+    companionsClear: string;
+    companionsTitle: string;
+    companionsOnlyHint: string;
+    companionsInstalled: string;
+    companionsInstalledNone: string;
+    companionsAttach: string;
+    companionsAttachHint: string;
+    companionsAttachPath: string;
+    companionsAttachRepo: string;
+    companionsAttachFile: string;
+    companionsAttachSourcePath: string;
+    companionsAttachSourceRepo: string;
+    companionsAttached: string;
+    companionsAlready: string;
+    companionsDetach: string;
+    companionsDetachConfirmTitle: string;
+    companionsDetachConfirmBody: string;
+    companionsDetached: string;
+    companionsHint: string;
+    /** Standalone mode (opened from the footer extra-files button): the
+     *  dialog downloads the ticked files THEMSELVES, no weights. */
+    companionsDownloadTitle: string;
+    companionsStandaloneHint: string;
+    /** Confirm action for a standalone companion download; `{n}` = files. */
+    companionsDownload: string;
+    /** Row badge: this file is already on disk (verified) and will not be
+     *  fetched again. */
+    companionsOnDisk: string;
+    /** Standalone confirm when every ticked file is already on disk. */
+    companionsAllDownloaded: string;
+    /** Toast after a standalone download that transferred nothing. */
+    companionsAlreadyLocal: string;
+    companionsDownloaded: string;
+    companionsDownloadFailed: string;
+    companionDrafter: string;
+    companionProjector: string;
+    companionLora: string;
+    companionControl: string;
     modelDownloadFailed: string;
     modelRemove: string;
     modelRemoveConfirmTitle: string;
@@ -4718,6 +4833,8 @@ hiddenBadge: string;
     /** Row action: rename the model (the name IS the gateway id `local/<name>`
      *  and the row title — one token, ADR-0044 §7). */
     modelNameAction: string;
+    /** Row action: copy the model file's absolute path to the clipboard. */
+    modelPathCopy: string;
     modelNamePlaceholder: string;
     modelNameSave: string;
     modelNameSaved: string;
@@ -4740,6 +4857,16 @@ hiddenBadge: string;
     modelEnabledToast: string;
     modelToggleFailed: string;
     installedTitle: string;
+    modelExtrasTitle: string;
+    modelExtrasOpen: string;
+    viewLabel: string;
+    viewCards: string;
+    viewList: string;
+    columnModel: string;
+    columnEngines: string;
+    columnCapabilities: string;
+    columnStorage: string;
+    columnActions: string;
     /** Drafters the installed-models row shows for one file. */
     installedDrafts: string;
     installedDraftsNone: string;
@@ -4891,6 +5018,11 @@ hiddenBadge: string;
     runManage: string;
     runSelectModel: string;
     runEngine: string;
+    /** Caption over the engine pick's FIRST axis (the engine rows). */
+    runEngineLabel: string;
+    /** Caption over the engine pick's SECOND axis: the builds (targets) the
+     *  picked engine offers for this model. */
+    runBuildTarget: string;
     runNoEngine: string;
     runGoEngines: string;
     /** Collapsed blocked-engine toggle: the count of installed engines that
@@ -4907,6 +5039,16 @@ hiddenBadge: string;
     runPlanSplit: string;
     runPlanCpu: string;
     runGpuLabel: string;
+    runResourceLive: string;
+    runDefaultTemperature: string;
+    runResourceUnknown: string;
+    runResourceReading: string;
+    runResourceRss: string;
+    runHostLiveHint: string;
+    runHostEstimateHint: string;
+    runModelContribution: string;
+    runResourceBudget: string;
+    runVramBudget: string;
     runGpuDetailFull: string;
     runGpuDetailSplit: string;
     runRamLabel: string;
@@ -4932,6 +5074,11 @@ hiddenBadge: string;
     runDraftFootprintRam: string;
     /** The model file's directory readout under the machine card. */
     runModelFiles: string;
+    runStorageSsd: string;
+    runStorageHdd: string;
+    runStorageNetwork: string;
+    runStorageHddWarn: string;
+    runStorageNetworkWarn: string;
     /** Speculative-draft switch (engines whose `accepts.spec` is true). */
     runSpec: string;
     runSpecAuto: string;
@@ -4969,8 +5116,6 @@ hiddenBadge: string;
     runSpecNgramMapK4v: string;
     runSpecNgramMod: string;
     /** Additional `--spec-type` values stored beside the primary pick. */
-    runSpecExtra: string;
-    runSpecExtraHint: string;
     /** Path of the GGUF a llama.cpp `draft-*` type reads. */
     runDraftModel: string;
     runDraftModelHint: string;
@@ -4978,6 +5123,16 @@ hiddenBadge: string;
     runDraftPaired: string;
     /** Reveal the hand-edit path field under the paired status. */
     runDraftEditPath: string;
+    runDraftSourceBuiltin: string;
+    runDraftSourceEngine: string;
+    runDraftSourceFile: string;
+    runDraftAutoNone: string;
+    runDraftUnavailable: string;
+    /** Hover of the UNAVAILABLE chip: the drafter's file is not on disk. */
+    runDraftUnavailableMissing: string;
+    /** Hover of the UNAVAILABLE chip: the drafter's vocabulary would be refused. */
+    runDraftUnavailableVocab: string;
+    runCompanionCustom: string;
     runDraftNgl: string;
     runDraftNglHint: string;
     runDraftThreads: string;
@@ -5107,17 +5262,8 @@ hiddenBadge: string;
     runLogs: string;
     /** Search tab: the dropdown's "no engine filter" option. */
     compatEngineAll: string;
-    engineCompatBadge: string;
     /** Search tab: empty state when the selected engine removed every row. */
     compatEngineEmpty: string;
-    /** Marketplace badge hover: the tree ships the engine's own pack files. */
-    engineCompatNativeTip: string;
-    /** Marketplace badge hover: a catalog inplace family — the engine reads the GGUFs directly. */
-    engineCompatInplaceTip: string;
-    /** Marketplace badge hover: repo config suggests a compatible arch; verified after download. */
-    engineCompatPossibleTip: string;
-    /** Marketplace badge hover: the GGUF header arch IS the served set — pack build is the only step left. */
-    engineCompatVerifiedTip: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
@@ -5160,10 +5306,31 @@ hiddenBadge: string;
     llamacppProfileIntro: string;
     runMmprojPath: string;
     runMmprojHint: string;
+    /** Projector picker: the engine resolves the file itself. */
+    runMmprojAuto: string;
+    runMmprojAutoNone: string;
+    runMmprojReadOnlyHint: string;
+    /** The file Auto resolves, shown under the select rather than in its label. */
+    runMmprojAutoUsing: string;
+    /** Where a projector candidate came from, in the operator's terms. */
+    runMmprojSourceModel: string;
+    runMmprojSourceCatalog: string;
+    runMmprojSourceScan: string;
+    /** A stored override the current scan does not list. */
+    runMmprojSourceOverride: string;
+    /** Hover of a projector row's UNAVAILABLE chip: the file is not on disk. */
+    runMmprojUnavailableMissing: string;
+    /** Refusal when the browsed projector path is not an mmproj-named GGUF. */
+    runMmprojPickInvalid: string;
     /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
     engineSetupTitle: string;
     engineSwitchesTitle: string;
     engineSwitchesHint: string;
+    /** The engine card's ordering note (ADR-0045 amendment 2026-12-13): the
+     *  list order is the run console's engine priority. */
+    engineOrderHint: string;
+    /** Aria/tooltip of an engine row's move-up arrow. */
+    engineMoveUp: string;
     /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: string;
     /** Tooltip of a setup field's directory-picker button. */
@@ -5196,8 +5363,16 @@ hiddenBadge: string;
     runErrCrashedRestarting: string;
     runErrSpawnFailed: string;
     runErrGatewayRestarted: string;
+    /** The free-RAM guard stopped the engine (ADR-0055) — the machine, not the
+     *  operator, closed the run. */
+    runErrMemoryGuard: string;
+    /** Confirmation dialog for the host-RAM launch gate (ADR-0055): the
+     *  shortfall sentence rides as the description, this is its title and the
+     *  explicit-override button. */
+    runHostRamTitle: string;
+    runHostRamForce: string;
     /** Localized `LocalRunStatus` labels — a status is never shown as its wire
-     *  token (`ready` → 就绪). */
+     *  token (`ready` -> Ready). */
     runStatusStarting: string;
     runStatusReady: string;
     runStatusStopping: string;
@@ -5205,6 +5380,26 @@ hiddenBadge: string;
     runStatusFailed: string;
     /** Localized engine build-job error ({step} / {exit} interpolated). */
     buildErrStepExited: string;
+    /** Smart Select / launch recommendation controls on LocalRunPage. */
+    smartDetails: string;
+    smartModeBalanced: string;
+    smartModePerformance: string;
+    smartSelectBtn: string;
+    smartSelectTip: string;
+    smartTuneCurrent: string;
+    smartTuneCurrentTip: string;
+    smartConfiguredPrefix: string;
+    smartConfiguredToast: string;
+    smartConfiguredGenericToast: string;
+    smartNoCandidates: string;
+    smartStrategyPerformance: string;
+    smartStrategyBalanced: string;
+    smartExplainer: string;
+    smartRememberedHint: string;
+    smartEmptyHint: string;
+    smartDiskStreaming: string;
+    smartUnavailable: string;
+    smartApply: string;
   };
   /** Local run monitor board (ADR-0046): live runs with gateway-side counters. */
   localMonitor: {

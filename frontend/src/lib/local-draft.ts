@@ -1,16 +1,16 @@
 /**
  * Run-page helpers for the speculative-draft select (ADR-0045).
  *
- * Mirrors backend `pickLlamaAutoDraft` / priority so the console can show
- * "Auto → DFlash2" without a round-trip. Keep in sync with
- * `backend/src/local/llamacpp.ts` `LLAMA_AUTO_PRIORITY`.
+ * The backend scan is the authority: it returns every option it can prove on
+ * this machine (built-in MTP heads, engine-owned n-gram modes, downloaded or
+ * scanned GGUF files) with availability. The console renders that list; it no
+ * longer presets a static type table.
  */
-import type { LocalInstalledModel } from './api';
+import type { LocalDraftCandidate, LocalInstalledModel } from './api';
 
-/** Same order as backend `LLAMA_AUTO_PRIORITY`. `draft-simple` is absent on
- *  purpose: the scan cannot tell a plain draft GGUF from another quant of the
- *  target, so a plain draft model is a hand-picked choice, never an auto one. */
-export const LLAMA_AUTO_PRIORITY: readonly string[] = [
+/** Fallback order for records written before `candidates` existed. Mirrors
+ *  backend `LLAMA_AUTO_PRIORITY`; new records arrive already ordered. */
+const LEGACY_AUTO_PRIORITY: readonly string[] = [
   'draft-dflash2',
   'draft-eagle3',
   'draft-dflash',
@@ -19,22 +19,68 @@ export const LLAMA_AUTO_PRIORITY: readonly string[] = [
   'draft-mtp',
 ];
 
-/** Read the scan's choices for ONE engine. `choices` is keyed by engine id, so
- *  the caller passes the engine its select belongs to — never a literal id. */
-export function pickLlamaAutoDraft(
+/** Every option the scan found for ONE engine. `candidates` is keyed by
+ *  engine id, so the caller passes the engine its select belongs to.
+ *
+ *  Old records carry only `choices`/`files`; they are synthesized into the
+ *  same shape so an upgrade does not empty the picker before the first Detect. */
+export function draftCandidatesFor(
   engineId: string,
   match: LocalInstalledModel['draftMatch'] | undefined | null,
-): { specType: string; draftModel?: string } | null {
-  if (!match) return null;
-  const choices = new Set(match.choices[engineId] ?? []);
-  for (const kind of LLAMA_AUTO_PRIORITY) {
-    if (!choices.has(kind)) continue;
-    const file = match.files[kind];
-    if (kind === 'draft-mtp') return { specType: kind };
-    if (!file) continue;
-    return { specType: kind, draftModel: file };
-  }
-  return null;
+): LocalDraftCandidate[] {
+  if (!match) return [];
+  const rich = match.candidates?.[engineId];
+  if (rich) return rich;
+  const kinds = match.choices[engineId] ?? [];
+  const legacy = kinds.map((kind): LocalDraftCandidate => {
+    const filePath = match.files[kind];
+    const needsFile = kind !== 'draft-mtp' && !kind.startsWith('ngram-');
+    return {
+      id: `legacy:${kind}`,
+      source: kind === 'draft-mtp' ? 'builtin' : needsFile ? 'artifact' : 'engine',
+      kind,
+      ...(filePath ? { filePath, filename: draftFileLabel(filePath) } : {}),
+      needsFile,
+      auto: LEGACY_AUTO_PRIORITY.includes(kind),
+      // A file-backed kind listed without a paired file cannot launch (the
+      // old picker skipped it too): Auto must not settle on it.
+      available: !needsFile || Boolean(filePath),
+    };
+  });
+  return legacy.sort((a, b) => {
+    const ai = LEGACY_AUTO_PRIORITY.indexOf(a.kind);
+    const bi = LEGACY_AUTO_PRIORITY.indexOf(b.kind);
+    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  });
+}
+
+/** The candidate Auto will launch, in backend priority order. */
+export function pickAutoDraft(
+  engineId: string,
+  match: LocalInstalledModel['draftMatch'] | undefined | null,
+): LocalDraftCandidate | null {
+  return draftCandidatesFor(engineId, match).find((candidate) => candidate.available && candidate.auto) ?? null;
+}
+
+/** Whether a launch can use a drafter at all (the estimate card's note and the
+ *  Tune draft axis both read it). Auto with no usable candidate drafts nothing,
+ *  while a stored custom file or llama.cpp's extra spec types still draft even
+ *  when the scan offered no primary candidate. */
+export function drafterPossibleFor(input: {
+  acceptsSpec: boolean;
+  effectiveSpec: string;
+  scanDriven: boolean;
+  hasCandidate: boolean;
+  storedDraftModel: string;
+  extraSpecTypes: readonly string[];
+  /** llama.cpp's `resolveLlamaDraft` ignores a stray `draftModel` when neither
+   *  `specType` nor an extra spec type selects drafting. */
+  llamaSpec: boolean;
+}): boolean {
+  if (!input.acceptsSpec || input.effectiveSpec === 'off') return false;
+  if (!input.scanDriven) return true;
+  if (input.effectiveSpec !== '' || input.hasCandidate || input.extraSpecTypes.length > 0) return true;
+  return !input.llamaSpec && input.storedDraftModel !== '';
 }
 
 /** Basename for a paired draft path, or empty. */
@@ -45,44 +91,13 @@ export function draftFileLabel(filePath: string | undefined | null): string {
   return slash >= 0 ? norm.slice(slash + 1) : norm;
 }
 
-/**
- * Which select values the run page should offer for one engine.
- * When `draftMatch` is missing, returns null (= show the engine's full list).
- * With a match: usable non-ngram choices, plus a single `ngram-simple` when
- * any n-gram is listed, plus the currently selected value so a hand-typed
- * path or rare n-gram variant never disappears.
- */
-export function offeredDraftValues(
-  engineId: string,
-  match: LocalInstalledModel['draftMatch'] | undefined | null,
-  current: string,
-): Set<string> | null {
-  if (!match) return null;
-  const raw = match.choices[engineId] ?? [];
-  const out = new Set<string>();
-  let anyNgram = false;
-  for (const value of raw) {
-    if (value.startsWith('ngram-')) {
-      anyNgram = true;
-      continue;
-    }
-    out.add(value);
-  }
-  if (anyNgram) out.add('ngram-simple');
-  out.add('off');
-  if (current) out.add(current);
-  return out;
-}
+/** The engine scans' projector naming convention (backend `isProjectorName`):
+ *  a GGUF whose name carries the `mmproj` / `projector` token. The picker only
+ *  OFFERS such files — a weights checkpoint is also a GGUF, and naming it a
+ *  projector would hand the vision loader an entire model. */
+export const PROJECTOR_FILE_NAME = /(^|[^a-z0-9])(mmproj|projector)([^a-z0-9]|$)/i;
 
-/**
- * Whether one draft-select row is offered. A `needsModel` type is ALWAYS
- * offered: its GGUF is operator-supplied, so a scan that matched nothing must
- * not hide the only path to picking one. `offered` then only narrows the
- * types that need no file (MTP without `nextn`, the n-gram variants).
- */
-export function draftOptionOffered(
-  option: { value: string; needsModel?: boolean },
-  offered: Set<string> | null,
-): boolean {
-  return offered == null || offered.has(option.value) || option.needsModel === true;
+export function isProjectorFile(filePath: string): boolean {
+  const name = draftFileLabel(filePath);
+  return /\.gguf$/i.test(name) && PROJECTOR_FILE_NAME.test(name);
 }

@@ -126,7 +126,15 @@ export const MODEL_FAMILIES = [
   { id: 'opt', icon: 'meta-color', pattern: /\bopt[-_ ]?\d/i, arch: ['opt'] },
   // Families whose artwork the LobeHub set does not carry; the marks below
   // are vendored from each project's own published asset (NOTICE.txt).
-  { id: 'minicpm', vendored: true, pattern: /\bminicpm(?![a-z])/i, arch: ['minicpm'] },
+  // MiniCPM's mark is exported tight to the glyph (its 39x40 viewBox has no
+  // padding), so it takes the glyph scale instead of filling the plate.
+  {
+    id: 'minicpm',
+    vendored: true,
+    pattern: /\bminicpm(?![a-z])/i,
+    arch: ['minicpm'],
+    artScale: DEFAULT_GLYPH_ART_SCALE,
+  },
   { id: 'starcoder', vendored: true, pattern: /\bstarcoder/i, arch: ['starcoder', 'starcoder2'] },
   { id: 'pythia', vendored: true, pattern: /\bpythia(?![a-z])/i, arch: ['pythia'] },
   {

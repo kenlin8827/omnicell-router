@@ -28,6 +28,7 @@ const RUN_ERROR_KEYS: Record<string, string> = {
   'crashed-restarting': 'localModels.runErrCrashedRestarting',
   'spawn-failed': 'localModels.runErrSpawnFailed',
   'gateway-restarted': 'localModels.runErrGatewayRestarted',
+  'memory-guard': 'localModels.runErrMemoryGuard',
 };
 
 /** `LocalRunStatus` → i18n key. */

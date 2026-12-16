@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Gauge, RefreshCw, ArrowDown, ArrowUp, Search, Inbox, Activity, Eraser, RotateCcw } from 'lucide-react';
 import {
@@ -476,7 +477,7 @@ export const RateLimitPage: React.FC = () => {
                           <div
                             style={{
                               height: '100%',
-                              width: `${Math.round(ratio * 100)}%`,
+                              width: `${progressPercent(Math.round(ratio * 100)) ?? 0}%`,
                               background: full ? '#ef4444' : ratio > 0.8 ? 'var(--accent-amber)' : 'var(--accent)',
                             }}
                           />
