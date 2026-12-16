@@ -25,6 +25,13 @@ const SKIP_DIRS = new Set([
   '.plugin-dist',
   '.scratch',
   '.workbuddy',
+  // Local scratch/generated artifacts (gitignored; never source).
+  '.claude',
+  '.claude-flow',
+  '.swarm',
+  'tmp',
+  'shots',
+  '.bun-cache',
   'dist',
   'node_modules',
   'target',
