@@ -2,7 +2,7 @@
  * Fetch the DFlash2 drafter the front-end will not download at start
  * (ADR-0045 §13). The control bundle's own `strata drafting fetch` does the
  * download, the hash check and the pack; this module only spawns it into
- * `<ocrHome>/strata/data` with the mirror saved in local settings. The button
+ * `<ocrHome>/engines/strata/data` with the mirror saved in local settings. The button
  * lives on the Strata engine card. The MTP draft
  * layer is a different file and is not this fetch.
  */
@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { strataControlRoot, strataPython } from './index.js';
-import { strataHost, type StrataPluginHost } from './host.js';
+import { strataHost, strataHomeDir, type StrataPluginHost } from './host.js';
 import type { LocalRunChildLike } from '../../../backend/src/local/engine-runtime.js';
 
 type LocalRunSpawnLike = StrataPluginHost['spawnChild'];
@@ -34,7 +34,7 @@ export interface DrafterStatus {
   available: boolean;
   /** A packed drafter is already under the data directory. */
   present: boolean;
-  /** `<ocrHome>/strata/data`, where the pack lands. */
+  /** `<ocrHome>/engines/strata/data`, where the pack lands. */
   dir: string;
   job: DrafterJob | null;
 }
@@ -91,7 +91,7 @@ function stopProcess(pid: number): void {
 }
 
 function dataDir(): string {
-  return path.join(strataHost().ocrHome(), 'strata', 'data');
+  return path.join(strataHomeDir(), 'data');
 }
 
 /** Byte sizes pinned in the control bundle (`strata_control/drafting.py` FILES).

@@ -3,8 +3,9 @@
  *
  * Nothing is built: each file was fetched into the role it plays, and the
  * vendor's own `ready` branch names the pack folder plus the dense / PLE /
- * embedding GGUFs separately. The draft layer is still the general engine's
- * `mtp/rt` runtime, so this adapter shares it with `gguf-pack`.
+ * embedding GGUFs separately. The draft layer is the general engine's
+ * `mtp/rt` runtime, built by `draftLayerSteps` when the workspace ships the
+ * tools for it.
  */
 import path from 'node:path';
 import { controlsFor, profileFields } from '../fields.js';
@@ -59,6 +60,7 @@ function resolve(ctx: StrataLayoutContext): StrataLayoutResult {
   return {
     ok: true,
     layout: {
+      kind: 'ready-pack',
       workspace,
       entry,
       python,

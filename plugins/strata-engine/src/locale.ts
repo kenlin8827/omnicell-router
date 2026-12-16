@@ -40,9 +40,9 @@ export const runSpec = {
 export const runSpecAuto = {
   'en-US': 'Auto (recommended)',
   'zh-CN': '自动（推荐）',
-  'de-DE': 'Auto (empfohlen)',
-  'es-ES': 'Auto (recomendado)',
-  'fr-FR': 'Auto (recommandé)',
+  'de-DE': 'Automatisch (empfohlen)',
+  'es-ES': 'Automático (recomendado)',
+  'fr-FR': 'Automatique (recommandé)',
   'ja-JP': '自動（推奨）',
   'ko-KR': '자동(권장)',
   'pt-BR': 'Automático (recomendado)',
@@ -51,9 +51,9 @@ export const runSpecAuto = {
 export const runSpecHint = {
   'en-US': 'Keep Auto unless you need a specific drafter. Off uses none.',
   'zh-CN': '一般保持自动。没有特殊需要就别改。关闭则不用草稿器。',
-  'de-DE': 'Auto belassen, außer ein bestimmter Drafter ist nötig. Aus nutzt keinen.',
-  'es-ES': 'Deja Auto salvo que necesites un borrador concreto. Desactivado no usa ninguno.',
-  'fr-FR': 'Gardez Auto sauf besoin d’un brouillon précis. Désactivé n’en utilise aucun.',
+  'de-DE': 'Automatisch belassen, außer ein bestimmter Drafter ist nötig. Aus nutzt keinen.',
+  'es-ES': 'Deja el modo automático salvo que necesites un borrador concreto. Desactivado no usa ninguno.',
+  'fr-FR': 'Gardez le mode automatique sauf besoin d’un brouillon précis. Désactivé n’en utilise aucun.',
   'ja-JP': '特別な指定がなければ自動のまま。オフはドラフトを使いません。',
   'ko-KR': '특별한 필요가 없으면 자동을 유지하세요. 끄기는 드래프트를 쓰지 않습니다.',
   'pt-BR': 'Mantenha Automático salvo se precisar de um rascunho específico. Desligado não usa nenhum.',
@@ -71,14 +71,14 @@ export const runSpecOff = {
 };
 
 export const strataProfileIntro = {
-  'en-US': 'Strata runs from its own workspace: the gateway finds the tree (serve/, .venv/), matches this model\'s pack, and writes the run config — pack, shard, PLE table, expert profile, MTP head, context, KV — on every launch. Nothing here is required; these rows only override what the gateway could not infer.',
-  'zh-CN': 'Strata 从它自己的工作区运行：网关自己找到那棵树（serve/、.venv/）、按模型匹到对应的 pack，并在每次启动时生成运行配置——pack、分片、PLE 表、专家画像、MTP 头、上下文、KV。这里没有必填项；下面只是网关推断不出来时的覆盖。',
-  'de-DE': 'Strata läuft aus seinem eigenen Arbeitsbereich: Das Gateway findet den Baum (serve/, .venv/), ordnet das Pack des Modells zu und schreibt bei jedem Start die Laufzeitkonfiguration — Pack, Shard, PLE-Tabelle, Expertenprofil, MTP-Kopf, Kontext, KV. Hier ist nichts Pflicht; diese Zeilen überschreiben nur, was das Gateway nicht ableiten konnte.',
-  'es-ES': 'Strata se ejecuta desde su propio espacio de trabajo: la puerta de enlace encuentra el árbol (serve/, .venv/), empareja el pack de este modelo y escribe la configuración de ejecución —pack, fragmento, tabla PLE, perfil de expertos, cabeza MTP, contexto, KV— en cada arranque. Aquí nada es obligatorio; estas filas solo sobrescriben lo que la puerta de enlace no pudo deducir.',
-  'fr-FR': 'Strata s\'exécute depuis son propre espace de travail : la passerelle trouve l\'arborescence (serve/, .venv/), associe le pack de ce modèle et écrit la configuration d\'exécution — pack, shard, table PLE, profil d\'experts, tête MTP, contexte, KV — à chaque lancement. Rien ici n\'est obligatoire ; ces lignes ne remplacent que ce que la passerelle n\'a pas pu déduire.',
-  'ja-JP': 'Strata は自身のワークスペースから動作します。ゲートウェイがツリー（serve/、.venv/）を見つけ、このモデルの pack を対応づけ、起動のたびに実行構成——pack、シャード、PLE テーブル、エキスパートプロファイル、MTP ヘッド、コンテキスト、KV——を書き出します。ここに必須項目はありません。以下の行はゲートウェイが推測できなかった場合の上書きだけです。',
-  'ko-KR': 'Strata는 자체 워크스페이스에서 실행됩니다. 게이트웨이가 트리(serve/, .venv/)를 찾고 이 모델의 pack을 연결하며, 실행할 때마다 실행 구성을 기록합니다 — pack, 샤드, PLE 테이블, 전문가 프로필, MTP 헤드, 컨텍스트, KV. 여기서 필수 항목은 없습니다. 아래 항목은 게이트웨이가 추론하지 못했을 때의 재정의일 뿐입니다.',
-  'pt-BR': 'O Strata roda a partir do próprio workspace: o gateway encontra a árvore (serve/, .venv/), associa o pack deste modelo e grava a configuração de execução — pack, shard, tabela PLE, perfil de especialistas, cabeça MTP, contexto, KV — a cada inicialização. Nada aqui é obrigatório; estas linhas só substituem o que o gateway não conseguiu deduzir.',
+  'en-US': 'Strata runs from its own workspace and regenerates the run config on every launch. Every row here is an optional override — leave it empty to use what the gateway inferred.',
+  'zh-CN': 'Strata 从它自己的工作区运行，每次启动自动生成运行配置。下面全是可选的覆盖项，留空就按网关的推断运行。',
+  'de-DE': 'Strata läuft aus seinem eigenen Arbeitsbereich und erzeugt bei jedem Start die Laufzeitkonfiguration neu. Alles hier ist eine optionale Überschreibung — leer lassen, um die Ableitung des Gateways zu verwenden.',
+  'es-ES': 'Strata se ejecuta desde su propio espacio de trabajo y regenera la configuración de ejecución en cada arranque. Todo lo de aquí es una sobrescritura opcional: déjalo vacío para usar lo que dedujo la puerta de enlace.',
+  'fr-FR': 'Strata s\'exécute depuis son propre espace de travail et régénère la configuration d\'exécution à chaque lancement. Tout ici est une substitution facultative — laissez vide pour utiliser ce que la passerelle a déduit.',
+  'ja-JP': 'Strata は自身のワークスペースから動作し、起動のたびに実行構成を生成し直します。ここにあるのはすべて任意の上書きで、空欄ならゲートウェイの推測どおりに実行されます。',
+  'ko-KR': 'Strata는 자체 워크스페이스에서 실행되며 실행할 때마다 실행 구성을 새로 생성합니다. 여기 있는 항목은 모두 선택적 재정의이며, 비워 두면 게이트웨이가 추론한 값으로 실행됩니다.',
+  'pt-BR': 'O Strata roda a partir do próprio workspace e regenera a configuração de execução a cada inicialização. Tudo aqui é uma substituição opcional — deixe vazio para usar o que o gateway deduziu.',
 };
 
 export const strataWorkspace = {
@@ -93,14 +93,14 @@ export const strataWorkspace = {
 };
 
 export const strataWorkspaceHint = {
-  'en-US': 'The front-end (serve/server.py). Defaults to strata/runtime under the gateway home, installed with the engine. Change it only to use a different copy.',
-  'zh-CN': '前端（serve/server.py）。默认是网关主目录下的 strata/runtime，随引擎一起安装。只有要换一份时才改。',
-  'de-DE': 'Das Frontend (serve/server.py). Standard ist strata/runtime im Gateway-Home, zusammen mit der Engine installiert. Nur ändern, um eine andere Kopie zu nutzen.',
-  'es-ES': 'El frontal (serve/server.py). Por defecto, strata/runtime en la carpeta de la puerta de enlace, instalado con el motor. Cámbialo solo para usar otra copia.',
-  'fr-FR': 'Le frontal (serve/server.py). Par défaut : strata/runtime dans le dossier de la passerelle, installé avec le moteur. À modifier seulement pour une autre copie.',
-  'ja-JP': 'フロントエンド（serve/server.py）。既定はゲートウェイホームの strata/runtime で、エンジンと一緒にインストールされます。別のコピーを使うときだけ変更します。',
-  'ko-KR': '프런트엔드(serve/server.py)입니다. 기본값은 게이트웨이 홈의 strata/runtime이며 엔진과 함께 설치됩니다. 다른 사본을 쓸 때만 바꾸세요.',
-  'pt-BR': 'O front-end (serve/server.py). Padrão: strata/runtime na pasta do gateway, instalado com o motor. Altere só para usar outra cópia.',
+  'en-US': 'The front-end (serve/server.py). Defaults to engines/strata/runtime under the gateway home, installed with the engine. Change it only to use a different copy.',
+  'zh-CN': '前端（serve/server.py）。默认是网关主目录下的 engines/strata/runtime，随引擎一起安装。只有要换一份时才改。',
+  'de-DE': 'Das Frontend (serve/server.py). Standard ist engines/strata/runtime im Gateway-Home, zusammen mit der Engine installiert. Nur ändern, um eine andere Kopie zu nutzen.',
+  'es-ES': 'El frontal (serve/server.py). Por defecto, engines/strata/runtime en la carpeta de la puerta de enlace, instalado con el motor. Cámbialo solo para usar otra copia.',
+  'fr-FR': 'Le frontal (serve/server.py). Par défaut : engines/strata/runtime dans le dossier de la passerelle, installé avec le moteur. À modifier seulement pour une autre copie.',
+  'ja-JP': 'フロントエンド（serve/server.py）。既定はゲートウェイホームの engines/strata/runtime で、エンジンと一緒にインストールされます。別のコピーを使うときだけ変更します。',
+  'ko-KR': '프런트엔드(serve/server.py)입니다. 기본값은 게이트웨이 홈의 engines/strata/runtime이며 엔진과 함께 설치됩니다. 다른 사본을 쓸 때만 바꾸세요.',
+  'pt-BR': 'O front-end (serve/server.py). Padrão: engines/strata/runtime na pasta do gateway, instalado com o motor. Altere só para usar outra cópia.',
 };
 
 export const strataMmproj = {
@@ -137,14 +137,14 @@ export const strataKv = {
 };
 
 export const strataKvHint = {
-  'en-US': 'Written into the generated run config. int8 halves the KV memory; fp16 is the engine default.',
-  'zh-CN': '写进生成的运行配置。int8 把 KV 显存减半；fp16 是引擎默认值。',
-  'de-DE': 'Wird in die erzeugte Laufzeitkonfiguration geschrieben. int8 halbiert den KV-Speicher; fp16 ist der Standard der Engine.',
-  'es-ES': 'Se escribe en la configuración generada. int8 reduce a la mitad la memoria KV; fp16 es el valor por defecto del motor.',
-  'fr-FR': 'Écrit dans la configuration générée. int8 divise par deux la mémoire KV ; fp16 est la valeur par défaut du moteur.',
-  'ja-JP': '生成される実行構成に書き込まれます。int8 は KV メモリを半分に、fp16 はエンジンの既定値です。',
-  'ko-KR': '생성되는 실행 구성에 기록됩니다. int8은 KV 메모리를 절반으로, fp16은 엔진 기본값입니다.',
-  'pt-BR': 'Gravado na configuração gerada. int8 reduz pela metade a memória KV; fp16 é o padrão do motor.',
+  'en-US': 'int8 halves the KV memory; fp16 is the engine default.',
+  'zh-CN': 'int8 把 KV 显存减半；fp16 是引擎默认值。',
+  'de-DE': 'int8 halbiert den KV-Speicher; fp16 ist der Standard der Engine.',
+  'es-ES': 'int8 reduce a la mitad la memoria KV; fp16 es el valor por defecto del motor.',
+  'fr-FR': 'int8 divise par deux la mémoire KV ; fp16 est la valeur par défaut du moteur.',
+  'ja-JP': 'int8 は KV メモリを半分に、fp16 はエンジンの既定値です。',
+  'ko-KR': 'int8은 KV 메모리를 절반으로 줄이고, fp16은 엔진 기본값입니다.',
+  'pt-BR': 'int8 reduz pela metade a memória KV; fp16 é o padrão do motor.',
 };
 
 export const strataParallel = {
@@ -159,14 +159,14 @@ export const strataParallel = {
 };
 
 export const strataParallelHint = {
-  'en-US': 'Requests decoded together (2-8); the engine clamps to what VRAM fits. Empty = one at a time. Each slot costs ~0.56 GiB VRAM and slows single requests on smaller cards, so empty is right for most.',
-  'zh-CN': '同时解码的请求数（2-8），引擎按显存自动裁剪。留空 = 1 个接一个。每个槽位约占 0.56 GiB 显存，小显存单卡会降低单请求速度，建议留空。',
-  'de-DE': 'Gleichzeitig dekodierte Anfragen (2-8); die Engine begrenzt auf das, was der VRAM hergibt. Leer = eine nach der anderen. Jeder Slot kostet ~0,56 GiB VRAM und bremst Einzelanfragen auf kleineren Karten — leer ist meist richtig.',
-  'es-ES': 'Peticiones decodificadas a la vez (2-8); el motor lo recorta según la VRAM. Vacío = una tras otra. Cada ranura cuesta ~0,56 GiB de VRAM y ralentiza la petición única en tarjetas pequeñas, así que vacío suele ser lo correcto.',
-  'fr-FR': 'Requêtes décodées ensemble (2-8) ; le moteur plafonne selon la VRAM. Vide = une à la fois. Chaque slot coûte ~0,56 Gio de VRAM et ralentit la requête seule sur les petites cartes — vide convient dans la plupart des cas.',
-  'ja-JP': '同時にデコードするリクエスト数（2-8）。エンジンがVRAMに合わせて自動調整します。空欄 = 1件ずつ。各スロットは約0.56 GiBのVRAMを使い、小さめの単一GPUでは単一リクエストが遅くなるため、通常は空欄のままにします。',
-  'ko-KR': '동시에 디코딩하는 요청 수(2-8). 엔진이 VRAM에 맞게 자동으로 줄입니다. 비우면 = 한 번에 하나. 슬롯당 약 0.56GiB VRAM을 쓰며 작은 단일 카드에서는 단일 요청이 느려지므로 보통 비워 두세요.',
-  'pt-BR': 'Requisições decodificadas juntas (2-8); o motor limita ao que a VRAM comporta. Vazio = uma por vez. Cada slot custa ~0,56 GiB de VRAM e torna a requisição única mais lenta em placas menores — vazio costuma ser o certo.',
+  'en-US': 'Empty = one at a time; the engine clamps to what VRAM fits. Each slot costs ~0.56 GiB of VRAM and slows single requests on smaller cards, so empty is usually best.',
+  'zh-CN': '留空 = 逐个处理；引擎会按显存自动裁剪。每个槽位约多占 0.56 GiB 显存，显存小的单卡上会拖慢单请求，通常留空最好。',
+  'de-DE': 'Leer = nacheinander; die Engine begrenzt auf das, was der VRAM hergibt. Jeder Slot kostet ~0,56 GiB und bremst Einzelanfragen auf kleineren Karten — leer ist meist am besten.',
+  'es-ES': 'Vacío = una tras otra; el motor lo recorta según la VRAM. Cada ranura cuesta ~0,56 GiB y ralentiza las peticiones sueltas en tarjetas pequeñas, así que vacío suele ser lo mejor.',
+  'fr-FR': 'Vide = une à la fois ; le moteur plafonne selon la VRAM. Chaque slot coûte ~0,56 Gio et ralentit les requêtes isolées sur les petites cartes — vide est généralement le mieux.',
+  'ja-JP': '空欄 = 1 件ずつ。エンジンが VRAM に合わせて自動調整します。各スロットは約 0.56 GiB を使い、小型の単一 GPU では単発リクエストが遅くなるため、通常は空欄のままが最適です。',
+  'ko-KR': '비우면 = 한 번에 하나. 엔진이 VRAM에 맞게 자동으로 줄입니다. 슬롯당 약 0.56 GiB를 쓰고 작은 단일 카드에서는 단일 요청이 느려지므로 보통 비워 두는 것이 좋습니다.',
+  'pt-BR': 'Vazio = uma por vez; o motor limita ao que a VRAM comporta. Cada slot custa ~0,56 GiB e deixa a requisição única mais lenta em placas pequenas — vazio costuma ser o melhor.',
 };
 
 export const strataPython = {
@@ -214,14 +214,14 @@ export const strataDataRoot = {
 };
 
 export const strataDataRootHint = {
-  'en-US': 'Where packs/, models/ and mtp/ live. Defaults to strata/data under the gateway home.',
-  'zh-CN': 'packs/、models/、mtp/ 所在目录。默认是网关主目录下的 strata/data。',
-  'de-DE': 'Hier liegen packs/, models/ und mtp/. Standard ist strata/data im Gateway-Home.',
-  'es-ES': 'Donde viven packs/, models/ y mtp/. Por defecto, strata/data en la carpeta de la puerta de enlace.',
-  'fr-FR': 'Là où se trouvent packs/, models/ et mtp/. Par défaut : strata/data dans le dossier de la passerelle.',
-  'ja-JP': 'packs/、models/、mtp/ のあるディレクトリ。既定はゲートウェイホームの strata/data です。',
-  'ko-KR': 'packs/, models/, mtp/가 있는 디렉터리입니다. 기본값은 게이트웨이 홈의 strata/data입니다.',
-  'pt-BR': 'Onde ficam packs/, models/ e mtp/. Padrão: strata/data na pasta do gateway.',
+  'en-US': 'Where packs/, models/ and mtp/ live. Defaults to engines/strata/data under the gateway home.',
+  'zh-CN': 'packs/、models/、mtp/ 所在目录。默认是网关主目录下的 engines/strata/data。',
+  'de-DE': 'Hier liegen packs/, models/ und mtp/. Standard ist engines/strata/data im Gateway-Home.',
+  'es-ES': 'Donde viven packs/, models/ y mtp/. Por defecto, engines/strata/data en la carpeta de la puerta de enlace.',
+  'fr-FR': 'Là où se trouvent packs/, models/ et mtp/. Par défaut : engines/strata/data dans le dossier de la passerelle.',
+  'ja-JP': 'packs/、models/、mtp/ のあるディレクトリ。既定はゲートウェイホームの engines/strata/data です。',
+  'ko-KR': 'packs/, models/, mtp/가 있는 디렉터리입니다. 기본값은 게이트웨이 홈의 engines/strata/data입니다.',
+  'pt-BR': 'Onde ficam packs/, models/ e mtp/. Padrão: engines/strata/data na pasta do gateway.',
 };
 
 export const strataSectionAdvanced = {
@@ -233,4 +233,15 @@ export const strataSectionAdvanced = {
   'ja-JP': '詳細',
   'ko-KR': '고급',
   'pt-BR': 'Avançado',
+};
+
+export const strataEstimateDetail = {
+  'en-US': 'Strata vendor estimate for this dedicated shape pack under a CUDA card: weights, KV / working memory and the routed experts the card holds; RAM counts the host-side part (PLE / Engram tables, experts the card cannot hold, vision / host cache) without the OS or driver reserve. Runtime scratch and other programs are excluded.',
+  'zh-CN': 'Strata 厂商估算（按 CUDA 显卡）：专用形状包的权重、KV / 工作内存与显卡可容纳的路由专家；内存计主机侧部分（PLE / Engram 表、显卡放不下的专家、视觉 / 主机缓存），不含系统与驱动预留。不含运行时临时缓冲及其他程序占用。',
+  'de-DE': 'Strata-Herstellerschätzung für dieses dedizierte Shape-Pack auf einer CUDA-Karte: Gewichte, KV-/Arbeitsspeicher und die auf der Karte gehaltenen Experten; RAM zählt den Host-Anteil (PLE-/Engram-Tabellen, nicht auf der Karte gehaltene Experten, Vision-/Host-Cache) ohne Betriebssystem- oder Treiberreserve. Laufzeittemporärspeicher und andere Programme sind nicht enthalten.',
+  'es-ES': 'Estimación del fabricante de Strata para este paquete de forma dedicado en una tarjeta CUDA: pesos, memoria KV / de trabajo y los expertos enrutados que caben en la tarjeta; la RAM cuenta la parte del host (tablas PLE / Engram, expertos que no caben en la tarjeta, visión / caché del host) sin la reserva del sistema ni del controlador. Se excluyen los temporales de ejecución y otros programas.',
+  'fr-FR': 'Estimation de l’éditeur Strata pour ce pack de forme dédié sur une carte CUDA : poids, mémoire KV / de travail et les experts routés tenus par la carte ; la RAM compte la part hôte (tables PLE / Engram, experts que la carte ne peut pas tenir, vision / cache hôte) sans la réserve du système ni du pilote. Les tampons temporaires d’exécution et les autres programmes sont exclus.',
+  'ja-JP': 'CUDA カード向け Strata ベンダー推定です。専用シェイプパックの重み、KV / 作業メモリ、カードに収まるルーテッドエキスパートを VRAM に、ホスト側の部分（PLE / Engram テーブル、カードに収まらないエキスパート、視覚 / ホストキャッシュ）を RAM に計上します。OS やドライバーの予約、実行時の一時バッファ、他のプログラムは含みません。',
+  'ko-KR': 'CUDA 카드 기준 Strata 벤더 추정입니다. 전용 셰이프 팩의 가중치, KV / 작업 메모리, 카드에 들어가는 라우팅 전문가를 VRAM으로, 호스트 측 부분(PLE / Engram 표, 카드에 들어가지 않는 전문가, 비전 / 호스트 캐시)을 RAM으로 계산하며 OS와 드라이버 예약은 제외합니다. 런타임 임시 버퍼와 다른 프로그램은 포함하지 않습니다.',
+  'pt-BR': 'Estimativa do fornecedor Strata para este pacote de forma dedicado em uma placa CUDA: pesos, memória KV / de trabalho e os especialistas roteados que a placa comporta; a RAM conta a parte do host (tabelas PLE / Engram, especialistas que a placa não comporta, visão / cache do host) sem a reserva do sistema nem do driver. Buffers temporários de execução e outros programas ficam de fora.',
 };

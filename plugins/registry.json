@@ -61,7 +61,11 @@
       method: 'code',
     },
     {
-      repo: 'omnicell-router-plugins/magnitude-engine',
+      repo: 'omnicell-router-plugins/poly-strata-engine',
+      method: 'code',
+    },
+    {
+      repo: 'omnicell-router-plugins/llm-asm-engine',
       method: 'code',
     },
   ],

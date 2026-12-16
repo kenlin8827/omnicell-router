@@ -1,3 +1,4 @@
+import path from 'node:path';
 /**
  * The host seam (ADR-0049 §4): the core capabilities this engine needs, handed
  * in by the LOADER (the plugin host in production, a test fixture in tests) —
@@ -32,4 +33,9 @@ export function strataHost(): StrataPluginHost {
 /** Test seam: drop the host (test teardown). */
 export function resetStrataHost(): void {
   host = null;
+}
+
+/** All engine-owned runtime data shares the binary installation's namespace. */
+export function strataHomeDir(): string {
+  return path.join(strataHost().engineInstallRoot(), 'strata');
 }

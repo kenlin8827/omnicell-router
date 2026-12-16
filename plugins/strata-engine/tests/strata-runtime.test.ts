@@ -7,7 +7,7 @@
  *     included), so the spawned process is the vendor front-end (`serve/server.py`).
  *  2. The front-end reads a run config whose contents ARE the engine command
  *     line. That config is GENERATED here. The front-end and the data
- *     directory live under the gateway home (`<ocrHome>/strata/runtime` and
+ *     directory live under the gateway home (`<ocrHome>/engines/strata/runtime` and
  *     `strata/data`, ADR-0045 §13) — a checkout beside the model file is not
  *     an install. The exe is the one this gateway installed.
  */
@@ -18,19 +18,20 @@ import path from 'node:path';
 import {
   STRATA_RUNTIME,
   buildStrataConfig,
-  inplaceMtpDrafts,
-  matchPack,
   normalizeStrataProfile,
+  projectorChoicesForModel,
   resolveStrataLayout,
+  resourcePlan,
   setStrataCatalogForTests,
   strataConfigPath,
   strataEngineArgs,
   strataPackTarget,
   strataRuntimeDir,
 } from '../src/index.js';
+import type { EngineCatalog } from '../../../backend/src/local/engine-runtime.js';
 import { getOcrHomeDir } from '../../../backend/src/cli/paths.js';
 import { installStrataForTests, uninstallStrataForTests } from '../test-boot.js';
-import { buildGguf } from '../../../backend/tests/helpers/gguf-builder.js';
+import { shapeComponentsEnv } from '../src/components.js';
 import { makeStrataWorkspace, type StrataFixture } from './strata-fixture.js';
 
 const fixtures: StrataFixture[] = [];
@@ -55,10 +56,49 @@ afterAll(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-function workspace(options?: { slug?: string; modelDir?: string; fileName?: string; withPack?: boolean }): StrataFixture {
+function workspace(options?: { modelDir?: string; fileName?: string; withPack?: boolean }): StrataFixture {
   const fixture = makeStrataWorkspace(options);
   fixtures.push(fixture);
+  // The fixture model is a READY-MADE pack row. Without a pinned family the
+  // policy gate would refuse it before any layout could resolve, so the
+  // fixture registers the family a local install of one would have.
+  setStrataCatalogForTests(readyCatalogFor(fixture.modelPath));
   return fixture;
+}
+
+/** A ready-pack family pinning the fixture's own anchor: the roles a local
+ *  install of a dedicated-pack family carries. */
+function readyCatalogFor(modelPath: string): EngineCatalog {
+  const fileName = path.basename(modelPath);
+  const files = [
+    { path: fileName, size: 1, sha256: 'a'.repeat(64), role: 'dense' },
+    { path: 'ple-fp8.gguf', size: 1, sha256: 'a'.repeat(64), role: 'ple' },
+    { path: 'pack/index.txt', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/dense.bin', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/native_experts.txt', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+    { path: 'pack/tokenizer/tokenizer.json', size: 1, sha256: 'a'.repeat(64), role: 'pack' },
+  ];
+  return {
+    families: [
+      {
+        id: 'fixture-ready',
+        title: 'Fixture ready pack',
+        by: 'vendor',
+        about: '',
+        layout: { kind: 'ready-pack', roles: ['pack', 'dense', 'ple'] },
+        models: [
+          {
+            id: 'fixture',
+            about: '',
+            repo: 'vendor/fixture',
+            revision: 'a'.repeat(40),
+            files,
+            downloadBytes: files.length,
+          },
+        ],
+      },
+    ],
+  };
 }
 
 afterEach(() => {
@@ -139,70 +179,80 @@ describe('layout discovery', () => {
   });
 
   test('a workspace that is not on disk is reported by artefact, not by asking for a directory', () => {
-    const orphan = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-orphan-'));
-    extraRoots.push(orphan);
-    const modelPath = path.join(orphan, 'loose-model.gguf');
-    fs.writeFileSync(modelPath, '');
-    const resolved = resolveStrataLayout({ modelPath });
+    // The model IS in a dedicated family; only the front-end is gone. That gap
+    // is a part the engines page installs, so the refusal is CODED: the
+    // console translates it and links to that part's row instead of rendering
+    // the English prose verbatim.
+    const ws = workspace();
+    fs.rmSync(ws.workspace, { recursive: true, force: true });
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
     expect(resolved.ok).toBe(false);
     if (resolved.ok) return;
     expect(resolved.missing.join(' ')).toContain(strataRuntimeDir());
     expect(resolved.reason).toContain('front-end runtime');
     expect(resolved.reason).toContain('Inference Engines');
-    // The fix is a part the engines page installs, so the refusal is CODED:
-    // the console translates it and links to that part's row instead of
-    // rendering the English prose verbatim.
     expect(resolved.code).toBe('front-end-required');
   });
 
-  test('a pack is matched by the model folder name, and a tie is reported not broken', () => {
-    const ws = workspace();
-    const packs = path.join(ws.dataRoot, 'packs');
-    expect(matchPack(packs, ws.modelPath).pack).toBe(ws.pack);
-
-    // Two packs sharing every token: the guess would run the wrong weights.
-    const rival = path.join(packs, 'swift-iq2_xs');
-    fs.mkdirSync(rival, { recursive: true });
-    fs.writeFileSync(path.join(rival, 'dense.bin'), '');
-    fs.writeFileSync(path.join(rival, 'native_experts.txt'), '');
-    const tied = matchPack(packs, path.join(ws.dataRoot, 'models', 'merged', 'iq2_xs-unnamed-00001-of-00002.gguf'));
-    expect(tied.pack).toBeUndefined();
-    expect(tied.ambiguous?.length).toBe(2);
+  test('a file no dedicated family pins is refused by name, with the console code', () => {
+    // The retired generic GGUF routes would have read this file as it is (or
+    // packed it) — `gguf-inplace` is what kept Ornith's 18.66 GiB of experts
+    // in host RAM and tripped the ADR-0055 floor. This engine now serves its
+    // dedicated packs only, and the refusal says where the file DOES run.
+    const orphan = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-generic-'));
+    extraRoots.push(orphan);
+    const modelPath = path.join(orphan, 'Ornith-1.5-35B-A3B-Q4_K_M.gguf');
+    fs.writeFileSync(modelPath, '');
+    const resolved = resolveStrataLayout({ modelPath });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.code).toBe('dedicated-pack-required');
+    expect(resolved.reason).toContain('PolyStrata');
+    // Nothing the gateway can build, and nothing to install on the engines
+    // page: the fix is a different engine, not a part.
+    expect(resolved.buildable).toBeUndefined();
+    expect(resolved.part).toBeUndefined();
   });
 
-  test('a pack without the completion marker is not a pack (ADR-0045 §9)', () => {
-    // iq_pack.py publishes native_experts.txt LAST; a directory with weights
-    // but no marker is a half-written pack (an interrupted build) and must
-    // never match — the engine would load a truncated weight set.
+  test('a pack without the completion marker is not a pack', () => {
+    // The packer publishes native_experts.txt LAST; a folder with weights but
+    // no marker is a half-written pack (an interrupted install) and must never
+    // match — the engine would load a truncated weight set.
     const ws = workspace();
     fs.rmSync(path.join(ws.pack, 'native_experts.txt'));
-    expect(matchPack(path.join(ws.dataRoot, 'packs'), ws.modelPath).pack).toBeUndefined();
     const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
     expect(resolved.ok).toBe(false);
     if (resolved.ok) return;
-    // Everything else resolved, so the missing pack is the buildable case.
-    expect(resolved.buildable).toBe(true);
+    expect(resolved.missing.join(' ')).toContain('native_experts.txt');
+    // A ready-made pack is INSTALLED, never built by the gateway.
+    expect(resolved.buildable).toBeUndefined();
   });
 
   test('a model file anywhere uses the gateway runtime (ADR-0045 §13)', () => {
-    const ws = workspace();
+    workspace();
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-outside-'));
     extraRoots.push(outside);
-    const outsideModel = path.join(outside, 'moe-model', 'moe.gguf');
-    fs.mkdirSync(path.dirname(outsideModel), { recursive: true });
+    const repo = path.join(outside, 'moe-model');
+    const outsideModel = path.join(repo, 'moe.gguf');
+    fs.mkdirSync(repo, { recursive: true });
     fs.writeFileSync(outsideModel, '');
-    const resolved = resolveStrataLayout({ modelPath: outsideModel });
-    // The front-end resolved. Only the pack is missing: this folder name
-    // matches nothing under the gateway data dir, which is the buildable case.
-    expect(resolved.ok).toBe(false);
-    if (resolved.ok) return;
-    expect(resolved.missing.join(' ')).not.toContain('serve/server.py');
-    expect(resolved.buildable).toBe(true);
-    expect(ws.workspace).toBe(strataRuntimeDir());
+    // A ready pack's role files travel WITH the model's repo tree...
+    for (const rel of ['ple-fp8.gguf', 'pack/index.txt', 'pack/dense.bin', 'pack/native_experts.txt']) {
+      const file = path.join(repo, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '');
+    }
+    setStrataCatalogForTests(readyCatalogFor(outsideModel));
+    const resolved = resolveStrataLayout({ modelPath: outsideModel, profile: { drafting: 'off' } });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    // ...while the front-end and the data dir still come from the gateway home.
+    expect(resolved.layout.workspace).toBe(strataRuntimeDir());
+    expect(resolved.layout.pack).toBe(path.join(repo, 'pack'));
   });
 
   test('a setup pin to a real front-end overrides the gateway runtime', async () => {
-    workspace();
+    const ws = workspace();
     const pin = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-pin-'));
     extraRoots.push(pin);
     const pinWs = path.join(pin, 'runtime');
@@ -217,11 +267,10 @@ describe('layout discovery', () => {
     const settingsFile = path.join(getOcrHomeDir(), 'local-settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify({ engineSetup: { strata: { workspace: pinWs } } }), 'utf8');
     try {
-      const modelPath = path.join(getOcrHomeDir(), 'strata', 'data', 'models', 'abl-IQ2_XS', 'x.gguf');
       const steps = await STRATA_RUNTIME.spawnPlan!(
         {
           runId: 'pin-1',
-          modelPath,
+          modelPath: ws.modelPath,
           profile: undefined,
           port: 8000,
           host: '127.0.0.1',
@@ -244,13 +293,160 @@ describe('layout discovery', () => {
   });
 });
 
+describe('projector discovery', () => {
+  test('a shape pack offers only its pinned vision role, never a stray mmproj', () => {
+    const PACK = 'Qwen4-35B-A3B-Compact.strata';
+    const PLE = 'Qwen4-35B-A3B-PLE-Q4.gguf';
+    const VIS = 'Qwen4-35B-A3B-Vision.strata';
+    const ws = workspace({ modelDir: 'shape-vision', fileName: PACK, withPack: false });
+    const dir = path.dirname(ws.modelPath);
+    fs.writeFileSync(path.join(dir, PLE), '');
+    fs.writeFileSync(path.join(dir, VIS), '');
+    // A GGUF projector beside a shape pack is unreadable by that layout.
+    fs.writeFileSync(path.join(dir, 'mmproj-decoy.gguf'), '');
+    setStrataCatalogForTests({
+      families: [{
+        id: 'q4lite',
+        title: 'Shape family',
+        by: 'vendor',
+        about: '',
+        layout: { kind: 'shape-pack', roles: ['pack', 'ple', 'vision'], component: 'strata-q4-lite' },
+        models: [{
+          id: 'compact',
+          about: '',
+          repo: 'vendor/shape-family',
+          files: [
+            { path: PACK, size: 1, sha256: 'e'.repeat(64), role: 'pack' },
+            { path: PLE, size: 1, sha256: 'e'.repeat(64), role: 'ple' },
+            { path: VIS, size: 1, sha256: 'e'.repeat(64), role: 'vision' },
+          ],
+          downloadBytes: 3,
+        }],
+      }],
+    } as never);
+
+    const choices = projectorChoicesForModel({ modelPath: ws.modelPath });
+    expect(choices).toEqual([{ filePath: path.resolve(path.join(dir, VIS)), source: 'catalog' }]);
+    expect(STRATA_RUNTIME.projectorChoices?.({ filePath: ws.modelPath, meta: null, companions: [] })).toEqual(choices);
+  });
+
+  test('a ready pack offers its companions, the catalog pin and the on-disk scan', () => {
+    const MODEL = 'Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf';
+    const MM = 'mmproj-Qwen3.8-Flash-Next-BF16.gguf';
+    const ws = workspace({ modelDir: 'qwen-iq2', fileName: MODEL });
+    const companion = path.join(ws.dataRoot, 'shared', 'mmproj-extra.gguf');
+    fs.mkdirSync(path.dirname(companion), { recursive: true });
+    fs.writeFileSync(companion, '');
+    // The catalog's own pin lives in the repo tree, joined to the anchor's dir.
+    const pinned = path.join(path.dirname(ws.modelPath), MM);
+    fs.writeFileSync(pinned, '');
+    const catalog = readyCatalogFor(ws.modelPath);
+    catalog.families[0].models[0].mmproj = { path: MM, size: 1, sha256: 'a'.repeat(64) };
+    setStrataCatalogForTests(catalog);
+
+    const rows = projectorChoicesForModel({ modelPath: ws.modelPath, companions: [companion] });
+    expect(rows[0]).toEqual({ filePath: companion, source: 'model' });
+    expect(rows[1]).toEqual({ filePath: pinned, source: 'catalog' });
+    // The fixture's `data/models/mmproj-*.gguf` is seen by the generic scan.
+    expect(rows).toContainEqual({ filePath: ws.mmproj, source: 'scan' });
+  });
+
+  test('a file outside every Strata family is never offered a projector', () => {
+    const ws = workspace({ modelDir: 'stray', fileName: 'not-a-strata-model.gguf', withPack: false });
+    // The fixture registered its own family; the real question is a file NO
+    // family pins, so the table is emptied for this call.
+    setStrataCatalogForTests(null);
+    expect(projectorChoicesForModel({ modelPath: ws.modelPath })).toEqual([]);
+  });
+});
+
+describe('draft sidecar discovery', () => {
+  const PACK = 'Qwen4-35B-A3B-Compact.strata';
+  const PLE = 'Qwen4-35B-A3B-PLE-Q4.gguf';
+  const MTP = 'Qwen4-35B-A3B-MTP.strata';
+
+  function shapeFamilyWorkspace(): { modelPath: string; dir: string } {
+    const ws = workspace({ modelDir: 'shape-draft', fileName: PACK, withPack: false });
+    const dir = path.dirname(ws.modelPath);
+    fs.writeFileSync(path.join(dir, PLE), '');
+    setStrataCatalogForTests({
+      families: [{
+        id: 'q4lite',
+        title: 'Shape family',
+        by: 'vendor',
+        about: '',
+        layout: { kind: 'shape-pack', roles: ['pack', 'ple', 'mtp'], component: 'strata-q4-lite', flags: { model: '--native', mtp: '--mtp', spec: '--spec' } },
+        models: [{
+          id: 'compact',
+          about: '',
+          repo: 'vendor/shape-family',
+          files: [
+            { path: PACK, size: 1, sha256: 'e'.repeat(64), role: 'pack' },
+            { path: PLE, size: 1, sha256: 'e'.repeat(64), role: 'ple' },
+            { path: MTP, size: 1, sha256: 'e'.repeat(64), role: 'mtp' },
+          ],
+          downloadBytes: 3,
+        }],
+      }],
+    } as never);
+    return { modelPath: ws.modelPath, dir };
+  }
+
+  test('a shape pack answers its pinned MTP sidecar, present or missing', () => {
+    const { modelPath, dir } = shapeFamilyWorkspace();
+    const expected = path.join(dir, MTP);
+    // Missing on disk: the row is still ANSWERED (the store marks it
+    // unavailable), so the run form shows "MTP — missing file" instead of
+    // silently offering no drafter at all.
+    expect(STRATA_RUNTIME.draftChoices?.({ filePath: modelPath, meta: null })).toEqual([
+      { value: 'mtp', label: 'MTP', source: 'artifact', filePath: expected },
+    ]);
+    fs.writeFileSync(expected, '');
+    expect(STRATA_RUNTIME.draftChoices?.({ filePath: modelPath, meta: null })).toEqual([
+      { value: 'mtp', label: 'MTP', source: 'artifact', filePath: expected },
+    ]);
+  });
+
+  test('a family that pins no sidecar answers nothing', () => {
+    const ws = workspace({ modelDir: 'shape-nodraft', fileName: PACK, withPack: false });
+    const dir = path.dirname(ws.modelPath);
+    fs.writeFileSync(path.join(dir, PLE), '');
+    setStrataCatalogForTests({
+      families: [{
+        id: 'q4lite',
+        title: 'Shape family',
+        by: 'vendor',
+        about: '',
+        layout: { kind: 'shape-pack', roles: ['pack', 'ple'], component: 'strata-q4-lite' },
+        models: [{
+          id: 'compact',
+          about: '',
+          repo: 'vendor/shape-nodraft',
+          files: [
+            { path: PACK, size: 1, sha256: 'e'.repeat(64), role: 'pack' },
+            { path: PLE, size: 1, sha256: 'e'.repeat(64), role: 'ple' },
+          ],
+          downloadBytes: 2,
+        }],
+      }],
+    } as never);
+    expect(STRATA_RUNTIME.draftChoices?.({ filePath: ws.modelPath, meta: null })).toEqual([]);
+  });
+
+  test('a file outside every family answers nothing', () => {
+    const ws = workspace({ modelDir: 'stray-draft', fileName: 'not-a-strata-model.gguf', withPack: false });
+    setStrataCatalogForTests(null);
+    expect(STRATA_RUNTIME.draftChoices?.({ filePath: ws.modelPath, meta: null })).toEqual([]);
+  });
+});
+
 describe('setup card paths (ADR-0045 §13)', () => {
   test('shows the gateway directories even when the files are not there yet', () => {
-    fs.rmSync(path.join(getOcrHomeDir(), 'strata', 'runtime'), { recursive: true, force: true });
+    fs.rmSync(path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime'), { recursive: true, force: true });
     const resolved = STRATA_RUNTIME.setup?.resolve?.({});
     const workspaceDir = strataRuntimeDir();
     expect(resolved?.workspace).toBe(workspaceDir);
-    expect(resolved?.dataRoot).toBe(path.join(getOcrHomeDir(), 'strata', 'data'));
+    expect(resolved?.dataRoot).toBe(path.join(getOcrHomeDir(), 'engines', 'strata', 'data'));
     const pythonName = process.platform === 'win32' ? path.join('python', 'python.exe') : path.join('python', 'bin', 'python3');
     expect(resolved?.python).toBe(path.join(workspaceDir, pythonName));
   });
@@ -276,12 +472,13 @@ describe('setup card paths (ADR-0045 §13)', () => {
 });
 
 describe('the generated config', () => {
-  test('carries the engine command line: pack, shard, PLE, expert profile, draft, ctx, kv', () => {
+  test('carries the engine command line: pack, dense anchor, PLE, expert profile, draft, ctx, kv', () => {
     const ws = workspace();
     const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
     if (!resolved.ok) throw new Error(resolved.reason);
     const args = strataEngineArgs({ layout: resolved.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8' });
-    expect(args.slice(0, 6)).toEqual(['--pack', ws.pack, '--native', ws.modelPath, '--ple-gguf', ws.modelPath]);
+    expect(args.slice(0, 6)).toEqual(['--pack', ws.pack, '--native', ws.modelPath, '--native-dense-gguf', ws.modelPath]);
+    expect(args[args.indexOf('--ple-gguf') + 1]).toBe(path.join(path.dirname(ws.modelPath), 'ple-fp8.gguf'));
     expect(args[args.indexOf('--expert-profile') + 1]).toBe(ws.expertProfile);
     expect(args[args.indexOf('--expert-cache') + 1]).toBe('auto');
     expect(args[args.indexOf('--spec') + 1]).toBe('4');
@@ -480,7 +677,7 @@ describe('the generated config', () => {
       engineExe: 'strata.exe',
       ctx: 4096,
       kv: 'int8',
-      resources: { mode: 'work', reserveMib: 1536, ramKeepGib: 7 },
+      resources: { mode: 'work', reserveMib: 1536, host: 'general', ramKeepGib: 7 },
     });
     const args = work.args as string[];
     expect(args[args.indexOf('--vram-reserve-mib') + 1]).toBe('1536');
@@ -492,7 +689,7 @@ describe('the generated config', () => {
       engineExe: 'strata.exe',
       ctx: 4096,
       kv: 'int8',
-      resources: { mode: 'performance', reserveMib: 1024 },
+      resources: { mode: 'performance', reserveMib: 1024, host: 'general' },
     });
     expect((perf.args as string[])[(perf.args as string[]).indexOf('--vram-reserve-mib') + 1]).toBe('1024');
     expect(perf.env).toBeUndefined();
@@ -500,6 +697,83 @@ describe('the generated config', () => {
     // The switch is unknown: the engine's own defaults stand, no flag invented.
     const none = buildStrataConfig({ layout: resolved.layout, modelPath: ws.modelPath, engineExe: 'strata.exe', ctx: 4096, kv: 'int8' });
     expect(none.args as string[]).not.toContain('--vram-reserve-mib');
+  });
+
+  test('the RAM-keep rule follows the HOST: q4-lite keeps its vendor figures', () => {
+    const gb = 1_073_741_824;
+    // The q4-lite host (Qwen4 family): a fifth of the machine at "leave
+    // room" — 13 GiB on a 64 GB PC, not the general rule's 8 — and a fixed
+    // 2 GiB at "full performance", so the switch moves a RAM figure in BOTH
+    // modes (its VRAM figures are equal on a ≤16 GB card by the same rule).
+    expect(resourcePlan({ headroom: true, host: 'q4-lite', vramMb: 12288, ramBytes: 64 * gb }))
+      .toEqual({ mode: 'work', reserveMib: 1536, host: 'q4-lite', ramKeepGib: 13 });
+    expect(resourcePlan({ headroom: false, host: 'q4-lite', vramMb: 12288, ramBytes: 64 * gb }))
+      .toEqual({ mode: 'performance', reserveMib: 1536, host: 'q4-lite', ramKeepGib: 2 });
+    // The general engine keeps the launch-budget rule unchanged: 5–8 GiB in
+    // work, no extra figure in performance.
+    expect(resourcePlan({ headroom: true, vramMb: 12288, ramBytes: 64 * gb }))
+      .toEqual({ mode: 'work', reserveMib: 1536, host: 'general', ramKeepGib: 8 });
+    expect(resourcePlan({ headroom: false, vramMb: 12288, ramBytes: 64 * gb }))
+      .toEqual({ mode: 'performance', reserveMib: 1536, host: 'general' });
+  });
+
+  test('the q4-lite host reads the RAM keep as its own flag, never as the env name', () => {
+    const ws = workspace();
+    const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
+    if (!resolved.ok) throw new Error(resolved.reason);
+    // The vendor's channel for this family is the engine flag (MiB); the
+    // `STRATA_RAM_KEEP_GIB` variable is a name only the general program reads.
+    const work = buildStrataConfig({
+      layout: resolved.layout,
+      modelPath: ws.modelPath,
+      engineExe: 'strata.exe',
+      ctx: 4096,
+      kv: 'int8',
+      resources: { mode: 'work', reserveMib: 1536, host: 'q4-lite', ramKeepGib: 13 },
+    });
+    const args = work.args as string[];
+    expect(args[args.indexOf('--ram-reserve-mib') + 1]).toBe('13312');
+    expect(work.env).toBeUndefined();
+
+    // "Full performance" still states the vendor's fixed 2 GiB — the engine's
+    // own default is not the contract.
+    const perf = buildStrataConfig({
+      layout: resolved.layout,
+      modelPath: ws.modelPath,
+      engineExe: 'strata.exe',
+      ctx: 4096,
+      kv: 'int8',
+      resources: { mode: 'performance', reserveMib: 1536, host: 'q4-lite', ramKeepGib: 2 },
+    });
+    expect((perf.args as string[])[(perf.args as string[]).indexOf('--ram-reserve-mib') + 1]).toBe('2048');
+  });
+
+  test('the components mirror shows the installed engine so its version-gated flags survive', () => {
+    // The front-end keeps `--ram-reserve-mib` only when its components scan can
+    // read this engine's manifest (STRATA_COMPONENTS_DIR wins over the default
+    // tree); the gateway's own store is invisible to that scan, so the launch
+    // mirrors the package as one junction in the shape the scan expects.
+    const pkg = path.join(home, 'engines', 'shapes', 'q4_lite', '0.1.75.1-cuda13');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'engine-component.json'), JSON.stringify({ id: 'strata-q4-lite', version: '0.1.75.1', platform: 'windows-x86_64', backend: 'cuda', shape: 'q4_lite' }));
+    const env = shapeComponentsEnv(path.join(pkg, 'strata-q4-lite.exe'));
+    const engineDir = path.join(home, 'engines', 'strata', 'components', 'shapes', 'q4_lite', 'engine');
+    expect(env).toEqual({ STRATA_COMPONENTS_DIR: path.join(home, 'engines', 'strata', 'components') });
+    const link = path.join(engineDir, '0.1.75.1-windows-x86_64-cuda');
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    // The scan reads the manifest through the junction; the run config keeps
+    // its absolute exe, so nothing is resolved or hashed through this view.
+    expect(JSON.parse(fs.readFileSync(path.join(link, 'engine-component.json'), 'utf8')).version).toBe('0.1.75.1');
+    // A later launch on another engine must not be outranked by a stale
+    // junction: the mirror holds exactly the package being launched.
+    const newer = path.join(home, 'engines', 'shapes', 'q4_lite', '0.1.76-cuda13');
+    fs.mkdirSync(newer, { recursive: true });
+    fs.writeFileSync(path.join(newer, 'engine-component.json'), JSON.stringify({ id: 'strata-q4-lite', version: '0.1.76', platform: 'windows-x86_64', backend: 'cuda', shape: 'q4_lite' }));
+    shapeComponentsEnv(path.join(newer, 'strata-q4-lite.exe'));
+    expect(fs.readdirSync(engineDir)).toEqual(['0.1.76-windows-x86_64-cuda']);
+    // A package without a manifest is not mirrored: the gates answer exactly
+    // as they did before (flags dropped), never pass a flag on a guess.
+    expect(shapeComponentsEnv(path.join(home, 'engines', 'shapes', 'nowhere', 'strata-q4-lite.exe'))).toBeUndefined();
   });
 
   test('parallel is a server-level config key, never an engine flag (ADR-0045 §12)', () => {
@@ -516,32 +790,29 @@ describe('the generated config', () => {
 });
 
 describe('strata runtime', () => {
-  const moeMeta = { ok: true as const, arch: 'qwen4exp', layers: 48, experts: 512 };
-
-  test('serves a MoE whose workspace resolves, with NO profile at all', () => {
-    // The complaint this rule answers: a supported model must not be shown as
-    // "needs setup" because the operator declined to type a directory.
-    const orphan = STRATA_RUNTIME.serves({ modelPath: 'loose/moe.gguf', meta: moeMeta as never, profile: undefined });
-    expect(orphan.serves).toBe(false);
-    expect(orphan.family).toBe(true);
-    expect(orphan.needsSetup).toBeUndefined();
-    expect(orphan.reason).toContain('serve/server.py');
-    // Coded, so the console shows its own sentence and the engines-page jump.
-    expect(orphan.code).toBe('front-end-required');
-
-    const ws = workspace();
-    const ready = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: moeMeta as never, profile: undefined });
-    expect(ready.serves).toBe(true);
-    expect(ready.family).toBe(true);
+  test('refuses a generic GGUF by name, whatever its header says', () => {
+    // The retired `gguf-inplace` route is what kept every expert resident in
+    // host RAM and tripped the ADR-0055 floor on the Ornith launch; both
+    // generic GGUF routes now belong to the PolyStrata engine and llama.cpp.
+    // The policy gate answers before any header (or the front-end) is read,
+    // and `family: false` says this engine has no row for the file at all.
+    for (const meta of [{ ok: true, arch: 'qwen3moe', experts: 128 }, { ok: false, reason: 'truncated' }, null]) {
+      const verdict = STRATA_RUNTIME.serves({ modelPath: 'loose/moe.gguf', meta: meta as never, profile: undefined });
+      expect(verdict.serves).toBe(false);
+      expect(verdict.family).toBe(false);
+      expect(verdict.code).toBe('dedicated-pack-required');
+      expect(verdict.reason).toContain('PolyStrata');
+      expect(verdict.needsSetup).toBeUndefined();
+    }
   });
 
-  test('still refuses a dense checkpoint by name', () => {
+  test('serves a dedicated pack whose workspace resolves, with NO profile at all', () => {
+    // The complaint this rule answers: a supported model must not be shown as
+    // "needs setup" because the operator declined to type a directory.
     const ws = workspace();
-    const verdict = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: { ok: true, arch: 'llama', experts: 0 } as never, profile: undefined });
-    expect(verdict.serves).toBe(false);
-    expect(verdict.reason).toContain('dense');
-    // Prose only: nothing on the engines page clears "this file is dense".
-    expect(verdict.code).toBeUndefined();
+    const ready = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: { ok: true, arch: 'qwen4exp', layers: 48, experts: 512 } as never, profile: undefined });
+    expect(ready.serves).toBe(true);
+    expect(ready.family).toBe(true);
   });
 
   test('a shape family with no component names the missing engine as a part to install', () => {
@@ -795,7 +1066,7 @@ describe('strata runtime', () => {
     if (!resolved.ok) return;
     expect(resolved.layout.mtp).toBe(sidecar);
     expect(resolved.layout.mtpSpec).toBe(2);
-    const args = strataEngineArgs({ layout: resolved.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8', kind: 'shape-pack' });
+    const args = strataEngineArgs({ layout: resolved.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8' });
     expect(args).toEqual([
       '--native', ws.modelPath,
       '--ple-gguf', path.join(path.dirname(ws.modelPath), SHAPE_PLE),
@@ -808,7 +1079,7 @@ describe('strata runtime', () => {
     expect(off.ok).toBe(true);
     if (!off.ok) return;
     expect(off.layout.mtp).toBeUndefined();
-    expect(strataEngineArgs({ layout: off.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8', kind: 'shape-pack' }))
+    expect(strataEngineArgs({ layout: off.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8' }))
       .not.toContain('--mtp');
 
     // A missing sidecar is never a refusal: the launch is slower, not broken.
@@ -939,24 +1210,6 @@ describe('strata runtime', () => {
     expect(config.args as string[]).not.toContain('--vision');
   });
 
-  test('an UNREADABLE header is reported as such, never as "dense"', () => {
-    // The wrong shard (shard 2, a truncated download) or a foreign file used to
-    // come back as "declares no routed experts", sending the operator hunting for
-    // a different MODEL when the real cause was the FILE. The two verdicts ask
-    // for different fixes, so they are separate answers.
-    const ws = workspace();
-    const unreadable = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: { ok: false, reason: 'truncated' } as never, profile: undefined });
-    expect(unreadable.serves).toBe(false);
-    expect(unreadable.reason).toContain('header could not be read');
-    expect(unreadable.reason).toContain('truncated');
-    expect(unreadable.reason).not.toContain('dense');
-
-    const missing = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: null, profile: undefined });
-    expect(missing.serves).toBe(false);
-    expect(missing.reason).toContain('header could not be read');
-    expect(missing.reason).not.toContain('dense');
-  });
-
   test('one process, no vision sidecar: server.py owns the encoder', async () => {
     const ws = workspace();
     const steps = await STRATA_RUNTIME.spawnPlan!(
@@ -1058,7 +1311,9 @@ describe('strata runtime', () => {
       ramAvailableBytes: 24 * 1_073_741_824,
     } as never);
     expect(tight.ramResident).toEqual({ bytes: 35454976000, availableBytes: 24 * 1_073_741_824, fits: false });
-    const tightChip = tight.features.find((f) => f.label.startsWith('RAM '));
+    // The ARENA chip (`RAM 33.0 GiB`, green/red) — the keep chip carries a
+    // minus (`RAM −8 GiB`) and is matched separately.
+    const tightChip = tight.features.find((f) => /^RAM [\d.]+ GiB$/.test(f.label));
     expect(tightChip).toEqual({ label: 'RAM 33.0 GiB', on: false });
 
     // The same pack on a host with room: same arena, different verdict, and a
@@ -1080,213 +1335,60 @@ describe('strata runtime', () => {
     const decl = STRATA_RUNTIME.profile!.describe(undefined, 4096, true, { modelPath: ws.modelPath } as never);
     expect(decl).toEqual({ argv: [], features: [] });
   });
+
+  test('the declaration carries the PLE table size and the host-rule RAM keep', () => {
+    const ws = shapeWorkspace();
+    fs.writeFileSync(path.join(path.dirname(ws.modelPath), SHAPE_PLE), Buffer.alloc(64 * 1024 * 1024, 1));
+    plantPrepared(path.join(strataPackTarget(ws.dataRoot, ws.modelPath), 'tokenizer'));
+    setStrataCatalogForTests(shapeCatalog({ tool: 'strata_tokenizer.py', via: 'hf', pre: 'qwen35' }) as never);
+
+    const where = {
+      modelPath: ws.modelPath,
+      meta: { ok: true, arch: 'qwen4exp_q4_lite', experts: 128, expertsUsed: 4 } as never,
+      ramBytes: 64 * 1_073_741_824,
+      ramAvailableBytes: 60 * 1_073_741_824,
+    };
+    const decl = STRATA_RUNTIME.profile!.describe(undefined, 4096, true, { ...where, headroom: true } as never);
+    // The PLE file is the table that stays in RAM for the whole run, so the
+    // chip states its size instead of the bare name.
+    expect(decl.features.find((f) => f.label.startsWith('PLE'))).toEqual({ label: 'PLE 0.1 GiB', on: true });
+    // The q4-lite host keeps its Qwen4 family's fifth of the machine — a
+    // figure that MOVES between the two modes on a 12 GB card, unlike VRAM.
+    expect(decl.features.find((f) => f.label === 'RAM −13 GiB')).toEqual({ label: 'RAM −13 GiB', on: true });
+    const perf = STRATA_RUNTIME.profile!.describe(undefined, 4096, true, { ...where, headroom: false } as never);
+    expect(perf.features.find((f) => f.label === 'RAM −2 GiB')).toEqual({ label: 'RAM −2 GiB', on: true });
+  });
 });
 
-describe('pack building (ADR-0045 §9)', () => {
-  const moeMeta = { ok: true as const, arch: 'qwen4exp', layers: 48, experts: 512 };
-
-  test('a workspace whose only gap is the pack is buildable, and the verdict carries the offer', () => {
-    const ws = workspace({ withPack: false });
-    const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
-    expect(resolved.ok).toBe(false);
-    if (resolved.ok) return;
-    expect(resolved.buildable).toBe(true);
-    expect(resolved.missing.join(' ')).toContain('built pack');
-
-    const verdict = STRATA_RUNTIME.serves({ modelPath: ws.modelPath, meta: moeMeta as never, profile: undefined });
-    expect(verdict.serves).toBe(false);
-    expect(verdict.family).toBe(true);
-    expect(verdict.buildable).toBe(true);
-  });
-
-  test('no packer on disk, no build offer', () => {
-    const ws = workspace({ withPack: false });
-    fs.rmSync(path.join(ws.workspace, 'tools', 'iq_pack.py'));
-    const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
-    expect(resolved.ok).toBe(false);
-    if (resolved.ok) return;
-    expect(resolved.buildable).toBeUndefined();
-  });
-
-  test('a pack tie is an operator decision, never a build trigger', () => {
-    // Building publishes under the exact-match name, which would silently pick
-    // a winner between two equally-matching packs — so a tie is refused, not
-    // built over.
-    const ws = workspace({ withPack: false });
-    const packs = path.join(ws.dataRoot, 'packs');
-    for (const name of ['swift-iq2_xs', 'abl-merged-iq2_xs']) {
-      const dir = path.join(packs, name);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'dense.bin'), '');
-      fs.writeFileSync(path.join(dir, 'native_experts.txt'), '');
-    }
-    const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
-    expect(resolved.ok).toBe(false);
-    if (resolved.ok) return;
-    expect(resolved.buildable).toBeUndefined();
-  });
-
-  test('the build step is the workspace packer writing the exact-match pack dir', async () => {
-    const ws = workspace({ withPack: false });
-    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-1', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(steps)).toBe(true);
-    if (!Array.isArray(steps)) return;
-    // One REQUIRED step (the pack). A draft-layer chain follows only when the
-    // workspace ships those vendor tools — the fixture does not.
-    expect(steps).toHaveLength(1);
-    expect(steps[0].cmd).toBe(ws.python);
-    expect(steps[0].cwd).toBe(ws.workspace);
-    expect(steps[0].args).toEqual([
-      path.join(ws.workspace, 'tools', 'iq_pack.py'),
-      '--gguf', ws.modelPath,
-      '--out', ws.pack,
-    ]);
-    // A build serves nothing: no port.
-    expect(steps[0].port).toBeUndefined();
-  });
-
-  test('the draft layer rides AFTER the pack when its tools are present', async () => {
-    const ws = workspace({ withPack: false });
-    fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
-    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
-      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
-    }
-    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-1b', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(steps)).toBe(true);
-    if (!Array.isArray(steps)) return;
-    // The pack is what the model needs; the draft layer only makes it faster,
-    // so it never precedes (nor replaces) the required step.
-    expect(steps.map((step) => step.name)).toEqual(['pack', 'mtp-fetch', 'mtp-pack', 'mtp-rt']);
-    expect(steps.every((step) => typeof step.skipIf === 'function')).toBe(true);
-  });
-
-  test('an unresolvable workspace refuses the build by naming what is missing', async () => {
-    const orphan = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-orphan-'));
+describe('generic GGUF is not this engine’s work', () => {
+  test('the build path refuses an unpinned file by name, never offering a pack', async () => {
+    // The packer and both generic GGUF routes were retired together: there is
+    // nothing to build for a file this engine does not serve, and the refusal
+    // names the engines that DO run it.
+    workspace(); // the front-end exists; the refusal must still be the policy one
+    const orphan = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-generic-'));
     extraRoots.push(orphan);
-    const modelPath = path.join(orphan, 'loose-model.gguf');
+    const modelPath = path.join(orphan, 'Ornith-1.5-35B-A3B-Q4_K_M.gguf');
     fs.writeFileSync(modelPath, '');
-    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-2', modelPath, profile: undefined });
+    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-1', modelPath, profile: undefined });
     expect(Array.isArray(steps)).toBe(false);
     if (Array.isArray(steps)) return;
-    expect(steps.error).toContain('serve/server.py');
+    expect(steps.error).toContain('PolyStrata');
+    expect(steps.code).toBeUndefined();
   });
 });
 
 /**
- * A family the engine reads IN PLACE (its own-path layout). The vendor's
- * own-path install packs no weights at all: it writes the tokenizer and starts
- * the engine on the GGUF with the architecture named. Modelling that as "not
- * installable" refused a family Strata runs natively, so this pins the three
- * consequences: no pack requirement, a tokenizer-only build, and an argv with
- * no `--pack`.
+ * A shape family's argv uses ITS OWN vocabulary (ADR-0045 §6–§7). Each family
+ * is a separate compiled engine whose front-end kind module passes `cfg.args`
+ * through, so a flag the family did not declare ends its start. The form's side
+ * (which controls each family offers) is pinned in `strata-adapters.test.ts`;
+ * these pin what the engine is actually told.
  */
-describe('a family read in place (no pack)', () => {
-  const MODEL = 'Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf';
-  const catalog = {
-    families: [
-      {
-        id: 'qwen36',
-        title: 'Qwen3.6-35B-A3B',
-        by: 'Qwen',
-        about: '',
-        layout: { kind: 'gguf-inplace' as const, arch: 'qwen35moe', mtp: 2 },
-        models: [
-          {
-            id: 'UD-Q4_K_XL',
-            about: '',
-            repo: 'unsloth/Qwen3.6-35B-A3B-MTP-GGUF',
-            files: [{ path: MODEL, size: 22_853_663_008, sha256: 'c'.repeat(64) }],
-            downloadBytes: 22_853_663_008,
-          },
-        ],
-      },
-    ],
-  };
-
-  test('the spec switch turns the in-place draft depth off too', () => {
-    // `--mtp N` on an own-path family is the draft depth INSIDE the file, and
-    // the spec switch answers the same question — `off` must not leave the
-    // engine drafting anyway.
-    const inplace = { kind: 'gguf-inplace' as const, arch: 'qwen35moe', mtp: 2 };
-    expect(inplaceMtpDrafts(inplace, 'auto')).toBe(2);
-    expect(inplaceMtpDrafts(inplace, 'mtp')).toBe(2);
-    expect(inplaceMtpDrafts(inplace, 'off')).toBeUndefined();
-    // A family that declares no depth has none, and only this layout has one.
-    expect(inplaceMtpDrafts({ kind: 'gguf-inplace' as const }, 'auto')).toBeUndefined();
-    expect(inplaceMtpDrafts({ kind: 'gguf-pack' as const }, 'auto')).toBeUndefined();
-    expect(inplaceMtpDrafts({ kind: 'ready-pack' as const, roles: ['pack'] }, 'auto')).toBeUndefined();
-  });
-
-  test('the launch needs the tokenizer, not a pack, and offers the build', () => {
-    const ws = workspace({ modelDir: 'qwen36-UD-Q4_K_XL', fileName: MODEL, withPack: false });
-    // The prepared directory is the model's own folder (the vendor's convention),
-    // not the fixture's default pack name.
-    const prepared = strataPackTarget(ws.dataRoot, ws.modelPath);
-    // The build offer is the tokenizer TOOL being there: without it the gateway
-    // cannot prepare the family and must not promise a build.
-    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
-    setStrataCatalogForTests(catalog as never);
-    const resolved = resolveStrataLayout({ modelPath: ws.modelPath });
-    expect(resolved.ok).toBe(false);
-    if (resolved.ok) return;
-    // The missing artefact is the PREPARED TOKENIZER, and the engine can build it.
-    expect(resolved.missing.join(' ')).toContain('tokenizer');
-    expect(resolved.buildable).toBe(true);
-
-    // A HALF-written tokenizer is not prepared: the vendor's tool writes
-    // vocab.json first, so a crash right after it leaves a directory its own
-    // presence check would accept. All four files one complete run writes are
-    // required, and the refusal names the missing ones.
-    fs.mkdirSync(path.join(prepared, 'tokenizer'), { recursive: true });
-    fs.writeFileSync(path.join(prepared, 'tokenizer', 'vocab.json'), '{}');
-    const partial = resolveStrataLayout({ modelPath: ws.modelPath });
-    expect(partial.ok).toBe(false);
-    if (partial.ok) return;
-    expect(partial.missing.join(' ')).toContain('merges.txt');
-    expect(partial.buildable).toBe(true);
-
-    for (const name of ['merges.txt', 'token_type.json', 'tokenizer.json']) {
-      fs.writeFileSync(path.join(prepared, 'tokenizer', name), '');
-    }
-    const ready = resolveStrataLayout({ modelPath: ws.modelPath });
-    expect(ready.ok).toBe(true);
-    if (!ready.ok) return;
-    const args = strataEngineArgs({
-      layout: ready.layout,
-      modelPath: ws.modelPath,
-      ctx: 32768,
-      kv: 'int8',
-      kind: 'gguf-inplace',
-      mtpDrafts: 2,
-    });
-    expect(args.slice(0, 2)).toEqual(['--native', ws.modelPath]);
-    expect(args).not.toContain('--pack');
-    expect(args).not.toContain('--ple-gguf');
-    expect(args[args.indexOf('--mtp') + 1]).toBe('2');
-    expect(args[args.indexOf('--max-context') + 1]).toBe('32768');
-
-    // The config names the architecture: without it the engine reads a
-    // qwen35moe file as Flash-Next and refuses it.
-    const config = buildStrataConfig({
-      layout: ready.layout,
-      modelPath: ws.modelPath,
-      engineExe: 'strata.exe',
-      ctx: 32768,
-      kv: 'int8',
-      layoutKind: 'gguf-inplace',
-      arch: 'qwen35moe',
-      mtpDrafts: 2,
-    });
-    expect(config.arch).toBe('qwen35moe');
-    expect(config.args as string[]).not.toContain('--pack');
-  });
-
-  test('a shape family is launched with its own engine vocabulary, never the pack template', () => {
-    // Each shape family is a separate compiled engine whose front-end kind
-    // module passes cfg.args through: a flag the family did not declare ends
-    // its start. The extractor reports the spellings; here they are fed as a
-    // resolved layout (the same shape `resolveStrataLayout` returns).
+describe('a shape family’s launch vocabulary', () => {
+  test('is the family’s own spellings, never the pack template', () => {
     const base = {
+      kind: 'shape-pack' as const,
       workspace: 'W',
       entry: 'serve/server.py',
       python: 'py',
@@ -1300,7 +1402,6 @@ describe('a family read in place (no pack)', () => {
       modelPath: 'model.strata',
       ctx: 32768,
       kv: 'int8',
-      kind: 'shape-pack',
     });
     // No --pack / --expert-cache / --prefill: those are the general engine's.
     expect(q4).toEqual(['--native', 'model.strata', '--ple-gguf', 'ple.gguf', '--max-context', '32768', '--kv', 'int8']);
@@ -1310,7 +1411,6 @@ describe('a family read in place (no pack)', () => {
       modelPath: 'model.strata',
       ctx: 32768,
       kv: 'int8',
-      kind: 'shape-pack',
     });
     expect(ling32).toEqual(['--model', 'model.strata', '--ctx', '32768']);
 
@@ -1319,7 +1419,6 @@ describe('a family read in place (no pack)', () => {
       modelPath: 'model.strata',
       ctx: 32768,
       kv: 'int8',
-      kind: 'shape-pack',
     });
     expect(hy4).toEqual(['--native', 'model.strata', '--engram', 'ple.gguf', '--max-context', '32768']);
 
@@ -1331,78 +1430,64 @@ describe('a family read in place (no pack)', () => {
       modelPath: 'model.strata',
       ctx: 32768,
       kv: 'int8',
-      kind: 'shape-pack',
     });
     expect(bare).toEqual(['--native', 'model.strata']);
   });
 
-  test('the build is the workspace tokenizer tool, not the packer', async () => {
-    const ws = workspace({ modelDir: 'qwen36-UD-Q4_K_XL', fileName: MODEL, withPack: false });
-    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
-    setStrataCatalogForTests(catalog as never);
-    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-3', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(steps)).toBe(true);
-    if (!Array.isArray(steps)) return;
-    expect(steps).toHaveLength(1);
-    expect(steps[0].args).toEqual([
-      path.join(ws.workspace, 'tools', 'strata_tokenizer.py'),
-      '--gguf', ws.modelPath,
-      '--out', strataPackTarget(ws.dataRoot, ws.modelPath),
-    ]);
-    expect(steps[0].name).toBe('tokenizer');
-    expect(steps[0].port).toBeUndefined();
-  });
-
-  test('a RENAMED file is still that family: the architecture decides', async () => {
-    // The vendor switches to its own path from the file's ARCHITECTURE, so a
-    // renamed or self-imported copy must not fall back to `gguf-pack` and get
-    // packed by a tool that family has no use for.
-    const ws = workspace({ modelDir: 'my-copy', fileName: 'renamed-model.gguf', withPack: false });
-    fs.writeFileSync(
-      ws.modelPath,
-      buildGguf([
-        { key: 'general.architecture', type: 'string', value: 'qwen35moe' },
-        { key: 'qwen35moe.block_count', type: 'uint32', value: 40 },
-        { key: 'qwen35moe.expert_count', type: 'uint32', value: 256 },
-      ])
-    );
-    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
-    setStrataCatalogForTests(catalog as never);
-    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-4', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(steps)).toBe(true);
-    if (!Array.isArray(steps)) return;
-    expect(path.basename(steps[0].args[0])).toBe('strata_tokenizer.py');
-  });
-
-  test('an own-path family never fetches the Flash-Next draft layer', async () => {
-    // The vendor's own note: this family has "no separate MTP draft layer …
-    // drafts with the file's own MTP block". Building one anyway would spend
-    // ~5 GB on a drafter the launch never reads.
-    const ws = workspace({ modelDir: 'qwen36-UD-Q4_K_XL', fileName: MODEL, withPack: false });
-    fs.writeFileSync(path.join(ws.workspace, 'tools', 'strata_tokenizer.py'), '');
-    for (const tool of ['mtp_fetch.py', 'mtp_pack.py', 'mtp_rt.py']) {
-      fs.writeFileSync(path.join(ws.workspace, 'tools', tool), '');
-    }
-    fs.rmSync(path.join(ws.dataRoot, 'mtp', 'rt', 'experts.bin'), { force: true });
-    setStrataCatalogForTests(catalog as never);
-    const steps = await STRATA_RUNTIME.build!({ jobId: 'build-5', modelPath: ws.modelPath, profile: undefined });
-    expect(Array.isArray(steps)).toBe(true);
-    if (!Array.isArray(steps)) return;
-    expect(steps.map((step) => step.name)).toEqual(['tokenizer']);
-
-    // And the verdict never advertises it as available work.
-    const prepared = strataPackTarget(ws.dataRoot, ws.modelPath);
-    for (const name of ['vocab.json', 'merges.txt', 'token_type.json', 'tokenizer.json']) {
-      fs.mkdirSync(path.join(prepared, 'tokenizer'), { recursive: true });
-      fs.writeFileSync(path.join(prepared, 'tokenizer', name), '');
-    }
-    const verdict = STRATA_RUNTIME.serves({
-      modelPath: ws.modelPath,
-      meta: { ok: true, arch: 'qwen35moe', experts: 256 } as never,
-      profile: undefined,
+  test('the VRAM reserve is written only where the engine takes one, in its own spelling', () => {
+    const base = {
+      kind: 'shape-pack' as const,
+      workspace: 'W',
+      entry: 'serve/server.py',
+      python: 'py',
+      dataRoot: 'D',
+      pack: 'model.strata',
+      libDirs: [] as string[],
+      shapeRoles: { pack: 'model.strata' },
+    };
+    const q4 = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--native', ctx: '--max-context', reserve: '--vram-reserve' } },
+      modelPath: 'model.strata',
+      ctx: 16384,
+      kv: 'int8',
+      resources: { mode: 'work', reserveMib: 1536, host: 'general' },
     });
-    expect(verdict.serves).toBe(true);
-    expect(verdict.preparable).toBeUndefined();
+    // q4-lite's own spelling; the general engine's `-mib` one never reaches it.
+    expect(q4[q4.indexOf('--vram-reserve') + 1]).toBe('1536');
+    expect(q4).not.toContain('--vram-reserve-mib');
+
+    // "Full performance": the front-end's own display-card floor stands — the
+    // switch writes no number over it.
+    const perf = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--native', ctx: '--max-context', reserve: '--vram-reserve' } },
+      modelPath: 'model.strata',
+      ctx: 16384,
+      kv: 'int8',
+      resources: { mode: 'performance', reserveMib: 1024, host: 'general' },
+    });
+    expect(perf).not.toContain('--vram-reserve');
+    expect(perf).not.toContain('--vram-reserve-mib');
+
+    // A family that declares no reserve flag is never given one — both
+    // spellings are an option those engines do not know (they end the start).
+    const ling = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--model', ctx: '--ctx' } },
+      modelPath: 'model.strata',
+      ctx: 16384,
+      kv: 'int8',
+      resources: { mode: 'work', reserveMib: 1536, host: 'general' },
+    });
+    expect(ling).toEqual(['--model', 'model.strata', '--ctx', '16384']);
+
+    // Flash-Next declares the `-mib` spelling itself.
+    const hy4 = strataEngineArgs({
+      layout: { ...base, shapeFlags: { model: '--native', ctx: '--max-context', reserve: '--vram-reserve-mib' } },
+      modelPath: 'model.strata',
+      ctx: 16384,
+      kv: 'int8',
+      resources: { mode: 'work', reserveMib: 1536, host: 'general' },
+    });
+    expect(hy4[hy4.indexOf('--vram-reserve-mib') + 1]).toBe('1536');
   });
 });
 
@@ -1525,7 +1610,7 @@ describe('a ready-made pack (the engine’s own format)', () => {
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
     const repo = path.dirname(ws.modelPath);
-    const args = strataEngineArgs({ layout: resolved.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8', kind: 'ready-pack' });
+    const args = strataEngineArgs({ layout: resolved.layout, modelPath: ws.modelPath, ctx: 32768, kv: 'int8' });
     expect(args.slice(0, 10)).toEqual([
       '--pack', path.join(repo, 'pack'),
       '--native', path.join(repo, DENSE),
@@ -1624,5 +1709,52 @@ describe('ctx resolution', () => {
     // Tune candidate onto one context.
     expect(STRATA_RUNTIME.resolveCtx!({ requested: 8192, profile: { maxContext: 4096 }, meta: meta as never })).toBe(8192);
     expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: { maxContext: 4096 }, meta: meta as never })).toBe(4096);
+  });
+
+  test('an AUTO pick halves when the weights do not fit the card; every explicit choice wins', () => {
+    const sizeBytes = 22 * 1024 ** 3;
+    // A 16 GiB card cannot hold the weights, so the launch is hybrid — the
+    // expert arena lives in host RAM while the KV still comes off the card.
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: undefined, meta: meta as never, sizeBytes, vramMb: 16 * 1024 })).toBe(16384);
+    // A card that holds them keeps the declared default window.
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: undefined, meta: meta as never, sizeBytes, vramMb: 48 * 1024 })).toBe(32768);
+    // The operator's ladder pick and a stored pin are never the bias's business.
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 24576, profile: undefined, meta: meta as never, sizeBytes, vramMb: 16 * 1024 })).toBe(24576);
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: { maxContext: 24576 }, meta: meta as never, sizeBytes, vramMb: 16 * 1024 })).toBe(24576);
+    // Absent machine facts are not zero: no reading = the declared default.
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: undefined, meta: meta as never, sizeBytes })).toBe(32768);
+    // The trained ceiling still bounds the bias itself.
+    const ceiling8k = { ok: true as const, arch: 'qwen4exp', maxCtx: 8192, experts: 512 };
+    expect(STRATA_RUNTIME.resolveCtx!({ requested: 0, profile: undefined, meta: ceiling8k as never, sizeBytes, vramMb: 16 * 1024 })).toBe(8192);
+  });
+});
+
+describe('host-RAM plan', () => {
+  test('the vendor row when the table pins the file, else the MoE weights themselves', () => {
+    setStrataCatalogForTests({
+      families: [{
+        id: 'ornith',
+        title: 'Ornith',
+        by: 'ornith-ai',
+        about: '',
+        layout: { kind: 'ready-pack', roles: ['pack'] },
+        models: [{
+          id: 'Q4_K_M',
+          about: '',
+          repo: 'ornith-ai/Ornith-1.5-35B-A3B-GGUF',
+          files: [{ path: 'Ornith-1.5-35B-A3B-Q4_K_M.gguf', size: 1, sha256: 'x' }],
+          downloadBytes: 1,
+          ramGb: 21.7,
+        }],
+      }],
+    } as never);
+    const pinned = STRATA_RUNTIME.hostRamPlanMb!({ modelPath: '/models/ornith-ai/Ornith-1.5-35B-A3B-Q4_K_M.gguf', meta: null, sizeBytes: 1 });
+    expect(pinned).toBeCloseTo(21.7 * 1024, 5);
+    // A renamed copy: the table cannot pin it, but the header still proves a
+    // MoE load whose expert arena lives in host RAM — the weights ARE the plan.
+    const renamed = STRATA_RUNTIME.hostRamPlanMb!({ modelPath: '/models/x/ornith-copy.gguf', meta: { experts: 128 } as never, sizeBytes: 22 * 1024 ** 3 });
+    expect(renamed).toBeCloseTo(22 * 1024, 5);
+    // A dense file declares nothing — the gate must not invent a plan for it.
+    expect(STRATA_RUNTIME.hostRamPlanMb!({ modelPath: '/models/x/dense.gguf', meta: { experts: 0 } as never, sizeBytes: 1 })).toBeUndefined();
   });
 });

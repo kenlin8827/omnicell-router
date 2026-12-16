@@ -5,15 +5,15 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { strataHost } from './host.js';
+import { strataHomeDir } from './host.js';
 import { resourceEnv, type ResourcePlan } from './resources.js';
 import { strataDraftBackend } from './helpers.js';
 import { strataEngineArgs } from './registry.js';
-import type { StrataKv, StrataLayout, StrataLayoutKind } from './types.js';
+import type { StrataKv, StrataLayout } from './types.js';
 
 /** Where the generated configs live — our home, never inside the vendor tree. */
 export function strataConfigDir(): string {
-  return path.join(strataHost().ocrHome(), 'strata', 'configs');
+  return path.join(strataHomeDir(), 'configs');
 }
 
 /** The config path for one (model, ctx) pair — stable, so a re-launch reuses it. */
@@ -43,14 +43,10 @@ export function buildStrataConfig(input: {
   engineBackend?: string;
   /** The console's resource switch, as the numbers it writes (resources.ts). */
   resources?: ResourcePlan | null;
-  /** How this model's family reaches the engine (`layout.kind`). An in-place
-   *  family is launched from the GGUF and its architecture must be named on the
-   *  config — the vendor's own setup writes `arch` for exactly that reason. */
-  layoutKind?: StrataLayoutKind;
-  /** `arch` for an in-place family (`qwen35moe`). */
+  /** `arch` — the shape engine's own dispatch key, written by the shape
+   *  adapter's `configExtras` (`qwen4exp_q4_lite`, …). A ready-made pack needs
+   *  none: its argv names every role file directly. */
   arch?: string;
-  /** `--mtp N` for an in-place family. */
-  mtpDrafts?: number;
   extraArgs?: string[];
 }): Record<string, unknown> {
   const { layout, modelPath } = input;
@@ -64,9 +60,7 @@ export function buildStrataConfig(input: {
       modelPath,
       ctx: input.ctx,
       kv: input.kv,
-      ...(input.layoutKind ? { kind: input.layoutKind } : {}),
-      ...(input.mtpDrafts != null ? { mtpDrafts: input.mtpDrafts } : {}),
-      ...(input.resources ? { reserveMib: input.resources.reserveMib } : {}),
+      resources: input.resources ?? null,
       extraArgs: input.extraArgs,
     }),
     cwd: layout.workspace,
@@ -76,8 +70,8 @@ export function buildStrataConfig(input: {
     // still defaults to auto; writing it keeps the operator's "off" from
     // being ignored.
     drafting,
-    // An in-place family switches the engine's PATH on this key; without it the
-    // engine reads a qwen35moe file as Flash-Next and refuses it.
+    // The vendor dispatches a shape family's start by `arch` (and by the
+    // program's name); naming it here keeps the config the engine's own.
     ...(input.arch ? { arch: input.arch } : {}),
     // Which engine this build is. On a machine with two vendors' cards, the
     // front-end otherwise scores the idle card and picks the drafter for it.
@@ -86,8 +80,10 @@ export function buildStrataConfig(input: {
     lib_dirs: layout.libDirs,
   };
   if (drafting === 'off') config.mtp = false;
-  // The engine reads `env` from its run config (server.py merges it into the
-  // engine's environment), so the RAM-keep figure needs no second file.
+  // The GENERAL engine reads `env` from its run config (server.py merges it
+  // into the engine's environment), so its RAM-keep figure needs no second
+  // file. The q4-lite host never reads this name — its figure rides the args
+  // as `--ram-reserve-mib` (registry.ts), and `resourceEnv` leaves it out.
   const env = resourceEnv(input.resources ?? null);
   if (Object.keys(env).length > 0) config.env = env;
   // `parallel` is a SERVER-level key: server.py translates it into the
@@ -121,12 +117,8 @@ export function writeStrataConfig(input: {
   engineBackend?: string;
   /** The console's resource switch, as the numbers it writes (resources.ts). */
   resources?: ResourcePlan | null;
-  /** How this model's family reaches the engine (`layout.kind`). */
-  layoutKind?: StrataLayoutKind;
-  /** `arch` for an in-place family (`qwen35moe`). */
+  /** `arch` — the shape engine's own dispatch key (see `buildStrataConfig`). */
   arch?: string;
-  /** `--mtp N` for an in-place family. */
-  mtpDrafts?: number;
   extraArgs?: string[];
 }): { ok: true; path: string } | { ok: false; error: string } {
   const target = strataConfigPath(input.layout, input.ctx);

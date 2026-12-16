@@ -1,12 +1,14 @@
 /**
  * The Strata layout-adapter table (ADR-0045 §6–§8).
  *
- * One engine id serves four load mechanisms, and the run parameters differ per
- * mechanism: a shape family may take no `--kv`, only a family with a sidecar has
- * a drafting choice, an own-path family drafts from its own file. The runtime
- * answers through its ADAPTER, so these tests pin the table — kind dispatch plus
- * the capability/field answer the run form renders — instead of the one global
- * form that used to offer dead controls.
+ * One engine id serves two DEDICATED-pack mechanisms, and the run parameters
+ * differ per mechanism: a shape family may take no `--kv`, only a family with a
+ * sidecar has a drafting choice, the ready-made layout keeps the general
+ * engine's drafter ladder. The runtime answers through its ADAPTER, so these
+ * tests pin the table — kind dispatch plus the capability/field answer the run
+ * form renders — instead of the one global form that used to offer dead
+ * controls. The generic GGUF routes (`gguf-inplace` / `gguf-pack`) were retired
+ * to the PolyStrata engine: no family pins such a file any more.
  */
 import './sandbox-home.js';
 import { installStrataForTests, uninstallStrataForTests } from '../test-boot.js';
@@ -60,23 +62,13 @@ function catalog(): EngineCatalog {
         ],
       },
       {
-        id: 'own-path',
-        title: 'Own-path line',
+        id: 'ready',
+        title: 'Ready line',
         by: 'vendor',
         about: '',
-        layout: { kind: 'gguf-inplace', arch: 'qwen35moe', mtp: 3 },
+        layout: { kind: 'ready-pack', roles: ['pack', 'dense', 'ple'] },
         models: [
-          { id: 'native', about: '', repo: 'vendor/own', downloadBytes: 1, files: [{ path: 'Own-Q4_K_XL.gguf', size: 1, sha256: sha('c') }] },
-        ],
-      },
-      {
-        id: 'packed',
-        title: 'Packed line',
-        by: 'vendor',
-        about: '',
-        layout: { kind: 'gguf-pack' },
-        models: [
-          { id: 'iq2', about: '', repo: 'vendor/packed', downloadBytes: 1, files: [{ path: 'Packed-IQ2_XS-00001-of-00002.gguf', size: 1, sha256: sha('d') }] },
+          { id: 'ready', about: '', repo: 'vendor/ready', downloadBytes: 1, files: [{ path: 'ready/dense.gguf', size: 1, sha256: sha('c'), role: 'dense' }] },
         ],
       },
     ],
@@ -90,15 +82,20 @@ afterAll(() => uninstallStrataForTests());
 
 describe('strata adapter table', () => {
   test('every layout kind has exactly one adapter, and the table answers by kind', () => {
-    expect(Object.keys(STRATA_ADAPTERS).sort()).toEqual(['gguf-inplace', 'gguf-pack', 'ready-pack', 'shape-pack']);
+    expect(Object.keys(STRATA_ADAPTERS).sort()).toEqual(['ready-pack', 'shape-pack']);
     for (const [kind, adapter] of Object.entries(STRATA_ADAPTERS)) expect(adapter.kind).toBe(kind as never);
     expect(adapterFor('shape-pack')).toBe(STRATA_ADAPTERS['shape-pack']);
-    expect(adapterFor('gguf-pack')).toBe(STRATA_ADAPTERS['gguf-pack']);
+    expect(adapterFor('ready-pack')).toBe(STRATA_ADAPTERS['ready-pack']);
   });
 
-  test('no family means the default packed mechanism', () => {
-    expect(layoutKindFor(undefined)).toBe('gguf-pack');
+  test('a file no dedicated family pins has no kind and answers the static default', () => {
+    // The policy gate refuses it at the serve gate (`dedicated-pack-required`);
+    // these two answers only keep a plan call from throwing on the row.
+    expect(layoutKindFor(undefined)).toBeUndefined();
     expect(acceptsFor({ modelPath: 'D:\\models\\unknown.gguf' }).kv).toBe(false);
+    const fields = fieldsFor({ modelPath: 'D:\\models\\unknown.gguf' });
+    expect(fields).toBe(fieldsFor({ modelPath: 'D:\\models\\unknown.gguf' }));
+    expect(fields.length).toBeGreaterThan(0);
   });
 });
 
@@ -135,25 +132,21 @@ describe('per-model capability truth', () => {
     expect(keys).not.toContain('kv');
   });
 
-  test('an own-path family has no drafter to pick: only off is offered', () => {
+  test('an own-path GGUF has no dedicated family any more: the static default answers', () => {
+    // The `gguf-inplace` mechanism was retired with the file a family would
+    // have pinned. Nothing merges it back in by architecture.
     setStrataCatalogForTests(catalog());
-    const where = { modelPath: 'D:\\models\\renamed.gguf', meta: { ok: true, arch: 'qwen35moe' } };
-    const accepts = acceptsFor({ modelPath: where.modelPath, arch: 'qwen35moe' });
+    const accepts = acceptsFor({ modelPath: 'D:\\models\\renamed.gguf' });
     expect(accepts).toMatchObject({ kv: false, spec: true, vision: true });
-
-    const fields = fieldsFor(where);
-    const keys = fields.map((field) => field.key);
-    expect(keys).toContain('mmproj');
-    expect(keys).toContain('kv');
-    const drafting = fields.find((field) => field.key === 'drafting');
-    expect(drafting?.options?.map((option) => option.value)).toEqual(['off']);
+    expect(layoutKindFor(undefined)).toBeUndefined();
   });
 
-  test('a packed family keeps the full drafter ladder', () => {
+  test('the ready-made layout keeps the general engine\'s drafter ladder', () => {
     setStrataCatalogForTests(catalog());
-    const fields = fieldsFor({ modelPath: 'D:\\models\\Packed-IQ2_XS-00001-of-00002.gguf' });
+    const fields = fieldsFor({ modelPath: 'D:\\models\\ready\\dense.gguf' });
     const drafting = fields.find((field) => field.key === 'drafting');
     expect(drafting?.options?.map((option) => option.value)).toEqual(['mtp', 'dflash2', 'off']);
+    expect(fields.map((field) => field.key)).toContain('kv');
   });
 
   test('every field the run form offers is one the profile can keep', () => {
@@ -171,8 +164,7 @@ describe('per-model capability truth', () => {
     };
     for (const modelPath of [
       '/models/Hy4.strata',
-      'D:\\models\\own-path.gguf',
-      'D:\\models\\Packed-IQ2_XS-00001-of-00002.gguf',
+      'D:\\models\\ready\\dense.gguf',
     ]) {
       for (const field of fieldsFor({ modelPath })) {
         expect(samples, `no sample value for field '${field.key}'`).toHaveProperty(field.key);

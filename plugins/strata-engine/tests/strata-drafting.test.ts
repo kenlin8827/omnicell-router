@@ -40,7 +40,7 @@ function fakeSpawn(cmd: string, args: string[], opts: Record<string, unknown>): 
 
 afterAll(() => {
   setDrafterFetchDepsForTests(null);
-  fs.rmSync(path.join(getOcrHomeDir(), 'strata'), { recursive: true, force: true });
+  fs.rmSync(path.join(getOcrHomeDir(), 'engines', 'strata'), { recursive: true, force: true });
 });
 
 beforeAll(() => installStrataForTests());
@@ -57,8 +57,8 @@ describe('strata drafter fetch', () => {
 
   test('spawns the bundle fetch with the saved mirror and reports progress', async () => {
     const python = process.platform === 'win32'
-      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
-      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+      ? path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'bin', 'python3');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     fs.writeFileSync(python, '');
     spawned = null;
@@ -71,7 +71,7 @@ describe('strata drafter fetch', () => {
     expect(spawned?.args[0]).toBe('-u');
     expect(spawned?.args[1]).toBe('-c');
     expect(spawned?.args[2]).toContain('drafting_cmd');
-    expect(spawned?.args[3]).toBe(path.join(getOcrHomeDir(), 'strata', 'data'));
+    expect(spawned?.args[3]).toBe(path.join(getOcrHomeDir(), 'engines', 'strata', 'data'));
     expect(spawned?.env.HF_ENDPOINT).toBe(resolveHfEndpoint().url);
     expect(spawned?.env.PYTHONUNBUFFERED).toBe('1');
     stdoutSend?.(JSON.stringify({ event: 'progress', step: 'Downloading the DFlash2 drafter…', done: 5, total: 50 }) + '\n');
@@ -80,7 +80,7 @@ describe('strata drafter fetch', () => {
     await Promise.resolve();
     expect(drafterStatus().job?.status).toBe('done');
 
-    const pack = path.join(getOcrHomeDir(), 'strata', 'data', 'dflash2', 'qwen3.8-flash-next-dflash2.q4_0.pack');
+    const pack = path.join(getOcrHomeDir(), 'engines', 'strata', 'data', 'dflash2', 'qwen3.8-flash-next-dflash2.q4_0.pack');
     fs.mkdirSync(path.dirname(pack), { recursive: true });
     fs.writeFileSync(pack, 'x');
     expect(drafterStatus().present).toBe(true);
@@ -88,14 +88,14 @@ describe('strata drafter fetch', () => {
 
   test('a fetching job reports the partial file, not only the tool\'s stdout', () => {
     const python = process.platform === 'win32'
-      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
-      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+      ? path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'bin', 'python3');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     fs.writeFileSync(python, '');
     setDrafterFetchDepsForTests({
       spawnImpl: () => ({ pid: process.pid, on() {}, stdout: { on() {} }, stderr: { on() {} } }),
     });
-    const part = path.join(getOcrHomeDir(), 'strata', 'data', 'dflash2', 'src', 'model.safetensors.part');
+    const part = path.join(getOcrHomeDir(), 'engines', 'strata', 'data', 'dflash2', 'src', 'model.safetensors.part');
     fs.mkdirSync(path.dirname(part), { recursive: true });
     fs.writeFileSync(part, Buffer.alloc(1000));
     expect(startDrafterFetch().ok).toBe(true);
@@ -107,8 +107,8 @@ describe('strata drafter fetch', () => {
 
   test('a fetch whose process has gone is not left on downloading', () => {
     const python = process.platform === 'win32'
-      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
-      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+      ? path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'bin', 'python3');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     fs.writeFileSync(python, '');
     setDrafterFetchDepsForTests(null);
@@ -121,8 +121,8 @@ describe('strata drafter fetch', () => {
 
   test('cancel stops the process and keeps the partial file', () => {
     const python = process.platform === 'win32'
-      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
-      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+      ? path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'bin', 'python3');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     fs.writeFileSync(python, '');
     const killed: number[] = [];
@@ -131,7 +131,7 @@ describe('strata drafter fetch', () => {
       spawnImpl: () => ({ pid: process.pid, on() {}, stdout: { on() {} }, stderr: { on() {} } }),
       killImpl: (pid) => { killed.push(pid); },
     });
-    const part = path.join(getOcrHomeDir(), 'strata', 'data', 'dflash2', 'src', 'model.safetensors.part');
+    const part = path.join(getOcrHomeDir(), 'engines', 'strata', 'data', 'dflash2', 'src', 'model.safetensors.part');
     fs.mkdirSync(path.dirname(part), { recursive: true });
     fs.writeFileSync(part, Buffer.alloc(50));
     expect(startDrafterFetch().ok).toBe(true);
@@ -143,8 +143,8 @@ describe('strata drafter fetch', () => {
 
   test('a proxy market hands its endpoint to the child, and refuses without one', () => {
     const python = process.platform === 'win32'
-      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
-      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+      ? path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'bin', 'python3');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     fs.writeFileSync(python, '');
     const settingsFile = path.join(getOcrHomeDir(), 'local-settings.json');
@@ -177,8 +177,8 @@ describe('strata drafter fetch', () => {
     // down with `taskkill /T` would kill a stranger, so the job closes without a
     // kill — the same "a pid is not an identity" rule the run supervisor applies.
     const python = process.platform === 'win32'
-      ? path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'python.exe')
-      : path.join(getOcrHomeDir(), 'strata', 'runtime', 'python', 'bin', 'python3');
+      ? path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'python.exe')
+      : path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime', 'python', 'bin', 'python3');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     fs.writeFileSync(python, '');
     const killed: number[] = [];

@@ -1,14 +1,19 @@
 /**
  * The shapes the Strata runtime is built from, and the adapter contract that
- * separates its four load mechanisms (ADR-0045 §6–§9).
+ * separates its two dedicated-pack mechanisms (ADR-0045 §6–§9).
  *
- * A `layout.kind` is not a file extension: a `.strata` pack is a shape family,
- * a shape family may equally anchor on a GGUF, and a GGUF may be packed, read
- * in place or shipped as a ready-made pack. What the kind DOES decide is the
- * whole launch contract — which artefacts must exist, which argv the engine
- * takes, which build the gateway runs and which run controls mean anything.
- * Each kind is therefore one adapter (`adapters/*.ts`), and the rest of the
- * module only ever asks the table, never `kind === …`.
+ * A `layout.kind` is not a file extension: a ready-made pack ships the
+ * engine's internal format directly, and a shape family ships vendor `.strata`
+ * packs for its own compiled engine. What the kind DOES decide is the whole
+ * launch contract — which artefacts must exist, which argv the engine takes,
+ * which build the gateway runs and which run controls mean anything. Each kind
+ * is therefore one adapter (`adapters/*.ts`), and the rest of the module only
+ * ever asks the table, never `kind === …`.
+ *
+ * The generic GGUF routes (`gguf-pack` packing a hub GGUF, `gguf-inplace`
+ * reading one as it is) were RETIRED: the in-place route keeps every expert
+ * resident in host RAM, and both now belong to the PolyStrata engine. This
+ * engine serves its dedicated packs only.
  */
 import type {
   EngineCatalogFamily,
@@ -62,11 +67,14 @@ export type StrataProfileResult =
 /**
  * How a model's family reaches this engine, as the engine's catalog declares it
  * (`EngineCatalogLayout.kind`). The launch argv and the install path are chosen
- * from this — the gateway never names a family.
+ * from this — the gateway never names a family. A family in any other kind is
+ * refused: this engine serves its dedicated packs only.
  */
-export type StrataLayoutKind = 'gguf-pack' | 'gguf-inplace' | 'ready-pack' | 'shape-pack';
+export type StrataLayoutKind = 'ready-pack' | 'shape-pack';
 
 export interface StrataLayout {
+  /** The kind this layout resolved through (the adapter that built it). */
+  kind: StrataLayoutKind;
   /** The tree holding `serve/` and `.venv/`. */
   workspace: string;
   /** `serve/server.py` — the front-end the gateway spawns. */
@@ -149,31 +157,28 @@ export interface StrataWorkspaceParts {
 
 /**
  * One launch, resolved as far as it can be without touching the weights' own
- * layout: the workspace parts, the catalog family (absent = no family, the
- * generic packed path) and the operator profile.
+ * layout: the workspace parts, the catalog family (absent = no family — a model
+ * this engine refuses) and the operator profile.
  */
 export interface StrataLayoutContext extends StrataWorkspaceParts {
   family: EngineCatalogFamily | undefined;
   profile: StrataProfile;
   modelPath: string;
-  arch?: string;
   binary?: string;
 }
 
 /**
  * The argv one launch's engine command line gets, as the adapter sees it: its
  * own flags plus the SHARED tail's inputs. `strataEngineArgs` owns the tail
- * (ctx / kv / reserve / extra), so four adapters never grow four copies of it.
+ * (ctx / kv / reserve / extra), so two adapters never grow two copies of it.
  */
 export interface StrataArgPlan {
   /** The adapter's own flags, in order. */
   args: string[];
   /** The family takes the general engine's expert-cache block
    *  (`--expert-profile … --expert-cache auto --prefill auto` plus the draft
-   *  window). Only the packed / ready-made layouts do. */
+   *  window). Only the ready-made layout does. */
   expertCache?: boolean;
-  /** `--mtp N` — the in-place layout drafts from the block inside its file. */
-  mtpDrafts?: number;
   /** The family's ctx flag spelling; absent = the binary takes no ctx flag. */
   ctxFlag?: string;
   /** Whether `--kv <word>` is written at all (a shape engine may not take it). */
@@ -183,8 +188,8 @@ export interface StrataArgPlan {
 /**
  * The drafter half of one layout. `buildable` answers whether the gateway can
  * produce the layer with the workspace's tools; `steps` is that build. A shape
- * family drafts from a pinned sidecar file (nothing to build), and an own-path
- * family drafts from the block inside its own GGUF, so both answer false/none.
+ * family drafts from a pinned sidecar file (nothing to build), so it answers
+ * false/none; only the ready-made layout builds the general engine's `mtp/rt`.
  */
 export interface StrataDraftPlan {
   buildable(ctx: StrataLayoutContext): boolean;
@@ -206,7 +211,7 @@ export interface StrataLayoutAdapter {
   args(
     layout: StrataLayout,
     family: EngineCatalogFamily | undefined,
-    opts: { modelPath: string; ctx: number; kv: StrataKv; mtpDrafts?: number },
+    opts: { modelPath: string; ctx: number; kv: StrataKv },
   ): StrataArgPlan;
   /** The weights' launch input, when this kind DERIVES one (else null). The
    *  caller's `prepared` ORs "the layout resolves" with the download-side

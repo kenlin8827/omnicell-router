@@ -69,8 +69,8 @@ function resolve(ctx: StrataLayoutContext): StrataLayoutResult {
   }
   // A shape family drafts from ITS OWN sidecar file (a catalog role), never
   // from the general engine's `mtp/rt` folder — that runtime belongs to the
-  // GGUF build and this engine would not read it. The console's draft switch
-  // is still the operator's say: `off` drops it.
+  // general engine and this shape engine would not read it. The console's
+  // draft switch is still the operator's say: `off` drops it.
   const mtp = draftingOf(profile) === 'off' ? undefined : roles.mtpFile;
   // The projector is a ROLE file here (`.strata`), pinned by the catalog with
   // its path and digest — the same class of artefact as the pack and the
@@ -129,6 +129,7 @@ function resolve(ctx: StrataLayoutContext): StrataLayoutResult {
   return {
     ok: true,
     layout: {
+      kind: 'shape-pack',
       workspace,
       entry,
       python,
@@ -161,12 +162,11 @@ export const SHAPE_ADAPTER: StrataLayoutAdapter = {
     const shape = layout.shapeRoles;
     const flags = layout.shapeFlags;
     if (!shape) return { args: [], kv: false };
-    const shapeGguf = !shape.dense && shape.pack.toLowerCase().endsWith('.gguf');
     return {
       args: [
         ...(shape.dense
           ? ['--pack', shape.pack, flags?.model ?? '--native', shape.dense, '--native-dense-gguf', shape.dense]
-          : [flags?.model ?? '--native', shape.pack, ...(shapeGguf ? ['--prefill', 'auto'] : [])]),
+          : [flags?.model ?? '--native', shape.pack]),
         ...(shape.ple && flags?.ple ? [flags.ple, shape.ple] : []),
         // Drafting is opt-in by FILE here: the sidecar is a catalog artefact,
         // and a family that publishes none keeps the plain launch (a flag the

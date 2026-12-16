@@ -23,9 +23,8 @@ export type {
 export {
     asProfile,
   catalogFamilyFor,
-  inplaceMtpDrafts,
-  matchPack,
   normalizeStrataProfile,
+  projectorChoicesForModel,
   shapeTokenizerDir,
   strataCatalog,
   strataControlRoot,
@@ -40,8 +39,6 @@ export {
   setStrataCatalogForTests,
 } from './helpers.js';
 
-export { STRATA_FAMILY_ARCHES } from './family-arches.js';
-
 export {
   adapterFor,
   layoutKindFor,
@@ -51,6 +48,11 @@ export {
 } from './registry.js';
 
 export { buildStrataConfig, strataConfigDir, strataConfigPath, writeStrataConfig } from './config.js';
+
+export { resourcePlan } from './resources.js';
+
+export { strataShapeFit } from './fit.js';
+export type { StrataShapeFit, StrataShapeFitInput } from './fit.js';
 
 export { acceptsFor, fieldsFor, STRATA_PROFILE, STRATA_SETUP } from './profile.js';
 

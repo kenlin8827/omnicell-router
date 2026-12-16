@@ -6,8 +6,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { strataHost } from './host.js';
-import { ramBudgetBytes, ramNeedFits, resourcePlan, resourceReserves } from './resources.js';
+import { strataHomeDir } from './host.js';
+import { ramBudgetBytes, ramNeedFits, resourcePlan } from './resources.js';
 import type {
   EngineDeclaration,
   EngineFieldSpec,
@@ -21,26 +21,35 @@ import type {
 import { strataConfigPath } from './config.js';
 import { strataProfileIntro, strataSectionAdvanced, strataSetupIntro, strataWorkspace, strataWorkspaceHint, strataDataRoot, strataDataRootHint, strataPython, strataPythonHint } from './locale.js';
 import { profileFields } from './fields.js';
+import { strataShapeFit } from './fit.js';
 import {
   asProfile,
   catalogFamilyFor,
+  catalogModelFor,
   isFile,
   normalizeStrataProfile,
   pythonCandidates,
+  ramKeepHostFor,
   readPackExpertBytes,
   strataRuntimeDir,
 } from './helpers.js';
 import { adapterFor, layoutKindFor, resolveStrataLayout } from './registry.js';
-import type { StrataLayout, StrataLayoutKind } from './types.js';
+import type { StrataLayout } from './types.js';
 
-/** The base field list (the packed layout's). Per-family lists come from
+/** The base field list (a ready-made pack's). Per-family lists come from
  *  `fieldsFor` below, which asks the model's adapter. */
 const BASE_FIELDS: EngineFieldSpec[] = profileFields({ drafting: ['mtp', 'dflash2', 'off'], kv: true, vision: true });
 
+/** The engine-card default, answered for a file no dedicated family pins — the
+ *  console never renders its run form (the row is refused), but a plan call
+ *  must not throw on it. */
+const DEFAULT_CONTROLS: EngineRunControls = { ngl: false, kv: false, spec: true, vision: true, resources: true };
+
 /** The run controls a model launches with, in the adapter table's words. */
-export function acceptsFor(input: { modelPath: string; arch?: string }): EngineRunControls {
-  const family = catalogFamilyFor(input.modelPath, input.arch);
-  return adapterFor(layoutKindFor(family)).controls(family);
+export function acceptsFor(input: { modelPath: string }): EngineRunControls {
+  const family = catalogFamilyFor(input.modelPath);
+  const kind = layoutKindFor(family);
+  return kind ? adapterFor(kind).controls(family) : DEFAULT_CONTROLS;
 }
 
 /**
@@ -49,8 +58,9 @@ export function acceptsFor(input: { modelPath: string; arch?: string }): EngineR
  * cannot offer a control the launch ignores (ADR-0043's dead-control rule).
  */
 export function fieldsFor(where: EngineProfileWhere): EngineFieldSpec[] {
-  const family = where.modelPath ? catalogFamilyFor(where.modelPath, where.meta?.arch ?? undefined) : undefined;
-  return adapterFor(layoutKindFor(family)).fields(family);
+  const family = where.modelPath ? catalogFamilyFor(where.modelPath) : undefined;
+  const kind = layoutKindFor(family);
+  return kind ? adapterFor(kind).fields(family) : BASE_FIELDS;
 }
 
 /**
@@ -63,7 +73,7 @@ function resolveSetupDiscovery(): Record<string, string> {
   const workspace = strataRuntimeDir();
   return {
     workspace,
-    dataRoot: path.join(strataHost().ocrHome(), 'strata', 'data'),
+    dataRoot: path.join(strataHomeDir(), 'data'),
     python: pythonCandidates(workspace).find(isFile) ?? pythonCandidates(workspace)[0],
   };
 }
@@ -116,6 +126,7 @@ function eagerPackBytes(pack: string): number | undefined {
 function estimateStrataRun(
   layout: StrataLayout,
   where: EngineProfileWhere,
+  keepGib: number | undefined,
 ): Pick<EngineDeclaration, 'estTokPerSec' | 'firstLoadBytes' | 'ramResident'> {
   const eager = eagerPackBytes(layout.pack);
   if (eager == null) return {};
@@ -129,7 +140,7 @@ function estimateStrataRun(
   if (experts <= 0 || used <= 0) return { firstLoadBytes: eager };
   const expertMass = resident ?? Math.max(0, total - eager);
   if (expertMass <= 0) return { firstLoadBytes: eager };
-  const fits = resident == null ? undefined : residentFit(resident, where);
+  const fits = resident == null ? undefined : residentFit(resident, where, keepGib);
   const expertBytesPerToken = expertMass * Math.min(1, used / experts);
   const secondsPerToken =
     eager / 1e9 / DENSE_GB_PER_SEC +
@@ -147,17 +158,10 @@ function estimateStrataRun(
  * (a browser holding half of RAM leaves the arena nowhere to land, whatever the
  * machine's total says), minus the figure "leave room" writes.
  */
-function residentFit(residentBytes: number, where: EngineProfileWhere): EngineRamResident {
+function residentFit(residentBytes: number, where: EngineProfileWhere, keepGib: number | undefined): EngineRamResident {
   const ramBytes = where.ramBytes ?? os.totalmem();
   const availableBytes = ramBudgetBytes(ramBytes, where.ramAvailableBytes ?? os.freemem());
-  const keep = resourcePlan({
-    headroom: where.headroom !== false,
-    ...(where.vramMb != null ? { vramMb: where.vramMb } : {}),
-    ramBytes,
-    ramAvailableBytes: availableBytes,
-    ramNeedBytes: residentBytes,
-  }).ramKeepGib;
-  const spendable = availableBytes - (keep ?? 0) * 1_073_741_824;
+  const spendable = availableBytes - (keepGib ?? 0) * 1_073_741_824;
   return {
     bytes: residentBytes,
     availableBytes: Math.max(0, spendable),
@@ -213,27 +217,71 @@ export const STRATA_PROFILE: EngineProfileSpec = {
     // derived fact up as a knob (and duplicate what the config filename already
     // says: pack name + ctx). The curious open the JSON; the chips carry the
     // capability readout.
-    const parallel = (asProfile(raw) ?? {}).parallel ?? 1;
+    const profile = asProfile(raw) ?? {};
+    const parallel = profile.parallel ?? 1;
     // The resource switch's numbers are a launch fact the operator should see
-    // next to MTP/Vision — the plan panel is where a switch and its effect meet.
-    const reserves = resourceReserves({ vramMb: where.vramMb });
-    const reserve = where.headroom === false ? reserves.performance : reserves.work;
-    const estimate = estimateStrataRun(layout, where);
+    // next to MTP/Vision — the plan panel is where a switch and its effect
+    // meet. Resolved through the SAME plan the spawn writes, so the chips and
+    // the launch can never disagree.
+    const ramBytes = where.ramBytes ?? os.totalmem();
+    const ramAvailableBytes = ramBudgetBytes(ramBytes, where.ramAvailableBytes ?? os.freemem());
+    const need = readPackExpertBytes(layout.pack);
+    const plan = resourcePlan({
+      headroom: where.headroom !== false,
+      ...(where.vramMb != null ? { vramMb: where.vramMb } : {}),
+      ramBytes,
+      ramAvailableBytes,
+      ...(need != null ? { ramNeedBytes: need } : {}),
+      host: ramKeepHostFor(catalogFamilyFor(where.modelPath)),
+    });
+    const estimate = estimateStrataRun(layout, where, plan.ramKeepGib);
+    // Shape packs carry no pack/dense.bin, so the ready-pack estimate above
+    // answers nothing; their budget comes from the vendor's own fit numbers.
+    const family = catalogFamilyFor(where.modelPath);
+    const model = family?.layout.kind === 'shape-pack' ? catalogModelFor(where.modelPath) : undefined;
+    const shapeFit = family && model && where.vramMb != null
+      ? strataShapeFit({
+          familyId: family.id,
+          modelId: model.id,
+          ctx,
+          vramMb: where.vramMb,
+          ramBytes,
+          profile,
+          mtp: !!layout.mtp,
+          vision: !!layout.mmproj,
+        })
+      : null;
+    const effective = {
+      ...estimate,
+      ...(shapeFit && shapeFit.ramBytes > 0
+        ? { ramResident: residentFit(shapeFit.ramBytes, where, plan.ramKeepGib) }
+        : {}),
+    };
+    // The PLE table is its own role file and the row that stays in host RAM
+    // for the whole run (the engine's log calls it "locked in RAM"), so the
+    // chip carries its size — the answer to "what does this file do" at a
+    // glance.
+    const ple = layout.shapeRoles?.ple ?? layout.ready?.ple;
+    const pleBytes = ple && isFile(ple) ? fs.statSync(ple).size : undefined;
     return {
       argv: [`--engine strata --config ${strataConfigPath(layout, ctx)}`],
       features: [
         { label: 'MTP', on: !!layout.mtp },
-        { label: 'PLE', on: true },
+        ...(pleBytes != null ? [{ label: `PLE ${(pleBytes / 1_073_741_824).toFixed(1)} GiB`, on: true }] : []),
         // A shape engine reads the projector itself (`--vision <file>`); only
         // the general program needs the sibling encoder beside the engine.
         { label: 'Vision', on: !!layout.mmproj && !!(layout.visionExe || layout.visionInEngine) },
-        { label: `VRAM −${reserve} MiB`, on: true },
+        { label: `VRAM −${plan.reserveMib} MiB`, on: true },
+        // The figure the switch keeps free — the chip that makes work vs
+        // performance visible even when the two VRAM reserves coincide (a
+        // display card's floor IS the whole work figure on ≤16 GB).
+        ...(plan.ramKeepGib != null ? [{ label: `RAM −${plan.ramKeepGib} GiB`, on: true }] : []),
         // The arena the pack declares, and whether THIS machine holds it. Off
         // is the difference between experts in RAM and experts off the drive —
         // the one fact that decides whether a long prompt takes seconds or
         // minutes, so it sits beside the capability chips before the launch.
-        ...(estimate.ramResident
-          ? [{ label: `RAM ${(estimate.ramResident.bytes / 1_073_741_824).toFixed(1)} GiB`, on: estimate.ramResident.fits }]
+        ...(effective.ramResident
+          ? [{ label: `RAM ${(effective.ramResident.bytes / 1_073_741_824).toFixed(1)} GiB`, on: effective.ramResident.fits }]
           : []),
         // One-at-a-time is the default and says nothing; a batch the operator
         // asked for is a fact worth seeing next to MTP/Vision.
@@ -243,7 +291,7 @@ export const STRATA_PROFILE: EngineProfileSpec = {
       // it so a blank override reads as "follows the model", never as an empty
       // pick. Absent when the layout resolved no projector (or vision is off).
       ...(layout.mmproj ? { resolved: { mmproj: layout.mmproj } } : {}),
-      ...estimate,
+      ...effective,
     };
   },
   // The HTTP surface answers as the pack's name — the same string the generated
@@ -254,9 +302,3 @@ export const STRATA_PROFILE: EngineProfileSpec = {
     return resolved.ok ? resolved.layout.modelName : undefined;
   },
 };
-
-/** The kind a stored model launches through, for callers that already resolved
- *  the family (the runtime's `spawnPlan`). */
-export function layoutKindForModel(modelPath: string, arch?: string): StrataLayoutKind {
-  return layoutKindFor(catalogFamilyFor(modelPath, arch));
-}

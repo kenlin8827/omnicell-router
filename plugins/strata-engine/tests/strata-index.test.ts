@@ -18,16 +18,13 @@ const COMMIT = /^[0-9a-f]{40}$/;
 
 describe('the static Strata table', () => {
   test('every published family from the vendor docs is present', () => {
+    // The dedicated-pack families only: the generic GGUF routes (`gguf-pack` /
+    // `gguf-inplace`) were retired to the PolyStrata engine, so their families
+    // are deliberately absent — a Strata card means "download the engine's own
+    // pack".
     const ids = new Set(STRATA_INDEX.families.map((family) => family.id));
     for (const id of [
-      'qwen',
-      'coder',
-      'swift',
-      'unsloth',
-      'gyro',
       'nvfp4',
-      'qwen36',
-      'ornith',
       'qwen4-35b-a3b',
       'hy4-flash',
       'inkling-2-mini',
@@ -35,6 +32,7 @@ describe('the static Strata table', () => {
     ]) {
       expect(ids.has(id)).toBe(true);
     }
+    expect(ids.size).toBe(5);
   });
 
   test('family and model ids are unique', () => {

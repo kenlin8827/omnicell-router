@@ -28,14 +28,26 @@ const RAM_KEEP_MIN_GIB = 2;
 /** Slack left on top of an engine's declared resident set, so the allocator's
  *  own overhead does not land in the OS's free list. */
 const RAM_FIT_MARGIN_GIB = 2;
+/** The q4-lite host keeps a FIFTH of the machine free at "leave room" — its
+ *  Qwen4 family's own rule (12.8 GiB on a 64 GB PC), no clamp. */
+const Q4_RAM_KEEP_WORK_FRACTION = 0.2;
+/** ...and a fixed system figure at "full performance" (the same 2048 MiB its
+ *  own app keeps). */
+const Q4_RAM_KEEP_PERFORMANCE_GIB = 2;
 
 export type ResourceMode = 'work' | 'performance';
 
 export interface ResourcePlan {
   mode: ResourceMode;
-  /** `--vram-reserve-mib` — VRAM left free for the desktop and the driver. */
+  /** The VRAM kept free for the desktop and the driver, in MiB — written as
+   *  the family's own reserve flag (`registry.ts` owns the spelling). */
   reserveMib: number;
-  /** `STRATA_RAM_KEEP_GIB` — RAM kept free for the operator's other work. */
+  /** Which host reads the RAM figure: the general engine takes it from the
+   *  environment (`STRATA_RAM_KEEP_GIB`, `resourceEnv`), while the q4-lite
+   *  host declares its own `--ram-reserve-mib` flag (`registry.ts`) and never
+   *  reads that name. */
+  host: 'general' | 'q4-lite';
+  /** RAM kept free for the operator's other work, GiB. */
   ramKeepGib?: number;
 }
 
@@ -68,6 +80,12 @@ export interface ResourceInput {
    *  opposite of what the switch is for, and minutes of silence at the first
    *  prompt. Absent = the launch declares no resident need. */
   ramNeedBytes?: number;
+  /** Which HOST reads the RAM figure — they keep different amounts free. The
+   *  general engine follows the launch-budget rule below; the q4-lite host has
+   *  its Qwen4 family's own figures (a fifth of the machine / a fixed 2 GiB),
+   *  so its switch actually moves the number on a small card too. Absent =
+   *  general. */
+  host?: 'general' | 'q4-lite';
 }
 
 /**
@@ -95,6 +113,13 @@ export function resourceReserves(input: Pick<ResourceInput, 'vramMb' | 'visionOn
  *  have no plan at all (an engine that does not map the switch). */
 export function resourcePlan(input: ResourceInput): ResourcePlan {
   const reserves = resourceReserves(input);
+  const host = input.host ?? 'general';
+  if (host === 'q4-lite') {
+    const keep = input.headroom
+      ? Math.max(Q4_RAM_KEEP_PERFORMANCE_GIB, Math.round((input.ramBytes / 1_073_741_824) * Q4_RAM_KEEP_WORK_FRACTION))
+      : Q4_RAM_KEEP_PERFORMANCE_GIB;
+    return { mode: input.headroom ? 'work' : 'performance', reserveMib: input.headroom ? reserves.work : reserves.performance, host, ramKeepGib: keep };
+  }
   if (input.headroom) {
     const keep = ramKeepForNeed(
       ramKeepGib(input.ramBytes),
@@ -105,9 +130,9 @@ export function resourcePlan(input: ResourceInput): ResourcePlan {
     // all: asking the engine to keep 8 GiB free when it needs everything back
     // only guarantees the arena misses (`expert arena needs 41.02 GiB ... 12.61
     // GiB short`), and the engine's own default is no worse.
-    return { mode: 'work', reserveMib: reserves.work, ...(keep != null ? { ramKeepGib: keep } : {}) };
+    return { mode: 'work', reserveMib: reserves.work, host, ...(keep != null ? { ramKeepGib: keep } : {}) };
   }
-  return { mode: 'performance', reserveMib: reserves.performance };
+  return { mode: 'performance', reserveMib: reserves.performance, host };
 }
 
 /**
@@ -143,8 +168,11 @@ export function ramNeedFits(budgetBytes: number, needBytes: number): boolean {
   return needBytes + RAM_FIT_MARGIN_GIB * 1_073_741_824 <= budgetBytes;
 }
 
-/** The engine environment a plan writes into the run config's `env` block. */
+/** The engine environment a plan writes into the run config's `env` block —
+ *  the general host's channel (`strata.exe` has always read this name). The
+ *  q4-lite host declares the same figure as its own `--ram-reserve-mib` flag
+ *  (written by `registry.ts`) and never reads the variable. */
 export function resourceEnv(plan: ResourcePlan | null): Record<string, string> {
-  if (!plan?.ramKeepGib) return {};
+  if (!plan?.ramKeepGib || plan.host === 'q4-lite') return {};
   return { STRATA_RAM_KEEP_GIB: String(plan.ramKeepGib) };
 }

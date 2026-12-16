@@ -2,18 +2,19 @@
  * The Strata engine as a `local-engine` plugin (ADR-0049 §2, package form).
  *
  * The engine is the vendor's MoE expert-offload build (`strata-engine` + the
- * Python control bundle every launch goes through): a family-locked GGUF
- * engine whose launch inputs — the pack, the PLE table, the MTP draft layer —
- * are artefacts the ENGINE derives and builds through its own tooling. The
- * plugin contributes the WHOLE engine surface — the pinned release table,
- * asset match, serve gate, spawn plan, operator profile, installation parts,
- * drafter fetch — and no core module learns the engine's name: every question
- * the gateway asks crosses the `EngineDef`/`EngineRuntime` contract, and every
- * core fact the engine reads crosses the injected host (ADR-0049 §4).
+ * Python control bundle every launch goes through): it serves its DEDICATED
+ * packs only (a ready-made pack or a shape-engine pack), and the launch inputs
+ * it still derives — a shape family's tokenizer, the MTP draft layer — are
+ * built through its own tooling. The plugin contributes the WHOLE engine
+ * surface — the pinned release table, asset match, serve gate, spawn plan,
+ * operator profile, installation parts, drafter fetch — and no core module
+ * learns the engine's name: every question the gateway asks crosses the
+ * `EngineDef`/`EngineRuntime` contract, and every core fact the engine reads
+ * crosses the injected host (ADR-0049 §4).
  *
- * Vendor facts (binary names, flags, the `serve/server.py` front-end, the
- * packer invocation, the drafting fetch script) were verified against the
- * vendor's sources at integration time.
+ * Vendor facts (binary names, flags, the `serve/server.py` front-end, the MTP
+ * tool chain, the drafting fetch script) were verified against the vendor's
+ * sources at integration time.
  */
 import type { EngineDef, EngineDep, EngineTarget } from '../../../backend/src/local/engines.js';
 import { compareVersions } from './version-compare.js';
@@ -59,6 +60,7 @@ function strataTargetLabel(id: string): string {
  *  source and hands the ref to the shape installer. */
 const STRATA_DEF: EngineDef = {
     id: 'strata',
+    legacyHomeDirectory: 'strata',
     name: 'Strata',
     repo: STRATA_REPO,
     description: 'MoE expert-offload engine that runs huge models on small VRAM; OpenAI/Anthropic-compatible API',

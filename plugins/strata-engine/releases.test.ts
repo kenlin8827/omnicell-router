@@ -74,7 +74,7 @@ describe('strata matchAssets (release v0.2.22 shape)', () => {
       'strata-control-0.1.69-linux-x86_64.tar.gz',
     ];
     expect(match('win32', 'x64', 'cuda13', assets)?.companions).toEqual([
-      { asset: 'strata-control-0.1.69-windows-x86_64.zip', dest: path.join(getOcrHomeDir(), 'strata', 'runtime') },
+      { asset: 'strata-control-0.1.69-windows-x86_64.zip', dest: path.join(getOcrHomeDir(), 'engines', 'strata', 'runtime') },
     ]);
     expect(match('linux', 'x64', 'cuda13', assets)?.companions?.[0]?.asset).toBe(
       'strata-control-0.1.69-linux-x86_64.tar.gz',

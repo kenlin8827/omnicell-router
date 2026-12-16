@@ -3,15 +3,14 @@
  * answer "what is on this machine, and what does the engine's own table say".
  *
  * Nothing here imports an adapter (the dependency runs helpers ← adapters), so
- * the four mechanisms can share one answer about the workspace, the pack
- * matcher, the tokenizer recipe and the discovered projector.
+ * the two mechanisms can share one answer about the workspace, the tokenizer
+ * recipe and the discovered projector.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
   EngineCatalog,
   EngineCatalogFamily,
-  EngineCatalogLayout,
   EngineCatalogModel,
   EngineSpawnSpec,
 } from '../../../backend/src/local/engine-runtime.js';
@@ -19,7 +18,7 @@ import { STRATA_INDEX } from './strata-index.js';
 import { STRATA_FRONT_ENTRY } from './strata-shapes.js';
 import type { StrataKv, StrataProfile, StrataProfileResult, StrataWorkspaceParts } from './types.js';
 
-import { strataHost } from './host.js';
+import { strataHost, strataHomeDir } from './host.js';
 import { missingCompanionBinaries as coreMissingCompanions } from './companion-stat.js';
 
 /** The engine's own context default when its config names none. */
@@ -94,7 +93,7 @@ export function engineSetup(): Record<string, string> {
 
 /** The control bundle: `serve/server.py` and the Python that runs it. */
 export function strataRuntimeDir(): string {
-  return path.join(strataHost().ocrHome(), 'strata', 'runtime');
+  return path.join(strataHomeDir(), 'runtime');
 }
 
 /**
@@ -120,7 +119,7 @@ export function strataControlRoot(): string {
 
 /** `packs/`, `models/`, `mtp/`. Created on demand — this directory is ours. */
 export function strataDataDir(): string {
-  const dir = path.join(strataHost().ocrHome(), 'strata', 'data');
+  const dir = path.join(strataHomeDir(), 'data');
   fs.mkdirSync(path.join(dir, 'packs'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'models'), { recursive: true });
   return dir;
@@ -146,17 +145,16 @@ export function strataCatalog(): EngineCatalog | null {
 }
 
 /**
- * The catalog family a model file belongs to.
+ * The catalog family a model file belongs to, matched by the PINNED FILE NAME.
  *
- * The PINNED FILE NAME is the first answer: the vendor's table says exactly which
- * bytes it pinned, so a match is evidence. When the name does not match (the
- * operator renamed the file, or imported their own copy) the ARCHITECTURE decides
- * — that is the vendor's OWN rule ("strata switches to it from the file's
- * architecture"), and it matters because the two layouts launch differently:
- * without it a renamed qwen35moe file would fall back to `gguf-pack` and get
- * packed by `iq_pack.py`, which that family has no use for.
+ * Only dedicated pack families are listed (`ready-pack` / `shape-pack`), and
+ * their files are the vendor's own artefacts with exact names, so a match is
+ * evidence and nothing else is: a file the table does not pin — a renamed
+ * import, a generic GGUF — belongs to no family, and the serve gate refuses it
+ * on that answer. There is deliberately no architecture fallback: the arch
+ * routes (`gguf-inplace` / `gguf-pack`) were retired to the PolyStrata engine.
  */
-export function catalogFamilyFor(modelPath: string, archHint?: string): EngineCatalogFamily | undefined {
+export function catalogFamilyFor(modelPath: string): EngineCatalogFamily | undefined {
   const catalog = strataCatalog();
   const families = catalog?.families ?? [];
   const name = path.basename(modelPath).toLowerCase();
@@ -165,13 +163,33 @@ export function catalogFamilyFor(modelPath: string, archHint?: string): EngineCa
       if (model.files.some((file) => path.basename(file.path).toLowerCase() === name)) return family;
     }
   }
-  if (!modelPath.toLowerCase().endsWith('.gguf')) return undefined;
-  // `archHint` is the caller's already-parsed header (the serve gate has one):
-  // re-reading it here meant one extra file open per model on every console
-  // list, for an answer the caller already held.
-  const arch = archHint ?? strataHost().readGgufMeta(modelPath)?.arch;
-  if (!arch) return undefined;
-  return families.find((family) => family.layout.kind === 'gguf-inplace' && family.layout.arch === arch);
+  return undefined;
+}
+
+/**
+ * Which RAM-keep rule a launch follows. The q4-lite host keeps its Qwen4
+ * family's own figures (a fifth of the machine at "leave room", a fixed 2 GiB
+ * at "full performance" — resources.ts); every other host answers the
+ * launch-budget rule.
+ */
+export function ramKeepHostFor(family: EngineCatalogFamily | undefined): 'q4-lite' | 'general' {
+  return family?.layout.kind === 'shape-pack' && family.layout.component === 'strata-q4-lite' ? 'q4-lite' : 'general';
+}
+
+/** The catalog ENTRY (not just its family) a model file belongs to, matched by
+ *  the pinned file name the vendor's table states. Row-level facts without a
+ *  family-wide answer — the vendor's `ramGb` plan — are read here; a file the
+ *  table does not pin (a renamed or self-imported copy) answers undefined and
+ *  the caller falls back to what the header itself proves. */
+export function catalogModelFor(modelPath: string): EngineCatalogModel | undefined {
+  const families = strataCatalog()?.families ?? [];
+  const name = path.basename(modelPath).toLowerCase();
+  for (const family of families) {
+    for (const model of family.models) {
+      if (model.files.some((file) => path.basename(file.path).toLowerCase() === name)) return model;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -244,6 +262,43 @@ export function readyRolePaths(
 }
 
 /**
+ * The catalog entry one model file belongs to, plus the repo root its pinned
+ * sibling paths join to. `undefined` = no entry of this family pins the file.
+ */
+function catalogEntryFor(
+  family: EngineCatalogFamily,
+  modelPath: string,
+): { entry: EngineCatalogModel; repoRoot: string } | undefined {
+  const normalized = modelPath.replace(/\\/g, '/');
+  for (const model of family.models) {
+    const hit = model.files.find((file) => {
+      const rel = file.path.replace(/\\/g, '/');
+      return normalized.toLowerCase().endsWith(`/${rel.toLowerCase()}`)
+        || normalized.toLowerCase().endsWith(rel.toLowerCase());
+    });
+    if (!hit) continue;
+    const anchorPath = hit.path.replace(/\\/g, '/');
+    const repoRoot = anchorPath.includes('/')
+      ? normalized.slice(0, normalized.length - anchorPath.length - (normalized.length > anchorPath.length ? 1 : 0))
+      : path.dirname(modelPath);
+    return { entry: model, repoRoot };
+  }
+  return undefined;
+}
+
+/** The path a family PINS for one role, whether or not the file is on disk.
+ *  `shapeRolePaths` only answers files it can prove (a launch resolves through
+ *  existence); the console's draft scan needs the expected path so a missing
+ *  sidecar is a visible "download it" row instead of a silently absent
+ *  option. */
+export function pinnedRolePath(family: EngineCatalogFamily, modelPath: string, role: string): string | undefined {
+  const found = catalogEntryFor(family, modelPath);
+  if (!found) return undefined;
+  const file = found.entry.files.find((row) => row.role === role);
+  return file ? path.join(found.repoRoot, ...file.path.replace(/\\/g, '/').split('/')) : undefined;
+}
+
+/**
  * Role files of a shape-pack family. Unlike ready-pack, the anchor is often
  * the `.strata` / pack file itself (no `pack/index.txt`), and dense is
  * optional — the shape engine reads the pack role directly.
@@ -268,27 +323,11 @@ export function shapeRolePaths(
    *  whether a reinstall of THIS size can put the converter's input on disk. */
   declaresTokenizer: boolean;
 } | { ok: false; missing: string[] } {
-  const normalized = modelPath.replace(/\\/g, '/');
-  let entry: EngineCatalogModel | undefined;
-  let anchorPath = '';
-  for (const model of family.models) {
-    const hit = model.files.find((file) => {
-      const rel = file.path.replace(/\\/g, '/');
-      return normalized.toLowerCase().endsWith(`/${rel.toLowerCase()}`)
-        || normalized.toLowerCase().endsWith(rel.toLowerCase());
-    });
-    if (hit) {
-      entry = model;
-      anchorPath = hit.path.replace(/\\/g, '/');
-      break;
-    }
-  }
-  if (!entry) {
+  const found = catalogEntryFor(family, modelPath);
+  if (!found) {
     return { ok: false, missing: [`this file's pinned entry in ${family.title}'s catalog`] };
   }
-  const repoRoot = anchorPath.includes('/')
-    ? normalized.slice(0, normalized.length - anchorPath.length - (normalized.length > anchorPath.length ? 1 : 0))
-    : path.dirname(modelPath);
+  const { entry, repoRoot } = found;
   const at = (role: string): string | undefined => {
     const file = entry.files.find((row) => row.role === role);
     return file ? path.join(repoRoot, ...file.path.replace(/\\/g, '/').split('/')) : undefined;
@@ -368,7 +407,7 @@ export const EXTRACT_HF_SCRIPT = [
  * The per-model tokenizer directory a shape family's launch reads. The vendor's
  * own layout is `<data>/packs/<tag>/tokenizer`, and OUR pack target is
  * `packs/<model folder>` — one model, one prepared-tokenizer home, whether the
- * weights were packed, read in place, or shipped as a `.strata` file.
+ * weights are a `.strata` file or a shape pack folder.
  */
 export function shapeTokenizerDir(dataRoot: string, modelPath: string): string {
   return path.join(strataPackTarget(dataRoot, modelPath), 'tokenizer');
@@ -450,12 +489,13 @@ export function readPackExpertBytes(pack: string): number | undefined {
 }
 
 /**
- * A pack is a directory the packer FINISHED: the weights or index beside
- * `native_experts.txt`, the completion marker `iq_pack.py` publishes LAST
- * ("a pack without it is not finished"). Requiring the marker is what makes a
- * build interruptible: a half-written pack (an interrupted gateway build, a
- * Ctrl-C'd manual one) never matches, so the engine can never load a
- * truncated weight set and fail 40 GB into the read.
+ * A pack is a directory a packer FINISHED: the weights or index beside
+ * `native_experts.txt`, the completion marker the vendor's packer publishes
+ * LAST ("a pack without it is not finished"). Requiring the marker is what
+ * makes a pack safe to trust: a half-written tree (an interrupted vendor
+ * build, a Ctrl-C'd manual one) never matches, so the engine can never load a
+ * truncated weight set and fail 40 GB into the read. (The gateway no longer
+ * packs anything itself — a pack arrives as a download.)
  */
 export function looksLikePack(dir: string): boolean {
   return (
@@ -472,58 +512,9 @@ function tokensOf(value: string): string[] {
     .filter((token) => token.length > 0 && !/^\d+$/.test(token) && token !== 'gguf');
 }
 
-/**
- * Match a pack to a model. Exact name match first (`abl-IQ2_XS` → `abl-iq2_xs`,
- * the vendor's own convention), then shared non-numeric tokens. A tie is
- * reported, never broken arbitrarily: loading the wrong pack would run the
- * wrong weights and look like a model bug.
- */
-export function matchPack(packsDir: string, modelPath: string): { pack?: string; ambiguous?: string[] } {
-  const modelDir = packFolderName(modelPath);
-  const modelFile = path.basename(modelPath).replace(/\.gguf$/i, '').toLowerCase();
-  const direct = path.join(packsDir, modelDir);
-  if (looksLikePack(direct)) return { pack: direct };
-  const directFile = path.join(packsDir, modelFile);
-  if (looksLikePack(directFile)) return { pack: directFile };
-
-  const wanted = new Set([...tokensOf(modelDir), ...tokensOf(modelFile)]);
-  const scored = childDirs(packsDir, 64)
-    .filter(looksLikePack)
-    .map((dir) => {
-      const name = path.basename(dir).toLowerCase();
-      const score = tokensOf(name).filter((token) => wanted.has(token)).length;
-      return { dir, name, score };
-    })
-    .filter((row) => row.score >= 2)
-    .sort((a, b) => b.score - a.score);
-  if (scored.length === 0) return {};
-  if (scored.length > 1 && scored[0].score === scored[1].score) {
-    return { ambiguous: scored.filter((row) => row.score === scored[0].score).map((row) => row.dir) };
-  }
-  return { pack: scored[0].dir };
-}
-
 /** The drafter the generated config names. Absent on the profile is `auto`. */
 export function draftingOf(profile: StrataProfile): 'auto' | 'mtp' | 'dflash2' | 'off' {
   return profile.drafting ?? 'auto';
-}
-
-/**
- * The `--mtp N` depth an in-place family launches with, or undefined for none.
- *
- * An own-path family drafts from the MTP block INSIDE its own file, so the depth
- * is the catalog's declaration — except when the operator turned drafting off:
- * the spec switch answers the same question, and leaving the depth in place
- * would keep the engine drafting after "off". Exported because that rule is the
- * one thing about this layout an operator can observe.
- */
-export function inplaceMtpDrafts(
-  layout: EngineCatalogLayout,
-  drafting: 'auto' | 'mtp' | 'dflash2' | 'off',
-): number | undefined {
-  if (layout.kind !== 'gguf-inplace') return undefined;
-  if (drafting === 'off') return undefined;
-  return layout.mtp;
 }
 
 /** The MTP draft runtime: the directory `--mtp` accepts. DFlash2 and off do
@@ -537,10 +528,10 @@ export function findMtp(dataRoot: string, profile: StrataProfile): string | unde
   return undefined;
 }
 
-/** Discovery only: the `mmproj-*.gguf` beside the model folders. Called solely
- *  by `resolveMmproj`, which owns the order (`off` / typed / pin / role first). */
-function discoverMmproj(dataRoot: string, modelPath: string): string | undefined {
-  const dirs = [
+/** The directories the generic projector scan reads, in precedence order.
+ *  Only the model's OWN neighbourhood: the cross-repo fallback is cached. */
+function mmprojDirsNear(dataRoot: string, modelPath: string): string[] {
+  return [
     path.join(dataRoot, 'models'),
     path.dirname(modelPath),
     // A vendor tree keeps one folder per model (`<models>/<MODEL>/<shard>`), so
@@ -550,16 +541,63 @@ function discoverMmproj(dataRoot: string, modelPath: string): string | undefined
     // text-only.
     path.dirname(path.dirname(modelPath)),
   ];
-  // A catalog download lands under `<modelsRoot>/<owner>/<repo>/<file>` (the
-  // vendor's own `<owner>--<repo>` layout, one level apart), so the projector
-  // it fetches is a SIBLING directory of the model's — never the same folder.
-  // Without this scan a downloaded projector is invisible to discovery.
-  const modelsRoot = strataHost().modelsDir();
-  for (const owner of childDirs(modelsRoot, 32)) {
-    dirs.push(...childDirs(owner, 32));
+}
+
+/** Identity words in a model name. `7b`, `q4_k_m` fragments, `a3b` and `bf16`
+ *  are shared by every family at that size/quant, so pairing by them pairs a
+ *  stranger's projector (`mmproj-Falcon-7B` scored a match for Zephyr-7B). */
+function identityTokens(text: string): Set<string> {
+  return new Set(tokensOf(text).filter((token) =>
+    token.length > 1
+    && !/^[a-z]?\d+[a-z]?$/i.test(token)
+    && !/^i?q\d+$/i.test(token)
+    && !/^b?f\d+$/i.test(token)
+  ));
+}
+
+/** Every `mmproj-*.gguf` in a catalog `<modelsRoot>/<owner>/<repo>` folder.
+ *  A catalog download flattens the repo into its own directory, so a projector
+ *  downloaded for an in-place import lives here, not beside the weights.
+ *  Weights already INSIDE the tree are answered by `mmprojDirsNear` (their own
+ *  repo folder is a neighbour by then); from there a machine-wide scan only
+ *  contributes strangers' projectors — the 2026-12 Ornith launch was handed
+ *  magnitudedev's d1-2B file. So the sibling scan belongs to imports whose
+ *  weights live OUTSIDE the tree, where the install's own repo folder is the
+ *  only other place its projector can have landed. */
+function repoMmprojFiles(modelPath: string): string[] {
+  const root = path.resolve(strataHost().modelsDir());
+  const modelDir = path.resolve(path.dirname(modelPath));
+  const rel = path.relative(root, modelDir);
+  const inside = rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  if (inside) return [];
+  const files: string[] = [];
+  for (const owner of childDirs(root, 32)) {
+    for (const dir of childDirs(owner, 32)) {
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of entries) {
+        if (/^mmproj.*\.gguf$/i.test(name)) files.push(path.resolve(dir, name));
+      }
+    }
   }
-  const candidates: string[] = [];
-  for (const dir of dirs) {
+  return files;
+}
+
+/** Every `mmproj-*.gguf` the generic scan can see (deduped, first dir wins). */
+export function discoverMmprojFiles(dataRoot: string, modelPath: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (file: string): void => {
+    const abs = path.resolve(file);
+    if (seen.has(abs)) return;
+    seen.add(abs);
+    out.push(abs);
+  };
+  for (const dir of mmprojDirsNear(dataRoot, modelPath)) {
     let entries: string[];
     try {
       entries = fs.readdirSync(dir);
@@ -567,16 +605,84 @@ function discoverMmproj(dataRoot: string, modelPath: string): string | undefined
       continue;
     }
     for (const name of entries) {
-      if (/^mmproj.*\.gguf$/i.test(name)) candidates.push(path.join(dir, name));
+      if (/^mmproj.*\.gguf$/i.test(name)) add(path.join(dir, name));
     }
   }
+  for (const file of repoMmprojFiles(modelPath)) add(file);
+  return out;
+}
+
+/** Discovery only: the ONE `mmproj-*.gguf` the launch pairs by default.
+ *  Called solely by `resolveMmproj`, which owns the order (`off` / typed / pin
+ *  / role first). */
+function discoverMmproj(dataRoot: string, modelPath: string): string | undefined {
+  const candidates = discoverMmprojFiles(dataRoot, modelPath);
   if (candidates.length === 0) return undefined;
   if (candidates.length === 1) return candidates[0];
-  const wanted = new Set(tokensOf(path.basename(modelPath)));
+  const wanted = identityTokens(path.basename(modelPath));
   const scored = candidates
-    .map((file) => ({ file, score: tokensOf(path.basename(file)).filter((token) => wanted.has(token)).length }))
+    .map((file) => ({ file, score: [...identityTokens(path.basename(file))].filter((token) => wanted.has(token)).length }))
     .sort((a, b) => b.score - a.score);
+  // Several projectors and none names this model: the "best" of them is a
+  // stranger's file that would fail (or silently garble vision) at load.
+  // Text-only is the honest answer; a typed path in the run form still wins.
+  if (scored[0].score === 0) return undefined;
   return scored[0].file;
+}
+
+/** The catalog entry's per-model `mmproj` pin, joined to its repo root. */
+function pinnedMmprojFor(family: EngineCatalogFamily | undefined, modelPath: string): string | undefined {
+  if (!family) return undefined;
+  const normalized = modelPath.replace(/\\/g, '/');
+  for (const model of family.models) {
+    const hit = model.files.find((file) => {
+      const rel = file.path.replace(/\\/g, '/');
+      return normalized.toLowerCase().endsWith(`/${rel.toLowerCase()}`);
+    });
+    if (!hit) continue;
+    if (!model.mmproj) return undefined;
+    const anchor = hit.path.replace(/\\/g, '/');
+    const repoRoot = anchor.includes('/')
+      ? normalized.slice(0, normalized.length - anchor.length - 1)
+      : path.dirname(modelPath);
+    return path.join(repoRoot, ...model.mmproj.path.replace(/\\/g, '/').split('/'));
+  }
+  return undefined;
+}
+
+/**
+ * Projector files THIS model's layout can actually read, for the run page's
+ * picker. A shape pack reads only its pinned `vision` role (`profile.mmproj`
+ * there is the on/off switch, never a path); a ready-made pack may take the
+ * model's own companion, the catalog pin, and the generic scan. The LAUNCH
+ * still resolves through `resolveMmproj`'s fixed order — this list only says
+ * what is on disk, so Detect must never overwrite a stored choice.
+ */
+export function projectorChoicesForModel(input: {
+  modelPath: string;
+  companions?: readonly string[];
+}): Array<{ filePath: string; source: 'model' | 'catalog' | 'scan' }> {
+  const family = catalogFamilyFor(input.modelPath);
+  if (!family) return [];
+  const kind = family.layout.kind;
+  const out: Array<{ filePath: string; source: 'model' | 'catalog' | 'scan' }> = [];
+  const seen = new Set<string>();
+  const push = (filePath: string, source: 'model' | 'catalog' | 'scan'): void => {
+    const abs = path.resolve(filePath);
+    if (seen.has(abs)) return;
+    seen.add(abs);
+    out.push({ filePath: abs, source });
+  };
+  if (kind === 'shape-pack') {
+    const roles = shapeRolePaths(family, input.modelPath);
+    if (roles.ok && roles.vision) push(roles.vision, 'catalog');
+    return out;
+  }
+  for (const file of input.companions ?? []) push(file, 'model');
+  const pinned = pinnedMmprojFor(family, input.modelPath);
+  if (pinned) push(pinned, 'catalog');
+  for (const file of discoverMmprojFiles(findDataRoot(), input.modelPath)) push(file, 'scan');
+  return out;
 }
 
 /**
@@ -618,32 +724,69 @@ export function resolveMmproj(opts: {
   return opts.discover ? discoverMmproj(opts.dataRoot, opts.modelPath) : undefined;
 }
 
-/** The `bin` dirs under the runtime's `nvidia` packages — the engine's DLLs.
- *  The control bundle installs them into its own Python; a `.venv` is the
- *  older layout of the same directory. */
+/** The CUDA library FILES a runtime's pip wheels install — cuBLAS and, for the
+ *  CUDA 12 wheels, the runtime: the vendor's `cuda_lib_dirs()` names, which
+ *  `findLibDirs` turns into parent directories exactly as setup.py does. */
+const CUDA_LIB_FILES_WIN = ['cublas64_13.dll', 'cudart64_13.dll', 'cublas64_12.dll', 'cudart64_12.dll'] as const;
+const CUDA_LIB_SO_PREFIXES = ['libcublas.so.13', 'libcudart.so.13', 'libcublas.so.12', 'libcudart.so.12'] as const;
+
+function isCudaLibFile(name: string): boolean {
+  if (process.platform === 'win32') {
+    const lower = name.toLowerCase();
+    return CUDA_LIB_FILES_WIN.some((file) => lower === file);
+  }
+  return CUDA_LIB_SO_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/** The parent directories of the CUDA library files under `root`, depth-first
+ *  (the vendor's rglob; symlinked dirs are not descended into). */
+function cudaDirsUnder(root: string, depth: number, found: Set<string>): void {
+  if (depth > 6) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      cudaDirsUnder(path.join(root, entry.name), depth + 1, found);
+    } else if (isCudaLibFile(entry.name)) {
+      found.add(root);
+    }
+  }
+}
+
+/** The dirs holding the runtime's CUDA libraries — the engine's DLLs. Located
+ *  by FILE NAME from the vendor's own list (`cuda_lib_dirs()`): the cu13 wheels
+ *  keep them one level below `bin` (`nvidia/cu13/bin/x86_64` on Windows,
+ *  `nvidia/cu13/lib` on Linux), the cu12 wheels in `nvidia/<pkg>/bin|lib`; the
+ *  old fixed `.../<pkg>/bin` guess missed the cu13 layout entirely. Both the
+ *  control bundle's `python/` and a `.venv` (the older layout), plus a pinned
+ *  interpreter's prefix, are scanned. */
 export function findLibDirs(workspace: string): string[] {
+  const prefixes = new Set<string>([
+    path.join(workspace, 'python'),
+    path.join(workspace, '.venv'),
+    path.join(workspace, 'venv'),
+  ]);
+  const pinned = engineSetup().python?.trim();
+  if (pinned && path.isAbsolute(pinned)) prefixes.add(path.dirname(path.dirname(pinned)));
   const sitePackages: string[] = [];
-  const roots = [
-    path.join(workspace, 'python', 'Lib', 'site-packages'),
-    path.join(workspace, '.venv', 'Lib', 'site-packages'),
-  ];
-  for (const dir of roots) {
-    if (isDir(dir)) sitePackages.push(dir);
-  }
-  for (const lib of [path.join(workspace, 'python', 'lib'), path.join(workspace, '.venv', 'lib')]) {
-    for (const dir of childDirs(lib, 8)) {
-      const candidate = path.join(dir, 'site-packages');
-      if (isDir(candidate)) sitePackages.push(candidate);
+  for (const prefix of prefixes) {
+    if (process.platform === 'win32') {
+      const dir = path.join(prefix, 'Lib', 'site-packages');
+      if (isDir(dir)) sitePackages.push(dir);
+    } else {
+      for (const lib of childDirs(path.join(prefix, 'lib'), 8)) {
+        const candidate = path.join(lib, 'site-packages');
+        if (isDir(candidate)) sitePackages.push(candidate);
+      }
     }
   }
-  const out: string[] = [];
-  for (const base of sitePackages) {
-    for (const pkg of childDirs(path.join(base, 'nvidia'), 16)) {
-      const bin = path.join(pkg, 'bin');
-      if (isDir(bin)) out.push(bin);
-    }
-  }
-  return out;
+  const found = new Set<string>();
+  for (const base of sitePackages) cudaDirsUnder(path.join(base, 'nvidia'), 0, found);
+  return [...found];
 }
 
 /** Interpreters the control bundle ships, then a venv in the same directory. */
@@ -784,7 +927,7 @@ export function draftLayerSteps(
  * (`abl-IQ2_XS` → `abl-iq2_xs`). A path whose folder component is empty, `.` or
  * `..` (a model file sitting at a drive root, or an operator-imported path like
  * `…/x/../m.gguf`) has no usable name: `path.join(packs, '..')` IS the data
- * root, so the build would pack INTO the directory that holds every pack. The
+ * root, so the build would write INTO the directory that holds every pack. The
  * file's stem is the honest fallback, and it never leaves `packs/`.
  */
 export function packFolderName(modelPath: string): string {
@@ -795,12 +938,10 @@ export function packFolderName(modelPath: string): string {
 }
 
 /**
- * Where a gateway-driven build writes the pack (ADR-0045 §9): the exact-name
- * candidate `matchPack` tries first — the model's own folder, lowercased, the
- * vendor's own convention (`abl-IQ2_XS` → `packs/abl-iq2_xs`). Building here
- * means the finished pack resolves with zero configuration, and the packer's
- * completion marker (`native_experts.txt`, published last) keeps a half-built
- * directory invisible to `looksLikePack` until the rename lands.
+ * The per-model home under the engine's data directory: the model's own folder
+ * name, lowercased, under `packs/` — what the shape families' tokenizer build
+ * writes into (`<pack target>/tokenizer`, ADR-0045 §9). Building there means a
+ * prepared tokenizer is found by convention with zero configuration.
  */
 export function strataPackTarget(dataRoot: string, modelPath: string): string {
   return path.join(dataRoot, 'packs', packFolderName(modelPath));
