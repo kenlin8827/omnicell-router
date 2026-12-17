@@ -1,0 +1,92 @@
+import { describe, it, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadConfig, saveConfig } from '../../src/config/index.js';
+import { createServer } from '../../src/server.js';
+import { setIngressProxyStatus } from '../../src/ingress-proxy/status.js';
+import { clearTunCaptureState, resetTunCaptureStateCacheForTests, setTunAvailabilityForTests } from '../../src/ingress-proxy/global-tun.js';
+
+/**
+ * Global Proxy has ONE OCR target: the ingress proxy. Both capture modes
+ * (system proxy and TUN) refuse to point the machine at an ingress that is
+ * disabled or not listening, and TUN activation reports the concrete
+ * capability reason when this machine cannot run it.
+ */
+describe('/api/admin/proxy/global single ingress target', () => {
+  before(() => {
+    const saved = saveConfig({ ingressProxy: { enabled: false } });
+    assert.equal(saved.success, true);
+    setIngressProxyStatus({ running: false });
+    setTunAvailabilityForTests(undefined);
+    clearTunCaptureState();
+    resetTunCaptureStateCacheForTests();
+  });
+
+  it('reports capture modes and ingress running state', async () => {
+    const cfg = loadConfig();
+    cfg.host = '127.0.0.1';
+    cfg.webAuth = { enabled: false };
+    const { app } = createServer(cfg);
+    const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as Record<string, any>;
+    assert.equal(body.mode, 'system-proxy');
+    assert.ok(body.availableModes.includes('system-proxy'));
+    assert.equal(typeof body.tun, 'object');
+    assert.equal(body.tun.configured, false);
+    assert.equal(body.tun.active, false);
+    assert.equal(body.ingress.port, cfg.ingressProxy?.port ?? 4555);
+    assert.equal(body.ingress.enabled, false);
+    assert.equal(body.ingress.running, false);
+    assert.equal('forward' in body, false);
+    assert.equal('clash' in body, false);
+    await app.close();
+  });
+
+  it('refuses to enable while ingress is disabled and has no retired target body', async () => {
+    const cfg = loadConfig();
+    cfg.host = '127.0.0.1';
+    cfg.webAuth = { enabled: false };
+    const { app } = createServer(cfg);
+    const plain = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/enable', payload: {} });
+    assert.equal(plain.statusCode, 409);
+    assert.equal(plain.json().code, 'ingress-not-running');
+    const tun = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/enable', payload: { mode: 'tun' } });
+    assert.equal(tun.statusCode, 409);
+    assert.equal(tun.json().code, 'ingress-not-running');
+    const clash = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/enable', payload: { target: 'clash' } });
+    assert.equal(clash.statusCode, 409);
+    assert.equal(clash.json().code, 'ingress-not-running');
+    await app.close();
+  });
+
+  it('advertises TUN mode from availability and reports its concrete refusal reason', async () => {
+    saveConfig({ ingressProxy: { enabled: true } });
+    setIngressProxyStatus({ running: true, port: loadConfig().ingressProxy?.port ?? 4555 });
+    setTunAvailabilityForTests({ available: true });
+    try {
+      const cfg = loadConfig();
+      cfg.host = '127.0.0.1';
+      cfg.webAuth = { enabled: false };
+      const { app } = createServer(cfg);
+      const listed = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+      assert.equal(listed.statusCode, 200);
+      const body = listed.json() as Record<string, any>;
+      assert.ok(body.availableModes.includes('tun'));
+      assert.equal(body.tun.available, true);
+
+      setTunAvailabilityForTests({ available: false, reason: 'privilege-required' });
+      const refused = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/enable', payload: { mode: 'tun' } });
+      assert.equal(refused.statusCode, 409);
+      assert.equal(refused.json().code, 'privilege-required');
+
+      const bad = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/enable', payload: { mode: 'bogus' } });
+      assert.equal(bad.statusCode, 400);
+      assert.equal(bad.json().code, 'invalid-mode');
+      await app.close();
+    } finally {
+      setTunAvailabilityForTests(undefined);
+      saveConfig({ ingressProxy: { enabled: false } });
+      setIngressProxyStatus({ running: false });
+    }
+  });
+});

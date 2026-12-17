@@ -198,17 +198,19 @@ describe('mihomo admin routes', () => {
     await new Promise<void>((resolve, reject) => controller.close((err) => err ? reject(err) : resolve()));
   });
 
-  test('serves a PAC script pointing at the configured mixed port', async () => {
+  test('serves a PAC script pointing at the ingress proxy port', async () => {
     const res = await app.inject({ method: 'GET', url: '/proxy.pac' });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('application/x-ns-proxy-autoconfig');
     expect(res.headers['cache-control']).toBe('no-store');
     const body = res.payload;
     expect(body).toContain('function FindProxyForURL(url, host)');
-    // Loopback and private ranges stay direct; everything else takes the port.
+    // Loopback and private ranges stay direct; everything else takes the ingress port.
     expect(body).toContain("if (shExpMatch(host, '192.168.*')) return 'DIRECT';");
     expect(body).toContain("if (isPlainHostName(host)) return 'DIRECT';");
-    expect(body).toMatch(/return 'PROXY 127\.0\.0\.1:\d+';/);
+    expect(body).toContain("return 'PROXY 127.0.0.1:4555';");
+    // Never names the sealed outbound core mixed port.
+    expect(body).not.toContain('7890');
     // No secret or subscription material in a public, unauthenticated document.
     expect(body).not.toContain(SECRET);
   });

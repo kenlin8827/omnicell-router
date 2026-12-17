@@ -233,8 +233,9 @@ export const INGRESS_PROXY_MAX_CONNECTIONS_MAX = 8192;
 
 /**
  * Mihomo (Clash Meta) mixed-port when `proxy.mihomo.mixedPort` is unset.
- * The gateway's outbound calls use `http://127.0.0.1:<mixedPort>` while
- * `proxy.mode` is `mihomo` (ADR-0022). 7890 is mihomo's own default.
+ * The gateway's outbound calls dial the loopback mixed-port with the derived
+ * authentication credential while `proxy.mode` is `mihomo` (ADR-0022). 7890 is
+ * mihomo's own default.
  */
 export const DEFAULT_MIHOMO_MIXED_PORT = 7890;
 

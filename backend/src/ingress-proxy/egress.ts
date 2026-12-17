@@ -5,6 +5,7 @@ import type { InterceptPosture, IngressProxyConfig, IngressProxyRule } from '../
 import { DEFAULT_INGRESS_PROXY_INTERCEPT } from '../config/defaults.js';
 import { listGatewayHosts, claimEgressFor } from '../plugins/gateways.js';
 import { resolveHost, type RuleDecision } from './rules.js';
+import { activeTunDirectProxyUrl } from './global-tun.js';
 import { egressEndpointUrl } from '../utils/proxy.js';
 
 /**
@@ -120,11 +121,18 @@ export function isProxyRouted(host: string): boolean {
  */
 export type DialEgress =
   | { via: 'proxy'; url: string }
-  | { via: 'direct' }
+  | { via: 'direct'; bypassUrl?: string }
   | { via: 'blocked'; reason: 'no-endpoint' };
 
 export function resolveDialEgress(host: string): DialEgress {
-  if (!isProxyRouted(host)) return { via: 'direct' };
+  if (!isProxyRouted(host)) {
+    // With TUN capture active, a raw direct dial would be captured by TUN and
+    // routed straight back into the ingress proxy. The core's sealed loopback
+    // listener forwards to DIRECT without re-entering TUN; without TUN the
+    // shape stays exactly `{ via: 'direct' }`.
+    const bypassUrl = activeTunDirectProxyUrl();
+    return bypassUrl ? { via: 'direct', bypassUrl } : { via: 'direct' };
+  }
   const url = egressEndpointUrl();
   return url ? { via: 'proxy', url } : { via: 'blocked', reason: 'no-endpoint' };
 }

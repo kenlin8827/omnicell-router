@@ -12,6 +12,11 @@ import { catalogRepository } from './opencode/catalog/repository.js';
 import { initProxyConfig } from './utils/proxy.js';
 import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
+import {
+  clearTunCaptureOnIngressFailure,
+  reconcileGlobalTunAtBoot,
+  resumeTunAfterIngressReady,
+} from './ingress-proxy/global-tun-controller.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
 import { backfillModelSources, migrateLegacyModelFields, migrateModelNames, rescanInstalledModels } from './local/model-store.js';
 import { importSourceForPath } from './local/library-import.js';
@@ -147,20 +152,23 @@ async function main() {
 
   // Mihomo sidecar (ADR-0022): reconcile by `autoStart` — NOT by the outbound
   // mode — so "core runs while outbound is direct" (and "stopped stays
-  // stopped") survive a gateway restart. The reconcile adopts a healthy local
-  // controller, spawns when the run policy says it should exist, and stops
-  // only a core this gateway shape spawned. Fire-and-forget — a missing binary
-  // is logged, never a boot failure, and the download helper stays opt-in
-  // (POST /api/admin/proxy/mihomo/install).
-  void reconcileMihomoSidecar(config.proxy)
-    .then((r) => {
-      if (r.ok) console.log(`[OCR] clash sidecar ${r.action}${r.pid ? ` (pid ${r.pid})` : ''}`);
-      else console.warn(`[OCR] clash sidecar ${r.action} failed: ${r.error}`);
-    })
-    .catch((err: unknown) => {
+  // stopped") survive a gateway restart. A persisted Global Proxy TUN marker is
+  // validated first; TUN itself is only restored once the ingress proxy is
+  // listening, so early boot runs the core without capturing the machine.
+  void (async () => {
+    try {
+      await reconcileGlobalTunAtBoot();
+    } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[OCR] mihomo sidecar auto-start threw: ${message}`);
-    });
+      console.warn(`[OCR] TUN capture boot check threw: ${message}`);
+    }
+    const r = await reconcileMihomoSidecar(config.proxy);
+    if (r.ok) console.log(`[OCR] clash sidecar ${r.action}${r.pid ? ` (pid ${r.pid})` : ''}`);
+    else console.warn(`[OCR] clash sidecar ${r.action} failed: ${r.error}`);
+  })().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[OCR] mihomo sidecar auto-start threw: ${message}`);
+  });
 
   // Headroom sidecar association (opt-in compression.headroom.autoStart):
   // probe <url>/health → adopt a running instance, else detached-spawn one.
@@ -525,10 +533,15 @@ async function main() {
           console.log(
             `👉 Ingress Proxy     : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
           );
+          void resumeTunAfterIngressReady().catch((resumeErr: unknown) => {
+            const message = resumeErr instanceof Error ? resumeErr.message : String(resumeErr);
+            console.warn(`[OCR] TUN capture resume threw: ${message}`);
+          });
         })
         .catch((fpErr: any) => {
           const message = fpErr?.message || String(fpErr);
           setIngressProxyStatus({ running: false, error: message });
+          clearTunCaptureOnIngressFailure();
           console.warn(`[OCR] Ingress proxy failed to start (gateway continues without it): ${message}`);
         });
     }
@@ -605,6 +618,8 @@ async function main() {
     // The Clash core is OUR child (ADR-0022): a cooperative exit takes it with
     // us, exactly like the console's Stop. Synchronous by necessity; an
     // adopted (operator-owned) core has no in-memory pid and is left running.
+    // A Global Proxy TUN marker (`tun.json`) is intentionally kept so the next
+    // boot can restore TUN once the ingress proxy is listening again.
     stopSpawnedMihomoSync();
     // Same ownership rule for local inference engines this gateway launched
     // (ADR-0043): spawned llama-server processes leave with the gateway;

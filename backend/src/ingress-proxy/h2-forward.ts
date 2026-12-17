@@ -482,7 +482,9 @@ export async function forwardH2(
     failPlain(res, 502, EGRESS_UNAVAILABLE_MESSAGE);
     return { owned: true };
   }
-  const proxyUrl = egress.via === 'proxy' ? egress.url : undefined;
+  const proxyUrl = egress.via === 'proxy'
+    ? egress.url
+    : egress.via === 'direct' ? egress.bypassUrl : undefined;
   const key = sessionKey(t, upstreamTls, proxyUrl);
   const session = await acquireSession(t, upstreamTls, key, proxyUrl);
   if (!session) {

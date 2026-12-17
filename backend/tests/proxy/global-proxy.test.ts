@@ -1,15 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeProxyServer, planSystemProxyAction, lanBypassHosts, osProxyBypasses } from '../../src/ingress-proxy/system-proxy.js';
+import { normalizeProxyServer, planGlobalProxyAction, osProxyBypasses } from '../../src/ingress-proxy/global-proxy.js';
 
 /**
- * The System Proxy card's only authoritative input is the OS setting itself —
- * not installed software, not process names. These cases pin the read:
- * a disabled ProxyServer is stale, a PAC URL is active, and WinINET's
- * per-scheme form still yields one host:port for ownership comparison.
+ * Global Proxy's only authoritative input is the OS setting itself — not
+ * installed software, not process names. These cases pin the read: a disabled
+ * ProxyServer is stale, a PAC URL is active, and WinINET's per-scheme form
+ * still yields one host:port for ownership comparison.
  */
 
-describe('system proxy ownership read', () => {
+describe('global proxy ownership read', () => {
   it('ignores a stale ProxyServer when ProxyEnable is off', () => {
     assert.equal(normalizeProxyServer('127.0.0.1:7890', 0, ''), undefined);
   });
@@ -26,47 +26,24 @@ describe('system proxy ownership read', () => {
 });
 
 /**
- * ONE snapshot slot, two OCR endpoints (inbound ingress proxy / Clash mixed
- * port). The plan is the safety-critical decision: only a FIRST enable may
- * read the OS into the snapshot — once we own it, re-enabling or switching
- * must never re-snapshot, or the user's original settings are lost forever.
+ * ONE snapshot slot, ONE OCR target (the ingress proxy). The plan is the
+ * safety-critical decision: only a FIRST enable may read the OS into the
+ * snapshot — once we own it, re-enabling or repointing must never re-snapshot,
+ * or the user's original settings are lost forever.
  */
-describe('system proxy ownership plan', () => {
+describe('global proxy ownership plan', () => {
   it('snapshots when nothing is owned yet', () => {
-    assert.equal(planSystemProxyAction(undefined, '127.0.0.1:4555'), 'snapshot');
+    assert.equal(planGlobalProxyAction(undefined, '127.0.0.1:4555'), 'snapshot');
   });
 
   it('refreshes the same endpoint without touching the snapshot', () => {
-    assert.equal(planSystemProxyAction({ targetServer: '127.0.0.1:4555' }, '127.0.0.1:4555'), 'refresh');
-    assert.equal(planSystemProxyAction({ targetServer: '127.0.0.1:7890' }, '127.0.0.1:7890'), 'refresh');
+    assert.equal(planGlobalProxyAction({ targetServer: '127.0.0.1:4555' }, '127.0.0.1:4555'), 'refresh');
+    assert.equal(planGlobalProxyAction({ targetServer: '127.0.0.1:7890' }, '127.0.0.1:7890'), 'refresh');
   });
 
-  it('switches endpoints in place, keeping the pre-OCR payload', () => {
-    assert.equal(planSystemProxyAction({ targetServer: '127.0.0.1:4555' }, '127.0.0.1:7890'), 'switch');
-    assert.equal(planSystemProxyAction({ targetServer: '127.0.0.1:7890' }, '127.0.0.1:4555'), 'switch');
-  });
-});
-
-/**
- * The Clash target's bypass list is not the forward target's: the core's
- * generated config ends in `MATCH,<group>`, so private/LAN ranges must stay
- * DIRECT in each platform's bypass syntax or they would be tunneled.
- */
-describe('clash system-proxy bypass', () => {
-  it('uses WinINET wildcards on Windows', () => {
-    const hosts = lanBypassHosts('win32');
-    assert.ok(hosts.includes('10.*'));
-    assert.ok(hosts.includes('192.168.*'));
-    assert.ok(hosts.includes('172.31.*'));
-  });
-
-  it('uses CIDR where networksetup / gsettings take it', () => {
-    for (const platform of ['darwin', 'linux'] as const) {
-      const hosts = lanBypassHosts(platform);
-      assert.ok(hosts.includes('10.0.0.0/8'));
-      assert.ok(hosts.includes('172.16.0.0/12'));
-      assert.ok(hosts.includes('192.168.0.0/16'));
-    }
+  it('repoints a different target while keeping the pre-OCR payload', () => {
+    assert.equal(planGlobalProxyAction({ targetServer: '127.0.0.1:4555' }, '127.0.0.1:7890'), 'repoint');
+    assert.equal(planGlobalProxyAction({ targetServer: '127.0.0.1:7890' }, '127.0.0.1:4555'), 'repoint');
   });
 });
 

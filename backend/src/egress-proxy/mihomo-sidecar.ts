@@ -13,8 +13,10 @@
  *
  * Run policy is `proxy.mihomo.autoStart`, NOT the outbound mode. The core is an
  * independent capability: it can serve a manual-URL outbound setup (pre-warm
- * subscriptions, probe nodes, offer its mixed port to other clients) and it can
- * be stopped while `mode: mihomo` stays configured. When `autoStart` is absent
+ * subscriptions, probe nodes) and it can be stopped while `mode: mihomo` stays
+ * configured. Its mixed port is an internal hop sealed with authentication —
+ * clients enter through the ingress proxy, never by dialing the core directly.
+ * When `autoStart` is absent
  * the pre-split rule applies (`proxy.enabled && proxy.mode === 'mihomo'`), so
  * existing configs behave exactly as before. A missing binary is reported
  * (`binary-missing`); the download helper is opt-in and never runs at boot.
@@ -33,6 +35,10 @@ import {
   DEFAULT_MIHOMO_MIXED_PORT,
 } from '../config/defaults.js';
 import type { ProxyConfig } from '../config/types.js';
+import { restoreRetiredClashProxy } from '../ingress-proxy/global-proxy.js';
+import { markTunCaptureActive, readTunCaptureState, tunRenderInputFor, type TunCaptureState } from '../ingress-proxy/global-tun.js';
+import { getIngressProxyStatus } from '../ingress-proxy/status.js';
+import { initProxyConfig } from '../utils/proxy.js';
 import { resolveMihomoBinary } from './mihomo-binary.js';
 import { MihomoClient } from './mihomo-client.js';
 import { mihomoConfigSummary, renderMihomoConfig } from './mihomo-config.js';
@@ -50,7 +56,8 @@ export type MihomoSidecarCode =
   | 'not-ready'
   | 'pid-unknown'
   | 'kill-failed'
-  | 'reload-failed';
+  | 'reload-failed'
+  | 'tun-failed';
 
 export interface MihomoChildLike {
   pid?: number;
@@ -72,6 +79,10 @@ export interface MihomoSidecarDeps {
   persistSecret?: (secret: string) => void;
   /** Override the config the sidecar acts on. Tests pass this; production reads loadConfig(). */
   config?: ProxyConfig;
+  /** Override the persisted TUN capture state (`null` = no TUN). Omitted reads the live marker. */
+  tunState?: TunCaptureState | null;
+  /** Whether the ingress proxy is listening. Omitted reads the status singleton. */
+  ingressRunning?: () => boolean;
   readyTimeoutMs?: number;
   pollIntervalMs?: number;
 }
@@ -157,8 +168,26 @@ function proxyOf(deps: MihomoSidecarDeps): ProxyConfig {
  * An absent `autoStart` falls back to the historical rule, which keeps every
  * existing config byte-identical in behaviour.
  */
-function shouldRun(proxy: ProxyConfig): boolean {
-  return proxy.mihomo?.autoStart ?? (proxy.enabled === true && proxy.mode === 'mihomo');
+function tunStateOf(deps: MihomoSidecarDeps): TunCaptureState | null {
+  if (deps.tunState !== undefined) return deps.tunState;
+  return readTunCaptureState();
+}
+
+/**
+ * TUN capture may only enter the generated config while the ingress proxy is
+ * actually listening: early in boot the core can run its normal config, and a
+ * dead ingress must never leave the machine routed into a black hole.
+ */
+function includeTunFor(deps: MihomoSidecarDeps): TunCaptureState | null {
+  const state = tunStateOf(deps);
+  if (!state) return null;
+  const running = deps.ingressRunning ? deps.ingressRunning() : getIngressProxyStatus().running;
+  return running ? state : null;
+}
+
+function shouldRun(proxy: ProxyConfig, deps: MihomoSidecarDeps): boolean {
+  return (proxy.mihomo?.autoStart ?? (proxy.enabled === true && proxy.mode === 'mihomo'))
+    || includeTunFor(deps) != null;
 }
 
 function portsOf(proxy: ProxyConfig): { mixed: number; controller: number; group: string; secret: string } {
@@ -253,7 +282,12 @@ async function probe(fetchImpl: typeof fetch, port: number, secret: string): Pro
   }
 }
 
-function writeGeneratedConfig(dir: string, proxy: ProxyConfig, secret: string): { yamlPath: string; summary: string; changed: boolean } {
+function writeGeneratedConfig(
+  dir: string,
+  proxy: ProxyConfig,
+  secret: string,
+  tun: TunCaptureState | null,
+): { yamlPath: string; summary: string; changed: boolean } {
   const { mixed, controller, group } = portsOf(proxy);
   const rendered = renderMihomoConfig({
     mixedPort: mixed,
@@ -268,6 +302,7 @@ function writeGeneratedConfig(dir: string, proxy: ProxyConfig, secret: string): 
     rules: proxy.mihomo?.rules ?? [],
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
+    ...(tun ? { tun: tunRenderInputFor(tun) } : {}),
   });
   fs.mkdirSync(path.join(dir, 'providers'), { recursive: true });
   const yamlPath = path.join(dir, 'config.yaml');
@@ -400,9 +435,50 @@ function fail(code: MihomoSidecarCode, error: string): MihomoOpResult {
   return { ok: false, action: 'noop', reused: false, pid: null, version: null, error, code };
 }
 
+async function cleanupRetiredClashProxy(deps: MihomoSidecarDeps): Promise<void> {
+  // Tests inject their own config and never own a real OS proxy snapshot.
+  if (deps.config) return;
+  try {
+    await restoreRetiredClashProxy();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'restore failed';
+    console.warn(`[Clash] could not restore a retired Clash OS proxy pointer (${message})`);
+  }
+}
+
+const TUN_ACTIVATE_WAIT_MS = 2500;
+const TUN_ACTIVATE_POLL_MS = 100;
+
+async function waitForTunEnabled(client: MihomoClient, waitMs: number): Promise<boolean> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      if ((await client.tunEnabled()) === true) return true;
+    } catch {
+      /* controller may be applying the reload */
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, TUN_ACTIVATE_POLL_MS));
+  }
+}
+
+/** Safe TUN failure line from captured core output (no secret, no URL). */
+function capturedTunFailure(lines: string[], secret: string): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!/tun/i.test(line) || !/error|fail|denied|permission|not permitted|listen/i.test(line)) continue;
+    let safe = line.trim().replace(/https?:\/\/\S+/gi, '[url]');
+    if (secret) safe = safe.split(secret).join('[redacted]');
+    if (safe.length > 240) safe = `${safe.slice(0, 237)}...`;
+    return `the Clash core could not start TUN capture (${safe})`;
+  }
+  return null;
+}
+
 async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   const proxy = proxyOf(deps);
-  if (!shouldRun(proxy)) {
+  const tunState = includeTunFor(deps);
+  if (!shouldRun(proxy, deps)) {
     // Diagnostic only: the console renders this code ('disabled') through its own
     // i18n table, so this English text is a log/debug fallback, never the toast.
     // Reaching it means `autoStart` is false — the start route flips that flag
@@ -411,13 +487,25 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   }
   const { mixed, controller } = portsOf(proxy);
   if (mixed === controller) return fail('port-collision', 'Clash mixedPort and controllerPort must differ');
+  if (tunState) {
+    markTunCaptureActive(false);
+    const ports = [mixed, controller, tunState.ingressPort, tunState.directPort];
+    if (new Set(ports).size !== ports.length) {
+      return fail('tun-failed', 'Clash TUN capture ports must differ from the mixed and controller ports');
+    }
+  }
   const secret = ensureSecret(proxy, deps);
+  // The mixed-port credential derives from the controller secret; refresh the
+  // runtime snapshot now, before the first egress dial or ingress tunnel lands.
+  initProxyConfig(proxy);
+  await cleanupRetiredClashProxy(deps);
   const dir = mihomoWorkDir(deps);
   let written: { yamlPath: string; summary: string; changed: boolean };
   try {
-    written = writeGeneratedConfig(dir, proxy, secret);
+    written = writeGeneratedConfig(dir, proxy, secret, tunState);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'config write failed';
+    if (tunState) return fail('tun-failed', `could not write the Clash config for TUN capture (${message})`);
     return fail('spawn-failed', `could not write the Clash config (${message})`);
   }
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -431,12 +519,42 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   }
   const health = await probe(fetchImpl, controller, secret);
   if (health.ok) {
+    if (tunState && ownerOf(dir) !== 'spawned') {
+      // TUN routes the whole machine into the ingress proxy, so the core that
+      // owns it must die with the gateway. Reloading TUN into an operator's
+      // core would leave the machine captured after this process exits.
+      return fail('tun-failed', 'TUN capture requires an OCR-owned Clash core; the running core belongs to another process');
+    }
+    const client = clientFor(controller, secret, fetchImpl);
+    let reloaded = false;
     if (written.changed) {
       try {
-        await clientFor(controller, secret, fetchImpl).reloadConfig(written.yamlPath);
+        await client.reloadConfig(written.yamlPath);
+        reloaded = true;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'reload failed';
         return fail('reload-failed', `Clash config reload failed (${message})`);
+      }
+    }
+    if (tunState) {
+      let enabled = await waitForTunEnabled(client, reloaded ? TUN_ACTIVATE_WAIT_MS : 300);
+      if (!enabled && !reloaded) {
+        // A healthy core whose runtime still has TUN off (e.g. config file
+        // already matched but capture was disarmed) gets one explicit reload.
+        try {
+          await client.reloadConfig(written.yamlPath);
+          reloaded = true;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'reload failed';
+          return fail('reload-failed', `Clash config reload failed (${message})`);
+        }
+        enabled = await waitForTunEnabled(client, TUN_ACTIVATE_WAIT_MS);
+      }
+      if (!enabled) {
+        return fail(
+          'tun-failed',
+          'the Clash core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
+        );
       }
     }
     const recorded = readPid(pidFile);
@@ -451,11 +569,12 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       else writeOwner(dir, 'adopted');
     }
     await applySelection(proxy, controller, secret, fetchImpl);
+    if (tunState) markTunCaptureActive(true);
     remember(null, null);
-    console.log(`[Clash] ${written.changed ? 'reloaded' : 'adopted'} ${written.summary}`);
+    console.log(`[Clash] ${reloaded ? 'reloaded' : 'adopted'} ${written.summary}`);
     return {
       ok: true,
-      action: written.changed ? 'reload' : 'adopt',
+      action: reloaded ? 'reload' : 'adopt',
       reused: true,
       pid: recorded && pidAlive(recorded) ? recorded : null,
       version: health.version,
@@ -533,6 +652,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   });
   child.on?.('exit', (code: number | null) => {
     spawnState.exitCode = code;
+    if (tunState) markTunCaptureActive(false);
     appendMihomoCoreLog('gateway', `core process exited (code ${code ?? 'null'})`);
     // Markers describe a live managed process; a core that exited on its own
     // leaves nothing to manage (the log line above is the evidence).
@@ -565,7 +685,19 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     }
     const again = await probe(fetchImpl, controller, secret);
     if (again.ok) {
+      if (tunState) {
+        const enabled = await waitForTunEnabled(clientFor(controller, secret, fetchImpl), TUN_ACTIVATE_WAIT_MS);
+        if (!enabled) {
+          const detail = capturedTunFailure(captured, secret);
+          reap();
+          return fail(
+            'tun-failed',
+            detail ?? 'the Clash core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
+          );
+        }
+      }
       await applySelection(proxy, controller, secret, fetchImpl);
+      if (tunState) markTunCaptureActive(true);
       remember(null, null);
       console.log(`[Clash] started ${written.summary}${child.pid ? ` pid=${child.pid}` : ''}`);
       return { ok: true, action: 'start', reused: false, pid: child.pid ?? null, version: again.version, error: null, code: null };
@@ -605,12 +737,14 @@ async function stopUnlocked(deps: MihomoSidecarDeps, onlySpawned: boolean): Prom
   if (pid == null) {
     removeMarkers(dir);
     spawnedPid = null;
+    markTunCaptureActive(false);
     remember(null, null);
     return { ok: true, action: 'noop', reused: false, pid: null, version: null, error: null, code: null };
   }
   if (!kill(pid)) return fail('kill-failed', `failed to terminate the Clash core process ${pid}`);
   removeMarkers(dir);
   spawnedPid = null;
+  markTunCaptureActive(false);
   remember(null, null);
   console.log(`[Clash] stopped pid=${pid}`);
   return { ok: true, action: 'stop', reused: false, pid, version: null, error: null, code: null };
@@ -698,10 +832,22 @@ export function restartMihomoSidecar(extra?: MihomoSidecarDeps): Promise<MihomoO
 export async function reconcileMihomoSidecar(proxy?: ProxyConfig, extra?: MihomoSidecarDeps): Promise<MihomoOpResult> {
   const deps = merged({ ...extra, ...(proxy ? { config: proxy } : {}) });
   const current = proxyOf(deps);
-  if (!shouldRun(current)) {
+  if (!shouldRun(current, deps)) {
+    // Retired Clash OS pointers are restored even when the core stays stopped
+    // (autoStart false), otherwise the OS would keep pointing at the sealed port.
+    await cleanupRetiredClashProxy(deps);
     return enqueue(() => stopUnlocked(deps, true));
   }
   return startMihomoSidecar(deps);
+}
+
+/** True when a live core this gateway spawned is recorded under the work dir. */
+export function mihomoCoreIsSpawnedOwned(extra?: MihomoSidecarDeps): boolean {
+  const deps = merged(extra);
+  const dir = mihomoWorkDir(deps);
+  if (ownerOf(dir) !== 'spawned') return false;
+  const recorded = readPid(path.join(dir, 'mihomo.pid'));
+  return recorded != null && pidAlive(recorded);
 }
 
 /** Test-only: the last log-safe failure, so suites can assert the secret stayed out of it. */

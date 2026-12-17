@@ -20,12 +20,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { MihomoCustomRule } from '../config/types.js';
 import { MIHOMO_GEO_STALE_DAYS } from '../config/defaults.js';
-import type { OsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
-import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
+import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
+import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import { githubFetch, githubSourcesFor, type GitHubTransport } from '../utils/github.js';
 import { fetchViaProxy } from '../utils/proxy.js';
 import { assetPartPaths, cleanupAssetPart, downloadAssetToFile, parseAssetDigest, withAssetLock } from './asset-download.js';
+import { mihomoMixedProxyEndpoint } from './mihomo-auth.js';
 
 /** Release host shared with the binary installer (MetaCubeX publishes both). */
 const GEO_DOWNLOAD_BASE = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest';
@@ -103,6 +104,8 @@ export type MihomoGeoRoute = 'machine' | 'node';
 export interface GeoFetchOptions {
   /** `node` route only: the core's mixed port — the exit it already listens on. */
   mixedPort?: number;
+  /** `node` route only: the controller secret the mixed-port credential derives from. */
+  secret?: string;
   /** Test seam — a CI box's own OS settings are not the fixture. */
   osProxyReader?: () => Promise<OsProxyEndpoint | undefined>;
 }
@@ -148,7 +151,7 @@ export async function geoFetchFor(route: MihomoGeoRoute, opts: GeoFetchOptions =
     if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) {
       throw new Error('mixed port unavailable for the node route');
     }
-    const proxy = `http://127.0.0.1:${port}`;
+    const proxy = mihomoMixedProxyEndpoint(port as number, opts.secret).url;
     return (input, init) => fetchViaProxy(inputUrl(input), init ?? {}, proxy);
   }
   const endpoint = await (opts.osProxyReader ?? readOsProxyEndpoint)();

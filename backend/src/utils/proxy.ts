@@ -2,6 +2,7 @@ import { ProxyConfig } from '../config/types.js';
 import { applyOutboundIdentity } from './client-identity.js';
 import { globMatch } from './glob.js';
 import { nodeProxiedFetch } from './proxy-node.js';
+import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
 
 /**
  * Outbound proxy resolution for upstream HTTP calls.
@@ -109,8 +110,7 @@ function globalProxyEndpoint(): { url: string; origin: string } | undefined {
     const port = cfg.mihomo?.mixedPort;
     const controller = cfg.mihomo?.controllerPort;
     if (!Number.isInteger(port) || port! < 1 || port! > 65535 || port === controller) return undefined;
-    const url = `http://127.0.0.1:${port}`;
-    return { url, origin: url };
+    return mihomoMixedProxyEndpoint(port!, cfg.mihomo?.controllerSecret);
   }
   const url = (cfg?.url || '').trim();
   if (!url) return undefined;
@@ -148,6 +148,13 @@ export function egressEndpointUrl(): string | undefined {
   const cfg = activeConfig;
   if (!cfg || cfg.enabled !== true) return undefined;
   return globalProxyEndpoint()?.url;
+}
+
+/** The live mihomo controller secret, used to derive the sealed loopback
+ *  listener credentials (mixed port / TUN direct bypass). */
+export function activeMihomoControllerSecret(): string | undefined {
+  const secret = activeConfig?.mihomo?.controllerSecret;
+  return typeof secret === 'string' && secret.trim() ? secret.trim() : undefined;
 }
 
 /**

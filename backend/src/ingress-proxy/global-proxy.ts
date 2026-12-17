@@ -1,57 +1,77 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { getOcrHomeDir } from '../cli/paths.js';
-import { INGRESS_PROXY_DATA_DIR } from './data-dir.js';
-import { getRuntimeConfigRef } from '../config/index.js';
+import { getRuntimeConfigRef } from '../config/runtime.js';
+import { DEFAULT_INGRESS_PROXY_PORT } from '../config/defaults.js';
 import { caCertPath } from './ca.js';
+import { ingressProxyDataPath } from './data-dir.js';
+import {
+  checkTunAvailability,
+  probeTunRuntime,
+  readTunCaptureState,
+  type TunUnavailableReason,
+} from './global-tun.js';
 
 /**
- * Cross-platform OS system-proxy ownership for OCR's two local endpoints: the
- * inbound ingress proxy (`owner: 'forward'`) and the Clash core's mixed port
- * (`owner: 'clash'`).
+ * Machine-wide Global Proxy ownership for OCR's inbound ingress proxy.
  *
- * Model — ONE owner, snapshot-and-restore, never blind-off:
- *  - `enable` reads the CURRENT OS proxy settings (whatever they point at —
- *    including a user's clash/v2ray), snapshots them to
- *    `<ocrHome>/ingress-proxy/system-proxy.json`, then points the OS proxy at
- *    127.0.0.1:<port> with a bypass list.
+ * Global Proxy has ONE OCR target: the inbound ingress proxy. Any application
+ * on the machine that honours the OS proxy traverses the ingress rule table
+ * and follows each row's egress decision, so it rides the outbound proxy
+ * through the same policy instead of reaching the outbound core's mixed port
+ * directly (that listener is sealed with authentication).
+ *
+ * Model — snapshot-and-restore, never blind-off:
+ *  - `enable` reads the CURRENT OS proxy settings (whatever they point at),
+ *    snapshots them to `<ocrHome>/ingress-proxy/global-proxy.json`, then
+ *    points the OS proxy at 127.0.0.1:<port> with a bypass list.
  *  - There is exactly ONE snapshot slot, and it always holds the PRE-OCR
- *    state. Re-enabling the same endpoint refreshes; enabling the OTHER
- *    endpoint REWRITES the OS pointer and updates the snapshot's `owner` —
- *    it never re-reads the OS, whose values at that moment are ours.
- *  - `disable` restores the snapshot verbatim and deletes it, whichever owner
- *    set it. Without a snapshot OCR owns nothing, so disable is a NO-OP — it
- *    never blind-offs a proxy it did not set (a user's clash/v2ray keeps
- *    working).
+ *    state. Re-enabling refreshes; a changed target rewrites the OS pointer
+ *    while keeping the pre-OCR payload — it never re-reads the OS, whose
+ *    values at that moment are ours.
+ *  - `disable` restores the snapshot verbatim and deletes it. Without a
+ *    snapshot Global Proxy owns nothing, so disable is a NO-OP — it never
+ *    blind-offs a proxy it did not set.
  *  - The snapshot file doubles as crash detection: if it exists while the OS
- *    no longer points at us (or after a hard kill), the state reads `stale`
- *    and the console offers one-click restore.
+ *    no longer points at our target, the state reads `stale` and the console
+ *    offers one-click restore.
  *
- * The bypass list differs BY OWNER, because the endpoints route differently:
- * the inbound proxy decides ingress per rule (unmatched traffic is tunneled
- * through), so only loopback + literal `direct` hosts are bypassed; the Clash
- * core's generated config ends in `MATCH,<group>`, so private/LAN ranges must
- * also stay DIRECT or they would be dragged into the tunnel.
- *
- * Platforms: win32 (WinINET registry), darwin (networksetup, every enabled
- * network service), linux with GNOME/gsettings. Anything else reports
- * `unsupported` — the UI hides the controls instead of pretending.
+ * Snapshots written by the retired System Proxy module
+ * (`ingress-proxy/system-proxy.json`) are still read as migration input and
+ * rewritten to the new filename on the next write. A legacy snapshot that
+ * owned the retired Clash mixed port is restored at sidecar start-up instead
+ * of leaving the machine stranded on a sealed port.
  */
 
 const exec = promisify(execFile);
 
-export type SystemProxyState = 'off' | 'on' | 'external' | 'stale' | 'unsupported';
-/** Which OCR endpoint the OS proxy points at. */
-export type SystemProxyOwner = 'forward' | 'clash';
+const SNAPSHOT_FILE = 'global-proxy.json';
+const LEGACY_SNAPSHOT_FILE = 'system-proxy.json';
 
-export interface SystemProxyStatus {
+export type GlobalProxyState = 'off' | 'on' | 'external' | 'stale' | 'unsupported';
+/** Capture mechanism: OS proxy settings or the TUN capture layer. */
+export type GlobalProxyMode = 'system-proxy' | 'tun';
+
+export interface GlobalProxyTunInfo {
+  /** This machine can activate TUN capture right now. */
+  available: boolean;
+  reason?: TunUnavailableReason;
+  /** TUN capture is active in the running core right now. */
+  active: boolean;
+  /** A TUN capture marker exists (active or awaiting restore). */
+  configured: boolean;
+  ingressPort?: number;
+  directPort?: number;
+}
+
+export interface GlobalProxyStatus {
   platform: NodeJS.Platform;
   supported: boolean;
-  state: SystemProxyState;
-  /** Owner recorded in the snapshot; ABSENT while OCR owns nothing. */
-  owner?: SystemProxyOwner;
+  /** Mode currently owning the machine-wide capture, if any. */
+  mode: GlobalProxyMode;
+  /** Modes this build can activate on this machine. */
+  availableModes: GlobalProxyMode[];
+  state: GlobalProxyState;
   /** OS proxy server currently configured, when readable. */
   currentServer?: string;
   /** The server WE would set / have set. */
@@ -59,7 +79,9 @@ export interface SystemProxyStatus {
   override?: string;
   caPath: string;
   /** Present when OCR owns (or owned) the OS proxy — the restore payload. */
-  snapshot?: SystemProxySnapshot;
+  snapshot?: GlobalProxySnapshot;
+  /** TUN capture availability / ownership facts. */
+  tun?: GlobalProxyTunInfo;
 }
 
 interface WinSnapshot {
@@ -80,40 +102,57 @@ interface GnomeSnapshot {
   https: { host: string; port: number };
   ignoreHosts: string[];
 }
-interface SystemProxySnapshot {
+export interface GlobalProxySnapshot {
   platform: NodeJS.Platform;
   setAt: number;
   targetServer: string;
-  /** Endpoint this OCR surface pointed the OS at. Absent in older snapshots =
-   *  `forward`, the only owner that existed then. */
-  owner: SystemProxyOwner;
   win?: WinSnapshot;
   mac?: MacServiceSnapshot[];
   gnome?: GnomeSnapshot;
 }
 
-const snapshotPath = (): string => path.join(getOcrHomeDir(), INGRESS_PROXY_DATA_DIR, 'system-proxy.json');
+const snapshotPath = (file = SNAPSHOT_FILE): string => ingressProxyDataPath(file);
 
-function readSnapshot(): SystemProxySnapshot | undefined {
+function parseSnapshot(raw: string): GlobalProxySnapshot | undefined {
   try {
-    const raw = fs.readFileSync(snapshotPath(), 'utf8');
-    const parsed = JSON.parse(raw) as SystemProxySnapshot;
-    if (!parsed.owner) parsed.owner = 'forward';
-    return parsed;
+    const parsed = JSON.parse(raw) as GlobalProxySnapshot & { owner?: unknown };
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.targetServer !== 'string') return undefined;
+    const { owner: _owner, ...snapshot } = parsed;
+    return snapshot;
   } catch {
     return undefined;
   }
 }
 
-function writeSnapshot(s: SystemProxySnapshot): void {
-  fs.mkdirSync(path.dirname(snapshotPath()), { recursive: true });
+function readSnapshot(): GlobalProxySnapshot | undefined {
+  for (const file of [SNAPSHOT_FILE, LEGACY_SNAPSHOT_FILE]) {
+    try {
+      const parsed = parseSnapshot(fs.readFileSync(snapshotPath(file), 'utf8'));
+      if (parsed) return parsed;
+    } catch {}
+  }
+  return undefined;
+}
+
+function writeSnapshot(s: GlobalProxySnapshot): void {
+  fs.mkdirSync(ingressProxyDataPath(), { recursive: true });
   fs.writeFileSync(snapshotPath(), JSON.stringify(s, null, 2));
+  try {
+    fs.unlinkSync(snapshotPath(LEGACY_SNAPSHOT_FILE));
+  } catch {}
 }
 
 function clearSnapshot(): void {
-  try {
-    fs.unlinkSync(snapshotPath());
-  } catch {}
+  for (const file of [SNAPSHOT_FILE, LEGACY_SNAPSHOT_FILE]) {
+    try {
+      fs.unlinkSync(snapshotPath(file));
+    } catch {}
+  }
+}
+
+/** True when OCR holds an OS-proxy restore snapshot it should give back. */
+export function hasOwnedSystemProxySnapshot(): boolean {
+  return readSnapshot() !== undefined;
 }
 
 /** Loopback + the rule table's literal `direct` hosts, in the platform's override syntax. */
@@ -127,49 +166,21 @@ export function buildOverride(bypassList: string[], platform: NodeJS.Platform): 
 
 /**
  * What an enable call does with the snapshot slot:
- *  - `snapshot` — no owner yet, so the current OS settings ARE the user's and
- *    must be recorded before we overwrite them;
+ *  - `snapshot` — no snapshot yet, so the current OS settings ARE the user's
+ *    and must be recorded before we overwrite them;
  *  - `refresh` — we already point the OS at this exact endpoint; re-enabling
  *    must NOT re-read the snapshot slot (the OS now holds OUR value);
- *  - `switch` — we own a different endpoint; rewrite the OS pointer and the
- *    snapshot's owner/target, keeping the PRE-OCR payload untouched.
+ *  - `repoint` — we own a different target; rewrite the OS pointer while
+ *    keeping the PRE-OCR payload untouched.
  */
-export type SystemProxyPlan = 'snapshot' | 'refresh' | 'switch';
+export type GlobalProxyPlan = 'snapshot' | 'refresh' | 'repoint';
 
-export function planSystemProxyAction(
-  snapshot: Pick<SystemProxySnapshot, 'targetServer'> | undefined,
+export function planGlobalProxyAction(
+  snapshot: Pick<GlobalProxySnapshot, 'targetServer'> | undefined,
   targetServer: string,
-): SystemProxyPlan {
+): GlobalProxyPlan {
   if (!snapshot) return 'snapshot';
-  return snapshot.targetServer === targetServer ? 'refresh' : 'switch';
-}
-
-/**
- * Private / link-local / CGNAT ranges that stay DIRECT when the OS proxy points
- * at the Clash mixed port. Same set as the PAC's direct list
- * (proxy/mihomo-pac.ts `PRIVATE_RANGES`), in each bypass syntax: WinINET takes
- * `x.*` wildcards, the networksetup / gsettings lists take CIDR.
- */
-const LAN_BYPASS_WILDCARDS: readonly string[] = [
-  '10.*',
-  '172.16.*', '172.17.*', '172.18.*', '172.19.*',
-  '172.20.*', '172.21.*', '172.22.*', '172.23.*',
-  '172.24.*', '172.25.*', '172.26.*', '172.27.*',
-  '172.28.*', '172.29.*', '172.30.*', '172.31.*',
-  '192.168.*',
-  '169.254.*',
-  '100.64.*',
-];
-const LAN_BYPASS_CIDR: readonly string[] = [
-  '10.0.0.0/8',
-  '172.16.0.0/12',
-  '192.168.0.0/16',
-  '169.254.0.0/16',
-  '100.64.0.0/10',
-];
-
-export function lanBypassHosts(platform: NodeJS.Platform): string[] {
-  return [...(platform === 'win32' ? LAN_BYPASS_WILDCARDS : LAN_BYPASS_CIDR)];
+  return snapshot.targetServer === targetServer ? 'refresh' : 'repoint';
 }
 
 /* ── win32 ─────────────────────────────────────────────────────────────── */
@@ -328,13 +339,11 @@ function platformSupported(platform: NodeJS.Platform): boolean {
   return platform === 'win32' || platform === 'darwin' || (platform === 'linux' && Boolean(process.env.XDG_CURRENT_DESKTOP && /gnome|unity|cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP)));
 }
 
-/** Current snapshot server (the one we set), for ownership comparison. */
+/** Current OS proxy server, for ownership comparison. */
 async function readCurrentServer(platform: NodeJS.Platform): Promise<string | undefined> {
   try {
     if (platform === 'win32') return (await winRead())._server || undefined;
     if (platform === 'darwin') {
-      // First enabled service is enough for a preflight: a proxy that owns the
-      // machine is normally set on the active service too.
       const svc = (await macServices())[0];
       if (!svc) return undefined;
       const s = await macRead(svc);
@@ -470,84 +479,136 @@ export function osProxyBypasses(host: string, bypass: string[]): boolean {
   return false;
 }
 
-export async function getSystemProxyStatus(targetPort: number, bypassList: string[]): Promise<SystemProxyStatus> {
+export async function getGlobalProxyStatus(targetPort: number, bypassList: string[]): Promise<GlobalProxyStatus> {
   const platform = process.platform;
   const supported = platformSupported(platform);
   const targetServer = `127.0.0.1:${targetPort}`;
-  const base: SystemProxyStatus = {
+  const tunState = readTunCaptureState();
+  const tunAvailability = checkTunAvailability();
+  let tunActive = false;
+  if (tunState) {
+    const probe = await probeTunRuntime(getRuntimeConfigRef()?.proxy);
+    tunActive = probe.reachable && probe.enabled;
+  }
+  const tun: GlobalProxyTunInfo = {
+    available: tunAvailability.available,
+    ...(tunAvailability.reason ? { reason: tunAvailability.reason } : {}),
+    active: tunActive,
+    configured: tunState !== null,
+    ...(tunState ? { ingressPort: tunState.ingressPort, directPort: tunState.directPort } : {}),
+  };
+  const availableModes: GlobalProxyMode[] = [];
+  if (supported) availableModes.push('system-proxy');
+  if (tunAvailability.available) availableModes.push('tun');
+  const base: GlobalProxyStatus = {
     platform,
     supported,
+    mode: tunState ? 'tun' : 'system-proxy',
+    availableModes,
     state: supported ? 'off' : 'unsupported',
     targetServer,
     override: buildOverride(bypassList, platform),
     caPath: caCertPath(getRuntimeConfigRef()?.ingressProxy?.caDir),
+    tun,
   };
+  if (tunState) {
+    return { ...base, state: tunActive ? 'on' : 'stale' };
+  }
   if (!supported) return base;
   const snapshot = readSnapshot();
   const currentServer = await readCurrentServer(platform);
   if (snapshot) {
-    const owned = currentServer === snapshot.targetServer;
-    return { ...base, state: owned ? 'on' : 'stale', owner: snapshot.owner, currentServer, snapshot };
+    // Ownership is judged against OUR current target, not the snapshot's
+    // original target: a snapshot written before the ingress port moved (or
+    // by the retired Clash target) is stale, never "active".
+    const owned = currentServer === targetServer;
+    return { ...base, state: owned ? 'on' : 'stale', currentServer, snapshot };
   }
   return { ...base, state: currentServer ? 'external' : 'off', currentServer };
 }
 
-/**
- * Point the OS proxy at one of OCR's local endpoints, snapshotting first.
- * See `planSystemProxyAction` for how an existing snapshot is treated.
- */
-export async function enableSystemProxy(
+/** Point the OS proxy at the ingress proxy, snapshotting the pre-OCR state first. */
+export async function enableGlobalProxy(
   targetPort: number,
   bypassList: string[],
-  owner: SystemProxyOwner = 'forward',
-): Promise<SystemProxyStatus> {
+): Promise<GlobalProxyStatus> {
   const platform = process.platform;
-  if (!platformSupported(platform)) throw new Error(`system proxy not supported on ${platform}`);
+  if (!platformSupported(platform)) throw new Error(`global proxy not supported on ${platform}`);
   const targetServer = `127.0.0.1:${targetPort}`;
   const snapshot = readSnapshot();
-  const plan = planSystemProxyAction(snapshot, targetServer);
+  const plan = planGlobalProxyAction(snapshot, targetServer);
   if (plan === 'refresh') {
     // Same endpoint: never re-read the OS here — it points at OUR server, and
     // re-snapshotting would overwrite (and permanently lose) the user's
-    // original proxy configuration. Only a relabelled owner is worth a write.
-    if (snapshot!.owner !== owner) writeSnapshot({ ...snapshot!, owner });
-    return getSystemProxyStatus(targetPort, bypassList);
+    // original proxy configuration.
+    if (snapshot) writeSnapshot(snapshot);
+    return getGlobalProxyStatus(targetPort, bypassList);
   }
   const overrideHosts = ['localhost', '127.0.0.1', '<local>', ...bypassList.filter(Boolean)];
-  /** `switch` keeps the snapshot's PRE-OCR payload; only `snapshot` reads the OS. */
-  const original = plan === 'snapshot' ? undefined : snapshot!;
+  /** `repoint` keeps the snapshot's PRE-OCR payload; only `snapshot` reads the OS. */
+  const original = plan === 'snapshot' ? undefined : snapshot;
   if (platform === 'win32') {
     const snap = original ? original.win! : await winRead();
     await winSet(targetServer, buildOverride(bypassList, platform));
-    writeSnapshot({ platform, setAt: Date.now(), targetServer, owner, win: snap });
+    writeSnapshot({ platform, setAt: Date.now(), targetServer, win: snap });
   } else if (platform === 'darwin') {
     const services = await macServices();
     const snaps = original ? original.mac! : await Promise.all(services.map(macRead));
     await Promise.all(services.map(svc => macSet(svc, targetServer, overrideHosts)));
-    writeSnapshot({ platform, setAt: Date.now(), targetServer, owner, mac: snaps });
+    writeSnapshot({ platform, setAt: Date.now(), targetServer, mac: snaps });
   } else {
     const snap = original ? original.gnome! : await gnomeRead();
     await gnomeSet(targetServer, overrideHosts);
-    writeSnapshot({ platform, setAt: Date.now(), targetServer, owner, gnome: snap });
+    writeSnapshot({ platform, setAt: Date.now(), targetServer, gnome: snap });
   }
-  return getSystemProxyStatus(targetPort, bypassList);
+  return getGlobalProxyStatus(targetPort, bypassList);
 }
 
-/** Restore whatever the OS proxy was before OCR took ownership. */
-export async function disableSystemProxy(targetPort: number, bypassList: string[]): Promise<SystemProxyStatus> {
+async function restoreSnapshotPayload(snapshot: GlobalProxySnapshot): Promise<void> {
+  if (snapshot.win) await winRestore(snapshot.win);
+  if (snapshot.mac) await Promise.all(snapshot.mac.map(macRestore));
+  if (snapshot.gnome) await gnomeRestore(snapshot.gnome);
+}
+
+/**
+ * Retired System Proxy snapshots that owned the Clash mixed port are restored
+ * at sidecar start-up: the mixed port is now sealed, so leaving the OS
+ * pointing at it would cut the machine off the network.
+ */
+export async function restoreRetiredClashProxy(): Promise<boolean> {
+  const platform = process.platform;
+  if (!platformSupported(platform)) return false;
+  if (fs.existsSync(snapshotPath())) return false;
+  let legacy: (GlobalProxySnapshot & { owner?: unknown }) | undefined;
+  try {
+    legacy = JSON.parse(fs.readFileSync(snapshotPath(LEGACY_SNAPSHOT_FILE), 'utf8')) as GlobalProxySnapshot & { owner?: unknown };
+  } catch {
+    return false;
+  }
+  if (!legacy || legacy.owner !== 'clash' || typeof legacy.targetServer !== 'string') return false;
+  // If the ingress port happens to equal the retired mixed port, the OS pointer
+  // may already be OUR live ingress target — never restore over it.
+  const fp = getRuntimeConfigRef()?.ingressProxy;
+  if (fp?.enabled === true && legacy.targetServer === `127.0.0.1:${fp.port ?? DEFAULT_INGRESS_PROXY_PORT}`) return false;
+  if ((await readCurrentServer(platform)) !== legacy.targetServer) return false;
+  const { owner: _owner, ...snapshot } = legacy;
+  await restoreSnapshotPayload(snapshot);
+  clearSnapshot();
+  return true;
+}
+
+/** Restore whatever the OS proxy was before Global Proxy took ownership. */
+export async function disableGlobalProxy(targetPort: number, bypassList: string[]): Promise<GlobalProxyStatus> {
   const snapshot = readSnapshot();
   if (!snapshot) {
     // Nothing owned — deliberately a no-op: without a snapshot we cannot
     // know what to restore, so touching the OS proxy here could blind-off
-    // a proxy OCR never set (a user's clash/v2ray). File-header contract.
-    return getSystemProxyStatus(targetPort, bypassList);
+    // a proxy OCR never set (a user's clash/v2ray).
+    return getGlobalProxyStatus(targetPort, bypassList);
   }
-  try {
-    if (snapshot.win) await winRestore(snapshot.win);
-    if (snapshot.mac) await Promise.all(snapshot.mac.map(macRestore));
-    if (snapshot.gnome) await gnomeRestore(snapshot.gnome);
-  } finally {
-    clearSnapshot();
-  }
-  return getSystemProxyStatus(targetPort, bypassList);
+  // Keep the snapshot if the OS restore fails: it is the only copy of the
+  // pre-OCR state and the console offers a retry through the same action.
+  await restoreSnapshotPayload(snapshot);
+  clearSnapshot();
+  return getGlobalProxyStatus(targetPort, bypassList);
 }

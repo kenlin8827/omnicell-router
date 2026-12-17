@@ -19,10 +19,21 @@ import {
 } from '../config/defaults.js';
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
 import { manualNodeMapping } from './manual-node-spec.js';
+import { mihomoAuthParts, mihomoMixedAuthEntry } from './mihomo-auth.js';
 
 // The field table in `manual-node-spec` owns both directions; these names stay
 // re-exported here because the generated-config module is where callers look.
 export { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping } from './manual-node-spec.js';
+
+export interface MihomoTunInput {
+  /** Ingress proxy port the TUN traffic is handed to (HTTP outbound). */
+  ingressPort: number;
+  /** Sealed loopback HTTP listener used by the ingress proxy's direct egress
+   *  to bypass TUN (no routing loop). */
+  directPort: number;
+  ingressProxyName?: string;
+  directListenerName?: string;
+}
 
 export interface RenderMihomoInput {
   mixedPort: number;
@@ -45,12 +56,41 @@ export interface RenderMihomoInput {
   manualNodes?: MihomoManualNode[];
   /** Operator-authored rules, rendered before the final MATCH. */
   rules?: MihomoCustomRule[];
+  /** Global Proxy TUN capture layer (built-in, gateway-owned). */
+  tun?: MihomoTunInput;
 }
 
 export interface RenderedMihomoConfig {
   yaml: string;
   group: string;
   providerNames: string[];
+  /** Present when the TUN capture layer was rendered. */
+  tun?: { ingressProxyName: string; directListenerName: string };
+}
+
+const TUN_INGRESS_BASE_NAME = 'OCR-INGRESS';
+const TUN_DIRECT_BASE_NAME = 'ocr-direct';
+
+function assertPort(label: string, value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error(`${label} must be an integer between 1 and 65535`);
+  }
+  return value;
+}
+
+function assertRuleSafeName(label: string, value: string): string {
+  const name = value.trim();
+  if (!name || /[,\r\n]/.test(name)) throw new Error(`${label} is invalid`);
+  return name;
+}
+
+function uniqueProxyName(base: string, reserved: Set<string>): string {
+  if (!reserved.has(base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${base}-${i}`;
+    if (!reserved.has(candidate)) return candidate;
+  }
+  throw new Error('no free tun ingress proxy name');
 }
 
 /** Origin + path only. Query tokens and userinfo are dropped. */
@@ -68,7 +108,7 @@ export function redactSubscriptionUrl(url: string): string {
  * the group name and the provider count — never the secret or a subscription URL.
  */
 export function mihomoConfigSummary(rendered: RenderedMihomoConfig, ports: { mixedPort: number; controllerPort: number }): string {
-  return `mixed=${ports.mixedPort} controller=${ports.controllerPort} group=${rendered.group} providers=${rendered.providerNames.length} secret=set`;
+  return `mixed=${ports.mixedPort} controller=${ports.controllerPort} group=${rendered.group} providers=${rendered.providerNames.length} secret=set${rendered.tun ? ' tun=on' : ''}`;
 }
 
 /** A raw pasted mapping is the operator's whole proxy definition: emit it
@@ -187,21 +227,103 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
   }
   const manual = input.manualNodes ?? [];
   const proxies = manual.map(renderManualProxy);
+  const manualNames = manual.map((node) => node.name);
+  let tun: { ingressProxyName: string; directListenerName: string } | undefined;
+  let tunFields: Record<string, unknown> = {};
+  if (input.tun) {
+    const ingressPort = assertPort('tun ingressPort', input.tun.ingressPort);
+    const directPort = assertPort('tun directPort', input.tun.directPort);
+    const allPorts = [input.mixedPort, input.controllerPort, ingressPort, directPort];
+    if (new Set(allPorts).size !== allPorts.length) {
+      throw new Error('mihomo mixedPort, controllerPort, tun ingressPort and tun directPort must all differ');
+    }
+    const directListenerName = assertRuleSafeName('tun directListenerName', input.tun.directListenerName ?? TUN_DIRECT_BASE_NAME);
+    const ingressBase = assertRuleSafeName('tun ingressProxyName', input.tun.ingressProxyName ?? TUN_INGRESS_BASE_NAME);
+    const reserved = new Set([
+      'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL',
+      group,
+      ...manualNames,
+      ...use,
+    ]);
+    const ingressProxyName = uniqueProxyName(ingressBase, reserved);
+    tun = { ingressProxyName, directListenerName };
+    proxies.push({
+      name: ingressProxyName,
+      type: 'http',
+      server: '127.0.0.1',
+      port: ingressPort,
+    });
+    const auth = mihomoAuthParts(input.secret);
+    tunFields = {
+      listeners: [
+        {
+          name: directListenerName,
+          type: 'http',
+          port: directPort,
+          listen: '127.0.0.1',
+          users: [{ username: auth.username, password: auth.password }],
+        },
+      ],
+      tun: {
+        enable: true,
+        stack: 'gvisor',
+        'auto-route': true,
+        'auto-detect-interface': true,
+        'dns-hijack': ['any:53'],
+      },
+      dns: {
+        enable: true,
+        ipv6: false,
+        'enhanced-mode': 'fake-ip',
+        'fake-ip-range': '198.18.0.1/16',
+        'fake-ip-filter': ['*.lan', '*.local', 'localhost', '*.localhost'],
+        nameserver: ['system'],
+      },
+      sniffer: {
+        enable: true,
+        sniff: {
+          HTTP: {
+            ports: [80, '8080-8880'],
+            'override-destination': true,
+          },
+          TLS: {
+            ports: [443, 8443],
+          },
+        },
+      },
+    };
+  }
+  const tunRules = tun
+    ? [
+        `IN-NAME,${tun.directListenerName},DIRECT`,
+        // The HTTP ingress transport is TCP-only: rejecting QUIC lets clients
+        // immediately fall back to TCP instead of waiting on UDP timeouts.
+        'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
+        `IN-TYPE,TUN,${tun.ingressProxyName}`,
+      ]
+    : [];
   const doc: Record<string, unknown> = {
     'mixed-port': input.mixedPort,
     'allow-lan': false,
     'bind-address': '127.0.0.1',
-    mode: input.routingMode ?? 'rule',
+    // TUN capture relies on the rule table (direct bypass + ingress routing);
+    // global/direct would bypass it and cut the loop-avoidance listener off.
+    mode: tun ? 'rule' : (input.routingMode ?? 'rule'),
     'log-level': 'warning',
     ipv6: false,
     'external-controller': `127.0.0.1:${input.controllerPort}`,
     secret: input.secret,
+    // The mixed port is an internal hop: seal it so only the gateway (which
+    // derives the credential from the controller secret) and clients explicitly
+    // pointed at the ingress proxy can use it.
+    authentication: [mihomoMixedAuthEntry(input.secret)],
     'unified-delay': true,
     profile: { 'store-selected': true },
+    ...tunFields,
     ...(proxies.length ? { proxies } : {}),
-    'proxy-groups': [renderGroup(input, group, use, manual.map(node => node.name))],
-    rules: [...renderCustomRules(input), `MATCH,${group}`],
+    'proxy-groups': [renderGroup(input, group, use, manualNames)],
+    rules: [...tunRules, ...renderCustomRules(input), `MATCH,${group}`],
   };
   if (use.length) doc['proxy-providers'] = providers;
-  return { yaml: stringify(doc), group, providerNames: use };
+  return { yaml: stringify(doc), group, providerNames: use, ...(tun ? { tun } : {}) };
 }
