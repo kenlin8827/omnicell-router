@@ -5068,8 +5068,15 @@ hiddenBadge: string;
     egressSaveFail: string;
     egressNoEndpoint: string;
     egressStaleList: string;
+    /** Toast after the market mirror picker saves a new endpoint. */
+    mirrorSaved: string;
+    mirrorSaveFail: string;
+    /** Stale-list notice shown when the rows on screen predate a mirror switch. */
+    mirrorStaleList: string;
     /** Short row label for a failed repo tree load (full error rides an InfoTip). */
     loadFailed: string;
+    /** Retry action beside a load-failure message. */
+    retry: string;
     /** Folder picker (server-side browse). */
     browse: string;
     pickerTitleDir: string;

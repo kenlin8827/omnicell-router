@@ -36,6 +36,7 @@ import { canPauseTransfer, cancelTransfer, ensureTransferDescriptor, getTransfer
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { useLocalModelEgress } from '../../lib/useLocalModelEgress';
+import type { LocalModelMirrorState } from '../../lib/useLocalModelMirror';
 import { primeSwr, useSwr } from '../../lib/swr-store';
 import { readLocalEngines, readLocalModels } from '../../lib/local-cache';
 import {
@@ -181,9 +182,11 @@ export interface MarketCore {
    *  catalog response so it can never overwrite this engine. */
   restoreCatalog: (engineId: string) => void;
   runDetect: () => Promise<LocalDetectResponse | null>;
-  // Egress read stamp (the live egress comes from the shell's own hook call)
+  // Egress / mirror read stamps (the live values come from the shell's hooks)
   egressAtRead: LocalEgress | null;
   setEgressAtRead: React.Dispatch<React.SetStateAction<LocalEgress | null>>;
+  mirrorAtRead: string | null;
+  setMirrorAtRead: React.Dispatch<React.SetStateAction<string | null>>;
   // Transfers
   transfers: ReturnType<typeof getTransferSnapshot>;
   // Downloads
@@ -228,6 +231,7 @@ export interface MarketCore {
 
 export function useMarketCore(
   egressState: ReturnType<typeof useLocalModelEgress>,
+  mirrorState: LocalModelMirrorState,
   tab: TabId,
   engineParam: string | undefined,
   focusRepo: string | null,
@@ -235,6 +239,7 @@ export function useMarketCore(
   const { t } = useI18n();
   const toast = useToast();
   const { egress, known: egressKnown } = egressState;
+  const { endpoint: mirrorEndpoint, known: mirrorKnown } = mirrorState;
 
   const [market, setMarket] = useState<LocalHfSearchResponse | null>(() => (focusRepo ? null : (catalogMemory?.market ?? null)));
   const [marketQuery, setMarketQuery] = useState(() => focusRepo ?? catalogMemory?.marketQuery ?? '');
@@ -416,16 +421,25 @@ export function useMarketCore(
   const [egressAtRead, setEgressAtRead] = useState<LocalEgress | null>(null);
   const egressRef = useRef<LocalEgress>('direct');
   const knownRef = useRef(false);
+  /** The effective mirror the rows currently on screen were read from. Same
+   *  stale-list contract as the egress stamp: a switch applies to the NEXT
+   *  read, and the notice points the operator at the refresh button. */
+  const [mirrorAtRead, setMirrorAtRead] = useState<string | null>(null);
+  const mirrorRef = useRef('');
+  const mirrorKnownRef = useRef(false);
   useEffect(() => {
     egressRef.current = egress;
     knownRef.current = egressKnown;
-  }, [egress, egressKnown]);
-  /** Stamp the egress a finished read used. Skipped while the saved egress is still
-   *  unknown: the backend read the SAVED egress, which the page has not seen yet,
-   *  so stamping the local default would invent a stale warning on every load. */
+    mirrorRef.current = mirrorEndpoint;
+    mirrorKnownRef.current = mirrorKnown;
+  }, [egress, egressKnown, mirrorEndpoint, mirrorKnown]);
+  /** Stamp the egress and mirror a finished read used. Skipped while a saved
+   *  setting is still unknown: the backend read the SAVED value, which the page
+   *  has not seen yet, so stamping the local default would invent a stale
+   *  warning on every load. */
   const markRead = useCallback(() => {
-    if (!knownRef.current) return;
-    setEgressAtRead(egressRef.current);
+    if (knownRef.current) setEgressAtRead(egressRef.current);
+    if (mirrorKnownRef.current) setMirrorAtRead(mirrorRef.current);
   }, []);
 
   /** Fetch one repo's GGUF tree once; concurrent callers share the flight.
@@ -1407,6 +1421,8 @@ export function useMarketCore(
     runDetect,
     egressAtRead,
     setEgressAtRead,
+    mirrorAtRead,
+    setMirrorAtRead,
     transfers,
     downloadModel,
     companionInputs,

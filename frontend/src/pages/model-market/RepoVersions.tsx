@@ -11,7 +11,7 @@
  * the selection so the next size's download carries it.
  */
 import React, { useRef, useState } from 'react';
-import { Loader2, Paperclip } from 'lucide-react';
+import { Loader2, Paperclip, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { Dialog } from '../../components/Dialog';
 import { InfoTip } from '../../components/InfoTip';
@@ -124,6 +124,7 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
   const { t } = useI18n();
   const {
     repoFiles,
+    loadRepoFiles,
     companionsFor,
     selectedCompanionPaths,
     setCompanionPaths,
@@ -319,6 +320,15 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
           <span>{t('localModels.loadFailed')}</span>
           <InfoTip text={state.error} variant="warning" />
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => { void loadRepoFiles(repo, { keepStale: true }); }}
+            disabled={state.loading}
+          >
+            <RefreshCw size={12} />
+            <span>{t('localModels.retry')}</span>
+          </button>
         </div>
       )}
       {!files && !state?.error && (
