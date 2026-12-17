@@ -123,6 +123,18 @@ export const GlobalProxyPage: React.FC = () => {
     else toast.error(t('common.failed'));
   };
 
+  /**
+   * Why Global Proxy cannot activate right now. `enabled && !running` is a
+   * PENDING RESTART (the listener only starts with the next boot), never
+   * "enable the ingress proxy first" — the switch is already on. A boot-time
+   * start failure surfaces its concrete error instead of a misleading restart hint.
+   */
+  const ingressGateHint = (): string => {
+    if (gp?.ingress?.enabled !== true) return t('proxyLog.sysForwardOff');
+    if (gp.ingress.error) return t('ingressProxy.statusError', { error: gp.ingress.error });
+    return t('proxyLog.sysForwardRestartPending');
+  };
+
   const apply = async (mode: GlobalProxyMode) => {
     setBusy('apply');
     try {
@@ -132,7 +144,6 @@ export const GlobalProxyPage: React.FC = () => {
     } catch (err: any) {
       const code = err?.message;
       const errorKeys: Record<string, string> = {
-        'ingress-not-running': 'proxyLog.sysForwardOff',
         'platform-unsupported': 'proxyLog.gpModeTunReasonPlatform',
         'binary-missing': 'proxyLog.gpModeTunReasonBinary',
         'privilege-required': 'proxyLog.gpModeTunReasonPrivilege',
@@ -143,7 +154,11 @@ export const GlobalProxyPage: React.FC = () => {
         'core-start-failed': 'proxyLog.gpModeTunErrCore',
         'adopted-core': 'proxyLog.gpModeTunErrCore',
       };
-      const msg = errorKeys[code] ? t(errorKeys[code]) : code || String(err);
+      // `ingress-not-running` has two different truths: the switch is simply
+      // off, or it IS on but the listener only starts with the next boot.
+      const msg = code === 'ingress-not-running'
+        ? ingressGateHint()
+        : errorKeys[code] ? t(errorKeys[code]) : code || String(err);
       const action = mode === 'tun' ? t('proxyLog.gpModeTunEnableBtn') : t('proxyLog.sysEnableBtn');
       toast.error(action + ': ' + msg);
     } finally {
@@ -157,7 +172,7 @@ export const GlobalProxyPage: React.FC = () => {
       setGp(await api.disableGlobalProxy());
       setSelectedMode(null);
     } catch (err: any) {
-      toast.error(t('proxyLog.sysDisableBtn') + ': ' + (err?.message || err));
+      toast.error(t('proxyLog.sysRestoreBtn') + ': ' + (err?.message || err));
     } finally {
       setBusy(null);
     }
@@ -212,7 +227,7 @@ export const GlobalProxyPage: React.FC = () => {
   const ingressEnabled = gp.ingress?.enabled === true;
   const ingressRunning = gp.ingress?.running === true;
   const gateOk = ingressEnabled && ingressRunning;
-  const gateHint = t('proxyLog.sysForwardOff');
+  const gateHint = ingressGateHint();
   const port = gp.ingress?.port ?? '';
 
   const selectMode = (mode: GlobalProxyMode) => setSelectedMode(mode);
@@ -238,13 +253,18 @@ export const GlobalProxyPage: React.FC = () => {
             <StatusPill tone={headerTone} label={headerStateLabel} />
           </div>
           {ownsCapture && (
+            // The header restore is the ONLY exit action once Global Proxy is
+            // active (the mode buttons turn into disabled "Active" badges), so
+            // it is never a quiet ghost button. Rose (btn-danger) matches this
+            // console's teardown/restore convention and reads as an action,
+            // unlike accent primary which means confirm/enable.
             <button
-              className={`btn btn-sm${tunStale || systemStale ? ' btn-primary' : ''}`}
+              className="btn btn-sm btn-danger"
               disabled={busy !== null}
               onClick={() => void restore()}
             >
               <Undo2 size={12} />
-              <span>{tunStale || systemStale ? t('proxyLog.sysRestoreBtn') : t('proxyLog.sysDisableBtn')}</span>
+              <span>{t('proxyLog.sysRestoreBtn')}</span>
             </button>
           )}
         </div>
@@ -339,9 +359,18 @@ export const GlobalProxyPage: React.FC = () => {
                 </Link>
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={busy !== null || systemActive || !gateOk || !gp.supported}
-                  title={!gp.supported ? t('proxyLog.sysUnsupportedNote') : !gateOk ? gateHint : undefined}
-                  onClick={() => void apply('system-proxy')}
+                  disabled={busy !== null || systemActive}
+                  onClick={() => {
+                    if (!gp.supported) {
+                      toast.error(t('proxyLog.sysUnsupportedNote'));
+                      return;
+                    }
+                    if (!gateOk) {
+                      toast.error(gateHint);
+                      return;
+                    }
+                    void apply('system-proxy');
+                  }}
                 >
                   <MonitorCog size={12} />
                   <span>{systemActive ? t('proxyLog.sysActiveBtn') : t('proxyLog.sysEnableBtn')}</span>
@@ -395,9 +424,18 @@ export const GlobalProxyPage: React.FC = () => {
                 </Link>
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={busy !== null || tunActive || !tunAvailable || !gateOk}
-                  title={!tunAvailable ? tunReason : !gateOk ? gateHint : undefined}
-                  onClick={() => void apply('tun')}
+                  disabled={busy !== null || tunActive}
+                  onClick={() => {
+                    if (!tunAvailable) {
+                      toast.error(tunReason);
+                      return;
+                    }
+                    if (!gateOk) {
+                      toast.error(gateHint);
+                      return;
+                    }
+                    void apply('tun');
+                  }}
                 >
                   <Network size={12} />
                   <span>{tunActive ? t('proxyLog.sysActiveBtn') : t('proxyLog.gpModeTunEnableBtn')}</span>

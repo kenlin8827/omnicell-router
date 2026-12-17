@@ -51,6 +51,10 @@ import React from 'react';
  *   AI is the Gemini sparkle, not the Google brand mark.
  * vscode.color.svg is the unmodified Visual Studio Code stable SVG from
  * code.visualstudio.com/assets/branding/visual-studio-code-icons.zip.
+ * github / youtube / x / telegram / discord / wikipedia / steam `.color.svg`
+ *   are simple-icons paths (CC0) filled with their brand hex — used by the
+ *   endpoint-test preset cards, where a currentColor monochrome mark would
+ *   paint white-on-white inside the light logo plate in dark themes.
  *
  * Client marks with official COLOR are `.color.svg`, so the roster draws the
  * vendor's own artwork instead of a theme-tinted silhouette:

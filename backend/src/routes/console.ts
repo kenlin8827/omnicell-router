@@ -1777,12 +1777,21 @@ export function registerConsoleRoutes(
     const fp = live?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     const gp = await getGlobalProxyStatus(port, osBypassHosts(fp?.rules));
-    const running = getIngressProxyStatus().running;
+    const ingressStatus = getIngressProxyStatus();
+    const running = ingressStatus.running;
     return {
       status: 'ok',
       ...gp,
       proxyEnabled: Boolean(fp?.enabled),
-      ingress: { port, enabled: Boolean(fp?.enabled), running },
+      // `running: false` while `enabled: true` is a PENDING RESTART, not a
+      // missing switch — the console must say so instead of "enable it first".
+      // `error` distinguishes a failed boot start from that pending state.
+      ingress: {
+        port,
+        enabled: Boolean(fp?.enabled),
+        running,
+        ...(ingressStatus.error ? { error: ingressStatus.error } : {}),
+      },
       // The PAC URL follows the origin THIS request reached, never the console
       // document's origin (a dev console on Vite would advertise a URL that
       // dies with its dev server). It points at the ingress proxy.

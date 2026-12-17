@@ -160,14 +160,42 @@ const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' }
  *  official multicolor G (`google.color.svg`); Gemini keeps the provider glyph,
  *  which IS the Gemini sparkle. */
 type EndpointMark = { kind: 'provider'; id: string } | { kind: 'brand'; name: string };
-const TEST_URL_PRESETS: { label: string; url: string; logo: EndpointMark }[] = [
-  { label: 'Google 204', url: DEFAULT_MIHOMO_TEST_URL, logo: { kind: 'brand', name: 'google' } },
-  { label: 'Google', url: 'https://www.google.com', logo: { kind: 'brand', name: 'google' } },
-  { label: 'Cloudflare 204', url: 'https://cp.cloudflare.com/generate_204', logo: { kind: 'provider', id: 'cloudflare-workers-ai' } },
-  { label: 'OpenAI', url: 'https://api.openai.com/v1/models', logo: { kind: 'provider', id: 'openai' } },
-  { label: 'Anthropic', url: 'https://api.anthropic.com/v1/models', logo: { kind: 'provider', id: 'anthropic' } },
-  { label: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/models', logo: { kind: 'provider', id: 'google' } },
+type TestUrlPreset = { id: string; label: string; url: string; logo: EndpointMark };
+const TEST_URL_PRESETS: TestUrlPreset[] = [
+  { id: 'google204', label: 'Google 204', url: DEFAULT_MIHOMO_TEST_URL, logo: { kind: 'brand', name: 'google' } },
+  { id: 'google', label: 'Google', url: 'https://www.google.com', logo: { kind: 'brand', name: 'google' } },
+  { id: 'youtube', label: 'YouTube', url: 'https://www.youtube.com/generate_204', logo: { kind: 'brand', name: 'youtube' } },
+  { id: 'cloudflare204', label: 'Cloudflare 204', url: 'https://cp.cloudflare.com/generate_204', logo: { kind: 'provider', id: 'cloudflare-workers-ai' } },
+  { id: 'github', label: 'GitHub', url: 'https://github.com', logo: { kind: 'brand', name: 'github' } },
+  { id: 'x', label: 'X (Twitter)', url: 'https://x.com', logo: { kind: 'brand', name: 'x' } },
+  { id: 'telegram', label: 'Telegram', url: 'https://telegram.org', logo: { kind: 'brand', name: 'telegram' } },
+  { id: 'discord', label: 'Discord', url: 'https://discord.com', logo: { kind: 'brand', name: 'discord' } },
+  { id: 'wikipedia', label: 'Wikipedia', url: 'https://www.wikipedia.org', logo: { kind: 'brand', name: 'wikipedia' } },
+  { id: 'steam', label: 'Steam', url: 'https://store.steampowered.com', logo: { kind: 'brand', name: 'steam' } },
+  { id: 'openai', label: 'OpenAI', url: 'https://api.openai.com/v1/models', logo: { kind: 'provider', id: 'openai' } },
+  { id: 'anthropic', label: 'Anthropic', url: 'https://api.anthropic.com/v1/models', logo: { kind: 'provider', id: 'anthropic' } },
+  { id: 'gemini', label: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/models', logo: { kind: 'provider', id: 'google' } },
 ];
+
+/** A short default roster — the full catalogue stays one tick away in the
+ *  manage dialog instead of turning the tab into a wall of cards. */
+const DEFAULT_TEST_PRESET_IDS = ['google204', 'cloudflare204', 'github', 'openai', 'anthropic', 'gemini'];
+const TEST_PRESETS_STORAGE_KEY = 'ocr_proxy_test_presets';
+
+/** Browser-local visibility preference. Absent or malformed = defaults; an
+ *  explicit `[]` stays empty (the operator unticked everything on purpose). */
+const loadVisibleTestPresetIds = (): string[] => {
+  try {
+    const raw = localStorage.getItem(TEST_PRESETS_STORAGE_KEY);
+    if (raw === null) return [...DEFAULT_TEST_PRESET_IDS];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_TEST_PRESET_IDS];
+    const known = new Set(TEST_URL_PRESETS.map(p => p.id));
+    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && known.has(v))));
+  } catch {
+    return [...DEFAULT_TEST_PRESET_IDS];
+  }
+};
 
 /** Card subtitle: the host the probe will actually reach. */
 const endpointHost = (url: string): string => {
@@ -181,13 +209,13 @@ const endpointHost = (url: string): string => {
 /** Endpoint mark at one weight for both sources: ProviderLogo draws its own
  *  plate, so a colored brand icon gets the identical plate (a bare `img` would
  *  read as a different size in the same grid). */
-const EndpointLogo: React.FC<{ mark: EndpointMark }> = ({ mark }) => {
-  if (mark.kind === 'provider') return <ProviderLogo providerId={mark.id} logoMap={{}} size={ENDPOINT_LOGO_PX} />;
+const EndpointLogo: React.FC<{ mark: EndpointMark; size?: number }> = ({ mark, size = ENDPOINT_LOGO_PX }) => {
+  if (mark.kind === 'provider') return <ProviderLogo providerId={mark.id} logoMap={{}} size={size} />;
   return (
     <div
-      style={logoPlateStyle(ENDPOINT_LOGO_PX)}
+      style={logoPlateStyle(size)}
     >
-      <BrandIcon name={mark.name} size={Math.round(ENDPOINT_LOGO_PX * 0.72)} fallback={null} />
+      <BrandIcon name={mark.name} size={Math.round(size * 0.72)} fallback={null} />
     </div>
   );
 };
@@ -597,6 +625,11 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
   /** Ad-hoc endpoint typed on the connectivity section. It is a probe target,
    *  not a second copy of the config field: only "use as test URL" writes. */
   const [customTestUrl, setCustomTestUrl] = useState('');
+  /** Preset cards the operator wants on the test tab; persisted in this
+   *  browser only — it is a console preference, not gateway config. */
+  const [visiblePresetIds, setVisiblePresetIds] = useState<string[]>(() => loadVisibleTestPresetIds());
+  const [presetManagerOpen, setPresetManagerOpen] = useState(false);
+  const [presetDraftIds, setPresetDraftIds] = useState<string[]>([]);
   /** True while a routing-mode write is in flight: the selector already shows
    *  the requested mode (optimistic), so the mismatch banner — which compares
    *  that baseline against the LAST live snapshot — would flash "LIVE: <old>"
@@ -1664,7 +1697,7 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
     // Only the tunnel route needs the core; the machine route answers with a
     // stopped core — that is exactly when the comparison matters.
     if (probeRoute === 'tunnel' && !requireCore()) return;
-    const targets = Array.from(new Set([...TEST_URL_PRESETS.map(preset => preset.url), activeTestUrl]));
+    const targets = Array.from(new Set([...visiblePresets.map(preset => preset.url), activeTestUrl]));
     setUrlBatch({ running: true, done: 0, total: targets.length });
     let done = 0;
     await Promise.all(targets.map(async url => {
@@ -1732,6 +1765,24 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
   /** The URL actually used by the next test: the field wins over the persisted
    *  value, so an unsaved edit is exercised without a save + core restart. */
   const activeTestUrl = (mihomo.testUrl ?? '').trim() || DEFAULT_MIHOMO_TEST_URL;
+  const visiblePresets = TEST_URL_PRESETS.filter(preset => visiblePresetIds.includes(preset.id));
+
+  const openPresetManager = () => {
+    setPresetDraftIds(visiblePresetIds);
+    setPresetManagerOpen(true);
+  };
+
+  const savePresetSelection = () => {
+    // Store in catalogue order so the grid never reshuffles by click order.
+    const ids = TEST_URL_PRESETS.map(p => p.id).filter(id => presetDraftIds.includes(id));
+    setVisiblePresetIds(ids);
+    try { localStorage.setItem(TEST_PRESETS_STORAGE_KEY, JSON.stringify(ids)); } catch { /* best-effort */ }
+    setPresetManagerOpen(false);
+  };
+
+  const togglePresetDraft = (id: string, checked: boolean) => {
+    setPresetDraftIds(prev => checked ? [...prev, id] : prev.filter(v => v !== id));
+  };
 
   const nodeSubmittable = nodeDialog
     ? nodeDialog.mode === 'yaml'
@@ -2273,7 +2324,7 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                       <Database size={14} />
                       <span>{t('proxy.geoSyncTitle')}</span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px', flexWrap: 'wrap' }}>
                       <SegGroup
                         size="sm"
                         value={geoRoute}
@@ -2346,7 +2397,14 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
                       <div className="card-header" style={{ marginBottom: 0 }}>
                         <div className="card-title"><span>{t('proxy.tabTest')}</span></div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        {/* `stretch`, not `center`: the route SegGroup (`sm`) is
+                            2px shorter than the `.btn-sm` siblings (4px vs 5px
+                            vertical padding, and shell.css floors `.btn-sm` at
+                            30px), so centering left the switch visibly squat.
+                            Stretching lets the tallest control set each line's
+                            height and matches the switch to it (same pattern as
+                            the ingress log header). */}
+                        <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px', flexWrap: 'wrap' }}>
                           {/* The route switch is the diagnostic axis: `tunnel`
                               proves node + URL together, `machine` shows what
                               this machine's own egress (OS system proxy when
@@ -2361,6 +2419,10 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                               { value: 'machine', label: t('proxy.testRouteMachine') },
                             ]}
                           />
+                          <button className="btn btn-sm" onClick={openPresetManager}>
+                            <SlidersHorizontal size={12} />
+                            <span>{t('proxy.testManagePresets')}</span>
+                          </button>
                           {/* ONE axis per header: this tab answers "can this
                               endpoint be reached", so the only batch here runs
                               over the endpoints. Node delay is the nodes tab's own
@@ -2404,7 +2466,12 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                         and the two explicit actions. A probe never writes the
                         config — "use as test URL" is the only writer. */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '12px', flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start', paddingRight: 4 }}>
-                      {TEST_URL_PRESETS.map(preset => {
+                      {visiblePresets.length === 0 && (
+                        <div style={{ gridColumn: '1 / -1', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
+                          {t('proxy.testPresetsEmpty')}
+                        </div>
+                      )}
+                      {visiblePresets.map(preset => {
                         const probe = probeOf(preset.url);
                         const inUse = preset.url === activeTestUrl;
                         return (
@@ -2479,6 +2546,67 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                   </div>
                 </div>
               </div>
+            )}
+
+            {presetManagerOpen && (
+              <Dialog
+                title={t('proxy.testManageTitle')}
+                subtitle={<span>{t('proxy.testManageHint')}</span>}
+                onClose={() => setPresetManagerOpen(false)}
+                closeLabel={t('common.close')}
+                width={540}
+                footerLeft={
+                  <button className="btn" onClick={() => setPresetDraftIds([...DEFAULT_TEST_PRESET_IDS])}>
+                    {t('proxy.testManageReset')}
+                  </button>
+                }
+                footerRight={
+                  <>
+                    <button className="btn" onClick={() => setPresetManagerOpen(false)}>{t('common.cancel')}</button>
+                    <button className="btn btn-primary" onClick={savePresetSelection}>{t('common.save')}</button>
+                  </>
+                }
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {TEST_URL_PRESETS.map(preset => (
+                    <label
+                      key={preset.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '6px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--divider)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={presetDraftIds.includes(preset.id)}
+                        onChange={e => togglePresetDraft(preset.id, e.target.checked)}
+                        style={{ accentColor: 'var(--accent)' }}
+                      />
+                      <EndpointLogo mark={preset.logo} size={30} />
+                      <span style={{ minWidth: 0, flex: 1 }}>
+                        <span style={{ display: 'block', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>{preset.label}</span>
+                        <span
+                          title={preset.url}
+                          style={{
+                            display: 'block',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 'var(--text-2xs)',
+                            color: 'var(--text-dim)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >{endpointHost(preset.url)}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </Dialog>
             )}
 
             {tab === 'subscriptions' && (

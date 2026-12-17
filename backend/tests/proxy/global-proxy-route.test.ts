@@ -42,6 +42,27 @@ describe('/api/admin/proxy/global single ingress target', () => {
     await app.close();
   });
 
+  it('reports a pending restart (enabled, not running) and a boot start failure separately', async () => {
+    saveConfig({ ingressProxy: { enabled: true } });
+    setIngressProxyStatus({ running: false, error: 'port in use' });
+    try {
+      const cfg = loadConfig();
+      cfg.host = '127.0.0.1';
+      cfg.webAuth = { enabled: false };
+      const { app } = createServer(cfg);
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+      assert.equal(res.statusCode, 200);
+      const body = res.json() as Record<string, any>;
+      assert.equal(body.ingress.enabled, true);
+      assert.equal(body.ingress.running, false);
+      assert.equal(body.ingress.error, 'port in use');
+      await app.close();
+    } finally {
+      saveConfig({ ingressProxy: { enabled: false } });
+      setIngressProxyStatus({ running: false });
+    }
+  });
+
   it('refuses to enable while ingress is disabled and has no retired target body', async () => {
     const cfg = loadConfig();
     cfg.host = '127.0.0.1';

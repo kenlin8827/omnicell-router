@@ -663,7 +663,8 @@ set — that shape predates `mode` and still asks for the core.
   embedded credentials, default the gstatic 204 endpoint mihomo itself uses),
   not a list: the generated group has exactly one `url`, so "which endpoint is
   this delay measured against" must stay unambiguous. The console offers
-  Google/Cloudflare/OpenAI/Anthropic presets as shortcuts but the field is free
+  Google/YouTube/Cloudflare/GitHub/X/Telegram/Discord/Wikipedia/Steam/OpenAI/
+  Anthropic/Gemini presets as shortcuts but the field is free
   text, and a test request may carry the field's current value so an unsaved
   edit is exercised immediately (mihomo's delay test accepts any HTTP status,
   so an auth-protected endpoint still proves connectivity).

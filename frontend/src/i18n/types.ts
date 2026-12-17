@@ -3507,6 +3507,14 @@ hiddenBadge: string;
     testUrlBatch: string;
     /** {done} of {n} endpoints probed so far. */
     testUrlBatchRunning: string;
+    /** Opens the dialog that picks which preset cards appear on this tab. */
+    testManagePresets: string;
+    testManageTitle: string;
+    /** Selection persists in this browser only; it never edits config. */
+    testManageHint: string;
+    testManageReset: string;
+    /** Empty grid state when every preset is unticked. */
+    testPresetsEmpty: string;
     coreHint: string;
     notRunning: string;
     direct: string;
@@ -3668,6 +3676,7 @@ hiddenBadge: string;
     step4Title: string;
     statusRunning: string;
     statusRestartPending: string;
+    statusStopPending: string;
     statusDisabled: string;
     statusError: string;
   };
@@ -3747,7 +3756,6 @@ hiddenBadge: string;
     sysRestoreBarHint: string;
     sysRestoreBarBtn: string;
     sysEnableBtn: string;
-    sysDisableBtn: string;
     sysRestoreBtn: string;
     sysOverrideLabel: string;
     sysUnsupportedNote: string;
@@ -3756,6 +3764,7 @@ hiddenBadge: string;
     sysPageIntro: string;
     sysForwardTitle: string;
     sysForwardOff: string;
+    sysForwardRestartPending: string;
     sysOpenPage: string;
     sysActiveBtn: string;
     sysCurrentLabel: string;
