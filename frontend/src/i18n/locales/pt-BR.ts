@@ -3460,7 +3460,6 @@ export const ptBR: TranslationDict = {
   },
   combos: {
     title: 'Combos de modelos',
-    hint: 'Os clientes chamam o id do combo como `model`; o líder é escolhido pela estratégia e o failover segue a ordem do config. Estratégias: priority, weighted_round_robin, round_robin. Combos ignoram o roteamento por pool de nível e a catraca.',
     saveBtn: 'Salvar combos',
     savedNotice: 'Combos de modelos salvos e aplicados imediatamente',
     addCombo: 'Adicionar combo',

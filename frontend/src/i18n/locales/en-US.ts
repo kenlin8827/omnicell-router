@@ -3485,7 +3485,6 @@ export const enUS: TranslationDict = {
   },
   combos: {
     title: 'Model Combos',
-    hint: 'Clients call the combo id as `model`; the leader is picked by strategy and failover follows config order. Strategies: priority, weighted_round_robin, round_robin. Combos skip tier-pool routing and the ratchet.',
     saveBtn: 'Save Combos',
     savedNotice: 'Model combos saved and applied immediately',
     addCombo: 'Add Combo',

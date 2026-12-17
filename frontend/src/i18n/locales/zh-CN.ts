@@ -3440,7 +3440,6 @@ export const zhCN: TranslationDict = {
   },
   combos: {
     title: '模型组合',
-    hint: '客户端以组合 id 作为 `model` 调用；首选按策略选择，故障转移按配置顺序。策略：priority、weighted_round_robin、round_robin。组合不参与梯队池路由与升档。',
     saveBtn: '保存组合',
     savedNotice: '模型组合已保存并即时生效',
     addCombo: '新增组合',

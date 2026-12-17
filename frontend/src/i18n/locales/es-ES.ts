@@ -3458,7 +3458,6 @@ export const esES: TranslationDict = {
   },
   combos: {
     title: 'Combos de modelos',
-    hint: 'Los clientes llaman al id del combo como `model`; la estrategia elige al líder y el failover sigue el orden de config. Estrategias: priority, weighted_round_robin, round_robin. Los combos se saltan el enrutado por pool de nivel y el trinquete.',
     saveBtn: 'Guardar combos',
     savedNotice: 'Combos de modelos guardados y aplicados de inmediato',
     addCombo: 'Añadir combo',

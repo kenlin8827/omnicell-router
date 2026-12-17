@@ -3480,7 +3480,6 @@ export const frFR: TranslationDict = {
   },
   combos: {
     title: 'Combos de modèles',
-    hint: 'Les clients appellent l\'id du combo comme `model` ; le leader est choisi par stratégie et la bascule suit l\'ordre de config. Stratégies : priority, weighted_round_robin, round_robin. Les combos ignorent le routage par pool de palier et le cliquet.',
     saveBtn: 'Enregistrer les combos',
     savedNotice: 'Combos de modèles enregistrés et appliqués immédiatement',
     addCombo: 'Ajouter un combo',

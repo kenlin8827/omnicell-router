@@ -3461,7 +3461,6 @@ export const deDE: TranslationDict = {
   },
   combos: {
     title: 'Modell-Combos',
-    hint: 'Clients senden die Combo-ID als `model`; die Strategie wählt den Leader, Failover folgt der Config-Reihenfolge. Strategien: priority, weighted_round_robin, round_robin. Combos überspringen die Tier-Pool-Route und den Ratchet.',
     saveBtn: 'Combos speichern',
     savedNotice: 'Modell-Combos gespeichert und sofort angewendet',
     addCombo: 'Combo hinzufügen',
