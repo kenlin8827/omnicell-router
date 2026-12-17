@@ -642,10 +642,13 @@ export function forwardTo(
     proxyFail(res, 502, EGRESS_UNAVAILABLE_MESSAGE);
     return Promise.resolve();
   }
-  if (egress.via === 'proxy') {
+  const proxyUrl = egress.via === 'proxy'
+    ? egress.url
+    : egress.via === 'direct' ? egress.bypassUrl : undefined;
+  if (proxyUrl) {
     return t.secure
-      ? forwardSecureViaProxy(req, res, t, egress.url, upstreamTls)
-      : forwardPlainViaProxy(req, res, t, egress.url);
+      ? forwardSecureViaProxy(req, res, t, proxyUrl, upstreamTls)
+      : forwardPlainViaProxy(req, res, t, proxyUrl);
   }
   return forwardDirect(req, res, t, upstreamTls);
 }
@@ -1550,7 +1553,9 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       } catch {}
       return;
     }
-    const proxyUrl = egress.via === 'proxy' ? egress.url : undefined;
+    const proxyUrl = egress.via === 'proxy'
+      ? egress.url
+      : egress.via === 'direct' ? egress.bypassUrl : undefined;
     // Tunnel observation (ADR-0020): a blind tunnel is opaque BY DESIGN, so the
     // identity we can see without decrypting (SNI, offered ALPN), the byte
     // totals and the lifetime are the whole story. The peek rides the relay's
@@ -1808,7 +1813,9 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       } catch {}
       return;
     }
-    const proxyUrl = egress.via === 'proxy' ? egress.url : undefined;
+    const proxyUrl = egress.via === 'proxy'
+      ? egress.url
+      : egress.via === 'direct' ? egress.bypassUrl : undefined;
     const upstreamTls = resolveUpstreamTls(deps.upstreamTls).opts;
     if (proxyUrl) {
       openViaProxy(proxyUrl, host, port)

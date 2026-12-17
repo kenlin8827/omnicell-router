@@ -293,6 +293,25 @@ export class MihomoClient {
     await this.request('PATCH', '/configs', { mode });
   }
 
+  /**
+   * Whether the core actually has TUN capture enabled (`GET /configs` → `tun.enable`).
+   * A core started without the privilege to create the TUN device keeps answering
+   * `/version` while reporting `false` here, so activation must be verified, never
+   * assumed from process health. Returns null when the field is absent.
+   */
+  async tunEnabled(): Promise<boolean | null> {
+    const body = await this.request('GET', '/configs');
+    const tun = body && typeof body === 'object' ? (body as { tun?: unknown }).tun : undefined;
+    if (!tun || typeof tun !== 'object') return null;
+    const enable = (tun as { enable?: unknown }).enable;
+    return typeof enable === 'boolean' ? enable : null;
+  }
+
+  /** Hot-swap TUN capture (PATCH /configs). */
+  async setTunEnabled(enable: boolean): Promise<void> {
+    await this.request('PATCH', '/configs', { tun: { enable } });
+  }
+
   /** Reload the on-disk config (PUT /configs). */
   async reloadConfig(configPath: string): Promise<void> {
     await this.request('PUT', '/configs?force=true', { path: configPath });

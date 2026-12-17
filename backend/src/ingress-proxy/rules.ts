@@ -408,7 +408,7 @@ export function normalizeRuleTable(raw: unknown): IngressProxyRule[] {
 }
 
 /**
- * The host list handed to the OPERATING SYSTEM proxy settings (`system-proxy.ts`).
+ * The host list handed to the OPERATING SYSTEM proxy settings (`global-proxy.ts`).
  *
  * Only LITERAL direct-egress INTERCEPT rows belong there: the OS bypass list
  * means "do not send this host to the proxy at all", which is exactly an

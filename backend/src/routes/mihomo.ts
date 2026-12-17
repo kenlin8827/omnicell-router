@@ -13,8 +13,9 @@ import tls from 'node:tls';
 import type { FastifyInstance } from 'fastify';
 import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig } from '../config/index.js';
-import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
-import type { OsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
+import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
+import { clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
+import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
 import { installMihomoBinary } from '../egress-proxy/mihomo-binary.js';
@@ -32,7 +33,7 @@ import {
   stopMihomoSidecar,
   type MihomoOpResult,
 } from '../egress-proxy/mihomo-sidecar.js';
-import { DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
+import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
 import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
@@ -192,11 +193,12 @@ function manualNodeFailure() {
 export function registerMihomoRoutes(app: FastifyInstance): void {
   // Proxy auto-config for clients that cannot take a bare host:port (browsers,
   // OS network preferences): one URL, no secrets, so it sits outside /api and
-  // is whitelisted in the auth preHandler. Generated from the live config on
-  // every fetch, so a port edit in the console takes effect on the next read.
+  // is whitelisted in the auth preHandler. It points at the INGRESS proxy — the
+  // machine-wide entry — never at the sealed mixed port, so browser traffic
+  // still passes the rule table. Generated from the live config on every fetch,
+  // so a port edit in the console takes effect on the next read.
   app.get(PAC_PATH, async (_req, reply) => {
-    const proxy = currentProxy();
-    const proxyPort = proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
+    const proxyPort = loadConfig().ingressProxy?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     reply.header('content-type', 'application/x-ns-proxy-autoconfig; charset=utf-8');
     reply.header('cache-control', 'no-store');
     return reply.send(buildPacScript({ proxyPort }));
@@ -253,6 +255,11 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     if (raw !== 'rule' && raw !== 'global' && raw !== 'direct') {
       return reply.status(400).send({ status: 'error', message: 'mode must be rule, global or direct' });
     }
+    if (raw !== 'rule' && readTunCaptureState()) {
+      // TUN capture routes through the rule table; global/direct would bypass
+      // the ingress redirect and the direct-bypass listener.
+      return reply.status(409).send({ status: 'error', message: 'routing mode must stay rule while TUN capture is active' });
+    }
     const proxy = currentProxy();
     const merged = mergeProxyConfig(proxy, { mihomo: { routingMode: raw } });
     const result = persistProxy(merged);
@@ -291,7 +298,12 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const result = await stopMihomoSidecar();
     // Only persist after the process is actually down: a failed stop that
     // marked the core as not-wanted would silently disarm auto-start.
-    if (result.ok) persistProxy({ mihomo: { autoStart: false } });
+    if (result.ok) {
+      // Stopping the core tears down its TUN device; drop the capture marker
+      // with it so the next reconcile does not resurrect the core.
+      if (readTunCaptureState()) clearTunCaptureState();
+      persistProxy({ mihomo: { autoStart: false } });
+    }
     return opBody(result);
   });
   app.post('/api/admin/proxy/mihomo/restart', async () => {
@@ -425,7 +437,11 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
           t.finish();
           return;
         }
-        fetchImpl = await geoFetchFor('node', { mixedPort: currentProxy().mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT });
+        const proxy = currentProxy();
+        fetchImpl = await geoFetchFor('node', {
+          mixedPort: proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT,
+          secret: proxy.mihomo?.controllerSecret,
+        });
       } else if (route === 'machine') {
         fetchImpl = await geoFetchFor('machine', { osProxyReader });
       }

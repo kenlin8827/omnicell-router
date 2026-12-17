@@ -73,6 +73,9 @@ describe('mihomo sidecar', () => {
     expect(spawned[0].args.join(' ')).not.toContain(SECRET);
     const doc = parse(fs.readFileSync(path.join(dir, 'config.yaml'), 'utf8')) as any;
     expect(doc.secret).toBe(SECRET);
+    expect(doc.authentication).toHaveLength(1);
+    expect(doc.authentication[0]).toMatch(/^ocr:[0-9a-f]{32}$/);
+    expect(doc.authentication[0]).not.toContain(SECRET);
     expect(doc['external-controller']).toBe('127.0.0.1:9090');
     expect(doc['proxy-providers'].alpha.url).toContain('token=hide-me');
     expect(JSON.stringify(mihomoLastErrorForTests())).not.toContain(SECRET);
@@ -665,6 +668,92 @@ describe('mihomo sidecar', () => {
     expect(status.secretConfigured).toBe(true);
     expect(status.running).toBe(false);
     expect(JSON.stringify(status)).not.toContain(SECRET);
+    setMihomoSidecarDepsForTests(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('TUN capture requires the core to report tun.enable true after spawn', async () => {
+    const dir = tempDir();
+    const tunState = {
+      version: 1 as const,
+      platform: process.platform,
+      setAt: new Date().toISOString(),
+      ingressPort: 4555,
+      directPort: 4666,
+      directListenerName: 'ocr-direct',
+    };
+    let probes = 0;
+    const fetchImpl = (async (input: any) => {
+      const url = String(input);
+      if (url.endsWith('/version')) {
+        probes += 1;
+        if (probes === 1) throw new Error('connection refused');
+        return new Response(JSON.stringify({ version: 'v1.19.34' }), { status: 200 });
+      }
+      if (url.endsWith('/configs')) return new Response(JSON.stringify({ tun: { enable: true } }), { status: 200 });
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const started = await startMihomoSidecar({
+      config: baseProxy({ mihomo: { ...baseProxy().mihomo, autoStart: undefined } }),
+      workDir: dir,
+      fetchImpl,
+      tunState,
+      ingressRunning: () => true,
+      readyTimeoutMs: 2000,
+      pollIntervalMs: 10,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(6161),
+    });
+    expect(started.ok).toBe(true);
+    expect(started.action).toBe('start');
+    const doc = parse(fs.readFileSync(path.join(dir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.tun.enable).toBe(true);
+    expect(doc.listeners[0]).toMatchObject({ name: 'ocr-direct', port: 4666 });
+    expect(doc.rules.slice(0, 3)).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
+      'IN-TYPE,TUN,OCR-INGRESS',
+    ]);
+    setMihomoSidecarDepsForTests(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('TUN capture refuses to reload into an operator-owned core', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'mihomo.pid'), String(process.pid));
+    fs.writeFileSync(path.join(dir, 'owner'), 'adopted');
+    let spawned = false;
+    const fetchImpl = (async (input: any) => {
+      const url = String(input);
+      if (url.endsWith('/configs')) return new Response(JSON.stringify({ tun: { enable: true } }), { status: 200 });
+      return new Response(JSON.stringify({ version: 'v1' }), { status: 200 });
+    }) as typeof fetch;
+    const result = await startMihomoSidecar({
+      config: baseProxy(),
+      workDir: dir,
+      fetchImpl,
+      tunState: {
+        version: 1,
+        platform: process.platform,
+        setAt: new Date().toISOString(),
+        ingressPort: 4555,
+        directPort: 4666,
+        directListenerName: 'ocr-direct',
+      },
+      ingressRunning: () => true,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => {
+        spawned = true;
+        return healthyChild();
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('tun-failed');
+    expect(result.error).toContain('OCR-owned');
+    expect(spawned).toBe(false);
     setMihomoSidecarDepsForTests(null);
     fs.rmSync(dir, { recursive: true, force: true });
   });

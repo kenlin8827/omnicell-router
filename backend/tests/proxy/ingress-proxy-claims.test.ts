@@ -7,6 +7,7 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { createIngressProxyServer } from '../../src/ingress-proxy/server.js';
 import { currentInterceptPosture, currentRules, resolveDialEgress, isEgressProxyEnabled, isProxyRouted, ruleDecision, setBootRules } from '../../src/ingress-proxy/egress.js';
+import { setTunDirectProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
 import { lintRules, RULE_WARNING_CODES, resolveHost, type ResolveOptions } from '../../src/ingress-proxy/rules.js';
 import { commitGateways, listClaimedEgress, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
 import type { ClientGatewayPlugin } from '../../src/plugins/types.js';
@@ -617,6 +618,25 @@ describe('a proxy route with no outbound proxy is refused, never dialed direct',
     try {
       assert.deepEqual(resolveDialEgress('nobody-claims-me.test'), { via: 'direct' });
     } finally {
+      initProxyConfig(undefined);
+      setBootRules(prevRules, prevPosture);
+    }
+  });
+
+  it('direct egress uses the sealed loopback listener while TUN capture is active', () => {
+    const prevRules = currentRules();
+    const prevPosture = currentInterceptPosture();
+    setBootRules([{ match: '*', ingress: 'passthrough', egress: 'direct' }], 'claims');
+    initProxyConfig(proxyDisabled as never);
+    try {
+      assert.deepEqual(resolveDialEgress('direct-under-tun.test'), { via: 'direct' });
+      setTunDirectProxyUrlForTests('http://ocr:digest@127.0.0.1:4666');
+      assert.deepEqual(resolveDialEgress('direct-under-tun.test'), {
+        via: 'direct',
+        bypassUrl: 'http://ocr:digest@127.0.0.1:4666',
+      });
+    } finally {
+      setTunDirectProxyUrlForTests(undefined);
       initProxyConfig(undefined);
       setBootRules(prevRules, prevPosture);
     }

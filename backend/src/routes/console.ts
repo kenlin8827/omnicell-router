@@ -32,12 +32,12 @@ import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
 import { runChatJsonDecision, runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { buildRegroupPrompt, parseRegroupResponse, sanitizeRegroupModels } from '../combos/regroup.js';
-import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
+import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
 import { registerIntegrationRoutes } from './integrations.js';
-import { reconcileMihomoSidecar, getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
+import { reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
 import { APP_VERSION } from '../version.js';
@@ -58,7 +58,8 @@ import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, for
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
-import { getSystemProxyStatus, enableSystemProxy, disableSystemProxy, buildOverride, lanBypassHosts } from '../ingress-proxy/system-proxy.js';
+import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy } from '../ingress-proxy/global-proxy.js';
+import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
 import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
 
@@ -1766,60 +1767,70 @@ export function registerConsoleRoutes(
     return reply.send(fs.createReadStream(abs));
   });
 
-  // 3A3. OS system proxy ownership — ONE snapshot, TWO endpoints: the inbound
-  // ingress proxy (default) or the Clash core's mixed port. A target switch
-  // rewrites the OS pointer without re-reading the pre-OCR snapshot; restore
-  // always returns what the OS held before OCR first took ownership.
-  const systemProxyPayload = async (req: FastifyRequest): Promise<Record<string, unknown>> => {
+  // 3A3. Global Proxy ownership — ONE snapshot, ONE OCR target: the inbound
+  // ingress proxy. The outbound core's mixed port is never an OS proxy target
+  // (it is sealed with authentication). Legacy System Proxy snapshots are read
+  // as migration input; one that owned the retired Clash mixed port is
+  // restored by the sidecar at start-up instead of being retargeted.
+  const globalProxyPayload = async (req: FastifyRequest): Promise<Record<string, unknown>> => {
     const live = getRuntimeConfigRef();
     const fp = live?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    const mixedPort = live?.proxy?.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
-    const sys = await getSystemProxyStatus(port, osBypassHosts(fp?.rules));
-    const clashBypass = lanBypassHosts(process.platform);
-    const clashRunning = (await getMihomoStatus()).running;
+    const gp = await getGlobalProxyStatus(port, osBypassHosts(fp?.rules));
+    const running = getIngressProxyStatus().running;
     return {
       status: 'ok',
-      ...sys,
+      ...gp,
       proxyEnabled: Boolean(fp?.enabled),
-      forward: { port, enabled: Boolean(fp?.enabled) },
-      // The clash card names the bypass ITS target would write (LAN ranges),
-      // not the inbound one on `override` (loopback + literal direct rows).
-      clash: { mixedPort, running: clashRunning, override: buildOverride(clashBypass, process.platform) },
+      ingress: { port, enabled: Boolean(fp?.enabled), running },
       // The PAC URL follows the origin THIS request reached, never the console
       // document's origin (a dev console on Vite would advertise a URL that
-      // dies with its dev server).
+      // dies with its dev server). It points at the ingress proxy.
       pacUrl: pacUrlFor(req.headers.host, req.protocol, live?.port),
     };
   };
 
-  app.get('/api/admin/proxy/system', async (req) => systemProxyPayload(req));
+  app.get('/api/admin/proxy/global', async (req) => globalProxyPayload(req));
 
-  app.post('/api/admin/proxy/system/enable', async (req, reply) => {
-    const body = (req.body ?? {}) as { target?: unknown };
-    const live = getRuntimeConfigRef();
-    if (body.target === 'clash') {
-      // Pointing the OS at a dead port is one click away from a dead network:
-      // the core must answer before it owns the OS proxy.
-      if (!(await getMihomoStatus()).running) {
-        reply.code(409);
-        return { status: 'error', code: 'not-running' };
-      }
-      const mixedPort = live?.proxy?.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
-      await enableSystemProxy(mixedPort, lanBypassHosts(process.platform), 'clash');
-      return systemProxyPayload(req);
+  app.post('/api/admin/proxy/global/enable', async (req, reply) => {
+    const body = (req.body ?? {}) as { mode?: unknown };
+    if (body.mode !== undefined && body.mode !== 'system-proxy' && body.mode !== 'tun') {
+      reply.code(400);
+      return { status: 'error', code: 'invalid-mode' };
     }
-    const fp = live?.ingressProxy;
-    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    await enableSystemProxy(port, osBypassHosts(fp?.rules), 'forward');
-    return systemProxyPayload(req);
+    const mode = body.mode === 'tun' ? 'tun' : 'system-proxy';
+    const fp = getRuntimeConfigRef()?.ingressProxy;
+    // Both modes target the ingress port: pointing the machine at a dead ingress
+    // is one click away from a dead network, so it must be enabled AND listening.
+    if (fp?.enabled !== true || !getIngressProxyStatus().running) {
+      reply.code(409);
+      return { status: 'error', code: 'ingress-not-running' };
+    }
+    const port = fp.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    if (mode === 'tun') {
+      try {
+        await enableTunCapture({ ingressPort: port, bypassList: osBypassHosts(fp.rules) });
+      } catch (err) {
+        const code = err instanceof TunCaptureError ? err.code : 'tun-start-failed';
+        const preconditionFailure = code !== 'tun-start-failed' && code !== 'core-start-failed';
+        reply.code(preconditionFailure ? 409 : 500);
+        return { status: 'error', code };
+      }
+      return globalProxyPayload(req);
+    }
+    // The capture modes are mutually exclusive; switching back to the system
+    // proxy stops TUN first so the machine is never captured twice.
+    await disableTunCapture();
+    await enableGlobalProxy(port, osBypassHosts(fp.rules));
+    return globalProxyPayload(req);
   });
 
-  app.post('/api/admin/proxy/system/disable', async (req) => {
+  app.post('/api/admin/proxy/global/disable', async (req) => {
     const fp = getRuntimeConfigRef()?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    await disableSystemProxy(port, osBypassHosts(fp?.rules));
-    return systemProxyPayload(req);
+    await disableTunCapture();
+    await disableGlobalProxy(port, osBypassHosts(fp?.rules));
+    return globalProxyPayload(req);
   });
 
   // 3A4. Ingress-proxy rule table (ADR-0018): lint + dry-run resolution. The

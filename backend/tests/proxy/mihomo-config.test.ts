@@ -6,6 +6,7 @@ import { parse, stringify } from 'yaml';
 import { loadConfig, sanitizeProxyConfig } from '../../src/config/index.js';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
+import { mihomoMixedAuthEntry, mihomoMixedProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { currentYaml } from '../helpers/current-config.js';
 
 describe('sanitizeProxyConfig', () => {
@@ -150,10 +151,20 @@ describe('renderMihomoConfig', () => {
     // Default outbound mode, and the sanitizer must not drop a stored one.
     expect(doc.mode).toBe('rule');
     expect(parse(renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret, routingMode: 'direct' }).yaml)).toMatchObject({ mode: 'direct' });
+    // TUN capture forces rule mode: global/direct bypasses the redirect rules.
+    expect(parse(renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret, routingMode: 'global', tun: { ingressPort: 4555, directPort: 4666 } }).yaml)).toMatchObject({ mode: 'rule' });
     expect(sanitizeProxyConfig({ mihomo: { routingMode: 'direct' } }).mihomo?.routingMode).toBe('direct');
     expect(sanitizeProxyConfig({ mihomo: { routingMode: 'turbo' } }).mihomo?.routingMode).toBe('rule');
     expect(doc['external-controller']).toBe('127.0.0.1:9090');
     expect(doc.secret).toBe(secret);
+    // The mixed port is sealed: one derived credential, never the controller secret itself.
+    expect(doc.authentication).toEqual([mihomoMixedAuthEntry(secret)]);
+    expect(doc.authentication[0].startsWith('ocr:')).toBe(true);
+    expect(doc.authentication[0]).not.toContain(secret);
+    const endpoint = mihomoMixedProxyEndpoint(7890, secret);
+    expect(endpoint.url).toBe(`http://${mihomoMixedAuthEntry(secret)}@127.0.0.1:7890`);
+    expect(endpoint.origin).toBe('http://127.0.0.1:7890');
+    expect(mihomoMixedProxyEndpoint(7890, '').url).toBe('http://127.0.0.1:7890');
     expect(doc['proxy-providers'].alpha.url).toContain('token=hide-me');
     expect(doc['proxy-providers'].beta).toBeUndefined();
     expect(doc['proxy-groups'][0].name).toBe('PROXY');
@@ -485,5 +496,90 @@ describe('renderMihomoConfig', () => {
     }).yaml) as any;
     expect(doc['proxy-groups'][0].url).toBe('https://probe.example/ping');
     expect(doc['proxy-providers'].alpha['health-check'].url).toBe('https://probe.example/ping');
+  });
+
+  test('renders the TUN capture layer with a sealed direct listener and ingress rule', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      manualNodes: [{ id: 'n1', name: 'Node A', yaml: stringify({ name: 'Node A', type: 'ss', server: 'n.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' }) }],
+      tun: { ingressPort: 4555, directPort: 4666 },
+    });
+    expect(rendered.tun).toEqual({ ingressProxyName: 'OCR-INGRESS', directListenerName: 'ocr-direct' });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.tun).toMatchObject({
+      enable: true,
+      stack: 'gvisor',
+      'auto-route': true,
+      'auto-detect-interface': true,
+      'dns-hijack': ['any:53'],
+    });
+    expect(doc.dns).toMatchObject({ enable: true, 'enhanced-mode': 'fake-ip' });
+    expect(doc.sniffer.enable).toBe(true);
+    expect(doc.listeners).toHaveLength(1);
+    const listener = doc.listeners[0];
+    expect(listener).toMatchObject({ name: 'ocr-direct', type: 'http', port: 4666, listen: '127.0.0.1' });
+    const [credUser, credPassword] = mihomoMixedAuthEntry(secret).split(':');
+    expect(listener.users).toEqual([{ username: credUser, password: credPassword }]);
+    expect(doc.proxies).toContainEqual({ name: 'OCR-INGRESS', type: 'http', server: '127.0.0.1', port: 4555 });
+    expect(doc.rules.slice(0, 4)).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
+      'IN-TYPE,TUN,OCR-INGRESS',
+      `MATCH,${rendered.group}`,
+    ]);
+    expect(mihomoConfigSummary(rendered, { mixedPort: 7890, controllerPort: 9090 })).toContain('tun=on');
+    expect(mihomoConfigSummary(rendered, { mixedPort: 7890, controllerPort: 9090 })).not.toContain(secret);
+  });
+
+  test('TUN proxy name avoids collisions with operator nodes and the group', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      group: 'OCR-INGRESS',
+      manualNodes: [{ id: 'n1', name: 'OCR-INGRESS', yaml: stringify({ name: 'OCR-INGRESS', type: 'ss', server: 'n.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' }) }],
+      tun: { ingressPort: 4555, directPort: 4666 },
+    });
+    expect(rendered.tun?.ingressProxyName).toBe('OCR-INGRESS-2');
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.rules).toContain('IN-TYPE,TUN,OCR-INGRESS-2');
+    expect(doc.proxies).toContainEqual({ name: 'OCR-INGRESS-2', type: 'http', server: '127.0.0.1', port: 4555 });
+  });
+
+  test('TUN rendering refuses colliding ports and unsafe listener names', () => {
+    const base = { mixedPort: 7890, controllerPort: 9090, secret };
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 7890, directPort: 4666 } })).toThrow(/must all differ/);
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 9090 } })).toThrow(/must all differ/);
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4555 } })).toThrow(/must all differ/);
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, directListenerName: 'a,REJECT' } })).toThrow();
+    const withRule = renderMihomoConfig({
+      ...base,
+      rules: [{ type: 'DOMAIN', payload: 'example.com', target: 'DIRECT' }],
+      tun: { ingressPort: 4555, directPort: 4666 },
+    });
+    const doc = parse(withRule.yaml) as any;
+    expect(doc.rules).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
+      'IN-TYPE,TUN,OCR-INGRESS',
+      'DOMAIN,example.com,DIRECT',
+      `MATCH,${withRule.group}`,
+    ]);
+  });
+
+  test('without TUN the generated file has no capture fields', () => {
+    const rendered = renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret });
+    const doc = parse(rendered.yaml) as any;
+    expect(rendered.tun).toBeUndefined();
+    expect('tun' in doc).toBe(false);
+    expect('listeners' in doc).toBe(false);
+    expect('dns' in doc).toBe(false);
+    expect('sniffer' in doc).toBe(false);
+    expect(doc.proxies).toBeUndefined();
+    expect(doc.rules).toEqual([`MATCH,${rendered.group}`]);
+    expect(mihomoConfigSummary(rendered, { mixedPort: 7890, controllerPort: 9090 })).not.toContain('tun=on');
   });
 });
