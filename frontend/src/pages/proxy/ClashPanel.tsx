@@ -1,28 +1,27 @@
 /**
- * Mihomo (Clash.Meta) core management — the second half of the outbound proxy
- * capability, split off EgressPage once the mode/URL card stopped being the only
- * thing there. It owns the sidecar lifecycle, subscriptions, nodes, rules and
- * connectivity checks; the outbound endpoint selection itself stays on
- * EgressPage, and the model-scoped patterns on EgressPatternsPage.
+ * Clash panel — the managed-core half of the outbound proxy capability. It is a
+ * component, not a page: EgressPage renders it below its mode selector when the
+ * selected mode is `mihomo`, and the retired `/proxy/clash` address redirects
+ * there (ADR-0022 amendment). It owns the sidecar lifecycle, subscriptions,
+ * nodes, rules and connectivity checks; the outbound endpoint selection itself
+ * stays on EgressPage, and the model-scoped patterns on EgressPatternsPage.
  *
- * The three pages write the same `proxy:` section of the config file, so every
- * save re-reads the document and merges only the fields this page owns —
- * otherwise a node list saved here would resurrect a stale mode/URL (or the
- * reverse) from whichever page loaded first.
+ * It still shares the `proxy:` section of the config file with EgressPage, so
+ * every save re-reads the document and merges only the `mihomo` slice it owns —
+ * otherwise a node list saved here would resurrect a stale mode/URL from
+ * whichever component loaded first.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { isAbortError, canPauseTransfer, canRestartTransfer, cancelTransfer, getTransferSnapshot, pauseTransfer, restartTransfer, resumeTransfer, startTransfer, subscribeTransfers } from '../../lib/transferStore';
-import { useNavigate } from 'react-router-dom';
-import { Activity, CheckCircle2, XCircle, Copy, ArrowDown, ArrowUp, ArrowUpDown, ArrowLeftRight, Cpu, Database, Download, Link2, Loader2, Network, Play, Plus, RefreshCw, Rss, Save, ScrollText, SlidersHorizontal, Sparkles, Square, Terminal, Trash2 } from 'lucide-react';
+import { Activity, CheckCircle2, XCircle, ArrowDown, ArrowUp, ArrowUpDown, ArrowLeftRight, Cpu, Database, Download, Loader2, Network, Play, Plus, RefreshCw, Rss, Save, ScrollText, SlidersHorizontal, Sparkles, Square, Terminal, Trash2 } from 'lucide-react';
 import { InfoTip } from '../../components/InfoTip';
 import { BrandIcon } from '../../components/BrandIcons';
 import { ProviderLogo } from '../../components/ProviderLogo';
 import { logoPlateStyle } from '../../lib/logo-plate';
-import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoGeoRoute, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType, type SystemProxyStatus } from '../../lib/api';
+import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoGeoRoute, type MihomoGeoReport, type MihomoGroupType, type MihomoManualNode, type MihomoManualNodeType, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget, type MihomoRuleType } from '../../lib/api';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS, MIHOMO_LOG_RING_CAPACITY } from '../../lib/defaults';
 import { fmtDur, formatTimestamp } from '../../lib/format';
 import { delayColor, delayRank, pruneReadings, UNTESTED_DELAY, type DelayReading } from '../../lib/delay';
-import { copyToClipboard } from '../../lib/clipboard';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { useConfirm } from '../../components/ConfirmProvider';
@@ -538,11 +537,15 @@ function nodeSourceKey(source: MihomoNodeSource): string {
   return source.kind === 'subscription' ? `sub:${source.id ?? ''}` : source.kind;
 }
 
-export const ClashPage: React.FC = () => {
+/** `mode` is the OUTBOUND mode the hosting page has selected (its draft, not
+ *  the last saved value): the panel's polling cadence and the auto-start
+ *  default follow the selector the operator is looking at, so a mode switch
+ *  takes effect in the panel before the page is saved. Omitted = read from the
+ *  panel's own config snapshot (tests and any future standalone use). */
+export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) => {
   const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
-  const navigate = useNavigate();
   const [proxy, setProxy] = useState<ProxyShape | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -574,9 +577,6 @@ export const ClashPage: React.FC = () => {
    *  so a half-filled add form can never be mistaken for an edit in progress. */
   const [newSub, setNewSub] = useState({ name: '', url: '', interval: String(DEFAULT_MIHOMO_SUB_INTERVAL_SEC), proxy: '' });
   const [editSub, setEditSub] = useState<{ id: string; name: string; url: string; interval: string; proxy: string; enabled: boolean } | null>(null);
-  /** The PAC URL is reference copy, not a field: it opens in a dialog so the
-   *  general tab does not carry a permanently read-only input. */
-  const [pacOpen, setPacOpen] = useState(false);
   /** Manual-node dialog: null = closed. Its own busy flag keeps the dialog
    *  locked while the core reconciles, without disabling unrelated controls. */
   const [nodeDialog, setNodeDialog] = useState<NodeDraft | null>(null);
@@ -680,45 +680,10 @@ export const ClashPage: React.FC = () => {
   }, [refreshStatus]);
 
   useEffect(() => {
-    if (proxy?.mode !== 'mihomo') return;
+    if ((modeProp ?? proxy?.mode) !== 'mihomo') return;
     const timer = window.setInterval(() => { void refreshStatus(); }, 4000);
     return () => window.clearInterval(timer);
-  }, [proxy?.mode, refreshStatus]);
-
-  /** OS system-proxy ownership. ONE snapshot slot shared with the inbound
-   *  card on Proxy access: at most one endpoint owns the OS proxy, and restore
-   *  always returns the pre-OCR settings. Polled for the whole page, not per
-   *  tab: the header pill renders the ownership on every tab, and a stale
-   *  pointer (core gone, OS still aimed at it) is a machine-wide outage that
-   *  must read live wherever the operator is — the test tab renders its
-   *  "machine route shares the node path" note from this same state. */
-  const [sys, setSys] = useState<SystemProxyStatus | null>(null);
-  const refreshSys = useCallback(async () => {
-    try {
-      setSys(await api.getSystemProxy());
-    } catch {
-      // Keep the last known state: a probe blip must not blank the card.
-    }
-  }, []);
-  useEffect(() => {
-    void refreshSys();
-    const timer = window.setInterval(() => { void refreshSys(); }, 5000);
-    return () => window.clearInterval(timer);
-  }, [refreshSys]);
-
-  const sysOwnedByClash = sys?.owner === 'clash' && (sys.state === 'on' || sys.state === 'stale');
-  /** Header pill text: the short state token under the "system proxy" label.
-   *  The slot has two possible owners, so an ON state names which one. */
-  const sysPillText = ((): string => {
-    if (!sys) return '';
-    if (sys.state === 'on') return t(sys.owner === 'clash' ? 'proxyLog.sysPillClash' : 'proxyLog.sysPillOcr');
-    if (sys.state === 'external') return t('proxyLog.sysPillExternal');
-    if (sys.state === 'stale') return t('proxyLog.sysPillStale');
-    return t('proxyLog.sysPillOff');
-  })();
-  const sysPillDot = sys?.state === 'on'
-    ? 'var(--accent-emerald)'
-    : sys?.state === 'stale' || sys?.state === 'external' ? 'var(--accent-amber)' : 'var(--text-dim)';
+  }, [modeProp, proxy?.mode, refreshStatus]);
 
   /** The core's captured output. The ring outlives a crashed core, so reading
    *  it needs no live controller; polling runs only while this section is open. */
@@ -822,7 +787,7 @@ export const ClashPage: React.FC = () => {
   }, [coreLogs]);
 
   const mihomo = proxy?.mihomo ?? {};
-  const mode: ProxyMode = proxy?.mode === 'mihomo' ? 'mihomo' : 'manual';
+  const mode: ProxyMode = modeProp ?? (proxy?.mode === 'mihomo' ? 'mihomo' : 'manual');
   /** Controller-backed actions need a live core; without one the API answers 409.
    * Keep the buttons clickable: explain and send the operator to the core card. */
   const coreReady = status?.running === true;
@@ -842,10 +807,6 @@ export const ClashPage: React.FC = () => {
       document.getElementById('mihomo-core-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   };
-
-  /** The OS proxy switch lives on its own page now: the pill is a status
-   *  readout that lands there with the Clash target in view. */
-  const openSystemProxyPage = () => navigate('/proxy/system?target=clash');
 
   const requireCore = (): boolean => {
     if (coreReady) return true;
@@ -882,11 +843,6 @@ export const ClashPage: React.FC = () => {
     }
   };
 
-  /** Where a client should fetch the PAC from. The backend answers the URL on
-      the origin THIS request reached (request Host + gateway port), so a dev
-      console on Vite never advertises a URL that dies with its dev server. */
-  const pacUrl = sys?.pacUrl ?? '';
-
   /** Outbound mode changes apply to the LIVE core (no restart) and persist. */
   const changeRoutingMode = async (mode: MihomoRoutingMode) => {
     const previous = proxy?.mihomo?.routingMode ?? 'rule';
@@ -903,15 +859,6 @@ export const ClashPage: React.FC = () => {
     } finally {
       setRoutingPending(false);
     }
-  };
-
-  const copyPac = async () => {
-    if (!pacUrl) return;
-    // The shared helper, not `navigator.clipboard`: inside the desktop shell the
-    // console is a remote page in a webview, where the engine's clipboard API
-    // prompts and rejects on an unfocused document.
-    if (await copyToClipboard(pacUrl)) toast.success(t('common.copied'));
-    else toast.error(t('common.failed'));
   };
 
   /** Baseline key for the unsaved badge. `mihomo.enabled` is excluded: the
@@ -2048,24 +1995,11 @@ export const ClashPage: React.FC = () => {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', height: '100%', minHeight: 0 }}>
-      {/* The scope switch is gone with the split: this page IS the Mihomo
-          scope. What remains is the live-node pill, kept on the trailing edge
-          where it sat before. */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: 0 }}>
+      {/* The page-level scope switch lives on EgressPage; what remains here is
+          the live-node pill, on the leading edge below the switch row. */}
+      <div style={{ display: 'flex', justifyContent: 'flex-start', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          {/* Machine egress ownership, on every tab: who holds the ONE OS-proxy
-              snapshot slot is page-level state, and a stale pointer is a
-              machine-wide outage — it must stay readable on whichever tab the
-              operator is on. Status + navigation only: the switch lives on the
-              system-proxy page, so this page cannot steal the owner. */}
-          {sys?.supported && sys.state !== 'unsupported' && (
-            <button type="button" className="current-node" onClick={openSystemProxyPage}>
-              <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: sysPillDot }} />
-              <span style={{ color: 'var(--text-dim)' }}>{t('proxyLog.sysTitle')}</span>
-              <span className="node-name">{sysPillText}</span>
-            </button>
-          )}
           {/* The node actually in use, on every scope: a micro-label pill instead
               of a settings row, and clicking it anchors to that row in the list —
               "which node am I on" is answerable without opening a tab. */}
@@ -2101,9 +2035,6 @@ export const ClashPage: React.FC = () => {
             ))}
           </nav>
           <div className="page-split-body">
-              {mode !== 'mihomo' && (
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.mihomoModeOff')}</div>
-              )}
               {tab === 'general' && (
               // The fields are the tall part, so they own the scroll; the save
               // row is the section's footer and must stay reachable without
@@ -2397,40 +2328,6 @@ export const ClashPage: React.FC = () => {
                     </div>
                   )}
                 </div>
-                {/* PAC: clients that only accept an auto-config URL (browsers, OS
-                    proxy settings) get the mixed port AND the direct-bypass list
-                    from one URL the gateway serves itself. The URL is reference
-                    material, not a form field — it lives behind a button so the
-                    section stays one line of chrome instead of a fake read-only input. */}
-                <div className="sub-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={sectionTitle}>
-                      <Link2 size={14} />
-                      <span>{t('proxy.clientAccess')}</span>
-                    </div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px' }}>{t('proxy.pacSummary')}</div>
-                  </div>
-                  <button className="btn btn-sm" disabled={!pacUrl} onClick={() => setPacOpen(true)}>
-                    <span>{t('proxy.pacOpen')}</span>
-                  </button>
-                </div>
-                {pacOpen && pacUrl && (
-                  <Dialog
-                    title={t('proxy.pacLabel')}
-                    subtitle={<span>{t('proxy.pacHint')}</span>}
-                    onClose={() => setPacOpen(false)}
-                    closeLabel={t('common.close')}
-                    width={560}
-                    footerRight={
-                      <button className="btn btn-primary" onClick={() => void copyPac()}>
-                        <Copy size={13} />
-                        <span>{t('common.copy')}</span>
-                      </button>
-                    }
-                  >
-                    <input className="input" readOnly value={pacUrl} style={{ fontFamily: 'var(--font-mono)' }} onFocus={e => e.currentTarget.select()} />
-                  </Dialog>
-                )}
                 </div>
                 {saveBar('proxy.saveHintCore')}
               </div>
@@ -2501,9 +2398,6 @@ export const ClashPage: React.FC = () => {
                       )}
                       {probeRoute === 'machine' && (
                         <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>{t('proxy.testRouteMachineHint')}</div>
-                      )}
-                      {probeRoute === 'machine' && sysOwnedByClash && (
-                        <div style={{ color: 'var(--accent-amber)', fontSize: 'var(--text-sm)' }}>{t('proxy.testRouteMachineOnClash')}</div>
                       )}
                     </div>
                     {/* One card per site: brand mark, host, its own last outcome,

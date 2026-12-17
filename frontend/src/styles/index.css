@@ -3818,3 +3818,43 @@ tbody tr.is-current,
     padding: 0 10px;
   }
 }
+
+/* ── Ingress proxy settings (IngressPage) ─────────────────────────────────
+   Two-column layout: the rule table takes the wide right track (its 5-track
+   grid needs the room: match input + ingress picker + egress + actions), the
+   compact form cards (listener / CA trust / traffic log) stack in a narrow
+   left rail. Below the cut the grid falls back to one column, with the rules
+   card still before the log/CA cards so the primary editor stays on top. */
+.ingress-layout {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+  grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
+  grid-template-areas:
+    'enable   rules'
+    'listener rules'
+    'ca       rules'
+    'log      rules';
+  max-width: 1440px;
+}
+.ingress-area-enable { grid-area: enable; }
+.ingress-area-listener { grid-area: listener; }
+.ingress-area-ca { grid-area: ca; }
+.ingress-area-log { grid-area: log; }
+/* Stretched to span the same height as the left rail; content stays top-anchored. */
+.ingress-area-rules {
+  grid-area: rules;
+  align-self: stretch;
+}
+
+@media (max-width: 1100px) {
+  .ingress-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'enable'
+      'listener'
+      'rules'
+      'log'
+      'ca';
+  }
+}
