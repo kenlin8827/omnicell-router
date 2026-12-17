@@ -692,6 +692,10 @@ export interface TranslationDict {
     updateKeyTip: string;
     keyAlreadyExists: string;
     deleteBtn: string;
+    /** Provider-card action labels: icon + short text; tooltips keep the long verb keys. */
+    actCredential: string;
+    actModels: string;
+    actTest: string;
     deleteConfirm: string;
     deletePurge: string;
     deleteConfirmCredOnly: string;

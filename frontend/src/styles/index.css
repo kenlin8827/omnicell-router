@@ -1754,30 +1754,26 @@ td, th {
    frame and never lift on hover. */
 .provider-card {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  /* Card width drives the action labels: a single-column card has room for the
+     full four-character verb, a narrow grid card uses the compact pair. */
+  container-type: inline-size;
 }
 .provider-card:not([data-disabled='true']):hover {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--card-border));
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
 }
 
-/* Provider-card footer: one grid, two placements for the utility triad
-   (edit / takedown / delete). Default: the triad rides the chip row's
-   trailing edge. `.inline-utils` (set by ProviderCardFooter after MEASURING
-   that the three action labels plus the triad fit on one line) drops it onto
-   the action row instead — a label-width guess would be wrong in at least
-   one locale ("Test" vs "Credential hinzufügen"). */
+/* Provider-card footer: key hint (when present) then ONE action bar holding
+   every control (labeled primaries left, icon utilities right). `margin-top:
+   auto` pins the footer to the card's bottom so sibling cards align. */
 .provider-card-foot {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    'chips utils'
-    'actions actions';
-  align-items: center;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
 }
 
 .provider-card-chips {
-  grid-area: chips;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1786,25 +1782,43 @@ td, th {
   min-width: 0;
 }
 .provider-card-actions {
-  grid-area: actions;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.provider-card-utils {
-  grid-area: utils;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  justify-self: end;
+/* Natural-width buttons: bordered primaries left, borderless utility icons
+   pushed to the right edge so the bar spans the card on wide layouts. */
+.provider-card-actions .btn {
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  gap: 4px;
 }
-/* Utilities on the action row's trailing edge — the whole cluster on one line
-   for the active locale. */
-.provider-card-foot.inline-utils {
-  grid-template-areas:
-    'chips chips'
-    'actions utils';
+.provider-card-label-long { display: none; }
+@container (min-width: 460px) {
+  .provider-card-label-short { display: none; }
+  .provider-card-label-long { display: inline; }
+}
+.provider-card-utils {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.provider-card-actions .btn.provider-card-util {
+  padding: 5px 6px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-dim);
+}
+.provider-card-actions .btn.provider-card-util:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-main);
+}
+.provider-card-actions .btn.provider-card-util:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Collapsible variant of .sub-card (a <details> carrying the sub-card class):

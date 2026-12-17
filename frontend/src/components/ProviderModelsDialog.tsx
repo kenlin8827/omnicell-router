@@ -236,7 +236,7 @@ export const ProviderModelsDialog: React.FC<{
   const [preview, setPreview] = useState<PullPreview | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<{ mode: 'add' | 'edit'; data: ModelFormState } | null>(null);
-  const [hover, setHover] = useState<{ row: ModelRow; top: number; left: number } | null>(null);
+  const [hover, setHover] = useState<{ row: ModelRow; top: number; left: number; width: number } | null>(null);
   /** Probe credential pin — '' = let the gateway pick (default credential).
    *  Only enabled + routable rows are offered: a disabled credential is out of
    *  service, so probing with it would report a failure routing never produces. */
@@ -663,9 +663,12 @@ export const ProviderModelsDialog: React.FC<{
   const showHoverCard = (row: ModelRow, e: React.MouseEvent) => {
     if (form) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const cardWidth = 320;
-    const left = rect.right + 10 + cardWidth > window.innerWidth ? rect.left - cardWidth - 10 : rect.right + 10;
-    setHover({ row, top: Math.max(8, Math.min(rect.top, window.innerHeight - 300)), left });
+    const width = Math.min(320, window.innerWidth - 16);
+    const beside = rect.right + 10 + width <= window.innerWidth - 8
+      ? rect.right + 10
+      : rect.left - width - 10;
+    const left = Math.max(8, Math.min(beside, window.innerWidth - width - 8));
+    setHover({ row, top: Math.max(8, Math.min(rect.top, window.innerHeight - 300)), left, width });
   };
 
   const spin: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -1042,7 +1045,7 @@ export const ProviderModelsDialog: React.FC<{
             top: hover.top,
             left: hover.left,
             zIndex: 220,
-            width: 320,
+            width: hover.width,
             maxHeight: 300,
             overflowY: 'auto',
             padding: '12px 14px',
