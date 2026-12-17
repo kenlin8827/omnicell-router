@@ -86,6 +86,52 @@ function hfHeaders(): Record<string, string> {
  */
 export const HF_READ_TIMEOUT_MS = 15_000;
 
+/** Transient-failure policy for one Hub metadata read: the initial attempt
+ *  plus two retries, bounded by the same overall deadline. Mirrors rate-limit
+ *  anonymous traffic with 429 (often with Retry-After) and fail over with
+ *  502/503/504; a 500 or 404 is not retried — a repeat will not fix it. */
+export const HF_READ_ATTEMPTS = 3;
+const HF_RETRY_BASE_MS = 250;
+const HF_RETRY_MAX_WAIT_MS = 3_000;
+const HF_RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+
+/** Retry-After as milliseconds, capped so one header can never eat the whole
+ *  read deadline. Accepts delta-seconds and an HTTP date. */
+function retryAfterMs(res: Response): number | null {
+  const raw = res.headers.get('retry-after');
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, HF_RETRY_MAX_WAIT_MS);
+  const at = Date.parse(raw);
+  if (Number.isNaN(at)) return null;
+  return Math.min(Math.max(at - Date.now(), 0), HF_RETRY_MAX_WAIT_MS);
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function hfStatusError(status: number): Error {
+  if (status === 429) return new Error('HuggingFace rate limited this gateway (429); retry later');
+  if (status === 401 || status === 403) return new Error(`HuggingFace refused the request (${status}); a gated repo needs HF_TOKEN`);
+  if (status === 404) return new Error('model not found on HuggingFace');
+  return new Error(`HuggingFace request failed (${status})`);
+}
+
 /** Exported for the deadline test; every production read reaches it via
  *  {@link hfJson}, which applies the cache/in-flight window first. */
 export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutMs = HF_READ_TIMEOUT_MS): Promise<T> {
@@ -103,17 +149,29 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
     else signal.addEventListener('abort', onCallerAbort, { once: true });
   }
   try {
-    // The market's egress, resolved at call time: `direct` or the operator's
-    // outbound proxy (a proxy-only setup must never leak a direct Hub read).
-    const res = await localTransport()(url, { headers: hfHeaders(), signal: controller.signal });
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => undefined);
-      if (res.status === 429) throw new Error('HuggingFace rate limited this gateway (429); retry later');
-      if (res.status === 401 || res.status === 403) throw new Error(`HuggingFace refused the request (${res.status}); a gated repo needs HF_TOKEN`);
-      if (res.status === 404) throw new Error('model not found on HuggingFace');
-      throw new Error(`HuggingFace request failed (${res.status})`);
+    for (let attempt = 1; ; attempt += 1) {
+      let retryDelayMs: number | null = null;
+      let res: Response | null = null;
+      try {
+        // The market's egress, resolved at call time: `direct` or the operator's
+        // outbound proxy (a proxy-only setup must never leak a direct Hub read).
+        res = await localTransport()(url, { headers: hfHeaders(), signal: controller.signal });
+      } catch (err) {
+        if (timedOut || controller.signal.aborted || attempt >= HF_READ_ATTEMPTS) throw err;
+        // A transport failure (reset, DNS blip, mirror timeout) is worth one
+        // more try inside the same deadline.
+        retryDelayMs = HF_RETRY_BASE_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 100);
+      }
+      if (res) {
+        if (res.ok) return (await res.json()) as T;
+        const retryAfter = retryAfterMs(res);
+        const retryable = HF_RETRYABLE_STATUS.has(res.status);
+        await res.body?.cancel().catch(() => undefined);
+        if (!retryable || attempt >= HF_READ_ATTEMPTS) throw hfStatusError(res.status);
+        retryDelayMs = retryAfter ?? HF_RETRY_BASE_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 100);
+      }
+      await abortableSleep(retryDelayMs ?? 0, controller.signal);
     }
-    return (await res.json()) as T;
   } catch (err) {
     if (timedOut) {
       throw new Error(`HuggingFace did not answer within ${Math.round(timeoutMs / 1000)} s (${hfEndpoint()}) — check the endpoint or the market's proxy setting`);
@@ -186,6 +244,17 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
         hfCache.delete(oldest);
       }
       return data;
+    })
+    .catch((err) => {
+      // Stale-while-error: an expired entry is the last known-good answer and
+      // beats a blank list or a 502 while the mirror is rate-limited. A read
+      // with no prior success still fails loudly — failures are never cached.
+      if (hit) {
+        hfCache.delete(key);
+        hfCache.set(key, { at: hit.at, data: hit.data });
+        return hit.data as T;
+      }
+      throw err;
     })
     .finally(() => {
       if (hfInFlight.get(key) === request) hfInFlight.delete(key);

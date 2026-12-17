@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   fetchHfJson,
   fetchHfModelFiles,
+  HF_READ_ATTEMPTS,
   HF_SEARCH_TTL_MS,
   HF_TREE_TTL_MS,
   resetHfCache,
@@ -102,6 +103,48 @@ describe('the HuggingFace read-through window', () => {
     process.env.HF_ENDPOINT = 'https://hf-mirror.com';
     await searchHfModels('');
     expect(fetches).toBe(2);
+  });
+
+  test('a 429 is retried within the same read and succeeds', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) return new Response('slow down', { status: 429, headers: { 'retry-after': '0' } });
+      return new Response(JSON.stringify([{ id: 'acme/Model-GGUF', likes: 1, downloads: 2, tags: [] }]), { status: 200 });
+    }) as typeof fetch;
+    const models = await searchHfModels('');
+    expect(models.map((model) => model.id)).toEqual(['acme/Model-GGUF']);
+    expect(calls).toBe(2);
+  });
+
+  test('a rate limit that outlasts the retries reports the rate-limit error', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response('slow down', { status: 429, headers: { 'retry-after': '0' } });
+    }) as typeof fetch;
+    await expect(searchHfModels('')).rejects.toThrow(/rate limited/);
+    expect(calls).toBe(HF_READ_ATTEMPTS);
+  });
+
+  test('a decidable 404 is not retried', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response('missing', { status: 404 });
+    }) as typeof fetch;
+    await expect(searchHfModels('')).rejects.toThrow(/not found/);
+    expect(calls).toBe(1);
+  });
+
+  test('an expired entry is served stale when the refresh fails', async () => {
+    let now = 1_000_000;
+    Date.now = () => now;
+    await searchHfModels('');
+    now += HF_SEARCH_TTL_MS + 1;
+    globalThis.fetch = (async () => new Response('unavailable', { status: 503 })) as typeof fetch;
+    const stale = await searchHfModels('');
+    expect(stale.map((model) => model.id)).toEqual(['acme/Model-GGUF']);
   });
 });
 
