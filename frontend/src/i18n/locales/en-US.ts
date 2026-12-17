@@ -3054,7 +3054,6 @@ export const enUS: TranslationDict = {
     nodeAutoBadge: 'automatic',
     pacHint: 'Paste into a browser or OS auto-config URL setting; loopback stays direct. It points at the ingress proxy and does not require the Clash core.',
     outboundSection: 'Outbound & ports',
-    clientAccess: 'Client access',
     pacOpen: 'Show PAC URL',
     pacSummary: 'Browsers and OS proxy settings take the PAC URL, which points at the ingress proxy and carries the direct-bypass list.',
     secretSet: 'Controller secret saved',

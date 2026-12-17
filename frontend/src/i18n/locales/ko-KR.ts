@@ -3029,7 +3029,6 @@ export const koKR: TranslationDict = {
     nodeAutoBadge: '자동',
     pacHint: '브라우저나 OS 자동 프록시 설정에 붙여 넣으세요. 루프백은 직접 연결되며, 인바운드 프록시를 가리키므로 Clash 코어가 필요 없습니다.',
     outboundSection: '아웃바운드 및 포트',
-    clientAccess: '클라이언트 연결',
     pacOpen: 'PAC URL 표시',
     pacSummary: '브라우저나 OS 프록시 설정에는 인바운드 프록시와 직접 연결 목록이 담긴 PAC URL 을 사용합니다.',
     secretSet: '컨트롤러 비밀이 저장됨',

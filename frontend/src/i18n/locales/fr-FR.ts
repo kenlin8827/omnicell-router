@@ -3049,7 +3049,6 @@ export const frFR: TranslationDict = {
     nodeAutoBadge: 'automatique',
     pacHint: 'Collez-la dans un navigateur ou un réglage d\'URL auto du système ; le loopback reste direct. Elle pointe vers le ingress proxy et n\'a pas besoin du cœur Clash.',
     outboundSection: 'Sortie et ports',
-    clientAccess: 'Accès client',
     pacOpen: 'Afficher l’URL PAC',
     pacSummary: 'Le navigateur ou le proxy système utilise l’URL PAC, qui pointe vers le ingress proxy et porte la liste de contournement direct.',
     secretSet: 'Secret du contrôleur enregistré',

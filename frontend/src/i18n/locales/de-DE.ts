@@ -3031,7 +3031,6 @@ export const deDE: TranslationDict = {
     nodeAutoBadge: 'automatisch',
     pacHint: 'In die Auto-Konfigurations-URL von Browser oder OS eintragen; Loopback bleibt direkt. Sie zeigt auf den Ingress-Proxy und braucht den Clash-Core nicht.',
     outboundSection: 'Ausgang & Ports',
-    clientAccess: 'Client-Zugang',
     pacOpen: 'PAC-URL anzeigen',
     pacSummary: 'Browser und System-Einstellungen erhalten die PAC-URL, die auf den Ingress-Proxy zeigt und die Direkt-Liste enthält.',
     secretSet: 'Controller-Geheimnis gespeichert',

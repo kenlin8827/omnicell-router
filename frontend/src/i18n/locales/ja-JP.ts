@@ -3029,7 +3029,6 @@ export const jaJP: TranslationDict = {
     nodeAutoBadge: '自動',
     pacHint: 'ブラウザや OS の自動プロキシ設定 URL に貼り付けてください。ループバックは直接接続のままです。インバウンドプロキシを指すため、Clash コアは不要です。',
     outboundSection: 'アウトバウンドとポート',
-    clientAccess: 'クライアント接続',
     pacOpen: 'PAC URL を表示',
     pacSummary: 'ブラウザや OS のプロキシ設定には PAC URL を指定します（インバウンドプロキシと直接接続リストを含む）。',
     secretSet: 'コントローラ秘密鍵を保存済み',

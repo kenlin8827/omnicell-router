@@ -3236,7 +3236,6 @@ hiddenBadge: string;
     pacLabel: string;
     pacHint: string;
     outboundSection: string;
-    clientAccess: string;
     pacOpen: string;
     pacSummary: string;
     nodeAllSources: string;
