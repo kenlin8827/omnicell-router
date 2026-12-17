@@ -3459,7 +3459,6 @@ export const koKR: TranslationDict = {
   },
   combos: {
     title: '모델 콤보',
-    hint: '클라이언트가 콤보 id 를 `model` 로 호출하면 전략으로 리더를 고르고 config 순서로 페일오버합니다. 전략: priority, weighted_round_robin, round_robin. 콤보는 티어 풀 라우팅과 래칫을 우회합니다.',
     saveBtn: '콤보 저장',
     savedNotice: '모델 콤보가 저장되고 즉시 적용되었습니다',
     addCombo: '콤보 추가',

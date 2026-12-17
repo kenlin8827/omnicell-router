@@ -3459,7 +3459,6 @@ export const jaJP: TranslationDict = {
   },
   combos: {
     title: 'モデルコンボ',
-    hint: 'クライアントはコンボ id を `model` として呼び出します。リーダーは戦略で選ばれ、フェイルオーバーは設定順に従います。戦略: priority、weighted_round_robin、round_robin。コンボは階層プールのルーティングとラチェットをスキップします。',
     saveBtn: 'コンボを保存',
     savedNotice: 'モデルコンボを保存し即時適用しました',
     addCombo: 'コンボを追加',

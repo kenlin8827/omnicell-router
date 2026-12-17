@@ -1824,10 +1824,6 @@ export const CombosPage: React.FC = () => {
         </div>
       </div>
 
-      <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)', marginBottom: '16px', whiteSpace: 'pre-line' }}>
-        {t('combos.hint')}
-      </div>
-
       {combos.length === 0 ? (
         <div style={{ fontSize: 'var(--text-md)', color: 'var(--text-dim)', padding: '16px 0' }}>{t('combos.empty')}</div>
       ) : (

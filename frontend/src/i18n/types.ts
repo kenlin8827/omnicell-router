@@ -3830,7 +3830,6 @@ hiddenBadge: string;
   };
   combos: {
     title: string;
-    hint: string;
     saveBtn: string;
     savedNotice: string;
     addCombo: string;
