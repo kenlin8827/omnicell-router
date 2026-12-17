@@ -505,3 +505,23 @@ describe('IngressPage — installed CA detection', () => {
     expect(await screen.findByText(/Detection failed: HTTP 500/i)).toBeTruthy();
   });
 });
+
+describe('IngressPage — claim-ingress-blinded renders on the offending row', () => {
+  beforeEach(() => {
+    getConfig.mockReset().mockResolvedValue(CONFIG);
+    resolveIngressProxyRules.mockReset();
+    getProxyCaMeta.mockReset().mockResolvedValue(undefined);
+    getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
+    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    getStatus.mockReset().mockResolvedValue({ ingressProxy: { running: true } });
+    copyToClipboard.mockReset();
+  });
+
+  it('prints the blinding sentence for the specific row that blinds a claimed host', async () => {
+    resolveIngressProxyRules.mockImplementation(resolveWith([
+      { code: 'claim-ingress-blinded', ruleIndex: 0, detail: 'api2.cursor.sh' },
+    ]));
+    renderPage();
+    expect(await screen.findByText(/Passthrough blinds it/i)).toBeTruthy();
+  });
+});

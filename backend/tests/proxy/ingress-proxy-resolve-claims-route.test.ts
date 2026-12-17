@@ -172,6 +172,20 @@ describe('POST /api/admin/proxy/ingress/rules/resolve — claim outcomes', () =>
     }
   });
 
+  it('warns when a specific passthrough row blinds the claim (claim-ingress-blinded)', async () => {
+    const body = await resolve([
+      { match: HOST_A, ingress: 'passthrough', egress: 'direct' },
+      { match: '*', ingress: 'passthrough', egress: 'direct' },
+    ]);
+    const findings = body.warnings.filter((w: any) => w.code === 'claim-ingress-blinded');
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].ruleIndex, 0);
+    assert.match(findings[0].detail ?? '', new RegExp(HOST_A.replace(/\./g, '\\.')));
+    // The catch-all row is the default posture, never a blind: no finding.
+    const clean = await resolve([{ match: '*', ingress: 'passthrough', egress: 'direct' }]);
+    assert.equal(clean.warnings.some((w: any) => w.code === 'claim-ingress-blinded'), false);
+  });
+
   it('reports the client side of the claim, hooked or not', async () => {
     let hooked = true;
     registerPluginClientAdapter(GW_ID, {

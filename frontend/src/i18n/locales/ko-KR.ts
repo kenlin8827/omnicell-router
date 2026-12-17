@@ -3219,6 +3219,7 @@ export const koKR: TranslationDict = {
     ruleClaimsPluginPassthroughTip: '플러그인이 현재 설정에서 이 호스트를 복호화할 필요가 없다고 선언했습니다 — 가로채지 않고 그대로 전달',
     ruleClaimsEgressDrawerHint: '클레임된 호스트의 출구는 규칙 행이 아니라 플러그인이 정합니다. 덮어쓰려면 해당 플러그인 설정 서랍에서 경로를 고르세요. 그 스위치가 클레임한 모든 호스트에 적용됩니다.',
     ruleClaimOwnsEgress: '클라이언트 게이트웨이 플러그인이 이 호스트들을 클레임해 출구를 소유하므로 이 행의 출구는 적용되지 않습니다. 플러그인 설정 서랍에서 바꾸세요.',
+    ruleClaimIngressBlinded: '클라이언트 게이트웨이 플러그인이 이 호스트들을 클레임하지만, 이 행의 \'통과\'가 플러그인을 가려 트래픽을 읽을 수 없게 합니다. 플러그인이 처리하도록 하려면 행을 \'가로채기\'로 바꾸세요.',
     ruleProbe: '호스트 이름 시험 (예: api2.cursor.sh)',
     ruleProbeRule: '{action} · {mode} · 규칙 #{index}: {match}',
     ruleProbeLoopback: '{action} · {mode} · 루프백은 프록시되지도 가로채지지도 않음',

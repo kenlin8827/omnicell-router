@@ -3244,6 +3244,7 @@ export const enUS: TranslationDict = {
     ruleClaimsPluginPassthroughTip: 'The plugin declares nothing to decrypt on this host under its current settings — passed through without interception',
     ruleClaimsEgressDrawerHint: 'A claimed host exits where its plugin says, not where a rule row says. To overrule a plugin, open its settings drawer and pick the egress there — it covers every host the plugin claims.',
     ruleClaimOwnsEgress: 'A client-gateway plugin claims these hosts and owns their egress, so this row’s egress is not read for them. Change it in the plugin’s settings drawer.',
+    ruleClaimIngressBlinded: 'A client-gateway plugin claims these hosts, and this row’s Passthrough blinds it — the gateway cannot read their traffic. Switch the row to Intercept if the plugin should handle them.',
     ruleProbe: 'Try a host name, e.g. api2.cursor.sh',
     ruleProbeRule: '{action} · {mode} · rule #{index}: {match}',
     ruleProbeLoopback: '{action} · {mode} · loopback is never proxied or intercepted',

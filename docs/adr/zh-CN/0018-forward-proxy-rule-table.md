@@ -38,7 +38,7 @@
 3. **只管入站轴。** `'passthrough'` 置 `tunnel` 为真，但声明仍然拥有出站——盲隧道仍按运营者开关 / 插件代码 / 清单声明的档位出站。`resolveHost` 把结果报为 `{ tunnel: true, reason: 'claim' }`，与被规则行遮蔽的声明（`tunnel: true, reason: 'rule'`）区分开，控制台才能说清是哪一种。
 4. **优先级不动。** loopback 与 `reject` 最先；**具体规则行**在入站轴上双向优先于该钩子；无具体行的被声明主机除非 `claimIngress` 回答 `'passthrough'`，否则解密；`intercept: 'all'` 审计姿态**不覆盖**明确的 `'passthrough'`（对这台主机的明确表态高于一刀切默认，正如 `passthrough` 行本来就覆盖它一样）。
 
-控制台的被声明主机弹窗对两种透传分开呈现：被规则行遮蔽的主机用告警色（「被透传规则遮蔽」），插件自己声明透传的主机用中性色，悬停给出插件自己的回答。不需要任何配置：在本修订之前写的包没有这个钩子，因此保持原样解密。
+控制台的被声明主机弹窗对两种透传分开呈现：被规则行遮蔽的主机用告警色（「被透传规则遮蔽」），插件自己声明透传的主机用中性色，悬停给出插件自己的回答。同一事实也出现在运营者写下规则的地方：一条**具体**的 `passthrough` 行覆盖了被认领主机的，`lintRules` 会给出 `claim-ingress-blinded` 并点名主机，因此一条宽泛的 glob 行不能毫无提示地把已安装网关弄瞎。不需要任何配置：在本修订之前写的包没有这个钩子，因此保持原样解密。
 
 开发树里已落地的包：`opencode-gateway` 在 `intercept` 关闭时回答 `'passthrough'`（此时声明只为逐字节转发、不派发），且按请求实时读取配置——控制台切换开关后下一条连接即翻转，无需重载；`antigravity-gateway` 在 `interceptGenerate` 关闭**且**没有任何 `modelMappings` 时回答 `'passthrough'`（接管打开但既无映射也无监控目标时同样无事可做，回答 `'passthrough'`）。目录/本地应答面始终工作的网关（`qoder-gateway`、`cursor-gateway`、`jetbrains-gateway`）保持默认（解密）。
 

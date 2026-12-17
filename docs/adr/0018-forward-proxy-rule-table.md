@@ -91,8 +91,12 @@ The mirror of `egressFor` on the decrypt axis:
 The console's claimed-host dialog prints the two passthrough cases differently:
 a rule-blinded host in the alert colour ("blinded by a passthrough row"), a
 plugin-declared passthrough in the neutral colour with the plugin's own answer
-on hover. No configuration is involved: a package written before this revision
-implements no hook, so it keeps decrypting exactly as it did.
+on hover. The same fact is surfaced where the operator writes it: a SPECIFIC
+`passthrough` row covering a claimed host raises `claim-ingress-blinded` in
+`lintRules`, naming the host(s), so a broad glob row cannot silently blind an
+installed gateway without a warning beside the rule. No configuration is
+involved: a package written before this revision implements no hook, so it
+keeps decrypting exactly as it did.
 
 Shipped in the dev-tree packages: `opencode-gateway` answers `'passthrough'`
 when `intercept` is off (the claim exists only to relay verbatim, not to

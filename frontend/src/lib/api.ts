@@ -904,6 +904,7 @@ export type RuleWarningCode =
   | 'catch-all-intercepts'
   | 'proxy-rule-without-proxy'
   | 'claim-owns-egress'
+  | 'claim-ingress-blinded'
   | 'claim-proxy-without-proxy';
 
 export interface RuleWarning {

@@ -3219,6 +3219,7 @@ export const jaJP: TranslationDict = {
     ruleClaimsPluginPassthroughTip: 'プラグインは現在の設定ではこのホストを復号する必要がないと宣言しています — 傍受せずそのまま転送',
     ruleClaimsEgressDrawerHint: 'クレーム済みホストの出口はルール行ではなくプラグインが決めます。上書きするにはそのプラグインの設定ドロワーで経路を選んでください。そのスイッチが全ホストに及びます。',
     ruleClaimOwnsEgress: 'クライアントゲートウェイ・プラグインがこれらのホストをクレームして出口を支配しているため、この行の「外向き」は使われません。プラグインの設定ドロワーで変更してください。',
+    ruleClaimIngressBlinded: 'クライアントゲートウェイ・プラグインがこれらのホストをクレームしていますが、この行の「透過」がプラグインを遮り、トラフィックを読めなくします。プラグインに処理させる場合は行を「傍受」に変えてください。',
     ruleProbe: 'ホスト名を試す（例：api2.cursor.sh）',
     ruleProbeRule: '{action} · {mode} · ルール #{index}: {match}',
     ruleProbeLoopback: '{action} · {mode} · ループバックはプロキシもインターセプトもされません',

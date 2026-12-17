@@ -801,6 +801,9 @@ export const IngressPage: React.FC = () => {
       // their gateway claim owns the egress — the operator must be told, not left
       // to debug a rule that looks correct.
       case 'claim-owns-egress': return t('ingressProxy.ruleClaimOwnsEgress');
+      // Row-level: the row's `passthrough` wins the ingress over a claiming
+      // gateway, which blinds it. Same fact the claims dialog shows in red.
+      case 'claim-ingress-blinded': return t('ingressProxy.ruleClaimIngressBlinded');
       // Banner-level, like the two below: the finding belongs to the CONDITION,
       // not to a row (it carries no `ruleIndex`), and its sentence needs the host
       // name — returned here it would render an unsubstituted `{host}`.

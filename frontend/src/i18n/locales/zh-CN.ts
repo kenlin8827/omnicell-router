@@ -3200,6 +3200,7 @@ export const zhCN: TranslationDict = {
     ruleClaimsPluginPassthroughTip: '插件当前配置下无需解密该主机——直接透传，不拦截',
     ruleClaimsEgressDrawerHint: '被认领的主机按插件的意思出站，不看规则行。要覆盖某个插件，打开它的设置抽屉选出口——那一个开关覆盖它认领的全部主机。',
     ruleClaimOwnsEgress: '有客户端网关插件认领了这些主机并掌握它们的出口，本行的「出站」对它们不生效。要改请到该插件的设置抽屉。',
+    ruleClaimIngressBlinded: '有客户端网关插件认领了这些主机；本行的「透传」会遮蔽该插件，使其无法读取这些主机的流量。若要让插件接管，请改为「接管」。',
     ruleProbe: '试一个主机名，如 api2.cursor.sh',
     ruleProbeRule: '{action} · {mode} · 规则 #{index}：{match}',
     ruleProbeLoopback: '{action} · {mode} · loopback 永不被代理或接管',
