@@ -59,12 +59,12 @@ const CHECKS: FrozenLiteral[] = [
     breaks: 'geo sync progress key',
   },
   {
-    file: 'frontend/src/pages/proxy/ClashPage.tsx',
+    file: 'frontend/src/pages/proxy/ClashPanel.tsx',
     needle: "'geo:machine'",
     breaks: 'console cancel of a started geo sync',
   },
   {
-    file: 'frontend/src/pages/proxy/ClashPage.tsx',
+    file: 'frontend/src/pages/proxy/ClashPanel.tsx',
     needle: '`mihomo:geo:${',
     breaks: 'console progress strip key for geo sync',
   },

@@ -89,8 +89,8 @@
   - CA 生命周期：生成/导出 MITM CA、检查并安装信任到操作系统/浏览器/IDE 信任库，附配置向导。
   - 传输保真：h1/h2 再发起、升级/WebSocket 帧计数、不解密观察隧道（SNI/ALPN、字节总量）、TLS 信任可观测性（ADR-0019 / ADR-0020）。
   - **入站日志**（`/proxy/ingress-log`）—— 带可选正文抓取的逐连接访问日志，可搜索的流量检视、插件流量解码视图、有界内存环与持久化分段。
-  - **系统代理**（`/proxy/system`）—— 操作系统代理指针管理（设置/恢复）与 PAC 端点。
-- **出站代理**（`/proxy/egress`）—— 总开关加 `manual` URL 或 `mihomo` 模式；在 mihomo 模式下网关托管内置 **Clash/Mihomo** 核心 sidecar（`/proxy/clash`）：订阅、手动节点（SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5）、策略组、规则模式、自定义规则、延迟测试、实时日志与连通性诊断。
+  - **全局代理**（`/proxy/global`）——「代理」分组第一项：以「系统代理 / TUN 模式」选择开场。两种模式都进入入站代理规则表；系统代理接管遵循 OS 代理的应用，TUN 经出站核心捕获整机 TCP 流量（带封口回环直连旁路，需管理员 / root 权限），机器无法运行时会给出具体原因，同时提供 PAC 端点。
+- **出站代理**（`/proxy/egress`）—— 总开关加 `manual` URL 或 `mihomo` 模式；在 mihomo 模式下网关托管内置 **Clash/Mihomo** 核心 sidecar：订阅、手动节点（SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5）、策略组、规则模式、自定义规则、延迟测试、实时日志与连通性诊断。选择 `mihomo` 后下方即显示「Clash面板」（已退役的 `/proxy/clash` 重定向至此）。
 - **代理模式（Proxy Patterns）**（`/proxy/egress-patterns`）—— 按供应商/模型作用域的包含/排除 glob，决定哪些上游调用走网络出站代理。
 - **GitHub 镜像**（ADR-0048）—— 有序 `github.mirrors` 列表，用于匿名 GitHub 读取/克隆，在设置页配置并带探测操作。
 
@@ -131,7 +131,7 @@
 
 ### 11. 控制台、环境与运维
 
-- **Web 控制台**（`/admin/`）—— 分组导航：概览、路由（分层策略、路由经验、自动路由、模型组合）、接入（API Key、Playground、客户端中心）、上游（模型供应商、模型、目录来源、代理模式、Token Saver）、本地模型（运行模型、本地模型、模型市场、推理引擎、本地设置、运行监视器）、代理（入站代理、入站日志、出站代理、Clash 面板、系统代理）、安全（熔断器、熔断规则）、观测（会话、用量、配额、限流、失败、请求抓取、网关日志）、Harness（插件、技能、MCP、MCP Debug）、系统（环境、配置、插件、原始 YAML）。可选控制台登录（`webAuth`，非回环绑定强制）与多语言界面。
+- **Web 控制台**（`/admin/`）—— 分组导航：概览、路由（分层策略、路由经验、自动路由、模型组合）、接入（API Key、Playground、客户端中心）、上游（模型供应商、模型、目录来源、代理模式、Token Saver）、本地模型（运行模型、本地模型、模型市场、推理引擎、本地设置、运行监视器）、代理（全局代理、入站代理、入站日志、出站代理、Clash 面板）、安全（熔断器、熔断规则）、观测（会话、用量、配额、限流、失败、请求抓取、网关日志）、Harness（插件、技能、MCP、MCP Debug）、系统（环境、配置、插件、原始 YAML）。可选控制台登录（`webAuth`，非回环绑定强制）与多语言界面。
 - **API Key** —— 面向客户端的密钥，含启用/过期、模型访问策略、按密钥限流，以及查看/复制管理。
 - **供应商与模型** —— `<ocrHome>/providers.json` 是唯一的供应商定义真相（ADR-0010），含多凭据管理（轮转顺序、权重、禁用、限额）、OpenCode 凭据/目录同步、`.jsonc` 导入、实时供应商测试、模型注册/变体/组合，以及**目录来源**（内置 OpenCode models.dev 形状目录、OpenRouter、models.dev、自定义源、锁定模型与覆盖项）。
 - **环境**（ADR-0007）—— `~/.omnicell-router/envs/` 下的书集（默认环境与沙箱测试环境）、指针式选择、受控重启切换、带守卫的导出/导入归档（`.orc_env.zip`，默认脱敏）、基于回收站的删除。
@@ -398,7 +398,7 @@ for await (const chunk of stream) {
 | `/api/admin/local-models/*` | GET/POST | 本地引擎、模型、下载、规划、运行、监视、设置、构建与调优。 |
 | `/api/admin/plugins/*` | GET/POST | 已安装插件、市场、更新、活动与环境预检。 |
 | `/api/admin/harness/*` | GET/POST | 技能 / MCP / 运行时插件清单、市场、plan/apply 与 MCP 检视器。 |
-| `/api/admin/proxy/*` | GET/POST | 入站/出站代理规则、CA 信任、访问日志、Clash 核心与系统代理。 |
+| `/api/admin/proxy/*` | GET/POST | 入站/出站代理规则、CA 信任、访问日志、Clash 核心与全局代理。 |
 | `/api/admin/capture/*` | GET/POST/DELETE | 抓取归档浏览、请求详情、媒体与重放。 |
 
 ---
