@@ -1,6 +1,6 @@
 {
   "name": "omnicell-router",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "High-performance OmniCellRouter (OCR) & Cascading Gateway",
   "publishConfig": {
     "access": "public"
@@ -79,11 +79,18 @@
   "homepage": "https://github.com/kenlin8827/omnicell-router#readme",
   "dependencies": {
     "@fastify/cors": "^11.0.0",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
+    "@iarna/toml": "^2.2.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@zip.js/zip.js": "^2.23.0",
     "fastify": "^5.2.1",
     "fflate": "^0.8.3",
+    "json5": "^2.2.3",
     "jsonc-parser": "^3.3.1",
+    "mysql2": "^3.24.6",
     "node-forge": "^1.4.0",
+    "pg": "^8.23.1",
     "protobufjs": "^8.8.1",
     "yaml": "^2.7.0",
     "zod": "^3.24.2",
