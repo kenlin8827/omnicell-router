@@ -201,6 +201,7 @@ export const RULE_WARNING_CODES = [
   'catch-all-intercepts',
   'proxy-rule-without-proxy',
   'claim-owns-egress',
+  'claim-ingress-blinded',
   'claim-proxy-without-proxy',
 ] as const;
 
@@ -334,12 +335,21 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
  * be told. Absent (boot, before any plugin loads) simply means no opinion is
  * knowable yet, which is why it is a parameter and not something the
  * function reads.
+ *
+ * `claimedHosts` is the exact claim set. On the ingress axis a SPECIFIC row
+ * still owns the decision over a claim (Revision 4); when that row is
+ * `passthrough` it blinds the claiming gateway, so `claim-ingress-blinded`
+ * names the host(s) instead of leaving the operator to discover a red cell in
+ * the claims dialog. A claim that only declares itself (no egress opinion) is
+ * still in this set — the two axes are independent. Absent (boot) is silence,
+ * same as `claimedEgress`.
  */
 export function lintRules(
   raw: unknown,
   proxyEnabled: boolean,
   intercept: InterceptPosture = DEFAULT_INGRESS_PROXY_INTERCEPT,
   claimedEgress?: ReadonlyMap<string, RuleEgress>,
+  claimedHosts?: ReadonlySet<string>,
 ): RuleWarning[] {
   const entries = Array.isArray(raw) ? raw : [];
   const warnings: RuleWarning[] = [];
@@ -384,6 +394,22 @@ export function lintRules(
     seen.add(key);
     if (egress === 'proxy' && !proxyEnabled) {
       warnings.push({ code: 'proxy-rule-without-proxy', ruleIndex, detail: match });
+    }
+    // Revision 7 follow-up: a specific `passthrough` row owns the ingress over
+    // a claim (Revision 4), which BLINDS the claiming gateway. The claims
+    // dialog already shows the cell in alert colour; the rule table itself must
+    // say so too, or a broad glob row can silently turn off an installed
+    // gateway. `intercept` rows are not reported: forcing decryption over a
+    // plugin's "nothing to read" answer is an explicit audit pin, not a blind.
+    if (match !== '*' && rule.ingress === 'passthrough' && claimedHosts?.size) {
+      const blinded = [...claimedHosts].filter((host) => host !== '*' && globMatch(match, host));
+      if (blinded.length > 0) {
+        warnings.push({
+          code: 'claim-ingress-blinded',
+          ruleIndex,
+          detail: `passthrough blinds ${blinded[0]}${blinded.length > 1 ? `, +${blinded.length - 1} more` : ''}`,
+        });
+      }
     }
     // Revision 5 — over a host whose claim speaks about the egress, the ROW's `egress` is
     // never consulted. Only an explicitly typed one is worth reporting (an

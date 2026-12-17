@@ -742,6 +742,53 @@ describe('lintRules — claim-owns-egress', () => {
   });
 });
 
+describe('lintRules — claim-ingress-blinded', () => {
+  const claimedHosts = new Set(['api2.cursor.sh', 'quota.cursor.test']);
+  const warned = (raw: unknown, hosts?: ReadonlySet<string>) =>
+    lintRules(raw, true, 'claims', undefined, hosts);
+
+  it('flags a specific passthrough row that blinds a claimed host', () => {
+    const findings = warned([
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(findings.map((w) => w.code), ['claim-ingress-blinded']);
+    assert.equal(findings[0]?.ruleIndex, 0);
+    assert.match(findings[0]?.detail ?? '', /api2\.cursor\.sh/);
+  });
+
+  it('catches a glob row that covers claimed hosts and counts them', () => {
+    const findings = warned([
+      { match: '*.cursor.*', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(findings.map((w) => w.code), ['claim-ingress-blinded']);
+    assert.match(findings[0]?.detail ?? '', /\+1 more/);
+  });
+
+  it('stays quiet for intercept rows, the catch-all, unclaimed hosts, wildcards, and unknown claims', () => {
+    const clean = [
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: 'unclaimed.test', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ];
+    assert.deepEqual(warned(clean, claimedHosts).map((w) => w.code), []);
+    assert.deepEqual(warned(clean).map((w) => w.code), [], 'no claim snapshot (boot) stays silent');
+    assert.deepEqual(
+      warned([
+        { match: 'any.test', ingress: 'passthrough', egress: 'proxy' },
+        { match: '*', ingress: 'passthrough', egress: 'proxy' },
+      ], new Set(['*'])).map((w) => w.code),
+      [],
+      'a wildcard claim is not a host a specific row can blind',
+    );
+  });
+
+  it('emits a code the console vocabulary owns', () => {
+    assert.ok(RULE_WARNING_CODES.includes('claim-ingress-blinded'));
+  });
+});
+
 /**
  * The parity bug this file exists to keep dead: `isProxyRouted` treats an
  * empty table as "no table installed → the historical direct". A claim's egress is

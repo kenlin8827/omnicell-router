@@ -3234,6 +3234,7 @@ export const deDE: TranslationDict = {
     ruleClaimsPluginPassthroughTip: 'Das Plugin erklärt, auf diesem Host mit seiner aktuellen Konfiguration nichts entschlüsseln zu müssen — reine Weiterleitung ohne Abfangen',
     ruleClaimsEgressDrawerHint: 'Ein beanspruchter Host geht dorthin, wohin das Plugin sagt – nicht die Regelzeile. Um ein Plugin zu überstimmen, öffne seine Einstellungsablage und wähle dort den Weg; er gilt für alle seine Hosts.',
     ruleClaimOwnsEgress: 'Ein Client-Gateway-Plugin beansprucht diese Hosts und bestimmt ihren Ausgang; der Egress dieser Zeile zählt für sie nicht. Ändern in der Einstellungsablage des Plugins.',
+    ruleClaimIngressBlinded: 'Ein Client-Gateway-Plugin beansprucht diese Hosts, und das „Weiterleiten“ dieser Zeile blendet es aus — das Gateway kann ihren Verkehr nicht lesen. Stelle die Zeile auf „Abfangen“, wenn das Plugin sie verarbeiten soll.',
     ruleProbe: 'Hostnamen testen, z. B. api2.cursor.sh',
     ruleProbeRule: '{action} · {mode} · Regel #{index}: {match}',
     ruleProbeLoopback: '{action} · {mode} · Loopback wird nie geproxied oder abgefangen',

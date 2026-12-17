@@ -1942,7 +1942,7 @@ export function registerConsoleRoutes(
     return {
       status: 'ok',
       rules,
-      warnings: lintRules(rawRules, proxyEnabled, intercept, listClaimedEgress()),
+      warnings: lintRules(rawRules, proxyEnabled, intercept, listClaimedEgress(), new Set(claimed)),
       proxyEnabled,
       intercept,
       claimed,
@@ -1989,7 +1989,13 @@ export function registerConsoleRoutes(
       status: 'ok',
       rules,
       intercept: DEFAULT_INGRESS_PROXY_INTERCEPT,
-      warnings: lintRules(rules, live?.proxy?.enabled === true, DEFAULT_INGRESS_PROXY_INTERCEPT, listClaimedEgress()),
+      warnings: lintRules(
+        rules,
+        live?.proxy?.enabled === true,
+        DEFAULT_INGRESS_PROXY_INTERCEPT,
+        listClaimedEgress(),
+        new Set([...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM)),
+      ),
     };
   });
 

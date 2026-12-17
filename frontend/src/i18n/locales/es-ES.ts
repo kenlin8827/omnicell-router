@@ -3231,6 +3231,7 @@ export const esES: TranslationDict = {
     ruleClaimsPluginPassthroughTip: 'El plugin declara que con su configuración actual no necesita descifrar este host: se reenvía sin interceptación',
     ruleClaimsEgressDrawerHint: 'Un host reclamado sale donde dice su plugin, no donde dice una fila. Para anular un plugin, abre su cajón de ajustes y elige ahí la salida: cubre todos sus hosts.',
     ruleClaimOwnsEgress: 'Un plugin de gateway de cliente reclama estos hosts y decide su salida: la salida de esta fila no se lee con ellos. Cámbialo en el cajón de ajustes del plugin.',
+    ruleClaimIngressBlinded: 'Un plugin de gateway de cliente reclama estos hosts y el «Reenvío» de esta fila lo ciega: el gateway no puede leer su tráfico. Cambia la fila a «Interceptar» si el plugin debe encargarse de ellos.',
     ruleProbe: 'Prueba un nombre de host, p. ej. api2.cursor.sh',
     ruleProbeRule: '{action} · {mode} · regla #{index}: {match}',
     ruleProbeLoopback: '{action} · {mode} · el loopback nunca se proxifica ni se intercepta',

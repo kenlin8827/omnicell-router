@@ -3233,6 +3233,7 @@ export const ptBR: TranslationDict = {
     ruleClaimsPluginPassthroughTip: 'O plugin declara que, com a configuração atual, não precisa descriptografar este host — repassado sem interceptação',
     ruleClaimsEgressDrawerHint: 'Um host reivindicado sai onde o plugin dele manda, não onde uma linha manda. Para sobrepor um plugin, abra a gaveta de configurações e escolha a saída lá — vale para todos os hosts dele.',
     ruleClaimOwnsEgress: 'Um plugin de gateway de cliente reivindica estes hosts e controla a saída deles, então a saída desta linha não é lida para eles. Mude na gaveta de configurações do plugin.',
+    ruleClaimIngressBlinded: 'Um plugin de gateway de cliente reivindica estes hosts, e o “Repasse” desta linha o cega — o gateway não consegue ler o tráfego deles. Mude a linha para “Interceptar” se o plugin deve tratá-los.',
     ruleProbe: 'Teste um nome de host, ex.: api2.cursor.sh',
     ruleProbeRule: '{action} · {mode} · regra #{index}: {match}',
     ruleProbeLoopback: '{action} · {mode} · o loopback nunca é proxiado nem interceptado',

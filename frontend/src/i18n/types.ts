@@ -3593,6 +3593,7 @@ hiddenBadge: string;
     ruleClaimsPluginPassthroughTip: string;
     ruleClaimsEgressDrawerHint: string;
     ruleClaimOwnsEgress: string;
+    ruleClaimIngressBlinded: string;
     ruleProbe: string;
     ruleProbeRule: string;
     ruleProbeLoopback: string;

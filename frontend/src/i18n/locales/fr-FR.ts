@@ -3253,6 +3253,7 @@ export const frFR: TranslationDict = {
     ruleClaimsPluginPassthroughTip: 'Le plugin déclare n\'avoir rien à déchiffrer sur cet hôte avec sa configuration actuelle — transmission sans interception',
     ruleClaimsEgressDrawerHint: 'Un hôte réclamé sort selon son plugin, pas selon une ligne de règles. Pour contrer un plugin, ouvrez son tiroir de réglages et choisissez la voie : elle couvre tous ses hôtes.',
     ruleClaimOwnsEgress: 'Un plugin de passerelle cliente réclame ces hôtes et possède leur sortie : la sortie de cette ligne n’est pas lue pour eux. Cela se change dans son tiroir de réglages.',
+    ruleClaimIngressBlinded: 'Un plugin de passerelle cliente réclame ces hôtes et le « Pass-through » de cette ligne l’aveugle : la passerelle ne peut pas lire leur trafic. Passez la ligne en « Intercepter » si le plugin doit les traiter.',
     ruleProbe: 'Essayez un nom d’hôte, par ex. api2.cursor.sh',
     ruleProbeRule: '{action} · {mode} · règle #{index} : {match}',
     ruleProbeLoopback: '{action} · {mode} · le loopback n’est jamais proxifié ni intercepté',
