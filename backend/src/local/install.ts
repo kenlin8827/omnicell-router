@@ -35,6 +35,7 @@ import {
 import { extractTarGz, safeEntryPath } from './tar.js';
 import { githubSourcesFor } from '../utils/github.js';
 import { localEgressKey, localGitHubTransport, localTransport } from './transport.js';
+import { resolveDownloadConnections } from './settings.js';
 
 /** A 4GB ceiling: the biggest current engine asset is ~0.8GB compressed. */
 const MAX_ASSET_BYTES = 4 * 1024 * 1024 * 1024;
@@ -45,7 +46,7 @@ export type InstallStage = 'resolve' | 'download' | 'extract' | 'finalize';
 export type InstallEvent =
   | { type: 'stage'; stage: 'resolve' }
   | { type: 'resolve'; tag: string; version: string }
-  | { type: 'stage'; stage: 'download'; asset: string; assetIndex: number; assetTotal: number }
+  | { type: 'stage'; stage: 'download'; asset: string; assetIndex: number; assetTotal: number; indeterminate?: boolean }
   | { type: 'download-start'; asset: string; total: number }
   | { type: 'progress'; asset: string; downloaded: number; total: number }
   | { type: 'stage'; stage: 'extract'; asset: string; assetIndex: number; assetTotal: number }
@@ -60,6 +61,8 @@ export interface InstallEngineOptions {
   /** Specific release tag; absent = newest usable release. */
   version?: string;
   signal?: AbortSignal;
+  /** Discard staged `.part` files and download every asset from byte zero. */
+  restart?: boolean;
   onEvent?: (event: InstallEvent) => void;
 }
 
@@ -210,43 +213,54 @@ export async function installArchiveToDest(opts: {
   signal?: AbortSignal;
   /** Published digest, verified before the archive is unpacked. */
   sha256?: string;
+  /** Published byte size; a small known archive skips the parallel range probe. */
+  size?: number;
+  /** Discard the staged partial and download from byte zero. */
+  restart?: boolean;
   onProgress?: (downloadedBytes: number, total: number) => void;
 }): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
   const label = opts.label ?? opts.asset;
   const partPath = partPathFor(opts.asset);
-  const egressKey = localEgressKey();
-  const downloaded = await downloadAssetToFile({
-    url: opts.url,
-    sources: githubSourcesFor(opts.url, egressKey),
-    egressKey,
-    partPath,
-    fetchImpl: localTransport(),
-    maxBytes: MAX_ASSET_BYTES,
-    headers: { 'User-Agent': USER_AGENT },
-    ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
-    ...(opts.signal ? { signal: opts.signal } : {}),
-    onProgress: (downloadedBytes, total) => {
-      opts.onProgress?.(downloadedBytes, total);
-    },
-  });
-  if (!downloaded.ok) {
-    return { ok: false, code: downloaded.code, error: `${label}: ${downloaded.error}` };
-  }
-  try {
-    fs.rmSync(opts.dest, { recursive: true, force: true });
-    fs.mkdirSync(opts.dest, { recursive: true });
-    await extractAsset(opts.asset, partPath, opts.dest);
-    hoistSingleRoot(opts.dest);
-  } catch (err) {
+  // Serialise on the staged part: a superseded/restarted install must wait for
+  // the old stream to release the file before the restart deletes it.
+  return withAssetLock(partPath, async () => {
+    const egressKey = localEgressKey();
+    const downloaded = await downloadAssetToFile({
+      url: opts.url,
+      sources: githubSourcesFor(opts.url, egressKey),
+      egressKey,
+      partPath,
+      fetchImpl: localTransport(),
+      maxBytes: MAX_ASSET_BYTES,
+      connections: resolveDownloadConnections().connections,
+      discardPartial: opts.restart === true,
+      ...(opts.size != null ? { expectedSize: opts.size } : {}),
+      headers: { 'User-Agent': USER_AGENT },
+      ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      onProgress: (downloadedBytes, total) => {
+        opts.onProgress?.(downloadedBytes, total);
+      },
+    });
+    if (!downloaded.ok) {
+      return { ok: false, code: downloaded.code, error: `${label}: ${downloaded.error}` };
+    }
+    try {
+      fs.rmSync(opts.dest, { recursive: true, force: true });
+      fs.mkdirSync(opts.dest, { recursive: true });
+      await extractAsset(opts.asset, partPath, opts.dest);
+      hoistSingleRoot(opts.dest);
+    } catch (err) {
+      cleanupAssetPart(partPath);
+      const message = err instanceof Error ? err.message : 'unpack failed';
+      const hint = /ENAMETOOLONG|path too long|too long/i.test(message)
+        ? ` — the path is too long for this system; point OCR_HOME at a shorter folder (for example C:\\OmniCellRouter) and install again`
+        : '';
+      return { ok: false, code: 'unpack-failed', error: `${label}: ${message}${hint}` };
+    }
     cleanupAssetPart(partPath);
-    const message = err instanceof Error ? err.message : 'unpack failed';
-    const hint = /ENAMETOOLONG|path too long|too long/i.test(message)
-      ? ` — the path is too long for this system; point OCR_HOME at a shorter folder (for example C:\\OmniCellRouter) and install again`
-      : '';
-    return { ok: false, code: 'unpack-failed', error: `${label}: ${message}${hint}` };
-  }
-  cleanupAssetPart(partPath);
-  return { ok: true };
+    return { ok: true };
+  });
 }
 
 /**
@@ -268,6 +282,7 @@ async function installCompanion(
   emit: (event: InstallEvent) => void,
   digest: { sha256?: string },
   signal?: AbortSignal,
+  restart?: boolean,
 ): Promise<{ ok: false; code: string; error: string } | null> {
   emit({ type: 'stage', stage: 'download', asset, ...position });
   const partPath = partPathFor(asset);
@@ -279,6 +294,8 @@ async function installCompanion(
     partPath,
     fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
+    connections: resolveDownloadConnections().connections,
+    discardPartial: restart === true,
     headers: { 'User-Agent': USER_AGENT },
     ...digest,
     ...(signal ? { signal } : {}),
@@ -331,7 +348,16 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     } catch (err) {
       const aborted = opts.signal?.aborted;
       const message = err instanceof Error ? err.message : 'release lookup failed';
-      return { ok: false, code: aborted ? 'download-aborted' : 'release-lookup-failed', error: message };
+      // Keep a rate-limited lookup distinct: a 403/429 from the GitHub API is
+      // an exhausted anonymous quota with its own fix (add a token / wait),
+      // not a generic network failure, and the console must not fold both into
+      // one indistinguishable line.
+      const rateLimited = /\((?:403|429)\)|rate.?limit/i.test(message);
+      return {
+        ok: false,
+        code: aborted ? 'download-aborted' : rateLimited ? 'release-lookup-rate-limited' : 'release-lookup-failed',
+        error: message,
+      };
     }
     if (opts.version && opts.version !== release.tag) {
       return { ok: false, code: 'version-missing', error: `${engine.name} ${opts.version} is not the offered release (${release.tag})` };
@@ -373,6 +399,8 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
           partPath,
           fetchImpl: localTransport(),
           maxBytes: MAX_ASSET_BYTES,
+          connections: resolveDownloadConnections().connections,
+          discardPartial: opts.restart === true,
           headers: { 'User-Agent': USER_AGENT },
           ...digestFor(release, asset),
           ...(opts.signal ? { signal: opts.signal } : {}),
@@ -427,6 +455,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
           emit,
           digestFor(release, companion.asset),
           opts.signal,
+          opts.restart,
         );
         if (failed) return failed;
       }

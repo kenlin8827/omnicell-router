@@ -1,5 +1,6 @@
 import type { ProviderRegistry } from '../providers/registry.js';
 import { refreshDirectPool } from '../providers/boot-direct.js';
+import { rescanInstalledModels } from '../local/model-store.js';
 import {
   discardPluginPackage,
   installPluginPackage,
@@ -113,6 +114,10 @@ export async function installPluginBytes(
   // line too: it loaded nothing, so `syncPluginPresets` has nothing of it to
   // register, and its row stays DISABLED in `plugins`.
   const registered = await syncPluginPresets();
+  // A local-engine plugin replaced here changes what the cached per-model
+  // verdicts (installed.json meta.engines) should say; re-derive them so the
+  // run picker never hides an engine the new package can serve.
+  rescanInstalledModels();
   await refreshDirectPool(registry);
   return {
     statusCode: 200,

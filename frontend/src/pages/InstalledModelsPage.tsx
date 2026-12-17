@@ -26,6 +26,7 @@ import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
 import { matchesModelFamily, modelFamilyLabelById, UNKNOWN_FAMILY_FILTER } from '../lib/model-families';
 import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../lib/local-run-badge';
 import { engineRefusal } from '../lib/local-engine-verdict';
+import { engineLaunchableHere } from '../lib/local-engine-build';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -919,13 +920,38 @@ export const InstalledModelsPage: React.FC = () => {
       <div className="installed-row-chips">
         {/* Runnable-engine badges: which engines can serve this
             file, from the verdict block of the header scan —
-            minus engines the operator has switched off. */}
-        {runnableEngines.map((engine) => (
-          <span key={engine} className="badge badge-engine" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' }}>
-            <EngineLogo logo={engineLogo(engine)} size={13} />
-            {engineName(engine)}
-          </span>
-        ))}
+            minus engines the operator has switched off. A serving
+            engine with no launchable build here keeps the badge
+            (the capability is real) but carries the amber triangle
+            and links to its engine card: the scan verdict never
+            implies a local install. */}
+        {runnableEngines.map((engine) => {
+          const row = engines.find((item) => item.id === engine);
+          const needsInstall = Boolean(row) && !engineLaunchableHere(row);
+          const badgeStyle: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' };
+          const content = (
+            <>
+              {needsInstall && <AlertTriangle size={10} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />}
+              <EngineLogo logo={engineLogo(engine)} size={13} />
+              {engineName(engine)}
+            </>
+          );
+          return needsInstall ? (
+            <Link
+              key={engine}
+              to={`/local-engines#engine-card-${encodeURIComponent(engine)}`}
+              className="badge badge-engine"
+              style={{ ...badgeStyle, textDecoration: 'none' }}
+              title={t('localModels.engineNotInstalled')}
+            >
+              {content}
+            </Link>
+          ) : (
+            <span key={engine} className="badge badge-engine" style={badgeStyle}>
+              {content}
+            </span>
+          );
+        })}
         {gapEngines.map((engine) => {
           const verdict = model.meta?.engines?.[engine.id];
           const refusal = engineRefusal(verdict, engine.id, t, lang);
@@ -1543,6 +1569,7 @@ export const InstalledModelsPage: React.FC = () => {
       <FilePickerModal
         open={attachPickerOpen}
         mode="file"
+        models
         accept={['gguf']}
         allowPickDir
         initialPath={attachPath}
@@ -1555,6 +1582,7 @@ export const InstalledModelsPage: React.FC = () => {
       <FilePickerModal
         open={pickerOpen}
         mode="file"
+        models
         accept={['gguf']}
         allowPickDir
         initialPath={importPath}

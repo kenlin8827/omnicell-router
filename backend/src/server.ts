@@ -1277,6 +1277,12 @@ export function createServer(
           ? modelsDevBlock(cat)
           : {
             reasoning: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable),
+            // A model without a catalog record (a local run model, whose
+            // registration carries the SERVED context window from its launch
+            // form) still publishes the one limit the registration knows.
+            // Output/modality/tool facts are not on the registration, so no
+            // number is invented for them.
+            ...(m.contextWindow ? { limit: { context: m.contextWindow } } : {}),
             // Omit `cost` entirely when the price is unknown — an absent block
             // makes the emitted catalog say "no price", whereas a synthesized
             // one would be indistinguishable from a real quote.

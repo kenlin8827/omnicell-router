@@ -312,6 +312,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const version = typeof (req.body as { version?: unknown } | null)?.version === 'string'
       ? (req.body as { version: string }).version
       : undefined;
+    const restart = (req.body as { restart?: unknown } | null)?.restart === true;
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
@@ -320,6 +321,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     try {
       const result = await installMihomoBinary({
         version,
+        ...(restart ? { restart: true } : {}),
         signal: t.signal,
         // Coalesce byte ticks: one event per 100ms is plenty for a progress bar
         // and keeps a fast link from flooding the socket.
@@ -398,13 +400,14 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // port, i.e. the selected node. The node route refuses while the core is down;
   // the machine route never needs the core.
   app.post('/api/admin/proxy/mihomo/geo', async (req, reply) => {
-    const body = (req.body ?? {}) as { route?: unknown; refresh?: unknown };
+    const body = (req.body ?? {}) as { route?: unknown; refresh?: unknown; restart?: unknown };
     const requested = body.route;
     const route = requested === undefined ? 'machine' : requested === 'machine' || requested === 'node' ? requested : null;
     if (route === null) {
       return reply.status(400).send({ status: 'error', message: 'route must be machine or node' });
     }
     const refresh = body.refresh === true;
+    const restart = body.restart === true;
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
@@ -429,6 +432,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       const result = await downloadMihomoGeoAssets(dir, {
         fetchImpl,
         refresh,
+        ...(restart ? { restart: true } : {}),
         signal: t.signal,
         // One event per 100ms is plenty for a progress bar and keeps a fast
         // link from flooding the socket.

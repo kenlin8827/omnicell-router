@@ -60,6 +60,7 @@ import { localModelDisplayName, localModelGatewayId } from '../lib/local-model';
 import { liveLocalRunStates, localRunBadge } from '../lib/local-run-badge';
 import { localBuildErrorMessage, localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-error';
 import { engineRefusal } from '../lib/local-engine-verdict';
+import { engineLaunchableHere } from '../lib/local-engine-build';
 import { LOCAL_CTX_LADDER } from '../lib/defaults';
 import { draftCandidatesFor, drafterPossibleFor, draftFileLabel, isProjectorFile, pickAutoDraft, PROJECTOR_FILE_NAME } from '../lib/local-draft';
 import { useI18n } from '../i18n/I18nContext';
@@ -418,16 +419,33 @@ export const LocalRunPage: React.FC = () => {
     // The verdict is spread, not copied field by field: adding a field to
     // `LocalEngineVerdict` (the refusal `part`, say) must reach the row that
     // renders it without a second edit here.
-    const out: Array<LocalEngineVerdict & { id: string; name: string; logo?: string; reason: string }> = [];
+    const out: Array<LocalEngineVerdict & { id: string; name: string; logo?: string; reason: string; notInstalled?: boolean }> = [];
     for (const engine of engines.engines) {
-      if (!engine.runtime || (engine.installs.length === 0 && engine.launchTargets.length === 0)) continue;
+      if (!engine.runtime) continue;
       // The per-engine console switch (ADR-0045 §10): a disabled engine is
       // hidden outright — the engines page, the run picker and the market
       // tabs all hide it, and a refusal row for a state the operator chose
       // is noise, not information.
       if (engine.enabled === false) continue;
       const verdict = selectedModel.meta?.engines?.[engine.id];
-      if (!verdict || verdict.serves) continue;
+      if (!verdict) continue;
+      if (!engineLaunchableHere(engine)) {
+        // A serving verdict with no local build is invisible otherwise: the
+        // scan says the engine can serve this file, while the picker needs an
+        // install. List it here so the engine is not silently absent.
+        if (verdict.serves === true) {
+          out.push({
+            id: engine.id,
+            name: engine.name,
+            ...(engine.logo ? { logo: engine.logo } : {}),
+            serves: true,
+            reason: '',
+            notInstalled: true,
+          });
+        }
+        continue;
+      }
+      if (verdict.serves) continue;
       if (!verdict.family && !verdict.needsSetup && !verdict.buildable) continue;
       out.push({
         ...verdict,
@@ -2107,8 +2125,18 @@ export const LocalRunPage: React.FC = () => {
                             <EngineLogo logo={engine.logo} size={14} />
                             {engine.name}
                           </span>
-                          <span style={{ flex: '1 1 220px', minWidth: 0 }}>{refusal?.message ?? engine.reason}</span>
-                          {refusal?.jump && (
+                          <span style={{ flex: '1 1 220px', minWidth: 0 }}>
+                            {engine.notInstalled ? t('localModels.engineNotInstalled') : refusal?.message ?? engine.reason}
+                          </span>
+                          {engine.notInstalled ? (
+                            <Link
+                              to={`/local-engines#engine-card-${encodeURIComponent(engine.id)}`}
+                              title={t('localModels.engineNotInstalled')}
+                              style={{ color: 'var(--accent)', fontSize: 'inherit', flexShrink: 0, textDecoration: 'none' }}
+                            >
+                              {t('localModels.runGoEngines')}
+                            </Link>
+                          ) : refusal?.jump && (
                             <Link
                               to={refusal.jump.to}
                               title={refusal.jump.hint}
@@ -3378,6 +3406,7 @@ export const LocalRunPage: React.FC = () => {
       <FilePickerModal
         open={pathPicker !== null}
         mode="file"
+        models
         accept={pathPicker?.field === 'draftModel' ? ['gguf', 'safetensors'] : ['gguf']}
         namePattern={pathPicker?.field === 'mmproj' ? PROJECTOR_FILE_NAME : undefined}
         initialPath={pathPicker?.path ?? ''}

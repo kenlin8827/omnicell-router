@@ -182,7 +182,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
   const [saving, setSaving] = useState(false);
   /** A `customizable` select currently showing its typed input, per field key. */
   const [customMode, setCustomMode] = useState<Record<string, boolean>>(() => seedFieldValues(existing, groups).custom);
-  const [pathPicker, setPathPicker] = useState<null | { key: string; mode: 'dir' | 'file' }>(null);
+  const [pathPicker, setPathPicker] = useState<null | { key: string; mode: 'dir' | 'file'; role?: string }>(null);
 
   // Re-seed everything when switching model or engine. Within the same
   // model+engine, only update fields that are newly added or whose stored
@@ -416,6 +416,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                             onClick={() => setPathPicker({
                               key: field.key,
                               mode: field.picker === 'file' ? 'file' : 'dir',
+                              ...(field.pickerRole ? { role: field.pickerRole } : {}),
                             })}
                           >
                             <FolderOpen size={13} />
@@ -451,6 +452,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
       <FilePickerModal
         open={pathPicker !== null}
         mode={pathPicker?.mode ?? 'dir'}
+        role={pathPicker?.role}
         initialPath={pathPicker ? (form[pathPicker.key] || model.filePath) : ''}
         onPick={(picked) => {
           if (pathPicker) setForm((prev) => ({ ...prev, [pathPicker.key]: picked }));

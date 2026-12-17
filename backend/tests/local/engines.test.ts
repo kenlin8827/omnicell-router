@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
-import { catalogModelGate, compareVersions, engineById, missingCompanionBinaries, probeEngineAvailability } from '../../src/local/engines.js';
+import { catalogEngineInstalled, catalogModelGate, compareVersions, engineById, missingCompanionBinaries, probeEngineAvailability } from '../../src/local/engines.js';
 import type { CatalogPartFacts } from '../../src/local/engines.js';
+import type { EngineDef } from '../../src/local/engines.js';
 import { localTransport } from '../../src/local/transport.js';
 
 const LLAMACPP = engineById('llamacpp')!;
@@ -233,6 +234,25 @@ describe('catalog install gate', () => {
     expect(gate.ok).toBe(false);
     if (gate.ok) return;
     expect(gate.code).toBe('engine-not-installed');
+  });
+
+  test('an asset-only engine is governed by its front-end asset, not a release install record', () => {
+    const base = { ...LLAMACPP, id: 'asset-only-probe', targets: () => [] };
+    const engine = base as unknown as EngineDef;
+    const runtime = {
+      id: 'runtime', kind: 'front-end' as const, name: '/tmp/runtime',
+      label: { 'en-US': 'Runtime', 'zh-CN': '运行时' },
+      offered: { version: 'abc' },
+    };
+    // No release target exists, so no install record can ever land: the
+    // downloadable runtime asset is the engine's installation.
+    expect(catalogEngineInstalled(engine, [runtime])).toBe(true);
+    // A release engine with the same asset still needs its install record.
+    const withTarget = { ...LLAMACPP, id: 'asset-only-probe-target', targets: () => [{ id: 'cpu', backend: 'cpu', label: 'CPU', requires: [], approxBytes: 0 }] } as unknown as EngineDef;
+    expect(catalogEngineInstalled(withTarget, [runtime])).toBe(false);
+    // No offered part to install: nothing makes this engine installed.
+    expect(catalogEngineInstalled(engine, [])).toBe(false);
+    expect(catalogEngineInstalled(engine, [{ ...runtime, offered: undefined }])).toBe(false);
   });
 
   test('every layout an engine that declares a front-end can install needs that front-end', () => {

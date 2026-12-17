@@ -189,6 +189,14 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
    *  `null` when the extra-files button opened it on its own. */
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pendingFile, setPendingFile] = useState<LocalHfFileEntry | null>(null);
+  /** The split size whose shard list the operator opened — the ladder's
+   *  "N 个分片" badge is a button, same as the engine catalog's. */
+  const [shardFile, setShardFile] = useState<LocalHfFileEntry | null>(null);
+  const shardParts = shardFile
+    ? shardFile.parts && shardFile.parts.length > 0
+      ? shardFile.parts
+      : [{ path: shardFile.path, size: shardFile.size, sha256: shardFile.sha256 }]
+    : [];
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
   /** path → already on disk (verified); refilled on every open so the badge
    *  reflects the disk NOW, not the page load. A failed check stays empty. */
@@ -281,7 +289,14 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
           <>
             {file.path === bestPath && <span className="badge badge-info hf-quant-badge">{t('localModels.quantBest')}</span>}
             {file.shardCount != null && file.shardCount > 1 && (
-              <span className="badge hf-quant-badge">{t('localModels.shardBadge', { n: file.shardCount })}</span>
+              <button
+                type="button"
+                className="badge hf-quant-badge badge-btn"
+                title={t('localModels.catalogFilesHint')}
+                onClick={() => setShardFile(file)}
+              >
+                {t('localModels.shardBadge', { n: file.shardCount })}
+              </button>
             )}
           </>
         )}
@@ -507,6 +522,31 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
                 </div>
               </div>
             )}
+          </div>
+        </Dialog>
+      )}
+
+      {shardFile && (
+        <Dialog
+          title={t('localModels.catalogFilesTitle', { n: shardParts.length })}
+          subtitle={`${shardFile.quant ?? rowFileName(shardFile)} · ${fmtSize(shardFile.size)} · ${repo}`}
+          onClose={() => setShardFile(null)}
+          closeLabel={t('common.close')}
+          width={680}
+        >
+          <div className="catalog-files-list">
+            {shardParts.map((part, index) => (
+              <div key={part.path} className="catalog-file-row">
+                <span className="badge hf-quant-badge">
+                  {t('localModels.shardPartBadge', { i: index + 1, n: shardParts.length })}
+                </span>
+                <div className="catalog-file-main">
+                  <span className="catalog-file-path">{part.path}</span>
+                  {part.sha256 && <span className="catalog-file-hash" title={part.sha256}>{part.sha256}</span>}
+                </div>
+                <span className="catalog-file-size">{fmtSize(part.size)}</span>
+              </div>
+            ))}
           </div>
         </Dialog>
       )}

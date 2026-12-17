@@ -1086,6 +1086,63 @@ td, th {
 .hf-quant-badge {
   flex: 0 0 auto;
 }
+/* A badge that is a real button: the PLE / shard pills open the file list.
+   Resets the browser button chrome so it still reads as the same pill. */
+.badge-btn {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.badge-btn:hover {
+  background: var(--surface-hover);
+  box-shadow: inset 0 0 0 1px var(--divider);
+}
+.catalog-files-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+}
+.catalog-file-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--divider);
+  font-size: var(--text-sm);
+}
+.catalog-file-row:first-child {
+  border-top: none;
+}
+.catalog-file-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.catalog-file-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+.catalog-file-hash {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  word-break: break-all;
+}
+.catalog-file-size {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .hf-quant-file {
   flex: 1 1 auto;
   min-width: 0;
@@ -3274,6 +3331,59 @@ tbody tr.is-current,
 @keyframes ocr-flash {
   from { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); }
   to { background: transparent; }
+}
+
+/* ---- Live model-download progress: moving shimmer + pulsing dot ---- */
+.model-transfer-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--divider);
+  overflow: hidden;
+}
+.model-transfer-fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.2s ease;
+}
+.model-transfer-shimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(100deg, transparent 25%, color-mix(in srgb, #fff 42%, transparent) 50%, transparent 75%);
+  background-size: 45% 100%;
+  background-repeat: no-repeat;
+  animation: ocr-transfer-shimmer 1.15s linear infinite;
+}
+@keyframes ocr-transfer-shimmer {
+  from { background-position: -60% 0; }
+  to { background-position: 160% 0; }
+}
+.model-transfer-live {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: ocr-transfer-live 0.9s ease-in-out infinite;
+}
+@keyframes ocr-transfer-live {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.22; transform: scale(0.7); }
+}
+.model-progress-indeterminate {
+  width: 35%;
+  animation: ocr-progress-indeterminate 1.2s ease-in-out infinite alternate;
+}
+@keyframes ocr-progress-indeterminate {
+  from { margin-left: 0; }
+  to { margin-left: 65%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-transfer-shimmer { animation: none; display: none; }
+  .model-transfer-live { animation: none; opacity: 0.85; }
+  .model-progress-indeterminate { animation: none; margin-left: 32.5%; }
 }
 
 /* ---- Loading skeleton rows (CapturesPage TurnsSkeleton) ---- */

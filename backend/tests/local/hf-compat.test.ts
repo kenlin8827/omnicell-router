@@ -343,3 +343,42 @@ describe('fetchHfEngineCompat — arch probe windows', () => {
     }
   });
 });
+
+describe('fetchHfEngineCompat — checkpoint repos', () => {
+  test('a config-only repo answers from model_type without any GGUF file', async () => {
+    const id = 'compat-checkpoint-stub';
+    registerEngine(engineDef(id, {
+      placement: 'gateway',
+      accepts: { ngl: true, kv: false, spec: false, vision: false },
+      serves: () => ({ serves: true, family: true }),
+      spawnPlan: async () => ({ error: 'test double never launches' }),
+      familyArches: ['qwen4exp'],
+      archForModelType: (modelType) => (modelType === 'qwen4_moe' ? 'qwen4exp' : undefined),
+    }));
+    const realFetch = globalThis.fetch;
+    let modelType = 'qwen4_moe';
+    globalThis.fetch = (async () => new Response(JSON.stringify({ model_type: modelType }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+    try {
+      resetHfCache();
+      const possible = await fetchHfEngineCompat('example/checkpoint', [
+        file('config.json'),
+        file('model.safetensors'),
+      ]);
+      expect(possible?.engines[id]).toBe('possible');
+      resetHfCache();
+      modelType = 'llama';
+      const unsupported = await fetchHfEngineCompat('example/checkpoint', [
+        file('config.json'),
+        file('model.safetensors'),
+      ]);
+      expect(unsupported?.engines[id]).toBe('unsupported');
+    } finally {
+      globalThis.fetch = realFetch;
+      unregisterEngine(id);
+      resetHfCache();
+    }
+  });
+});

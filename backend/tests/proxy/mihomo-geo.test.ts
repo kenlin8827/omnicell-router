@@ -302,4 +302,41 @@ describe('mihomo geo databases', () => {
     expect(requested).toContain(`${MIHOMO_GEO_ASSETS[0]!.url}.sha256sum`);
     expect(geoAssetsPresent(dir)).toBe(true);
   });
+  test('restart discards the staged geo prefix and fetches from byte zero', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-mihomo-geo-restart-'));
+    const asset = MIHOMO_GEO_ASSETS[0];
+    const body = new Uint8Array(2500).fill(9);
+    const digest = crypto.createHash('sha256').update(body).digest('hex');
+    const half = 1000;
+    const requested: Array<{ url: string; range: string | null }> = [];
+    let assetPasses = 0;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('.sha256sum')) return new Response(`${digest}  ${asset.file}\n`, { status: 200 });
+      const range = new Headers(init?.headers).get('range');
+      requested.push({ url: u, range });
+      if (u === asset.url && ++assetPasses === 1) {
+        return new Response(new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(body.subarray(0, half));
+            c.close();
+          },
+        }), { status: 200, headers: { 'content-length': String(body.length), etag: '"geo-etag"' } });
+      }
+      return new Response(body, { status: 200, headers: { 'content-length': String(body.length), etag: '"geo-etag"' } });
+    }) as unknown as typeof fetch;
+
+    const first = await downloadMihomoGeoAssets(dir, { fetchImpl });
+    expect(first.ok).toBe(false);
+    expect(fs.readFileSync(path.join(dir, `${asset.file}.part`)).length).toBe(half);
+
+    const restarted = await downloadMihomoGeoAssets(dir, { fetchImpl, restart: true });
+    expect(restarted.ok).toBe(true);
+    expect(restarted.present).toBe(true);
+    // The second attempt asked for the whole file again, never a Range tail.
+    expect(requested.filter((r) => r.url === asset.url).map((r) => r.range)).toEqual([null, null]);
+    expect(fs.readFileSync(path.join(dir, asset.file)).length).toBe(body.length);
+    expect(fs.existsSync(path.join(dir, `${asset.file}.part`))).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });

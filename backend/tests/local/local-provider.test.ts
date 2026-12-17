@@ -66,6 +66,10 @@ beforeAll(() => {
       size: 0,
       downloadedAt: Date.now(),
       name: NAMED_NAME,
+      launchDefaults: {
+        'other-engine': { ctx: 16_384, ngl: -1, kvCacheQ8: true, autoRestart: false, headroom: false, extraArgs: [] },
+        'llm-asm': { ctx: 32_768, ngl: -1, kvCacheQ8: true, autoRestart: true, headroom: true, extraArgs: [] },
+      },
     },
   }, null, 2)}\n`);
 });
@@ -104,6 +108,13 @@ describe('localModelRegistrations', () => {
     // Declared zero, not derived zero (ADR-0044 §2 / ADR-0035).
     expect(registration.pricing).toEqual({ input: 0, output: 0, cacheRead: 0 });
     expect(registration.wire).toBe('openai-chat');
+    // No launch form on record → no invented window (budget default applies).
+    expect(registration.contextWindow).toBeUndefined();
+  });
+
+  test('the served context comes from launchDefaults ctx (highest across engines)', () => {
+    const row = localModelRegistrations().find((m) => m.id === NAMED_REGISTRY_ID);
+    expect(row?.contextWindow).toBe(32_768);
   });
 
   test('a named record registers as local/<name> and serves under that name', () => {

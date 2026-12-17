@@ -336,4 +336,60 @@ describe('mihomo binary lookup', () => {
     expect(fs.readFileSync(dest, 'utf8')).toContain('echo second');
     fs.rmSync(dir, { recursive: true, force: true });
   });
+  test('restart discards the staged prefix and fetches from byte zero', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-mihomo-restart-'));
+    const dest = path.join(dir, 'mihomo');
+    const payload = zlib.gzipSync(Buffer.from('#!/bin/sh\necho fresh\n'));
+    const digest = crypto.createHash('sha256').update(payload).digest('hex');
+    const tag = 'v9.9.9';
+    const asset = mihomoAssetName('linux', 'x64', tag)!;
+    const half = Math.floor(payload.length / 2);
+    const seen: Array<string | undefined> = [];
+    let passes = 0;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (String(url).includes('api.github.com')) {
+        return new Response(JSON.stringify({
+          tag_name: tag,
+          assets: [{ name: asset.name, browser_download_url: 'https://example.test/mihomo.gz', digest: `sha256:${digest}` }],
+        }), { status: 200 });
+      }
+      const range = init?.headers ? new Headers(init.headers).get('range') : null;
+      seen.push(range ?? undefined);
+      if (range) {
+        const from = Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0);
+        return new Response(payload.subarray(from), {
+          status: 206,
+          headers: {
+            'content-range': `bytes ${from}-${payload.length - 1}/${payload.length}`,
+            'content-length': String(payload.length - from),
+            etag: '"asset-etag"',
+          },
+        });
+      }
+      passes += 1;
+      if (passes === 1) {
+        return new Response(new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(payload.subarray(0, half));
+            c.close();
+          },
+        }), { status: 200, headers: { 'content-length': String(payload.length), etag: '"asset-etag"' } });
+      }
+      return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length), etag: '"asset-etag"' } });
+    }) as typeof fetch;
+
+    const interrupted = await installMihomoBinary({ destPath: dest, platform: 'linux', arch: 'x64', fetchImpl });
+    expect(interrupted.ok).toBe(false);
+    expect(fs.readFileSync(`${dest}.part`).length).toBe(half);
+
+    const restarted = await installMihomoBinary({ destPath: dest, platform: 'linux', arch: 'x64', fetchImpl, restart: true });
+    expect(restarted.ok).toBe(true);
+    expect(restarted.resumedFrom).toBe(0);
+    // Both downloads started at byte zero (no Range): the second call discarded
+    // the staged prefix instead of continuing it.
+    expect(seen).toEqual([undefined, undefined]);
+    expect(fs.readFileSync(dest, 'utf8')).toContain('echo fresh');
+    expect(fs.existsSync(`${dest}.part`)).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });

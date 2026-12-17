@@ -59,6 +59,16 @@ const PART_TTL_MS = 24 * 60 * 60 * 1000;
  */
 const BODY_IDLE_TIMEOUT_MS = 30_000;
 const USER_AGENT = 'omnicell-router';
+/** One source attempt is retried this many times (initial try included) on a
+ *  TRANSIENT failure — a socket reset mid-body, a 5xx, a stalled stream — before
+ *  the next source is tried or the failure is surfaced. The part keeps its
+ *  bytes between attempts, so a retry asks for the tail only. */
+const SEQUENTIAL_ATTEMPTS = 4;
+const SEQUENTIAL_RETRY_BASE_MS = 1_000;
+const SEQUENTIAL_RETRY_MAX_MS = 15_000;
+let sequentialAttempts = SEQUENTIAL_ATTEMPTS;
+let sequentialRetryBaseMs = SEQUENTIAL_RETRY_BASE_MS;
+let sequentialRetryMaxMs = SEQUENTIAL_RETRY_MAX_MS;
 
 export type AssetDownloadCode =
   | 'download-failed'
@@ -106,6 +116,19 @@ export interface AssetDownloadOptions {
   sources?: string[];
   /** Health-cache key for the resolved egress; omitted = `direct`. */
   egressKey?: string;
+  /**
+   * Parallel range connections for a SINGLE-source asset (ADR-0059). Absent or
+   * 1 keeps the one-stream path; 2..16 splits the file into fixed byte chunks
+   * and fetches them concurrently, resuming from `<part>.parallel.json` after a
+   * cancellation or crash. Multi-source (mirror-racing) assets ignore this.
+   */
+  connections?: number;
+  /**
+   * Size the caller already knows (a catalog entry). When below the parallel
+   * threshold the range probe is skipped entirely, so a small file costs no
+   * extra request.
+   */
+  expectedSize?: number;
 }
 
 export type AssetDownloadResult =
@@ -119,7 +142,15 @@ export function assetPartPaths(target: string): { partPath: string; metaPath: st
 }
 
 export function cleanupAssetPart(partPath: string): void {
-  for (const file of [partPath, `${partPath}.json`]) {
+  // The `.parallel` pair belongs to the same staged transfer: one cleanup
+  // reaches the whole in-progress set so a finished or rejected download
+  // never leaves a second temp file behind.
+  for (const file of [
+    partPath,
+    `${partPath}.json`,
+    `${partPath}.parallel`,
+    `${partPath}.parallel.json`,
+  ]) {
     try {
       fs.rmSync(file, { force: true });
     } catch {
@@ -182,7 +213,12 @@ function readableSidecar(metaPath: string, partPath: string, url: string, sha256
   } catch {
     return null;
   }
-  if (typeof meta?.url !== 'string' || meta.url !== url) return null;
+  if (typeof meta?.url !== 'string') return null;
+  // Same URL keeps the original binding. A different mirror / origin may
+  // continue the prefix only when BOTH sides pin the same digest: the bytes
+  // are content-addressed, so any source serving that digest supplies the
+  // identical tail. Without a digest a different URL is a different file.
+  if (meta.url !== url && (!sha256 || meta.sha256 !== sha256)) return null;
   // Without a validator the host cannot confirm the prefix belongs to the
   // current representation, so splicing it would be a guess.
   if (!meta.etag && !meta.lastModified) return null;
@@ -467,6 +503,56 @@ function failureDisposition(status: number): 'transport' | 'rate' | 'resource' {
   return 'resource';
 }
 
+/**
+ * Whether trying the same source again can plausibly succeed. Transport-level
+ * failures (reset / timeout / socket closed), 408 / 429 / 5xx and a stalled
+ * stream are transient; a wrong resource (403/404), an HTML block page, an
+ * encoded body or an empty transfer is not, and retrying it only wastes time.
+ *
+ * A body that ends cleanly short of its declared length is deliberately NOT
+ * included: that is the caller-visible `download-incomplete` contract (the part
+ * is kept and the next click resumes at its offset).
+ */
+export function isTransientDownloadFailure(result: AssetDownloadFailure): boolean {
+  if (result.code === 'download-failed') {
+    const status = /^download failed \((\d{3})\)$/.exec(result.error);
+    if (status) {
+      const code = Number(status[1]);
+      return code === 408 || code === 429 || code >= 500;
+    }
+    if (/HTML page|encoded the asset|download was empty|unexpected range|ignored range/i.test(result.error)) return false;
+    return true;
+  }
+  if (result.code === 'download-incomplete') {
+    return /stalled|mirror too slow/i.test(result.error);
+  }
+  return false;
+}
+
+/** Sleep that wakes immediately on abort (the caller re-checks the signal). */
+function waitUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+}
+
+/** Test seam: shrink the retry backoff so transient-failure tests stay fast. */
+export function setDownloadRetryTuningForTests(tuning?: { attempts?: number; baseMs?: number; maxMs?: number }): void {
+  sequentialAttempts = tuning?.attempts ?? SEQUENTIAL_ATTEMPTS;
+  sequentialRetryBaseMs = tuning?.baseMs ?? SEQUENTIAL_RETRY_BASE_MS;
+  sequentialRetryMaxMs = tuning?.maxMs ?? SEQUENTIAL_RETRY_MAX_MS;
+}
+
 /** A release asset is never an HTML page; a mirror block page is. */
 function isHtmlAsset(res: Response): boolean {
   return (res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html');
@@ -493,6 +579,10 @@ function downloadHeaders(
 type AttemptOutcome =
   | { kind: 'success'; result: AssetDownloadResult }
   | { kind: 'restart' }
+  /** A different source answered a `Range` request with a full `200` body: it
+   *  cannot continue this prefix, but the prefix is still valid for the next
+   *  candidate (the caller decides whether to restart from zero as a last). */
+  | { kind: 'no-range' }
   | { kind: 'failure'; result: AssetDownloadFailure };
 
 /**
@@ -556,6 +646,15 @@ async function attemptSource(
     await res.body?.cancel().catch(() => undefined);
     noteFailure(res.status, Date.now() - started);
     return { kind: 'failure', result: { ok: false, code: 'download-failed', error: `download failed (${res.status})` } };
+  }
+
+  // A source that was never given the recorded source's `If-Range` validator
+  // answered the tail request with a full body: it ignores Range. The prefix
+  // is still pinned by the digest, so hand the decision to the caller instead
+  // of destroying it here — another candidate may serve the 206 tail.
+  if (res.status === 200 && resumeFrom > 0 && !validator) {
+    await res.body?.cancel().catch(() => undefined);
+    return { kind: 'no-range' };
   }
 
   const append = res.status === 206 && resumeFrom > 0;
@@ -884,6 +983,605 @@ async function streamRaceWinner(
 }
 
 /**
+ * Parallel ranged downloads for a SINGLE-source asset (ADR-0059).
+ *
+ * A single CDN connection is often throttled well below the host's link, so a
+ * multi-GB file split into fixed byte chunks fetched concurrently finishes in
+ * a fraction of the wall time. The resumability contract of the sequential
+ * path is kept intact:
+ *
+ * - The data lands in `<part>.parallel` (preallocated to the final size) and
+ *   the chunk ledger lives in `<part>.parallel.json` — the SAME identity
+ *   checks as the sequential sidecar (url, sha256, size, ETag/Last-Modified,
+ *   24h TTL). A changed representation invalidates the ledger and discards the
+ *   temp file; a matching one resumes ONLY the missing chunks.
+ * - Completed chunks are recorded in the ledger as they finish (a chunk is at
+ *   most `PARALLEL_CHUNK_BYTES` of rework after a crash), and a retry inside
+ *   one chunk continues from the bytes that chunk already wrote (a `Range`
+ *   from `start + written`).
+ * - A part that has an ordinary single-stream sidecar keeps using the
+ *   sequential resume path; a server that stops honouring `Range` (200 on a
+ *   range request) cleans the parallel temp files and falls back to the
+ *   sequential path from zero. Neither fallback discards a valid prefix.
+ * - Success moves the temp file onto `<part>` and runs the same `finish`
+ *   digest check as every other download; the caller owns the part after that.
+ *
+ * Eligibility is narrow on purpose: single source, known total size, at or
+ * above `PARALLEL_MIN_BYTES`, and a 206 to a `bytes=0-0` probe. Anything else
+ * returns null and the untouched sequential/mirror-race path handles it.
+ */
+export const PARALLEL_MIN_BYTES = 64 * 1024 * 1024;
+export const PARALLEL_CHUNK_BYTES = 16 * 1024 * 1024;
+export const PARALLEL_MAX_CONNECTIONS = 16;
+const PARALLEL_CHUNK_ATTEMPTS = 5;
+const PARALLEL_RETRY_BASE_MS = 1_000;
+const PARALLEL_RETRY_MAX_MS = 15_000;
+let parallelChunkAttempts = PARALLEL_CHUNK_ATTEMPTS;
+let parallelRetryBaseMs = PARALLEL_RETRY_BASE_MS;
+let parallelRetryMaxMs = PARALLEL_RETRY_MAX_MS;
+
+let parallelMinBytes = PARALLEL_MIN_BYTES;
+let parallelChunkBytes = PARALLEL_CHUNK_BYTES;
+
+/** Test seam: shrink the size threshold / chunk / backoff so the range path is
+ *  exercised on small fixtures (restore with no arguments). */
+export function setParallelDownloadTuningForTests(tuning?: {
+  minBytes?: number;
+  chunkBytes?: number;
+  chunkAttempts?: number;
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+}): void {
+  parallelMinBytes = tuning?.minBytes ?? PARALLEL_MIN_BYTES;
+  parallelChunkBytes = tuning?.chunkBytes ?? PARALLEL_CHUNK_BYTES;
+  parallelChunkAttempts = tuning?.chunkAttempts ?? PARALLEL_CHUNK_ATTEMPTS;
+  parallelRetryBaseMs = tuning?.retryBaseMs ?? PARALLEL_RETRY_BASE_MS;
+  parallelRetryMaxMs = tuning?.retryMaxMs ?? PARALLEL_RETRY_MAX_MS;
+}
+
+export interface ParallelDownloadState {
+  url: string;
+  /** Source URL the ledger's chunks were fetched from. */
+  source: string;
+  size: number;
+  etag?: string;
+  lastModified?: string;
+  sha256?: string;
+  chunkBytes: number;
+  /** Indices of COMPLETED chunks; absent ones are re-fetched on resume. */
+  done: number[];
+  savedAt: number;
+}
+
+function parallelStatePaths(partPath: string): { dataPath: string; statePath: string } {
+  return { dataPath: `${partPath}.parallel`, statePath: `${partPath}.parallel.json` };
+}
+
+interface RangeProbe {
+  total: number;
+  etag?: string;
+  lastModified?: string;
+}
+
+/** A `bytes=0-0` GET: tells us the total size plus the validators, or null
+ *  when the source does not speak ranges (the sequential path owns it). */
+async function probeRangeSource(
+  opts: AssetDownloadOptions,
+  source: string,
+  signal?: AbortSignal,
+): Promise<RangeProbe | null> {
+  const headers = { ...downloadHeaders(opts, 0, undefined), Range: 'bytes=0-0' };
+  let res: Response;
+  try {
+    res = await opts.fetchImpl(source, { headers, ...(signal ? { signal } : {}) });
+  } catch {
+    return null;
+  }
+  const encoding = (res.headers.get('content-encoding') ?? 'identity').toLowerCase();
+  if (
+    res.status !== 206 ||
+    encoding !== 'identity' &&
+    encoding !== 'none' ||
+    isHtmlAsset(res)
+  ) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const total = contentRangeTotal(res);
+  const etag = res.headers.get('etag') ?? undefined;
+  const lastModified = res.headers.get('last-modified') ?? undefined;
+  await res.body?.cancel().catch(() => undefined);
+  if (!(total > 0)) return null;
+  return { total, ...(etag ? { etag } : {}), ...(lastModified ? { lastModified } : {}) };
+}
+
+function readableParallelState(
+  statePath: string,
+  dataPath: string,
+  opts: AssetDownloadOptions,
+  probe: RangeProbe,
+  chunkBytes: number,
+  crossSource = false,
+): ParallelDownloadState | null {
+  let state: ParallelDownloadState;
+  try {
+    state = JSON.parse(fs.readFileSync(statePath, 'utf8')) as ParallelDownloadState;
+  } catch {
+    return null;
+  }
+  if (!state || typeof state !== 'object') return null;
+  if (state.url !== opts.url) return null;
+  if ((state.sha256 ?? '') !== (opts.sha256 ?? '')) return null;
+  if (state.size !== probe.total) return null;
+  if (state.chunkBytes !== chunkBytes) return null;
+  // A digest-pinned ledger is content-addressed: another mirror may continue
+  // its finished chunks even when that mirror reports its own validators.
+  if (!crossSource || !opts.sha256) {
+    // The validators tie every chunk to the representation we started on; a
+    // different ETag/Last-Modified (or none at all) means the bytes may have
+    // changed upstream, so the partial file is not trustworthy.
+    if (!probe.etag && !probe.lastModified) return null;
+    if ((state.etag ?? '') !== (probe.etag ?? '')) return null;
+    if ((state.lastModified ?? '') !== (probe.lastModified ?? '')) return null;
+  }
+  if (typeof state.savedAt !== 'number' || Date.now() - state.savedAt > PART_TTL_MS) return null;
+  if (!Array.isArray(state.done)) return null;
+  const chunkCount = Math.ceil(state.size / chunkBytes);
+  state.done = state.done.filter(
+    (index) => typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < chunkCount,
+  );
+  try {
+    const stat = fs.statSync(dataPath);
+    if (!stat.isFile() || stat.size !== state.size) return null;
+  } catch {
+    return null;
+  }
+  return state;
+}
+
+/** The source recorded in an existing chunk ledger, if it still points at a
+ *  candidate — probing it first keeps the ledger's validators matching. */
+function ledgerSourceOf(statePath: string): string | undefined {
+  try {
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8')) as { source?: unknown };
+    return typeof raw?.source === 'string' ? raw.source : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Write the longest contiguous run of COMPLETED chunks into the ordinary
+ * `.part` + sidecar so the sequential path can resume it — used when a parallel
+ * source dies and another mirror may carry the rest. Removes the parallel pair.
+ */
+function compactParallelPrefix(
+  opts: AssetDownloadOptions,
+  state: ParallelDownloadState,
+  done: Set<number>,
+  total: number,
+  dataPath: string,
+  statePath: string,
+): void {
+  let contiguous = 0;
+  while (done.has(contiguous)) contiguous += 1;
+  const prefixBytes = Math.min(total, contiguous * state.chunkBytes);
+  if (prefixBytes <= 0) {
+    cleanupAssetPart(opts.partPath);
+    return;
+  }
+  try {
+    const src = fs.openSync(dataPath, 'r');
+    const dst = fs.openSync(opts.partPath, 'w');
+    try {
+      const buf = Buffer.alloc(4 * 1024 * 1024);
+      let offset = 0;
+      while (offset < prefixBytes) {
+        const want = Math.min(buf.length, prefixBytes - offset);
+        const read = fs.readSync(src, buf, 0, want, offset);
+        if (read <= 0) throw new Error('short read while compacting');
+        fs.writeSync(dst, buf, 0, read, offset);
+        offset += read;
+      }
+    } finally {
+      fs.closeSync(src);
+      fs.closeSync(dst);
+    }
+    const sidecar: AssetSidecar = {
+      url: opts.url,
+      source: state.source,
+      size: total,
+      ...(state.etag ? { etag: state.etag } : {}),
+      ...(state.lastModified ? { lastModified: state.lastModified } : {}),
+      ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+      savedAt: Date.now(),
+    };
+    fs.writeFileSync(`${opts.partPath}.json`, `${JSON.stringify(sidecar)}\n`);
+    fs.rmSync(dataPath, { force: true });
+    fs.rmSync(statePath, { force: true });
+  } catch {
+    cleanupAssetPart(opts.partPath);
+  }
+}
+
+type ChunkOutcome =
+  | { ok: true; written: number }
+  | { ok: false; fallback: true }
+  | AssetDownloadFailure;
+
+async function downloadInRanges(
+  opts: AssetDownloadOptions,
+  candidates: string[],
+): Promise<AssetDownloadResult | null> {
+  // An existing sequential prefix keeps its own resume path — check before
+  // the probe so a resumed single-stream download costs no extra request.
+  if (readableSidecar(`${opts.partPath}.json`, opts.partPath, opts.url, opts.sha256)) return null;
+  const sources = candidates.filter((source, index) => source && candidates.indexOf(source) === index);
+  if (sources.length === 0) return null;
+
+  const { dataPath, statePath } = parallelStatePaths(opts.partPath);
+  const chunkBytes = Math.max(1, parallelChunkBytes);
+
+  // Pick the first candidate that speaks 206, preferring the one the existing
+  // ledger belongs to so its validators still match (a mirror list is ordered
+  // by health already, so the configured order is the fallback priority).
+  const recorded = opts.discardPartial ? undefined : ledgerSourceOf(statePath);
+  const ordered = recorded && sources.includes(recorded)
+    ? [recorded, ...sources.filter((source) => source !== recorded)]
+    : sources;
+  let source: string | undefined;
+  let probe: RangeProbe | undefined;
+  for (const candidate of ordered) {
+    const found = await probeRangeSource(opts, candidate, opts.signal);
+    if (!found) continue;
+    source = candidate;
+    probe = found;
+    break;
+  }
+  if (!source || !probe) return null;
+  const total = probe.total;
+  // The sequential path owns the cap breach message and the too-small case.
+  if (total > opts.maxBytes || total < parallelMinBytes) return null;
+
+  const connections = Math.max(2, Math.min(PARALLEL_MAX_CONNECTIONS, Math.floor(opts.connections ?? 2)));
+  const chunkCount = Math.ceil(total / chunkBytes);
+  const chunkSize = (index: number): number =>
+    Math.min(total, (index + 1) * chunkBytes) - index * chunkBytes;
+
+  let state = opts.discardPartial
+    ? null
+    : readableParallelState(statePath, dataPath, opts, probe, chunkBytes) ??
+      (opts.sha256 ? readableParallelState(statePath, dataPath, opts, probe, chunkBytes, true) : null);
+  if (state) {
+    // Adopt this source (and its validators) for the chunks still missing.
+    state.source = source;
+    if (probe.etag) state.etag = probe.etag;
+    else delete state.etag;
+    if (probe.lastModified) state.lastModified = probe.lastModified;
+    else delete state.lastModified;
+  }
+  if (!state) {
+    cleanupAssetPart(opts.partPath);
+    try {
+      fs.mkdirSync(path.dirname(dataPath), { recursive: true });
+      const fd = fs.openSync(dataPath, 'w');
+      try {
+        fs.ftruncateSync(fd, total);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'write failed';
+      return { ok: false, code: 'write-failed', error: `could not allocate the download file (${message})` };
+    }
+    state = {
+      url: opts.url,
+      source,
+      size: total,
+      ...(probe.etag ? { etag: probe.etag } : {}),
+      ...(probe.lastModified ? { lastModified: probe.lastModified } : {}),
+      ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+      chunkBytes,
+      done: [],
+      savedAt: Date.now(),
+    };
+  }
+  const activeState = state;
+  const doneSet = new Set<number>(activeState.done);
+  const saveState = (): void => {
+    activeState.done = [...doneSet].sort((a, b) => a - b);
+    activeState.savedAt = Date.now();
+    try {
+      fs.writeFileSync(statePath, `${JSON.stringify(activeState)}\n`);
+    } catch {
+      // Resume is an optimisation; the transfer continues without the ledger.
+    }
+  };
+  saveState();
+
+  let resumedFrom = 0;
+  for (const index of doneSet) resumedFrom += chunkSize(index);
+  let downloaded = resumedFrom;
+  let lastReport = 0;
+  const report = (force = false): void => {
+    const now = Date.now();
+    if (!force && now - lastReport < 100) return;
+    lastReport = now;
+    opts.onProgress?.(Math.min(downloaded, total), total);
+  };
+  report(true);
+
+  let fh: Awaited<ReturnType<typeof fs.promises.open>>;
+  try {
+    fh = await fs.promises.open(dataPath, 'r+');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'write failed';
+    return { ok: false, code: 'write-failed', error: `could not open the download file (${message})` };
+  }
+
+  const runController = new AbortController();
+  const onOuterAbort = (): void => runController.abort();
+  if (opts.signal?.aborted) runController.abort();
+  else opts.signal?.addEventListener('abort', onOuterAbort, { once: true });
+  const signal = opts.signal ? AbortSignal.any([opts.signal, runController.signal]) : runController.signal;
+
+  const waitRetry = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      if (runController.signal.aborted) {
+        resolve();
+        return;
+      }
+      const finishWait = (): void => {
+        clearTimeout(timer);
+        runController.signal.removeEventListener('abort', finishWait);
+        resolve();
+      };
+      const timer = setTimeout(finishWait, ms);
+      // Deliberately NOT unref'd: this timer is the only thing keeping the
+      // retry's await alive when the caller has no other open handles.
+      runController.signal.addEventListener('abort', finishWait, { once: true });
+    });
+
+  const fetchChunk = async (chunkIndex: number, pos: number): Promise<ChunkOutcome> => {
+    const chunkStart = chunkIndex * activeState.chunkBytes;
+    const chunkEnd = Math.min(total, chunkStart + activeState.chunkBytes) - 1;
+    const headers = { ...downloadHeaders(opts, 0, undefined), Range: `bytes=${pos}-${chunkEnd}` };
+    let res: Response;
+    try {
+      res = await opts.fetchImpl(source, { headers, signal });
+    } catch (err) {
+      if (isAborted(opts.signal, err) || signal.aborted) {
+        return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+      }
+      const message = err instanceof Error ? err.message : 'network error';
+      return { ok: false, code: 'download-failed', error: `download failed (${message})` };
+    }
+    if (res.status === 200) {
+      // Range ignored mid-transfer (a mirror that only speaks whole bodies):
+      // let the sequential path restart from zero rather than splice guesses.
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, fallback: true };
+    }
+    if (res.status !== 206) {
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, code: 'download-failed', error: `download failed (${res.status})` };
+    }
+    const range = /^bytes\s+(\d+)-(\d+)\//.exec(res.headers.get('content-range') ?? '');
+    const rangeTotal = contentRangeTotal(res);
+    const encoding = (res.headers.get('content-encoding') ?? 'identity').toLowerCase();
+    if (
+      !range ||
+      Number(range[1]) !== pos ||
+      (rangeTotal > 0 && rangeTotal !== total) ||
+      (encoding !== 'identity' && encoding !== 'none')
+    ) {
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, code: 'download-failed', error: 'download host sent an unexpected range' };
+    }
+    const reader = res.body?.getReader();
+    if (!reader) {
+      try {
+        const buffer = new Uint8Array(await res.arrayBuffer());
+        const room = chunkEnd + 1 - pos;
+        const piece = buffer.byteLength > room ? buffer.subarray(0, room) : buffer;
+        if (piece.byteLength > 0) {
+          await fh.write(piece, 0, piece.byteLength, pos);
+          downloaded += piece.byteLength;
+          report();
+        }
+        return { ok: true, written: piece.byteLength };
+      } catch (err) {
+        if (signal.aborted || isAborted(opts.signal, err)) {
+          return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+        }
+        const message = err instanceof Error ? err.message : 'write failed';
+        return { ok: false, code: 'write-failed', error: `could not write the download file (${message})` };
+      }
+    }
+    let written = 0;
+    let stalled = false;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const armIdle = (): void => {
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(() => {
+        stalled = true;
+        void reader.cancel().catch(() => undefined);
+      }, BODY_IDLE_TIMEOUT_MS);
+      (idle as unknown as { unref?: () => void }).unref?.();
+    };
+    const disarmIdle = (): void => {
+      if (idle) clearTimeout(idle);
+      idle = undefined;
+    };
+    try {
+      for (;;) {
+        if (signal.aborted) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+        }
+        armIdle();
+        const { done, value } = await reader.read();
+        disarmIdle();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const room = chunkEnd + 1 - (pos + written);
+        if (room <= 0) break;
+        const piece = value.byteLength > room ? value.subarray(0, room) : value;
+        try {
+          await fh.write(piece, 0, piece.byteLength, pos + written);
+        } catch (err) {
+          await reader.cancel().catch(() => undefined);
+          if (signal.aborted || isAborted(opts.signal, err)) {
+            return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+          }
+          const message = err instanceof Error ? err.message : 'write failed';
+          return { ok: false, code: 'write-failed', error: `could not write the download file (${message})` };
+        }
+        written += piece.byteLength;
+        downloaded += piece.byteLength;
+        report();
+        if (pos + written > chunkEnd) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+    } catch (err) {
+      if (signal.aborted || isAborted(opts.signal, err)) {
+        return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+      }
+      const message = err instanceof Error ? err.message : 'network error';
+      return { ok: false, code: 'download-failed', error: `download failed (${message})` };
+    } finally {
+      disarmIdle();
+    }
+    if (stalled) {
+      return {
+        ok: false,
+        code: 'download-incomplete',
+        error: `download stalled — no bytes for ${Math.round(BODY_IDLE_TIMEOUT_MS / 1000)} s at ${pos + written} bytes`,
+      };
+    }
+    return { ok: true, written };
+  };
+
+  const pending: number[] = [];
+  for (let index = 0; index < chunkCount; index += 1) {
+    if (!doneSet.has(index)) pending.push(index);
+  }
+  let nextPending = 0;
+  let failure: AssetDownloadFailure | null = null;
+  let fallbackRequested = false;
+  const failureOf = (outcome: Exclude<ChunkOutcome, { ok: true } | { ok: false; fallback: true }>): AssetDownloadFailure =>
+    outcome;
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (runController.signal.aborted) return;
+      const chunkIndex = pending[nextPending];
+      nextPending += 1;
+      if (chunkIndex === undefined) return;
+      const chunkEnd = Math.min(total, (chunkIndex + 1) * activeState.chunkBytes);
+      let pos = chunkIndex * activeState.chunkBytes;
+      let lastFailure: AssetDownloadFailure = {
+        ok: false,
+        code: 'download-incomplete',
+        error: 'download stopped early',
+      };
+      for (let attempt = 1; ; attempt += 1) {
+        const outcome = await fetchChunk(chunkIndex, pos);
+        if (outcome.ok) {
+          pos += outcome.written;
+          if (pos >= chunkEnd) break;
+          lastFailure = {
+            ok: false,
+            code: 'download-incomplete',
+            error: `download stopped at ${pos}/${total} bytes`,
+          };
+        } else if ('fallback' in outcome) {
+          fallbackRequested = true;
+          runController.abort();
+          return;
+        } else {
+          if (outcome.code === 'download-aborted') return;
+          if (outcome.code === 'write-failed' || outcome.code === 'download-too-large') {
+            failure = failureOf(outcome);
+            runController.abort();
+            return;
+          }
+          lastFailure = outcome;
+        }
+        if (attempt >= parallelChunkAttempts) {
+          if (!failure) failure = lastFailure;
+          runController.abort();
+          return;
+        }
+        await waitRetry(Math.min(parallelRetryBaseMs * 2 ** (attempt - 1), parallelRetryMaxMs));
+        if (runController.signal.aborted) return;
+      }
+      doneSet.add(chunkIndex);
+      // One ledger write per chunk: a crash loses at most the chunks in flight.
+      saveState();
+    }
+  };
+
+  const workerCount = Math.min(connections, pending.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  try {
+    await fh.close();
+  } catch {
+    // Already closed — the bytes are on disk either way.
+  }
+  opts.signal?.removeEventListener('abort', onOuterAbort);
+
+  // The workers assign these inside a closure; an explicit union read keeps
+  // the control-flow narrowing honest.
+  const failed = failure as AssetDownloadFailure | null;
+  if (fallbackRequested) {
+    cleanupAssetPart(opts.partPath);
+    return null;
+  }
+  if (failed || doneSet.size < chunkCount) {
+    // Keep the ledger and temp file for the next attempt on transient
+    // failures; only an unwritable/cap-breaching part is worth destroying.
+    if (failed && (failed.code === 'write-failed' || failed.code === 'download-too-large')) {
+      cleanupAssetPart(opts.partPath);
+      return failed;
+    }
+    if (opts.signal?.aborted || failed?.code === 'download-aborted') {
+      saveState();
+      return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+    }
+    if (sources.length > 1) {
+      // One mirror died with other candidates still available: hand the
+      // contiguous completed prefix to the sequential path, which retries
+      // transient failures and may continue on a different source.
+      compactParallelPrefix(opts, activeState, doneSet, total, dataPath, statePath);
+      return null;
+    }
+    saveState();
+    return (
+      failed ?? {
+        ok: false,
+        code: 'download-incomplete',
+        error: `download stopped with ${chunkCount - doneSet.size} chunks left`,
+      }
+    );
+  }
+
+  try {
+    fs.rmSync(opts.partPath, { force: true });
+    fs.renameSync(dataPath, opts.partPath);
+    fs.rmSync(statePath, { force: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'move failed';
+    cleanupAssetPart(opts.partPath);
+    return { ok: false, code: 'write-failed', error: `could not move the download into place (${message})` };
+  }
+  report(true);
+  return finish(opts, total, resumedFrom, source);
+}
+
+/**
  * Fetch one release asset into `partPath`, continuing an interrupted transfer
  * when the host and the sidecar allow it. On success the verified asset bytes
  * (still compressed/packed) sit at `partPath` and the CALLER owns them: unpack,
@@ -896,6 +1594,18 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
   const sources = candidateSources(opts);
   if (sources.length > 1 && hasCredentialHeaders(opts.headers)) {
     throw new Error('asset download sources require an unauthenticated request');
+  }
+
+  // Parallel ranges probe each candidate and use the first one that speaks
+  // 206 — with mirrors configured there are several candidates, but the
+  // transfer still runs on ONE selected source with multiple connections. A
+  // caller-known small size skips the probe (no extra request for tiny files).
+  if (
+    (opts.connections ?? 1) > 1 &&
+    (opts.expectedSize === undefined || opts.expectedSize >= parallelMinBytes)
+  ) {
+    const ranged = await downloadInRanges(opts, sources);
+    if (ranged) return ranged;
   }
 
   const kind = classifyGitHubUrl(opts.url);
@@ -922,6 +1632,65 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
   const failed = new Set<string>();
   const contributors = new Set<string>();
   let lastFailure: AssetDownloadFailure = { ok: false, code: 'download-failed', error: 'download failed' };
+
+  /**
+   * Where a retry of `source` continues: the part on disk plus the sidecar's
+   * validators, provided this source is the one allowed to continue it (the
+   * recorded writer, the canonical origin, or any source with a pinned digest).
+   */
+  const resumeStateFor = (source: string): { resumeFrom: number; validator?: string } => {
+    const meta = readableSidecar(metaPath, opts.partPath, opts.url, opts.sha256);
+    if (!meta) return { resumeFrom: 0 };
+    if (meta.source && meta.source !== source && source !== opts.url && !opts.sha256) {
+      return { resumeFrom: 0 };
+    }
+    let have = 0;
+    try {
+      have = fs.statSync(opts.partPath).size;
+    } catch {
+      have = 0;
+    }
+    const resumeFrom = meta.size > 0 ? Math.min(have, meta.size) : have;
+    if (resumeFrom <= 0) return { resumeFrom: 0 };
+    const validator = meta.source === source || meta.url === source ? (meta.etag ?? meta.lastModified) : undefined;
+    return { resumeFrom, ...(validator ? { validator } : {}) };
+  };
+
+  /**
+   * One source with bounded retries on TRANSIENT failures (socket reset, 5xx,
+   * stalled stream). Each retry resumes from the bytes the previous attempt
+   * actually landed, so a proxy that drops a long connection halfway costs a
+   * backoff — not the transfer.
+   */
+  const attemptWithRetries = async (
+    source: string,
+    initial: { resumeFrom: number; validator?: string },
+  ): Promise<AttemptOutcome> => {
+    let resumeFrom = initial.resumeFrom;
+    let validator = initial.validator;
+    for (let attempt = 1; ; attempt += 1) {
+      const outcome = await attemptSource(opts, source, resumeFrom, validator, contributors);
+      if (outcome.kind !== 'failure') return outcome;
+      if (fatal(outcome.result) || !isTransientDownloadFailure(outcome.result)) return outcome;
+      if (attempt >= sequentialAttempts || opts.signal?.aborted) return outcome;
+      // Retry only when the attempt actually landed a resumable prefix: a
+      // clean failure with nothing on disk is surfaced right away (the caller
+      // may switch sources), while a stream that died half-way is picked up
+      // from the byte it reached instead of losing the transfer.
+      const next = resumeStateFor(source);
+      if (next.resumeFrom <= 0) return outcome;
+      await waitUnlessAborted(
+        Math.min(sequentialRetryBaseMs * 2 ** (attempt - 1), sequentialRetryMaxMs),
+        opts.signal,
+      );
+      if (opts.signal?.aborted) {
+        return { kind: 'failure', result: { ok: false, code: 'download-aborted', error: 'download cancelled' } };
+      }
+      const after = resumeStateFor(source);
+      resumeFrom = after.resumeFrom;
+      validator = after.validator;
+    }
+  };
 
   /**
    * A joined file cannot be attributed to one source. Demote every mirror that
@@ -970,9 +1739,24 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
         resumeFrom = 0;
       } else if (resumeSources.length > 0) {
         let restarted = false;
+        let sawNoRange = false;
         for (const source of resumeSources) {
-          const outcome = await attemptSource(opts, source, resumeFrom, validator, contributors);
+          // `If-Range` is the RECORDED source's validator; a different mirror
+          // never saw it, so sending it would merely make that mirror answer
+          // 200 and throw the prefix away. With a pinned digest the prefix is
+          // already proven, and the final sha256 audit catches any splice.
+          const sourceValidator = meta && (source === meta.url || source === meta.source)
+            ? validator
+            : undefined;
+          const outcome = await attemptWithRetries(source, {
+            resumeFrom,
+            ...(sourceValidator ? { validator: sourceValidator } : {}),
+          });
           if (outcome.kind === 'success') return outcome.result;
+          if (outcome.kind === 'no-range') {
+            sawNoRange = true;
+            continue;
+          }
           if (outcome.kind === 'restart') {
             cleanupAssetPart(opts.partPath);
             restarted = true;
@@ -1001,6 +1785,12 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
         }
         if (restarted) {
           resumeFrom = 0;
+        } else if (sawNoRange) {
+          // No candidate could continue the prefix (every surviving one ignores
+          // Range, and the ones that could take it failed): restart from zero
+          // on a full-body source — the digest still guards the result.
+          cleanupAssetPart(opts.partPath);
+          resumeFrom = 0;
         } else if (!opts.sha256) {
           // The only source allowed to continue this prefix failed; discard it
           // and let the remaining sources start from zero.
@@ -1026,7 +1816,7 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
 
     if (available.length === 1) {
       const source = available[0]!;
-      const outcome = await attemptSource(opts, source, 0, undefined, contributors);
+      const outcome = await attemptWithRetries(source, { resumeFrom: 0 });
       if (outcome.kind === 'success') return outcome.result;
       if (outcome.kind === 'failure') {
         lastFailure = outcome.result;
@@ -1036,6 +1826,13 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
         } else if (resumableIncomplete(lastFailure)) {
           // The part is a valid prefix, but this call already spent its attempt:
           // keep it for the caller's retry instead of restarting or looping.
+          return lastFailure;
+        } else if (
+          isTransientDownloadFailure(lastFailure) &&
+          readableSidecar(metaPath, opts.partPath, opts.url, opts.sha256) !== null
+        ) {
+          // Retries are spent, but the bytes that did land are a resumable
+          // prefix: keep it for the next call instead of wiping it below.
           return lastFailure;
         } else {
           failed.add(source);
@@ -1052,7 +1849,7 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
       return lastFailure;
     }
     if (raced.kind === 'retry') {
-      const outcome = await attemptSource(opts, raced.source, 0, undefined, contributors);
+      const outcome = await attemptWithRetries(raced.source, { resumeFrom: 0 });
       if (outcome.kind === 'success') return outcome.result;
       if (outcome.kind === 'failure') {
         lastFailure = outcome.result;
@@ -1076,9 +1873,15 @@ export async function downloadAssetToFile(opts: AssetDownloadOptions): Promise<A
     if (fatal(lastFailure)) return lastFailure;
     if (lastFailure.code === 'checksum-failed') {
       rejectChecksum(raced.source);
-    } else if (resumableIncomplete(lastFailure)) {
+    } else if (resumableIncomplete(lastFailure) && !isTransientDownloadFailure(lastFailure)) {
       return lastFailure;
-    } else {
+    } else if (
+      !isTransientDownloadFailure(lastFailure) ||
+      readableSidecar(metaPath, opts.partPath, opts.url, opts.sha256) === null
+    ) {
+      // Not retryable, or nothing usable landed: retire the source. A
+      // transient failure that DID leave a resumable prefix leaves the source
+      // available so the loop above retries it from that offset.
       failed.add(raced.source);
     }
   }

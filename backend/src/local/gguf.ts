@@ -68,6 +68,22 @@ export interface GgufMeta {
   kvHeads?: number;
   /** Per-head width (`key_length`, falling back to embedding/heads). */
   headDim?: number;
+  /** `<arch>.feed_forward_length` — dense FFN width. */
+  feedForward?: number;
+  /** `<arch>.expert_feed_forward_length` — MoE expert FFN width. */
+  expertFeedForward?: number;
+  /** `<arch>.expert_shared_feed_forward_length` — shared-expert width. */
+  expertSharedFeedForward?: number;
+  /** `<arch>.rope.dimension_count` — rotary width. */
+  ropeDim?: number;
+  /** `<arch>.ssm.state_size` — recurrent state size (Qwen3.5 / Qwen4). */
+  ssmStateSize?: number;
+  /** `<arch>.ssm.conv_kernel` — short-conv width. */
+  ssmConvKernel?: number;
+  /** `<arch>.ssm.group_count` — grouped DeltaNet key width. */
+  ssmGroupCount?: number;
+  /** `<arch>.ssm.time_step_rank` — DeltaNet time-step rank. */
+  ssmTimeStepRank?: number;
   /** Token count of `tokenizer.ggml.tokens` (the vocabulary). A drafter must
    *  share the target's tokenizer: llama.cpp refuses a mismatch at load, and
    *  the gateway can refuse it earlier by comparing this number. Absent when
@@ -627,6 +643,19 @@ function finishGgufMeta(
     ...(heads != null ? { heads } : {}),
     ...(arch && first(`${prefix}attention.head_count_kv`) != null ? { kvHeads: first(`${prefix}attention.head_count_kv`) } : {}),
   };
+  const setNum = (key: string, field: keyof GgufMeta) => {
+    if (!arch) return;
+    const value = first(`${prefix}${key}`);
+    if (value != null) (meta as unknown as Record<string, unknown>)[field] = value;
+  };
+  setNum('feed_forward_length', 'feedForward');
+  setNum('expert_feed_forward_length', 'expertFeedForward');
+  setNum('expert_shared_feed_forward_length', 'expertSharedFeedForward');
+  setNum('rope.dimension_count', 'ropeDim');
+  setNum('ssm.state_size', 'ssmStateSize');
+  setNum('ssm.conv_kernel', 'ssmConvKernel');
+  setNum('ssm.group_count', 'ssmGroupCount');
+  setNum('ssm.time_step_rank', 'ssmTimeStepRank');
   const keyLen = arch ? first(`${prefix}attention.key_length`) : undefined;
   if (keyLen != null) meta.headDim = keyLen;
   else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);

@@ -11,7 +11,7 @@
  * reverse) from whichever page loaded first.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { isAbortError, cancelTransfer, getTransferSnapshot, startTransfer, subscribeTransfers } from '../../lib/transferStore';
+import { isAbortError, canPauseTransfer, canRestartTransfer, cancelTransfer, getTransferSnapshot, pauseTransfer, restartTransfer, resumeTransfer, startTransfer, subscribeTransfers } from '../../lib/transferStore';
 import { useNavigate } from 'react-router-dom';
 import { Activity, CheckCircle2, XCircle, Copy, ArrowDown, ArrowUp, ArrowUpDown, ArrowLeftRight, Cpu, Database, Download, Link2, Loader2, Network, Play, Plus, RefreshCw, Rss, Save, ScrollText, SlidersHorizontal, Sparkles, Square, Terminal, Trash2 } from 'lucide-react';
 import { InfoTip } from '../../components/InfoTip';
@@ -731,12 +731,45 @@ export const ClashPage: React.FC = () => {
    *  key), the partial file stays on disk, and the next click resumes where it
    *  stopped (ADR-0022). */
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
-  /** Active run view of one mihomo transfer, or undefined when idle/finished. */
+  /** Active or paused run view of one mihomo transfer, or undefined when idle/finished. */
   const mihomoRun = (transferId: string) => {
     const entry = transfers[transferId];
-    return entry?.phase === 'active' ? entry.run : undefined;
+    if (!entry || (entry.phase !== 'active' && entry.phase !== 'paused')) return undefined;
+    return entry.run ?? { stage: 'download' as const, asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 };
   };
   const coreRun = mihomoRun('mihomo:core');
+
+  /** Pause / Resume / Restart / Cancel controls shared by the mihomo transfers
+   *  (core binary and geo databases are GitHub release assets fetched through
+   *  the same resumable downloader). `restart` re-runs the plan with
+   *  `restart: true`, discarding the staged `.part` and starting at byte zero. */
+  const mihomoTransferActions = (transferId: string) => {
+    const entry = transfers[transferId];
+    if (!entry || (entry.phase !== 'active' && entry.phase !== 'paused')) return null;
+    return (
+      <>
+        {entry.phase === 'active' && canPauseTransfer(transferId) && (
+          <button className="btn btn-sm" onClick={() => pauseTransfer(transferId)}>
+            {t('localModels.modelDownloadPause')}
+          </button>
+        )}
+        {entry.phase === 'paused' && (
+          <button className="btn btn-sm" onClick={() => resumeTransfer(transferId)}>
+            {t('localModels.modelDownloadResume')}
+          </button>
+        )}
+        {canRestartTransfer(transferId) && (
+          <button className="btn btn-sm" onClick={() => restartTransfer(transferId)}>
+            {t('localModels.modelDownloadRestart')}
+          </button>
+        )}
+        <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>
+          <Square size={13} />
+          <span>{t('common.cancel')}</span>
+        </button>
+      </>
+    );
+  };
 
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const logFollowRef = useRef(true);
@@ -979,14 +1012,18 @@ export const ClashPage: React.FC = () => {
   const [presetGeoPresent, setPresetGeoPresent] = useState(false);
   /** The CN-preset geo download lives in the transfer store: progress and busy
    *  state derive from it, so both survive a route switch. */
+  const presetEntry = transfers['mihomo:geo:machine'];
   const presetRun = mihomoRun('mihomo:geo:machine');
+  const presetPaused = presetEntry?.phase === 'paused';
   const presetBusy = presetRun !== undefined;
   /** Installed geo databases (GEOIP/GEOSITE rules read them). Their refresh is
    *  an explicit operator action: the core itself never downloads them, and a
    *  missing pair makes both the rule save and the core start refuse. */
   const [geo, setGeo] = useState<MihomoGeoReport | null>(null);
   const [geoRoute, setGeoRoute] = useState<MihomoGeoRoute>('machine');
+  const geoSyncEntry = transfers[`mihomo:geo:${geoRoute}`];
   const geoSyncRun = mihomoRun(`mihomo:geo:${geoRoute}`);
+  const geoSyncPaused = geoSyncEntry?.phase === 'paused';
   const geoBusy = geoSyncRun !== undefined;
   /** The rules section has TWO views that never render together: the editable
    *  draft and the read-only table of what the core actually loaded. Mixing them
@@ -1095,8 +1132,9 @@ export const ClashPage: React.FC = () => {
         await startTransfer('mihomo:geo:machine', {
           initial: { stage: 'download', asset: 'geoip', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
           cancelRemote: () => api.cancelMihomoTransfer('geo:machine'),
-          request: (signal, onEvent) => api.downloadMihomoGeo('machine', {
+          request: (signal, onEvent, runOpts) => api.downloadMihomoGeo('machine', {
             onProgress: (file, downloaded, total) => onEvent({ stage: 'download', asset: file, downloaded, total }),
+            ...(runOpts?.restart ? { restart: true } : {}),
             signal,
           }),
           onOk: (result) => { geoResult.current = result; },
@@ -1141,8 +1179,9 @@ export const ClashPage: React.FC = () => {
     void startTransfer<Awaited<ReturnType<typeof api.downloadMihomoGeo>>>(transferId, {
       initial: { stage: 'download', asset: 'geoip', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
       cancelRemote: () => api.cancelMihomoTransfer(`geo:${geoRoute}`),
-      request: (signal, onEvent) => api.downloadMihomoGeo(geoRoute, {
+      request: (signal, onEvent, runOpts) => api.downloadMihomoGeo(geoRoute, {
         refresh: true,
+        ...(runOpts?.restart ? { restart: true } : {}),
         onProgress: (file, downloaded, total) => onEvent({ stage: 'download', asset: file, downloaded, total }),
         signal,
       }),
@@ -1350,9 +1389,10 @@ export const ClashPage: React.FC = () => {
       void startTransfer<InstallMihomoResult>('mihomo:core', {
         initial: { stage: 'download', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
         cancelRemote: () => api.cancelMihomoTransfer('core'),
-        request: (signal, onEvent) => api.installMihomo(
+        request: (signal, onEvent, runOpts) => api.installMihomo(
           (downloaded, total) => onEvent({ stage: 'download', asset: '', downloaded, total }),
           signal,
+          runOpts?.restart ? { restart: true } : {},
         ),
         onOk: (result) => {
           if (result.ok === false || result.status === 'error') toastResultFailure(result);
@@ -2147,15 +2187,11 @@ export const ClashPage: React.FC = () => {
                       {coreRun && <Loader2 size={13} style={SPIN} />}
                       <span>{installLabel()}</span>
                     </button>
-                    {/* A cancel the gateway can actually see: the transfer stops,
-                        the bytes already fetched stay staged, and installing again
-                        resumes from them (ADR-0022). */}
-                    {coreRun && (
-                      <button className="btn btn-sm" onClick={() => cancelTransfer('mihomo:core')}>
-                        <Square size={13} />
-                        <span>{t('common.cancel')}</span>
-                      </button>
-                    )}
+                    {/* Pause / Resume / Restart / Cancel: the gateway sees the
+                        stop, the bytes already fetched stay staged, and the next
+                        attempt resumes from them (ADR-0022). Restart discards the
+                        staged part and fetches from byte zero. */}
+                    {mihomoTransferActions('mihomo:core')}
                   </div>
                 </div>
                 {/* Outbound mode + listening ports. `direct` is the quick kill switch
@@ -2343,16 +2379,21 @@ export const ClashPage: React.FC = () => {
                         : t('proxy.geoSyncRouteHint')}
                     </div>
                   </div>
-                  {geoBusy && geoSyncRun && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                      <Loader2 size={12} style={SPIN} />
-                      <span>{t('proxy.geoSyncDownloading', { file: geoSyncRun.asset })}</span>
-                      <span>
-                        {geoSyncRun.total > 0
-                          ? `${Math.min(100, Math.round((geoSyncRun.downloaded / geoSyncRun.total) * 100))}%`
-                          : `${(geoSyncRun.downloaded / 1_048_576).toFixed(1)} MB`}
-                      </span>
-                      <button className="btn btn-sm" onClick={() => cancelTransfer('mihomo:geo')}>{t('common.cancel')}</button>
+                  {((geoBusy && geoSyncRun) || geoSyncPaused) && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
+                      {geoSyncRun && !geoSyncPaused && (
+                        <>
+                          <Loader2 size={12} style={SPIN} />
+                          <span>{t('proxy.geoSyncDownloading', { file: geoSyncRun.asset })}</span>
+                          <span>
+                            {geoSyncRun.total > 0
+                              ? `${Math.min(100, Math.round((geoSyncRun.downloaded / geoSyncRun.total) * 100))}%`
+                              : `${(geoSyncRun.downloaded / 1_048_576).toFixed(1)} MB`}
+                          </span>
+                        </>
+                      )}
+                      {geoSyncPaused && <span>{t('localModels.modelDownloadPaused')}</span>}
+                      {mihomoTransferActions(`mihomo:geo:${geoRoute}`)}
                     </div>
                   )}
                 </div>
@@ -3021,15 +3062,25 @@ export const ClashPage: React.FC = () => {
                   </label>
                   {presetRun && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                      <Loader2 size={13} style={SPIN} />
-                      <span>
-                        {t('proxy.rulesPresetDownloading', { file: presetRun.asset })}
-                        {' '}
-                        {presetRun.total > 0
-                          ? `${Math.min(100, Math.round((presetRun.downloaded / presetRun.total) * 100))}%`
-                          : `${(presetRun.downloaded / 1_048_576).toFixed(1)} MB`}
-                      </span>
-                      <button className="btn btn-sm" onClick={() => cancelTransfer('mihomo:geo')}>{t('common.cancel')}</button>
+                      {!presetPaused && <Loader2 size={13} style={SPIN} />}
+                      {presetPaused ? (
+                        <span>{t('localModels.modelDownloadPaused')}</span>
+                      ) : (
+                        <span>
+                          {t('proxy.rulesPresetDownloading', { file: presetRun.asset })}
+                          {' '}
+                          {presetRun.total > 0
+                            ? `${Math.min(100, Math.round((presetRun.downloaded / presetRun.total) * 100))}%`
+                            : `${(presetRun.downloaded / 1_048_576).toFixed(1)} MB`}
+                        </span>
+                      )}
+                      {presetPaused && (
+                        <>
+                          <span>{t('localModels.modelDownloadPaused')}</span>
+                          <button className="btn btn-sm" onClick={() => resumeTransfer('mihomo:geo:machine')}>{t('localModels.modelDownloadResume')}</button>
+                        </>
+                      )}
+                      <button className="btn btn-sm" onClick={() => cancelTransfer('mihomo:geo:machine')}>{t('common.cancel')}</button>
                     </div>
                   )}
                 </div>

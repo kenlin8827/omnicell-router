@@ -12,7 +12,7 @@ import { progressPercent } from '../../lib/progress';
  * did.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Download, Loader2 } from 'lucide-react';
+import { Download, Loader2, RefreshCw } from 'lucide-react';
 import {
   api,
   type LocalCatalogGates,
@@ -32,7 +32,7 @@ import {
   type LocalHfSearchResponse,
   type LocalModelDownloadResult,
 } from '../../lib/api';
-import { cancelTransfer, getTransferSnapshot, startTransfer, subscribeTransfers } from '../../lib/transferStore';
+import { canPauseTransfer, cancelTransfer, ensureTransferDescriptor, getTransferSnapshot, hasTransferDescriptor, pauseTransfer, restartTransfer, resumeTransfer, startTransfer, subscribeTransfers } from '../../lib/transferStore';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { useLocalModelEgress } from '../../lib/useLocalModelEgress';
@@ -50,7 +50,10 @@ import {
   filterCatalogFamilies,
   firstCatalogModelRepo,
   catalogKindOf,
+  fitBucket,
+  fitBucketFits,
   fmtBytes,
+  fmtSpeed,
   fmtSize,
   quantBits,
   persistCatalogEngines,
@@ -103,8 +106,9 @@ export interface MarketCore {
   repoFiles: Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; companions?: LocalHfCompanionEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>;
   loadRepoFiles: (repo: string, opts?: { keepStale?: boolean }) => Promise<void>;
   /** Probe the trees a first screen needs; already-loaded/in-flight repos are
-   *  skipped, so filters and remounts never re-burst the Hub. */
-  ensureRepoFiles: (repos: string[]) => Promise<void>;
+   *  skipped, so filters and remounts never re-burst the Hub. `concurrency`
+   *  overrides the background pool width for an explicit, blocking filter. */
+  ensureRepoFiles: (repos: string[], opts?: { concurrency?: number }) => Promise<void>;
   loadCurated: (keepStale?: boolean) => Promise<void>;
   /** The Recommended tab's merged rows: pinned curated + live Hub trending. */
   recommended: RecommendedItem[];
@@ -116,6 +120,9 @@ export interface MarketCore {
   setFitOnly: React.Dispatch<React.SetStateAction<boolean>>;
   detect: LocalDetectResponse | null;
   vramBudget: number | null;
+  /** True once the probe gave EITHER a VRAM or a RAM reading — the fit filter
+   *  works on RAM-only machines too, not just on NVIDIA hosts. */
+  fitAvailable: boolean;
   visibleFiles: (files: LocalHfFileEntry[]) => LocalHfFileEntry[];
   /** Fit bucket for one file on this machine, including "cannot fit": the
    *  version table labels those rows but withholds a speed they cannot reach.
@@ -478,7 +485,7 @@ export function useMarketCore(
 
   /** Run a batch of background repo-tree probes with a low concurrency cap so
    *  they never saturate the browser's 6-connection per-origin pool. */
-  const probeReposPool = useCallback(async (repos: string[], opts?: { keepStale?: boolean; signal?: AbortSignal }): Promise<void> => {
+  const probeReposPool = useCallback(async (repos: string[], opts?: { keepStale?: boolean; signal?: AbortSignal; concurrency?: number }): Promise<void> => {
     const queue = repos.filter((repo) => opts?.keepStale || !repoFilesRef.current[repo]?.files);
     if (queue.length === 0) return;
     const signal = opts?.signal ?? unmountAbortRef.current.signal;
@@ -490,7 +497,8 @@ export function useMarketCore(
         await loadRepoFiles(repo, { keepStale: opts?.keepStale, signal });
       }
     };
-    const workers = Array.from({ length: Math.min(MAX_BG_PROBE_CONCURRENCY, queue.length) }, () => worker());
+    const width = Math.min(opts?.concurrency ?? MAX_BG_PROBE_CONCURRENCY, queue.length);
+    const workers = Array.from({ length: width }, () => worker());
     await Promise.all(workers);
   }, [loadRepoFiles]);
 
@@ -671,8 +679,8 @@ export function useMarketCore(
     }
   }, [probeReposPool]);
 
-  const ensureRepoFiles = useCallback(async (repos: string[]) => {
-    await probeReposPool(repos);
+  const ensureRepoFiles = useCallback(async (repos: string[], opts?: { concurrency?: number }) => {
+    await probeReposPool(repos, opts);
   }, [probeReposPool]);
 
   // A selected engine judges the whole recommendation list. Track unresolved
@@ -748,14 +756,13 @@ export function useMarketCore(
 
   const vramBudget = detect?.report.vramMb != null ? detect.report.vramMb * 1_048_576 * 0.92 : null;
   const ramBudget = detect?.report.ramMb != null ? detect.report.ramMb * 1_048_576 * 0.9 : null;
+  const fitAvailable = vramBudget != null || ramBudget != null;
 
-  /** Hardware-fit bucket for one file; null when the probe is missing. */
-  const fitFor = (bytes: number): 'gpu' | 'split' | 'ram' | 'toobig' | null => {
-    if (vramBudget == null) return null;
-    if (bytes <= vramBudget) return 'gpu';
-    if (bytes <= vramBudget * 2.4) return 'split';
-    return ramBudget != null && bytes > ramBudget ? 'toobig' : 'ram';
-  };
+  /** Hardware-fit bucket for one file. A RAM-only probe (no NVIDIA VRAM
+   *  reading) still answers `ram` / `toobig`, so the fit filter works there;
+   *  null only when the probe gave no budget at all. */
+  const fitFor = (bytes: number): 'gpu' | 'split' | 'ram' | 'toobig' | null =>
+    fitBucket(bytes, vramBudget, ramBudget);
 
   /** Rough tokens/s for one download size on this machine (see header comment). */
   const speedForBytes = (repo: string, bytes: number): { tps: number; badge: 'smooth' | 'run' | 'slow' } | null => {
@@ -771,19 +778,17 @@ export function useMarketCore(
   };
 
 
-  /** Files visible under the current `localModels.fitOnly` filter. */
+  /** Files visible under the current `localModels.fitOnly` filter. On a
+   *  VRAM machine GPU/split placements fit (a RAM-only placement is hidden);
+   *  on a RAM-only machine the `ram` bucket is the runnable placement and only
+   *  `toobig` is hidden. No probe budget keeps every file (filter is a no-op). */
   const visibleFiles = useCallback(
     (files: LocalHfFileEntry[]): LocalHfFileEntry[] => {
-      if (!fitOnly || vramBudget == null) return files;
-      // Only GPU and split placements count as "fits": a file that needs the
-      // whole RAM (or does not fit at all) is what the switch hides.
-      return files.filter((f) => {
-        const fit = fitFor(f.size);
-        return fit === 'gpu' || fit === 'split';
-      });
+      if (!fitOnly || !fitAvailable) return files;
+      return files.filter((f) => fitBucketFits(fitFor(f.size), vramBudget));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fitOnly, vramBudget, ramBudget],
+    [fitOnly, fitAvailable, vramBudget, ramBudget],
   );
 
   /** The card-header headline: the 4–8 bit band's estimate range. The band
@@ -898,6 +903,74 @@ export function useMarketCore(
     return () => clearInterval(timer);
   }, [syncRowStates, hasActiveModelWork]);
 
+  // A resumed descriptor has no original row callbacks; refresh the installed
+  // / building state as soon as any transfer settles.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSettled = () => { void syncRowStates(); };
+    window.addEventListener('ocr:transfer-settled', onSettled);
+    return () => window.removeEventListener('ocr:transfer-settled', onSettled);
+  }, [syncRowStates]);
+
+  // The downloads strip is global, while `catalog` only holds the engine
+  // painted right now (on non-catalog tabs it defaults to the FIRST catalog
+  // engine, which may be strata rather than llm-asm). A reattached model job
+  // with no stored recipe (another tab, a fresh session, a reload race) must
+  // therefore be matched against EVERY catalog engine's table, or Pause stays
+  // hidden for a model published by another engine (e.g. llm-asm Qwen).
+  const scannedCatalogsRef = useRef(new Map<string, LocalEngineCatalog | null>());
+  const scanInFlightRef = useRef(new Set<string>());
+  const scanFailedAtRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (!catalogEngine) return;
+    const missing = Object.keys(transfers).filter((id) => {
+      const entry = transfers[id];
+      return id.startsWith('model:') && entry?.phase === 'active' && entry.reattached && !hasTransferDescriptor(id);
+    });
+    if (missing.length === 0) return;
+    const adoptFrom = (engineId: string, table: LocalEngineCatalog | null | undefined): void => {
+      if (!table) return;
+      for (const family of table.families) {
+        for (const model of family.models) {
+          const id = `model:${model.repo}/${catalogAnchor(model).path}`;
+          if (!missing.includes(id) || hasTransferDescriptor(id)) continue;
+          const current = getTransferSnapshot()[id];
+          if (!current || current.phase !== 'active' || !current.reattached) continue;
+          ensureTransferDescriptor(id, {
+            kind: 'catalog-model',
+            engineId,
+            family: family.id,
+            model: model.id,
+            repo: model.repo,
+          });
+        }
+      }
+    };
+    for (const engine of catalogEngines) {
+      if (engine.id === catalogEngine.id && catalog) {
+        adoptFrom(engine.id, catalog);
+        continue;
+      }
+      if (scannedCatalogsRef.current.has(engine.id)) {
+        adoptFrom(engine.id, scannedCatalogsRef.current.get(engine.id));
+        continue;
+      }
+      if (scanInFlightRef.current.has(engine.id)) continue;
+      const failedAt = scanFailedAtRef.current.get(engine.id);
+      if (failedAt && Date.now() - failedAt < 15_000) continue;
+      scanInFlightRef.current.add(engine.id);
+      void api.getLocalEngineCatalog(engine.id).then((answer) => {
+        scanFailedAtRef.current.delete(engine.id);
+        scannedCatalogsRef.current.set(engine.id, answer.catalog);
+        adoptFrom(engine.id, answer.catalog);
+      }).catch(() => {
+        scanFailedAtRef.current.set(engine.id, Date.now());
+      }).finally(() => {
+        scanInFlightRef.current.delete(engine.id);
+      });
+    }
+  }, [catalog, catalogEngine, catalogEngines, transfers]);
+
   /** Stream one GGUF file down (transfer key `model:<repo>/<filename>`). The loop runs
    *  at module scope — route switches never touch it; only the Cancel button
    *  or closing the app stops it (staged bytes persist either way). */
@@ -911,6 +984,16 @@ export function useMarketCore(
     );
     const withCompanions = companions.length > 0 ? { companions } : {};
     void startTransfer(transferId, {
+      descriptor: parts
+        ? { kind: 'hf-group', repo, parts, ...(companions.length > 0 ? { companions } : {}) }
+        : {
+            kind: 'hf-model',
+            repo,
+            filename: file.path,
+            ...(file.size > 0 ? { size: file.size } : {}),
+            ...(file.sha256 ? { sha256: file.sha256 } : {}),
+            ...(companions.length > 0 ? { companions } : {}),
+          },
       initial: {
         stage: 'download',
         asset: file.path,
@@ -919,8 +1002,13 @@ export function useMarketCore(
         assetIndex: 1,
         assetTotal: parts?.length ?? 1,
       },
-      request: (signal, onEvent) => parts
-        ? api.downloadHfModelGroup(repo, parts, { ...withCompanions, signal, onEvent })
+      request: (signal, onEvent, runOpts) => parts
+        ? api.downloadHfModelGroup(repo, parts, {
+          ...withCompanions,
+          signal,
+          onEvent,
+          ...(runOpts?.restart ? { restart: true } : {}),
+        })
         : api.downloadHfModel(repo, file.path, {
           ...withCompanions,
           signal,
@@ -928,6 +1016,7 @@ export function useMarketCore(
           // before it becomes a registry row.
           ...(file.sha256 ? { sha256: file.sha256 } : {}),
           ...(file.size > 0 ? { size: file.size } : {}),
+          ...(runOpts?.restart ? { restart: true } : {}),
           onEvent,
         }),
       onOk: (result: LocalModelDownloadResult) => {
@@ -957,8 +1046,13 @@ export function useMarketCore(
     );
     const assetTotal = companions.reduce((n, companion) => n + Math.max(1, companion.parts?.length ?? 1), 0);
     void startTransfer(transferId, {
+      descriptor: { kind: 'hf-companions', repo, companions },
       initial: { stage: 'download', asset: companions[0].path, downloaded: 0, total, assetIndex: 1, assetTotal },
-      request: (signal, onEvent) => api.downloadHfCompanions(repo, companions, { signal, onEvent }),
+      request: (signal, onEvent, runOpts) => api.downloadHfCompanions(repo, companions, {
+        signal,
+        onEvent,
+        ...(runOpts?.restart ? { restart: true } : {}),
+      }),
       onOk: (result: LocalModelDownloadResult) => {
         if (result.status === 'ok') {
           // A re-confirm over files already on disk transfers nothing: say
@@ -1018,12 +1112,22 @@ export function useMarketCore(
       - (model.mmproj && !includeMmproj ? model.mmproj.size : 0)
       - skippedAttachments);
     void startTransfer(transferId, {
+      descriptor: {
+        kind: 'catalog-model',
+        engineId: catalogEngine.id,
+        family: family.id,
+        model: model.id,
+        repo: model.repo,
+        ...(opts.includeMmproj === false ? { includeMmproj: false } : {}),
+        ...(opts.attachments ? { attachments: opts.attachments } : {}),
+      },
       initial: { stage: 'download', asset: anchor.path, downloaded: 0, total, assetIndex: 1, assetTotal: model.files.length },
-      request: (signal, onEvent) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, model.repo, {
+      request: (signal, onEvent, runOpts) => api.downloadLocalCatalogModel(catalogEngine.id, family.id, model.id, model.repo, {
         includeMmproj,
         ...(opts.attachments ? { attachments: opts.attachments } : {}),
         signal,
         onEvent,
+        ...(runOpts?.restart ? { restart: true } : {}),
       }),
       onOk: (result: LocalModelDownloadResult) => {
         if (result.status === 'ok') {
@@ -1052,7 +1156,8 @@ export function useMarketCore(
    *  like it did nothing. */
   const renderTransferProgress = (transferId: string, opts?: { showAsset?: boolean }): React.ReactNode | null => {
     const entry = transfers[transferId];
-    const run = entry?.phase === 'active' ? entry.run : undefined;
+    const paused = entry?.phase === 'paused';
+    const run = entry && (entry.phase === 'active' || entry.phase === 'paused') ? entry.run : undefined;
     if (!run) return null;
     const ratio = run.total > 0 ? (run.downloaded / run.total) * 100 : 0;
     const pct = (progressPercent(Math.floor(ratio)) ?? 0);
@@ -1063,7 +1168,7 @@ export function useMarketCore(
     const pctLabel = run.total > 0 ? `${ratio < 10 ? ratio.toFixed(1) : String(pct)}%` : '';
     const assetName = run.asset.split('/').pop() || run.asset;
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 150 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 170 }}>
         {/* A row's cell inherits its identity from the row; the companions
             footer has no row, so it must name the file being fetched. */}
         {opts?.showAsset && assetName && (
@@ -1081,27 +1186,68 @@ export function useMarketCore(
             {assetName}
           </span>
         )}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' }}>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', minWidth: 34 }}>{pctLabel}</span>
-          <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>
-            {t('common.cancel')}
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'space-between' }}>
+          <span
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: paused ? 'var(--accent-amber)' : 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', minWidth: 34 }}
+            title={paused ? t('localModels.modelDownloadPaused') : undefined}
+          >
+            {!paused && <span className="model-transfer-live" aria-hidden="true" />}
+            {paused ? t('localModels.modelDownloadPaused') : pctLabel}
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {paused ? (
+              <>
+                <button className="btn btn-sm" onClick={() => resumeTransfer(transferId)}>
+                  {t('localModels.modelDownloadResume')}
+                </button>
+                <button className="btn btn-sm" onClick={() => restartTransfer(transferId)}>
+                  {t('localModels.modelDownloadRestart')}
+                </button>
+              </>
+            ) : canPauseTransfer(transferId) ? (
+              <button className="btn btn-sm" onClick={() => pauseTransfer(transferId)}>
+                {t('localModels.modelDownloadPause')}
+              </button>
+            ) : null}
+            <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>
+              {t('common.cancel')}
+            </button>
+          </span>
         </div>
-        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-          {run.total > 0 ? `${fmtBytes(run.downloaded)} / ${fmtSize(run.total)}` : fmtBytes(run.downloaded)}
+        <span style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+          <span>{run.total > 0 ? `${fmtBytes(run.downloaded)} / ${fmtSize(run.total)}` : fmtBytes(run.downloaded)}</span>
+          {!paused && entry?.phase === 'active' && run.speedBps != null && (
+            <span style={{ color: run.speedBps > 0 ? 'var(--text-main)' : 'var(--text-dim)' }}>{fmtSpeed(run.speedBps)}</span>
+          )}
         </span>
-        <div style={{ height: 3, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
-          <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
+        <div className="model-transfer-track">
+          <div
+            className="model-transfer-fill"
+            style={{ width: `${pct}%`, background: paused ? 'var(--accent-amber)' : 'var(--accent)' }}
+          />
+          {!paused && <div className="model-transfer-shimmer" aria-hidden="true" />}
         </div>
       </div>
     );
   };
 
   const renderTransferCell = (transferId: `model:${string}`, onStart: () => void) => renderTransferProgress(transferId) ?? (
-    <button className="btn btn-sm btn-primary" style={ACTION_BTN_STYLE} onClick={onStart}>
-      <Download size={13} />
-      <span>{t('localModels.modelDownload')}</span>
-    </button>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <button className="btn btn-sm btn-primary" style={ACTION_BTN_STYLE} onClick={onStart}>
+        <Download size={13} />
+        <span>{t('localModels.modelDownload')}</span>
+      </button>
+      {hasTransferDescriptor(transferId) && (
+        <button
+          className="btn btn-sm"
+          title={t('localModels.modelDownloadRestart')}
+          aria-label={t('localModels.modelDownloadRestart')}
+          onClick={() => restartTransfer(transferId)}
+        >
+          <RefreshCw size={12} />
+        </button>
+      )}
+    </span>
   );
 
   /** Registry-backed state of one downloaded row, shared by the engine catalog
@@ -1218,6 +1364,7 @@ export function useMarketCore(
     setFitOnly,
     detect,
     vramBudget,
+    fitAvailable,
     visibleFiles,
     fitFor,
     speedForBytes,

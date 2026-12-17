@@ -143,17 +143,45 @@ export interface WireHistoryTurn {
   toolResults?: WireToolResult[];
 }
 
-/** True when the latest completed assistant turn asked for tools that never
- *  ran. Anthropic / Responses reject a follow-up user message after bare
- *  `tool_use` / `function_call` with no results. */
-export function hasUnansweredToolCalls(turns: readonly WireHistoryTurn[]): boolean {
+/** Default number of tool rounds one user turn auto-executes in the
+ *  playground before it stops and hands the pending calls back to the
+ *  operator. Bounded so a model that keeps calling tools cannot spin forever
+ *  while every round resends the whole history. */
+export const PLAYGROUND_DEFAULT_TOOL_ROUNDS = 8;
+/** Upper bound the per-conversation "max tool rounds" knob clamps to. */
+export const PLAYGROUND_MAX_TOOL_ROUNDS = 20;
+
+/** Clamp an operator-entered tool round limit to 1..20; blanks, non-numbers
+ *  and NaN fall back to the default rather than disabling the loop. */
+export function toolRoundLimit(raw: unknown): number {
+  const value =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw)
+        : Number.NaN;
+  if (!Number.isFinite(value)) return PLAYGROUND_DEFAULT_TOOL_ROUNDS;
+  return Math.min(PLAYGROUND_MAX_TOOL_ROUNDS, Math.max(1, Math.floor(value)));
+}
+
+/** Index of the latest completed assistant turn whose tool calls never ran —
+ *  the turn the playground's pending-tool guard and recovery actions target.
+ *  -1 when there is nothing pending. */
+export function unansweredToolTurnIndex(turns: readonly WireHistoryTurn[]): number {
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const turn = turns[i]!;
     if (turn.error || turn.pending) continue;
     if (turn.role !== 'assistant') continue;
-    return Boolean(turn.toolCalls?.length && !turn.toolResults?.length);
+    return turn.toolCalls?.length && !turn.toolResults?.length ? i : -1;
   }
-  return false;
+  return -1;
+}
+
+/** True when the latest completed assistant turn asked for tools that never
+ *  ran. Anthropic / Responses reject a follow-up user message after bare
+ *  `tool_use` / `function_call` with no results. */
+export function hasUnansweredToolCalls(turns: readonly WireHistoryTurn[]): boolean {
+  return unansweredToolTurnIndex(turns) >= 0;
 }
 
 /**

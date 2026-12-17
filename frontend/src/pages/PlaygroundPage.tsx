@@ -23,7 +23,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, Eye, EyeOff, GitBranch, ImagePlus, Link2, Loader2, Pencil, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
+import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, Eye, EyeOff, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api, type ApiKeyItem } from '../lib/api';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../lib/defaults';
@@ -60,6 +60,10 @@ import {
   imageBytes,
   mergeUsage,
   parseWireImageInput,
+  PLAYGROUND_DEFAULT_TOOL_ROUNDS,
+  PLAYGROUND_MAX_TOOL_ROUNDS,
+  toolRoundLimit,
+  unansweredToolTurnIndex,
   wireHistoryFromTurns,
   wireImageUrl,
   type ChatProtocolId,
@@ -155,11 +159,6 @@ const savePromptPresets = (presets: PromptPreset[]) => {
 
 const PG_CHAT_KEY = 'ocr_playground_chats';
 const PG_DECISION_KEY = 'ocr_playground_decisions';
-/** How many tool rounds one turn may run before the playground stops driving
- *  the loop. A model that keeps calling tools would otherwise spin forever, and
- *  every round resends the whole history (attachments included). */
-const PG_MAX_TOOL_ROUNDS = 5;
-
 /** Every sandbox tool name, in panel order — the "select all" shortcut. */
 const ALL_TOOL_NAMES = PLAYGROUND_TOOLS.map((tool) => tool.name);
 
@@ -251,6 +250,9 @@ interface PgChatParams {
   temperature: string;
   maxTokens: string;
   effort: string;
+  /** Auto-executed tool rounds one user turn may run before the loop stops
+   *  and hands the pending calls back to the operator (1..20). */
+  maxToolRounds: string;
   /** Sandbox tool names, as checked in the panel. Names removed from
    *  `PLAYGROUND_TOOLS` later simply stop matching — see `toolDefs`. */
   tools: string[];
@@ -276,6 +278,10 @@ const sanitizeChatParams = (raw: unknown): PgChatParams | undefined => {
     temperature: typeof p.temperature === 'string' ? p.temperature : '',
     maxTokens: typeof p.maxTokens === 'string' ? p.maxTokens : '',
     effort: typeof p.effort === 'string' ? p.effort : '',
+    maxToolRounds:
+      typeof p.maxToolRounds === 'string' && /^\d+$/.test(p.maxToolRounds)
+        ? p.maxToolRounds
+        : String(PLAYGROUND_DEFAULT_TOOL_ROUNDS),
     // Unknown names are dropped against the CURRENT tool table: a sandbox tool
     // renamed or removed in a later release would otherwise sit in the count
     // ("all selected" never enabling, a stale selection never clearing) while
@@ -1211,7 +1217,9 @@ const TurnBubble: React.FC<{
   onRegenerate?: () => void;
   onFork?: () => void;
   onRevert?: () => void;
-}> = ({ turn, onRegenerate, onFork, onRevert }) => {
+  onRunPendingTools?: () => void;
+  onClearPendingTools?: () => void;
+}> = ({ turn, onRegenerate, onFork, onRevert, onRunPendingTools, onClearPendingTools }) => {
   const { t } = useI18n();
   const navigate = useNavigate();
   const toast = useToast();
@@ -1287,6 +1295,30 @@ const TurnBubble: React.FC<{
   if (onRegenerate) actions.push({ key: 'regen', icon: <RotateCcw size={11} />, title: t('chat.regenerate'), onClick: onRegenerate });
   if (onFork) actions.push({ key: 'fork', icon: <GitBranch size={11} />, title: t('chat.forkFrom'), onClick: onFork });
   if (onRevert) actions.push({ key: 'revert', icon: <Undo2 size={11} />, title: t(isUser ? 'chat.revertPrompt' : 'chat.revertTo'), onClick: onRevert });
+  // Recovery controls for a turn whose tool calls never ran (round cap hit or
+  // auto-run off). Kept visible rather than hover-revealed — this is the one
+  // thing standing between the operator and the next message.
+  const pendingActions =
+    !isUser &&
+    turn.toolCalls &&
+    turn.toolCalls.length > 0 &&
+    !turn.toolResults?.length &&
+    (onRunPendingTools || onClearPendingTools) ? (
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 8 }}>
+        {onRunPendingTools && (
+          <button type="button" className="btn btn-primary btn-sm" onClick={onRunPendingTools}>
+            <Play size={11} />
+            <span>{t('chat.toolRunPending')}</span>
+          </button>
+        )}
+        {onClearPendingTools && (
+          <button type="button" className="btn btn-sm" onClick={onClearPendingTools}>
+            <Eraser size={11} />
+            <span>{t('chat.toolClearPending')}</span>
+          </button>
+        )}
+      </div>
+    ) : null;
   return (
     <div
       style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: isUser ? 'flex-end' : 'flex-start' }}
@@ -1407,6 +1439,7 @@ const TurnBubble: React.FC<{
             <ToolCallList calls={turn.toolCalls} results={turn.toolResults} />
           </div>
         )}
+        {pendingActions}
 
         {turn.error && (
           <pre
@@ -1570,6 +1603,7 @@ const TurnBubble: React.FC<{
             {!isUser && turn.toolCalls && turn.toolCalls.length > 0 && (
               <ToolCallList calls={turn.toolCalls} results={turn.toolResults} defaultOpen />
             )}
+            {pendingActions}
           </div>
         </Dialog>
       )}
@@ -1826,6 +1860,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   const [temperature, setTemperature] = useState(() => seedParams?.temperature ?? '');
   const [maxTokens, setMaxTokens] = useState(() => seedParams?.maxTokens ?? '');
   const [effort, setEffort] = useState(() => seedParams?.effort ?? '');
+  const [maxToolRounds, setMaxToolRounds] = useState(
+    () => seedParams?.maxToolRounds ?? String(PLAYGROUND_DEFAULT_TOOL_ROUNDS)
+  );
   const [promptPresets, setPromptPresets] = useState<PromptPreset[]>(loadPromptPresets);
   const [presetDialogOpen, setPresetDialogOpen] = useState(false);
   const [presetDraftName, setPresetDraftName] = useState('');
@@ -1956,7 +1993,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     turns, draft, systemPrompt, model, protocol, playgroundSessionId, activeChatId, compaction,
-    stream, temperature, maxTokens, effort, selectedTools, toolChoice, parallelTools, autoRunTools, keyId,
+    stream, temperature, maxTokens, effort, selectedTools, toolChoice, parallelTools, autoRunTools, maxToolRounds, keyId,
   ]);
   useEffect(() => {
     if (!activeChatId) return;
@@ -1985,6 +2022,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     temperature,
     maxTokens,
     effort,
+    maxToolRounds,
     tools: [...selectedTools],
     toolChoice,
     parallelTools,
@@ -2001,6 +2039,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     setTemperature(params.temperature);
     setMaxTokens(params.maxTokens);
     setEffort(params.effort);
+    setMaxToolRounds(params.maxToolRounds);
     setSelectedTools([...params.tools]);
     setToolChoice(params.toolChoice);
     setParallelTools(params.parallelTools);
@@ -3013,6 +3052,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     withCompaction = true,
   ): Promise<{ content: string; calls: WireToolCall[] } | null> => {
     let last: { content: string; calls: WireToolCall[] } | null = null;
+    const roundCap = toolRoundLimit(maxToolRounds);
     for (let round = 0; ; round += 1) {
       if (abortRef.current !== controller) return null;
       const assistantId = nextIdRef.current++;
@@ -3028,7 +3068,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       if (!outcome || abortRef.current !== controller) return null;
       last = outcome;
       if (outcome.calls.length === 0) return last;
-      if (!autoRunTools || round >= PG_MAX_TOOL_ROUNDS) return last;
+      if (!autoRunTools || round >= roundCap) return last;
 
       const results: WireToolResult[] = outcome.calls.map((call) => ({
         id: call.id,
@@ -3129,6 +3169,73 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         setBusy(false);
       }
     }
+  };
+
+  /** Execute the last unanswered assistant turn's calls in the sandbox, attach
+   *  the results to that SAME turn, and let the loop continue — what the
+   *  automatic loop would have done had it not stopped at the round cap or on
+   *  the operator's pause. Result ids stay the model's call ids so the next
+   *  request pairs them exactly. */
+  const continuePendingTools = async () => {
+    if (busy || compactBusy || replayRun !== null) return;
+    const index = unansweredToolTurnIndex(turns);
+    if (index < 0) return;
+    if (!activeKey) {
+      toast.error(t('chat.noKey'));
+      return;
+    }
+    if (decisionWire) {
+      toast.error(t('chat.decisionBlocked'));
+      return;
+    }
+    const target = turns[index]!;
+    const calls = target.toolCalls ?? [];
+    if (calls.length === 0) return;
+    const results: WireToolResult[] = calls.map((call) => ({
+      id: call.id,
+      name: call.name,
+      content: runPlaygroundTool(call.name, call.arguments),
+    }));
+    const nextTurns = turns.map((turn, i) => (i === index ? { ...turn, toolResults: results } : turn));
+    // Tool results attach to the pending turn in place. If the compacted
+    // window already covered that turn, drop the window so the updated turn
+    // (and its results) are sent instead of being filtered out.
+    const rewindsBeforeCompaction =
+      compactActive && compaction !== undefined && target.id <= compaction.throughTurnId;
+    if (rewindsBeforeCompaction) setCompaction(undefined);
+    setTurns(nextTurns);
+    const history = buildHistory(undefined, nextTurns, rewindsBeforeCompaction);
+    setBusy(true);
+    const convId = activeChatId;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const outcome = await runTurns(history, controller, !rewindsBeforeCompaction);
+      if (outcome) autoTitle(convId, history, outcome.content, { model, protocol });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
+    }
+  };
+
+  /** Discard the unanswered tool calls so the next message is no longer
+   *  blocked. A turn that carried only calls disappears entirely; one that
+   *  also carried assistant text keeps that text with the calls removed. */
+  const clearPendingToolCalls = () => {
+    if (busy || compactBusy || replayRun !== null) return;
+    const index = unansweredToolTurnIndex(turns);
+    if (index < 0) return;
+    const target = turns[index]!;
+    const keepTurn = Boolean(target.content.trim() || target.reasoning?.trim());
+    setTurns(
+      keepTurn
+        ? turns.map((turn, i) =>
+            i === index ? { ...turn, toolCalls: undefined, toolResults: undefined } : turn
+          )
+        : turns.filter((_, i) => i !== index),
+    );
   };
 
   const stop = () => abortRef.current?.abort();
@@ -3591,6 +3698,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       })}
     </>
   );
+
+  const pendingToolIndex = unansweredToolTurnIndex(turns);
 
   // Layout: the tab row is page chrome and sits outside the scroll region. In
   // chat mode that region is `overflow: hidden`, so the chat card owns the
@@ -4243,6 +4352,33 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       />
                       <span>{t('chat.toolAutoRun')}</span>
                     </label>
+                    <label
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-sm)' }}
+                      title={t('chat.toolMaxRoundsTip', { max: PLAYGROUND_MAX_TOOL_ROUNDS })}
+                    >
+                      <span>{t('chat.toolMaxRounds')}</span>
+                      <input
+                        className="input"
+                        type="number"
+                        min={1}
+                        max={PLAYGROUND_MAX_TOOL_ROUNDS}
+                        step={1}
+                        value={maxToolRounds}
+                        onChange={(e) => setMaxToolRounds(e.target.value)}
+                        onBlur={(e) =>
+                          setMaxToolRounds(
+                            e.currentTarget.value.trim() === ''
+                              ? String(PLAYGROUND_DEFAULT_TOOL_ROUNDS)
+                              : String(toolRoundLimit(e.currentTarget.value))
+                          )
+                        }
+                        aria-label={t('chat.toolMaxRounds')}
+                        style={{
+                          width: 64, padding: '3px 6px', minHeight: 0,
+                          fontSize: 'var(--text-sm)', fontFamily: FONT_MONO,
+                        }}
+                      />
+                    </label>
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -4556,6 +4692,16 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                         turn={turn}
                         onRegenerate={
                           turn.role === 'assistant' && i === turns.length - 1 && !busy && !compactBusy && replayRun === null ? regenerate : undefined
+                        }
+                        onRunPendingTools={
+                          i === pendingToolIndex && !busy && !compactBusy && replayRun === null
+                            ? () => { void continuePendingTools(); }
+                            : undefined
+                        }
+                        onClearPendingTools={
+                          i === pendingToolIndex && !busy && !compactBusy && replayRun === null
+                            ? clearPendingToolCalls
+                            : undefined
                         }
                         // Fork is offered on EVERY turn (that is the point: branch
                         // between any two messages). A user turn is un-sent even

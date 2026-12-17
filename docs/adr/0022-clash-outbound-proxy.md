@@ -1100,3 +1100,52 @@ set — that shape predates `mode` and still asks for the core.
 > the archive the `.part` held. The geo amendment's older wording, "each written to
 > a temporary file and renamed over the old one", is replaced by that sentence:
 > `refresh: true` still never trades a working database for a broken one.
+
+> **Amendment — console-closed model downloads are server-owned jobs.** Closing
+> or reloading a console tab must not abort a multi-GB model download. The local
+> model download routes (`backend/src/routes/local-models.ts`) keep their
+> `liveTransfers` registry for explicit cancel, but `startEngineTransfer` now
+> treats `raw.on('close')` as stream detach only: the server-side job keeps
+> fetching, verifying and registering the model after the browser goes away. A
+> second request for the same transfer id supersedes the old run (`abort` with
+> `superseded by a new transfer`) so two attempts cannot write one `.part`; the
+> next attempt resumes it (`Range`) by ADR-0022 rules. `frontend/src/lib/transferStore.ts`
+> therefore no longer posts `cancelLocalTransfer` on `pagehide`; only the
+> operator's Cancel button stops a transfer. `backend/src/local/model-store.ts`
+> adds a retry watchdog: transient `download-failed` / `download-incomplete`
+> results retry up to 8 times with 2s→20s exponential backoff, each attempt
+> resuming the kept `.part`/sidecar; checksum/cap/write failures and explicit
+> aborts never retry. Proxy/mihomo transfers keep their existing page-unmount
+> cancel contract.
+
+> **Amendment — refreshed consoles reattach to gateway-side downloads.** Since
+> the browser stream is detachable, a page reload used to leave the job running
+> with no progress strip on screen. `startEngineTransfer` now keeps the latest
+> `stage`/`download-start`/`progress` values per transfer and caches finished
+> outcomes for 10s; `GET /api/admin/local-models/engines/transfers` exposes
+> `{ transfers, finished }`. `frontend/src/lib/transferStore.ts` polls that
+> snapshot while any transfer subscriber is mounted and rebuilds entries for jobs
+> the page owns no stream for (local streams win). Reattached entries show a
+> Cancel button only (pause/resume needs the original request closure), and
+> Cancel posts the gateway cancel endpoint directly. Showing the bar again never
+> starts a second download.
+
+> **Amendment — switching a mirror keeps a digest-pinned part.** Changing the
+> Hugging Face endpoint changes the download URL, which used to fail the
+> sidecar's URL check and delete the staged `.part`, restarting tens of GB from
+> zero. `readableSidecar` now also accepts a different URL when BOTH the sidecar
+> and the caller pin the same `sha256` (the bytes are content-addressed, so any
+> mirror serving that digest has the identical tail); without a pinned digest a
+> different URL still restarts from zero. When the source differs from the one
+> that recorded the sidecar, `downloadAssetToFile` omits `If-Range` (the foreign
+> validator would only provoke a 200 and a discarded prefix) and relies on the
+> post-download sha256 audit to catch any splice. Same-URL retries are unchanged.
+
+> **Follow-up — the recipe lookup scans every catalog engine.** The downloads
+> strip is global, while the market's `catalog` state holds only the engine tab
+> currently painted (on non-catalog tabs it defaults to the first catalog
+> engine, e.g. strata). A reattached Qwen download whose recipe was not stored
+> therefore matched nothing and kept showing Cancel only. The console now scans
+> every catalog engine's table (bounded cache, short failure backoff) to adopt
+> the model's recipe, so Pause/Resume appears regardless of which tab or engine
+> is open.

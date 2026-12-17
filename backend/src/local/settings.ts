@@ -54,6 +54,10 @@ export interface LocalModelSettings {
   hfToken?: string;
   /** GGUF storage directory override. Absent = `<ocrHome>/models`. */
   modelsDir?: string;
+  /** Python package index URL override (pip), used by pip installs the
+   *  gateway spawns (the poly-strata front-end). Absent = env PIP_INDEX_URL /
+   *  the interpreter's own pip config / public PyPI. */
+  pipIndex?: string;
   /** The egress the market's reads and downloads take (ADR-0022 / ADR-0044).
    *  Absent = `direct`. */
   egress?: LocalEgress;
@@ -79,7 +83,18 @@ export interface LocalModelSettings {
    *  is watched only while its row is `true`; sync registers NEW GGUF files
    *  in place and never removes a row whose file disappeared. */
   librarySync?: LocalLibrarySyncSettings;
+  /** Parallel range connections per large download (ADR-0059): 1 = sequential,
+   *  2..MAX_DOWNLOAD_CONNECTIONS = split the file across that many connections.
+   *  Absent = DEFAULT_DOWNLOAD_CONNECTIONS. */
+  downloadConnections?: number;
 }
+
+/** Parallel range connections for a single-source transfer (ADR-0059). The
+ *  default is deliberately modest — a single CDN connection is often capped
+ *  around 11 MB/s while the host link allows far more, and six streams clear
+ *  that cap without hammering the origin. */
+export const DEFAULT_DOWNLOAD_CONNECTIONS = 6;
+export const MAX_DOWNLOAD_CONNECTIONS = 16;
 
 /** The market's egress: `direct` uses the runtime's own fetch, `proxy` the
  *  operator's outbound endpoint — never a third "guess" egress. */
@@ -150,7 +165,7 @@ export function readLocalModelSettings(): LocalModelSettings {
     const parsed = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return {};
     const out: LocalModelSettings = {};
-    for (const key of ['hfEndpoint', 'hfToken', 'modelsDir'] as const) {
+    for (const key of ['hfEndpoint', 'hfToken', 'modelsDir', 'pipIndex'] as const) {
       const value = parsed[key];
       if (typeof value === 'string' && value.trim()) out[key] = value.trim();
     }
@@ -230,6 +245,16 @@ export function readLocalModelSettings(): LocalModelSettings {
       }
       if (Object.keys(clean).length > 0) out.librarySync = clean;
     }
+    // Parallel connections: a hand-edited junk value falls back to the default
+    // rather than breaking downloads; only a bounded integer is honoured.
+    if (
+      typeof parsed.downloadConnections === 'number' &&
+      Number.isInteger(parsed.downloadConnections) &&
+      parsed.downloadConnections >= 1 &&
+      parsed.downloadConnections <= MAX_DOWNLOAD_CONNECTIONS
+    ) {
+      out.downloadConnections = parsed.downloadConnections;
+    }
     return out;
   } catch {
     return {};
@@ -250,6 +275,16 @@ export function resolveHfEndpoint(): { url: string; source: SettingsSource } {
   const env = process.env.HF_ENDPOINT?.trim() || process.env.OCR_HF_ENDPOINT?.trim();
   if (env) return { url: normalizeMirrorUrl(env), source: 'env' };
   return { url: 'https://huggingface.co', source: 'default' };
+}
+
+/** Effective pip index URL (trailing slashes stripped). The origin is the
+ *  simple-index root pip expects (`--index-url`). */
+export function resolvePipIndex(): { url: string; source: SettingsSource } {
+  const stored = readLocalModelSettings().pipIndex;
+  if (stored) return { url: normalizeMirrorUrl(stored), source: 'setting' };
+  const env = process.env.PIP_INDEX_URL?.trim();
+  if (env) return { url: normalizeMirrorUrl(env), source: 'env' };
+  return { url: 'https://pypi.org/simple', source: 'default' };
 }
 
 /** Effective bearer token ('' when anonymous). */
@@ -293,6 +328,13 @@ export function resolveEngineEnabled(engineId: string, enabledByDefault = true):
   const stored = readLocalModelSettings().engines?.[engineId]?.enabled;
   if (typeof stored === 'boolean') return stored;
   return enabledByDefault !== false;
+}
+
+/** Effective parallel download connections (ADR-0059). */
+export function resolveDownloadConnections(): { connections: number; source: SettingsSource } {
+  const stored = readLocalModelSettings().downloadConnections;
+  if (typeof stored === 'number') return { connections: stored, source: 'setting' };
+  return { connections: DEFAULT_DOWNLOAD_CONNECTIONS, source: 'default' };
 }
 
 /** Enabled library sources, in the console's fixed order. Reads the store on

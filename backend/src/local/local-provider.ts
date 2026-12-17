@@ -462,7 +462,30 @@ export function localModelRegistrations(): ModelRegistration[] {
   return out;
 }
 
+/**
+ * The served context window, taken from the host-side last-launch forms
+ * (`launchDefaults.<engine>.ctx`). The registration is what the gateway's
+ * pre-dial context budget reads; without it every local model fell back to
+ * the 16 384-token default even when the run served 32 768, so a request the
+ * engine could take was refused before dial. Highest declared ctx across
+ * engines wins (a multi-engine record's installed engines are alternatives,
+ * and `meta.maxCtx` is the file's theoretical ceiling — never the served
+ * window, so it is deliberately NOT used). Absent when no launch was ever
+ * recorded: the budget keeps its default rather than inventing a number.
+ */
+function localContextWindow(model: InstalledModel): number | undefined {
+  let max: number | undefined;
+  for (const form of Object.values(model.launchDefaults ?? {})) {
+    const ctx = form?.ctx;
+    if (typeof ctx === 'number' && Number.isSafeInteger(ctx) && ctx > 0) {
+      max = max === undefined ? ctx : Math.max(max, ctx);
+    }
+  }
+  return max;
+}
+
 function registrationFor(model: InstalledModel): ModelRegistration {
+  const contextWindow = localContextWindow(model);
   return {
     id: localModelId(model),
     provider: LOCAL_PROVIDER_ID,
@@ -471,5 +494,6 @@ function registrationFor(model: InstalledModel): ModelRegistration {
     tier: undefined,
     pricing: { input: 0, output: 0, cacheRead: 0 },
     wire: 'openai-chat',
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
 }

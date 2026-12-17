@@ -65,6 +65,16 @@ export const fmtBytes = (bytes: number): string => {
   return `${Math.max(0, Math.round(bytes / 1024))} KB`;
 };
 
+/** Current transfer rate, measured from the moving progress samples. Kept
+ *  separate from byte totals so a slow crawl still shows whether bytes move. */
+export const fmtSpeed = (bytesPerSecond: number): string => {
+  const rate = Math.max(0, bytesPerSecond);
+  if (rate >= 1_073_741_824) return `${(rate / 1_073_741_824).toFixed(2)} GiB/s`;
+  if (rate >= 1_048_576) return `${(rate / 1_048_576).toFixed(1)} MB/s`;
+  if (rate >= 1024) return `${(rate / 1024).toFixed(0)} KB/s`;
+  return `${Math.round(rate)} B/s`;
+};
+
 const COMPACT_COUNT = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 export const fmtCompact = (value: number): string => COMPACT_COUNT.format(value);
 
@@ -134,6 +144,51 @@ export const catalogKindOf = (family: LocalEngineCatalogFamily): CatalogKind =>
  */
 export const catalogModelReadsPictures = (model: LocalEngineCatalogModel): boolean =>
   model.mmproj != null || model.files.some((file) => file.role === 'vision');
+
+/** The role vocabulary engine-catalog files declare, in the order a size row
+ *  shows them: `pack` / `dense` are the weights, `ple` / `embd` are required
+ *  sidecars, `mtp` / `vision` are optional features, `tokenizer` / `template`
+ *  are launch inputs. A role this build has no copy for still renders by its
+ *  raw name — the row never hides a file the engine's own table declares. */
+export const CATALOG_ROLE_ORDER = ['pack', 'dense', 'ple', 'embd', 'mtp', 'vision', 'tokenizer', 'template'] as const;
+
+const CATALOG_ROLE_KEYS: Record<string, string> = {
+  pack: 'catalogRolePack',
+  dense: 'catalogRoleDense',
+  ple: 'catalogPleBadge',
+  embd: 'catalogRoleEmbd',
+  mtp: 'catalogRoleMtp',
+  vision: 'catalogRoleVision',
+  tokenizer: 'catalogRoleTokenizer',
+  template: 'catalogRoleTemplate',
+};
+
+export interface CatalogRoleGroup {
+  role: string;
+  /** i18n key under `localModels`; undefined for a role with no copy yet. */
+  key?: string;
+  files: LocalEngineCatalogFile[];
+}
+
+/** One catalog size's files grouped by the role they play — the PLE table,
+ *  the token embedding, the pack files, a draft sidecar — known roles first
+ *  in the declared order, unknown roles after (alphabetical). */
+export const catalogRoleGroups = (model: LocalEngineCatalogModel): CatalogRoleGroup[] => {
+  const byRole = new Map<string, LocalEngineCatalogFile[]>();
+  for (const file of model.files) {
+    if (!file.role) continue;
+    const list = byRole.get(file.role);
+    if (list) list.push(file);
+    else byRole.set(file.role, [file]);
+  }
+  const rank = (role: string): number => {
+    const at = (CATALOG_ROLE_ORDER as readonly string[]).indexOf(role);
+    return at === -1 ? CATALOG_ROLE_ORDER.length : at;
+  };
+  return [...byRole.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([role, files]) => ({ role, key: CATALOG_ROLE_KEYS[role], files }));
+};
 
 /** Roles a catalog download may SKIP: a drafter sidecar and a vision pack are
  *  FEATURES (draft speed, pictures), while every other role is a launch
@@ -212,10 +267,90 @@ export const groupCatalogByFamily = (
   return groups;
 };
 
-/** The first surviving catalog card key, for accordion auto-open on a filter. */
+/** Quant sizes inside one model card are ordered by total download size,
+ *  smallest first (ties resolved by id for a stable order). */
+export const compareCatalogModelsBySize = (a: LocalEngineCatalogModel, b: LocalEngineCatalogModel): number =>
+  a.downloadBytes - b.downloadBytes || a.id.localeCompare(b.id);
+
+/** Parameter scale parsed from a catalog model id (`35B-A3B` → 35, `0.8B` → 0.8). */
+export const catalogParamBillions = (id: string): number => {
+  const match = id.match(/(\d+(?:\.\d+)?)B/i);
+  return match ? Number(match[1]) : 0;
+};
+
+/** Model cards lead most-advanced-first: parameter scale descending, newest
+ *  release (`createdAt`) descending, then repo id. Family order itself is the
+ *  catalog declaration order (newest / most advanced family first). */
+export const compareCatalogModelCards = (a: LocalEngineCatalogModel, b: LocalEngineCatalogModel): number =>
+  catalogParamBillions(b.id) - catalogParamBillions(a.id)
+  || (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+  || a.repo.localeCompare(b.repo);
+
+/** Flatten a family's rows in card display order: models most-advanced-first,
+ *  quant sizes ascending inside each repository card. */
+export const orderCatalogModels = (models: LocalEngineCatalogModel[]): LocalEngineCatalogModel[] => {
+  const byRepo = new Map<string, LocalEngineCatalogModel[]>();
+  for (const model of models) {
+    const rows = byRepo.get(model.repo);
+    if (rows) rows.push(model);
+    else byRepo.set(model.repo, [model]);
+  }
+  return [...byRepo.values()]
+    .sort((a, b) => compareCatalogModelCards(a[0], b[0]))
+    .flatMap((rows) => rows.sort(compareCatalogModelsBySize));
+};
+
+export interface CatalogModelGroup {
+  key: string;
+  /** The repo this card represents (`repo = huggingface model repo`). */
+  repo: string;
+  /** First family contributing rows — header/layout metadata. */
+  family: LocalEngineCatalogFamily;
+  rows: CatalogModelRow[];
+  families: LocalEngineCatalogFamily[];
+}
+
+/** Group filtered catalog rows into ONE card per MODEL repository (the
+ *  HuggingFace layout): a model's quant sizes live inside its own card, never
+ *  mixed with sibling parameter sizes or other repos. Cards follow family
+ *  order then advanced-first card priority; sizes inside each card stay
+ *  ascending by total download size. */
+export const groupCatalogByModel = (
+  rows: { family: LocalEngineCatalogFamily; models: LocalEngineCatalogModel[] }[],
+): CatalogModelGroup[] => {
+  const groups: CatalogModelGroup[] = [];
+  const byRepo = new Map<string, CatalogModelGroup>();
+  for (const { family, models } of rows) {
+    if (models.length === 0) continue;
+    for (const model of models) {
+      let group = byRepo.get(model.repo);
+      if (!group) {
+        group = { key: model.repo, repo: model.repo, family, rows: [], families: [] };
+        byRepo.set(model.repo, group);
+        groups.push(group);
+      }
+      group.rows.push({ family, model });
+      if (!group.families.includes(family)) group.families.push(family);
+    }
+  }
+  for (const group of groups) {
+    group.rows.sort((a, b) => compareCatalogModelsBySize(a.model, b.model));
+  }
+  const familyOrder = new Map<string, number>();
+  rows.forEach(({ family }, index) => {
+    if (!familyOrder.has(family.id)) familyOrder.set(family.id, index);
+  });
+  groups.sort((a, b) =>
+    (familyOrder.get(a.family.id) ?? 0) - (familyOrder.get(b.family.id) ?? 0)
+    || compareCatalogModelCards(a.rows[0].model, b.rows[0].model)
+    || a.repo.localeCompare(b.repo));
+  return groups;
+};
+
+/** The first surviving catalog model card key, for accordion auto-open on a filter. */
 export const firstCatalogModelRepo = (
   rows: { family: LocalEngineCatalogFamily; models: LocalEngineCatalogModel[] }[],
-): string | null => groupCatalogByFamily(rows)[0]?.key ?? null;
+): string | null => groupCatalogByModel(rows)[0]?.key ?? null;
 
 export const filterCatalogFamilies = (
   families: LocalEngineCatalogFamily[],
@@ -236,7 +371,7 @@ export const filterCatalogFamilies = (
     // pack converted FOR the engine is finished work, not a source): untouched.
     const nativeModels = family.models.filter((model) =>
       !(catalogAnchor(model)?.path ?? '').toLowerCase().endsWith('.gguf'));
-    const available = nativeModels.length > 0 ? nativeModels : family.models;
+    const available = orderCatalogModels(nativeModels.length > 0 ? nativeModels : family.models);
     // Drop families with no size rows so an empty card never renders. The same
     // pass applies the family axis to the sizes, not just the header, so a
     // filtered catalog never shows a header whose every body row is hidden.
@@ -392,18 +527,22 @@ export const CatKindChip: React.FC<{
 };
 
 export const CURATED: CuratedRepo[] = [
-  { repo: 'prism-ml/Ternary-Bonsai-8B-gguf', name: 'Ternary Bonsai 8B', vendor: 'Prism ML', cats: ['chat'], pinned: true, desc: { zh: 'llm.asm 引擎直接能跑的三元模型：1.58-bit Qwen3-8B，文件只有 2.2 GB', en: 'The ternary model the llm.asm engine runs: 1.58-bit Qwen3-8B in a 2.2 GB file' } },
-  { repo: 'unsloth/Qwen3-4B-Instruct-2507-GGUF', name: 'Qwen3 4B', vendor: 'Qwen', cats: ['chat'], desc: { zh: '中等大小，8G 显存即可流畅对话的甜点款', en: 'Mid-size sweet spot; smooth chat on 8 GB VRAM' } },
-  { repo: 'unsloth/Qwen3-8B-GGUF', name: 'Qwen3 8B', vendor: 'Qwen', cats: ['chat'], pinned: true, desc: { zh: '8B 全能款，12G 显存的甜点', en: 'Capable 8B all-rounder; sweet spot at 12 GB' } },
-  { repo: 'unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF', name: 'Qwen3.5 30B-A3B', vendor: 'Qwen', cats: ['chat', 'reasoning'], desc: { zh: 'MoE 模型，每次只激活 3B，速度非常快', en: 'MoE with only 3B active per token — very fast' } },
-  { repo: 'unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF', name: 'Qwen3 Coder 30B', vendor: 'Qwen', cats: ['code'], pinned: true, desc: { zh: '编程特化 MoE，聚合 30B 激活 3B，编码利器', en: 'Code-tuned MoE: 30B total, 3B active per token' } },
+  // Static seed AND editorial priority: newer / more advanced generation
+  // first, lightweight or older models after (the same advanced-first axis
+  // ADR-0058 fixes for the catalog tab). `.filter(pinned)` is the pinned
+  // prefix, and the fallback list is this declaration order verbatim.
   { repo: 'unsloth/GLM-4.6-GGUF', name: 'GLM-4.6', vendor: '智谱', cats: ['chat', 'code'], pinned: true, desc: { zh: '智谱旗舰，编程和智能体任务强', en: 'Zhipu flagship; strong at coding and agent tasks' } },
+  { repo: 'unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF', name: 'Qwen3 Coder 30B', vendor: 'Qwen', cats: ['code'], pinned: true, desc: { zh: '编程特化 MoE，聚合 30B 激活 3B，编码利器', en: 'Code-tuned MoE: 30B total, 3B active per token' } },
+  { repo: 'unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF', name: 'Qwen3.5 30B-A3B', vendor: 'Qwen', cats: ['chat', 'reasoning'], desc: { zh: 'MoE 模型，每次只激活 3B，速度非常快', en: 'MoE with only 3B active per token — very fast' } },
+  { repo: 'unsloth/Qwen3-8B-GGUF', name: 'Qwen3 8B', vendor: 'Qwen', cats: ['chat'], pinned: true, desc: { zh: '8B 全能款，12G 显存的甜点', en: 'Capable 8B all-rounder; sweet spot at 12 GB' } },
+  { repo: 'unsloth/Qwen3-4B-Instruct-2507-GGUF', name: 'Qwen3 4B', vendor: 'Qwen', cats: ['chat'], desc: { zh: '中等大小，8G 显存即可流畅对话的甜点款', en: 'Mid-size sweet spot; smooth chat on 8 GB VRAM' } },
   { repo: 'unsloth/gpt-oss-20b-GGUF', name: 'gpt-oss 20B', vendor: 'OpenAI', cats: ['reasoning'], pinned: true, desc: { zh: 'OpenAI 开源 MoE，16G 显存就能流畅跑', en: 'OpenAI open MoE; runs smoothly on 16 GB VRAM' } },
+  { repo: 'prism-ml/Ternary-Bonsai-8B-gguf', name: 'Ternary Bonsai 8B', vendor: 'Prism ML', cats: ['chat'], pinned: true, desc: { zh: 'llm.asm 引擎直接能跑的三元模型：1.58-bit Qwen3-8B，文件只有 2.2 GB', en: 'The ternary model the llm.asm engine runs: 1.58-bit Qwen3-8B in a 2.2 GB file' } },
   { repo: 'unsloth/gemma-3-4b-it-GGUF', name: 'Gemma 3 4B', vendor: 'Google', cats: ['chat', 'vision'], pinned: true, desc: { zh: '为笔记本和小显存设计，纯 CPU 也能跑，能看图', en: 'Laptop-friendly; runs on pure CPU and reads images' } },
-  { repo: 'unsloth/Llama-3.2-3B-Instruct-GGUF', name: 'Llama 3.2 3B', vendor: 'Meta', cats: ['chat'], desc: { zh: '入门首选，低配电脑也能流畅对话', en: 'Easy entry point; smooth even on modest hardware' } },
+  { repo: 'unsloth/SmolLM3-3B-GGUF', name: 'SmolLM3 3B', vendor: 'HuggingFace', cats: ['chat'], desc: { zh: '小巧全能，低配电脑友好', en: 'Tiny all-rounder; friendly to low-end machines' } },
   { repo: 'unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF', name: 'DeepSeek-R1 7B', vendor: 'DeepSeek', cats: ['reasoning'], desc: { zh: '推理蒸馏模型，数学与逻辑链强', en: 'Reasoning distill; strong math and chain-of-thought' } },
   { repo: 'unsloth/Qwen2.5-VL-7B-Instruct-GGUF', name: 'Qwen2.5 VL 7B', vendor: 'Qwen', cats: ['vision'], pinned: true, desc: { zh: '视觉理解，看图识文档', en: 'Vision-language; reads images and documents' } },
-  { repo: 'unsloth/SmolLM3-3B-GGUF', name: 'SmolLM3 3B', vendor: 'HuggingFace', cats: ['chat'], desc: { zh: '小巧全能，低配电脑友好', en: 'Tiny all-rounder; friendly to low-end machines' } },
+  { repo: 'unsloth/Llama-3.2-3B-Instruct-GGUF', name: 'Llama 3.2 3B', vendor: 'Meta', cats: ['chat'], desc: { zh: '入门首选，低配电脑也能流畅对话', en: 'Easy entry point; smooth even on modest hardware' } },
 ];
 
 /** Repo ids the Recommended tab always leads with. The hook reads their exact
@@ -423,8 +562,27 @@ export interface RecommendedItem {
   pinned?: boolean;
   downloads?: number;
   likes?: number;
+  /** Hub trending score (higher = hotter) when the snapshot carried it. */
+  trendingScore?: number;
   gated?: boolean;
 }
+
+/** Heat comparator for the Recommended tab: higher trendingScore first, then
+ *  downloads, then likes, then repo id. Rows from an older snapshot with no
+ *  score return 0 so the caller keeps the snapshot's stored (trending) order. */
+export const compareRecommendedHeat = (a: RecommendedItem, b: RecommendedItem): number => {
+  if (a.trendingScore == null && b.trendingScore == null) return 0;
+  const scoreA = a.trendingScore ?? Number.NEGATIVE_INFINITY;
+  const scoreB = b.trendingScore ?? Number.NEGATIVE_INFINITY;
+  if (scoreA !== scoreB) return scoreB - scoreA;
+  const downloadsA = a.downloads ?? 0;
+  const downloadsB = b.downloads ?? 0;
+  if (downloadsA !== downloadsB) return downloadsB - downloadsA;
+  const likesA = a.likes ?? 0;
+  const likesB = b.likes ?? 0;
+  if (likesA !== likesB) return likesB - likesA;
+  return a.repo.localeCompare(b.repo);
+};
 
 /** Merge the Hub snapshot, exact figures for the pinned picks, and the curated
  *  copy. With no live answer, the curated list is the offline seed (pinned
@@ -472,10 +630,14 @@ export const mergeRecommended = (
       ...(curated?.desc ? { desc: curated.desc } : {}),
       downloads: row.downloads,
       likes: row.likes,
+      ...(row.trendingScore != null ? { trendingScore: row.trendingScore } : {}),
       ...(row.gated ? { gated: true } : {}),
     };
   });
-  return [...pinned, ...dynamic];
+  // Recommended-tab order: editorial picks first (declaration order), then
+  // live Hub rows by heat descending. The live snapshot is already in
+  // trending order, so a comparator returning 0 leaves that order intact.
+  return [...pinned, ...dynamic.sort(compareRecommendedHeat)];
 };
 
 /** Tiers that ARE a positive compatibility claim — the engine filter keeps
@@ -559,6 +721,37 @@ export const TAB_FROM_SEGMENT = new Map<string, TabId>(
 /** "Fits my machine" pill — Chip with a disabled posture (`.chip` has no disabled
  *  state; without a VRAM reading the filter cannot be evaluated, so it renders
  *  inert and the tooltip explains why). */
+/** Hardware-fit bucket for one download size. With a discrete VRAM reading
+ *  (NVIDIA today) `gpu` / `split` are the fits and a file beyond system RAM is
+ *  `toobig`; WITHOUT a VRAM reading (AMD/Intel/macOS/CPU-only, where the probe
+ *  reports RAM only) a file that fits system RAM is `ram` — still runnable, so
+ *  "fits my machine" must not be an inert button there. Null = no hardware
+ *  budget at all (probe pending or failed). */
+export type FitBucket = 'gpu' | 'split' | 'ram' | 'toobig';
+
+export const fitBucket = (
+  bytes: number,
+  vramBudget: number | null,
+  ramBudget: number | null,
+): FitBucket | null => {
+  if (vramBudget != null) {
+    if (bytes <= vramBudget) return 'gpu';
+    if (bytes <= vramBudget * 2.4) return 'split';
+    return ramBudget != null && bytes > ramBudget ? 'toobig' : 'ram';
+  }
+  if (ramBudget == null) return null;
+  return bytes <= ramBudget ? 'ram' : 'toobig';
+};
+
+/** Whether a fit bucket counts as "fits my machine" for the fit-only switch.
+ *  With VRAM the switch hides RAM-only placements; on a RAM-only machine the
+ *  `ram` bucket IS the runnable placement. */
+export const fitBucketFits = (fit: FitBucket | null, vramBudget: number | null): boolean => {
+  if (fit == null) return true; // no probe: the filter is a no-op
+  if (vramBudget == null) return fit === 'ram';
+  return fit === 'gpu' || fit === 'split';
+};
+
 export const FitChip: React.FC<{ pressed: boolean; disabled: boolean; onToggle: () => void; label: string; title?: string }> = ({ pressed, disabled, onToggle, label, title }) =>
   disabled ? (
     <span className="chip" style={{ opacity: 0.5, cursor: 'not-allowed' }} title={title}>

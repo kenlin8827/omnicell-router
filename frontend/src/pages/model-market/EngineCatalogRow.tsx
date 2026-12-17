@@ -3,7 +3,7 @@
  * anatomy. Copy and provenance stay behind the toolbar's details toggle: an
  * expanded family is a comparison table first.
  */
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
@@ -13,8 +13,9 @@ import type {
   LocalEngineCatalogFile,
   LocalEngineCatalogModel,
 } from '../../lib/api';
+import { Dialog } from '../../components/Dialog';
 import { QuantRow } from './QuantRow';
-import { activeFraction, catalogAnchor, catalogAttachmentsOf, catalogModelReadsPictures, fmtSize, quantBits } from './shared';
+import { activeFraction, catalogAnchor, catalogAttachmentsOf, catalogModelReadsPictures, catalogRoleGroups, fmtSize, quantBits } from './shared';
 import type { MarketCore } from './useMarketCore';
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -135,12 +136,32 @@ export const EngineCatalogRow: React.FC<{
     ? `/local-engines${dependencyAsset ? `?asset=${encodeURIComponent(dependencyAsset)}` : ''}#engine-${dependencyBlock}-${encodeURIComponent(catalogEngine.id)}`
     : '/local-engines';
   const provenance = `${model.repo}${model.revision ? `@${model.revision.slice(0, 8)}` : ''}`;
+  /** The files of this size grouped by role (`ple` table, `embd` embedding,
+   *  `mtp` draft, `tokenizer`, …). Unknown roles still get one badge each;
+   *  `vision` is left to the capability badge above, and `ple` is left to the
+   *  shard dialog — the PLE sidecar is already one of the files the shard
+   *  badge counts, and the dialog labels it. */
+  const roleGroups = catalogRoleGroups(model);
+  const roleLabel = (group: { role: string; key?: string }): string =>
+    group.key ? t(`localModels.${group.key}`) : group.role.toUpperCase();
+  const badgeRoleGroups = roleGroups.filter((group) => group.role !== 'vision' && group.role !== 'ple');
+  const [filesOpen, setFilesOpen] = useState(false);
+  /** The label of one file's role (`PLE 表`, `模型包`, …); an unroled file is
+   *  the anchor or one of the weight shards. */
+  const fileRoleLabel = (file: LocalEngineCatalogFile): string => {
+    if (file.role) {
+      const group = roleGroups.find((row) => row.role === file.role);
+      return group ? roleLabel(group) : file.role.toUpperCase();
+    }
+    return file.path === anchor.path ? t('localModels.catalogFileAnchor') : t('localModels.catalogFileWeight');
+  };
   const detailLine = [
     model.about,
     provenance,
     ...(dependencyNote ? [dependencyNote] : []),
     ...(model.minEngine ? [t('localModels.catalogMinEngine', { version: model.minEngine })] : []),
     ...(model.files.length > 1 ? [t('localModels.shardBadge', { n: model.files.length })] : []),
+    ...badgeRoleGroups.map((group) => roleLabel(group)),
   ].filter(Boolean).join(' · ');
   const bytes = catalogBytes(model, selected);
   const footprint = model.ramGb != null ? model.ramGb * 1e9 : bytes;
@@ -179,6 +200,7 @@ export const EngineCatalogRow: React.FC<{
     downloadCatalogModel(family, model);
   };
   return (
+    <>
     <QuantRow
       bits={bits != null ? `${Number.isInteger(bits) ? bits : bits.toFixed(1)}-bit` : null}
       name={model.id}
@@ -194,8 +216,30 @@ export const EngineCatalogRow: React.FC<{
               {t('localModels.catVision')}
             </span>
           )}
+          {badgeRoleGroups.map((group) => (
+            <button
+              key={group.role}
+              type="button"
+              className="badge hf-quant-badge badge-btn"
+              title={t('localModels.catalogRoleHint', {
+                role: roleLabel(group),
+                files: group.files.map((file) => file.path).join(', '),
+              })}
+              onClick={() => setFilesOpen(true)}
+            >
+              {roleLabel(group)}
+              {group.files.length > 1 ? ` ×${group.files.length}` : ''}
+            </button>
+          ))}
           {model.files.length > 1 && (
-            <span className="badge hf-quant-badge">{t('localModels.shardBadge', { n: model.files.length })}</span>
+            <button
+              type="button"
+              className="badge hf-quant-badge badge-btn"
+              title={t('localModels.catalogFilesHint')}
+              onClick={() => setFilesOpen(true)}
+            >
+              {t('localModels.shardBadge', { n: model.files.length })}
+            </button>
           )}
         </>
       )}
@@ -209,6 +253,9 @@ export const EngineCatalogRow: React.FC<{
             <span className="mono">{provenance}</span>
             {model.minEngine && <span> · {t('localModels.catalogMinEngine', { version: model.minEngine })}</span>}
             {model.files.length > 1 && <span> · {t('localModels.shardBadge', { n: model.files.length })}</span>}
+            {roleGroups.map((group) => (
+              <span key={group.role}> · {roleLabel(group)}: <span className="mono">{group.files.map((file) => file.path).join(', ')}</span></span>
+            ))}
             {dependencyNote && <span> · {dependencyNote}</span>}
           </span>
         </>
@@ -257,5 +304,28 @@ export const EngineCatalogRow: React.FC<{
         </>
       )}
     />
+    {filesOpen && (
+      <Dialog
+        title={t('localModels.catalogFilesTitle', { n: model.files.length })}
+        subtitle={`${model.id} · ${fmtSize(model.downloadBytes)} · ${model.repo}`}
+        onClose={() => setFilesOpen(false)}
+        closeLabel={t('common.close')}
+        width={680}
+      >
+        <div className="catalog-files-list">
+          {model.files.map((file) => (
+            <div key={file.path} className="catalog-file-row">
+              <span className="badge hf-quant-badge">{fileRoleLabel(file)}</span>
+              <div className="catalog-file-main">
+                <span className="catalog-file-path">{file.path}</span>
+                {file.sha256 && <span className="catalog-file-hash" title={file.sha256}>{file.sha256}</span>}
+              </div>
+              <span className="catalog-file-size">{fmtSize(file.size)}</span>
+            </div>
+          ))}
+        </div>
+      </Dialog>
+    )}
+    </>
   );
 };

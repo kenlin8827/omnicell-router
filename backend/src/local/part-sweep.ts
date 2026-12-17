@@ -65,7 +65,10 @@ function safeStat(target: string): fs.Stats | null {
   }
 }
 
-/** Every `.part` and `.part.json` under one staging root. */
+/** Every staged part file and its sidecar: `.part`/`.part.json` from the
+ *  sequential downloader and `.parallel`/`.parallel.json` from the ranged one
+ *  (ADR-0059). The sidecar suffix is matched first so `.part.json` is never
+ *  mistaken for a part. */
 function collectParts(dir: string, depth: number, parts: string[], sidecars: string[]): void {
   if (depth > MAX_WALK_DEPTH) return;
   let entries: fs.Dirent[];
@@ -81,8 +84,8 @@ function collectParts(dir: string, depth: number, parts: string[], sidecars: str
       continue;
     }
     if (!entry.isFile()) continue;
-    if (entry.name.endsWith('.part.json')) sidecars.push(abs);
-    else if (entry.name.endsWith('.part')) parts.push(abs);
+    if (entry.name.endsWith('.part.json') || entry.name.endsWith('.parallel.json')) sidecars.push(abs);
+    else if (entry.name.endsWith('.part') || entry.name.endsWith('.parallel')) parts.push(abs);
   }
 }
 

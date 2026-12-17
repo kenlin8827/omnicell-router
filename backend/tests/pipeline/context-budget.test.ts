@@ -9,9 +9,22 @@ describe('gateway context budget', () => {
     const request: CanonicalRequest = { model: 'm', stream: false, input: [user('test')] };
     const model = { id: 'm', provider: 'p', upstreamModel: 'up' };
     expect(crossProtocolContextBudget(request, model)).toBe(16_384);
+    expect(crossProtocolContextBudget({ ...request, generation: { maxOutputTokens: 3_000 } }, {
+      ...model, contextWindow: 8_000,
+    })).toBe(5_000);
+  });
+
+  it('caps the output reserve at half the window instead of collapsing the input budget to zero', () => {
+    const request: CanonicalRequest = { model: 'm', stream: false, input: [user('test')] };
+    const model = { id: 'm', provider: 'p', upstreamModel: 'up', contextWindow: 16_384 };
+    // max_tokens mirroring the window (16384) used to resolve the budget to 0
+    expect(crossProtocolContextBudget({ ...request, generation: { maxOutputTokens: 16_384 } }, model)).toBe(8_192);
+    expect(crossProtocolContextBudget({ ...request, generation: { maxOutputTokens: 999_999 } }, model)).toBe(8_192);
     expect(crossProtocolContextBudget({ ...request, generation: { maxOutputTokens: 7_000 } }, {
       ...model, contextWindow: 8_000,
-    })).toBe(1_000);
+    })).toBe(4_000);
+    // an absurdly small window still yields a positive budget
+    expect(crossProtocolContextBudget(request, { ...model, contextWindow: 1 })).toBe(1);
   });
 
   it('does not count inline image bytes as text tokens', async () => {

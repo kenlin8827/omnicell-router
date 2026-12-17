@@ -1,8 +1,8 @@
-/**
- * Recommended tab: pinned marketplace picks plus the Hub's current trending
+/** Recommended tab: pinned marketplace picks plus the Hub's current trending
  * GGUF repos, in the SAME card anatomy as every other market view
- * (`ModelCard` + `RepoVersions`). Presentation only — every state and callback
- * it renders comes from `useMarketCore` via the shell.
+ * (`ModelCard` + `RepoVersions`), folded by default (single-open accordion).
+ * Every expanded quant row carries its own size, shard count, speed and
+ * download control. Presentation only — state comes from `useMarketCore`.
  */
 import React, { useEffect, useState } from 'react';
 import { Flame, Loader2 } from 'lucide-react';
@@ -41,6 +41,7 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     fitOnly,
     setFitOnly,
     vramBudget,
+    fitAvailable,
     tabLoading,
     visibleFiles,
     speedRangeFor,
@@ -48,7 +49,8 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   const [familyFilter, setFamilyFilter] = useState('');
   const [query, setQuery] = useState('');
   /** Single-open accordion over the picks, the same posture as the other two
-   *  views: at most one version ladder is on screen at a time. */
+   *  views: at most one version ladder is on screen at a time, all folded at
+   *  mount. Expanding a card loads its tree on demand. */
   const [openModel, setOpenModel] = useState<string | null>(null);
 
   const descLang: 'zh' | 'en' = lang === 'zh' ? 'zh' : 'en';
@@ -78,12 +80,23 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   });
   const compatName = compatEngines.find((engine) => engine.id === compatEngine)?.name ?? compatEngine;
 
-  // The first screen probes its own trees; later rows load on expand. The
-  // hook's cache guard makes a remount/filter pass free once a repo is loaded.
-  const probeKey = visibleRows.slice(0, FIRST_SCREEN_PROBES).map((row) => row.repo).join('|');
+  // The first screen probes its own trees; later rows load on expand. While
+  // the fit filter is on it judges EVERY row, so resolve the rest instead of
+  // leaving unprobed cards in place (which made the pill look inert).
+  const fitActive = fitOnly && fitAvailable;
+  const fitPending = fitActive
+    ? rows.filter((row) => {
+      const state = repoFiles[row.repo];
+      return !state?.files && state?.loading !== false;
+    }).length
+    : 0;
+  const fitResolving = fitPending > 0;
+  const probeKey = fitActive
+    ? recommended.map((row) => row.repo).join('|')
+    : visibleRows.slice(0, FIRST_SCREEN_PROBES).map((row) => row.repo).join('|');
   useEffect(() => {
-    if (probeKey) void ensureRepoFiles(probeKey.split('|'));
-  }, [probeKey, ensureRepoFiles]);
+    if (probeKey) void ensureRepoFiles(probeKey.split('|'), fitActive ? { concurrency: 6 } : undefined);
+  }, [probeKey, ensureRepoFiles, fitActive]);
 
   const loading = (recommendedLoading && recommended.length === 0) || recommendedCompatLoading;
   const refreshingTrees = tabLoading && !loading;
@@ -106,7 +119,7 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         <SearchInput value={query} onChange={setQuery} placeholder={t('localModels.marketFilterPlaceholder')} />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <FitChip label={t('localModels.fitOnly')} pressed={fitOnly} disabled={vramBudget == null} onToggle={() => setFitOnly((v) => !v)} title={vramBudget == null ? t('localModels.noGpu') : undefined} />
+        <FitChip label={t('localModels.fitOnly')} pressed={fitActive} disabled={!fitAvailable} onToggle={() => setFitOnly((v) => !v)} title={!fitAvailable ? t('localModels.fitNoProbe') : undefined} />
         <span style={{ width: 1, height: 16, background: 'var(--divider)' }} />
         {CAT_PILLS.map((key) => (
           <CatChip key={key} cat={key} pressed={cat === key} onToggle={() => setCat(key)} />
@@ -148,10 +161,16 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
           </span>
         )}
       </div>
-      {(loading || refreshingTrees) && (
+      {(loading || refreshingTrees || fitActive) && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          <Loader2 size={12} style={SPIN} />
-          <span>{t('localModels.filesLoading')}</span>
+          {(loading || refreshingTrees || fitResolving) && <Loader2 size={12} style={SPIN} />}
+          <span>
+            {loading || refreshingTrees
+              ? t('localModels.filesLoading')
+              : fitResolving
+                ? t('localModels.fitFiltering', { done: rows.length - fitPending, total: rows.length })
+                : t('localModels.fitMatched', { n: visibleRows.length })}
+          </span>
         </div>
       )}
       <div style={LIST_SCROLL}>
@@ -159,6 +178,14 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
           {visibleRows.map((c) => {
             const state = repoFiles[c.repo];
             const speedRange = state?.files ? speedRangeFor(c.repo, state.files) : null;
+            /** Folded cards still answer "is this repo split?" — the badge
+             *  names the range across its sharded sizes, and the tooltip
+             *  carries each size's exact shard count. */
+            const shardedFiles = (state?.files ? visibleFiles(state.files) : [])
+              .filter((file) => (file.shardCount ?? 1) > 1);
+            const shardCounts = shardedFiles.map((file) => file.shardCount ?? 1);
+            const minShards = shardCounts.length > 0 ? Math.min(...shardCounts) : 0;
+            const maxShards = shardCounts.length > 0 ? Math.max(...shardCounts) : 0;
             const meta = c.downloads != null || speedRange ? (
               <>
                 {c.downloads != null && <>{t('localModels.downloadsLabel')} {fmtCompact(c.downloads)}</>}
@@ -197,6 +224,18 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                     {c.gated && (
                       <span className="badge badge-amber" title={t('localModels.marketGatedToken')}>
                         {t('localModels.marketGatedToken')}
+                      </span>
+                    )}
+                    {shardedFiles.length > 0 && (
+                      <span
+                        className="badge hf-quant-badge"
+                        title={shardedFiles
+                          .map((file) => `${file.quant ?? t('localModels.quantOther')}: ${t('localModels.shardBadge', { n: file.shardCount ?? 1 })}`)
+                          .join('\n')}
+                      >
+                        {minShards === maxShards
+                          ? t('localModels.shardBadge', { n: minShards })
+                          : t('localModels.shardBadgeRange', { min: minShards, max: maxShards })}
                       </span>
                     )}
                   </>

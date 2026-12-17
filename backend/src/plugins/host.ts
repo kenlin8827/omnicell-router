@@ -278,6 +278,8 @@ export function buildEngineHostSdk(): EngineHostSdk {
         asset: input.url.split('/').pop() ?? 'archive',
         dest: input.dest,
         sha256: input.sha256,
+        ...(input.size ? { size: input.size } : {}),
+        ...(input.restart ? { restart: true } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
         onProgress: (done, total) => input.onEvent?.({ phase: 'progress', done, total }),
       });

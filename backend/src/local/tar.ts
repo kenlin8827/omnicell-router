@@ -65,14 +65,29 @@ function parsePaxPath(data: Buffer): string | null {
   return null;
 }
 
-/** Normalised relative path inside the destination, or null when unsafe/empty. */
+/**
+ * Normalised relative path inside the destination, or null when the entry is
+ * the archive root itself (`.`, `./`) or unsafe. `..`, absolute-style names
+ * and empty names are unsafe; `.` segments are simply dropped.
+ */
 export function safeEntryPath(rawName: string): string | null {
-  let name = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (name.startsWith('./')) name = name.slice(2);
-  if (!name || name === '.') return null;
-  const parts = name.split('/').filter((part) => part.length > 0);
+  const name = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!name) return null;
+  const parts = name.split('/').filter((part) => part.length > 0 && part !== '.');
   if (parts.some((part) => part === '..')) return null;
-  return parts.join('/');
+  return parts.length > 0 ? parts.join('/') : null;
+}
+
+/**
+ * True when an entry names the ARCHIVE ROOT itself — `tar czf out.tgz .`
+ * emits a `./` entry (and some packers emit `.` or `./.`) that refers to the
+ * destination directory, which already exists. It is an entry to skip, never
+ * an unsafe path: rejecting it aborted an otherwise valid PolyStrata install
+ * with "archive entry has an empty or unsafe path (./)".
+ */
+function isArchiveRootEntry(rawName: string): boolean {
+  const parts = rawName.replace(/\\/g, '/').split('/').filter((part) => part.length > 0 && part !== '.');
+  return parts.length === 0;
 }
 
 export interface ExtractTarGzResult {
@@ -266,6 +281,19 @@ export function extractTarGz(
           const name = longNamePending ?? paxPathPending ?? fullName;
           longNamePending = null;
           paxPathPending = null;
+
+          if (isArchiveRootEntry(name)) {
+            // `./` (or `.`) names the destination itself, which already
+            // exists — skip its payload, never fail the archive. Regular
+            // entries stream, so discard through the padding counter rather
+            // than slicing a buffer that may not hold the payload yet.
+            if (KIND_REGULAR.has(type)) {
+              padRemaining = padded;
+            } else {
+              buffer = buffer.subarray(padded);
+            }
+            continue;
+          }
 
           if (type === KIND_DIR) {
             buffer = buffer.subarray(padded);

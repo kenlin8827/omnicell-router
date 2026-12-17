@@ -226,6 +226,10 @@ export interface TranslationDict {
     toolChoiceRequired: string;
     toolChoiceNone: string;
     toolAutoRun: string;
+    toolRunPending: string;
+    toolClearPending: string;
+    toolMaxRounds: string;
+    toolMaxRoundsTip: string;
     toolSandboxReset: string;
     toolSandboxResetDone: string;
     toolSandboxHint: string;
@@ -2971,7 +2975,6 @@ hiddenBadge: string;
     githubHint: string;
     githubTokenLabel: string;
     githubTokenUnset: string;
-    githubTokenSave: string;
     navMenu: string;
     menuTitle: string;
     menuStyleLabel: string;
@@ -2996,6 +2999,17 @@ hiddenBadge: string;
     githubMirrors: string;
     githubMirrorsHint: string;
     githubMirrorsPlaceholder: string;
+    githubMirrorsPresets: string;
+    githubMirrorsEmpty: string;
+    githubMirrorsAdd: string;
+    githubMirrorsInvalid: string;
+    githubMirrorsMax: string;
+    githubMirrorsMoveUp: string;
+    githubMirrorsMoveDown: string;
+    githubMirrorsRemove: string;
+    githubMirrorsTest: string;
+    githubMirrorsTesting: string;
+    githubMirrorsProbeFail: string;
     capTitle: string;
     capEnable: string;
     capRetention: string;
@@ -4534,6 +4548,9 @@ hiddenBadge: string;
     detectHint: string;
     gpusLabel: string;
     noGpu: string;
+    fitNoProbe: string;
+    fitFiltering: string;
+    fitMatched: string;
     recommended: string;
     recommendNone: string;
     checkMissing: string;
@@ -4567,6 +4584,7 @@ hiddenBadge: string;
     errAssetMissing: string;
     errVersionMissing: string;
     errReleaseLookup: string;
+    errReleaseLookupRateLimited: string;
     errUnpackFailed: string;
     errUnsupportedPlatform: string;
     stageDownload: string;
@@ -4600,6 +4618,12 @@ hiddenBadge: string;
     assetRemoved: string;
     assetInstallDone: string;
     assetInstallFailed: string;
+    /** Modal shown when an engine's install preflight reports missing build tools. */
+    toolchainGuideTitle: string;
+    toolchainGuideIntro: string;
+    toolchainGuideCommand: string;
+    toolchainGuideHint: string;
+    toolchainGuideClose: string;
     descLlamacpp: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: string;
@@ -4704,6 +4728,9 @@ hiddenBadge: string;
     /** Tooltip of that action: it opens the engines page ON the missing part,
      *  and says the size can already be downloaded. */
     catalogInstallDependencyHint: string;
+    /** Badge / blocked-engine reason for an engine whose scan verdict says it
+     *  serves this model while no build of it is installed on this host. */
+    engineNotInstalled: string;
     catalogGateEngineMissing: string;
     catalogGateEngineOld: string;
     catalogGateNeedsNvidia: string;
@@ -4712,6 +4739,19 @@ hiddenBadge: string;
     catalogRamHint: string;
     /** Micro-badge tooltip for a size whose download carries a projector. */
     catalogVisionHint: string;
+    catalogPleBadge: string;
+    catalogRoleHint: string;
+    catalogRolePack: string;
+    catalogRoleDense: string;
+    catalogRoleEmbd: string;
+    catalogRoleMtp: string;
+    catalogRoleVision: string;
+    catalogRoleTokenizer: string;
+    catalogRoleTemplate: string;
+    catalogFilesTitle: string;
+    catalogFilesHint: string;
+    catalogFileAnchor: string;
+    catalogFileWeight: string;
     catalogVariants: string;
     catalogVariantsOne: string;
     /** Provenance labels inside one expanded model: curated vs Hub scan. */
@@ -4754,6 +4794,8 @@ hiddenBadge: string;
     quantOther: string;
     /** Badge on a collapsed split-weight entry (`{n}` = shard count). */
     shardBadge: string;
+    shardBadgeRange: string;
+    shardPartBadge: string;
     filesNoMatch: string;
     fitOnly: string;
     catAll: string;
@@ -4787,6 +4829,17 @@ hiddenBadge: string;
     fitHintOn: string;
     modelDownload: string;
     modelDownloadDone: string;
+    /** Button on an active model download: stop the stream but keep the staged
+     *  bytes and the task entry so it can be resumed later. */
+    modelDownloadPause: string;
+    /** Button on a paused model download: re-run the request plan; the gateway
+     *  resumes from `.part` over Range/If-Range. */
+    modelDownloadResume: string;
+    /** Button on a transfer: discard the staged `.part` / parallel ledger and
+     *  fetch the asset again from byte zero. */
+    modelDownloadRestart: string;
+    /** State label / badge for a paused model download. */
+    modelDownloadPaused: string;
     companionsButton: string;
     /** How many extra files are currently selected, e.g. `2 selected`. */
     companionsSelected: string;
@@ -4951,6 +5004,11 @@ hiddenBadge: string;
     savedToast: string;
     mirrorLabel: string;
     mirrorHint: string;
+    downloadConnectionsLabel: string;
+    downloadConnectionsHint: string;
+    downloadConnectionsInvalid: string;
+    pipIndexLabel: string;
+    pipIndexHint: string;
     tokenLabel: string;
     tokenHint: string;
     tokenSetPrefix: string;
@@ -5022,6 +5080,11 @@ hiddenBadge: string;
     pickerPathHint: string;
     /** Places row for OCR's GGUF storage directory. */
     pickerModelsDir: string;
+    /** Role-aware picker: filter toggle, empty-role message, role badges. */
+    pickerFilteredRole: string;
+    pickerNoRoleMatch: string;
+    pickerRoleModel: string;
+    pickerRoleShard: string;
     /** Run console — model pick, layered plan, launch options. */
     runAction: string;
     runManage: string;

@@ -442,4 +442,59 @@ describe('EngineProfileFields', () => {
     expect(comboboxes()[0].textContent).toContain('CPU (Keep VRAM free)');
     expect(comboboxes()[1].textContent).toContain('q8_0');
   });
+
+  it('opens the file picker filtered to the field pickerRole and stores the picked file', async () => {
+    localStorage.setItem('ocr_lang', 'en');
+    try {
+      const user = userEvent.setup();
+      const listSpy = vi.spyOn(api, 'listFsDirectory').mockResolvedValue({
+        status: 'ok',
+        path: '/models',
+        parent: null,
+        home: '/home',
+        places: [],
+        entries: [
+          { name: 'Qwen4-00001-of-00002.gguf', path: '/models/Qwen4-00001-of-00002.gguf', type: 'file', role: 'model' },
+          { name: 'Qwen4-00002-of-00002.gguf', path: '/models/Qwen4-00002-of-00002.gguf', type: 'file', role: 'ple' },
+        ],
+      });
+      const groups: LocalEngineProfileGroup[] = [{
+        id: 'gpu',
+        label: 'GPU',
+        fields: [{
+          key: 'ple',
+          label: 'Qwen4 PLE GGUF',
+          kind: 'text',
+          mono: true,
+          picker: 'file',
+          pickerRole: 'ple',
+        }],
+      }];
+
+      render(
+        <I18nProvider>
+          <ToastProvider>
+            <EngineProfileFields
+              model={makeModel('model-1')}
+              engine="llm-asm"
+              engineName="llm.asm"
+              intro="Launch options"
+              groups={groups}
+              onSaved={vi.fn()}
+            />
+          </ToastProvider>
+        </I18nProvider>,
+      );
+
+      await user.click(screen.getByTitle('Browse…'));
+      await screen.findByText('Qwen4-00002-of-00002.gguf');
+      expect(listSpy).toHaveBeenCalledWith('/models/model-1.gguf', expect.objectContaining({ files: true, models: true }));
+      expect(screen.queryByText('Qwen4-00001-of-00002.gguf')).toBeNull();
+
+      await user.dblClick(screen.getByText('Qwen4-00002-of-00002.gguf'));
+      await waitFor(() => expect(screen.getByDisplayValue('/models/Qwen4-00002-of-00002.gguf')).toBeTruthy());
+    } finally {
+      localStorage.removeItem('ocr_lang');
+    }
+  });
 });

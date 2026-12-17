@@ -69,6 +69,22 @@ describe('recommended candidate mapping', () => {
     expect(recommendedFromSummaries([summary('unsloth/gpt-oss-20b-GGUF', { gated: true })])[0].gated).toBe(true);
     expect(recommendedFromSummaries([])).toEqual([]);
   });
+
+  test('ranks by trendingScore first, then downloads, independent of input order', () => {
+    const items = recommendedFromSummaries([
+      summary('acme/cold', { trendingScore: 1, downloads: 999 }),
+      summary('acme/warm-a', { trendingScore: 5, downloads: 20 }),
+      summary('acme/hot', { trendingScore: 10, downloads: 1 }),
+      summary('acme/warm-b', { trendingScore: 5, downloads: 60 }),
+    ]);
+    expect(items.map((entry) => entry.repo)).toEqual([
+      'acme/hot',
+      'acme/warm-b',
+      'acme/warm-a',
+      'acme/cold',
+    ]);
+    expect(items[0].trendingScore).toBe(10);
+  });
 });
 
 describe('recommended hysteresis', () => {

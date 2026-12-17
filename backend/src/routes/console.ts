@@ -5615,6 +5615,8 @@ export function registerConsoleRoutes(
     app.post(`${prefix}/plugins/reload`, async () => {
       const { loadInstalledPlugins, syncPluginPresets, listInstalledPlugins } = await import('../plugins/host.js');
       await loadInstalledPlugins();
+      const { rescanInstalledModels } = await import('../local/model-store.js');
+      rescanInstalledModels();
       const plugins = listInstalledPlugins();
       const registered = await syncPluginPresets();
       await refreshDirectPool(registry);
@@ -5787,6 +5789,7 @@ export function registerConsoleRoutes(
         const { uninstallPlugin, loadInstalledPlugins, listInstalledPlugins } = await import('../plugins/host.js');
         const result = await uninstallPlugin(id, { purgeConfig });
         await loadInstalledPlugins();
+        (await import('../local/model-store.js')).rescanInstalledModels();
         const plugins = listInstalledPlugins();
         await refreshDirectPool(registry);
         return {
@@ -5811,6 +5814,7 @@ export function registerConsoleRoutes(
         const { setPluginDisabled, loadInstalledPlugins, listInstalledPlugins } = await import('../plugins/host.js');
         const result = await setPluginDisabled(id, true);
         await loadInstalledPlugins();
+        (await import('../local/model-store.js')).rescanInstalledModels();
         const plugins = listInstalledPlugins();
         await refreshDirectPool(registry);
         return { status: 'ok', providersRemoved: result.providersRemoved, plugins };
@@ -5825,6 +5829,7 @@ export function registerConsoleRoutes(
         const { setPluginDisabled, loadInstalledPlugins, listInstalledPlugins, syncPluginPresets } = await import('../plugins/host.js');
         await setPluginDisabled(id, false);
         await loadInstalledPlugins();
+        (await import('../local/model-store.js')).rescanInstalledModels();
         const plugins = listInstalledPlugins();
         const registered = await syncPluginPresets();
         await refreshDirectPool(registry);

@@ -3235,6 +3235,8 @@ export interface LocalEngineProfileField {
   mono?: boolean;
   /** A filesystem path the console can offer a picker for. */
   picker?: 'directory' | 'file';
+  /** The model-file role this file field reads (`ple`, `projector`, …). */
+  pickerRole?: string;
   /** The run page renders this field, so the profile drawer hides its copy. */
   runPageOwned?: boolean;
   /** This select's engine ALSO takes an operator-picked drafter file (`-md`,
@@ -3579,6 +3581,9 @@ export type LocalInstallProgress = {
   /** Position in a multi-asset install (1-based); absent on progress events. */
   assetIndex?: number;
   assetTotal?: number;
+  /** Stage has no byte stream of its own (pip installs): show a live
+   *  indeterminate bar instead of the previous asset's finished byte count. */
+  indeterminate?: boolean;
 };
 
 export interface LocalInstallResult {
@@ -3641,6 +3646,8 @@ export interface LocalHfRecommendedItem {
   cats: LocalHfRecommendedCat[];
   downloads: number;
   likes: number;
+  /** Hub trending score — higher is hotter. Absent on older snapshots. */
+  trendingScore?: number;
   lastModified?: string;
   gated?: boolean;
 }
@@ -3692,6 +3699,36 @@ export interface LocalHfCompanionInput {
   /** Every shard of a split companion, primary first. */
   parts?: Array<{ path: string; size?: number; sha256?: string }>;
 }
+
+/** Serializable request recipe for a model download, kept in sessionStorage so
+ *  Pause/Resume survives a page reload that detached the NDJSON stream. */
+export type LocalTransferDescriptor =
+  | {
+    kind: 'hf-model';
+    repo: string;
+    filename: string;
+    size?: number;
+    sha256?: string;
+    companions?: LocalHfCompanionInput[];
+  }
+  | {
+    kind: 'hf-group';
+    repo: string;
+    parts: Array<{ path: string; size?: number; sha256?: string }>;
+    companions?: LocalHfCompanionInput[];
+  }
+  | { kind: 'hf-companions'; repo: string; companions: LocalHfCompanionInput[] }
+  | {
+    kind: 'catalog-model';
+    engineId: string;
+    family: string;
+    model: string;
+    repo: string;
+    includeMmproj?: boolean;
+    attachments?: string[];
+  }
+  | { kind: 'engine-install'; engineId: string; target?: string; version?: string }
+  | { kind: 'engine-asset'; engineId: string; asset: string };
 
 /** One engine's pre-download Hub-compat verdict (backend `HfEngineCompatTier`). */
 export type LocalHfEngineCompatTier = 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported';
@@ -3992,6 +4029,11 @@ export interface LocalModelSettingsResponse {
   modelsDir: string;
   modelsDirSource: LocalSettingSource;
   defaultModelsDir: string;
+  /** Python package index for spawned pip installs (effective + source), and
+   *  the console-stored override, '' when unset. */
+  pipIndex: string;
+  pipIndexSource: LocalSettingSource;
+  pipIndexStored: string;
   /** The egress the market's reads and downloads take, and where it came from. */
   egress: LocalEgress;
   egressSource: 'setting' | 'default';
@@ -4009,6 +4051,10 @@ export interface LocalModelSettingsResponse {
   engineOrder: string[];
   /** Library auto-sync opt-ins (ADR-0043): only `true` rows are stored. */
   librarySync: Partial<Record<LocalLibraryId, boolean>>;
+  /** Parallel range connections per large download (ADR-0059): 1 = sequential,
+   *  the default is 6; and where the effective value came from. */
+  downloadConnections: number;
+  downloadConnectionsSource: 'setting' | 'default';
   /** Per-engine auto-discovered setup values (no stored override consulted) —
    *  the setup form pre-fills these so the operator pins a real path. */
   engineSetupResolved: Record<string, Record<string, string>>;
@@ -4041,6 +4087,9 @@ export interface FsEntry {
   name: string;
   path: string;
   type: 'dir' | 'file';
+  /** Model-file role classified by the gateway (`ple`, `model`, `projector`,
+   *  `drafter`, `lora`, `control`, `shard`, …). Absent for dirs/unrecognized. */
+  role?: string;
 }
 
 /**
@@ -4907,12 +4956,12 @@ export const api = {
    */
   async downloadMihomoGeo(
     route: MihomoGeoRoute,
-    opts: { refresh?: boolean; onProgress?: (file: string, downloaded: number, total: number) => void; signal?: AbortSignal } = {},
+    opts: { refresh?: boolean; restart?: boolean; onProgress?: (file: string, downloaded: number, total: number) => void; signal?: AbortSignal } = {},
   ): Promise<MihomoGeoDownloadResult> {
     const res = await fetch('/api/admin/proxy/mihomo/geo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ route, refresh: opts.refresh === true }),
+      body: JSON.stringify({ route, refresh: opts.refresh === true, ...(opts.restart ? { restart: true } : {}) }),
       signal: opts.signal,
     });
     const contentType = res.headers.get('content-type') || '';
@@ -4980,8 +5029,14 @@ export const api = {
   async installMihomo(
     onProgress?: (downloaded: number, total: number) => void,
     signal?: AbortSignal,
+    opts: { restart?: boolean } = {},
   ): Promise<InstallMihomoResult> {
-    const res = await fetch('/api/admin/proxy/mihomo/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal });
+    const res = await fetch('/api/admin/proxy/mihomo/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts.restart ? { restart: true } : {}),
+      signal,
+    });
     const contentType = res.headers.get('content-type') || '';
     if (!res.body || !contentType.includes('ndjson')) return res.json();
     let out: InstallMihomoResult | null = null;
@@ -7393,12 +7448,16 @@ export const api = {
    */
   async installLocalEngine(
     id: LocalEngineId,
-    opts: { target?: string; version?: string; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { target?: string; version?: string; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalInstallResult> {
     const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(id)}/install`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(opts.target ? { target: opts.target } : {}), ...(opts.version ? { version: opts.version } : {}) }),
+      body: JSON.stringify({
+        ...(opts.target ? { target: opts.target } : {}),
+        ...(opts.version ? { version: opts.version } : {}),
+        ...(opts.restart ? { restart: true } : {}),
+      }),
       signal: opts.signal,
     });
     return readInstallStream(res, opts.onEvent);
@@ -7410,12 +7469,12 @@ export const api = {
   async installLocalEngineAsset(
     id: LocalEngineId,
     asset: string,
-    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalInstallResult> {
     const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(id)}/assets/install`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ asset }),
+      body: JSON.stringify({ asset, ...(opts.restart ? { restart: true } : {}) }),
       signal: opts.signal,
     });
     return readInstallStream(res, opts.onEvent);
@@ -7515,7 +7574,7 @@ export const api = {
    *  hfEndpointPresets replaces the WHOLE operator preset list (add and
    *  remove are both a list write), and engineOrder replaces the WHOLE engine
    *  preference list. */
-  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }>; engineOrder?: string[]; librarySync?: Partial<Record<LocalLibraryId, boolean>> }): Promise<{ status: string; message?: string }> {
+  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; pipIndex?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }>; engineOrder?: string[]; librarySync?: Partial<Record<LocalLibraryId, boolean>>; downloadConnections?: number }): Promise<{ status: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -7546,6 +7605,33 @@ export const api = {
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as GithubTokenView;
+  },
+
+  /** Server-side probe of one GitHub mirror prefix/template (ADR-0048): goes
+   *  out over the model-market egress and verifies raw, api, archive and git. */
+  async probeGithubMirror(url: string): Promise<{
+    status: string;
+    ok?: boolean;
+    ms?: number;
+    code?: number;
+    error?: string;
+    checks?: Array<{ kind: string; ok: boolean; ms: number; code?: number; error?: string }>;
+  }> {
+    const res = await fetch('/api/admin/integrations/github-mirror-probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as {
+      status: string;
+      ok?: boolean;
+      ms?: number;
+      code?: number;
+      error?: string;
+      checks?: Array<{ kind: string; ok: boolean; ms: number; code?: number; error?: string }>;
+    };
   },
 
   /** Whether the DFlash2 drafter is on disk, and the fetch in progress if any. */
@@ -7590,15 +7676,17 @@ export const api = {
   },
 
   /** Server-side directory listing for the folder picker (empty path = drives/home).
-   *  `ext` filters files (no dots); omit it with `files: true` to list every file. */
+   *  `ext` filters files (no dots); omit it with `files: true` to list every file.
+   *  `models` asks for model-file roles and hides internal `.sha256`/`.part` sidecars. */
   async listFsDirectory(
     path = '',
-    opts: { files?: boolean; ext?: string[] } | boolean = false,
+    opts: { files?: boolean; ext?: string[]; models?: boolean } | boolean = false,
   ): Promise<FsListingResponse> {
     const normalized = typeof opts === 'boolean' ? { files: opts } : opts;
     const qs = new URLSearchParams();
     if (path) qs.set('path', path);
     if (normalized.files) qs.set('files', '1');
+    if (normalized.models) qs.set('models', '1');
     if (normalized.ext && normalized.ext.length > 0) {
       qs.set('ext', normalized.ext.map((e) => e.replace(/^\./, '').toLowerCase()).join(','));
     }
@@ -7739,7 +7827,7 @@ export const api = {
   async downloadHfModel(
     repo: string,
     filename: string,
-    opts: { sha256?: string; size?: number; companions?: LocalHfCompanionInput[]; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { sha256?: string; size?: number; companions?: LocalHfCompanionInput[]; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch('/api/admin/local-models/models/download', {
       method: 'POST',
@@ -7750,6 +7838,7 @@ export const api = {
         ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
         ...(opts.size ? { size: opts.size } : {}),
         ...(opts.companions && opts.companions.length > 0 ? { companions: opts.companions } : {}),
+        ...(opts.restart ? { restart: true } : {}),
       }),
       signal: opts.signal,
     });
@@ -7764,7 +7853,7 @@ export const api = {
   async downloadHfModelGroup(
     repo: string,
     parts: Array<{ path: string; size?: number; sha256?: string }>,
-    opts: { companions?: LocalHfCompanionInput[]; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { companions?: LocalHfCompanionInput[]; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch('/api/admin/local-models/models/download', {
       method: 'POST',
@@ -7773,6 +7862,7 @@ export const api = {
         repo,
         files: parts,
         ...(opts.companions && opts.companions.length > 0 ? { companions: opts.companions } : {}),
+        ...(opts.restart ? { restart: true } : {}),
       }),
       signal: opts.signal,
     });
@@ -7788,12 +7878,12 @@ export const api = {
   async downloadHfCompanions(
     repo: string,
     companions: LocalHfCompanionInput[],
-    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch('/api/admin/local-models/models/companions/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo, companions }),
+      body: JSON.stringify({ repo, companions, ...(opts.restart ? { restart: true } : {}) }),
       signal: opts.signal,
     });
     return readModelDownloadStream(res, opts.onEvent);
@@ -7862,7 +7952,7 @@ export const api = {
     family: string,
     model: string,
     repo: string,
-    opts: { includeMmproj?: boolean; attachments?: string[]; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { includeMmproj?: boolean; attachments?: string[]; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch(
       `/api/admin/local-models/engines/${encodeURIComponent(String(engineId))}/catalog/download`,
@@ -7882,11 +7972,51 @@ export const api = {
           repo,
           ...(opts.includeMmproj === false ? { mmproj: false } : {}),
           ...(opts.attachments ? { attachments: opts.attachments } : {}),
+          ...(opts.restart ? { restart: true } : {}),
         }),
         signal: opts.signal,
       },
     );
     return readModelDownloadStream(res, opts.onEvent);
+  },
+
+  /** Re-run one model download from its persisted descriptor (resume after a
+   *  page reload or explicit Pause). The gateway's Range reader continues the
+   *  kept `.part`; nothing restarts from zero. */
+  async runLocalTransferDescriptor(
+    desc: LocalTransferDescriptor,
+    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal; restart?: boolean } = {},
+  ): Promise<LocalModelDownloadResult | LocalInstallResult> {
+    switch (desc.kind) {
+      case 'hf-model':
+        return api.downloadHfModel(desc.repo, desc.filename, {
+          ...(desc.size != null ? { size: desc.size } : {}),
+          ...(desc.sha256 ? { sha256: desc.sha256 } : {}),
+          ...(desc.companions && desc.companions.length > 0 ? { companions: desc.companions } : {}),
+          ...opts,
+        });
+      case 'hf-group':
+        return api.downloadHfModelGroup(desc.repo, desc.parts, {
+          ...(desc.companions && desc.companions.length > 0 ? { companions: desc.companions } : {}),
+          ...opts,
+        });
+      case 'hf-companions':
+        return api.downloadHfCompanions(desc.repo, desc.companions, opts);
+      case 'catalog-model':
+        return api.downloadLocalCatalogModel(desc.engineId, desc.family, desc.model, desc.repo, {
+          ...(desc.includeMmproj === false ? { includeMmproj: false } : {}),
+          ...(desc.attachments ? { attachments: desc.attachments } : {}),
+          ...opts,
+        });
+      case 'engine-install':
+        return api.installLocalEngine(desc.engineId as LocalEngineId, {
+          ...(desc.target ? { target: desc.target } : {}),
+          ...(desc.version ? { version: desc.version } : {}),
+          ...opts,
+        });
+      case 'engine-asset':
+        return api.installLocalEngineAsset(desc.engineId as LocalEngineId, desc.asset, opts);
+    }
   },
 
   /** Stop a live model transfer; staged bytes persist. */
@@ -7899,6 +8029,77 @@ export const api = {
     }).catch(() => null);
     if (!res) return { status: 'ok', cancelled: false };
     return (await res.json().catch(() => null)) ?? { status: 'ok', cancelled: false };
+  },
+
+  /** Live gateway-side transfers, for re-attaching progress bars after a page
+   *  reload detached their NDJSON stream. `finished` briefly carries outcomes
+   *  so a reattached bar can settle cleanly. */
+  async activeLocalTransfers(): Promise<{
+    status: string;
+    transfers: Array<{
+      transferId: string;
+      phase: 'active';
+      run: {
+        stage: string;
+        asset: string;
+        downloaded: number;
+        total: number;
+        assetIndex: number;
+        assetTotal: number;
+        indeterminate?: boolean;
+      };
+      startedAt?: number;
+      updatedAt?: number;
+    }>;
+    finished: Array<{
+      transferId: string;
+      phase: 'ok' | 'error' | 'cancelled';
+      run?: {
+        stage: string;
+        asset: string;
+        downloaded: number;
+        total: number;
+        assetIndex: number;
+        assetTotal: number;
+        indeterminate?: boolean;
+      };
+      endedAt?: number;
+    }>;
+  }> {
+    const res = await fetch('/api/admin/local-models/engines/transfers');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json() as {
+      status: string;
+      transfers: Array<{
+        transferId: string;
+        phase: 'active';
+        run: {
+          stage: string;
+          asset: string;
+          downloaded: number;
+          total: number;
+          assetIndex: number;
+          assetTotal: number;
+          indeterminate?: boolean;
+        };
+        startedAt?: number;
+        updatedAt?: number;
+      }>;
+      finished: Array<{
+        transferId: string;
+        phase: 'ok' | 'error' | 'cancelled';
+        run?: {
+          stage: string;
+          asset: string;
+          downloaded: number;
+          total: number;
+          assetIndex: number;
+          assetTotal: number;
+          indeterminate?: boolean;
+        };
+        endedAt?: number;
+      }>;
+    };
   },
 
   async removeLocalModel(id: string): Promise<LocalUninstallResponse> {

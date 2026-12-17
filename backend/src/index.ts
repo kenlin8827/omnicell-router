@@ -13,7 +13,7 @@ import { initProxyConfig } from './utils/proxy.js';
 import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
-import { backfillModelSources, migrateLegacyModelFields, migrateModelNames } from './local/model-store.js';
+import { backfillModelSources, migrateLegacyModelFields, migrateModelNames, rescanInstalledModels } from './local/model-store.js';
 import { importSourceForPath } from './local/library-import.js';
 import { LOCAL_PROVIDER_ID } from './local/local-provider.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
@@ -339,6 +339,11 @@ async function main() {
     if (sources.error) {
       console.warn(`[OCR] local model source backfill failed (rows keep no source): ${sources.error}`);
     }
+    // Cached per-model engine verdicts were derived against whatever plugins
+    // were on disk at the last scan; a plugin upgraded offline (zip replaced
+    // while the gateway was stopped) would otherwise keep its stale refusal
+    // forever. One header-only pass after plugins are loaded heals that.
+    rescanInstalledModels();
     const boot = await buildDirectPool();
     config.models = boot.models;
 

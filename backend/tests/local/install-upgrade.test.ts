@@ -271,3 +271,48 @@ describe('installEngine post-install derivation', () => {
     expect(rowsForThisEngine()).toHaveLength(0);
   }, 60_000);
 });
+
+describe('installEngine release lookup failures', () => {
+  const RATE_ID = 'rate-limited-engine';
+
+  function registerFailingEngine(id: string, message: string): void {
+    registerEngine({
+      id,
+      name: 'Failing Engine',
+      repo: 'example/failing',
+      description: 'test double',
+      binaryNames: [BIN],
+      targets: () => [{ id: 'cpu', backend: 'cpu', label: 'CPU', requires: ['cpu'], approxBytes: 0 }],
+      matchAssets: () => null,
+      resolveRelease: async () => {
+        throw new Error(message);
+      },
+    });
+  }
+
+  test('a 403 quota refusal is reported as rate-limited, not a generic lookup failure', async () => {
+    registerFailingEngine(RATE_ID, 'llama.cpp release lookup failed (403)');
+    try {
+      const result = await installEngine({ engineId: RATE_ID, target: 'cpu' });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.code).toBe('release-lookup-rate-limited');
+      expect(result.error).toContain('403');
+    } finally {
+      unregisterEngine(RATE_ID);
+    }
+  });
+
+  test('any other lookup failure keeps the generic code and its message', async () => {
+    registerFailingEngine(RATE_ID, 'The operation was aborted due to timeout');
+    try {
+      const result = await installEngine({ engineId: RATE_ID, target: 'cpu' });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.code).toBe('release-lookup-failed');
+      expect(result.error).toContain('timeout');
+    } finally {
+      unregisterEngine(RATE_ID);
+    }
+  });
+});

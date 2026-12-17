@@ -48,6 +48,9 @@ export interface HfModelSummary {
   id: string;
   likes: number;
   downloads: number;
+  /** Hugging Face's trending score when the listing asked for it; higher is
+   *  hotter. Absent on search reads that sort by downloads instead. */
+  trendingScore?: number;
   tags: string[];
   pipelineTag?: string;
   lastModified?: string;
@@ -199,6 +202,7 @@ function hfSummaryFromRow(row: Record<string, unknown>): HfModelSummary | null {
     id: row.id,
     likes: typeof row.likes === 'number' ? row.likes : 0,
     downloads: typeof row.downloads === 'number' ? row.downloads : 0,
+    ...(typeof row.trendingScore === 'number' ? { trendingScore: row.trendingScore } : {}),
     tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 8) : [],
     ...(typeof row.pipeline_tag === 'string' ? { pipelineTag: row.pipeline_tag } : {}),
     ...(typeof row.lastModified === 'string' ? { lastModified: row.lastModified } : {}),
@@ -436,6 +440,71 @@ export function splitHfArtifacts(groups: HfShardGroup[], repo?: string): {
     });
   }
   return { weights, companions };
+}
+
+/**
+ * Tokenizer artifacts a repo may ship beside its weights (HF snapshot layout):
+ * chat template files plus tokenizer vocab/config files. Only names on this
+ * list are fetched automatically with a model download — never unrelated JSON
+ * or large data files that happen to share a repo.
+ */
+const TOKENIZER_FILE_ORDER = [
+  'chat_template.jinja',
+  'chat_template.json',
+  'tokenizer_config.json',
+  'tokenizer.json',
+  'special_tokens_map.json',
+  'added_tokens.json',
+  'tokenizer.model',
+  'tokenizer.model.v3',
+  'sentencepiece.bpe.model',
+  'spiece.model',
+  'vocab.json',
+  'merges.txt',
+  'vocab.txt',
+];
+const TOKENIZER_PRIORITY = new Map(TOKENIZER_FILE_ORDER.map((name, index) => [name, index]));
+const TOKENIZER_FILE_MAX_BYTES = 128 * 1024 * 1024;
+const TOKENIZER_TOTAL_MAX_BYTES = 256 * 1024 * 1024;
+const TOKENIZER_FILE_MAX_COUNT = 16;
+
+/**
+ * Pick the tokenizer files of a repo to download alongside the weights.
+ *
+ * The tree endpoint lists every file; only known tokenizer basenames qualify,
+ * one file per basename (the shallowest path wins when a repo carries copies
+ * under subfolders), ordered template-first and bounded in count/size so a
+ * stray multi-gigabyte file can never ride along. The result is best-effort
+ * at call sites: a repo without tokenizer files returns an empty list.
+ */
+export function selectTokenizerFiles(files: HfFileEntry[]): HfFileEntry[] {
+  const picked = new Map<string, { entry: HfFileEntry; depth: number }>();
+  for (const file of files) {
+    const normalized = file.path.replace(/\\/g, '/');
+    const base = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase();
+    if (!TOKENIZER_PRIORITY.has(base)) continue;
+    if (!Number.isFinite(file.size) || file.size <= 0 || file.size > TOKENIZER_FILE_MAX_BYTES) continue;
+    const depth = normalized.split('/').length - 1;
+    const current = picked.get(base);
+    if (!current || depth < current.depth || (depth === current.depth && normalized < current.entry.path)) {
+      picked.set(base, { entry: { ...file, path: normalized }, depth });
+    }
+  }
+  const ordered = [...picked.entries()]
+    .sort(([baseA, a], [baseB, b]) => {
+      const priority = (TOKENIZER_PRIORITY.get(baseA) ?? 0) - (TOKENIZER_PRIORITY.get(baseB) ?? 0);
+      return priority !== 0 ? priority : a.depth - b.depth || a.entry.path.localeCompare(b.entry.path);
+    })
+    .map(([, value]) => value.entry);
+  const out: HfFileEntry[] = [];
+  let total = 0;
+  for (const entry of ordered) {
+    if (out.length >= TOKENIZER_FILE_MAX_COUNT) break;
+    if (total + entry.size > TOKENIZER_TOTAL_MAX_BYTES) continue;
+    out.push(entry);
+    total += entry.size;
+  }
+  return out;
 }
 
 /** The label fill is best-effort enrichment, not a read the page waits on by
@@ -693,7 +762,7 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
     if (inplace) tiers[engine.id] = 'inplace';
   }
 
-  const pending = engines.filter((engine) => tiers[engine.id] === undefined && hasGguf);
+  const pending = engines.filter((engine) => tiers[engine.id] === undefined && (hasGguf || lowerPaths.includes('config.json')));
   // Both evidence reads are independent and the header outranks a config
   // hint: a config `model_type` means something to an engine declaring the
   // map, the GGUF header to one declaring its arch set. An engine with a map

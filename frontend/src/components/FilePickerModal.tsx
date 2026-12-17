@@ -15,6 +15,7 @@ import {
   type FsPlace,
 } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
+import { modelFileRoleLabelKey, modelFileRoleMatches } from '../lib/model-file-roles';
 import { Dialog } from './Dialog';
 
 const RECENTS_KEY = 'ocr.fsPicker.recents';
@@ -72,15 +73,25 @@ export const FilePickerModal: React.FC<{
    */
   namePattern?: RegExp;
   allowPickDir?: boolean;
+  /** Model-file mode: the server classifies roles and hides internal `.sha256`
+   *  / `.part` sidecars. Only model selectors ask for it; ordinary file pickers
+   *  (executables, configs) list raw files. Implied when `role` is set. */
+  models?: boolean;
+  /** The model-file role the calling field reads (`ple`, `projector`, …). The
+   *  picker defaults to showing only matching files (plus directories) and
+   *  offers a toggle to show everything. */
+  role?: string;
   initialPath?: string;
   onPick: (path: string) => void;
   onClose: () => void;
-}> = ({ open, mode, accept, namePattern, allowPickDir = false, initialPath, onPick, onClose }) => {
+}> = ({ open, mode, accept, namePattern, allowPickDir = false, models, role, initialPath, onPick, onClose }) => {
   const { t } = useI18n();
   /** Miller column trail — each entry is one loaded directory listing. */
   const [columns, setColumns] = useState<FsListingResponse[]>([]);
   /** Selection inside the rightmost interactive column. */
   const [selected, setSelected] = useState<FsEntry | null>(null);
+  /** When a role is requested, only files of that role are listed by default. */
+  const [onlyRole, setOnlyRole] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [home, setHome] = useState('');
@@ -95,10 +106,22 @@ export const FilePickerModal: React.FC<{
 
   const wantFiles = mode === 'file';
   const ext = accept && accept.length > 0 ? accept : undefined;
+  const modelFiles = wantFiles && (!!models || !!role);
   const current = columns[columns.length - 1] ?? null;
+  const roleFilterOn = modelFiles && !!role && onlyRole;
+  const roleLabel = role
+    ? (() => {
+        const key = modelFileRoleLabelKey(role);
+        return key ? t(key) : role;
+      })()
+    : '';
 
   const fetchListing = async (target: string, signal: AbortSignal): Promise<FsListingResponse> => {
-    const next = await api.listFsDirectory(target, { files: wantFiles, ext });
+    const next = await api.listFsDirectory(target, {
+      files: wantFiles,
+      ext,
+      ...(modelFiles ? { models: true } : {}),
+    });
     if (signal.aborted) throw new DOMException('aborted', 'AbortError');
     if (wantFiles && namePattern) {
       return { ...next, entries: next.entries.filter((entry) => entry.type === 'dir' || namePattern.test(entry.name)) };
@@ -177,6 +200,7 @@ export const FilePickerModal: React.FC<{
     }
     setColumns([]);
     setSelected(null);
+    setOnlyRole(true);
     setPathEditing(false);
     setError('');
     setPlaces([]);
@@ -201,14 +225,17 @@ export const FilePickerModal: React.FC<{
 
   if (!open) return null;
 
+  const selectionHidden = roleFilterOn && !!role && selected?.type === 'file' && !modelFileRoleMatches(selected.role, role);
+  const activeSelection = selectionHidden ? null : selected;
+
   const confirmPath = (() => {
     if (mode === 'file') {
-      if (selected?.type === 'file') return selected.path;
-      if (allowPickDir && selected?.type === 'dir') return selected.path;
+      if (activeSelection?.type === 'file') return activeSelection.path;
+      if (allowPickDir && activeSelection?.type === 'dir') return activeSelection.path;
       if (allowPickDir && current?.path) return current.path;
       return '';
     }
-    if (selected?.type === 'dir') return selected.path;
+    if (activeSelection?.type === 'dir') return activeSelection.path;
     return current?.path ?? '';
   })();
 
@@ -267,7 +294,7 @@ export const FilePickerModal: React.FC<{
         : t('localModels.pickerTitleFile');
 
   const primaryLabel =
-    selected?.type === 'file' || (mode === 'file' && !allowPickDir)
+    activeSelection?.type === 'file' || (mode === 'file' && !allowPickDir)
       ? t('localModels.pickerChooseFile')
       : t('localModels.pickerChooseDir');
 
@@ -278,20 +305,20 @@ export const FilePickerModal: React.FC<{
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const delta = e.key === 'ArrowDown' ? 1 : -1;
-      const idx = selected ? entries.findIndex((x) => x.path === selected.path) : -1;
+      const idx = activeSelection ? entries.findIndex((x) => x.path === activeSelection.path) : -1;
       const next = entries[Math.max(0, Math.min(entries.length - 1, (idx < 0 ? (delta > 0 ? -1 : 0) : idx) + delta))];
       if (next) setSelected(next);
-    } else if (e.key === 'ArrowRight' && selected?.type === 'dir') {
+    } else if (e.key === 'ArrowRight' && activeSelection?.type === 'dir') {
       e.preventDefault();
-      void openFolder(selected.path, columnIndex);
+      void openFolder(activeSelection.path, columnIndex);
     } else if (e.key === 'ArrowLeft' && columnIndex > 0) {
       e.preventDefault();
       setColumns((prev) => prev.slice(0, columnIndex));
       setSelected(null);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (selected?.type === 'dir') void openFolder(selected.path, columnIndex);
-      else if (selected?.type === 'file') commit(selected.path);
+      if (activeSelection?.type === 'dir') void openFolder(activeSelection.path, columnIndex);
+      else if (activeSelection?.type === 'file') commit(activeSelection.path);
       else if (confirmPath) commit(confirmPath);
     } else if (e.key === 'Backspace' && col.parent != null) {
       e.preventDefault();
@@ -506,6 +533,33 @@ export const FilePickerModal: React.FC<{
                 )}
               </button>
             )}
+            {wantFiles && role && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  flexShrink: 0,
+                  fontSize: 'var(--text-2xs)',
+                  color: 'var(--text-dim)',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={onlyRole}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setOnlyRole(checked);
+                    if (checked && selected?.type === 'file' && !modelFileRoleMatches(selected.role, role)) {
+                      setSelected(null);
+                    }
+                  }}
+                />
+                <span>{t('localModels.pickerFilteredRole', { role: roleLabel })}</span>
+              </label>
+            )}
           </div>
 
           {/* Miller columns */}
@@ -526,7 +580,10 @@ export const FilePickerModal: React.FC<{
               <div style={{ padding: 20, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{error}</div>
             )}
             {columns.map((col, colIndex) => {
-              const entries = col.entries;
+              const allEntries = col.entries;
+              const entries = roleFilterOn && role
+                ? allEntries.filter((entry) => entry.type === 'dir' || modelFileRoleMatches(entry.role, role))
+                : allEntries;
               const isLast = colIndex === columns.length - 1;
               return (
                 <div
@@ -552,7 +609,11 @@ export const FilePickerModal: React.FC<{
                     <div style={{ padding: '10px 12px', fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)' }}>{error}</div>
                   )}
                   {!loading && entries.length === 0 && (
-                    <div style={{ padding: '14px 12px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('localModels.pickerEmpty')}</div>
+                    <div style={{ padding: '14px 12px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                      {roleFilterOn && allEntries.length > 0
+                        ? t('localModels.pickerNoRoleMatch', { role: roleLabel })
+                        : t('localModels.pickerEmpty')}
+                    </div>
                   )}
                   {entries.map((entry) => {
                     const active = selected?.path === entry.path
@@ -560,6 +621,8 @@ export const FilePickerModal: React.FC<{
                     const Icon = entry.type === 'dir'
                       ? (active ? FolderOpen : Folder)
                       : File;
+                    const roleKey = modelFiles && entry.type === 'file' ? modelFileRoleLabelKey(entry.role) : null;
+                    const expectedRole = !!role && modelFileRoleMatches(entry.role, role);
                     return (
                       <button
                         key={entry.path}
@@ -599,6 +662,23 @@ export const FilePickerModal: React.FC<{
                         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {entry.name}
                         </span>
+                        {roleKey && (
+                          <span
+                            style={{
+                              flexShrink: 0,
+                              fontSize: 'var(--text-2xs)',
+                              lineHeight: 1.4,
+                              padding: '1px 5px',
+                              borderRadius: 999,
+                              border: '1px solid var(--divider)',
+                              color: expectedRole ? 'var(--accent)' : 'var(--text-dim)',
+                              background: 'var(--chip-bg)',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {t(roleKey)}
+                          </span>
+                        )}
                         {entry.type === 'dir' && (
                           <ChevronRight size={12} style={{ flexShrink: 0, color: 'var(--text-dim)', opacity: active ? 1 : 0.5 }} />
                         )}

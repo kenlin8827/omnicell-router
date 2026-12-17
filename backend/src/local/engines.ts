@@ -1102,6 +1102,22 @@ export function installedEnginesFor(engineId: string): InstalledEngine[] {
 }
 
 /**
+ * Whether the catalog gate treats an engine as installed on this host.
+ *
+ * A release install record is the usual proof. An asset-only engine — one
+ * that declares NO release targets for this host and ships downloadable
+ * assets instead (a source-built runtime plugin) — can never have such a
+ * record: its parts ARE the installation. Answer `true` for it so the gate's
+ * own front-end check names the missing runtime (with a link to its asset
+ * row) instead of the release-install gate, which has no button for it.
+ */
+export function catalogEngineInstalled(engine: EngineDef, assets: readonly EngineAsset[]): boolean {
+  if (installedEnginesFor(engine.id).length > 0) return true;
+  return engine.targets(process.platform, process.arch).length === 0
+    && assets.some(asset => asset.offered !== undefined && !asset.derived);
+}
+
+/**
  * Declared companion files a build is missing, from a READ-TIME stat beside
  * `binary` — the same directory every adapter resolves its auxiliaries from
  * (`path.dirname(engineExe)`), so the console's answer and the launch's answer

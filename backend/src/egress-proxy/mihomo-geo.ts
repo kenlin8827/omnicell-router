@@ -173,6 +173,8 @@ export interface DownloadMihomoGeoOptions {
    *  attempt, so closing the console tab pauses a geo sync rather than
    *  discarding it. */
   signal?: AbortSignal;
+  /** Discard any staged partial and download from byte zero. */
+  restart?: boolean;
 }
 
 export interface DownloadMihomoGeoResult {
@@ -215,6 +217,7 @@ async function fetchAsset(
   fetchImpl: typeof fetch,
   onProgress?: DownloadMihomoGeoOptions['onProgress'],
   signal?: AbortSignal,
+  restart?: boolean,
 ): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
   const dest = path.join(dir, asset.file);
   const { partPath } = assetPartPaths(dest);
@@ -226,6 +229,7 @@ async function fetchAsset(
     partPath,
     fetchImpl,
     maxBytes: MAX_GEO_BYTES,
+    ...(restart ? { discardPartial: true } : {}),
     headers: { 'User-Agent': USER_AGENT },
     ...(digest ? { sha256: digest } : {}),
     ...(signal ? { signal } : {}),
@@ -283,7 +287,7 @@ export async function downloadMihomoGeoAssets(
   fs.mkdirSync(dir, { recursive: true });
   for (const asset of MIHOMO_GEO_ASSETS) {
     if (!opts.refresh && fileInfo(dir, asset).exists) continue;
-    const outcome = await withAssetLock(path.join(dir, asset.file), () => fetchAsset(asset, dir, fetchImpl, opts.onProgress, opts.signal));
+    const outcome = await withAssetLock(path.join(dir, asset.file), () => fetchAsset(asset, dir, fetchImpl, opts.onProgress, opts.signal, opts.restart === true));
     if (!outcome.ok) {
       return { ok: false, present: geoAssetsPresent(dir), files: geoReport(dir).files, code: outcome.code, error: outcome.error };
     }

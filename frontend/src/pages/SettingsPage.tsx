@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github } from 'lucide-react';
+import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, ChevronUp, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github, Plus, X, Gauge } from 'lucide-react';
 import { api } from '../lib/api';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import type { WebAuthConfigView, GithubTokenView } from '../lib/api';
@@ -14,6 +14,7 @@ import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
+import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
 
 // UI mirror of the backend's resolveDirectivePrefix (backend/src/pipeline/
 // directives.ts) — the console must display the SAME fallback the gateway
@@ -39,12 +40,16 @@ export const SettingsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const sectionParam = searchParams.get('section');
   const [config, setConfig] = useState<any>(null);
-  // Raw text of the GitHub mirror list: the value is edited as typed, and only
-  // the parsed form is written to `config` (a derived value would eat the
-  // newline the operator just pressed and make the editor unusable).
-  const [githubMirrorsText, setGithubMirrorsText] = useState('');
-  // Raw text of the two outbound-identity lists — same reason as
-  // githubMirrorsText: a derived value would eat the newline just pressed.
+  // GitHub mirror list — presets + custom input append to this ordered list
+  // (strongest first); the whole list rides the header save. `mirrorDraft` is
+  // the custom-entry box only, cleared as soon as the entry is added.
+  const [mirrorDraft, setMirrorDraft] = useState('');
+  // Per-mirror probe results from the explicit test button (ADR-0048): never
+  // auto-run on load; each click re-measures every preset and enabled mirror.
+  const [mirrorProbing, setMirrorProbing] = useState(false);
+  const [mirrorProbes, setMirrorProbes] = useState<Record<string, { ok: boolean; ms: number; error?: string; code?: number }>>({});
+  // Raw text of the two outbound-identity lists — a derived value would eat
+  // the newline the operator just pressed and make the editor unusable.
   const [ciStripText, setCiStripText] = useState('');
   const [ciAppendText, setCiAppendText] = useState('');
   const [loading, setLoading] = useState(true);
@@ -77,8 +82,9 @@ export const SettingsPage: React.FC = () => {
   const [waPassword, setWaPassword] = useState('');
   const [waPassword2, setWaPassword2] = useState('');
   const [waSaving, setWaSaving] = useState(false);
-  // GitHub integration credential — a neutral API secret owned by its own
-  // endpoint, NOT part of the whole-config save (display-safe view only).
+  // GitHub integration credential — a neutral API secret stored by its own
+  // endpoint on the header save (the typed draft rides saveGithubToken inside
+  // handleSave; never part of the config payload; display-safe view only).
   const [ghToken, setGhToken] = useState<GithubTokenView | null>(null);
   const [ghTokenDraft, setGhTokenDraft] = useState('');
   const [ghTokenSaving, setGhTokenSaving] = useState(false);
@@ -86,7 +92,6 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     api.getConfig().then(data => {
       setConfig(data);
-      setGithubMirrorsText((Array.isArray(data?.github?.mirrors) ? data.github.mirrors : []).join('\n'));
       // The migration materialises the shipped defaults on disk, so whatever
       // is here IS what the gateway does — no hidden fallback to pre-fill.
       setCiStripText((Array.isArray(data?.clientIdentity?.stripRequestHeaders) ? data.clientIdentity.stripRequestHeaders : []).join('\n'));
@@ -191,20 +196,6 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const saveGithubToken = async () => {
-    if (!ghTokenDraft.trim()) return;
-    setGhTokenSaving(true);
-    try {
-      setGhToken(await api.updateGithubToken(ghTokenDraft.trim()));
-      setGhTokenDraft('');
-      toast.success(t('settings.savedNotice'));
-    } catch (err: any) {
-      toast.error(t('common.failed') + (err?.message || ''));
-    } finally {
-      setGhTokenSaving(false);
-    }
-  };
-
   const clearGithubToken = async () => {
     setGhTokenSaving(true);
     try {
@@ -216,6 +207,65 @@ export const SettingsPage: React.FC = () => {
     } finally {
       setGhTokenSaving(false);
     }
+  };
+
+  // Ordered GitHub mirror list (strongest first). Presets and custom entries
+  // are just UI conveniences over `config.github.mirrors`; nothing is enabled
+  // until the operator adds it, and the header save persists the whole list.
+  const ghMirrors: string[] = Array.isArray(config?.github?.mirrors)
+    ? config.github.mirrors.filter((m: unknown): m is string => typeof m === 'string')
+    : [];
+  const setGithubMirrors = (next: string[]) => {
+    setConfig((prev: any) => (prev ? { ...prev, github: { ...(prev.github ?? {}), mirrors: next } } : prev));
+  };
+  const addGithubMirror = (raw: string): boolean => {
+    const normalized = normalizeGithubMirrorInput(raw);
+    if (!normalized) {
+      toast.error(t('settings.githubMirrorsInvalid'));
+      return false;
+    }
+    if (ghMirrors.includes(normalized)) return true;
+    if (ghMirrors.length >= GITHUB_MIRRORS_MAX) {
+      toast.error(t('settings.githubMirrorsMax'));
+      return false;
+    }
+    setGithubMirrors([...ghMirrors, normalized]);
+    return true;
+  };
+  const removeGithubMirror = (url: string) => {
+    setGithubMirrors(ghMirrors.filter(m => m !== url));
+  };
+  const moveGithubMirror = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= ghMirrors.length) return;
+    const next = [...ghMirrors];
+    [next[index], next[target]] = [next[target], next[index]];
+    setGithubMirrors(next);
+  };
+  /** Server-side latency/availability probe for presets + enabled mirrors. */
+  const testGithubMirrors = async () => {
+    const targets = Array.from(new Set([...GITHUB_MIRROR_PRESETS, ...ghMirrors]));
+    setMirrorProbing(true);
+    setMirrorProbes(prev => {
+      const next = { ...prev };
+      for (const url of targets) delete next[url];
+      return next;
+    });
+    await Promise.all(targets.map(async url => {
+      try {
+        const r = await api.probeGithubMirror(url);
+        setMirrorProbes(prev => ({
+          ...prev,
+          [url]: { ok: !!r.ok, ms: r.ms ?? 0, error: r.error, code: r.code },
+        }));
+      } catch (err) {
+        setMirrorProbes(prev => ({
+          ...prev,
+          [url]: { ok: false, ms: 0, error: err instanceof Error ? err.message : 'probe failed' },
+        }));
+      }
+    }));
+    setMirrorProbing(false);
   };
 
   const handleSave = async () => {
@@ -239,6 +289,20 @@ export const SettingsPage: React.FC = () => {
       const payload: Record<string, unknown> = { ...config };
       delete payload.webAuth;
       await api.saveConfig(payload);
+      // The GitHub token is a neutral secret in its own store (github.json),
+      // not a config key — a typed draft rides this same header save through
+      // its dedicated endpoint instead of a per-field button. An empty box
+      // means "keep current" (same contract as the HuggingFace token field).
+      const draft = ghTokenDraft.trim();
+      if (draft) {
+        setGhTokenSaving(true);
+        try {
+          setGhToken(await api.updateGithubToken(draft));
+          setGhTokenDraft('');
+        } finally {
+          setGhTokenSaving(false);
+        }
+      }
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 3000);
     } catch (err: any) {
@@ -534,8 +598,9 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           {/* GitHub integration — anonymous mirror prefixes (ADR-0048) plus the
-              shared API token. Mirrors ride the whole-config save; the token is
-              owned by its own endpoint and saves immediately. */}
+              shared API token. Mirrors ride the whole-config save; the token
+              rides the same header save through its own endpoint (a typed
+              draft is flushed by handleSave; clear is its own action). */}
           <div id="settings-github" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Github size={14} />
@@ -547,25 +612,128 @@ export const SettingsPage: React.FC = () => {
                 {t('settings.githubMirrorsTitle')}
                 <InfoTip text={t('settings.githubMirrorsHint')} />
               </div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.githubMirrors')}</label>
-              <textarea
-                className="input"
-                rows={3}
-                spellCheck={false}
-                placeholder={t('settings.githubMirrorsPlaceholder')}
-                value={githubMirrorsText}
-                onChange={e => {
-                  setGithubMirrorsText(e.target.value);
-                  setConfig({
-                    ...config,
-                    github: {
-                      ...(config.github ?? {}),
-                      mirrors: e.target.value.split(/\r?\n|,/).map(s => s.trim()).filter(Boolean),
-                    },
-                  });
-                }}
-                style={{ resize: 'vertical', minHeight: '64px', fontFamily: 'var(--font-mono)' }}
-              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrors')}</label>
+                {ghMirrors.length === 0 ? (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', padding: '10px 12px', border: '1px dashed var(--divider)', borderRadius: '8px' }}>
+                    {t('settings.githubMirrorsEmpty')}
+                  </div>
+                ) : (
+                  <div className="sub-card" style={{ padding: '2px 12px' }}>
+                    {ghMirrors.map((mirror, index) => (
+                      <div
+                        key={mirror}
+                        style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 0', borderTop: index === 0 ? undefined : '1px dashed var(--divider)' }}
+                      >
+                        <span style={{ width: '18px', flexShrink: 0, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>{index + 1}</span>
+                        <span title={mirror} style={{ flex: '1 1 auto', minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{mirror}</span>
+                        {mirrorProbes[mirror] && (
+                          <span
+                            title={mirrorProbes[mirror].error}
+                            style={{
+                              flexShrink: 0,
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: 'var(--text-xs)',
+                              color: mirrorProbes[mirror].ok ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+                            }}
+                          >
+                            {mirrorProbes[mirror].ok ? `${mirrorProbes[mirror].ms} ms` : t('settings.githubMirrorsProbeFail')}
+                          </span>
+                        )}
+                        <button
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          disabled={index === 0}
+                          onClick={() => moveGithubMirror(index, -1)}
+                          title={t('settings.githubMirrorsMoveUp')}
+                        >
+                          <ChevronUp size={13} />
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          disabled={index === ghMirrors.length - 1}
+                          onClick={() => moveGithubMirror(index, 1)}
+                          title={t('settings.githubMirrorsMoveDown')}
+                        >
+                          <ChevronDown size={13} />
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          onClick={() => removeGithubMirror(mirror)}
+                          title={t('settings.githubMirrorsRemove')}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrorsPresets')}</span>
+                    <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
+                      <Gauge size={13} />
+                      <span>{mirrorProbing ? t('settings.githubMirrorsTesting') : t('settings.githubMirrorsTest')}</span>
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                    {GITHUB_MIRROR_PRESETS.map(preset => {
+                      const added = ghMirrors.includes(preset);
+                      const full = !added && ghMirrors.length >= GITHUB_MIRRORS_MAX;
+                      const probe = mirrorProbes[preset];
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="chip"
+                          aria-pressed={added}
+                          title={probe ? (probe.ok ? preset : `${preset} — ${probe.error ?? ''}`) : added ? t('settings.githubMirrorsRemove') : preset}
+                          onClick={() => (added ? removeGithubMirror(preset) : addGithubMirror(preset))}
+                          disabled={full}
+                        >
+                          {added ? <Check size={12} /> : <Plus size={12} />}
+                          <span>{preset.replace(/^https:\/\//, '').replace(/\/$/, '')}</span>
+                          {probe && (
+                            <span style={{ marginLeft: '2px', fontWeight: 'var(--font-semibold)', color: added ? 'inherit' : probe.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
+                              {probe.ok ? `${probe.ms}ms` : '✗'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
+                    spellCheck={false}
+                    placeholder={t('settings.githubMirrorsPlaceholder')}
+                    value={mirrorDraft}
+                    onChange={e => setMirrorDraft(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
+                      }
+                    }}
+                    disabled={ghMirrors.length >= GITHUB_MIRRORS_MAX}
+                  />
+                  <button
+                    className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
+                    disabled={!mirrorDraft.trim() || ghMirrors.length >= GITHUB_MIRRORS_MAX}
+                    onClick={() => {
+                      if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span>{t('settings.githubMirrorsAdd')}</span>
+                  </button>
+                </div>
+              </div>
             </div>
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px' }}>
               <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
@@ -593,9 +761,6 @@ export const SettingsPage: React.FC = () => {
                   autoComplete="new-password"
                   disabled={ghTokenSaving}
                 />
-                <button className="btn btn-primary btn-sm" style={{ flexShrink: 0 }} disabled={ghTokenSaving || !ghTokenDraft.trim()} onClick={() => void saveGithubToken()}>
-                  {t('settings.githubTokenSave')}
-                </button>
                 {ghToken?.githubTokenSet && (
                   <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={ghTokenSaving} onClick={() => void clearGithubToken()} title={t('localModels.tokenClear')}>
                     {t('localModels.tokenClear')}

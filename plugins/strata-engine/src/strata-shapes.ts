@@ -440,6 +440,8 @@ export async function ensureControlBundle(opts: {
    *  reinstall action). Without it a retried weight download must NOT wipe a
    *  working tree — see above. */
   force?: boolean;
+  /** Discard the staged partial and download from byte zero. */
+  restart?: boolean;
   position?: { assetIndex: number; assetTotal: number };
   signal?: AbortSignal;
   onEvent?: (event: InstallEvent) => void;
@@ -463,6 +465,8 @@ export async function ensureControlBundle(opts: {
     url: strataPackageUrl(matched),
     dest: opts.dest,
     sha256: matched.sha256,
+    ...(matched.size ? { size: matched.size } : {}),
+    ...(opts.restart ? { restart: true } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
     onEvent: (event) => {
       if (event.phase === 'progress') emit({ type: 'progress', asset: matched.asset, downloaded: event.done ?? 0, total: event.total ?? 0 });
@@ -496,6 +500,8 @@ export async function ensureShapeComponent(opts: {
   target?: string;
   detect?: EngineDetectSummary;
   force?: boolean;
+  /** Discard the staged partial and download from byte zero. */
+  restart?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: InstallEvent) => void;
 }): Promise<InstallShapeResult> {
@@ -528,6 +534,8 @@ export async function ensureShapeComponent(opts: {
     url: matched.url,
     dest: installDir,
     sha256: matched.sha256,
+    ...(matched.size ? { size: matched.size } : {}),
+    ...(opts.restart ? { restart: true } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
     onEvent: (event) => {
       if (event.phase === 'progress') emit({ type: 'progress', asset: matched.asset, downloaded: event.done ?? 0, total: event.total ?? 0 });

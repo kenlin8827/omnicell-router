@@ -18,9 +18,11 @@ import crypto from 'node:crypto';
 import {
   cleanupAssetPart,
   downloadAssetToFile,
+  isTransientDownloadFailure,
   withAssetLock,
+  type AssetDownloadFailure,
 } from '../egress-proxy/asset-download.js';
-import { hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, SHARD_RE } from './hf.js';
+import { fetchHfModelFiles, hfFileUrl, isValidRepoId, parseGgufQuant, parseParamsB, selectTokenizerFiles, SHARD_RE } from './hf.js';
 import { engineById, enginePackSuffixes, engineSupportFor, launchableEngines } from './engines.js';
 import { effectiveCatalog } from './engine-catalog-store.js';
 import { resolveEngineEnabled } from './settings.js';
@@ -35,7 +37,7 @@ import {
   type DraftMatch,
   type ProjectorMatch,
 } from './draft-match.js';
-import { resolveHfToken, resolveModelsDir } from './settings.js';
+import { resolveDownloadConnections, resolveHfToken, resolveModelsDir } from './settings.js';
 import { localTransport } from './transport.js';
 import { llamacppSpecTypes } from './install.js';
 import { draftKindOf, isControlVectorName, isLoraName, isProjectorName } from './draft-kind.js';
@@ -519,7 +521,15 @@ export function recordLaunchHistory(
  * the refusal and the market stops advertising the retired cards.
  */
 // Generation 20 refreshes verdicts for the replacement official engine gates.
-export const META_SCAN_VERSION = 21;
+// 22: the official llm.asm engine now rejects GGUFs whose head_dim its
+// loader cannot run (e.g. Llama 3.2 1B, head_dim 64); a generation-21 row
+// still carries `serves: true` and would keep offering the engine badge.
+// 23: the metadata scan now records feed-forward/expert/SSM/rope widths so
+// the official loader geometry preflight can reject out-of-range checkpoints.
+// 24: Qwen4 is served again through its matching IQ4_NL PLE shard (Unsloth
+// UD-IQ4_XS main + PLE files); a generation-23 row cached the blanket Qwen4
+// refusal from before the PLE sidecar requirement was modelled.
+export const META_SCAN_VERSION = 24;
 
 /**
  * A family match that does not serve is a function of the runtime on disk,
@@ -786,6 +796,9 @@ export interface DownloadModelOptions {
   onEvent?: (event: ModelDownloadEvent) => void;
   /** Extra files to install with the weights; each is verified and recorded. */
   companions?: HfCompanionInput[];
+  /** Discard the staged `.part` / parallel ledger for this transfer and fetch
+   *  from byte zero (the console's explicit "Restart"). Never resumes. */
+  restart?: boolean;
 }
 
 export type DownloadModelResult =
@@ -1028,10 +1041,67 @@ function verifiedAs(filePath: string, sha256: string, size?: number): boolean {
   }
 }
 
+/** Model download watchdog: transient transfer failures (stalled socket,
+ *  truncated body, mirror reset) are retried with backoff. The `.part` and its
+ *  validator sidecar stay on disk between attempts (ADR-0022), so each retry
+ *  resumes with `Range` from the last received byte instead of starting over.
+ *  Bounded so a dead mirror still surfaces an error to the console. */
+const DOWNLOAD_RETRY_ATTEMPTS = 8;
+const DOWNLOAD_RETRY_BASE_MS = 2_000;
+const DOWNLOAD_RETRY_MAX_MS = 20_000;
+
+function waitDownloadRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** Bytes a previous attempt already staged (sequential `.part` or parallel
+ *  `.parallel`), so a retry can resume instead of restarting from zero. */
+function stagedDownloadBytes(partPath: string): number {
+  let total = 0;
+  for (const candidate of [partPath, `${partPath}.parallel`]) {
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile()) total += stat.size;
+    } catch {
+      // absent — nothing staged for this candidate
+    }
+  }
+  return total;
+}
+
+/** Failures a resume attempt can recover from. A digest/cap/write failure, a
+ *  wrong resource (403/404) or an explicit abort never retries — the bytes
+ *  cannot get better by looping. A transport failure with nothing staged has
+ *  no prefix to resume, so it surfaces immediately; 408/429/5xx answers from a
+ *  host that did respond still earn the bounded backoff. */
+function transientDownloadFailure(result: AssetDownloadFailure | undefined, partPath: string): boolean {
+  const staged = stagedDownloadBytes(partPath) > 0;
+  if (!result) return staged;
+  if (result.code === 'download-incomplete') {
+    return staged || /stalled|mirror too slow/i.test(result.error);
+  }
+  if (!isTransientDownloadFailure(result)) return false;
+  if (/^download failed \((?:408|429|5\d\d)\)$/.test(result.error)) return true;
+  return staged;
+}
+
 async function downloadRepoFile(
   repo: string,
   filename: string,
-  opts: { revision?: string; size?: number; sha256?: string; destDir?: string; signal?: AbortSignal; maxBytes?: number; onEvent?: (event: ModelDownloadEvent) => void },
+  opts: { revision?: string; size?: number; sha256?: string; destDir?: string; signal?: AbortSignal; maxBytes?: number; restart?: boolean; onEvent?: (event: ModelDownloadEvent) => void },
 ): Promise<DownloadFileOutcome> {
   const emit = (event: ModelDownloadEvent) => opts.onEvent?.(event);
   const [owner, name] = repo.split('/');
@@ -1092,33 +1162,55 @@ async function downloadRepoFile(
       }
     }
     emit({ type: 'stage', stage: 'download', asset: filename });
-    let result;
-    try {
-      result = await downloadAssetToFile({
-        url: hfFileUrl(repo, filename, opts.revision),
-        partPath,
-        // The market's egress, not a bare `fetch`: a download that dialed direct
-        // while the list went through the proxy would be the same leak with a
-        // nicer UI. Resolved per attempt, so a console flip applies to the
-        // next file without a restart.
-        fetchImpl: localTransport(),
-        maxBytes: opts.maxBytes ?? MAX_MODEL_BYTES,
-        headers: {
-          'User-Agent': 'omnicell-router',
-          // The console-configured token (settings chain) is what unlocks a
-          // gated repo — the env var alone used to leave page-set tokens dead.
-          ...(resolveHfToken().token ? { Authorization: `Bearer ${resolveHfToken().token}` } : {}),
-        },
-        ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
-        ...(opts.signal ? { signal: opts.signal } : {}),
-        onProgress: (downloaded, total) => {
-          emit({ type: 'progress', asset: filename, downloaded, total });
-        },
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'download failed';
-      return { ok: false, code: 'download-failed', error: message };
+    let result: Awaited<ReturnType<typeof downloadAssetToFile>> | undefined;
+    let thrownMessage = '';
+    for (let attempt = 1; attempt <= DOWNLOAD_RETRY_ATTEMPTS; attempt += 1) {
+      if (opts.signal?.aborted) return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+      try {
+        result = await downloadAssetToFile({
+          url: hfFileUrl(repo, filename, opts.revision),
+          partPath,
+          // Only the FIRST attempt discards a staged prefix: a retry after a
+          // transient failure must resume the bytes that attempt just landed.
+          discardPartial: opts.restart === true && attempt === 1,
+          // The market's egress, not a bare `fetch`: a download that dialed direct
+          // while the list went through the proxy would be the same leak with a
+          // nicer UI. Resolved per attempt, so a console flip applies to the
+          // next file without a restart.
+          fetchImpl: localTransport(),
+          maxBytes: opts.maxBytes ?? MAX_MODEL_BYTES,
+          // Fixed-size chunks over a few connections; the settings value is
+          // 1 (sequential) or 2..16, resolved per attempt so a console change
+          // applies to the next file without a restart.
+          connections: resolveDownloadConnections().connections,
+          ...(opts.size != null ? { expectedSize: opts.size } : {}),
+          headers: {
+            'User-Agent': 'omnicell-router',
+            // The console-configured token (settings chain) is what unlocks a
+            // gated repo — the env var alone used to leave page-set tokens dead.
+            ...(resolveHfToken().token ? { Authorization: `Bearer ${resolveHfToken().token}` } : {}),
+          },
+          ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          onProgress: (downloaded, total) => {
+            emit({ type: 'progress', asset: filename, downloaded, total });
+          },
+        });
+        thrownMessage = '';
+      } catch (err) {
+        thrownMessage = err instanceof Error ? err.message : 'download failed';
+        result = undefined;
+      }
+      if (result?.ok) break;
+      if (attempt >= DOWNLOAD_RETRY_ATTEMPTS || !transientDownloadFailure(result, partPath)) break;
+      // The stalled/partial bytes stay staged; the next attempt resumes them.
+      await waitDownloadRetry(
+        Math.min(DOWNLOAD_RETRY_BASE_MS * 2 ** (attempt - 1), DOWNLOAD_RETRY_MAX_MS),
+        opts.signal,
+      );
     }
+    if (opts.signal?.aborted) return { ok: false, code: 'download-aborted', error: 'download cancelled' };
+    if (!result) return { ok: false, code: 'download-failed', error: thrownMessage || 'download failed' };
     if (!result.ok) return { ok: false, code: result.code, error: result.error };
 
     emit({ type: 'stage', stage: 'finalize' });
@@ -1426,7 +1518,7 @@ type HfDownloadBatch =
  *  file. A failure keeps every staged `.part` for the next attempt. */
 async function downloadFiles(
   files: HfDownloadFile[],
-  opts: { signal?: AbortSignal; onEvent?: (event: ModelDownloadEvent) => void },
+  opts: { signal?: AbortSignal; restart?: boolean; onEvent?: (event: ModelDownloadEvent) => void },
 ): Promise<HfDownloadBatch> {
   const total = files.reduce((sum, file) => sum + (file.size ?? 0), 0);
   const emit = opts.onEvent;
@@ -1437,6 +1529,7 @@ async function downloadFiles(
       ...(file.revision ? { revision: file.revision } : {}),
       ...(file.size != null ? { size: file.size } : {}),
       ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      ...(opts.restart ? { restart: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
       ...(emit
         ? {
@@ -1469,6 +1562,34 @@ function companionDownloadFiles(companions: NormalizedCompanion[]): HfDownloadFi
     ...(part.size != null ? { size: part.size } : {}),
     ...(part.sha256 ? { sha256: part.sha256 } : {}),
   })));
+}
+
+/**
+ * Best-effort tokenizer artifacts from the model's own repo (chat template,
+ * tokenizer.json/config, vocab/merges). They are downloaded with the weights
+ * so the engine and tool bridge can find them beside the GGUF; a network miss
+ * never blocks the weights transfer (the GGUF can still embed its template).
+ */
+async function tokenizerDownloadFiles(
+  repo: string,
+  companions: NormalizedCompanion[],
+  signal?: AbortSignal,
+): Promise<HfDownloadFile[]> {
+  try {
+    const tree = await fetchHfModelFiles(repo, signal);
+    const taken = new Set(companions.flatMap((companion) =>
+      companion.parts.map((part) => `${companion.repo}/${part.path}`)));
+    return selectTokenizerFiles(tree)
+      .filter((file) => !taken.has(`${repo}/${file.path}`))
+      .map((file) => ({
+        repo,
+        path: file.path,
+        ...(file.size > 0 ? { size: file.size } : {}),
+        ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      }));
+  } catch {
+    return [];
+  }
 }
 
 
@@ -1520,9 +1641,18 @@ export async function downloadHfModel(opts: DownloadModelOptions): Promise<Downl
     ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
   }];
   const companions = companionDownloadFiles(normalized.companions);
-  const guarded = diskGuardForFiles([...weights, ...companions]);
+  const baseFiles = [...weights, ...companions];
+  const guarded = diskGuardForFiles(baseFiles);
   if (guarded) return guarded;
-  const result = await downloadFiles([...weights, ...companions], { signal: opts.signal, onEvent: opts.onEvent });
+  const tokenizerFiles = await tokenizerDownloadFiles(opts.repo, normalized.companions, opts.signal);
+  const files = [...baseFiles, ...tokenizerFiles];
+  const guardedAll = tokenizerFiles.length > 0 ? diskGuardForFiles(files) : null;
+  if (guardedAll) return guardedAll;
+  const result = await downloadFiles(files, {
+    ...(opts.restart ? { restart: true } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+  });
   if (!result.ok) return result;
   const primary = result.done[0];
   if (!primary) return { ok: false, code: 'install-failed', error: 'download produced no file' };
@@ -1554,6 +1684,8 @@ export interface DownloadModelGroupOptions {
   onEvent?: (event: ModelDownloadEvent) => void;
   /** Extra files to install with the shard group. */
   companions?: HfCompanionInput[];
+  /** Discard staged partials and fetch every shard from byte zero. */
+  restart?: boolean;
 }
 
 /**
@@ -1594,10 +1726,18 @@ export async function downloadHfModelGroup(opts: DownloadModelGroupOptions): Pro
 
   // Check the WHOLE install, not shard 1: a 3-shard 119.9 GiB model plus a
   // drafter must be refused up front even when shard 1 alone would fit.
-  const guarded = diskGuardForFiles([...weights, ...companions]);
+  const baseFiles = [...weights, ...companions];
+  const guarded = diskGuardForFiles(baseFiles);
   if (guarded) return guarded;
-
-  const result = await downloadFiles([...weights, ...companions], { signal: opts.signal, onEvent: opts.onEvent });
+  const tokenizerFiles = await tokenizerDownloadFiles(opts.repo, normalized.companions, opts.signal);
+  const files = [...baseFiles, ...tokenizerFiles];
+  const guardedAll = tokenizerFiles.length > 0 ? diskGuardForFiles(files) : null;
+  if (guardedAll) return guardedAll;
+  const result = await downloadFiles(files, {
+    ...(opts.restart ? { restart: true } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+  });
   if (!result.ok) return result;
   const primary = result.done[0];
   if (!primary) return { ok: false, code: 'install-failed', error: 'download produced no file' };
@@ -1627,6 +1767,8 @@ export interface DownloadCompanionsOptions {
   companions: HfCompanionInput[];
   signal?: AbortSignal;
   onEvent?: (event: ModelDownloadEvent) => void;
+  /** Discard staged partials and fetch the companions from byte zero. */
+  restart?: boolean;
 }
 
 export type DownloadCompanionsResult =
@@ -1650,7 +1792,11 @@ export async function downloadHfCompanions(opts: DownloadCompanionsOptions): Pro
   const files = companionDownloadFiles(normalized.companions);
   const guarded = diskGuardForFiles(files);
   if (guarded && !guarded.ok) return guarded;
-  const result = await downloadFiles(files, { signal: opts.signal, onEvent: opts.onEvent });
+  const result = await downloadFiles(files, {
+    ...(opts.restart ? { restart: true } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+  });
   if (!result.ok) return result;
   return {
     ok: true,
@@ -1828,6 +1974,8 @@ export interface CatalogModelDownloadOptions {
   attachments?: string[];
   signal?: AbortSignal;
   onEvent?: (event: ModelDownloadEvent) => void;
+  /** Discard staged partials and fetch the catalog files from byte zero. */
+  restart?: boolean;
 }
 
 /** Roles a catalog download may leave on the Hub: a drafter sidecar and the
@@ -1900,6 +2048,7 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
       ...(revision ? { revision } : {}),
       ...(file.size != null ? { size: file.size } : {}),
       ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      ...(opts.restart ? { restart: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
       onEvent: (event) => {
         // One bar for the whole install: per-file progress arrives reset, and a
@@ -1936,6 +2085,7 @@ export async function downloadCatalogModel(opts: CatalogModelDownloadOptions): P
       ...(tokenizer.size != null ? { size: tokenizer.size } : {}),
       ...(tokenizer.sha256 ? { sha256: tokenizer.sha256 } : {}),
       destDir: anchorDir,
+      ...(opts.restart ? { restart: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
       onEvent: (event) => {
         if (event.type === 'progress') {

@@ -72,8 +72,13 @@ export interface EngineHostSdk {
   defaultCtx(): number;
   /** Parsed GGUF header for a local file, or null when unreadable. */
   readGgufMeta(path: string): GgufMeta | null;
-  /** Local-model settings: engine setup pins and the HF mirror endpoint. */
-  readLocalModelSettings(): { engineSetup?: Record<string, Record<string, string>>; hfMirror?: string };
+  /** Local-model settings: engine setup pins, the HF mirror endpoint and the
+   *  console-stored pip index. */
+  readLocalModelSettings(): {
+    engineSetup?: Record<string, Record<string, string>>;
+    hfMirror?: string;
+    pipIndex?: string;
+  };
   /** Hub credentials: mirror endpoint (setting / env) + optional token. */
   hfCredentials(): { token?: string; endpoint: string };
   /** The models root (setting or default) — where sibling projector scans look. */
@@ -91,6 +96,8 @@ export interface EngineHostSdk {
     sha256?: string;
     size?: number;
     signal?: AbortSignal;
+    /** Discard the staged partial and download from byte zero. */
+    restart?: boolean;
     onEvent?: (event: { phase: string; done?: number; total?: number; message?: string }) => void;
   }): Promise<{ ok: true; dir: string } | { ok: false; code: string; error: string }>;
   /** Drain one child pipe into whole lines (one spelling for every spawner). */
@@ -774,6 +781,9 @@ export interface EngineFieldSpec {
   /** The value is a filesystem location the console can offer a picker for
    *  (the server-side FilePickerModal); the stored shape stays a text path. */
   picker?: 'directory' | 'file';
+  /** The model-file role this file field reads (`ple`, `projector`, …): the
+   *  picker annotates files by role and narrows the listing to it. */
+  pickerRole?: string;
   /** The resolved value FOLLOWS another setting (a python interpreter ← the
    *  runtime directory). The console shows it as a ghost
    *  placeholder and never pins it unedited — pinning a derived value only
@@ -1497,6 +1507,8 @@ export interface EngineRuntime {
     signal?: AbortSignal;
     onEvent?: (event: InstallEvent) => void;
     detect?: EngineDetectSummary;
+    /** Discard any staged partial and download from byte zero. */
+    restart?: boolean;
   }): Promise<EngineAssetResult>;
   /**
    * Derive install-local artefacts from the build core just unpacked, BEFORE

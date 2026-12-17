@@ -15,6 +15,7 @@ import type { FastifyInstance } from 'fastify';
 import { detectDependencies, summarizeDetect, type DetectReport } from '../local/detect.js';
 import {
   ENGINES,
+  catalogEngineInstalled,
   catalogModelGate,
   engineById,
   engineRuntimeInfo,
@@ -35,6 +36,7 @@ import { fetchHfModelFiles, fetchHfModelSummary, fetchHfEngineCompat, groupHfSha
 import { readHfRecommended } from '../local/hf-recommended.js';
 import { DRAFT_SCAN_VERSION } from '../local/draft-match.js';
 import { readGgufMeta, readGgufMetaCached } from '../local/gguf.js';
+import { classifyModelFileRole, isInternalSidecarName } from '../local/model-file-roles.js';
 import { serverBinaryFor } from '../local/install.js';
 import {
   attachModelCompanion,
@@ -98,32 +100,122 @@ import { countersSince, dropStats, pruneStats, statsFor } from '../local/run-sta
 import { machineSnapshot, touchMachineSampler } from '../local/machine-stats.js';
 import { detectStorageForPath } from '../local/storage.js';
 import {
+  DEFAULT_DOWNLOAD_CONNECTIONS,
   HF_MIRROR_PRESETS_MAX,
   HF_MIRROR_PRESET_LABEL_MAX,
   LIBRARY_SYNC_SOURCE_IDS,
+  MAX_DOWNLOAD_CONNECTIONS,
   defaultModelsDir,
   isEngineEnabledByDefault,
   isMirrorUrl,
   normalizeMirrorUrl,
   readLocalModelSettings,
+  resolveDownloadConnections,
   resolveEngineEnabled,
   resolveHfEndpoint,
   resolveHfToken,
   resolveLibrarySyncSources,
   resolveLocalEgress,
   resolveModelsDir,
+  resolvePipIndex,
   writeLocalModelSettings,
   type HfMirrorPreset,
 } from '../local/settings.js';
 import { localGitHubTransport, localProxyConfigured, localTransport } from '../local/transport.js';
 
 /**
- * Live installs keyed by transfer id (`engine:<id>`). A walked-away client fires no
- * disconnect the hijacked NDJSON response can observe (same Bun behaviour the
- * mihomo installer documents), so the console's explicit cancel call is the
- * only reliable stop signal.
+ * Live installs keyed by transfer id (`model:<repo>/<file>`, `engine:<id>`,
+ * `companions:<repo>`). The gateway owns a transfer once it starts: a console
+ * window closing, reloading or losing its network only detaches the progress
+ * stream (`raw.on('close')`) and the server-side download keeps running to
+ * completion (fetching, verifying, registering). Reopening the console shows
+ * the installed row; clicking Download again supersedes the old attempt and
+ * resumes its staged `.part` (ADR-0022 keeps the bytes). Only the explicit
+ * cancel endpoint aborts a transfer.
  */
-const liveTransfers = new Map<string, AbortController>();
+interface LiveTransferRun {
+  stage: string;
+  asset: string;
+  downloaded: number;
+  total: number;
+  assetIndex: number;
+  assetTotal: number;
+  /** A stage with no byte stream of its own (pip installs): the console shows
+   *  an indeterminate bar instead of the previous asset's stale 100% bytes. */
+  indeterminate?: boolean;
+}
+
+interface LiveTransfer {
+  abort: AbortController;
+  transferId: string;
+  startedAt: number;
+  updatedAt: number;
+  run: LiveTransferRun;
+}
+
+type FinishedTransferPhase = 'ok' | 'error' | 'cancelled';
+
+interface FinishedTransfer {
+  phase: FinishedTransferPhase;
+  run?: LiveTransferRun;
+  endedAt: number;
+}
+
+const liveTransfers = new Map<string, LiveTransfer>();
+/** Brief outcome cache so a console that reconnects just as a job ends can
+ *  settle its rehydrated progress bar instead of guessing. */
+const finishedTransfers = new Map<string, FinishedTransfer>();
+const FINISHED_TRANSFER_TTL_MS = 10_000;
+
+function pruneFinishedTransfers(now = Date.now()): void {
+  for (const [id, row] of finishedTransfers) {
+    if (now - row.endedAt > FINISHED_TRANSFER_TTL_MS) finishedTransfers.delete(id);
+  }
+}
+
+function applyTransferEvent(entry: LiveTransfer, evt: Record<string, unknown>): void {
+  const type = typeof evt.type === 'string' ? evt.type : '';
+  if (type === 'result') {
+    const phase: FinishedTransferPhase = evt.status === 'ok'
+      ? 'ok'
+      : evt.code === 'download-aborted'
+        ? 'cancelled'
+        : 'error';
+    finishedTransfers.set(entry.transferId, {
+      phase,
+      ...(entry.run ? { run: { ...entry.run } } : {}),
+      endedAt: Date.now(),
+    });
+    pruneFinishedTransfers();
+    return;
+  }
+  if (type === 'stage') {
+    if (typeof evt.stage === 'string') entry.run.stage = evt.stage;
+    if (typeof evt.asset === 'string' && evt.asset) entry.run.asset = evt.asset;
+    if (typeof evt.assetIndex === 'number' && Number.isFinite(evt.assetIndex)) entry.run.assetIndex = evt.assetIndex;
+    if (typeof evt.assetTotal === 'number' && Number.isFinite(evt.assetTotal)) entry.run.assetTotal = evt.assetTotal;
+    if (evt.indeterminate === true) entry.run.indeterminate = true;
+    else delete entry.run.indeterminate;
+    entry.updatedAt = Date.now();
+    return;
+  }
+  if (type === 'download-start') {
+    if (typeof evt.asset === 'string' && evt.asset) entry.run.asset = evt.asset;
+    if (typeof evt.total === 'number' && Number.isFinite(evt.total)) entry.run.total = evt.total;
+    entry.run.downloaded = 0;
+    entry.run.stage = 'download';
+    delete entry.run.indeterminate;
+    entry.updatedAt = Date.now();
+    return;
+  }
+  if (type === 'progress') {
+    if (typeof evt.asset === 'string' && evt.asset) entry.run.asset = evt.asset;
+    if (typeof evt.downloaded === 'number' && Number.isFinite(evt.downloaded)) entry.run.downloaded = evt.downloaded;
+    if (typeof evt.total === 'number' && Number.isFinite(evt.total)) entry.run.total = evt.total;
+    entry.run.stage = 'download';
+    entry.updatedAt = Date.now();
+  }
+}
 
 function startEngineTransfer(raw: ServerResponse, transferId: string): {
   signal: AbortSignal;
@@ -132,14 +224,45 @@ function startEngineTransfer(raw: ServerResponse, transferId: string): {
 } {
   let closed = false;
   const abort = new AbortController();
-  liveTransfers.set(transferId, abort);
+  const previous = liveTransfers.get(transferId);
+  if (previous && !previous.abort.signal.aborted) {
+    // A second tab / re-opened page claiming the same transfer: stop the old
+    // run so two attempts never write one `.part`. Its staged bytes stay, so
+    // the new attempt resumes from them instead of restarting at zero.
+    try {
+      previous.abort.abort(new Error('superseded by a new transfer'));
+    } catch {
+      // already settled
+    }
+  }
+  const now = Date.now();
+  finishedTransfers.delete(transferId);
+  const entry: LiveTransfer = {
+    abort,
+    transferId,
+    startedAt: now,
+    updatedAt: now,
+    run: {
+      stage: 'download',
+      asset: '',
+      downloaded: 0,
+      total: 0,
+      assetIndex: 1,
+      assetTotal: 1,
+    },
+  };
+  liveTransfers.set(transferId, entry);
   raw.on('close', () => {
+    // Detach only. The job keeps running server-side so a browser refresh or
+    // a flaky client connection cannot kill a multi-GB model download.
     closed = true;
-    if (!raw.writableEnded) abort.abort(new Error('client disconnected'));
   });
   return {
     signal: abort.signal,
     send: (evt) => {
+      // Track progress even when the console has already detached: a page
+      // reload reattaches to this snapshot while the gateway keeps pulling.
+      if (liveTransfers.get(transferId) === entry) applyTransferEvent(entry, evt);
       if (closed) return;
       try {
         raw.write(`${JSON.stringify(evt)}\n`);
@@ -148,7 +271,7 @@ function startEngineTransfer(raw: ServerResponse, transferId: string): {
       }
     },
     finish: () => {
-      if (liveTransfers.get(transferId) === abort) liveTransfers.delete(transferId);
+      if (liveTransfers.get(transferId) === entry) liveTransfers.delete(transferId);
       if (!raw.writableEnded) raw.end();
     },
   };
@@ -441,8 +564,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     }
     const machine = summarizeDetect(await cachedDetect());
     const engineVersion = installedEngineVersion(engine.id);
-    const engineInstalled = installedEnginesFor(engine.id).length > 0;
     const assets = engineAssets(engine);
+    const engineInstalled = catalogEngineInstalled(engine, assets);
     const gates: Record<string, Record<string, ReturnType<typeof catalogModelGate>>> = {};
     for (const family of catalog.families) {
       const rows: Record<string, ReturnType<typeof catalogModelGate>> = {};
@@ -485,7 +608,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         message: 'this engine ships no model table',
       });
     }
-    const body = (req.body ?? {}) as { family?: unknown; model?: unknown; repo?: unknown; mmproj?: unknown; attachments?: unknown };
+    const body = (req.body ?? {}) as { family?: unknown; model?: unknown; repo?: unknown; mmproj?: unknown; attachments?: unknown; restart?: unknown };
+    const restart = body.restart === true;
     const familyId = typeof body.family === 'string' ? body.family : '';
     const modelId = typeof body.model === 'string' ? body.model : '';
     const repo = typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined;
@@ -556,6 +680,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         ...(includeMmproj && model.mmproj ? { mmproj: model.mmproj } : {}),
         ...(model.tokenizer ? { tokenizer: model.tokenizer } : {}),
         ...(attachments ? { attachments } : {}),
+        ...(restart ? { restart: true } : {}),
         signal: t.signal,
         onEvent,
       });
@@ -614,9 +739,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (!resolveEngineEnabled(engine.id, engine.enabledByDefault)) {
       return reply.status(400).send({ status: 'error', code: 'engine-disabled', message: engineDisabledMessage(engine) });
     }
-    const body = (req.body ?? {}) as { target?: unknown; version?: unknown };
+    const body = (req.body ?? {}) as { target?: unknown; version?: unknown; restart?: unknown };
     const target = typeof body.target === 'string' && body.target.trim() ? body.target.trim() : undefined;
     const version = typeof body.version === 'string' && body.version.trim() ? body.version.trim() : undefined;
+    const restart = body.restart === true;
 
     // A build the machine cannot run is a 500 MB download that dies at launch:
     // the engine declares what each target needs (`requires`), the dependency
@@ -659,6 +785,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         engineId,
         ...(target ? { target } : {}),
         ...(version ? { version } : {}),
+        ...(restart ? { restart: true } : {}),
         signal: t.signal,
         onEvent: (event) => {
           // Coalesce byte ticks to one per 100ms; stage events always pass.
@@ -702,10 +829,35 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   app.post('/api/admin/local-models/engines/transfers/cancel', async (req) => {
     const body = (req.body ?? {}) as { transferId?: unknown };
     const transferId = typeof body.transferId === 'string' ? String(body.transferId) : '';
-    const controller = liveTransfers.get(transferId);
-    if (!controller) return { status: 'ok', cancelled: false };
-    controller.abort(new Error('cancelled by the console'));
+    const entry = liveTransfers.get(transferId);
+    if (!entry) return { status: 'ok', cancelled: false };
+    entry.abort.abort(new Error('cancelled by the console'));
     return { status: 'ok', cancelled: true };
+  });
+
+  // Active transfer snapshots for a refreshed / newly opened console. The
+  // NDJSON streams are detached when a page reloads, but the gateway-side jobs
+  // keep running; the market and engines pages poll this to re-attach their
+  // progress bars instead of showing a Download button while bytes are moving.
+  app.get('/api/admin/local-models/engines/transfers', async () => {
+    const now = Date.now();
+    pruneFinishedTransfers(now);
+    return {
+      status: 'ok' as const,
+      transfers: [...liveTransfers.values()].map((entry) => ({
+        transferId: entry.transferId,
+        phase: 'active' as const,
+        run: { ...entry.run },
+        startedAt: entry.startedAt,
+        updatedAt: entry.updatedAt,
+      })),
+      finished: [...finishedTransfers.entries()].map(([transferId, row]) => ({
+        transferId,
+        phase: row.phase,
+        ...(row.run ? { run: { ...row.run } } : {}),
+        endedAt: row.endedAt,
+      })),
+    };
   });
 
   app.delete('/api/admin/local-models/engines/:id', async (req, reply) => {
@@ -750,6 +902,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const assetId = typeof (req.body as { asset?: unknown } | null)?.asset === 'string'
       ? (req.body as { asset: string }).asset.trim()
       : '';
+    const restart = (req.body as { restart?: unknown } | null)?.restart === true;
     if (!assetId) return reply.status(400).send({ status: 'error', message: 'asset is required' });
     // The asset's id must be one the engine DECLARES: the console echoes ids
     // from the same list, so an unknown one is a stale page or a hand-made
@@ -782,6 +935,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       const result = await engine.runtime.installAsset(assetId, {
         signal: t.signal,
         detect,
+        ...(restart ? { restart: true } : {}),
         onEvent: (event) => {
           if (event.type === 'progress') {
             const now = Date.now();
@@ -971,8 +1125,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // A split-weight model arrives as `files` (every shard, shard 1 first) and
   // registers ONE row anchored at shard 1; the transfer id names that anchor.
   app.post('/api/admin/local-models/models/download', async (req, reply) => {
-    const body = (req.body ?? {}) as { repo?: unknown; filename?: unknown; size?: unknown; sha256?: unknown; files?: unknown; companions?: unknown };
+    const body = (req.body ?? {}) as { repo?: unknown; filename?: unknown; size?: unknown; sha256?: unknown; files?: unknown; companions?: unknown; restart?: unknown };
     const repo = typeof body.repo === 'string' ? body.repo : '';
+    const restart = body.restart === true;
     const filename = typeof body.filename === 'string' ? body.filename : '';
     const groupParts = Array.isArray(body.files)
       ? body.files
@@ -1014,6 +1169,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
             repo,
             parts: groupParts,
             ...(companions.length > 0 ? { companions } : {}),
+            ...(restart ? { restart: true } : {}),
             signal: t.signal,
             onEvent,
           })
@@ -1023,6 +1179,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
             ...(size != null ? { size } : {}),
             ...(sha256 ? { sha256 } : {}),
             ...(companions.length > 0 ? { companions } : {}),
+            ...(restart ? { restart: true } : {}),
             signal: t.signal,
             onEvent,
           });
@@ -1050,8 +1207,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // that install skips them via the verified mark. A companion never becomes
   // an installed row — it is only reachable through the model that owns it.
   app.post('/api/admin/local-models/models/companions/download', async (req, reply) => {
-    const body = (req.body ?? {}) as { repo?: unknown; companions?: unknown };
+    const body = (req.body ?? {}) as { repo?: unknown; companions?: unknown; restart?: unknown };
     const repo = typeof body.repo === 'string' ? body.repo : '';
+    const restart = body.restart === true;
     const companions = parseHfCompanions(body.companions);
     if (!repo || companions.length === 0) {
       return reply.status(400).send({ status: 'error', message: 'repo and companions are required' });
@@ -1072,7 +1230,13 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
         }
         t.send(modelEventToPayload(event));
       };
-      const result = await downloadHfCompanions({ repo, companions, signal: t.signal, onEvent });
+      const result = await downloadHfCompanions({
+        repo,
+        companions,
+        ...(restart ? { restart: true } : {}),
+        signal: t.signal,
+        onEvent,
+      });
       t.send({
         type: 'result',
         status: result.ok ? 'ok' : 'error',
@@ -1443,6 +1607,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const token = resolveHfToken();
     const dir = resolveModelsDir();
     const egress = resolveLocalEgress();
+    const downloadConnections = resolveDownloadConnections();
+    const pipIndex = resolvePipIndex();
     return {
       status: 'ok' as const,
       hfEndpoint: endpoint.url,
@@ -1457,6 +1623,11 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       modelsDir: dir.dir,
       modelsDirSource: dir.source,
       defaultModelsDir: defaultModelsDir(),
+      /** Python package index for spawned pip installs (engine front-ends):
+       *  effective URL + source, and the console-stored override ('' unset). */
+      pipIndex: pipIndex.url,
+      pipIndexSource: pipIndex.source,
+      pipIndexStored: stored.pipIndex ?? '',
       /** The market's egress route (ADR-0022 / ADR-0044) and where it came from. */
       egress: egress.egress,
       egressSource: egress.source,
@@ -1476,6 +1647,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       /** Library auto-sync opt-ins (ADR-0043): only `true` rows are stored,
        *  and a source is scanned only while its row is on. */
       librarySync: stored.librarySync ?? {},
+      /** Parallel range connections per large download (ADR-0059) and where
+       *  the effective value came from (1 = sequential). */
+      downloadConnections: downloadConnections.connections,
+      downloadConnectionsSource: downloadConnections.source,
       /** The path each engine uses when nothing is pinned — the console shows
        *  these in the setup form, so the operator sees the directory a launch
        *  will use. Computed by each engine's own setup.resolve. */
@@ -1566,6 +1741,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       const value = body.modelsDir.trim();
       if (value) stored.modelsDir = value;
       else delete stored.modelsDir;
+    }
+    if (typeof body.pipIndex === 'string') {
+      const value = normalizeMirrorUrl(body.pipIndex);
+      if (value && !isMirrorUrl(value)) {
+        return reply.status(400).send({ status: 'error', message: 'pip index URL must start with http:// or https://' });
+      }
+      if (value) stored.pipIndex = value;
+      else delete stored.pipIndex;
     }
     // Engine setup (ADR-0045 §10): per-engine string maps, validated by the
     // OWNING engine's normalize — the route knows no field names. An empty
@@ -1679,6 +1862,25 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       if (Object.keys(next).length > 0) stored.librarySync = next;
       else delete stored.librarySync;
     }
+    // Parallel download connections (ADR-0059): an integer in
+    // [1, MAX_DOWNLOAD_CONNECTIONS]; the built-in default is stored by ABSENCE,
+    // matching the egress rule (one spelling of the default on disk).
+    if (body.downloadConnections !== undefined) {
+      const value = body.downloadConnections;
+      if (
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < 1 ||
+        value > MAX_DOWNLOAD_CONNECTIONS
+      ) {
+        return reply.status(400).send({
+          status: 'error',
+          message: `downloadConnections must be an integer between 1 and ${MAX_DOWNLOAD_CONNECTIONS}`,
+        });
+      }
+      if (value === DEFAULT_DOWNLOAD_CONNECTIONS) delete stored.downloadConnections;
+      else stored.downloadConnections = value;
+    }
     try {
       writeLocalModelSettings(stored);
     } catch (err) {
@@ -1759,10 +1961,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // on Windows enumerates drives (the picker's start screen); elsewhere it
   // falls back to the home directory. Every ok payload also carries `home` and
   // `places` (a flexible quick-jump list — today HF / LM Studio / Ollama, any
-  // future root is just another row). Read-only.
+  // future root is just another row). With `models=1` (a model-file picker)
+  // file entries carry a model `role` when one is recognizable and the
+  // gateway's own `.sha256` / `.part` sidecars are never listed; ordinary file
+  // listings skip both. Read-only.
   app.get('/api/admin/local-models/fs', async (req, reply) => {
     const raw = String((req.query as { path?: unknown }).path ?? '').trim();
     const wantFiles = String((req.query as { files?: unknown }).files ?? '') === '1';
+    const wantModels = String((req.query as { models?: unknown }).models ?? '') === '1';
     const exts = String((req.query as { ext?: unknown }).ext ?? '')
       .split(',')
       .map((s) => s.trim().toLowerCase().replace(/^\./, ''))
@@ -1770,13 +1976,14 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     const home = os.homedir();
     const places = listFsPlaces();
 
+    type FsEntry = { name: string; path: string; type: 'dir' | 'file'; role?: string };
     type FsOk = {
       status: 'ok';
       path: string;
       parent: string | null;
       home: string;
       places: Array<{ id: string; path: string; labelKey: string }>;
-      entries: Array<{ name: string; path: string; type: 'dir' | 'file' }>;
+      entries: FsEntry[];
     };
 
     const listDir = (dir: string): FsOk | { status: 'error'; message: string } => {
@@ -1792,14 +1999,17 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
       } catch (err) {
         return { status: 'error', message: err instanceof Error ? err.message : 'could not read the directory' };
       }
-      const entries: Array<{ name: string; path: string; type: 'dir' | 'file' }> = [];
+      const entries: FsEntry[] = [];
       for (const d of dirents) {
         try {
           if (d.isDirectory()) {
             entries.push({ name: d.name, path: path.join(resolved, d.name), type: 'dir' });
           } else if (wantFiles && d.isFile()) {
+            if (wantModels && isInternalSidecarName(d.name)) continue;
             if (exts.length === 0 || exts.some((ext) => d.name.toLowerCase().endsWith(`.${ext}`))) {
-              entries.push({ name: d.name, path: path.join(resolved, d.name), type: 'file' });
+              const filePath = path.join(resolved, d.name);
+              const role = wantModels ? classifyModelFileRole(filePath) : null;
+              entries.push({ name: d.name, path: filePath, type: 'file', ...(role ? { role } : {}) });
             }
           }
         } catch {
@@ -1813,7 +2023,7 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
 
     if (!raw) {
       if (process.platform === 'win32') {
-        const drives: Array<{ name: string; path: string; type: 'dir' }> = [];
+        const drives: FsEntry[] = [];
         for (let code = 65; code <= 90; code++) {
           const drive = `${String.fromCharCode(code)}:\\`;
           try {

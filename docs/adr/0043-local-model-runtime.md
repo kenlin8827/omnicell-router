@@ -227,6 +227,18 @@ restart never loses sight of a live server:
   window (`startedAt` = now, `readyAt` cleared): the 10-minute load guard
   measures from the NEW load, or a model that had served for hours before
   crashing would be killed as "load timed out" the moment it came back.
+  Amendment (2026-12-17): an unexpected exit is any exit the operator did not
+  request — `stopLocalRun` closes the row `stopping` before killing, so even
+  exit code 0 from a serving process is a crash for restart purposes. An
+  adopted survivor has no child handle a gateway can wait on, so
+  `listLocalRuns()` polls its pid and feeds its death into the SAME
+  crash-restart policy instead of silently closing the row. A pending respawn
+  timer is cancelled by stop/delete/gateway teardown, and the dead pid is
+  cleared before respawning so a recycled pid is never acted on. When an
+  engine is a process wrapper (the llm.asm adapter), the wrapper is the watched
+  child: it propagates its engine's failure as a nonzero exit, stops its
+  engine's whole process group (backend workers included) during cleanup, and
+  survives a second termination signal while cleaning up.
 
 Ports allocate from `DEFAULT_LOCAL_RUN_PORT` (4800) upward through a
 `net.createServer` probe — never a fixed port, never a random one the console

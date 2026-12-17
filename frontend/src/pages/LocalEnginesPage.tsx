@@ -17,7 +17,7 @@ import { progressPercent } from '../lib/progress';
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { peekLocalEngines, readLocalEngines } from '../lib/local-cache';
-import { AlertTriangle, ArrowUpCircle, ChevronDown, CircleCheck, CircleX, Cpu, Download, ExternalLink, FolderOpen, Loader2, Package, Puzzle, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, Check, ChevronDown, CircleCheck, CircleX, Copy, Cpu, Download, ExternalLink, FolderOpen, Loader2, Package, Puzzle, RefreshCw, Settings2, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   type DrafterStatus,
@@ -34,8 +34,13 @@ import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 import type { LocalEgress } from '../lib/api';
 import { SegGroup } from '../components/SegGroup';
 import {
+  canPauseTransfer,
   cancelTransfer,
   getTransferSnapshot,
+  hasTransferDescriptor,
+  pauseTransfer,
+  restartTransfer,
+  resumeTransfer,
   startTransfer,
   subscribeTransfers,
   type TransferEntry,
@@ -46,11 +51,135 @@ import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
+import { Dialog } from '../components/Dialog';
 import { EngineLogo } from '../components/EngineLogo';
 import { fmtGiB, formatTimestamp } from '../lib/format';
 import { isNewerVersion } from '../lib/version';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+interface ToolchainGuide {
+  error: string;
+  tools: string[];
+  command: string;
+}
+
+/** The engine reports `missing-build-tools` with its own message; pull the
+ *  tool names and install command out for a structured in-console guide. */
+function parseToolchainGuide(error: string | undefined): ToolchainGuide {
+  const text = (error ?? '').trim();
+  const toolsMatch = /Missing build tools:\s*([^.\n]+)/i.exec(text);
+  const commandMatch = /Install them first:\s*(.+)$/im.exec(text);
+  return {
+    error: text,
+    tools: toolsMatch ? toolsMatch[1].split(',').map((s) => s.trim()).filter(Boolean) : [],
+    command: commandMatch ? commandMatch[1].trim() : '',
+  };
+}
+
+const ToolchainGuideDialog: React.FC<{ guide: ToolchainGuide; onClose: () => void }> = ({ guide, onClose }) => {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(guide.command);
+      setCopied(true);
+      toast.success(t('localModels.runCopied'));
+    } catch {
+      toast.error(t('localModels.runCopyFailed'));
+    }
+  };
+  return (
+    <Dialog
+      title={t('localModels.toolchainGuideTitle')}
+      subtitle={<span>{t('localModels.toolchainGuideIntro')}</span>}
+      onClose={onClose}
+      closeLabel={t('localModels.toolchainGuideClose')}
+      width={560}
+      footerRight={
+        <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+          {t('localModels.toolchainGuideClose')}
+        </button>
+      }
+    >
+      {guide.tools.length > 0 ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {guide.tools.map((tool) => (
+            <code
+              key={tool}
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 'var(--text-xs)',
+                padding: '2px 8px',
+                borderRadius: 6,
+                background: 'var(--well-bg)',
+                border: '1px solid var(--divider)',
+                color: 'var(--text-main)',
+              }}
+            >
+              {tool}
+            </code>
+          ))}
+        </div>
+      ) : null}
+      {guide.command ? (
+        <div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: 6 }}>
+            {t('localModels.toolchainGuideCommand')}
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'var(--well-bg)',
+              border: '1px solid var(--card-border)',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 'var(--text-xs)',
+              lineHeight: 'var(--leading-normal)',
+              color: 'var(--text-main)',
+              overflowX: 'auto',
+            }}
+          >
+            {guide.command}
+          </pre>
+          <div style={{ marginTop: 8 }}>
+            <button type="button" className="btn btn-sm" onClick={() => void copy()} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              <span>{copied ? t('localModels.runCopied') : t('localModels.runCopy')}</span>
+            </button>
+          </div>
+        </div>
+      ) : guide.error ? (
+        <pre
+          style={{
+            margin: 0,
+            padding: '10px 12px',
+            borderRadius: 8,
+            background: 'var(--well-bg)',
+            border: '1px solid var(--card-border)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: 'var(--text-xs)',
+            lineHeight: 'var(--leading-normal)',
+            color: 'var(--text-main)',
+            whiteSpace: 'pre-wrap',
+          }}
+        >
+          {guide.error}
+        </pre>
+      ) : null}
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+        {t('localModels.toolchainGuideHint')}
+      </div>
+    </Dialog>
+  );
+};
 
 /** The optional drafter an engine declares (`EngineRuntimeInfo.drafter`): one
  *  pack under the engine's data directory, shared by every model. The mirror it
@@ -138,12 +267,14 @@ const DrafterRow: React.FC = () => {
 
 /** `#engine-setup-<id>` is the local-settings jump target for one installed
  *  engine; `#engine-assets-<id>` is the model market's jump target for a missing
- *  runtime part. Both open the same card and scroll to their block; the market
- *  also names the part (`?asset=<id>`) so the scroll lands on its row. */
-function engineDeepLink(hash: string): { id: string; block: 'setup' | 'assets' } | null {
-  const match = /^#engine-(setup|assets)-(.+)$/.exec(hash);
+ *  runtime part; `#engine-card-<id>` is the model/run page jump target for a
+ *  serving engine whose build is not installed. Each opens the same card and
+ *  scrolls to its target block (the card itself for `card`); the market also
+ *  names the part (`?asset=<id>`) so the scroll lands on its row. */
+function engineDeepLink(hash: string): { id: string; block: 'setup' | 'assets' | 'card' } | null {
+  const match = /^#engine-(setup|assets|card)-(.+)$/.exec(hash);
   if (!match) return null;
-  const block = match[1] === 'assets' ? 'assets' : 'setup';
+  const block = match[1] === 'assets' ? 'assets' : match[1] === 'card' ? 'card' : 'setup';
   try { return { id: decodeURIComponent(match[2]), block }; } catch { return { id: match[2], block }; }
 }
 
@@ -188,6 +319,7 @@ const INSTALL_ERROR_KEYS: Record<string, string> = {
   'asset-missing': 'localModels.errAssetMissing',
   'version-missing': 'localModels.errVersionMissing',
   'release-lookup-failed': 'localModels.errReleaseLookup',
+  'release-lookup-rate-limited': 'localModels.errReleaseLookupRateLimited',
   'unpack-failed': 'localModels.errUnpackFailed',
   'unsupported-platform': 'localModels.errUnsupportedPlatform',
 };
@@ -240,6 +372,8 @@ export const LocalEnginesPage: React.FC = () => {
   };
   /** Installer error message per transfer; cleared when that install restarts. */
   const [errors, setErrors] = useState<Record<string, string>>({});
+  /** Build-toolchain guidance modal raised by an engine's preflight refusal. */
+  const [toolchainGuide, setToolchainGuide] = useState<ToolchainGuide | null>(null);
   /** Per-engine fold override, ACCORDION style: the map holds at most one
    *  entry — the card the operator last opened; expanding one card replaces
    *  the map, collapsing it empties it. Absent = the derived default (every
@@ -318,6 +452,16 @@ export const LocalEnginesPage: React.FC = () => {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  // A resumed/restarted transfer rebuilt from its persisted descriptor has no
+  // per-page onOk callback; refresh the cards as soon as any transfer settles
+  // so an install that finished in the background shows its installed state.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSettled = () => { void refresh(); };
+    window.addEventListener('ocr:transfer-settled', onSettled);
+    return () => window.removeEventListener('ocr:transfer-settled', onSettled);
+  }, [refresh]);
+
   // A link from /local-settings (setup fields) or from the model market (a
   // missing front-end / shape engine) lands on one engine's card. The card is
   // folded once the engine is installed, so open it, then scroll the pane —
@@ -365,8 +509,8 @@ export const LocalEnginesPage: React.FC = () => {
     let raf = 0;
     const tick = () => {
       const card = document.getElementById(`engine-${setupTarget}`) as HTMLDetailsElement | null;
-      const el = document.getElementById(`engine-${setupBlock}-${setupTarget}`);
-      const part = assetFocus ? document.getElementById(`engine-asset-${setupTarget}-${assetFocus}`) : null;
+      const el = setupBlock === 'card' ? card : document.getElementById(`engine-${setupBlock}-${setupTarget}`);
+      const part = setupBlock === 'assets' && assetFocus ? document.getElementById(`engine-asset-${setupTarget}-${assetFocus}`) : null;
       if (!card?.open || !el || el.getBoundingClientRect().height === 0) {
         if (frames < 10) {
           frames += 1;
@@ -554,8 +698,14 @@ export const LocalEnginesPage: React.FC = () => {
     setOpenOverrides({ [engine.id]: true });
     setErrors((prev) => ({ ...prev, [transferId]: '' }));
     void startTransfer<LocalInstallResult>(transferId, {
+      descriptor: { kind: 'engine-install', engineId: engine.id, target },
       initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
-      request: (signal, onEvent) => api.installLocalEngine(engine.id, { target, onEvent, signal }),
+      request: (signal, onEvent, runOpts) => api.installLocalEngine(engine.id, {
+        target,
+        onEvent,
+        signal,
+        ...(runOpts?.restart ? { restart: true } : {}),
+      }),
       onOk: (result) => {
         if (result.ok) {
           toast.success(t(upgrade ? 'localModels.updateDone' : 'localModels.installDone'));
@@ -564,7 +714,12 @@ export const LocalEnginesPage: React.FC = () => {
           setErrors((prev) => ({ ...prev, [transferId]: t('localModels.installCancelled') }));
         } else {
           const key = result.code ? INSTALL_ERROR_KEYS[result.code] : undefined;
-          const message = (key ? t(key) : '') || result.error || t('localModels.installFailed');
+          const base = (key ? t(key) : '') || result.error || t('localModels.installFailed');
+          // Keep the concrete cause beside the translated copy: a 403 rate
+          // limit and a socket timeout both used to render as the same generic
+          // "release lookup failed" line, hiding what the operator has to fix.
+          const detail = key && result.error && result.error !== base ? ` (${result.error})` : '';
+          const message = `${base}${detail}`;
           toast.error(message);
           setErrors((prev) => ({ ...prev, [transferId]: message }));
         }
@@ -608,13 +763,20 @@ export const LocalEnginesPage: React.FC = () => {
     setOpenOverrides({ [engine.id]: true });
     setErrors((prev) => ({ ...prev, [transferId]: '' }));
     void startTransfer<LocalInstallResult>(transferId, {
+      descriptor: { kind: 'engine-asset', engineId: engine.id, asset: asset.id },
       initial: { stage: 'resolve', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
-      request: (signal, onEvent) => api.installLocalEngineAsset(engine.id, asset.id, { onEvent, signal }),
+      request: (signal, onEvent, runOpts) => api.installLocalEngineAsset(engine.id, asset.id, {
+        onEvent,
+        signal,
+        ...(runOpts?.restart ? { restart: true } : {}),
+      }),
       onOk: (result) => {
         if (result.ok) {
           toast.success(t('localModels.assetInstallDone', { name: asset.name }));
         } else if (result.code === 'download-aborted') {
           toast.info(t('localModels.installCancelled'));
+        } else if (result.code === 'missing-build-tools') {
+          setToolchainGuide(parseToolchainGuide(result.error));
         } else {
           toast.error(result.error || result.message || t('localModels.assetInstallFailed', { name: asset.name }));
         }
@@ -671,11 +833,13 @@ export const LocalEnginesPage: React.FC = () => {
     // the active transfer by engine prefix first — the card must keep showing its
     // progress across a remount, never just a row of grey buttons.
     const transferId = Object.entries(transfers).find(
-      ([key, entry]) => entry.phase === 'active' && key.startsWith(`engine:${engine.id}:`),
+      ([key, entry]) => (entry.phase === 'active' || entry.phase === 'paused') && key.startsWith(`engine:${engine.id}:`),
     )?.[0] ?? engineTransferId(engine.id, picked);
     const entry: TransferEntry | undefined = transfers[transferId];
-    const run: TransferView | undefined = entry?.phase === 'active' ? entry.run : undefined;
-    const busyHere = entry?.phase === 'active';
+    const activeHere = entry?.phase === 'active';
+    const pausedHere = entry?.phase === 'paused';
+    const run: TransferView | undefined = activeHere || pausedHere ? entry.run : undefined;
+    const busyHere = activeHere || pausedHere;
     const error = errors[transferId] || '';
     const recommended = detect?.recommended[engine.id] ?? null;
     const availability = avail[engine.id] ?? null;
@@ -747,7 +911,9 @@ export const LocalEnginesPage: React.FC = () => {
       ...engine.targets.filter((target) => !installedTargetIds.has(target.id) && target.id !== recommended && !usableTarget(target)),
     ];
     const pct = run && run.total > 0 ? (progressPercent(Math.floor((run.downloaded / run.total) * 100)) ?? 0) : 0;
-    const stageLabel = run
+    const stageLabel = pausedHere
+      ? t('localModels.modelDownloadPaused')
+      : run
       ? run.stage === 'resolve' ? t('localModels.stageResolve')
         : run.stage === 'extract' ? (run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset }))
           : run.stage === 'finalize' ? t('localModels.stageFinalize')
@@ -1014,25 +1180,52 @@ export const LocalEnginesPage: React.FC = () => {
             {busyHere ? (
               <>
                 <button className="btn btn-sm" disabled>
-                  <Loader2 size={13} style={SPIN} />
-                  <span>{!run || run.stage === 'resolve'
-                    ? t('localModels.installing')
-                    : run.stage === 'extract'
-                      ? run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset })
-                      : run.stage === 'finalize'
-                        ? t('localModels.stageFinalize')
-                        : run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing')}</span>
+                  {activeHere && <Loader2 size={13} style={SPIN} />}
+                  <span>{pausedHere
+                    ? t('localModels.modelDownloadPaused')
+                    : !run || run.stage === 'resolve'
+                      ? t('localModels.installing')
+                      : run.stage === 'extract'
+                        ? run.total > 0 ? t('localModels.stageExtractPct', { asset: run.asset, pct }) : t('localModels.stageExtract', { asset: run.asset })
+                        : run.stage === 'finalize'
+                          ? t('localModels.stageFinalize')
+                          : run.indeterminate
+                            ? t('localModels.installing')
+                            : run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing')}</span>
                 </button>
                 {/* The point of no return: extraction cannot be interrupted
                     (extractTarGz takes no signal) and the gateway finishes what
                     it started — single-asset installs complete and register.
-                    Offering a Cancel here only produced "cancelled" followed by a
+                    Offering a Pause/Cancel here only produced "cancelled" followed by a
                     surprising "installed" on refresh, or a pointless full re-download
                     that queued behind the very extract it tried to stop. */}
+                {activeHere && canPauseTransfer(transferId) && (
+                  <button
+                    className="btn btn-sm"
+                    disabled={!run || run.stage === 'extract' || run.stage === 'finalize'}
+                    title={!run || run.stage === 'extract' || run.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
+                    onClick={() => pauseTransfer(transferId)}
+                  >
+                    {t('localModels.modelDownloadPause')}
+                  </button>
+                )}
+                {pausedHere && (
+                  <>
+                    <button className="btn btn-sm" onClick={() => resumeTransfer(transferId)}>
+                      {t('localModels.modelDownloadResume')}
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => restartTransfer(transferId)}
+                    >
+                      {t('localModels.modelDownloadRestart')}
+                    </button>
+                  </>
+                )}
                 <button
                   className="btn btn-sm"
-                  disabled={!run || run.stage === 'extract' || run.stage === 'finalize'}
-                  title={!run || run.stage === 'extract' || run.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
+                  disabled={activeHere && (!run || run.stage === 'extract' || run.stage === 'finalize')}
+                  title={activeHere && (!run || run.stage === 'extract' || run.stage === 'finalize') ? t('localModels.installCancelLocked') : undefined}
                   onClick={() => cancelTransfer(transferId)}
                 >
                   {t('common.cancel')}
@@ -1064,6 +1257,17 @@ export const LocalEnginesPage: React.FC = () => {
                       : pickedInstall ? t('localModels.reinstall') : t('localModels.install')}
                   </span>
                 </button>
+                {hasTransferDescriptor(transferId) && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setErrors((prev) => ({ ...prev, [transferId]: '' }));
+                      restartTransfer(transferId);
+                    }}
+                  >
+                    {t('localModels.modelDownloadRestart')}
+                  </button>
+                )}
                 {pickedUnavailable && (
                   <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                     {t('localModels.targetUnavailable', { tag: availability?.tag ?? '' })}
@@ -1090,14 +1294,24 @@ export const LocalEnginesPage: React.FC = () => {
           </div>
           )}
 
-          {busyHere && run && run.total > 0 && (
+          {busyHere && run && (run.total > 0 || run.indeterminate) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               <div style={{ height: 4, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
-                <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
+                <div
+                  className={run.indeterminate ? 'model-progress-indeterminate' : undefined}
+                  style={{
+                    ...(run.indeterminate ? {} : { width: `${pct}%` }),
+                    height: '100%',
+                    background: pausedHere ? 'var(--accent-amber)' : 'var(--accent)',
+                    transition: 'width 0.2s ease',
+                  }}
+                />
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 <span>{stageLabel}{assetPosition}</span>
-                <span>{fmtMB(run.downloaded)} / {fmtMB(run.total)}</span>
+                {run.indeterminate
+                  ? <Loader2 size={12} style={SPIN} />
+                  : <span>{fmtMB(run.downloaded)} / {fmtMB(run.total)}</span>}
               </div>
             </div>
           )}
@@ -1118,8 +1332,10 @@ export const LocalEnginesPage: React.FC = () => {
               {engine.assets.map((asset, index) => {
                 const assetTransferKey = assetTransferId(engine.id, asset.id);
                 const assetEntry = transfers[assetTransferKey];
-                const assetRun = assetEntry?.phase === 'active' ? assetEntry.run : undefined;
-                const assetBusy = assetEntry?.phase === 'active';
+                const assetActive = assetEntry?.phase === 'active';
+                const assetPaused = assetEntry?.phase === 'paused';
+                const assetRun = assetActive || assetPaused ? assetEntry.run : undefined;
+                const assetBusy = assetActive || assetPaused;
                 const installed = asset.installed;
                 const offered = asset.offered;
                 // A tree with no recorded version came from outside this
@@ -1183,14 +1399,36 @@ export const LocalEnginesPage: React.FC = () => {
                           {t('localModels.assetDerivedHint')}
                         </span>
                       ) : assetBusy ? (
-                        <button
-                          className="btn btn-sm"
-                          disabled={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize'}
-                          title={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
-                          onClick={() => cancelTransfer(assetTransferKey)}
-                        >
-                          {t('common.cancel')}
-                        </button>
+                        <>
+                          {assetActive && canPauseTransfer(assetTransferKey) && (
+                            <button
+                              className="btn btn-sm"
+                              disabled={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize'}
+                              title={!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize' ? t('localModels.installCancelLocked') : undefined}
+                              onClick={() => pauseTransfer(assetTransferKey)}
+                            >
+                              {t('localModels.modelDownloadPause')}
+                            </button>
+                          )}
+                          {assetPaused && (
+                            <>
+                              <button className="btn btn-sm" onClick={() => resumeTransfer(assetTransferKey)}>
+                                {t('localModels.modelDownloadResume')}
+                              </button>
+                              <button className="btn btn-sm" onClick={() => restartTransfer(assetTransferKey)}>
+                                {t('localModels.modelDownloadRestart')}
+                              </button>
+                            </>
+                          )}
+                          <button
+                            className="btn btn-sm"
+                            disabled={assetActive && (!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize')}
+                            title={assetActive && (!assetRun || assetRun.stage === 'extract' || assetRun.stage === 'finalize') ? t('localModels.installCancelLocked') : undefined}
+                            onClick={() => cancelTransfer(assetTransferKey)}
+                          >
+                            {t('common.cancel')}
+                          </button>
+                        </>
                       ) : (
                         <>
                           {/* `installed.managed: false` is the operator's own tree (a setup pin or a discovered vendor
@@ -1213,6 +1451,11 @@ export const LocalEnginesPage: React.FC = () => {
                               </span>
                             </button>
                           )}
+                          {hasTransferDescriptor(assetTransferKey) && (
+                            <button className="btn btn-sm" onClick={() => restartTransfer(assetTransferKey)}>
+                              {t('localModels.modelDownloadRestart')}
+                            </button>
+                          )}
                           {installed?.managed && (
                             <button className="btn btn-sm" onClick={() => void removeAsset(engine, asset)}>
                               <Trash2 size={12} />
@@ -1230,16 +1473,28 @@ export const LocalEnginesPage: React.FC = () => {
                     {assetBusy && assetRun && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                         <div style={{ flex: 1, height: 4, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
-                          <div style={{ width: `${assetPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
+                          <div
+                            className={assetRun.indeterminate ? 'model-progress-indeterminate' : undefined}
+                            style={{
+                              ...(assetRun.indeterminate ? {} : { width: `${assetPct}%` }),
+                              height: '100%',
+                              background: assetPaused ? 'var(--accent-amber)' : 'var(--accent)',
+                              transition: 'width 0.2s ease',
+                            }}
+                          />
                         </div>
                         <span style={{ flexShrink: 0 }}>
-                          {assetRun.stage === 'extract'
+                          {assetPaused
+                            ? t('localModels.modelDownloadPaused')
+                            : assetRun.stage === 'extract'
                             ? (assetRun.total > 0 ? t('localModels.stageExtractPct', { asset: assetRun.asset, pct: assetPct }) : t('localModels.stageExtract', { asset: assetRun.asset }))
                             : assetRun.stage === 'finalize'
                               ? t('localModels.stageFinalize')
                               : t('localModels.stageDownload', { asset: assetRun.asset })}
                         </span>
-                        <span style={{ fontFamily: 'var(--font-mono)', flexShrink: 0 }}>{fmtMB(assetRun.downloaded)} / {fmtMB(assetRun.total)}</span>
+                        {assetRun.indeterminate
+                          ? <Loader2 size={12} style={SPIN} />
+                          : <span style={{ fontFamily: 'var(--font-mono)', flexShrink: 0 }}>{fmtMB(assetRun.downloaded)} / {fmtMB(assetRun.total)}</span>}
                       </div>
                     )}
                   </div>
@@ -1504,6 +1759,9 @@ export const LocalEnginesPage: React.FC = () => {
         }}
         onClose={() => setSetupPicker(null)}
       />
+      {toolchainGuide ? (
+        <ToolchainGuideDialog guide={toolchainGuide} onClose={() => setToolchainGuide(null)} />
+      ) : null}
     </div>
   );
 };

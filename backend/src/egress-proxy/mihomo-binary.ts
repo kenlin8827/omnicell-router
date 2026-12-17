@@ -134,6 +134,8 @@ export interface InstallMihomoOptions {
    *  next attempt continues (ADR-0022) — cancelling an install is a pause, not
    *  a restart. */
   signal?: AbortSignal;
+  /** Discard any staged partial and download from byte zero. */
+  restart?: boolean;
 }
 
 export interface InstallMihomoResult {
@@ -285,6 +287,7 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     partPath,
     fetchImpl: transport,
     maxBytes: MAX_DOWNLOAD_BYTES,
+    ...(opts.restart ? { discardPartial: true } : {}),
     ...(assetDigest ? { sha256: assetDigest } : {}),
     headers: { 'User-Agent': USER_AGENT },
     ...(opts.signal ? { signal: opts.signal } : {}),

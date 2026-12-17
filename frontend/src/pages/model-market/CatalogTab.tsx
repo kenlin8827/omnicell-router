@@ -31,7 +31,8 @@ import {
   catalogFamilyTags,
   filterCatalogFamilies,
   fmtSize,
-  groupCatalogByFamily,
+  groupCatalogByModel,
+  modelDisplayName,
   repoOwner,
 } from './shared';
 import type { MarketCore } from './useMarketCore';
@@ -243,7 +244,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     }
     const filtering = catalogQuery.trim().length > 0 || catalogKindFilter !== 'all' || catalogCat !== 'all' || catalogFamily !== '';
     const rows = filterCatalogFamilies(catalog.families, catalogQuery, catalogKindFilter, catalogCat, catalogFamily);
-    const familyGroups = groupCatalogByFamily(rows);
+    const modelGroups = groupCatalogByModel(rows);
     // The confirm fetches only what is NOT on disk: a downloaded attachment is
     // reused, so it leaves both the byte figure and the button's file count.
     const missingPending = picker == null ? [] : picker.pending.filter((path) => picker.local[path] !== true);
@@ -351,7 +352,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         </div>
         <div style={LIST_SCROLL}>
           <div className="catalog-families">
-            {filtering && familyGroups.length === 0 && (
+            {filtering && modelGroups.length === 0 && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 {catalogQuery.trim()
                   ? t('localModels.catalogNoMatch', { query: catalogQuery.trim() })
@@ -368,11 +369,13 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                       })}
               </div>
             )}
-            {familyGroups.map(({ key, family, rows: pairs, repos }) => {
-              // Single-open: the family the operator picked (or the query's
-              // first survivor) is the only body rendered below a header.
+            {modelGroups.map(({ key, repo, family, rows: pairs, families }) => {
+              // Single-open: the model card the operator picked (or the
+              // query's first survivor) is the only body rendered below a
+              // header.
               const open = openModel === key;
-              const singleRepo = repos.length === 1 ? repos[0] : null;
+              const singleRepo = repo;
+              const title = modelDisplayName(repo) || family.title;
               const layout = family.layout;
               const layoutLabel = layout.kind === 'gguf-inplace'
                 ? t('localModels.catalogLayoutInplace', { arch: layout.arch ?? '—', mtp: String(layout.mtp ?? '—') })
@@ -397,16 +400,16 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               return (
                 <ModelCard
                   key={key}
-                  repo={repos[0] ?? family.id}
-                  title={family.title}
-                  titleAttr={[family.title, family.by, family.about, family.license, ...repos].filter(Boolean).join('\n') || undefined}
+                  repo={repo}
+                  title={title}
+                  titleAttr={[title, family.by, family.about, family.license, repo].filter(Boolean).join('\n') || undefined}
                   open={open}
                   onToggle={() => toggleModel(key)}
-                  tags={catalogFamilyTags(family).map((tag) => (
+                  tags={[...new Set(families.flatMap((item) => catalogFamilyTags(item)))].map((tag) => (
                     <CatTag key={tag} cat={tag} />
                   ))}
                   infoTip={layoutLabel}
-                  byline={family.by || (singleRepo ? repoOwner(singleRepo) : undefined)}
+                  byline={repoOwner(repo) || family.by}
                   meta={sizeText || speedRange ? (
                     <>
                       {sizeText && <span title={t('localModels.catalogSizeHint')}>{sizeText}</span>}
@@ -420,11 +423,11 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                       )}
                     </>
                   ) : null}
-                  hubUrl={singleRepo ? `https://huggingface.co/${singleRepo}` : undefined}
+                  hubUrl={`https://huggingface.co/${repo}`}
                 >
                       {showCatalogDetails && (
                         <div className="catalog-family-about">
-                          {singleRepo ?? `${repos.length} repositories`}
+                          {singleRepo}
                           {family.about && <div style={{ opacity: 0.8 }}>{family.about}</div>}
                           {family.license && <div style={{ opacity: 0.8 }}>{family.license}</div>}
                         </div>

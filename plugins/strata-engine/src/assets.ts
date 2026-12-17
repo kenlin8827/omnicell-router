@@ -68,7 +68,7 @@ export function strataFrontEndAsset(): EngineAsset {
  */
 export async function installStrataAsset(
   assetId: string,
-  opts: { signal?: AbortSignal; onEvent?: (event: InstallEvent) => void; detect?: EngineDetectSummary } = {},
+  opts: { signal?: AbortSignal; onEvent?: (event: InstallEvent) => void; detect?: EngineDetectSummary; restart?: boolean } = {},
 ): Promise<EngineAssetResult> {
   if (assetId === STRATA_FRONT_ASSET_ID) {
     // A ready PINNED workspace is what launches use; unpacking our own tree
@@ -79,6 +79,7 @@ export async function installStrataAsset(
     const result = await ensureControlBundle({
       dest: strataRuntimeDir(),
       force: true,
+      ...(opts.restart ? { restart: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
     });
@@ -92,6 +93,7 @@ export async function installStrataAsset(
   const result = await ensureShapeComponent({
     component,
     force: true,
+    ...(opts.restart ? { restart: true } : {}),
     ...(opts.detect ? { detect: opts.detect } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
     ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),

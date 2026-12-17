@@ -149,6 +149,145 @@ export function sanitizeGitHubConfig(raw: unknown): GitHubConfig {
   return { mirrors: parseGitHubMirrors((raw as GitHubConfig | undefined)?.mirrors).mirrors };
 }
 
+/** Tiny public files the probe exercises — one per mirror-eligible transport
+ *  shape the gateway actually reads: a raw file, an API lookup, a repo source
+ *  archive (github.com) and an anonymous git smart-HTTP advertisement. A mirror
+ *  that answers only one of them is NOT usable for the gateway and is reported
+ *  as a failure, so a partial proxy like an API-blocking mirror cannot pass. */
+const GITHUB_MIRROR_PROBE_TARGETS: ReadonlyArray<{
+  kind: GithubMirrorCheckKind;
+  url: string;
+  /** null = accepted; otherwise a short failure reason. */
+  accept: (res: Response) => Promise<string | null>;
+}> = [
+  {
+    kind: 'raw',
+    url: 'https://raw.githubusercontent.com/octocat/Hello-World/master/README',
+    accept: async res => {
+      const contentType = res.headers.get('content-type') ?? '';
+      const text = await res.text();
+      if (/text\/html/i.test(contentType) || /<html/i.test(text) || !text.includes('Hello World')) {
+        return 'unexpected content';
+      }
+      return null;
+    },
+  },
+  {
+    kind: 'api',
+    url: 'https://api.github.com/repos/octocat/Hello-World',
+    accept: async res => {
+      const text = await res.text();
+      if (/text\/html/i.test(text) || !text.trimStart().startsWith('{')) return 'unexpected content';
+      try {
+        const body = JSON.parse(text) as { full_name?: unknown };
+        return body.full_name === 'octocat/Hello-World' ? null : 'unexpected content';
+      } catch {
+        return 'unexpected content';
+      }
+    },
+  },
+  {
+    kind: 'archive',
+    url: 'https://github.com/octocat/Hello-World/archive/refs/heads/master.tar.gz',
+    accept: async res => {
+      // The tarball is binary; a 200 HTML block page must fail. Gzip magic
+      // bytes are enough to tell a real archive from an interstitial.
+      const head = new Uint8Array(await res.arrayBuffer()).subarray(0, 2);
+      if (head.length < 2 || head[0] !== 0x1f || head[1] !== 0x8b) return 'unexpected content';
+      return null;
+    },
+  },
+  {
+    kind: 'git',
+    url: 'https://github.com/octocat/Hello-World.git/info/refs?service=git-upload-pack',
+    accept: async res => {
+      const text = await res.text();
+      return text.includes('# service=git-upload-pack') ? null : 'unexpected content';
+    },
+  },
+];
+
+export type GithubMirrorCheckKind = 'raw' | 'api' | 'archive' | 'git';
+
+export interface GithubMirrorCheckResult {
+  kind: GithubMirrorCheckKind;
+  ok: boolean;
+  ms: number;
+  code?: number;
+  error?: string;
+}
+
+export interface GithubMirrorProbeResult {
+  ok: boolean;
+  ms: number;
+  code?: number;
+  error?: string;
+  checks: GithubMirrorCheckResult[];
+}
+
+/**
+ * Probe ONE mirror prefix/template on every transport shape the gateway uses
+ * (raw file, API, source archive, anonymous git smart HTTP) for the console's
+ * test button (ADR-0048). All four run in parallel and ALL must pass: a mirror
+ * that serves raw but 404s the API is unusable for release lookups and must
+ * not show up as healthy. Measurement only: no config change, no health
+ * demotion, no failover — the caller supplies the fetch bound to the egress
+ * path its GitHub reads use. Returns null when the input is not a valid mirror.
+ */
+export async function probeGithubMirror(
+  raw: string,
+  fetchImpl: typeof fetch,
+  timeoutMs = 6_000,
+): Promise<GithubMirrorProbeResult | null> {
+  const parsed = parseGitHubMirrors([raw]);
+  const mirror = parsed.mirrors[0];
+  if (!mirror || parsed.rejected.length > 0) return null;
+  const started = Date.now();
+  const checks = await Promise.all(
+    GITHUB_MIRROR_PROBE_TARGETS.map(async target => {
+      const url = expandGitHubMirror(mirror, target.url);
+      const checkStarted = Date.now();
+      try {
+        const res = await fetchImpl(url, {
+          method: 'GET',
+          headers: { 'User-Agent': 'omnicell-router' },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const ms = Date.now() - checkStarted;
+        if (!res.ok) {
+          // Drain/cancel the body so the connection can be reused/closed.
+          try {
+            await res.body?.cancel();
+          } catch {
+            // ignore
+          }
+          return { kind: target.kind, ok: false, ms, code: res.status, error: `HTTP ${res.status}` };
+        }
+        const rejection = await target.accept(res);
+        if (rejection) return { kind: target.kind, ok: false, ms, code: res.status, error: rejection };
+        return { kind: target.kind, ok: true, ms, code: res.status };
+      } catch (err) {
+        return {
+          kind: target.kind,
+          ok: false,
+          ms: Date.now() - checkStarted,
+          error: err instanceof Error ? err.message : 'probe failed',
+        };
+      }
+    }),
+  );
+  const failed = checks.filter(c => !c.ok);
+  const ms = Date.now() - started;
+  if (failed.length === 0) return { ok: true, ms, code: 200, checks };
+  return {
+    ok: false,
+    ms,
+    code: failed[0]!.code,
+    error: failed.map(c => `${c.kind}: ${c.error ?? 'failed'}`).join('; '),
+    checks,
+  };
+}
+
 /** True for the anonymous resource shapes a mirror may serve. */
 export function classifyGitHubUrl(url: string): GitHubUrlClass | undefined {
   let parsed: URL;

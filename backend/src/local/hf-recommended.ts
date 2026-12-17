@@ -29,6 +29,10 @@ export interface HfRecommendedItem {
   cats: HfRecommendedCat[];
   downloads: number;
   likes: number;
+  /** Hub trending score at the read that last saw this repo — the heat axis
+   *  the Recommended tab is sorted on. Absent on snapshots written before the
+   *  field existed (their stored order is still heat order). */
+  trendingScore?: number;
   lastModified?: string;
   gated?: boolean;
 }
@@ -238,9 +242,24 @@ function recommendedItem(row: HfModelSummary): HfRecommendedItem | null {
     cats: catsFor(row.id, row.tags, row.pipelineTag),
     downloads: row.downloads,
     likes: row.likes,
+    ...(row.trendingScore != null ? { trendingScore: row.trendingScore } : {}),
     ...(row.lastModified ? { lastModified: row.lastModified } : {}),
     ...(row.gated ? { gated: true } : {}),
   };
+}
+
+/** Heat order for the Recommended tab: higher Hub trendingScore first, then
+ *  downloads, then likes, then the repo id for a deterministic tie-break. A
+ *  snapshot written without `trendingScore` returns 0 so its stored order is
+ *  preserved by the caller's rank fallback. */
+export function compareRecommendedHeat(a: HfRecommendedItem, b: HfRecommendedItem): number {
+  if (a.trendingScore == null && b.trendingScore == null) return 0;
+  const scoreA = a.trendingScore ?? Number.NEGATIVE_INFINITY;
+  const scoreB = b.trendingScore ?? Number.NEGATIVE_INFINITY;
+  if (scoreA !== scoreB) return scoreB - scoreA;
+  if (a.downloads !== b.downloads) return b.downloads - a.downloads;
+  if (a.likes !== b.likes) return b.likes - a.likes;
+  return a.repo.localeCompare(b.repo);
 }
 
 /** Dedupe one upstream answer into the list the tab shows: one card per model
@@ -261,7 +280,7 @@ export function recommendedFromSummaries(rows: HfModelSummary[]): HfRecommendedI
     }
   }
   return [...picked.values()]
-    .sort((a, b) => a.rank - b.rank)
+    .sort((a, b) => compareRecommendedHeat(a.item, b.item) || a.rank - b.rank)
     .slice(0, MAX_ITEMS)
     .map((entry) => entry.item);
 }
@@ -327,6 +346,7 @@ async function fetchRecommendedCandidates(): Promise<HfModelSummary[]> {
     id: typeof row.id === 'string' ? row.id : '',
     likes: typeof row.likes === 'number' ? row.likes : 0,
     downloads: typeof row.downloads === 'number' ? row.downloads : 0,
+    ...(typeof row.trendingScore === 'number' ? { trendingScore: row.trendingScore } : {}),
     tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === 'string') : [],
     ...(typeof row.pipeline_tag === 'string' ? { pipelineTag: row.pipeline_tag } : {}),
     ...(typeof row.lastModified === 'string' ? { lastModified: row.lastModified } : {}),

@@ -1039,6 +1039,22 @@ describe('status lifecycle', () => {
     healthy = true;
   });
 
+  test('an unexpected zero exit still crash-restarts when autoRestart is on', async () => {
+    // Any exit the operator did not ask for is an unexpected exit; a server
+    // that exits with code 0 has still stopped serving. Only a stop request
+    // (which closes the row `stopping` before killing) suppresses the restart.
+    const res = await startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu', options: { autoRestart: true } });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    exitHandlers[exitHandlers.length - 1]?.(0);
+    const row = (await listLocalRuns()).find((r) => r.id === res.run.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.restarts).toBe(1);
+    expect(row?.lastErrorCode).toBe('crashed-restarting');
+    expect(row?.pid ?? null).toBeNull();
+    expect(stopLocalRun(res.run.id).ok).toBe(true);
+  });
+
   test('a crash-restart re-triggers the readiness window (the load-timeout guard must not kill it)', async () => {
     // The guard in listLocalRuns() measures `Date.now() - startedAt`. A model
     // that had been serving for hours and then crashed is ALREADY past the
@@ -1108,6 +1124,59 @@ describe('status lifecycle', () => {
     stopLocalRun(res.run.id);
     alivePids.add(FAKE_PID);
   });
+
+  test('a stop during launch-plan resolution leaves no unowned engine process', async () => {    // `spawnFor` awaits the engine's launch plan (port allocation, GGUF
+    // metadata). A stop/delete landing in that gap closes the row at once;
+    // the resumed launch must not spawn an engine the console says is stopped
+    // — nothing would own or later stop it.
+    let releasePlan: (value: unknown) => void = () => undefined;
+    const planGate = new Promise<unknown>((resolve) => { releasePlan = resolve; });
+    let spawns = 0;
+    setLocalRunnerDepsForTests({
+      buildPlanImpl: () => planGate as Promise<never>,
+      spawnImpl: () => {
+        spawns += 1;
+        return fakeChild(55590);
+      },
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        alivePids.delete(pid);
+        return true;
+      },
+      pidAliveImpl: (pid) => alivePids.has(pid),
+      healthProbe: async () => true,
+      readyTimeoutMs: 60_000,
+      pollIntervalMs: 5,
+    });
+    let runId: string | null = null;
+    try {
+      const before = new Set(Object.keys(JSON.parse(fs.readFileSync(runsStateFile(), 'utf8')) as Record<string, unknown>));
+      const starting = startLocalRun({ modelId, engine: 'llamacpp', target: 'cpu' });
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const state = JSON.parse(fs.readFileSync(runsStateFile(), 'utf8')) as Record<string, { status?: string }>;
+        const fresh = Object.keys(state).find((id) => !before.has(id) && state[id].status === 'starting');
+        if (fresh) {
+          runId = fresh;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+      expect(runId).not.toBeNull();
+      expect(stopLocalRun(runId!).ok).toBe(true);
+      releasePlan([]);
+      const result = await starting;
+      expect(result.ok).toBe(false);
+      expect(spawns).toBe(0);
+      const row = (await listLocalRuns()).find((r) => r.id === runId);
+      expect(row?.status).toBe('stopped');
+      expect(row?.pid ?? null).toBeNull();
+    } finally {
+      releasePlan([]);
+      if (runId) stopLocalRun(runId);
+      resetDeps();
+    }
+  });
 });
 
 describe('boot sweep', () => {
@@ -1175,6 +1244,31 @@ describe('boot sweep', () => {
     row = (await listLocalRuns()).find((r) => r.id === survivor.id);
     expect(row?.status).toBe('ready');
     stopLocalRun(survivor.id);
+  });
+
+  test('an adopted survivor that dies later is crash-restarted under the same budget', async () => {
+    // Adopted rows have no Node child handle, so their death is observed by
+    // the runs-list poll. With autoRestart on it must enter the same
+    // crash-restart flow as a spawned child instead of silently closing.
+    const survivor = base('run-adopted-crash', 55581, 'ready', 4995);
+    survivor.options = { ...DEFAULT_RUN_OPTIONS, autoRestart: true };
+    seedRunRecord(survivor);
+    alivePids.add(55581);
+    healthy = true;
+    await restoreLocalRuns();
+    let row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('ready');
+
+    alivePids.delete(55581);
+    row = (await listLocalRuns()).find((r) => r.id === survivor.id);
+    expect(row?.status).toBe('starting');
+    expect(row?.restarts).toBe(1);
+    expect(row?.lastErrorCode).toBe('crashed-restarting');
+    expect(row?.pid ?? null).toBeNull();
+
+    // Stop before the respawn timer fires: the pending restart is cancelled.
+    expect(stopLocalRun(survivor.id).ok).toBe(true);
+    alivePids.add(FAKE_PID);
   });
 
   test('a record whose process is gone is closed, not adopted', async () => {

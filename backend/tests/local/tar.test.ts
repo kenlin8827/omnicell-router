@@ -77,6 +77,25 @@ describe('extractTarGz', () => {
     expect(seen[seen.length - 1]).toBe(total);
   });
 
+  test('skips the archive-root `./` entry instead of failing the install', async () => {
+    // `tar czf out.tgz .` leads with `./` (type 5, size 0) naming the
+    // destination itself; PolyStrata ships such an archive. It used to abort
+    // with "archive entry has an empty or unsafe path (./)" and wipe the
+    // install. `./` and `.` are skips; `.` segments inside a path normalise.
+    const archive = makeArchive([
+      tarEntry('./', Buffer.alloc(0), '5'),
+      tarEntry('.', Buffer.alloc(0), '5'),
+      tarEntry('./bin/poly', Buffer.from('binary'), '0'),
+      tarEntry('./bin/./data.bin', Buffer.from('data'), '0'),
+    ]);
+    const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-tar-out-'));
+    const result = await extractTarGz(archive, dest);
+    expect(result.files).toBe(2);
+    expect(result.skipped).toBe(0);
+    expect(fs.readFileSync(path.join(dest, 'bin', 'poly'), 'utf8')).toBe('binary');
+    expect(fs.readFileSync(path.join(dest, 'bin', 'data.bin'), 'utf8')).toBe('data');
+  });
+
   test('rejects a path-traversal entry instead of writing outside', async () => {
     const archive = makeArchive([tarEntry('../escape.txt', Buffer.from('nope'))]);
     const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-tar-out-'));

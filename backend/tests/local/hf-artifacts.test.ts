@@ -3,7 +3,7 @@
  *  second quant row; a split drafter that lost its shards would download only
  *  shard 1 and fail to load. */
 import { describe, expect, test } from 'bun:test';
-import { groupHfShards, hfCompanionRole, isCalibrationGguf, splitHfArtifacts, type HfFileEntry } from '../../src/local/hf.js';
+import { groupHfShards, hfCompanionRole, isCalibrationGguf, selectTokenizerFiles, splitHfArtifacts, type HfFileEntry } from '../../src/local/hf.js';
 import { isLoraName } from '../../src/local/draft-kind.js';
 
 function file(path: string, size = 100): HfFileEntry {
@@ -163,5 +163,33 @@ describe('HF rerun collapse', () => {
       'Qwen3-8B-Q4_K_M-00001-of-00002.gguf',
       'Qwen3-8B-Q4_K_M-00002-of-00003.gguf',
     ]);
+  });
+});
+
+describe('HF tokenizer companion selection', () => {
+  test('selects known tokenizer artifacts, template-first, shallowest copy per name', () => {
+    const picked = selectTokenizerFiles([
+      file('Qwen4-35B/Qwen4-Q4.gguf', 900),
+      file('sub/tokenizer.json', 20),
+      file('tokenizer.json', 10),
+      file('tokenizer_config.json', 3),
+      file('chat_template.jinja', 2),
+      file('README.md', 5),
+      file('config.json', 1),
+      file('nested/tokenizer.model', 200 * 1024 * 1024),
+    ]);
+    expect(picked.map((entry) => entry.path)).toEqual([
+      'chat_template.jinja',
+      'tokenizer_config.json',
+      'tokenizer.json',
+    ]);
+    expect(picked[2].size).toBe(10);
+  });
+
+  test('a repo without tokenizer files picks nothing', () => {
+    expect(selectTokenizerFiles([
+      file('Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf', 900),
+      file('README.md', 5),
+    ])).toEqual([]);
   });
 });

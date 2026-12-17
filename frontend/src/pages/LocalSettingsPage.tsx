@@ -74,6 +74,9 @@ const MIRROR_PRESETS: { url: string; badgeKey?: 'mirrorOfficial' | 'mirrorChina'
 ];
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
+/** Upper bound of the gateway's parallel download connections (ADR-0059). */
+const DOWNLOAD_CONNECTIONS_MAX = 16;
+
 /** Row label for each known library; the id is the backend's, the key is i18n. */
 const LIBRARY_NAME_KEYS: Record<LocalLibraryId, string> = {
   huggingface: 'localModels.sourceHuggingFace',
@@ -167,6 +170,11 @@ export const LocalSettingsPage: React.FC = () => {
   const [mirror, setMirror] = useState('');
   const [token, setToken] = useState('');
   const [dir, setDir] = useState('');
+  /** Console-stored pip index override; '' echoes nothing (stays unset). */
+  const [pipIndex, setPipIndex] = useState('');
+  /** Parallel range connections per large download, as typed; '' only while
+   *  the settings request is in flight. */
+  const [connections, setConnections] = useState('');
   /** Add-mirror dialog: a fresh URL + label every time it opens. */
   const [addOpen, setAddOpen] = useState(false);
   const [draftUrl, setDraftUrl] = useState('');
@@ -205,6 +213,8 @@ export const LocalSettingsPage: React.FC = () => {
         // Echo only a stored override; an env/default resolution stays as the
         // placeholder so saving the form never turns it into a stored override.
         setDir(data.modelsDirSource === 'setting' ? data.modelsDir : '');
+        setPipIndex(data.pipIndexStored ?? '');
+        setConnections(String(data.downloadConnections ?? 6));
       } else {
         const err = settingsResult.reason;
         toast.error(err instanceof Error ? err.message : String(err));
@@ -304,11 +314,18 @@ export const LocalSettingsPage: React.FC = () => {
 
   const save = useCallback(async () => {
     if (!settings) return;
+    const parsedConnections = Number(connections.trim());
+    if (!Number.isInteger(parsedConnections) || parsedConnections < 1 || parsedConnections > DOWNLOAD_CONNECTIONS_MAX) {
+      toast.error(t('localModels.downloadConnectionsInvalid'));
+      return;
+    }
     setSaving(true);
     try {
       await api.updateLocalModelSettings({
         hfEndpoint: mirror.trim(),
         modelsDir: dir.trim(),
+        pipIndex: pipIndex.trim(),
+        downloadConnections: parsedConnections,
         ...(token.trim() ? { hfToken: token.trim() } : {}),
       });
       toast.success(t('localModels.savedToast'));
@@ -319,7 +336,7 @@ export const LocalSettingsPage: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [settings, mirror, dir, token, toast, t, load]);
+  }, [settings, mirror, dir, pipIndex, connections, token, toast, t, load]);
 
   const clearToken = useCallback(async () => {
     try {
@@ -672,6 +689,48 @@ export const LocalSettingsPage: React.FC = () => {
                     </span>
                   )}
                 </div>
+
+                {/* Parallel ranged download connections (ADR-0059): 1 = the
+                    sequential single stream, higher splits a large file across
+                    that many range requests. Saved with the form like the other
+                    fields; the effective default is shown as the value so the
+                    box never looks empty. */}
+                <Field
+                  label={t('localModels.downloadConnectionsLabel')}
+                  hint={t('localModels.downloadConnectionsHint')}
+                  badge={settings ? <SourceBadge source={settings.downloadConnectionsSource} /> : undefined}
+                >
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={DOWNLOAD_CONNECTIONS_MAX}
+                    step={1}
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', maxWidth: 120 }}
+                    value={connections}
+                    onChange={(e) => setConnections(e.target.value)}
+                  />
+                </Field>
+
+                {/* Python package index for pip installs spawned during engine
+                    front-end setup (poly-strata). Empty keeps the interpreter's
+                    own PIP_INDEX_URL / pip config / public PyPI. */}
+                {settings && (
+                  <Field
+                    label={t('localModels.pipIndexLabel')}
+                    hint={t('localModels.pipIndexHint')}
+                    badge={<SourceBadge source={settings.pipIndexSource} />}
+                  >
+                    <input
+                      className="input"
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
+                      value={pipIndex}
+                      onChange={(e) => setPipIndex(e.target.value)}
+                      placeholder={settings.pipIndex}
+                      spellCheck={false}
+                    />
+                  </Field>
+                )}
               </div>
             </div>
           )}

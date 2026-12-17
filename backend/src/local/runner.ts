@@ -221,6 +221,14 @@ export interface LocalRunnerDeps {
   /** Free system RAM in MiB — the running-model guard's fact. Absent =
    *  `os.freemem()`. */
   freeMemMb?: () => number;
+  /** Test seam: replace the launch plan inside `spawnFor`, so a test can hold
+   *  a launch while its plan resolves and land a stop/delete in that gap. */
+  buildPlanImpl?: (
+    run: LocalRun,
+    modelPath: string,
+    model: InstalledModel | null,
+    profileOverride?: Record<string, unknown>,
+  ) => Promise<EngineSpawnSpec[] | { error: string }>;
 }
 
 let testDeps: LocalRunnerDeps | null = null;
@@ -290,6 +298,16 @@ function writeRunRecords(state: Record<string, LocalRun>): void {
  *  remembers ended ones until the console prunes them. */
 const live = new Map<string, LocalRun>();
 const children = new Map<string, ChildProcess | LocalRunChildLike>();
+/** Runs adopted from a previous gateway lifetime: they have NO child handle,
+ *  so their death is observed by `listLocalRuns` polling the pid instead of a
+ *  Node `exit` event. */
+const adoptedIds = new Set<string>();
+/** Pending crash-respawn timers, so a stop/delete/shutdown can cancel one
+ *  instead of resurrecting an engine after the row closed. */
+const restartTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Fresh launches still inside `spawnFor`: the record is persisted before the
+ *  plan resolves, so a concurrent poll must not read "no pid yet" as a death. */
+const spawningIds = new Set<string>();
 const logs = new Map<string, EventRing<LocalRunLogLine>>();
 const ANSI_RE = /\x1b\[?[0-9;?]*[a-zA-Z]/g;
 const LINE_MAX_CHARS = 2000;
@@ -537,6 +555,8 @@ function persist(run: LocalRun): void {
  *  never came up — membership was being treated as "still running". */
 function releaseRun(run: LocalRun): void {
   if (run.status === 'failed' || run.status === 'stopped') {
+    cancelRestart(run.id);
+    adoptedIds.delete(run.id);
     lastReadoptProbe.delete(run.id);
     afterReadyPending.delete(run.id);
     afterReadyInFlight.delete(run.id);
@@ -1060,18 +1080,25 @@ export async function startLocalRun(opts: ResolveLocalLaunchInput & {
       `launching ${engine.name} (${row.target}) — ${path.basename(model.filePath)}, ctx ${ctx}, ngl ${ngl >= 0 ? ngl : 'n/a'}`
     );
     let spawned: { ok: true } | { ok: false; error: string };
+    spawningIds.add(run.id);
     try {
       spawned = await spawnFor(run, model.filePath, opts.profileOverride);
     } catch (err) {
       spawned = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      spawningIds.delete(run.id);
     }
     if (!spawned.ok) {
-      run.status = 'failed';
-      run.lastErrorCode = 'spawn-failed';
-      run.lastError = spawned.error;
-      run.stoppedAt = Date.now();
-      persist(run);
-      releaseRun(run);
+      // Keep a stop/delete that landed while the plan resolved authoritative:
+      // only a still-starting row may be rewritten as a launch failure.
+      if (run.status === 'starting') {
+        run.status = 'failed';
+        run.lastErrorCode = 'spawn-failed';
+        run.lastError = spawned.error;
+        run.stoppedAt = Date.now();
+        persist(run);
+        releaseRun(run);
+      }
       return { ok: false, code: 'spawn-failed', error: spawned.error };
     }
     // Remember the SUBMITTED form (auto ctx stays 0), not the resolved ctx/ngl —
@@ -1235,6 +1262,14 @@ export async function previewLocalLaunch(input: ResolveLocalLaunchInput): Promis
 }
 
 
+/** Cancel a pending crash-respawn timer (stop, delete, gateway teardown). */
+function cancelRestart(id: string): void {
+  const timer = restartTimers.get(id);
+  if (!timer) return;
+  clearTimeout(timer);
+  restartTimers.delete(id);
+}
+
 function attachPipes(run: LocalRun, child: LocalRunChildLike, label?: string): void {
   const attach = (pipe: LocalRunChildLike['stdout'], stream: 'stdout' | 'stderr') => {
     pipeChildLines(pipe, (line) => appendRunLog(run.id, stream, label ? `[${label}] ${line}` : line));
@@ -1246,7 +1281,15 @@ function attachPipes(run: LocalRun, child: LocalRunChildLike, label?: string): v
 async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
   const spawnImpl = dep('spawnImpl') ?? ((cmd: string, args: string[], o: Record<string, unknown>) => spawn(cmd, args, o as never));
   const model = readInstalledModels()[run.modelId] ?? null;
-  const plan = await buildSpawnPlan(run, modelPath, model, profileOverride);
+  const buildPlan = dep('buildPlanImpl') ?? buildSpawnPlan;
+  const plan = await buildPlan(run, modelPath, model, profileOverride);
+  // A stop/delete can close the row while its plan is resolving (an awaited
+  // port allocation or engine plan): the row leaves `live` and lands on
+  // stopped/failed. Spawning here would leave an engine no live row owns —
+  // running on the GPU and port while the console says it is stopped.
+  if (live.get(run.id) !== run || run.status !== 'starting') {
+    return { ok: false, error: 'launch cancelled' };
+  }
   if (!Array.isArray(plan)) return { ok: false, error: plan.error };
   const main = plan[0];
   // An adapter the row shipped with is a launch input only SOME engines read
@@ -1384,57 +1427,12 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
       releaseRun(record);
       return;
     }
-    // Unexpected exit: crash. Restart within budget when asked to. The budget
-    // resets after a full restart window of continuous readiness — a server
-    // that ran for hours earns a fresh allowance.
-    record.exitCode = code;
-    const stableSince = record.readyAt ?? record.startedAt;
-    if (Date.now() - stableSince > LOCAL_RUN_RESTART_WINDOW_MS) record.restarts = 0;
-    const restartable = record.options.autoRestart && record.restarts < LOCAL_RUN_MAX_RESTARTS;
-    if (restartable && code !== 0) {
-      record.restarts += 1;
-      record.status = 'starting';
-      // A restart is a NEW load, so the readiness window starts NOW. Without
-      // this the load-timeout guard in `listLocalRuns()` measures from the
-      // ORIGINAL launch: a model that had been serving for hours and then
-      // crashed is already past the 10-minute budget, so its freshly respawned
-      // engine is killed on the very next poll with "load timed out".
-      record.startedAt = Date.now();
-      record.readyAt = undefined;
-      record.lastErrorCode = 'crashed-restarting';
-      record.lastError = `crashed (exit ${code ?? 'null'}); restart ${record.restarts}/${LOCAL_RUN_MAX_RESTARTS}`;
-      persist(record);
-      appendRunLog(record.id, 'gateway', record.lastError);
-      setTimeout(() => {
-        if (record.status !== 'starting') return;
-        const fail = (error: string): void => {
-          if (record.status !== 'starting') return;
-          record.status = 'failed';
-          record.lastErrorCode = 'spawn-failed';
-          record.lastError = error;
-          record.stoppedAt = Date.now();
-          persist(record);
-          releaseRun(record);
-        };
-        // `spawnPlan()` is engine code and may throw. An unhandled rejection here is
-        // fatal under Node's default policy, so the respawn always settles the
-        // row instead of leaving it `starting` until the hang guard fires.
-        void spawnFor(record, modelPathOf(record) ?? modelPath)
-          .then((spawned) => {
-            if (!spawned.ok) fail(spawned.error);
-          })
-          .catch((err: unknown) => fail(err instanceof Error ? err.message : 'restart failed'));
-      }, 2000);
-      return;
-    }
-    record.status = 'failed';
-    record.lastErrorCode = 'engine-exited';
-    record.lastError = `engine exited (code ${code ?? 'null'})`;
-    record.stoppedAt = Date.now();
-    persist(record);
-    releaseRun(record);
+    // Unexpected exit: crash (or any exit the operator did not ask for — even
+    // code 0 is unexpected for a server; stop closes `stopping` first).
+    handleUnexpectedExit(record, code, modelPath);
   });
   if (child.pid) children.set(record.id, child);
+  adoptedIds.delete(record.id);
 
   // Auxiliary sidecars: spawned AFTER the engine, and their failure is reported
   // rather than fatal (ADR-0044 §4) — the engine is what answers chat.
@@ -1442,6 +1440,76 @@ async function spawnFor(run: LocalRun, modelPath: string, profileOverride?: Reco
     spawnAuxSidecar(run, spec, spawnImpl);
   }
   return { ok: true };
+}
+
+/**
+ * One unexpected exit of a supervised engine: crash-restart within budget when
+ * the operator asked for it, otherwise close the row as failed. Shared by the
+ * spawned child's `exit` event and adopted survivors (which have no child
+ * handle to emit `exit`, so `listLocalRuns()` detects their death by pid).
+ */
+function handleUnexpectedExit(record: LocalRun, code: number | null, fallbackModelPath?: string): void {
+  adoptedIds.delete(record.id);
+  // The process is gone: never leave the record holding a pid the OS may
+  // recycle onto a stranger while the respawn is pending.
+  record.pid = null;
+  record.exitCode = code;
+  // The budget resets after a full restart window of continuous readiness — a
+  // server that ran for hours earns a fresh allowance.
+  const stableSince = record.readyAt ?? record.startedAt;
+  if (Date.now() - stableSince > LOCAL_RUN_RESTART_WINDOW_MS) record.restarts = 0;
+  const restartable = record.options?.autoRestart === true && record.restarts < LOCAL_RUN_MAX_RESTARTS;
+  if (restartable) {
+    record.restarts += 1;
+    record.status = 'starting';
+    // A restart is a NEW load, so the readiness window starts NOW. Without
+    // this the load-timeout guard in `listLocalRuns()` measures from the
+    // ORIGINAL launch: a model that had been serving for hours and then
+    // crashed is already past the 10-minute budget, so its freshly respawned
+    // engine is killed on the very next poll with "load timed out".
+    record.startedAt = Date.now();
+    record.readyAt = undefined;
+    record.lastErrorCode = 'crashed-restarting';
+    record.lastError = `crashed (exit ${code ?? 'null'}); restart ${record.restarts}/${LOCAL_RUN_MAX_RESTARTS}`;
+    persist(record);
+    appendRunLog(record.id, 'gateway', record.lastError);
+    cancelRestart(record.id);
+    const timer = setTimeout(() => {
+      restartTimers.delete(record.id);
+      // Stop/delete/prune may have closed the row while the timer was pending.
+      if (record.status !== 'starting' || live.get(record.id) !== record) return;
+      const fail = (error: string): void => {
+        if (record.status !== 'starting') return;
+        record.status = 'failed';
+        record.lastErrorCode = 'spawn-failed';
+        record.lastError = error;
+        record.stoppedAt = Date.now();
+        persist(record);
+        releaseRun(record);
+      };
+      const modelPath = modelPathOf(record) ?? fallbackModelPath;
+      if (!modelPath) {
+        fail('the model is no longer registered; crash-restart cancelled');
+        return;
+      }
+      // `spawnPlan()` is engine code and may throw. An unhandled rejection here
+      // is fatal under Node's default policy, so the respawn always settles
+      // the row instead of leaving it `starting` until the hang guard fires.
+      void spawnFor(record, modelPath)
+        .then((spawned) => {
+          if (!spawned.ok) fail(spawned.error);
+        })
+        .catch((err: unknown) => fail(err instanceof Error ? err.message : 'restart failed'));
+    }, 2000);
+    restartTimers.set(record.id, timer);
+    return;
+  }
+  record.status = 'failed';
+  record.lastErrorCode = 'engine-exited';
+  record.lastError = `engine exited (code ${code ?? 'null'})`;
+  record.stoppedAt = Date.now();
+  persist(record);
+  releaseRun(record);
 }
 
 function spawnAuxSidecar(run: LocalRun, spec: EngineSpawnSpec, spawnImpl: LocalRunSpawnLike): void {
@@ -1497,6 +1565,10 @@ function modelPathOf(run: LocalRun): string | null {
 export function stopLocalRun(id: string): { ok: boolean; error?: string } {
   const run = live.get(id) ?? readRunRecords()[id];
   if (!run) return { ok: false, error: 'unknown run' };
+  // A stop lands even while a crash-respawn timer is waiting: cancel it first
+  // so the row can never be resurrected after it closes.
+  cancelRestart(id);
+  adoptedIds.delete(id);
   if (run.status !== 'starting' && run.status !== 'ready') return { ok: true };
   const previousStatus = run.status;
   run.status = 'stopping';
@@ -1597,6 +1669,7 @@ async function maybeReadoptClosedRun(record: LocalRun): Promise<LocalRun | null>
     lastError: undefined,
   };
   live.set(fresh.id, fresh);
+  adoptedIds.add(fresh.id);
   persist(fresh);
   appendRunLog(fresh.id, 'gateway', 're-adopted an engine process the previous boot sweep closed too early; serving again');
   ensureHostRamGuard();
@@ -1673,19 +1746,29 @@ export async function listLocalRuns(): Promise<LocalRun[]> {
         } else if (!afterReadyInFlight.has(run.id)) {
           markReady(run);
         }
-      } else if (!alive && !children.has(run.id) && run.lastErrorCode !== 'crashed-restarting') {
-        // Adopted rows have no exit handler. A spawned child still in
-        // `children` is owned by that handler, and `crashed-restarting` is the
-        // gap before the respawn — closing either would cancel a restart and
-        // leave a failed row that delete treated as still live.
-        run.status = run.status === 'starting' ? 'failed' : 'stopped';
-        if (run.status === 'failed') {
-          run.lastErrorCode = 'engine-died-before-ready';
-          run.lastError = 'engine process died before becoming ready';
+      } else if (!alive && !children.has(run.id) && !spawningIds.has(run.id) && run.lastErrorCode !== 'crashed-restarting') {
+        if (adoptedIds.has(run.id)) {
+          // An adopted engine has no child handle, so this poll IS its exit
+          // notification. Feed it to the same crash-restart policy as a
+          // spawned child instead of silently closing a run the operator
+          // asked to be kept alive.
+          appendRunLog(run.id, 'gateway', 'adopted engine process exited');
+          handleUnexpectedExit(run, null);
+        } else {
+          // A spawned row whose exit event was never observed: closing is the
+          // fallback. `children` ownership is checked above, `crashed-restarting`
+          // is the gap before the respawn, and an in-flight launch has not
+          // spawned its child yet — closing any of those would cancel a launch.
+          run.pid = null;
+          run.status = run.status === 'starting' ? 'failed' : 'stopped';
+          if (run.status === 'failed') {
+            run.lastErrorCode = 'engine-died-before-ready';
+            run.lastError = 'engine process died before becoming ready';
+          }
+          run.stoppedAt = Date.now();
+          persist(run);
+          releaseRun(run);
         }
-        run.stoppedAt = Date.now();
-        persist(run);
-        releaseRun(run);
       } else if (run.status === 'starting' && alive && Date.now() - run.startedAt > (dep('readyTimeoutMs') ?? LOCAL_RUN_READY_TIMEOUT_MS)) {
         // Still loading past the hang guard: stop it rather than leave a silent
         // weight-loader holding RAM forever — but through the SAME identity gate
@@ -1919,6 +2002,7 @@ export async function restoreLocalRuns(): Promise<void> {
       // healthy survivor is adopted as starting, the readiness poll resumes,
       // and the ready-timeout hang guard watches the window.
       live.set(record.id, record);
+      adoptedIds.add(record.id);
       ensureHostRamGuard();
       const wasReady = record.status === 'ready';
       record.status = 'starting';
@@ -2096,6 +2180,10 @@ export function servedNameFor(model: InstalledModel): string {
 }
 
 export function stopSpawnedLocalRunsSync(): void {
+  // Gateway teardown must not let a pending crash-respawn timer fire while the
+  // process is shutting down and resurrect an engine nobody will own.
+  for (const timer of restartTimers.values()) clearTimeout(timer);
+  restartTimers.clear();
   flushAllRunLogsSync();
   for (const [id, child] of children) {
     const pid = child.pid ?? live.get(id)?.pid;
@@ -2118,6 +2206,9 @@ export function pruneLocalRuns(): number {
     const resident = live.get(id);
     if (resident && runIsServing(resident)) continue;
     if (record.status === 'stopped' || record.status === 'failed') {
+      cancelRestart(id);
+      adoptedIds.delete(id);
+      spawningIds.delete(id);
       live.delete(id);
       delete records[id];
       forgetRunLog(id);
@@ -2152,6 +2243,9 @@ export function deleteLocalRun(id: string): { ok: true } | { ok: false; code: st
   if (resident && runIsServing(resident)) {
     return { ok: false, code: 'run-live', error: 'the run is still live; stop it before deleting the record' };
   }
+  cancelRestart(id);
+  adoptedIds.delete(id);
+  spawningIds.delete(id);
   if (resident) live.delete(id);
   lastReadoptProbe.delete(id);
   afterReadyPending.delete(id);

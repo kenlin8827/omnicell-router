@@ -33,13 +33,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, ChevronDown, ChevronRight, HardDriveDownload, Loader2, RefreshCw, RotateCw, Sparkles } from 'lucide-react';
 import { type LocalEgress } from '../lib/api';
-import { cancelTransfer } from '../lib/transferStore';
+import { canPauseTransfer, canRestartTransfer, cancelTransfer, hasTransferDescriptor, pauseTransfer, restartTransfer, resumeTransfer } from '../lib/transferStore';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { SegGroup } from '../components/SegGroup';
 import { EngineLogo } from '../components/EngineLogo';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
-import { SPIN, TAB_FROM_SEGMENT, TAB_SEGMENT, catalogMemory, fmtBytes, fmtSize, type TabId } from './model-market/shared';
+import { SPIN, TAB_FROM_SEGMENT, TAB_SEGMENT, catalogMemory, fmtBytes, fmtSize, fmtSpeed, type TabId } from './model-market/shared';
 import { useMarketCore } from './model-market/useMarketCore';
 import { CatalogTab } from './model-market/CatalogTab';
 import { RecommendedTab } from './model-market/RecommendedTab';
@@ -276,37 +276,70 @@ export const ModelMarketPage: React.FC = () => {
           <HardDriveDownload size={13} style={{ color: 'var(--text-dim)' }} />
           <span>{t('downloads.title')}</span>
           <span className="badge" style={{ fontSize: 'var(--text-2xs)', background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-            {rows.filter(([, entry]) => entry.phase === 'active').length}
+            {rows.filter(([, entry]) => entry.phase === 'active' || entry.phase === 'paused').length}
           </span>
         </button>
         {stripOpen && rows.map(([transferId, entry]) => {
-          const run = entry.phase === 'active' ? entry.run : undefined;
+          const paused = entry.phase === 'paused';
+          const run = entry.phase === 'active' || entry.phase === 'paused' ? entry.run : undefined;
           const pct = run && run.total > 0 ? (progressPercent(Math.floor((run.downloaded / run.total) * 100)) ?? 0) : 0;
           const name = transferId.slice('model:'.length).split('/').pop() || transferId;
+          const speedText = entry.phase === 'active' && run?.speedBps != null ? ` · ${fmtSpeed(run.speedBps)}` : '';
           const stateText = entry.phase === 'ok' ? t('localModels.modelDownloadDone')
-            : entry.phase === 'cancelled' ? t('localModels.installCancelled')
-              : entry.phase === 'error' ? entry.error || t('localModels.modelDownloadFailed')
-                : run && run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing');
+            : paused ? t('localModels.modelDownloadPaused')
+              : entry.phase === 'cancelled' ? t('localModels.installCancelled')
+                : entry.phase === 'error' ? entry.error || t('localModels.modelDownloadFailed')
+                  : `${run && run.total > 0 ? t('localModels.installingPct', { pct }) : t('localModels.installing')}${speedText}`;
           return (
             <div key={transferId} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', fontWeight: 500 }} title={transferId}>
                   {name}
                 </span>
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-                  {run && run.downloaded > 0 ? `${fmtBytes(run.downloaded)}${run.total > 0 ? ` / ${fmtSize(run.total)}` : ''}` : stateText}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: paused ? 'var(--accent-amber)' : 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
+                  {entry.phase === 'active' && <span className="model-transfer-live" aria-hidden="true" />}
+                  {run && run.downloaded > 0
+                    ? `${paused ? `${t('localModels.modelDownloadPaused')} · ` : ''}${fmtBytes(run.downloaded)}${run.total > 0 ? ` / ${fmtSize(run.total)}` : ''}${speedText}`
+                    : stateText}
                 </span>
                 {entry.phase === 'active' ? (
-                  <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>{t('common.cancel')}</button>
+                  <>
+                    {/* A reattached job has no local request plan (the page was
+                        reloaded), so it can only be cancelled, not paused. */}
+                    {canPauseTransfer(transferId) && (
+                      <button className="btn btn-sm" onClick={() => pauseTransfer(transferId)}>{t('localModels.modelDownloadPause')}</button>
+                    )}
+                    {canRestartTransfer(transferId) && (
+                      <button className="btn btn-sm" onClick={() => restartTransfer(transferId)}>{t('localModels.modelDownloadRestart')}</button>
+                    )}
+                    <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>{t('common.cancel')}</button>
+                  </>
+                ) : paused ? (
+                  <>
+                    <button className="btn btn-sm" onClick={() => resumeTransfer(transferId)}>{t('localModels.modelDownloadResume')}</button>
+                    {canRestartTransfer(transferId) && (
+                      <button className="btn btn-sm" onClick={() => restartTransfer(transferId)}>{t('localModels.modelDownloadRestart')}</button>
+                    )}
+                    <button className="btn btn-sm" onClick={() => cancelTransfer(transferId)}>{t('common.cancel')}</button>
+                  </>
                 ) : (
-                  <span style={{ fontSize: 'var(--text-xs)', color: entry.phase === 'ok' ? 'var(--accent-emerald)' : entry.phase === 'error' ? 'var(--accent-rose)' : 'var(--text-dim)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {stateText}
-                  </span>
+                  <>
+                    <span style={{ fontSize: 'var(--text-xs)', color: entry.phase === 'ok' ? 'var(--accent-emerald)' : entry.phase === 'error' ? 'var(--accent-rose)' : 'var(--text-dim)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {stateText}
+                    </span>
+                    {(entry.phase === 'error' || entry.phase === 'cancelled') && hasTransferDescriptor(transferId) && (
+                      <button className="btn btn-sm" onClick={() => restartTransfer(transferId)}>{t('localModels.modelDownloadRestart')}</button>
+                    )}
+                  </>
                 )}
               </div>
-              {entry.phase === 'active' && (
-                <div style={{ height: 3, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}>
-                  <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.2s ease' }} />
+              {(entry.phase === 'active' || paused) && (
+                <div className="model-transfer-track">
+                  <div
+                    className="model-transfer-fill"
+                    style={{ width: `${pct}%`, background: paused ? 'var(--accent-amber)' : 'var(--accent)' }}
+                  />
+                  {!paused && <div className="model-transfer-shimmer" aria-hidden="true" />}
                 </div>
               )}
               {entry.phase === 'error' && entry.error && (

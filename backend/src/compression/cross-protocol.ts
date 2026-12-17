@@ -17,6 +17,17 @@ export function usesGatewayContextBudget(request: CanonicalRequest, wire: string
 
 const DEFAULT_COMPACTION_THRESHOLD = 16_384;
 const MAX_DEFAULT_OUTPUT_RESERVE = 4_096;
+/**
+ * Cap on the output reserve as a share of the window. Clients routinely
+ * mirror the context limit into `max_tokens` (e.g. 16384 on a 16384-token
+ * window); without the cap `window - reserve` resolved to 0 and refused every
+ * request with a "0-token input budget" error. The reserve never claims more
+ * than half the window, so input keeps the other half.
+ */
+const MAX_OUTPUT_RESERVE_DENOMINATOR = 2;
+/** The input budget is never zero/negative — a non-positive budget would
+ *  reject even an empty prompt with a nonsensical "0-token" refusal. */
+const MIN_CONTEXT_BUDGET = 1;
 const RECENT_USER_TURNS = 2;
 const MAX_MEMO_BYTES = 4 * 1024 * 1024;
 const MAX_MEMO_ENTRIES = 4096;
@@ -42,8 +53,12 @@ export function crossProtocolContextBudget(request: CanonicalRequest, model: Mod
   const thresholds = request.contextManagement?.flatMap(entry => entry.compact_threshold == null ? [] : [entry.compact_threshold]);
   const threshold = thresholds?.length ? Math.min(...thresholds) : undefined;
   if (!validWindow) return threshold ?? DEFAULT_COMPACTION_THRESHOLD;
-  const reserve = request.generation?.maxOutputTokens ?? Math.min(MAX_DEFAULT_OUTPUT_RESERVE, Math.floor(validWindow / 4));
-  return Math.min(threshold ?? Math.floor(validWindow * 0.8), validWindow - reserve);
+  const requestedReserve = request.generation?.maxOutputTokens ?? Math.min(MAX_DEFAULT_OUTPUT_RESERVE, Math.floor(validWindow / 4));
+  // A declared max_tokens is honored only up to half the window (see
+  // MAX_OUTPUT_RESERVE_DENOMINATOR); the floor keeps `window - reserve` from
+  // collapsing the budget to 0/negative on a tiny or fully-reserved window.
+  const reserve = Math.min(requestedReserve, Math.floor(validWindow / MAX_OUTPUT_RESERVE_DENOMINATOR));
+  return Math.max(MIN_CONTEXT_BUDGET, Math.min(threshold ?? Math.floor(validWindow * 0.8), validWindow - reserve));
 }
 
 export function withoutNativeContextManagement(request: CanonicalRequest): CanonicalRequest {

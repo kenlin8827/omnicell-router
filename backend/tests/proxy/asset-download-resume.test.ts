@@ -219,3 +219,109 @@ describe('downloadAssetToFile — source attribution', () => {
     }
   });
 });
+
+
+describe('downloadAssetToFile — switching mirrors resumes a digest-pinned part', () => {
+  const bytes = Uint8Array.from({ length: 300 }, (_, i) => i % 251);
+  const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+  const bodyOf = (chunk: Uint8Array) => new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+
+  it('continues the prefix on a different mirror without the old If-Range validator', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-asset-cross-mirror-'));
+    try {
+      const mirrorA = 'https://hf-mirror.com/o/r/resolve/main/asset.gguf';
+      const mirrorB = 'https://huggingface.co/o/r/resolve/main/asset.gguf';
+      const partPath = path.join(dir, 'asset.gguf.part');
+      fs.writeFileSync(partPath, bytes.subarray(0, 120));
+      fs.writeFileSync(`${partPath}.json`, JSON.stringify({
+        url: mirrorA,
+        source: mirrorA,
+        size: bytes.byteLength,
+        etag: 'W/"on-mirror-a"',
+        sha256: digest,
+        savedAt: Date.now(),
+      }));
+      const requests: Array<{ url: string; range?: string; ifRange?: string }> = [];
+      const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        requests.push({
+          url,
+          ...(headers.get('range') ? { range: headers.get('range')! } : {}),
+          ...(headers.get('if-range') ? { ifRange: headers.get('if-range')! } : {}),
+        });
+        expect(url).toBe(mirrorB);
+        return new Response(bodyOf(bytes.subarray(120)), {
+          status: 206,
+          headers: {
+            'content-length': String(bytes.byteLength - 120),
+            'content-range': `bytes 120-299/${bytes.byteLength}`,
+            etag: 'W/"on-mirror-b"',
+          },
+        });
+      }) as unknown as typeof fetch;
+
+      const result = await downloadAssetToFile({
+        url: mirrorB,
+        partPath,
+        fetchImpl,
+        maxBytes: 1024 * 1024,
+        sha256: digest,
+      });
+
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (result.ok) expect(result.resumedFrom).toBe(120);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.range).toBe('bytes=120-');
+      expect(requests[0]?.ifRange).toBeUndefined();
+      expect(fs.readFileSync(partPath)).toEqual(Buffer.from(bytes));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restarts from zero on another mirror when no digest pins the prefix', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-asset-cross-nodigest-'));
+    try {
+      const mirrorA = 'https://hf-mirror.com/o/r/resolve/main/asset.gguf';
+      const mirrorB = 'https://huggingface.co/o/r/resolve/main/asset.gguf';
+      const partPath = path.join(dir, 'asset.gguf.part');
+      fs.writeFileSync(partPath, bytes.subarray(0, 120));
+      fs.writeFileSync(`${partPath}.json`, JSON.stringify({
+        url: mirrorA,
+        source: mirrorA,
+        size: bytes.byteLength,
+        etag: 'W/"on-mirror-a"',
+        savedAt: Date.now(),
+      }));
+      const ranges: Array<string | undefined> = [];
+      const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        ranges.push(headers.get('range') ?? undefined);
+        return new Response(bodyOf(bytes), {
+          status: 200,
+          headers: { 'content-length': String(bytes.byteLength), etag: 'W/"on-mirror-b"' },
+        });
+      }) as unknown as typeof fetch;
+
+      const result = await downloadAssetToFile({
+        url: mirrorB,
+        partPath,
+        fetchImpl,
+        maxBytes: 1024 * 1024,
+      });
+
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (result.ok) expect(result.resumedFrom).toBe(0);
+      expect(ranges).toEqual([undefined]);
+      expect(fs.readFileSync(partPath)).toEqual(Buffer.from(bytes));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

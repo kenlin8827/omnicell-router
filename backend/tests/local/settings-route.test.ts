@@ -396,3 +396,84 @@ describe('library sync switches', () => {
     expect(stored.librarySync).toBeUndefined();
   });
 });
+
+describe('downloadConnections (ADR-0059)', () => {
+  test('defaults to 6, stores a valid integer, and stores the default by absence', async () => {
+    let view = JSON.parse((await getSettings()).body);
+    expect(view.downloadConnections).toBe(6);
+    expect(view.downloadConnectionsSource).toBe('default');
+
+    let res = await save({ downloadConnections: 8 });
+    expect(res.statusCode).toBe(200);
+    let stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.downloadConnections).toBe(8);
+    view = JSON.parse((await getSettings()).body);
+    expect(view.downloadConnections).toBe(8);
+    expect(view.downloadConnectionsSource).toBe('setting');
+
+    res = await save({ downloadConnections: 6 });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.downloadConnections).toBeUndefined();
+    view = JSON.parse((await getSettings()).body);
+    expect(view.downloadConnections).toBe(6);
+    expect(view.downloadConnectionsSource).toBe('default');
+  });
+
+  test('refuses non-integers and out-of-range values without touching the file', async () => {
+    await save({ downloadConnections: 4 });
+    for (const value of [0, 17, 2.5, '4', null]) {
+      const res = await save({ downloadConnections: value });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).message).toContain('between 1 and 16');
+    }
+    const stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.downloadConnections).toBe(4);
+  });
+});
+
+describe('pipIndex (spawned pip installs)', () => {
+  test('round-trips a normalized index URL, clears by absence, and resolves setting → env → default', async () => {
+    const savedEnv = process.env.PIP_INDEX_URL;
+    try {
+      let res = await save({ pipIndex: ' https://mirror.example/simple/// ' });
+      expect(res.statusCode).toBe(200);
+      let stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+      expect(stored.pipIndex).toBe('https://mirror.example/simple');
+      let view = JSON.parse((await getSettings()).body);
+      expect(view.pipIndex).toBe('https://mirror.example/simple');
+      expect(view.pipIndexStored).toBe('https://mirror.example/simple');
+      expect(view.pipIndexSource).toBe('setting');
+
+      res = await save({ pipIndex: '' });
+      expect(res.statusCode).toBe(200);
+      stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+      expect(stored.pipIndex).toBeUndefined();
+      delete process.env.PIP_INDEX_URL;
+      view = JSON.parse((await getSettings()).body);
+      expect(view.pipIndex).toBe('https://pypi.org/simple');
+      expect(view.pipIndexStored).toBe('');
+      expect(view.pipIndexSource).toBe('default');
+
+      process.env.PIP_INDEX_URL = 'https://env.example/simple/';
+      view = JSON.parse((await getSettings()).body);
+      expect(view.pipIndex).toBe('https://env.example/simple');
+      expect(view.pipIndexSource).toBe('env');
+    } finally {
+      if (savedEnv === undefined) delete process.env.PIP_INDEX_URL;
+      else process.env.PIP_INDEX_URL = savedEnv;
+    }
+  });
+
+  test('refuses a non-http(s) URL without touching the stored value', async () => {
+    await save({ pipIndex: 'https://keep.example/simple' });
+    for (const value of ['ftp://bad.example/simple', 'not a url']) {
+      const res = await save({ pipIndex: value });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).message).toContain('http:// or https://');
+    }
+    const stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.pipIndex).toBe('https://keep.example/simple');
+    await save({ pipIndex: '' });
+  });
+});

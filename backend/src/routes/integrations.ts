@@ -11,6 +11,8 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { githubTokenView, readGithubTokenSetting, writeGithubTokenSetting } from '../integrations/github.js';
+import { localTransport } from '../local/transport.js';
+import { probeGithubMirror } from '../utils/github.js';
 
 export function registerIntegrationRoutes(app: FastifyInstance): void {
   app.get('/api/admin/integrations/github-token', async () => ({
@@ -29,6 +31,18 @@ export function registerIntegrationRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.status(500).send({ status: 'error', message: err instanceof Error ? err.message : 'could not save token' });
     }
+  });
+
+  // Console test button for a GitHub mirror suggestion/entry: server-side on
+  // purpose (mirrors generally lack CORS), dialed over the model-market egress
+  // the engine release lookups and asset downloads take. Measurement only.
+  app.post('/api/admin/integrations/github-mirror-probe', async (req, reply) => {
+    const raw = typeof (req.body as { url?: unknown } | null)?.url === 'string'
+      ? (req.body as { url: string }).url
+      : '';
+    const result = await probeGithubMirror(raw, localTransport());
+    if (!result) return reply.status(400).send({ status: 'error', message: 'invalid mirror' });
+    return { status: 'ok' as const, ...result };
   });
 }
 

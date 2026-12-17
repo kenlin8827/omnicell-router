@@ -3,7 +3,9 @@
 - Status: Accepted (implemented)
 - Date: 2026-12-11
 - Amended: 2026-12-13 — repository source archives are mirror-eligible
-- Related: ADR-0007 (config book-sets), ADR-0010 (provider-def truth), ADR-0030 (artifact transport), ADR-0043 (verified downloads)
+- Amended: 2026-12-16 — the console offers preset mirror suggestions (click to add; nothing enabled by default)
+- Amended: 2026-12-17 — transient mid-body failures are retried with backoff from the landed prefix; parallel ranged downloads now work with a mirror list (select one source that speaks 206, compact the contiguous prefix and hand over to the cross-source sequential path when it dies); a mirror answering 200 to a tail Range request no longer deletes a digest-pinned prefix before every other candidate was tried
+- Related: ADR-0007 (config book-sets), ADR-0010 (provider-def truth), ADR-0030 (artifact transport), ADR-0043 (verified downloads), ADR-0059 (parallel ranged downloads)
 
 ## Context
 
@@ -52,7 +54,17 @@ bare `https://github.com/` is skipped: the origin is already the final fallback.
 The list lives in schemaVersion 12 (`migrations/v11-to-v12.ts`), and the save
 handler validates it before writing and refreshes the runtime snapshot in the
 same pass, so the console editor (`Settings → Mirror Proxy → Mirror
-prefixes`) takes effect without a restart.
+prefixes`) takes effect without a restart. The editor offers a short curated
+list of mainstream mirrors as one-click toggles plus a custom-entry box; a
+preset is only a suggestion the operator adds, never a pre-enabled default. A
+server-side test action (`POST /api/admin/integrations/github-mirror-probe`)
+probes every suggestion and configured mirror over the model-market egress
+against one representative resource per transport shape — a raw file, an
+`api.github.com` lookup, a repository source archive and an anonymous git
+smart-HTTP advertisement — in parallel; every path must pass, and each body is
+content-checked (a 200 block page, an HTML 404 or a non-gzip archive is a
+failure), so a mirror that serves raw but breaks API is reported as broken. It
+is measurement only and never writes config or demotes health.
 
 ### 2. Only anonymous public resource shapes are eligible
 
@@ -117,6 +129,29 @@ every mirror that contributed bytes is demoted as `content`, the part is
 discarded, and the remaining sources restart from zero. The origin is excluded
 from health demotion but is marked failed for that call, which bounds the loop.
 
+### 3a. Transient failures retry; multiple candidates keep parallel ranges
+
+A transient failure — a socket reset mid-body, a stalled stream, HTTP
+408/429/5xx — on one source is retried on the SAME call with exponential
+backoff (up to 4 attempts total, 1 s → 2 s → 4 s), resuming from the bytes the
+failed attempt actually wrote. Retries happen only when a resumable prefix is
+on disk: a clean failure with nothing landed is surfaced immediately so the
+loop can try the next source (and small/mocked failures keep their latency). A
+body that ends cleanly short of its declared length stays the caller-visible
+`download-incomplete` contract rather than being retried internally.
+
+When `sources` has several candidates (a mirror list plus the origin), the
+parallel ranged path still applies: it probes candidates in order — preferring
+the source recorded in an existing chunk ledger — uses the first that answers
+`206`, and runs the chunks on that one source. If that source dies, the
+longest contiguous run of completed chunks is written to `.part` with a sidecar
+and the transfer is handed to the sequential multi-source loop, which retries
+and continues on another source from that prefix; a digest-pinned ledger may be
+continued by a different mirror even when its validators differ (the final
+`sha256` audits the splice). A candidate that answers a tail `Range` with `200`
+cannot continue the prefix but is skipped without deleting it; only when no
+candidate could continue it does the transfer restart from zero.
+
 ### 4. Git clones rewrite the URL, they do not proxy the process
 
 A mirror may or may not implement the smart HTTP clone protocol, and a rewrite
@@ -173,8 +208,10 @@ exclusive by construction, so a mirror can never receive the credential.
 - A mirror that returns `200 text/html` for raw bytes remains indistinguishable
   at the transport layer when the consumer only checks status; digest-bearing
   assets and structured readers catch it, others fail on their own parse.
-- `gh-proxy.com` is a valid prefix example, not a default. The console does not
-  ship a preset list.
+- `gh-proxy.com` is a valid prefix example, not a default. The console ships a
+  short suggestion list of mainstream mirrors for one-click adding, but the
+  default config list stays empty: no mirror is enabled until the operator
+  adds one.
 
 ## Alternatives considered
 
