@@ -1,24 +1,22 @@
 /**
- * The components mirror the Strata front-end scans.
+ * The vendor front-end gates a shape engine's optional flags on that engine's
+ * VERSION, read from its own components tree
+ * (`<root>/shapes/<shape>/engine/<package>/engine-component.json`; the
+ * `STRATA_COMPONENTS_DIR` environment variable wins over the default). This
+ * gateway installs engines into its own store and the run config names the
+ * binary by ABSOLUTE path, so that scan finds nothing: `engine_has()` answers
+ * False for every feature and the filter drops the flags it gates — including
+ * `--ram-reserve-mib`, the only channel the q4-lite host reads the operator's
+ * RAM-keep through (`resources.ts`).
  *
- * A shape engine pack installed by the gateway lives under
- * `<ocrHome>/engines/strata/shapes/<shape>/<version>-<target>/` (and test
- * fixtures may place it under `<ocrHome>/engines/shapes/...`). The vendor
- * front-end only recognises components through its own components tree
- * (`<components>/shapes/<shape>/engine/<version>-<platform>-<backend>/` with
- * an `engine-component.json` manifest). `shapeComponentsEnv()` builds that
- * view as a single symlink/junction to the package being launched and returns
- * the env var (`STRATA_COMPONENTS_DIR`) that points the front-end at it.
- *
- * The mirror always holds EXACTLY the package of the launch being prepared:
- * every previous entry in `engine/` is removed first so a newer launch is
- * never outranked by a stale junction. A package without a readable manifest
- * is not mirrored (`undefined`) — the gates keep their conservative answer
- * rather than pass a version-gated flag on a guess.
+ * The mirror below is ONE directory junction to the installed package, laid
+ * out the way the scan expects. It is read-only state for the front-end's
+ * gates: the scan reads manifests and never hashes, and the run config keeps
+ * using the absolute `exe`, so nothing is resolved or verified through it.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { strataHost } from './host.js';
+import { strataHomeDir } from './host.js';
 
 interface EngineComponentManifest {
   id?: string;
@@ -28,45 +26,38 @@ interface EngineComponentManifest {
   shape?: string;
 }
 
-function readComponentManifest(pkgDir: string): EngineComponentManifest | undefined {
-  let raw: string;
+/**
+ * The environment that shows the front-end this engine package, or undefined
+ * when the mirror cannot be built (the launch then runs exactly as before —
+ * the version-gated flags are dropped, never passed to an engine that might
+ * not take them).
+ */
+export function shapeComponentsEnv(engineExe: string): Record<string, string> | undefined {
   try {
-    raw = fs.readFileSync(path.join(pkgDir, 'engine-component.json'), 'utf8');
-  } catch {
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    const value = parsed as Record<string, unknown>;
-    if (typeof value.version !== 'string' || !value.version) return undefined;
-    if (typeof value.platform !== 'string' || !value.platform) return undefined;
-    if (typeof value.backend !== 'string' || !value.backend) return undefined;
-    if (typeof value.shape !== 'string' || !value.shape) return undefined;
-    return value as EngineComponentManifest;
-  } catch {
-    return undefined;
-  }
-}
-
-export function shapeComponentsEnv(engineExe: string): { STRATA_COMPONENTS_DIR: string } | undefined {
-  if (!engineExe) return undefined;
-  const pkgDir = path.dirname(path.resolve(engineExe));
-  const manifest = readComponentManifest(pkgDir);
-  if (!manifest) return undefined;
-  const { version, platform, backend, shape } = manifest as Required<Pick<EngineComponentManifest, 'version' | 'platform' | 'backend' | 'shape'>>;
-
-  const componentsRoot = path.join(strataHost().engineInstallRoot(), 'strata', 'components');
-  const engineDir = path.join(componentsRoot, 'shapes', shape, 'engine');
-  try {
+    const pkg = path.dirname(engineExe);
+    const manifest = JSON.parse(fs.readFileSync(path.join(pkg, 'engine-component.json'), 'utf8')) as EngineComponentManifest;
+    const shape = manifest.shape || (manifest.id ?? '').replace(/^strata-/, '').replace(/-/g, '_');
+    if (!shape || !manifest.version) return undefined;
+    const root = path.join(strataHomeDir(), 'components');
+    const engineDir = path.join(root, 'shapes', shape, 'engine');
     fs.mkdirSync(engineDir, { recursive: true });
+    // The scan counts EVERY readable package and `engine_has` takes the
+    // newest — a junction left by an older engine must not outrank the one
+    // this launch runs, so the mirror holds exactly this package.
     for (const entry of fs.readdirSync(engineDir)) {
-      fs.rmSync(path.join(engineDir, entry), { recursive: true, force: true });
+      const full = path.join(engineDir, entry);
+      // `fs.rmSync(full, { force: true })` fails with EFAULT on a Windows
+      // directory junction (verified under Bun); rmdir removes only the
+      // reparse point and never the target.
+      if (fs.lstatSync(full).isSymbolicLink()) {
+        if (process.platform === 'win32') fs.rmdirSync(full);
+        else fs.unlinkSync(full);
+      }
     }
-    const linkPath = path.join(engineDir, `${version}-${platform}-${backend}`);
-    fs.symlinkSync(pkgDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    const name = [manifest.version, manifest.platform, manifest.backend].filter(Boolean).join('-');
+    fs.symlinkSync(pkg, path.join(engineDir, name), process.platform === 'win32' ? 'junction' : 'dir');
+    return { STRATA_COMPONENTS_DIR: root };
   } catch {
     return undefined;
   }
-  return { STRATA_COMPONENTS_DIR: componentsRoot };
 }
