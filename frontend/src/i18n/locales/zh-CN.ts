@@ -554,7 +554,6 @@ export const zhCN: TranslationDict = {
   },
   tierPolicy: {
     title: '梯队策略',
-    desc: '顺序 = 优先级 / 故障转移；支持通配符与思考级别映射。编辑打开草稿，保存后写入 config.yaml 并重算候选池。',
     saveTierBtn: '保存本组',
     savedTier: '{tier} 已保存，候选池即时重算生效',
     editBtn: '编辑',
@@ -620,7 +619,6 @@ export const zhCN: TranslationDict = {
     selPriority: '首选优先',
     selWeighted: "加权轮询",
     selRoundRobin: "顺序轮询",
-    defaultsHint: '写完整 id = 固定单模型；通配符（如 *gpt-*）= 批量归类。',
     membersTitle: '成员列表（链序：权重降序，其次列表顺序）',
     membersHint: '每行一条匹配规则：* 任意字符，? 单个字符；无通配符 = 包含即匹配；完整 id = 精确匹配。',
     addMemberPlaceholder: '模型 id 或通配符 pattern，如 *gpt-*',
@@ -2432,7 +2430,6 @@ export const zhCN: TranslationDict = {
   },
   clients: {
     title: '客户端接入与拆装',
-    desc: '接管会把客户端端点改写为 {base}（并生成原子 .bak.ocr）；拆除后完整还原原配置。',
     refresh: '刷新状态',
     backToList: '返回列表',
     viewList: '列表',

@@ -564,7 +564,6 @@ export const enUS: TranslationDict = {
   },
   tierPolicy: {
     title: 'Tier Composition Policies',
-    desc: 'Order = priority / failover; wildcards and effort mapping are supported. Editing opens a draft; saving writes config.yaml and recomputes the pool.',
     saveTierBtn: 'Save tier',
     savedTier: '{tier} saved — candidate pools recompute immediately',
     editBtn: 'Edit',
@@ -630,7 +629,6 @@ export const enUS: TranslationDict = {
     selPriority: 'Preferred First',
     selWeighted: "Weighted Round Robin",
     selRoundRobin: "Round Robin",
-    defaultsHint: 'Full id pins a single model; a wildcard (e.g. *gpt-*) matches in bulk.',
     membersTitle: 'Members (chain order: weight desc, then list order)',
     membersHint: 'One match rule per row: * any chars, ? one char; no wildcard = contains the text; full id = exact match.',
     addMemberPlaceholder: 'Model id or wildcard pattern, e.g. *gpt-*',
@@ -2475,7 +2473,6 @@ export const enUS: TranslationDict = {
 
   clients: {
     title: 'Client Interception & Rollback Hub',
-    desc: 'Takeover rewrites the client\'s endpoint to {base} (with an atomic .bak.ocr); teardown restores the original.',
     refresh: 'Refresh Status',
     backToList: 'Back to list',
     viewList: 'List',

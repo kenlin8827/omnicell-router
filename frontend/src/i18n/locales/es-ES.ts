@@ -564,7 +564,6 @@ export const esES: TranslationDict = {
   },
   tierPolicy: {
     title: 'Políticas de composición de categorías',
-    desc: 'El orden = prioridad / failover; admite comodines y mapeo de esfuerzo. Editar abre un borrador; guardar escribe config.yaml y recalcula el pool.',
     saveTierBtn: 'Guardar categoría',
     savedTier: '{tier} guardada — los pools de candidatos se recalculan de inmediato',
     editBtn: 'Editar',
@@ -630,7 +629,6 @@ export const esES: TranslationDict = {
     selPriority: 'Preferidos primero',
     selWeighted: "Turno rotatorio ponderado",
     selRoundRobin: "Turno rotatorio",
-    defaultsHint: 'Un id completo fija un solo modelo; un comodín (p. ej. *gpt-*) coincide en bloque.',
     membersTitle: 'Miembros (orden de cadena: peso desc., luego orden de la lista)',
     membersHint: 'Una regla por fila: * cualquier carácter, ? un carácter; sin comodín = contiene el texto; id completo = coincidencia exacta.',
     addMemberPlaceholder: 'Id de modelo o patrón comodín, p. ej. *gpt-*',
@@ -2450,7 +2448,6 @@ export const esES: TranslationDict = {
   },
   clients: {
     title: 'Hub de interceptación y reversión de clientes',
-    desc: 'La toma de control reescribe el endpoint del cliente a {base} (con un .bak.ocr atómico); el teardown restaura el original.',
     refresh: 'Actualizar estado',
     backToList: 'Volver a la lista',
     viewList: 'Lista',

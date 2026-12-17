@@ -568,7 +568,6 @@ export const frFR: TranslationDict = {
   },
   tierPolicy: {
     title: 'Politiques de composition des paliers',
-    desc: 'L’ordre = priorité / bascule ; jokers et mappage d’effort sont pris en charge. Éditer ouvre un brouillon ; enregistrer écrit config.yaml et recalcule le pool.',
     saveTierBtn: 'Enregistrer le palier',
     savedTier: '{tier} enregistré — les pools de candidats se recalculent immédiatement',
     editBtn: 'Modifier',
@@ -634,7 +633,6 @@ export const frFR: TranslationDict = {
     selPriority: 'Privilégiés d’abord',
     selWeighted: "Tour de rôle pondéré",
     selRoundRobin: "Tour de rôle",
-    defaultsHint: 'Un id complet épingle un seul modèle ; un joker (ex. *gpt-*) correspond en masse.',
     membersTitle: 'Membres (ordre de chaîne : poids décroissant, puis ordre de la liste)',
     membersHint: 'Une règle par ligne : * n\'importe quels caractères, ? un caractère ; sans joker = contient le texte ; id complet = correspondance exacte.',
     addMemberPlaceholder: 'Id de modèle ou motif à joker, ex. *gpt-*',
@@ -2470,7 +2468,6 @@ export const frFR: TranslationDict = {
   },
   clients: {
     title: 'Hub d’interception et de restauration des clients',
-    desc: 'La prise de contrôle réécrit l\'endpoint du client vers {base} (avec un .bak.ocr atomique) ; le démontage restaure l\'original.',
     refresh: 'Rafraîchir l’état',
     backToList: 'Retour à la liste',
     viewList: 'Liste',

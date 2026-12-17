@@ -316,7 +316,7 @@ export const OverviewPage: React.FC = () => {
               <Terminal size={16} />
               <span>{t('overview.clientsCardTitle')}</span>
             </div>
-            <Link to="/clients" className="btn btn-sm">{t('overview.manage')}</Link>
+            <Link to="/clients/config" className="btn btn-sm">{t('overview.manage')}</Link>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: `${CLIENTS_CARD_BODY_MAX_HEIGHT}px`, overflowY: 'auto', paddingRight: '2px' }}>
             {roster.map(c => (

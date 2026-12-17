@@ -566,7 +566,6 @@ export const deDE: TranslationDict = {
   },
   tierPolicy: {
     title: 'Tier-Zusammensetzungs-Politiken',
-    desc: 'Reihenfolge = Priorität / Failover; Wildcards und Effort-Mapping werden unterstützt. Bearbeiten öffnet einen Entwurf; Speichern schreibt config.yaml und berechnet den Pool neu.',
     saveTierBtn: 'Tier speichern',
     savedTier: '{tier} gespeichert — Kandidatenpools werden sofort neu berechnet',
     editBtn: 'Bearbeiten',
@@ -632,7 +631,6 @@ export const deDE: TranslationDict = {
     selPriority: 'Bevorzugte zuerst',
     selWeighted: "Gewichtetes Round Robin",
     selRoundRobin: "Round Robin",
-    defaultsHint: 'Eine vollständige ID pinnt ein einzelnes Modell; eine Wildcard (z. B. *gpt-*) trifft in Masse.',
     membersTitle: 'Mitglieder (Kettenreihenfolge: Gewicht absteigend, dann Listenreihenfolge)',
     membersHint: 'Eine Match-Regel pro Zeile: * beliebige Zeichen, ? ein Zeichen; ohne Wildcard = enthält den Text; volle ID = exakt.',
     addMemberPlaceholder: 'Modell-ID oder Wildcard-Muster, z. B. *gpt-*',
@@ -2453,7 +2451,6 @@ export const deDE: TranslationDict = {
   },
   clients: {
     title: 'Client-Interception- & Rollback-Hub',
-    desc: 'Die Übernahme schreibt den Endpoint des Clients auf {base} (mit atomarem .bak.ocr); der Abbau stellt das Original wieder her.',
     refresh: 'Status aktualisieren',
     backToList: 'Zurück zur Liste',
     viewList: 'Liste',
