@@ -117,7 +117,7 @@ npm publish --access public
 ```
 
 > [!NOTE]
-> `package.json` contains `"prepublishOnly": "bun run build"`, which automatically compiles both backend TypeScript and frontend Vite production bundles before the files are uploaded to npm.
+> `package.json` contains `"prepublishOnly": "bun run build && bun run verify:package"`, which compiles the backend and frontend bundles, then installs the packed tarball into a clean temp directory and verifies the CLI entry runs and every external import in `backend/dist` resolves. Any failure aborts the publish. Run it standalone with `bun run verify:package`.
 
 #### Step 6: Verify User Installation
 Test the published package on a clean machine or terminal:

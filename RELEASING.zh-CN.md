@@ -117,7 +117,7 @@ npm publish --access public
 ```
 
 > [!NOTE]
-> 根目录 `package.json` 中配置了 `"prepublishOnly": "bun run build"` 钩子，npm 会在打包前自动执行全量构建（`tsc -p backend && vite build frontend`），确保发布代码为最新编译产物。
+> 根目录 `package.json` 中配置了 `"prepublishOnly": "bun run build && bun run verify:package"` 钩子，npm 会在打包前自动执行全量构建，并把打出的 tarball 装进临时目录做干净安装验证（CLI 入口可运行、`backend/dist` 所有外部导入可解析），任一项失败即中止发布。手动单独执行：`bun run verify:package`。
 
 #### 步骤 6：验证用户安装
 发布成功后，可另开一个终端窗口或在测试机上验证：
