@@ -753,7 +753,7 @@ export interface GlobalProxyStatus {
   override?: string;
   caPath: string;
   proxyEnabled?: boolean;
-  ingress?: { port: number; enabled: boolean; running: boolean };
+  ingress?: { port: number; enabled: boolean; running: boolean; error?: string };
   /** TUN capture layer status; older gateways omit the field. */
   tun?: GlobalProxyTunInfo;
   /** PAC URL on the gateway's own origin (request Host + gateway port), never

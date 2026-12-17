@@ -155,16 +155,22 @@ const CodePre: React.FC<{ text: string; prompt?: string; flush?: boolean }> = ({
 /**
  * The rule table (ADR-0018) is ONE grid: the head row and every rule row are
  * cells of the same template, so a column label can never drift off the field
- * it names (the ingress control is pinned, the match input takes the slack, and
- * the egress / actions tracks size to their widest row).
+ * it names (the match input takes the slack, the controls hug their content).
  *
- * The ingress track is wide enough for the LONGEST ingress label in the shipped
- * locales (`Abfangen (entschlüsseln)`) — a narrower pin ellipsizes the half of
- * the label that carries the consequence (decrypt). Bump it with the labels.
+ * The ingress track is `max-content`: sized to its own widest option label in
+ * the active locale (zh's 2-char labels stay compact; pt/ja grow as needed),
+ * never pinned. A fixed pin wide enough for the longest locale left a 2-char
+ * zh trigger floating in dead space, and a narrower pin would ellipsize a label
+ * that is now just the mode name. The decrypt consequence lives in the hint
+ * above the table and the option's hover `meta`, never in the label.
+ *
+ * The egress track floors at 96px: its content (label + switch) is only ~60px
+ * in zh, and hugging that exactly crowded the egress label under the ingress
+ * control instead of reading as its own column.
  */
 const RULE_GRID: React.CSSProperties = {
   display: 'grid',
-  gridTemplateColumns: '22px minmax(0, 1fr) 210px max-content max-content',
+  gridTemplateColumns: '22px minmax(0, 1fr) max-content minmax(96px, max-content) max-content',
   columnGap: '10px',
   rowGap: '8px',
   alignItems: 'center',
@@ -348,7 +354,7 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
     try {
       setSt(await api.disableGlobalProxy());
     } catch (err: any) {
-      toast.error(t('proxyLog.sysDisableBtn') + ': ' + (err?.message || err));
+      toast.error(t('proxyLog.sysRestoreBtn') + ': ' + (err?.message || err));
     } finally {
       setBusy(false);
     }
@@ -390,9 +396,9 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
               <MonitorCog size={12} />
               <span>{t('proxyLog.sysOpenPage')}</span>
             </Link>
-            <button className="btn btn-sm" disabled={busy || (st.state !== 'on' && st.state !== 'stale')} onClick={() => void restore()}>
+            <button className="btn btn-danger btn-sm" disabled={busy || (st.state !== 'on' && st.state !== 'stale')} onClick={() => void restore()}>
               <Undo2 size={12} />
-              <span>{st.state === 'stale' ? t('proxyLog.sysRestoreBtn') : t('proxyLog.sysDisableBtn')}</span>
+              <span>{t('proxyLog.sysRestoreBtn')}</span>
             </button>
           </div>
         )}
@@ -793,12 +799,23 @@ export const IngressPage: React.FC = () => {
   let dotColor = 'var(--text-dim)';
   let statusText = t('ingressProxy.statusDisabled');
   if (fpStatus?.running) {
-    dotColor = 'var(--accent-emerald)';
-    statusText = t('ingressProxy.statusRunning', {
-      host: fpStatus.host || DEFAULT_INGRESS_PROXY_HOST,
-      port: String(fpStatus.port ?? port),
-      time: fpStatus.startedAt ? new Date(fpStatus.startedAt).toLocaleTimeString() : '—',
-    });
+    // Running is a RUNTIME fact; `enabled` mirrors the saved config. Saved-off
+    // while still listening is a pending stop (the listener only exits with
+    // the next boot) — a plain green "running" next to an off switch reads as
+    // a contradiction.
+    const host = fpStatus.host || DEFAULT_INGRESS_PROXY_HOST;
+    const portLabel = String(fpStatus.port ?? port);
+    if (fpStatus.enabled === false) {
+      dotColor = 'var(--accent-amber)';
+      statusText = t('ingressProxy.statusStopPending', { host, port: portLabel });
+    } else {
+      dotColor = 'var(--accent-emerald)';
+      statusText = t('ingressProxy.statusRunning', {
+        host,
+        port: portLabel,
+        time: fpStatus.startedAt ? new Date(fpStatus.startedAt).toLocaleTimeString() : '—',
+      });
+    }
   } else if (fpStatus?.error) {
     dotColor = '#f87171';
     statusText = t('ingressProxy.statusError', { error: fpStatus.error });
@@ -1430,11 +1447,9 @@ export const IngressPage: React.FC = () => {
               <div style={RULE_GRID}>
                 <span style={{ ...RULE_HEAD, textAlign: 'right' }}>#</span>
                 <span style={RULE_HEAD}>{t('ingressProxy.ruleColMatch')}</span>
-                <span style={RULE_HEAD}>{t('ingressProxy.ruleColIngress')}</span>
-                <span style={RULE_HEAD}>{t('ingressProxy.ruleColEgress')}</span>
-                {/* Right-aligned like the button group under it, so the label sits over the
-                    icons instead of floating at the group's left edge. */}
-                <span style={{ ...RULE_HEAD, textAlign: 'right' }}>{t('ingressProxy.ruleColActions')}</span>
+                <span style={{ ...RULE_HEAD, textAlign: 'center' }}>{t('ingressProxy.ruleColIngress')}</span>
+                <span style={{ ...RULE_HEAD, textAlign: 'center' }}>{t('ingressProxy.ruleColEgress')}</span>
+                <span style={{ ...RULE_HEAD, textAlign: 'center' }}>{t('ingressProxy.ruleColActions')}</span>
                 {ruleRows.map((row, idx) => {
                   const rowWarnings = ruleWarnings.filter(w => w.ruleIndex === idx);
                   return (
@@ -1471,6 +1486,7 @@ export const IngressPage: React.FC = () => {
                         title={row.egress === 'proxy' ? t('ingressProxy.ruleDescEgressProxy') : t('ingressProxy.ruleDescEgressDirect')}
                         style={{
                           display: 'inline-flex', alignItems: 'center', gap: '8px',
+                          justifySelf: 'center',
                           fontSize: 'var(--text-xs)', whiteSpace: 'nowrap',
                           color: row.ingress === 'reject' ? 'var(--text-dim)' : 'var(--text-muted)',
                           cursor: row.ingress === 'reject' ? 'not-allowed' : 'pointer',
@@ -1491,7 +1507,7 @@ export const IngressPage: React.FC = () => {
                           }}
                         />
                       </label>
-                      <div style={{ display: 'flex', gap: '6px', justifySelf: 'end' }}>
+                      <div style={{ display: 'flex', gap: '6px', justifySelf: 'center' }}>
                         <button
                           className="btn btn-sm"
                           style={{ padding: '4px 6px' }}

@@ -79,7 +79,13 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     fireEvent.click(await screen.findByRole('radio', { name: 'TUN mode' }));
     expect(screen.getByRole('radio', { name: 'TUN mode' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText(/This platform does not support TUN capture/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /enable tun mode/i }).hasAttribute('disabled')).toBe(true);
+    // The button stays clickable: a disabled button hides the reason behind a
+    // hover-only tooltip. Clicking surfaces the same reason as a toast instead.
+    const enable = screen.getByRole('button', { name: /enable tun mode/i });
+    expect(enable.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(enable);
+    await waitFor(() => expect(screen.getAllByText(/This platform does not support TUN capture/i).length).toBeGreaterThan(1));
+    expect(enableGlobalProxy).not.toHaveBeenCalled();
   });
 
   it('shows platform-specific elevation steps when TUN requires privileges', async () => {
@@ -131,7 +137,10 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
 
     expect(await screen.findByText('127.0.0.1:4666')).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'TUN mode' }).getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: /^restore$/i }));
+    const restore = screen.getByRole('button', { name: /restore settings/i });
+    // The only exit action while active must never be a quiet ghost button.
+    expect(restore.className).toContain('btn-danger');
+    fireEvent.click(restore);
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
@@ -147,7 +156,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
 
     expect(await screen.findByText(/A TUN ownership marker exists, but capture is not active/i)).toBeTruthy();
     expect(screen.getAllByText('TUN not active').length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole('button', { name: /restore original/i }));
+    fireEvent.click(screen.getByRole('button', { name: /restore settings/i }));
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
@@ -174,8 +183,8 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(await screen.findByText(/no longer points at OCR/i)).toBeTruthy();
     expect(screen.getAllByText('System proxy changed').length).toBeGreaterThan(0);
     expect(container.querySelector('.badge svg')).toBeTruthy();
-    const restore = screen.getByRole('button', { name: /restore original/i });
-    expect(restore.className).toContain('btn-primary');
+    const restore = screen.getByRole('button', { name: /restore settings/i });
+    expect(restore.className).toContain('btn-danger');
     fireEvent.click(restore);
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
@@ -189,7 +198,39 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     renderPage();
 
     expect(await screen.findByText('Enable the inbound ingress proxy first')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /enable global proxy/i }).hasAttribute('disabled')).toBe(true);
+    const enable = screen.getByRole('button', { name: /enable global proxy/i });
+    expect(enable.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(enable);
+    await waitFor(() => expect(screen.getAllByText('Enable the inbound ingress proxy first').length).toBeGreaterThan(1));
+    expect(enableGlobalProxy).not.toHaveBeenCalled();
+  });
+
+  it('treats enabled-but-not-running ingress as a pending restart, not a missing switch', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      state: 'off',
+      currentServer: null,
+      ingress: { port: 4555, enabled: true, running: false },
+    }));
+    renderPage();
+
+    expect(await screen.findByText(/enabled but not listening yet/i)).toBeTruthy();
+    expect(screen.queryByText('Enable the inbound ingress proxy first')).toBeNull();
+    const enable = screen.getByRole('button', { name: /enable global proxy/i });
+    expect(enable.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(enable);
+    await waitFor(() => expect(screen.getAllByText(/enabled but not listening yet/i).length).toBeGreaterThan(1));
+    expect(enableGlobalProxy).not.toHaveBeenCalled();
+  });
+
+  it('surfaces an ingress start failure instead of a restart hint', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      state: 'off',
+      currentServer: null,
+      ingress: { port: 4555, enabled: true, running: false, error: 'EADDRINUSE' },
+    }));
+    renderPage();
+
+    expect(await screen.findByText(/Start failed: EADDRINUSE/i)).toBeTruthy();
   });
 
   it('enables the selected system-proxy capture mode when ingress is ready', async () => {

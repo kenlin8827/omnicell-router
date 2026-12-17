@@ -21,12 +21,13 @@ const getProxyCaInstalled = vi.fn();
 const copyToClipboard = vi.fn();
 const getGlobalProxy = vi.fn();
 const disableGlobalProxy = vi.fn();
+const getStatus = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
     getConfig: (...a: unknown[]) => getConfig(...a),
     resolveIngressProxyRules: (...a: unknown[]) => resolveIngressProxyRules(...a),
-    getStatus: vi.fn(async () => ({ ingressProxy: { running: true } })),
+    getStatus: (...a: unknown[]) => getStatus(...a),
     getProxyCaMeta: (...a: unknown[]) => getProxyCaMeta(...a),
     getProxyCaInstalled: (...a: unknown[]) => getProxyCaInstalled(...a),
     getProxyCaTrust: vi.fn(async () => ({})),
@@ -111,6 +112,7 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
     disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    getStatus.mockReset().mockResolvedValue({ ingressProxy: { running: true } });
     copyToClipboard.mockReset();
   });
 
@@ -322,9 +324,19 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
-    expect(await screen.findByRole('button', { name: 'Restore' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Restore Settings' })).toBeTruthy();
     // Pointing the OS at a port nobody listens on must never be one click away.
     expect(screen.queryByRole('button', { name: 'Enable Global Proxy' })).toBeNull();
+  });
+
+  it('says a listener whose saved switch is off is pending stop, not plain running', async () => {
+    getConfig.mockResolvedValue({ ingressProxy: { ...CONFIG.ingressProxy, enabled: false } });
+    getStatus.mockResolvedValue({
+      ingressProxy: { running: true, enabled: false, host: '127.0.0.1', port: 4556, startedAt: Date.now() },
+    });
+    renderPage();
+
+    expect(await screen.findByText(/disabled, stops after a gateway restart/i)).toBeTruthy();
   });
 });
 

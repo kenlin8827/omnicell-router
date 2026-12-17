@@ -169,7 +169,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'proxy.mihomo.groupType': "生成的代理分组如何选节点：'select'（默认，由控制台的节点选择决定）/ 'url-test'（按实测延迟取最低）/ 'fallback'（取第一个可用的）。自动分组不含 DIRECT 成员，避免意外回落到直连。下次启动核心时生效",
   'proxy.mihomo.groupInterval': '自动分组的测速间隔（秒）。这个间隔就是故障检测窗口：失效的成员在下一轮测试前仍会继续承载流量，因此默认 60（核心自身默认 300），取值 30..86400。调大省测速流量，调小缩短最坏切换等待',
   'proxy.mihomo.groupTolerance': '仅 url-test：候选节点必须快出多少毫秒才会切换。默认 50，取值 0..5000',
-  'proxy.mihomo.testUrl': '健康检查 / 测速地址（http 或 https，不能内嵌账号密码）。默认 https://www.gstatic.com/generate_204，即核心自身使用的 204 地址；当该地址在本机或经过节点不可达时（例如中国大陆网络）改掉它。控制台提供 Google 204 / Google / Cloudflare / OpenAI / Anthropic / Gemini 预设，但输入框可自由填写，保存后下一次测速即生效',
+  'proxy.mihomo.testUrl': '健康检查 / 测速地址（http 或 https，不能内嵌账号密码）。默认 https://www.gstatic.com/generate_204，即核心自身使用的 204 地址；当该地址在本机或经过节点不可达时（例如中国大陆网络）改掉它。控制台提供 Google 204 / Google / YouTube / Cloudflare / GitHub / X (Twitter) / Telegram / Discord / Wikipedia / Steam / OpenAI / Anthropic / Gemini 预设，但输入框可自由填写，保存后下一次测速即生效',
   'proxy.mihomo.rules': '操作者自定义规则，按顺序在最后的 MATCH 之前求值（先匹配先赢）。每行 { type, payload, target }：type 限 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / IP-CIDR6 / GEOIP / GEOSITE / DST-PORT / SRC-PORT / PROCESS-NAME / PROCESS-PATH。GEOIP / GEOSITE 由 Clash 面板下载的 geo 库求值——缺库时核心不会带这类规则启动；RULE-SET 仍会在加载时被丢弃（它要在线拉取规则集）。target 为 PROXY / DIRECT / REJECT，其中 PROXY 在渲染时解析为 selectedGroup。匹配内容含逗号或换行会被丢弃。缺省（未写过该键）时自动种入内置的局域网/回环直连基线；显式列表（哪怕是空列表）即为准。控制台保存后核心按新配置生效；这个列表是路由覆盖，不是规则集仓库，保持简短',
   'proxy.mihomo.selectedNodes': '策略组名 → 节点名。每次启动后通过 External Controller 恢复，重启后仍停在同一节点',
   github: '匿名访问公开 GitHub 资源（ADR-0048）：覆盖 release 查询、release 资产、仓库源码归档、raw 文件与匿名 git clone；带认证的请求（Authorization / Cookie / GITHUB_TOKEN）以及重定向目标永远不会走镜像。默认不内置任何镜像——镜像是区域网络的变通，不是产品默认值',
