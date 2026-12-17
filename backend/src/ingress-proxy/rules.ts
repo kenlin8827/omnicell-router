@@ -382,6 +382,11 @@ export function lintRules(
     }
     const { match, egress } = rule;
     const key = match.toLowerCase();
+    // A row after the catch-all or a duplicate of an earlier match never
+    // decides anything (`resolveHost` stops at the first match), so it cannot
+    // blind a claim or shadow an egress either — only `unreachable-rule` is
+    // true about it.
+    const reachable = catchAllAt < 0 && !seen.has(key);
     if (catchAllAt >= 0) {
       warnings.push({ code: 'unreachable-rule', ruleIndex, detail: 'after the catch-all rule' });
     } else if (seen.has(key)) {
@@ -401,7 +406,7 @@ export function lintRules(
     // say so too, or a broad glob row can silently turn off an installed
     // gateway. `intercept` rows are not reported: forcing decryption over a
     // plugin's "nothing to read" answer is an explicit audit pin, not a blind.
-    if (match !== '*' && rule.ingress === 'passthrough' && claimedHosts?.size) {
+    if (reachable && match !== '*' && rule.ingress === 'passthrough' && claimedHosts?.size) {
       const blinded = [...claimedHosts].filter((host) => host !== '*' && globMatch(match, host));
       if (blinded.length > 0) {
         warnings.push({
@@ -417,7 +422,7 @@ export function lintRules(
     // `*` still routes every host nothing claims, so flagging it would bury the
     // rows that are genuinely inert in `detail`. A `reject` row is exempt too:
     // there is no egress to route, so its `egress` is not being shadowed.
-    if (claimedEgress?.size && match !== '*' && rule.ingress !== 'reject' && raw.egress !== undefined) {
+    if (reachable && claimedEgress?.size && match !== '*' && rule.ingress !== 'reject' && raw.egress !== undefined) {
       const shadowed = [...claimedEgress].filter(([host, action]) => action !== egress && globMatch(match, host));
       if (shadowed.length > 0) {
         const [host, action] = shadowed[0];
