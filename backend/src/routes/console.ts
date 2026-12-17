@@ -4362,13 +4362,15 @@ export function registerConsoleRoutes(
       }
       const { catalogRepository } = await import('../opencode/catalog/repository.js');
       const cat = (await catalogRepository.list()).find((p) => p.id === id);
-      // model: explicit override (config key or upstream id) → up to
-      // PROBE_CANDIDATE_CAP enabled config defs → up to CAP catalog text
-      // models. Provider-level tests get a CANDIDATE LIST because catalog order
-      // is upstream-given and the head model may simply be one the credential has
-      // not opened (Ark answers that as a model-scoped 404); the probe loop
-      // below rotates on model-scoped failures only. An explicit modelId is
-      // NEVER substituted — "test this model" reports exactly that model.
+      // model: explicit override (config key or upstream id) → ALL enabled
+      // config defs → ALL catalog text models. Provider-level tests get a
+      // CANDIDATE LIST because catalog order is upstream-given and the head
+      // model may simply be one the credential has not opened (Ark answers that
+      // as a model-scoped 404); the probe loop below rotates on model-scoped
+      // failures only and stops at the first green, so an arbitrary head cap
+      // would report a working provider as broken whenever its first N models
+      // are closed. An explicit modelId is NEVER substituted — "test this model"
+      // reports exactly that model.
       const defs = getProviderModelDefs(id);
       const upstreamId = (mid: string): string => {
         const d = defs?.[mid];
@@ -4388,7 +4390,6 @@ export function registerConsoleRoutes(
         const ok = (a?: string[]) => !Array.isArray(a) || a.length === 0 || a.includes('text');
         return ok(mods?.input) && ok(mods?.output);
       };
-      const PROBE_CANDIDATE_CAP = 3;
       const modelCandidates: string[] = body.modelId
         ? [upstreamId(body.modelId)]
         : defIds.length > 0
@@ -4398,14 +4399,13 @@ export function registerConsoleRoutes(
               return !cm || isTextPair(cm.modalities);
             });
             const list = textDefs.length > 0 ? textDefs : [defIds[0]];
-            return list.slice(0, PROBE_CANDIDATE_CAP).map(upstreamId);
+            return list.map(upstreamId);
           })()
           : (() => {
             const text = (cat?.models ?? [])
               .filter((mm) => mm.disabled !== true && isTextPair(mm.modalities))
               .map((mm) => mm.id);
-            const list = text.length > 0 ? text : (cat?.models ?? []).slice(0, 1).map((mm) => mm.id);
-            return list.slice(0, PROBE_CANDIDATE_CAP);
+            return text.length > 0 ? text : (cat?.models ?? []).slice(0, 1).map((mm) => mm.id);
           })();
       if (modelCandidates.length === 0) {
         return reply.status(400).send({ success: false, reasonCode: 'no_testable_model', provider: id });

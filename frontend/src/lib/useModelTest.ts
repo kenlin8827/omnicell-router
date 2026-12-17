@@ -65,8 +65,12 @@ export const composeProbeError = (r: TestProviderResult, t: TFn): string => {
   if (r.transportCode === 'timeout' || r.transportCode === 'unreachable' || r.unroutableCode) return short;
   let s = short;
   if (r.upstreamBody) s += ` | ${r.upstreamBody}`;
-  if (r.triedModels && r.triedModels.length > 1)
-    s += ` (${t('op.testRotated', { n: r.triedModels.length, models: r.triedModels.join(', ') })})`;
+  if (r.triedModels && r.triedModels.length > 1) {
+    // Catalog rotation can walk many candidates — name a few, count the rest.
+    const shown = r.triedModels.slice(0, 5).join(', ');
+    const more = r.triedModels.length > 5 ? `, …+${r.triedModels.length - 5}` : '';
+    s += ` (${t('op.testRotated', { n: r.triedModels.length, models: shown + more })})`;
+  }
   if (r.triedCredentials && r.triedCredentials.length > 1)
     s += ` (${t('op.testRotatedCredentials', {
       n: r.triedCredentials.length,

@@ -1009,7 +1009,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
     expect(res.json().triedModels).toBeUndefined(); // single explicit probe = no rotation evidence
   });
 
-  it('all candidates model-scoped: capped at 3, response carries triedModels', async () => {
+  it('all candidates model-scoped: walks every candidate, response carries triedModels', async () => {
     const p = credPaths();
     catalogRecs = [arkCatalog];
     seedOcr(p, { arkprov: [{ id: 'c1', key: 'sk-live' }] });
@@ -1017,8 +1017,30 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
     probeImpl = async (opts: any) => ({ ok: false, kind: 'openai', model: opts.model, modelScoped: true, httpStatus: 404, upstreamBody: 'UnsupportedModel' });
     const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/arkprov/test', payload: {} });
     expect(res.json().ok).toBe(false);
-    expect(probeCalls).toHaveLength(3); // PROBE_CANDIDATE_CAP — 'fourth' never tried
-    expect(res.json().triedModels).toEqual(['head-not-open', 'second-not-open', 'third-open']);
+    expect(probeCalls.map((c) => c.model)).toEqual(['head-not-open', 'second-not-open', 'third-open', 'fourth']);
+    expect(res.json().triedModels).toEqual(['head-not-open', 'second-not-open', 'third-open', 'fourth']);
+  });
+
+  it('a working model past the old head cap still turns the probe green', async () => {
+    const p = credPaths();
+    catalogRecs = [{
+      ...arkCatalog,
+      models: [
+        ...arkCatalog.models,
+        { id: 'fifth-open', modalities: { input: ['text'], output: ['text'] } },
+      ],
+    }];
+    seedOcr(p, { arkprov: [{ id: 'c1', key: 'sk-live' }] });
+    bindStore(p);
+    probeImpl = async (opts: any) =>
+      opts.model === 'fifth-open'
+        ? { ok: true, kind: 'openai', model: opts.model, latencyMs: 7 }
+        : { ok: false, kind: 'openai', model: opts.model, latencyMs: 5, modelScoped: true, httpStatus: 404, upstreamBody: 'UnsupportedModel' };
+    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/arkprov/test', payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().ok).toBe(true);
+    expect(res.json().model).toBe('fifth-open');
+    expect(probeCalls.map((c) => c.model)).toEqual(['head-not-open', 'second-not-open', 'third-open', 'fourth', 'fifth-open']);
   });
 });
 
