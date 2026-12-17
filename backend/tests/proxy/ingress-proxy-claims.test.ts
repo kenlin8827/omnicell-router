@@ -784,6 +784,21 @@ describe('lintRules — claim-ingress-blinded', () => {
     );
   });
 
+  it('does not accuse a dead row (after the catch-all or a duplicate) of blinding anyone', () => {
+    const afterCatchAll = warned([
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(afterCatchAll.map((w) => w.code), ['unreachable-rule']);
+
+    const duplicate = warned([
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(duplicate.map((w) => w.code), ['unreachable-rule']);
+  });
+
   it('emits a code the console vocabulary owns', () => {
     assert.ok(RULE_WARNING_CODES.includes('claim-ingress-blinded'));
   });
