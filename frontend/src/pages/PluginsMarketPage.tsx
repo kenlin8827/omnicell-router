@@ -172,6 +172,7 @@ const TYPE_LABEL_KEY: Record<string, string> = {
   'model-service': 'pluginPage.typeModelService',
   'client-gateway': 'pluginPage.typeClientGateway',
   'client-adapter': 'pluginPage.typeClientAdapter',
+  'local-engine': 'pluginPage.typeLocalEngine',
 };
 
 /** The registry shape shown when none is found. A copy-paste snippet (not UI
@@ -342,6 +343,7 @@ export function PluginsMarketPage(): React.ReactElement {
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
   const [onlyInstalled, setOnlyInstalled] = useState(false);
+  const [typeFilter, setTypeFilter] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   /** The market's egress. Held here as well as on the backend so the switch paints
    *  immediately; the PUT is the truth and the response is painted back. */
@@ -554,6 +556,7 @@ export function PluginsMarketPage(): React.ReactElement {
         // "Scanned only" = cards that are NOT from the official registry.
         if (onlySource && row.origin !== 'source') return false;
         if (onlyInstalled && !row.installed) return false;
+        if (typeFilter && !(row.types ?? []).includes(typeFilter)) return false;
         if (!q) return true;
         const desc = typeof row.description === 'string' ? row.description : Object.values(row.description ?? {}).join(' ');
         return `${row.id ?? ''} ${row.name ?? ''} ${row.repo} ${desc}`.toLowerCase().includes(q);
@@ -568,7 +571,7 @@ export function PluginsMarketPage(): React.ReactElement {
       });
     // `onlySource` MUST be listed: the filter reads it, so omitting it left the
     // toggle painting as pressed while the grid kept every card.
-  }, [snapshot, query, onlyInstalled, onlySource]);
+  }, [snapshot, query, onlyInstalled, onlySource, typeFilter]);
 
   const problem = snapshot?.problem;
   const registry = snapshot?.registry;
@@ -850,6 +853,20 @@ export function PluginsMarketPage(): React.ReactElement {
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
+            <div style={{ width: 160 }}>
+              <Combobox
+                value={typeFilter}
+                onChange={setTypeFilter}
+                clearable
+                options={[
+                  { value: '', label: t('pluginPage.typeAll') },
+                  { value: 'model-service', label: t('pluginPage.typeModelService') },
+                  { value: 'client-gateway', label: t('pluginPage.typeClientGateway') },
+                  { value: 'client-adapter', label: t('pluginPage.typeClientAdapter') },
+                  { value: 'local-engine', label: t('pluginPage.typeLocalEngine') },
+                ]}
+              />
+            </div>
             <button
               className={`btn btn-sm${onlyInstalled ? ' btn-primary' : ''}`}
               aria-pressed={onlyInstalled}
@@ -881,7 +898,7 @@ export function PluginsMarketPage(): React.ReactElement {
             {loading ? (
               <p style={SUBTLE}>{t('common.loading')}</p>
             ) : rows.length === 0 ? (
-              <p style={SUBTLE}>{query || onlyInstalled ? t('pluginMarket.noMatch') : t('pluginMarket.empty')}</p>
+              <p style={SUBTLE}>{query || onlyInstalled || typeFilter ? t('pluginMarket.noMatch') : t('pluginMarket.empty')}</p>
             ) : (
               <div style={GRID}>
               {rows.map((row) => {
