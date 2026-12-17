@@ -1,9 +1,10 @@
 import React from 'react';
-import { LayoutGrid, RefreshCw, Rows3, Search, Trash2, Users, X } from 'lucide-react';
+import { LayoutGrid, List, RefreshCw, Search, Trash2, Users, X } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { useI18n } from '../../../i18n/I18nContext';
 import { Chip } from '../../../components/Chip';
 import { Combobox } from '../../../components/Combobox';
+import { SegGroup } from '../../../components/SegGroup';
 import { TIER_LABEL } from '../constants';
 import type { SessionFilters } from '../hooks/useSessionFilters';
 
@@ -139,30 +140,21 @@ export const SessionsFilterBar: React.FC<{
             The choice is remembered like the row filters, so the operator
             returns to the layout they chose, not to ours.
             ICON-ONLY: the two layouts are told apart by silhouette, not by
-            words — `Rows3` (stacked table rows) vs `LayoutGrid` (four tiles) —
+            words — `List` (stacked table rows) vs `LayoutGrid` (four tiles) —
             so the pair costs one glyph of width instead of four characters,
-            and the wording lives in the tooltip + aria-label. */}
-        <div
-          className="chip-row"
-          style={{ flexWrap: 'nowrap', gap: 0, marginLeft: 'auto' }}
-          role="group"
-          aria-label={t('sessions.viewModeLabel')}
-        >
-          <Chip
-            label={<Rows3 size={14} strokeWidth={2} />}
-            ariaLabel={t('sessions.viewModeList')}
-            title={t('sessions.viewModeListTip')}
-            pressed={filters.viewMode === 'list'}
-            onToggle={() => filters.setViewMode('list')}
-            style={{ borderRadius: '999px 0 0 999px', padding: '4px 9px' }}
-          />
-          <Chip
-            label={<LayoutGrid size={14} strokeWidth={2} />}
-            ariaLabel={t('sessions.viewModeCards')}
-            title={t('sessions.viewModeCardsTip')}
-            pressed={filters.viewMode === 'cards'}
-            onToggle={() => filters.setViewMode('cards')}
-            style={{ borderRadius: '0 999px 999px 0', marginLeft: -1, padding: '4px 9px' }}
+            and the wording lives in the tooltip + aria-label. Uses the shared
+            `SegGroup` so it matches the view switches on every other page. */}
+        <div style={{ marginLeft: 'auto', flex: '0 0 auto' }} role="group" aria-label={t('sessions.viewModeLabel')}>
+          <SegGroup
+            size="sm"
+            height={36}
+            optionMinWidth={36}
+            value={filters.viewMode}
+            onChange={(v) => filters.setViewMode(v as 'list' | 'cards')}
+            options={[
+              { value: 'list', icon: <List size={14} aria-hidden />, title: t('sessions.viewModeList') },
+              { value: 'cards', icon: <LayoutGrid size={14} aria-hidden />, title: t('sessions.viewModeCards') },
+            ]}
           />
         </div>
       </div>
@@ -207,6 +199,12 @@ export const SessionsFilterBar: React.FC<{
             title={t('sessions.hideSubagentsTip')}
             checked={filters.hideSubagents}
             onChange={filters.setHideSubagents}
+          />
+          <FilterToggle
+            label={t('sessions.hasChildren')}
+            title={t('sessions.hasChildrenTip')}
+            checked={filters.hasChildren}
+            onChange={filters.setHasChildren}
           />
         </div>
       </div>

@@ -65,20 +65,18 @@ export const SessionCard: React.FC<{
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   actions: SessionRowActions;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions }) => {
+  /** Subagent cards nested INSIDE this card (card view wraps the branch). */
+  children?: React.ReactNode;
+}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, children }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
   const prefix = fixedPrefixAdvisory(s);
   const hasOrigin = Boolean((s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0));
+  const nestedChildren = React.Children.count(children) > 0 ? children : null;
 
   return (
-    <div
-      className="session-card"
-      // Branch indent mirrors the table's first column: a child session reads
-      // as a child here too, without the chevron carrying it alone.
-      style={{ marginLeft: depth ? depth * 16 : 0 }}
-    >
+    <div className="session-card">
       {/* Header: identity left, actions right — the actions stay reachable
           without a horizontal scan, mirroring the sticky table column. */}
       <div className="session-card-header" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -299,6 +297,10 @@ export const SessionCard: React.FC<{
           sub={speedSubLine(s, t)}
         />
       </div>
+      {/* Nested branch: child cards live INSIDE the parent card's frame, under
+          a guide rail that joins siblings — the branch reads as one unit
+          instead of sibling panels that merely sit further right. */}
+      {nestedChildren && <div className="session-card-children">{nestedChildren}</div>}
     </div>
   );
 };

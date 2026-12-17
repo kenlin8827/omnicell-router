@@ -5,6 +5,7 @@ import {
   HIDE_INTERNAL_KEY,
   HIDE_ONE_SHOT_KEY,
   HIDE_SUBAGENTS_KEY,
+  HAS_CHILDREN_KEY,
   readFilterPref,
   readViewModePref,
   writeFilterPref,
@@ -25,6 +26,8 @@ export interface SessionFilters extends SessionQueryParams {
   setHideInternal: (v: boolean) => void;
   setHideOneShot: (v: boolean) => void;
   setHideSubagents: (v: boolean) => void;
+  hasChildren: boolean;
+  setHasChildren: (v: boolean) => void;
   viewMode: SessionsViewMode;
   setViewMode: (v: SessionsViewMode) => void;
   /** Accumulate client-family options from a loaded page (never pruned). */
@@ -78,6 +81,11 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
   // `total` stays truthful; off by default, remembered across visits.
   const [hideSubagents, setHideSubagentsState] = useState(() =>
     readFilterPref(HIDE_SUBAGENTS_KEY, false),
+  );
+  // Parent-only filter: keep sessions that own at least one subagent branch.
+  // Server-side so `total` stays truthful; off by default, remembered.
+  const [hasChildren, setHasChildrenState] = useState(() =>
+    readFilterPref(HAS_CHILDREN_KEY, false),
   );
   // Body layout: the table (`list`) or one full-width card per session
   // (`cards`). Remembered across visits like the row filters.
@@ -171,6 +179,15 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     },
     [resetPage],
   );
+
+  const setHasChildren = useCallback(
+    (next: boolean) => {
+      setHasChildrenState(next);
+      resetPage();
+      writeFilterPref(HAS_CHILDREN_KEY, next);
+    },
+    [resetPage],
+  );
   const setViewMode = useCallback((mode: SessionsViewMode) => {
     setViewModeState(mode);
     writeViewModePref(mode);
@@ -208,6 +225,8 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     setHideOneShot,
     hideSubagents,
     setHideSubagents,
+    hasChildren,
+    setHasChildren,
     viewMode,
     setViewMode,
     absorbClientFamilies,

@@ -6,6 +6,10 @@ import type { SessionRecord } from '../../../lib/api';
  */
 export type SessionRowModel = { session: SessionRecord; depth: number; childCount: number };
 
+/** A rendered row plus its nested children (card view wraps child cards inside
+ *  the parent card, so it needs the tree, not the flattened forest). */
+export type SessionCardNode = { row: SessionRowModel; children: SessionCardNode[] };
+
 /**
  * Fold the loaded page into a conversation forest. The server pages by
  * `lastActiveAt`, so a parent may live on another page — a child whose
@@ -43,4 +47,23 @@ export const buildSessionForest = (
   };
   for (const root of roots) walk(root, 0);
   return rows;
+};
+
+/**
+ * Rebuild the tree from the depth-first flat forest. `buildSessionForest`
+ * already orders parents before their descendants and omits collapsed
+ * subtrees, so a depth stack recovers the nesting without re-reading the
+ * session list.
+ */
+export const buildSessionCardTree = (rows: SessionRowModel[]): SessionCardNode[] => {
+  const roots: SessionCardNode[] = [];
+  const stack: Array<{ depth: number; node: SessionCardNode }> = [];
+  for (const row of rows) {
+    const node: SessionCardNode = { row, children: [] };
+    while (stack.length > 0 && stack[stack.length - 1]!.depth >= row.depth) stack.pop();
+    if (stack.length > 0) stack[stack.length - 1]!.node.children.push(node);
+    else roots.push(node);
+    stack.push({ depth: row.depth, node });
+  }
+  return roots;
 };

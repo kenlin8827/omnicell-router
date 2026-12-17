@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionRecord, TraceRecord } from '../../../lib/api';
 import {
+  buildSessionCardTree,
   buildSessionForest,
   buildSwitchTimeline,
   commonProviderOf,
@@ -91,6 +92,22 @@ describe('buildSessionForest', () => {
     ];
     const rows = buildSessionForest(sessions, new Set(['a']));
     expect(rows.map((r) => r.session.id)).toEqual(['a', 'b']);
+  });
+
+  it('rebuilds the card tree from the flat forest without crossing branches', () => {
+    const sessions = [
+      session('a'),
+      session('b'),
+      session('c', { parentSessionId: 'a' }),
+      session('d', { parentSessionId: 'c' }),
+      session('e', { parentSessionId: 'a' }),
+    ];
+    const rows = buildSessionForest(sessions, new Set());
+    const tree = buildSessionCardTree(rows);
+    expect(tree.map((n) => n.row.session.id)).toEqual(['a', 'b']);
+    expect(tree[0]!.children.map((n) => n.row.session.id)).toEqual(['c', 'e']);
+    expect(tree[0]!.children[0]!.children.map((n) => n.row.session.id)).toEqual(['d']);
+    expect(tree[0]!.children[1]!.children).toEqual([]);
   });
 });
 

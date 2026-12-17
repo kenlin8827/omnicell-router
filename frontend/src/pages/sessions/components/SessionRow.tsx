@@ -4,7 +4,7 @@ import { decodeRate, fmtLatency, formatCost, formatCostCompact, formatSessionId,
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { stickyBodyCell } from '../../../components/ScrollTable';
-import { NO_VALUE, STALL_RATIO_WARN } from '../constants';
+import { BRANCH_INDENT, BRANCH_RAIL_BASE, NO_VALUE, STALL_RATIO_WARN } from '../constants';
 import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
@@ -48,6 +48,7 @@ export const SessionRow: React.FC<{
   return (
     <tr style={{ borderBottom: '1px solid var(--divider)' }}>
       <td
+        className="session-tree-cell"
         style={{
           padding: '10px 14px',
           textAlign: 'left',
@@ -60,98 +61,113 @@ export const SessionRow: React.FC<{
           whiteSpace: 'nowrap',
         }}
       >
-        <span
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            minWidth: 0,
-            paddingLeft: depth ? depth * 16 : 0,
-          }}
-        >
-          {childCount > 0 ? (
-            <button
-              type="button"
-              aria-expanded={!collapsedBranches.has(s.id)}
-              title={t(collapsedBranches.has(s.id) ? 'sessions.branchExpand' : 'sessions.branchCollapse')}
-              onClick={() => onToggleBranch(s.id)}
-              style={{
-                display: 'inline-flex',
-                flex: 'none',
-                alignItems: 'center',
-                padding: 0,
-                border: 'none',
-                background: 'none',
-                color: 'var(--text-dim)',
-                cursor: 'pointer',
-              }}
-            >
-              {collapsedBranches.has(s.id) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-            </button>
-          ) : depth > 0 ? (
-            <GitBranch size={11} style={{ flex: 'none', color: 'var(--text-dim)' }} />
-          ) : null}
-          {/* Minting side rides IN FRONT of the id (see IdSourceBadge): as a
-              prefix it labels the value that follows, always stays visible
-              when the cell ellipsizes (a trailing badge is the first thing a
-              truncated row drops), and keeps the copy target = the id alone. */}
-          {s.idSource && <IdSourceBadge source={s.idSource} t={t} />}
+        {/* Accent guide rails: one per ancestor depth, spanning the full cell
+            height (padding included, plus the row rule) so sibling rows'
+            rails meet and read as one continuous branch line. */}
+        {Array.from({ length: depth }, (_, level) => (
           <span
-            title={s.id}
+            key={level}
+            aria-hidden
+            className="session-tree-rail"
+            style={{ left: BRANCH_RAIL_BASE + level * BRANCH_INDENT }}
+          />
+        ))}
+        {/* The WHOLE cell body takes the branch indent — id line, parent chip,
+            client refs and prompt alike — so the rails live in the gutter and
+            never cut through a wrapped line. */}
+        <div style={{ paddingLeft: depth ? depth * BRANCH_INDENT : 0, minWidth: 0 }}>
+          <span
             style={{
-              cursor: 'copy',
-              flex: '1 1 auto',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
               minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
             }}
-            onClick={() => void copy(s.id, 'sessions.copiedSessionId')}
           >
-            {formatSessionId(s.id)}
+            {childCount > 0 ? (
+              <button
+                type="button"
+                aria-expanded={!collapsedBranches.has(s.id)}
+                title={t(collapsedBranches.has(s.id) ? 'sessions.branchExpand' : 'sessions.branchCollapse')}
+                onClick={() => onToggleBranch(s.id)}
+                style={{
+                  display: 'inline-flex',
+                  flex: 'none',
+                  alignItems: 'center',
+                  padding: 0,
+                  border: 'none',
+                  background: 'none',
+                  color: 'var(--text-dim)',
+                  cursor: 'pointer',
+                }}
+              >
+                {collapsedBranches.has(s.id) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              </button>
+            ) : depth > 0 ? (
+              <GitBranch size={11} style={{ flex: 'none', color: 'var(--text-dim)' }} />
+            ) : null}
+            {/* Minting side rides IN FRONT of the id (see IdSourceBadge): as a
+                prefix it labels the value that follows, always stays visible
+                when the cell ellipsizes (a trailing badge is the first thing a
+                truncated row drops), and keeps the copy target = the id alone. */}
+            {s.idSource && <IdSourceBadge source={s.idSource} t={t} />}
+            <span
+              title={s.id}
+              style={{
+                cursor: 'copy',
+                flex: '1 1 auto',
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              onClick={() => void copy(s.id, 'sessions.copiedSessionId')}
+            >
+              {formatSessionId(s.id)}
+            </span>
           </span>
-        </span>
-        {/* Internal marker: with the filter on, internal rows never reach the
-            client at all (server-side exclusion), so this badge only ever
-            appears after the checkbox above was cleared — it is what makes
-            those rows identifiable. */}
-        <InternalBadge s={s} style={{ marginLeft: '6px', verticalAlign: 'middle' }} />
-        {/* Subagent branch: names the parent session so a child row can be
-            correlated with the conversation it grew from. Click copies the
-            full parent id. */}
-        {s.parentSessionId && (
-          <div style={{ marginTop: '3px', minWidth: 0 }}>
-            <ParentSessionChip s={s} />
-          </div>
-        )}
-        {/* Client-minted conversation id(s): the OTHER half of the mapping
-            (ADR-0002 §1). Line 2, right under the gateway id, so the two id
-            namespaces read as a pair. */}
-        {s.clientRefs && s.clientRefs.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', minWidth: 0 }}>
-            <ClientRefChips refs={s.clientRefs} />
-          </div>
-        )}
-        {/* Title = first user prompt (backend-capped summary); single line,
-            ellipsized, full text in the tooltip. It follows the id pair: the
-            ids identify, the title says what the conversation was about. */}
-        {s.firstUserMessage && (
-          <div
-            title={s.firstUserMessage}
-            style={{
-              marginTop: '3px',
-              fontSize: 'var(--text-xs)',
-              color: 'var(--text-dim)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              cursor: 'copy',
-            }}
-            onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
-          >
-            {s.firstUserMessage}
-          </div>
-        )}
+          {/* Internal marker: with the filter on, internal rows never reach the
+              client at all (server-side exclusion), so this badge only ever
+              appears after the checkbox above was cleared — it is what makes
+              those rows identifiable. */}
+          <InternalBadge s={s} style={{ marginLeft: '6px', verticalAlign: 'middle' }} />
+          {/* Subagent branch: names the parent session so a child row can be
+              correlated with the conversation it grew from. Click copies the
+              full parent id. */}
+          {s.parentSessionId && (
+            <div style={{ marginTop: '3px', minWidth: 0 }}>
+              <ParentSessionChip s={s} />
+            </div>
+          )}
+          {/* Client-minted conversation id(s): the OTHER half of the mapping
+              (ADR-0002 §1). Line 2, right under the gateway id, so the two id
+              namespaces read as a pair. */}
+          {s.clientRefs && s.clientRefs.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', minWidth: 0 }}>
+              <ClientRefChips refs={s.clientRefs} />
+            </div>
+          )}
+          {/* Title = first user prompt (backend-capped summary); single line,
+              ellipsized, full text in the tooltip. It follows the id pair: the
+              ids identify, the title says what the conversation was about. */}
+          {s.firstUserMessage && (
+            <div
+              title={s.firstUserMessage}
+              style={{
+                marginTop: '3px',
+                fontSize: 'var(--text-xs)',
+                color: 'var(--text-dim)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                cursor: 'copy',
+              }}
+              onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
+            >
+              {s.firstUserMessage}
+            </div>
+          )}
+        </div>
       </td>
       <td
         style={{

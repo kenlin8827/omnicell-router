@@ -17,6 +17,7 @@ export interface SessionQueryParams {
   hideInternal: boolean;
   hideOneShot: boolean;
   hideSubagents: boolean;
+  hasChildren: boolean;
 }
 
 /** Every operator action a session row / card offers. */
@@ -51,6 +52,7 @@ export const queryParamsOf = (src: SessionQueryParams): SessionQueryParams => ({
   hideInternal: src.hideInternal,
   hideOneShot: src.hideOneShot,
   hideSubagents: src.hideSubagents,
+  hasChildren: src.hasChildren,
 });
 
 /** Project the list props onto the row-action contract, so `SessionsTable`

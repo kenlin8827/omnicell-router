@@ -1444,6 +1444,7 @@ export function createServer(
       hideInternal?: string;
       hideOneShot?: string;
       hideSubagents?: string;
+      hasChildren?: string;
       activeAfter?: string;
     };
     const limit = query.limit !== undefined ? parseInt(query.limit, 10) : undefined;
@@ -1480,6 +1481,11 @@ export function createServer(
     // Root-only view: drop subagent branches, not their parent. Useful when
     // the operator is scanning conversations rather than one agent run.
     const hideSubagents = firstStr(query.hideSubagents) === '1';
+    // Parent-only view: keep sessions that own at least one subagent branch.
+    // Computed over the whole session set before any other filter so the
+    // answer to "does this session have children?" never depends on which
+    // sibling rows happen to survive the current view.
+    const hasChildren = firstStr(query.hasChildren) === '1';
     // Recency window (console date chips): an epoch-ms cutoff so only sessions
     // active at or after it are listed. Filtered BEFORE pagination so `total`
     // stays truthful; absent/invalid values mean "every session".
@@ -1547,6 +1553,9 @@ export function createServer(
       .getSessionIds()
       .filter(id => !liveIds.has(id) && !isUtilitySessionId(id))
       .map(id => reconstructSessionFromTraces(traceTracker, id));
+    const allRows = [...live, ...reconstructed];
+    const parentIds = new Set<string>();
+    for (const s of allRows) if (s.parentSessionId) parentIds.add(s.parentSessionId);
     // Most recently active first — stable ordering for pagination. `q`
     // filters (case-insensitive substring) across session id, current model AND
     // its provider (both are rendered in that column), first user message,
@@ -1556,7 +1565,7 @@ export function createServer(
     // `apiKey` (ak) selects by membership in the session's distinct key set;
     // `client` selects by membership in its distinct client-family set;
     // `tier` selects the exact maxTier value.
-    const all = [...live, ...reconstructed]
+    const all = allRows
       .filter(s => {
         if (hideInternal && (s as { internal?: boolean }).internal) return false;
         // `traceCount` is the row's own request count (session aggregates for
@@ -1564,6 +1573,7 @@ export function createServer(
         // entity's `requestCount`, which the whitelist projection drops.
         if (hideOneShot && s.traceCount <= 1 && !s.parentSessionId) return false;
         if (hideSubagents && s.parentSessionId) return false;
+        if (hasChildren && !parentIds.has(s.id)) return false;
         // Inverted guard: a row that ever lacks `lastActiveAt` stays visible
         // (undefined >= N is false) rather than being silently filtered out.
         if (activeAfter && !(s.lastActiveAt >= activeAfter)) return false;

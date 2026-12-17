@@ -46,6 +46,7 @@ export const SessionsPage: React.FC = () => {
     hideInternal,
     hideOneShot,
     hideSubagents,
+    hasChildren,
     absorbClientFamilies,
   } = filters;
 
@@ -60,6 +61,7 @@ export const SessionsPage: React.FC = () => {
     hideInternal,
     hideOneShot,
     hideSubagents,
+    hasChildren,
     onLoaded: absorbClientFamilies,
   });
   const { sessions, total, loading, refresh } = query;
@@ -129,11 +131,13 @@ export const SessionsPage: React.FC = () => {
 
   const empty = filter
     ? t('sessions.filterEmpty')
-    : hideSubagents
-      ? t('sessions.emptySubagentsHidden')
-      : hideOneShot
-        ? t('sessions.emptyOneShotHidden')
-        : t('sessions.emptySessions');
+    : hasChildren
+      ? t('sessions.emptyWithChildren')
+      : hideSubagents
+        ? t('sessions.emptySubagentsHidden')
+        : hideOneShot
+          ? t('sessions.emptyOneShotHidden')
+          : t('sessions.emptySessions');
 
   const listProps: SessionListProps = {
     rows,

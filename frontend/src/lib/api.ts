@@ -5756,11 +5756,12 @@ export const api = {
       hideInternal?: boolean;
       hideOneShot?: boolean;
       hideSubagents?: boolean;
+      hasChildren?: boolean;
       /** Recency-window cutoff (epoch ms): only sessions active at/after it. */
       activeAfter?: number;
     } = {}
   ): Promise<{ sessions: SessionRecord[]; total: number }> {
-    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false, activeAfter } = options;
+    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false, hasChildren = false, activeAfter } = options;
     const qs = new URLSearchParams();
     if (limit !== undefined) qs.set('limit', String(limit));
     qs.set('offset', String(offset));
@@ -5776,6 +5777,7 @@ export const api = {
     // longer filters them (ADR-0002 §1).
     if (hideOneShot) qs.set('hideOneShot', '1');
     if (hideSubagents) qs.set('hideSubagents', '1');
+    if (hasChildren) qs.set('hasChildren', '1');
     if (activeAfter) qs.set('activeAfter', String(activeAfter));
     const res = await fetch(`/api/admin/sessions?${qs.toString()}`);
     if (!res.ok) return { sessions: [], total: 0 };

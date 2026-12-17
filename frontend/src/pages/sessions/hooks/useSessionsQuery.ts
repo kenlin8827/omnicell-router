@@ -44,6 +44,7 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
     hideInternal,
     hideOneShot,
     hideSubagents,
+    hasChildren,
     onLoaded,
   } = options;
 
@@ -78,6 +79,7 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
           hideInternal,
           hideOneShot,
           hideSubagents,
+          hasChildren,
         });
         if (seq !== seqRef.current) return;
         setSessions(res.sessions);
@@ -92,7 +94,7 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
         }
       }
     },
-    [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, daysFilter, hideInternal, hideOneShot, hideSubagents],
+    [page, pageSize, filter, apiKeyFilter, clientFilter, tierFilter, daysFilter, hideInternal, hideOneShot, hideSubagents, hasChildren],
   );
 
   // Foreground load whenever the query, the page or the revision changes.

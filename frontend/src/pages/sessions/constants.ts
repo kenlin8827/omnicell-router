@@ -3,6 +3,13 @@ import type { SessionRecord } from '../../lib/api';
 
 export const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
+/** Indent step (px) per nesting depth of a subagent branch (table + card views). */
+export const BRANCH_INDENT = 20;
+/** Left offset (px) of the depth-0 guide rail inside the session cell: cell
+ *  padding (14) + half the 12px branch icon − half the 2px rail, so each rail
+ *  drops straight from its parent's caret / branch icon centre. */
+export const BRANCH_RAIL_BASE = 14 + 6 - 1;
+
 /**
  * Placeholder for a figure nothing measured: a BLANK line, not `—`.
  *

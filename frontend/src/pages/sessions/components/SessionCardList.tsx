@@ -1,4 +1,5 @@
 import React from 'react';
+import { buildSessionCardTree, type SessionCardNode } from '../domain';
 import { pickRowActions, type SessionListProps } from '../types';
 import { SessionCard } from './SessionCard';
 
@@ -32,10 +33,10 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
     // pager below stay put instead of scrolling away with the rows.
     <div className="session-card-list">
       <div className="session-card-scroll scroll-table-viewport">
-        {rows.map((row) => (
-          <SessionCard
-            key={row.session.id}
-            row={row}
+        {buildSessionCardTree(rows).map((node) => (
+          <CardBranch
+            key={node.row.session.id}
+            node={node}
             collapsedBranches={collapsedBranches}
             onToggleBranch={onToggleBranch}
             captureOn={captureOn}
@@ -46,3 +47,30 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
     </div>
   );
 };
+
+const CardBranch: React.FC<{
+  node: SessionCardNode;
+  collapsedBranches: Set<string>;
+  onToggleBranch: (id: string) => void;
+  captureOn: boolean;
+  actions: ReturnType<typeof pickRowActions>;
+}> = ({ node, collapsedBranches, onToggleBranch, captureOn, actions }) => (
+  <SessionCard
+    row={node.row}
+    collapsedBranches={collapsedBranches}
+    onToggleBranch={onToggleBranch}
+    captureOn={captureOn}
+    actions={actions}
+  >
+    {node.children.map((child) => (
+      <CardBranch
+        key={child.row.session.id}
+        node={child}
+        collapsedBranches={collapsedBranches}
+        onToggleBranch={onToggleBranch}
+        captureOn={captureOn}
+        actions={actions}
+      />
+    ))}
+  </SessionCard>
+);

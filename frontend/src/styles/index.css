@@ -407,6 +407,47 @@ td, th {
 .session-card:hover {
   border-color: var(--card-border-hover);
 }
+/* Subagent branches render INSIDE the parent card: one rail joins the sibling
+   child cards, and the nested panels sit on the elevated surface so the
+   hierarchy reads at a glance instead of as sibling cards offset to the right. */
+.session-card-children {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding-left: 14px;
+}
+.session-card-children::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: -2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent-violet) 42%, transparent);
+  pointer-events: none;
+}
+.session-card-children > .session-card {
+  background: var(--bg-elev);
+}
+
+/* Table view tree: every row's first cell hosts vertical guide rails (one per
+   ancestor depth) that span the full cell height — padding and row rule
+   included — so adjacent sibling rows join into one continuous branch line. */
+.session-tree-cell {
+  position: relative;
+}
+.session-tree-rail {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent-violet) 42%, transparent);
+  pointer-events: none;
+}
 .session-card-header {
   margin: -10px -14px 0;
   padding: 8px 14px 7px;

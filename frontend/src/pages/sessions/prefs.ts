@@ -11,6 +11,7 @@
 export const HIDE_INTERNAL_KEY = 'ocr.sessions.hideInternal';
 export const HIDE_ONE_SHOT_KEY = 'ocr.sessions.hideOneShot';
 export const HIDE_SUBAGENTS_KEY = 'ocr.sessions.hideSubagents';
+export const HAS_CHILDREN_KEY = 'ocr.sessions.hasChildren';
 /** Remembered body layout: table rows or one full-width card per session. */
 export const VIEW_MODE_KEY = 'ocr.sessions.viewMode';
 

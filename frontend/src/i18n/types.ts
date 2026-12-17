@@ -1689,9 +1689,7 @@ hiddenBadge: string;
     /** Body-layout toggle: the sessions table vs one card per session. */
     viewModeLabel: string;
     viewModeList: string;
-    viewModeListTip: string;
     viewModeCards: string;
-    viewModeCardsTip: string;
     apiKeyAll: string;
     /** Client-family selector: the "all clients" entry. */
     clientAll: string;
@@ -1705,6 +1703,9 @@ hiddenBadge: string;
     /** Toggle: list root conversations only, folding subagent branches. */
     hideSubagents: string;
     hideSubagentsTip: string;
+    /** Toggle: keep only sessions that own at least one subagent branch. */
+    hasChildren: string;
+    hasChildrenTip: string;
     /** Branch caret labels on a parent row with subagent children. */
     branchExpand: string;
     branchCollapse: string;
@@ -1712,6 +1713,8 @@ hiddenBadge: string;
     emptySubagentsHidden: string;
     /** Table empty state while {@link hideOneShot} hides every visible row. */
     emptyOneShotHidden: string;
+    /** Table empty state while {@link hasChildren} filters out every row. */
+    emptyWithChildren: string;
     /** Row badge on an internal session, shown only while the filter is off. */
     internalBadge: string;
     /** Badge tooltip — the reserved `ocr-internal:` prefix explains the classification. */
