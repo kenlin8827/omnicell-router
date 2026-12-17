@@ -1,0 +1,203 @@
+import { describe, expect, it } from 'vitest';
+import type { SessionRecord, TraceRecord } from '../../../lib/api';
+import {
+  buildSessionForest,
+  buildSwitchTimeline,
+  commonProviderOf,
+  fixedPrefixAdvisory,
+  fmtStallRatio,
+  groupByTurn,
+  modelFullRef,
+  tokenDisplay,
+} from './index';
+
+const session = (id: string, over: Partial<SessionRecord> = {}): SessionRecord =>
+  ({ id, parentSessionId: null, ...over }) as unknown as SessionRecord;
+
+interface TraceFixture {
+  timestamp: number;
+  turnIndex: number | null;
+  latencyMs?: number;
+  model?: string;
+  input?: number;
+  output?: number;
+  cached?: number;
+  costUsd?: number;
+  fallbackOccurred?: boolean;
+  failoverOccurred?: boolean;
+  failoverPath?: string[];
+  fallbackReason?: string;
+  reasonCode?: string;
+  reason?: string;
+  ratchetApplied?: boolean;
+}
+
+const trace = (o: TraceFixture): TraceRecord =>
+  ({
+    timestamp: o.timestamp,
+    turnIndex: o.turnIndex,
+    execution: {
+      latencyMs: o.latencyMs ?? 0,
+      modelUsed: o.model ?? 'p/m',
+      fallbackOccurred: o.fallbackOccurred ?? false,
+      failoverOccurred: o.failoverOccurred ?? false,
+      failoverPath: o.failoverPath,
+      fallbackReason: o.fallbackReason,
+    },
+    routing:
+      o.reasonCode || o.reason || o.ratchetApplied
+        ? {
+            reasonCode: o.reasonCode,
+            reason: o.reason,
+            sessionRatchetApplied: o.ratchetApplied,
+            reasonParams: undefined,
+            confidence: undefined,
+          }
+        : undefined,
+    finops: {
+      inputTokens: o.input ?? 0,
+      outputTokens: o.output ?? 0,
+      cachedTokens: o.cached ?? 0,
+      costUsd: o.costUsd,
+    },
+  }) as unknown as TraceRecord;
+
+const t = (key: string): string => key;
+
+describe('buildSessionForest', () => {
+  it('nests children under present parents and keeps orphans as roots', () => {
+    const sessions = [
+      session('a'),
+      session('b'),
+      session('c', { parentSessionId: 'a' }),
+      session('d', { parentSessionId: 'c' }),
+      session('e', { parentSessionId: 'missing' }),
+      session('f', { parentSessionId: 'f' }),
+    ];
+    const rows = buildSessionForest(sessions, new Set());
+    expect(rows.map((r) => r.session.id)).toEqual(['a', 'c', 'd', 'b', 'e', 'f']);
+    expect(rows.map((r) => r.depth)).toEqual([0, 1, 2, 0, 0, 0]);
+    expect(rows.find((r) => r.session.id === 'a')?.childCount).toBe(1);
+    expect(rows.find((r) => r.session.id === 'c')?.childCount).toBe(1);
+    expect(rows.find((r) => r.session.id === 'e')?.childCount).toBe(0);
+  });
+
+  it('hides the whole subtree of a collapsed branch', () => {
+    const sessions = [
+      session('a'),
+      session('b'),
+      session('c', { parentSessionId: 'a' }),
+      session('d', { parentSessionId: 'c' }),
+    ];
+    const rows = buildSessionForest(sessions, new Set(['a']));
+    expect(rows.map((r) => r.session.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('groupByTurn', () => {
+  const traces = [
+    trace({ timestamp: 100, turnIndex: 1, latencyMs: 50, input: 10, output: 5, cached: 2, costUsd: 0.01 }),
+    trace({ timestamp: 300, turnIndex: null, latencyMs: 20, input: 3, output: 1, costUsd: undefined }),
+    trace({ timestamp: 120, turnIndex: 1, latencyMs: 10, input: 4, output: 2, cached: 1, costUsd: 0.02 }),
+    trace({ timestamp: 50, turnIndex: 0, latencyMs: 5, input: 1, output: 1, cached: 0, costUsd: 0 }),
+  ];
+
+  it('groups exchanges by turn, folds null-turn traces into one bucket and sorts by start', () => {
+    const groups = groupByTurn(traces);
+    expect(groups.map((g) => g.key)).toEqual(['turn:0', 'turn:1', 'turn:none']);
+    expect(groups.map((g) => g.traces.length)).toEqual([1, 2, 1]);
+  });
+
+  it('summarizes range, token sums, cost and unpriced count', () => {
+    const turn1 = groupByTurn(traces).find((g) => g.key === 'turn:1')!;
+    expect(turn1.start).toBe(100);
+    expect(turn1.end).toBe(150);
+    expect(turn1.inputTokens).toBe(14);
+    expect(turn1.outputTokens).toBe(7);
+    expect(turn1.cachedTokens).toBe(3);
+    expect(turn1.costUsd).toBeCloseTo(0.03);
+    expect(turn1.unpriced).toBe(0);
+
+    const noTurn = groupByTurn(traces).find((g) => g.key === 'turn:none')!;
+    expect(noTurn.turnIndex).toBeNull();
+    expect(noTurn.costUsd).toBe(0);
+    expect(noTurn.unpriced).toBe(1);
+  });
+});
+
+describe('buildSwitchTimeline', () => {
+  it('tags first / ratchet / fallback / reset transitions and skips helper calls', () => {
+    const traces = [
+      trace({ timestamp: 100, turnIndex: 0, model: 'p/a', reason: 'initial route' }),
+      // turnIndex null = helper call; must not fabricate a switch
+      trace({ timestamp: 200, turnIndex: null, model: 'p/x' }),
+      trace({ timestamp: 300, turnIndex: 1, model: 'p/a' }),
+      trace({ timestamp: 400, turnIndex: 2, model: 'p/b', reasonCode: 'session.escalated', reason: 'tier up' }),
+      trace({ timestamp: 500, turnIndex: 3, model: 'p/c', fallbackOccurred: true, fallbackReason: 'timeout' }),
+      trace({ timestamp: 600, turnIndex: 4, model: 'p/a', reasonCode: 'session.ratchet_reset', reason: 'reset' }),
+      trace({
+        timestamp: 700,
+        turnIndex: 5,
+        model: 'p/d',
+        failoverOccurred: true,
+        failoverPath: ['p/a', 'p/b', 'p/d'],
+        reason: 'routing',
+      }),
+    ];
+    const events = buildSwitchTimeline(traces, t);
+    expect(events.map((e) => e.kind)).toEqual(['first', 'ratchet', 'fallback', 'reset', 'fallback']);
+    expect(events[0]).toMatchObject({ from: null, to: 'p/a', detail: 'initial route' });
+    expect(events[1]).toMatchObject({ from: 'p/a', to: 'p/b', detail: 'tier up' });
+    expect(events[2]).toMatchObject({ from: 'p/b', to: 'p/c', detail: 'timeout' });
+    expect(events[3]).toMatchObject({ from: 'p/c', to: 'p/a', detail: 'reset' });
+    // Failover narrative only when the path tells a story (>1 entry); a bare
+    // single-entry path never clobbers the routing reason.
+    expect(events[4]).toMatchObject({ from: 'p/a', to: 'p/d', detail: 'p/a → p/b → p/d' });
+  });
+
+  it('keeps the routing reason when a failover path has a single entry', () => {
+    const events = buildSwitchTimeline(
+      [
+        trace({ timestamp: 1, turnIndex: 0, model: 'p/a' }),
+        trace({
+          timestamp: 2,
+          turnIndex: 1,
+          model: 'p/b',
+          failoverOccurred: true,
+          failoverPath: ['p/b'],
+          reason: 'routing reason',
+        }),
+      ],
+      t,
+    );
+    expect(events[1]).toMatchObject({ kind: 'fallback', detail: 'routing reason' });
+  });
+});
+
+describe('session metrics', () => {
+  it('fixedPrefixAdvisory only fires above the advisory share and with measured turns', () => {
+    const base = { fixedPrefixTurns: 2, fixedPrefixInputTokens: 2000, fixedPrefixBytes: 2880 } as SessionRecord;
+    expect(fixedPrefixAdvisory(base)).toEqual({ pct: 40, kb: 1 });
+    expect(fixedPrefixAdvisory({ ...base, fixedPrefixTurns: 0 })).toBeNull();
+    expect(fixedPrefixAdvisory({ ...base, fixedPrefixBytes: 720 })).toBeNull();
+  });
+
+  it('formats stall ratio, token counts and model refs', () => {
+    expect(fmtStallRatio(undefined)).toBe('\u00A0');
+    expect(fmtStallRatio(0)).toBe('0%');
+    expect(fmtStallRatio(0.004)).toBe('<1%');
+    expect(fmtStallRatio(0.126)).toBe('13%');
+
+    expect(tokenDisplay(99999)).toBe('99,999');
+    expect(tokenDisplay(4_300_000)).toBe('4.3M');
+
+    expect(modelFullRef('p/m', 'p')).toBe('p/m');
+    expect(modelFullRef('p/m', 'q')).toBe('q/p/m');
+    expect(modelFullRef('m', null)).toBe('m');
+    expect(modelFullRef(null)).toBe('—');
+
+    expect(commonProviderOf(['p/a', 'p/b', null])).toBe('p');
+    expect(commonProviderOf(['p/a', 'q/b'])).toBeNull();
+    expect(commonProviderOf([])).toBeNull();
+  });
+});

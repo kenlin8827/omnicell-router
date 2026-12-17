@@ -542,6 +542,47 @@ td, th {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+/* Shared per-session action icons (table sticky column + card header). A real
+   <button> so keyboard focus/activation and screen-reader labels work; the
+   dim resting colour lifts to accent on hover/focus, rose for the destructive
+   delete action. */
+.session-row-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.session-row-action:hover,
+.session-row-action:focus-visible {
+  color: var(--accent);
+}
+.session-row-action-danger:hover,
+.session-row-action-danger:focus-visible {
+  color: var(--accent-rose);
+}
+/* Switch-count affordance (opens the model-switch trail): same text-button
+   treatment in both views, underline on hover. Colour is set inline (accent
+   only when switches actually happened). */
+.session-switch-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: var(--font-regular);
+}
+.session-switch-count:hover {
+  text-decoration: underline;
+}
 /* Nested card inside a .card panel (provider cards, settings blocks).
    The old inline pattern used a white overlay invisible on the white card
    surface of light themes; --bg-elev carries the theme tint. Pages must use
